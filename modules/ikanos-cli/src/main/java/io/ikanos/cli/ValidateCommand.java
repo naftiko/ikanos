@@ -183,7 +183,7 @@ public class ValidateCommand implements Callable<Integer> {
                 warnings.addAll(AccessControl.findWarnings(spec));
                 // A resource no token can be bound to, for MCP authorization clients (#1153)
                 warnings.addAll(McpResourceIdentifier.findWarnings(spec));
-                // A body $when that names no input of its caller (#1132), on the expanded inputs
+                // A body $onlyIf that names no input of its caller (#1132), on the expanded inputs
                 if (definitions.errors().isEmpty()) {
                     // As at load: a tool with no call reaches the operation it is named after
                     if (inferredCallErrors.isEmpty()) {
