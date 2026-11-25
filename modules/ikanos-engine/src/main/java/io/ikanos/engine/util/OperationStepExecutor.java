@@ -80,7 +80,11 @@ public class OperationStepExecutor {
 
     private final Capability capability;
     private final ObjectMapper mapper;
-    private ScriptStepExecutor scriptExecutor;
+    /**
+     * Runs script steps. Always present: without a control adapter declaring
+     * {@code management.scripting}, script steps run with the engine defaults (#1148).
+     */
+    private final ScriptStepExecutor scriptExecutor;
     /**
      * Namespace used to resolve {@code namespace.param} references in {@code with:} when a caller
      * does not pass one explicitly. Fixed at construction: an executor shared by several aggregate
@@ -96,8 +100,8 @@ public class OperationStepExecutor {
         this.capability = capability;
         this.mapper = IkanosMappers.json();
         this.exposeNamespace = exposeNamespace;
-        if (capability != null && capability.getScriptingSpec() != null) {
-            this.scriptExecutor = new ScriptStepExecutor();
+        this.scriptExecutor = new ScriptStepExecutor();
+        if (capability != null) {
             this.scriptExecutor.setScriptingSpec(capability.getScriptingSpec());
         }
     }
@@ -463,13 +467,11 @@ public class OperationStepExecutor {
             }
             case OperationStepScriptSpec scriptStep -> {
                 ScriptStepExecutor.requireScriptingPermitted(
-                        scriptStep.getName(),
-                        scriptExecutor != null ? scriptExecutor.getScriptingSpec() : null);
+                        scriptStep.getName(), scriptExecutor.getScriptingSpec());
                 TelemetryBootstrap scriptTelemetry = TelemetryBootstrap.get();
                 String effectiveScriptLanguage = scriptStep.getLanguage();
                 if ((effectiveScriptLanguage == null
                         || effectiveScriptLanguage.isBlank())
-                        && scriptExecutor != null
                         && scriptExecutor.getScriptingSpec() != null) {
                     effectiveScriptLanguage =
                             scriptExecutor.getScriptingSpec().getDefaultLanguage();
