@@ -21,13 +21,19 @@ import tools.jackson.databind.JsonNode;
  */
 public interface StepHandlerContext {
 
-    /** All input parameters for the current operation invocation. */
+    /**
+     * The parameters the replaced step would have received: the operation's input parameters,
+     * the outputs of earlier steps by step name, and this step's resolved 'with' values.
+     */
     Map<String, Object> inputParameters();
 
     /** Outputs from all previously executed steps, keyed by step name. */
     Map<String, JsonNode> stepOutputs();
 
-    /** Values from the 'with' block (if the step spec has one), after resolution. */
+    /**
+     * Values from the step's 'with' block, after resolution, by key; empty when the step has
+     * none. A call step's key whose value resolves to nothing is left out.
+     */
     Map<String, Object> withValues();
 
     /** Convenience: get a specific step output by step name. */

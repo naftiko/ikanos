@@ -503,22 +503,32 @@ public class ScriptStepExecutor {
             }
         }
 
-        // Apply 'with' overrides (Mustache-resolved; a whole-value placeholder keeps its type).
-        // An absent value is still bound as rendered text, so a script can read every key.
-        if (with != null) {
-            for (Map.Entry<String, Object> entry : with.entrySet()) {
-                Object rawValue = entry.getValue();
-                if (rawValue instanceof String rawStringValue) {
-                    Object resolved = Resolver.resolveValue(rawStringValue, bindings);
-                    bindings.put(entry.getKey(), resolved != null ? resolved
-                            : Resolver.resolveMustacheTemplate(rawStringValue, bindings));
-                } else {
-                    bindings.put(entry.getKey(), rawValue);
-                }
+        applyWith(with, bindings);
+        return bindings;
+    }
+
+    /**
+     * Applies a script step's {@code with} values over {@code bindings}: Mustache-resolved
+     * against {@code bindings}, a whole-value placeholder keeping its type. An absent value is
+     * still bound as rendered text, so a script can read every key.
+     *
+     * @param with     the step's {@code with} block; may be null (no-op)
+     * @param bindings the values to resolve against and to write into
+     */
+    public static void applyWith(Map<String, Object> with, Map<String, Object> bindings) {
+        if (with == null) {
+            return;
+        }
+        for (Map.Entry<String, Object> entry : with.entrySet()) {
+            Object rawValue = entry.getValue();
+            if (rawValue instanceof String rawStringValue) {
+                Object resolved = Resolver.resolveValue(rawStringValue, bindings);
+                bindings.put(entry.getKey(), resolved != null ? resolved
+                        : Resolver.resolveMustacheTemplate(rawStringValue, bindings));
+            } else {
+                bindings.put(entry.getKey(), rawValue);
             }
         }
-
-        return bindings;
     }
 
     private String readScript(String locationUri, String relativePath, String stepName) {
