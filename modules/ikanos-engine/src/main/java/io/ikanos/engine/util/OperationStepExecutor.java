@@ -17,6 +17,7 @@ import java.io.IOException;
 import java.io.Reader;
 import java.nio.charset.StandardCharsets;
 import java.util.HashMap;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import org.slf4j.Logger;
@@ -281,17 +282,13 @@ public class OperationStepExecutor {
                     stepIndex, "handler:" + step.getName(), namespace);
             long handlerStartNanos = System.nanoTime();
             try (Scope stepScope = stepSpan.makeCurrent()) {
-                Map<String, Object> withValues = null;
-                if (step instanceof OperationStepCallSpec callSpec) {
-                    withValues = callSpec.getWith();
-                    if (withValues != null) {
-                        Map<String, Object> resolved = new HashMap<>(withValues);
-                        mergeWithParameters(resolved, runtimeParameters, namespace);
-                        withValues = resolved;
-                    }
-                }
+                // The handler sees the parameters the step it replaces would have received, its
+                // own copy, so its 'with' values do not become parameters of later steps (#1149).
+                Map<String, Object> handlerParameters = new HashMap<>(runtimeParameters);
+                Map<String, Object> withValues =
+                        resolveHandlerWith(step, handlerParameters, namespace);
                 JsonNode handlerResult = registry.executeHandler(
-                        step.getName(), runtimeParameters, stepContext, withValues);
+                        step.getName(), handlerParameters, stepContext, withValues);
                 if (handlerResult != null) {
                     stepContext.storeStepOutput(step.getName(), handlerResult);
                     addStepOutputToParameters(
@@ -562,6 +559,38 @@ public class OperationStepExecutor {
                 target.put(entry.getKey(), rawValue);
             }
         }
+    }
+
+    /**
+     * Resolves the {@code with} block of a step replaced by a handler, as the step itself would
+     * have: a call step's as for its request, a script step's as for its bindings. The resolved
+     * values are also written into {@code parameters}, the handler's copy of the step parameters.
+     *
+     * @return the resolved values by {@code with} key, or {@code null} when the step has no
+     *         {@code with} block; a call step's key whose value is absent is left out
+     */
+    static Map<String, Object> resolveHandlerWith(OperationStepSpec step,
+            Map<String, Object> parameters, String namespace) {
+        Map<String, Object> with;
+        if (step instanceof OperationStepCallSpec callSpec) {
+            with = callSpec.getWith();
+            mergeWithParameters(with, parameters, namespace);
+        } else if (step instanceof OperationStepScriptSpec scriptSpec) {
+            with = scriptSpec.getWith();
+            ScriptStepExecutor.applyWith(with, parameters);
+        } else {
+            return null;
+        }
+        if (with == null) {
+            return null;
+        }
+        Map<String, Object> resolved = new LinkedHashMap<>();
+        for (String key : with.keySet()) {
+            if (parameters.containsKey(key)) {
+                resolved.put(key, parameters.get(key));
+            }
+        }
+        return resolved;
     }
 
     private static void putOrRemove(Map<String, Object> target, String key, Object value) {
