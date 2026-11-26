@@ -35,6 +35,7 @@ import io.ikanos.engine.exposes.mcp.InferredToolCallResolver;
 import io.ikanos.engine.exposes.rest.ForwardTrustedHeadersValidator;
 import io.ikanos.engine.exposes.rest.ForwardResponseHeaders;
 import io.ikanos.engine.imports.RootSectionsValidator;
+import io.ikanos.spec.util.OperationStepMapDeserializer;
 import io.ikanos.engine.util.InputDefaults;
 import io.ikanos.spec.IkanosSpec;
 import io.ikanos.spec.exposes.ServerSpecDeserializer;
@@ -67,6 +68,11 @@ import io.ikanos.spec.util.YamlAliases;
 public class ValidateCommand implements Callable<Integer> {
 
     private static final Logger logger = LoggerFactory.getLogger(ValidateCommand.class);
+
+    /** Reported for each {@code steps} in the form used before steps became a list (#1166). */
+    static final String EARLIER_STEPS_MESSAGE = "'steps' is a list of steps, each with a 'name',"
+            + " and a call step names what it calls with 'what:', not 'call:'. "
+            + OperationStepMapDeserializer.MIGRATE_HINT;
 
     @Parameters(index = "0", description = "Path to the YAML capability configuration file to validate")
     private String filePath;
@@ -110,12 +116,19 @@ public class ValidateCommand implements Callable<Integer> {
             // instead of the schema's mismatch against every remaining adapter type. Root
             // sections of a capability document are reported with where to move them, and the
             // rest of the document is validated without them, for the same reason (#955).
+            // Steps written before they became a list are reported with the migrate hint, and the
+            // rest of the document is validated as 'ikanos migrate' would rewrite it (#1166).
             List<String> rootSections = misplacedRootSections(dataNode);
             List<String> removedAdapters = removedSkillAdapters(dataNode);
+            List<String> earlierSteps = StepsMigrator.findEarlierForms(dataNode);
+            JsonNode toValidate = withoutSections(dataNode, rootSections);
+            if (!earlierSteps.isEmpty()) {
+                toValidate = toValidate.deepCopy();
+                StepsMigrator.migrateNode(toValidate);
+            }
             // A leftover `display` key is reported with the rename message, and removed from
             // the validated document, because the schema reports it as a generic mismatch
             // that says nothing about `title` (#1164).
-            JsonNode toValidate = withoutSections(dataNode, rootSections);
             List<String> removedDisplayKeys = List.of();
             if (!schema.validate(toValidate).isEmpty()) {
                 removedDisplayKeys = collectRemovedDisplayKeys(toValidate, schemaNode);
@@ -130,7 +143,7 @@ public class ValidateCommand implements Callable<Integer> {
             // document matches the schema, so the spec can be read.
             boolean schemaValid =
                     errors.isEmpty() && removedAdapters.isEmpty() && rootSections.isEmpty()
-                            && removedDisplayKeys.isEmpty();
+                            && removedDisplayKeys.isEmpty() && earlierSteps.isEmpty();
             // Elicit steps the engine refuses at load (#1151), which reading the document into
             // the spec would report as a read error: a mode without its shape, a URL whose
             // scheme or host is a value.
@@ -229,6 +242,11 @@ public class ValidateCommand implements Callable<Integer> {
                     System.err.println("\n  [" + errorCount + "] "
                             + RootSectionsValidator.message(section));
                     System.err.println("      Path: $." + section);
+                    errorCount++;
+                }
+                for (String path : earlierSteps) {
+                    System.err.println("\n  [" + errorCount + "] " + EARLIER_STEPS_MESSAGE);
+                    System.err.println("      Path: " + path);
                     errorCount++;
                 }
                 for (String path : removedAdapters) {
