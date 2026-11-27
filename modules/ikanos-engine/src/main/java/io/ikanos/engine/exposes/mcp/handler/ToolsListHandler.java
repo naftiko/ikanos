@@ -70,6 +70,11 @@ public class ToolsListHandler extends McpCallHandler {
      * not the server, decides who may call it. As both variants of the list depend on the client,
      * an adapter with an app-only tool answers with {@code cacheScope: private}, whatever the
      * adapter declares.</p>
+     *
+     * <p>A tool that takes a file ({@code type: file}) is left out for a request that does not
+     * declare the files extension, as the draft recommends: such a client could not fill its file
+     * argument. For the same reason as app-only tools, an adapter with a tool that takes a file
+     * answers with {@code cacheScope: private}, whatever the adapter declares.</p>
      */
     @Override
     public HandlerResult handle(JsonNode requestBody, McpRequestContext context) {
@@ -89,8 +94,15 @@ public class ToolsListHandler extends McpCallHandler {
             }
             listed = catalog.pinnedTools();
         }
+        // Files extension (experimental): a tool that takes a file is listed only to a client
+        // that declares the extension, which can fill its file object
+        boolean files = RequestClientCapabilities.from(requestBody.path("params"))
+                .supportsFiles();
         for (McpSchema.Tool tool : listed) {
             if (!rendersViews && McpAppsMetadata.isAppOnly(tool)) {
+                continue;
+            }
+            if (!files && adapter.takesFiles(tool.name())) {
                 continue;
             }
             if (context.acceptsTags(tags.getOrDefault(tool.name(), List.of()))) {
@@ -98,9 +110,11 @@ public class ToolsListHandler extends McpCallHandler {
             }
         }
 
-        if (adapter.getTools().stream().anyMatch(tool -> McpAppsMetadata.isAppOnly(tool))) {
-            // The list depends on the client: a shared cache must not hand one client's list to
-            // another. CacheDataAppender keeps a scope the result already carries.
+        if (adapter.getTools().stream().anyMatch(tool -> McpAppsMetadata.isAppOnly(tool)
+                || adapter.takesFiles(tool.name()))) {
+            // The list depends on the client (its ui and files extensions): a shared cache must
+            // not hand one client's list to another. CacheDataAppender keeps a scope the result
+            // already carries.
             result.put("cacheScope", "private");
         }
 
