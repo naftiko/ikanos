@@ -33,17 +33,22 @@
 #     the server-chosen name of the stored object, never its bytes; an inline file is stored the
 #     same way first. The flow is not idempotent, so each `requestState` runs it at most once.
 #
-# Limits of hosted links:
-#   - a link is served only by the replica that issued it: give replicas session affinity;
-#   - files wait in one bounded in-memory store per process (at most 1/8 of the heap and
-#     256 MiB), a quarter of its bytes and of its files per caller, where a caller is the oauth2
-#     subject or the forwarded identity: with no authentication, as here, bearer, basic or a
-#     query apikey, all callers share that one quarter, so a result larger than the quarter (8 MiB
-#     in a 1 GiB container) is always returned inline; a result that does not fit is also
-#     returned inline, and the log says whether the caller's share or the store is full;
+# Limits of hosted links and hosted uploads:
+#   - a link or upload target is served only by the replica that issued it: give replicas
+#     session affinity for the whole call, retry included;
+#   - downloads and uploads wait in memory and share one bound per process (at most 1/8 of the
+#     heap and 256 MiB); a result that does not fit is returned inline, and an upload that does
+#     not fit (or goes over `uploads.quota`) is an error result. `quota: 64MiB` fits that bound
+#     from a 512 MiB heap, and takes one 50 MiB report at a time. A caller the adapter can tell
+#     apart (oauth2, trust: forwarded) holds at most a quarter of the bound, in bytes and in
+#     files. This adapter has no caller identity: its upload callers share the bound and the
+#     quota, and all its download callers share one quarter of the bound (8 MiB in a 1 GiB
+#     container), so a larger result is always returned inline, and the log says whether the
+#     caller's share or the store is full;
 #   - a client resends only the `Authorization` header and the query string of the MCP address,
-#     so links work with no authentication, bearer, basic, oauth2 or a query apikey; behind a
-#     header apikey or digest, binary results stay inline.
+#     so they work with no authentication, bearer, basic, oauth2 or a query apikey; behind any
+#     other (a header apikey or digest), binary results stay inline and
+#     `uploads.hosted: true` fails the load.
 ikanos: "1.0.0-beta11"
 
 info:
@@ -232,7 +237,7 @@ capability:
         uploads:
           maxInlineBytes: "1MiB"
           hosted: true
-          quota: "500MiB"
+          quota: "64MiB"
           ttl: "PT5M"
       tools:
         get-photo:
