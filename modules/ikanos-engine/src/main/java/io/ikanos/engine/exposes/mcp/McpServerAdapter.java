@@ -55,6 +55,7 @@ import io.ikanos.engine.execution.Durability;
 import io.ikanos.engine.exposes.CallerClaims;
 import io.ikanos.engine.exposes.mcp.handler.ToolsCallHandler;
 import io.ikanos.engine.exposes.mcp.files.McpFileDownloads;
+import io.ikanos.engine.exposes.mcp.files.McpFileUploads;
 import io.ikanos.engine.util.BinarySize;
 import io.ikanos.engine.util.FileInputs;
 import io.ikanos.spec.util.IkanosMappers;
@@ -114,6 +115,9 @@ public class McpServerAdapter extends ServerAdapter {
     private final McpRequestState requestState;
     private final McpFileDownloads fileDownloads;
 
+    /** Out-of-band uploads through presigned URLs, or {@code null} when no tool takes them. */
+    private final McpFileUploads fileUploads;
+
     /** The warning logged when this adapter started, or {@code null}; for the tests. */
     private final AtomicReference<String> startupWarning = new AtomicReference<>();
 
@@ -145,6 +149,8 @@ public class McpServerAdapter extends ServerAdapter {
                 serverSpec.getNamespace(), serverSpec.getMaxBinarySize(), fileDownloads,
                 maxInlineBytes);
         this.fileTools = fileTools(capability, serverSpec, toolHandler);
+        this.fileUploads = McpFileUploads.of(capability, serverSpec, requestState,
+                maxInlineBytes);
 
         // Build MCP Tool definitions from the spec
         this.tools = new ArrayList<>();
@@ -202,6 +208,17 @@ public class McpServerAdapter extends ServerAdapter {
             throw new IllegalArgumentException("The mcp adapter '" + serverSpec.getNamespace()
                     + "' declares 'card' with transport stdio; server cards are served over"
                     + " HTTP only. Remove 'card'.");
+        }
+
+        // An upload retry runs the tool directly: a state that answers an upload request cannot
+        // also carry answers to questions
+        if (fileUploads != null) {
+            for (String tool : fileUploads.tools()) {
+                if (mayElicit(tool)) {
+                    throw new IllegalArgumentException("MCP tool '" + tool + "' takes files out of"
+                            + " band (upload) and may ask for input (elicit): it cannot do both");
+                }
+            }
         }
 
         if (serverSpec.isStdio()) {
@@ -608,6 +625,14 @@ public class McpServerAdapter extends ServerAdapter {
     }
 
     /**
+     * @return the out-of-band upload side of the MCP files extension, or {@code null} when no
+     *         exposed tool's flow declares {@code upload} (or the block declares no {@code files})
+     */
+    public McpFileUploads getFileUploads() {
+        return fileUploads;
+    }
+
+    /**
      * The requirement a direct {@link ToolHandler#handleToolCall} of a tool must meet, for an
      * application that embeds the engine and checks it itself with
      * {@link AccessControl#check(AuthorizationSpec, Map)} (#1126): the tool's {@code authorization},
@@ -637,6 +662,11 @@ public class McpServerAdapter extends ServerAdapter {
 
     public List<McpSchema.Tool> getTools() {
         return tools;
+    }
+
+    /** @return the declared inputs of the tool, its own or its flow's, or an empty list */
+    public List<InputParameterSpec> getToolInputParameters(String toolName) {
+        return toolHandler.getInputParameters(toolName);
     }
 
     /**
