@@ -4932,7 +4932,7 @@
         {
           "if": { "properties": { "mode": { "const": "distributed" } }, "required": ["mode"] },
           "then": {
-            "required": ["store"],
+            "required": ["store", "sealingKey"],
             "properties": { "store": { "required": ["url"], "properties": { "type": { "const": "postgres" } } } }
           }
         }
