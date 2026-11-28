@@ -129,6 +129,11 @@ public class OperationStepExecutor {
         return executor;
     }
 
+    /** Whether the script executor exists yet, without creating it. */
+    boolean isScriptExecutorCreated() {
+        return scriptExecutor != null;
+    }
+
     /**
      * Build a map of input parameter values for a given request and operation by evaluating
      * server-level, resource-level and operation-level InputParameterSpec entries.
