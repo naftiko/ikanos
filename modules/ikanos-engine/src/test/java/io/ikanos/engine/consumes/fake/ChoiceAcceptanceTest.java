@@ -121,6 +121,34 @@ class ChoiceAcceptanceTest {
         assertEquals(1, FakeClientAdapter.CALLS.size(), "one path, one call");
     }
 
+    /**
+     * An MCP tool whose last step is a choice and that has no mappings answers the output of the
+     * path it took, rather than failing with no response.
+     */
+    @Test
+    void aToolEndingOnAChoiceWithoutMappingsShouldAnswerThePathOutput() throws Exception {
+        String mappings = """
+                      mappings:
+                        - target: routed
+                          value: $.route.routed
+                      outputParameters:
+                        routed:
+                          type: string
+            """;
+        assertTrue(CAPABILITY.contains(mappings), CAPABILITY);
+        Capability capability = new Capability(IkanosMappers.lenientYaml().readValue(
+                CAPABILITY.replace(mappings, ""), IkanosSpec.class));
+        McpServerAdapter mcp = (McpServerAdapter) capability.getServerAdapters().get(0);
+
+        McpSchema.CallToolResult result = mcp.getToolHandler().handleToolCall("route",
+                Map.of("issue", Map.of("label", "bug")));
+
+        assertFalse(Boolean.TRUE.equals(result.isError()), String.valueOf(result));
+        JsonNode payload = IkanosMappers.json().readTree(
+                ((McpSchema.TextContent) result.content().get(0)).text());
+        assertEquals("incident", payload.path("routed").asString());
+    }
+
     @Test
     void theIfOfAChoiceShouldBeBoundByTheControlPortLimit() throws Exception {
         String costly = "[1, 2, 3, 4, 5, 6, 7, 8, 9, 10].exists(a,"
