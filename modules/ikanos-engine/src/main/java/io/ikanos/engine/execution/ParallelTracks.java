@@ -217,7 +217,8 @@ public final class ParallelTracks {
     private static String outcomeOf(Map<String, OperationStepSpec> steps, StepRun run) {
         List<String> names = new ArrayList<>(steps.keySet());
         for (int i = names.size() - 1; i >= 0; i--) {
-            String outcome = StepOutcomes.get(run.runtimeParameters(), names.get(i));
+            // Only an outcome the track recorded: not one of an earlier step of the same name
+            String outcome = StepOutcomes.own(run.runtimeParameters(), names.get(i));
             if (outcome != null) {
                 return outcome;
             }

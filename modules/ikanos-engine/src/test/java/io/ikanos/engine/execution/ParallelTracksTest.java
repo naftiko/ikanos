@@ -233,6 +233,19 @@ public class ParallelTracksTest {
     }
 
     @Test
+    void aSkippedTrackShouldNotTakeTheOutcomeOfAnEarlierStepOfTheSameName() {
+        OperationStepSequenceSpec refresh = sequence("refresh", call("fetch"));
+        refresh.setOnlyIf("enabled");
+
+        StepRun run = Executions.runSteps(tree(call("fetch"), parallel("gather", call("a"),
+                refresh)), new StepRun(Map.of("enabled", false)), new Nodes());
+
+        assertEquals(null, StepOutcomes.get(run.runtimeParameters(), "refresh"),
+                "the track ran no call: the earlier fetch outcome is not its own");
+        assertEquals("success", StepOutcomes.get(run.runtimeParameters(), "a"));
+    }
+
+    @Test
     void aGroupShouldRecordASpanWithASpanPerTrack() {
         InMemorySpanExporter spans = InMemorySpanExporter.create();
         TelemetryBootstrap.init(OpenTelemetrySdk.builder()
