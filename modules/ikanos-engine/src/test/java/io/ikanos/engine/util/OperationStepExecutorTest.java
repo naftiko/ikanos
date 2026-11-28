@@ -332,21 +332,22 @@ public class OperationStepExecutorTest {
         assertEquals(42, output.get("count").asInt());
     }
 
+    /**
+     * The CLI jar leaves the scripting runtimes out (#748): a capability without a script step must
+     * not load them. The CLI e2e job ({@code run-tests}) guards the packaging itself.
+     */
     @Test
-    void scriptExecutorShouldNotBeCreatedBeforeTheFirstScriptStep() throws Exception {
+    void scriptExecutorShouldNotBeCreatedBeforeTheFirstScriptStep() {
         OperationStepExecutor executor = new OperationStepExecutor(capabilityWithoutControlPort());
-        java.lang.reflect.Field field =
-                OperationStepExecutor.class.getDeclaredField("scriptExecutor");
-        field.setAccessible(true);
 
-        assertNull(field.get(executor),
+        assertFalse(executor.isScriptExecutorCreated(),
                 "constructing the executor must not load the optional scripting runtimes");
 
         OperationStepScriptSpec step = new OperationStepScriptSpec(
                 "transform", "javascript", scriptsLocationUri(), "simple-transform.js");
         executor.executeSteps(Map.of(step.getName(), step), new HashMap<>());
 
-        assertNotNull(field.get(executor));
+        assertTrue(executor.isScriptExecutorCreated());
     }
 
     @Test
