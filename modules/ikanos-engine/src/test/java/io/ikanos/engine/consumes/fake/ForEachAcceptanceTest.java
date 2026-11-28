@@ -179,6 +179,34 @@ class ForEachAcceptanceTest {
         assertTrue(failure.contains("evaluated more than 50 sub-expressions"), failure);
     }
 
+    /**
+     * An MCP tool whose last step is a forEach and that has no mappings answers the list of
+     * each item's output, rather than failing with no response.
+     */
+    @Test
+    void aToolEndingOnAForEachWithoutMappingsShouldAnswerTheList() throws Exception {
+        String base = capabilityYaml("", 200);
+        String mappings = """
+                          mappings:
+                            - target: issues
+                              value: $.issues
+                          outputParameters:
+                            issues:
+                              type: array
+                """;
+        assertTrue(base.contains(mappings), base);
+        Capability capability = new Capability(IkanosMappers.lenientYaml().readValue(
+                base.replace(mappings, ""), IkanosSpec.class));
+        McpServerAdapter mcp = (McpServerAdapter) capability.getServerAdapters().get(0);
+
+        McpSchema.CallToolResult result = mcp.getToolHandler().handleToolCall("notes", Map.of());
+
+        assertFalse(Boolean.TRUE.equals(result.isError()), String.valueOf(result));
+        JsonNode list = IkanosMappers.json().readTree(
+                ((McpSchema.TextContent) result.content().get(0)).text());
+        assertTrue(list.isArray() && list.size() == 3, list.toString());
+    }
+
     @Test
     void aFailingItemShouldFailTheStep() throws Exception {
         McpSchema.CallToolResult result = notes("", 500, Map.of());

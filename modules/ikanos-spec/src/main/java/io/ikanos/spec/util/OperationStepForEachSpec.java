@@ -26,7 +26,8 @@ import com.fasterxml.jackson.annotation.JsonProperty;
  * expression that gives a list. Each run reads the current item under {@code as}
  * ({@code item} by default). {@code do:} is one step or a {@code sequence}; the step's output
  * is the list of each item's output. An optional {@code limit} runs the first items only, as
- * SQL's {@code LIMIT} does: a number, or the name of an input that gives one. If an item fails,
+ * SQL's {@code LIMIT} does: a whole number, or a name or CEL expression that gives one (an
+ * input the caller can set, or an earlier step's output). If an item fails,
  * the {@code forEach} step fails.</p>
  */
 public class OperationStepForEachSpec extends OperationStepSpec implements NestedSteps {

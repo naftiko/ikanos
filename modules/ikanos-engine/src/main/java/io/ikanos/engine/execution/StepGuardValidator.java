@@ -358,8 +358,9 @@ public final class StepGuardValidator {
             // The sequence's own guard, evaluated for each item before its steps run
             checkGuards(body, bodyVisible, bodyOutcomes, inner, siblings, findings);
         }
+        // An end in the do is reported above, once: not again as an end inside a track
         visit(ParallelTracks.stepsOf(body.getName(), body), bodyVisible, bodyOutcomes, inner,
-                bodyDepth, siblings, inTrack, findings);
+                bodyDepth, siblings, false, findings);
     }
 
     private static void visitTracks(OperationStepParallelSpec parallel, Set<String> stepNames,
