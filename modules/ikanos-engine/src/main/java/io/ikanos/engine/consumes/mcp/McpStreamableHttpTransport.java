@@ -32,6 +32,7 @@ import tools.jackson.databind.ObjectMapper;
 import tools.jackson.databind.node.ObjectNode;
 import javax.annotation.Nonnull;
 import io.ikanos.engine.consumes.http.ConsumedAuthentication;
+import io.ikanos.engine.consumes.oauth2.OAuth2TokenManager;
 import io.ikanos.engine.observability.OtelRestletBridge;
 import io.ikanos.engine.observability.TelemetryBootstrap;
 import io.ikanos.engine.util.BinarySize;
@@ -90,13 +91,23 @@ public class McpStreamableHttpTransport {
     private final Client client;
     private final String endpoint;
     private final AuthenticationSpec authentication;
+    private final OAuth2TokenManager tokens;
     private final AtomicLong ids = new AtomicLong();
 
     public McpStreamableHttpTransport(Client client, String endpoint,
             AuthenticationSpec authentication) {
+        this(client, endpoint, authentication, null);
+    }
+
+    /**
+     * @param tokens the token manager of an {@code oauth2} adapter (#260), or {@code null}
+     */
+    public McpStreamableHttpTransport(Client client, String endpoint,
+            AuthenticationSpec authentication, OAuth2TokenManager tokens) {
         this.client = client;
         this.endpoint = endpoint;
         this.authentication = authentication;
+        this.tokens = tokens;
     }
 
     public String getEndpoint() {
@@ -154,8 +165,8 @@ public class McpStreamableHttpTransport {
         if (name != null) {
             request.getHeaders().set("Mcp-Name", name);
         }
-        ConsumedAuthentication.apply(withCredential ? authentication : null, null, request,
-                endpoint, templates);
+        ConsumedAuthentication.apply(withCredential ? authentication : null, tokens, null,
+                request, endpoint, templates);
         OtelRestletBridge.injectContext(request);
 
         Response response = client.handle(request);

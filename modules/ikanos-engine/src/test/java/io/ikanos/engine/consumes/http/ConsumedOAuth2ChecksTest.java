@@ -1,0 +1,204 @@
+/**
+ * Copyright 2025-2026 Naftiko
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License"); you may not use this file except
+ * in compliance with the License. You may obtain a copy of the License at
+ *
+ * http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software distributed under the License
+ * is distributed on an "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express
+ * or implied. See the License for the specific language governing permissions and limitations under
+ * the License.
+ */
+package io.ikanos.engine.consumes.http;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+import java.util.List;
+import java.util.Map;
+import org.junit.jupiter.api.Test;
+import io.ikanos.engine.consumes.ConsumedTemplateValidator;
+import io.ikanos.spec.IkanosSpec;
+import io.ikanos.spec.consumes.http.ConsumedOAuth2AuthenticationSpec;
+import io.ikanos.spec.consumes.http.HttpClientSpec;
+import io.ikanos.spec.consumes.http.OAuth2AuthenticationSpec;
+import io.ikanos.spec.consumes.mcp.McpClientSpec;
+import io.ikanos.spec.util.IkanosMappers;
+import io.ikanos.spec.util.VersionHelper;
+
+/**
+ * Load-time checks of a consumed {@code oauth2} authentication (#260).
+ */
+class ConsumedOAuth2ChecksTest {
+
+    private static ConsumedOAuth2AuthenticationSpec valid() {
+        ConsumedOAuth2AuthenticationSpec spec = new ConsumedOAuth2AuthenticationSpec();
+        spec.setGrant("clientCredentials");
+        spec.setTokenEndpoint("https://idp.example.com/token");
+        spec.setClientId("{{CLIENT_ID}}");
+        spec.setClientSecret("{{CLIENT_SECRET}}");
+        return spec;
+    }
+
+    private static final HttpClientSpec HTTP =
+            new HttpClientSpec("crm", "https://crm.example.com", null);
+
+    private static McpClientSpec mcp() {
+        return new McpClientSpec("billing", "https://billing.example.com/mcp");
+    }
+
+    @Test
+    void unsupportedShouldAcceptClientSecretsOnHttpAndMcp() {
+        assertNull(ConsumedOAuth2Checks.unsupported(HTTP, valid()));
+        ConsumedOAuth2AuthenticationSpec post = valid();
+        post.setClientAuthentication("clientSecretPost");
+        assertNull(ConsumedOAuth2Checks.unsupported(mcp(), post));
+    }
+
+    @Test
+    void unsupportedShouldNameTheIssueOfEachFeatureNotYetSupported() {
+        ConsumedOAuth2AuthenticationSpec refresh = valid();
+        refresh.setGrant("refreshToken");
+        assertTrue(ConsumedOAuth2Checks.unsupported(HTTP, refresh).contains("#1219"));
+
+        ConsumedOAuth2AuthenticationSpec jwt = valid();
+        jwt.setClientSecret(null);
+        jwt.setPrivateKey("{{KEY}}");
+        assertTrue(ConsumedOAuth2Checks.unsupported(HTTP, jwt).contains("#1102"));
+
+        ConsumedOAuth2AuthenticationSpec discovered = valid();
+        discovered.setTokenEndpoint(null);
+        assertTrue(ConsumedOAuth2Checks.unsupported(mcp(), discovered).contains("#1220"));
+    }
+
+    @Test
+    void unsupportedShouldRequireATokenEndpointAndASecretOnHttp() {
+        ConsumedOAuth2AuthenticationSpec noEndpoint = valid();
+        noEndpoint.setTokenEndpoint(null);
+        assertTrue(ConsumedOAuth2Checks.unsupported(HTTP, noEndpoint).contains("tokenEndpoint"));
+
+        ConsumedOAuth2AuthenticationSpec noSecret = valid();
+        noSecret.setClientAuthentication("clientSecretBasic");
+        noSecret.setClientSecret(null);
+        assertTrue(ConsumedOAuth2Checks.unsupported(HTTP, noSecret).contains("clientSecret"));
+    }
+
+    @Test
+    void unsupportedShouldRefuseReservedParametersAndResourceOnHttp() {
+        ConsumedOAuth2AuthenticationSpec reserved = valid();
+        reserved.setTokenRequestParameters(Map.of("client_secret", "x"));
+        assertTrue(ConsumedOAuth2Checks.unsupported(HTTP, reserved).contains("client_secret"));
+
+        ConsumedOAuth2AuthenticationSpec mcpResource = valid();
+        mcpResource.setTokenRequestParameters(Map.of("resource", "https://x"));
+        assertNull(ConsumedOAuth2Checks.unsupported(HTTP, mcpResource));
+        assertTrue(ConsumedOAuth2Checks.unsupported(mcp(), mcpResource).contains("resource"));
+
+        ConsumedOAuth2AuthenticationSpec httpResource = valid();
+        httpResource.setResource("https://crm.example.com");
+        assertTrue(ConsumedOAuth2Checks.unsupported(HTTP, httpResource).contains("resource"));
+    }
+
+    @Test
+    void unsupportedShouldRefuseAPropagationOtherThanService() {
+        ConsumedOAuth2AuthenticationSpec exchange = valid();
+        exchange.setPropagation("exchange");
+        assertTrue(ConsumedOAuth2Checks.unsupported(HTTP, exchange).contains("exchange"));
+    }
+
+    @Test
+    void unsupportedShouldRefuseTheExposedFormOnAConsumedAdapter() {
+        OAuth2AuthenticationSpec exposed = new OAuth2AuthenticationSpec();
+        exposed.setAuthorizationServerUri("https://idp.example.com");
+        assertTrue(ConsumedOAuth2Checks.unsupported(HTTP, exposed).contains("exposed form"));
+    }
+
+    private static IkanosSpec spec(String authentication) throws Exception {
+        return IkanosMappers.lenientYaml().readValue("""
+                ikanos: "%s"
+                capability:
+                  consumes:
+                    - namespace: crm
+                      type: http
+                      baseUri: "https://crm.example.com"
+                      authentication:
+                %s
+                      resources:
+                        items:
+                          path: "/items"
+                          operations:
+                            list:
+                              method: GET
+                  exposes: []
+                """.formatted(VersionHelper.getSchemaVersion(), authentication.indent(8)),
+                IkanosSpec.class);
+    }
+
+    @Test
+    void findBindingErrorsShouldRefuseAVariableNoBindingGives() throws Exception {
+        IkanosSpec spec = spec("""
+                type: oauth2
+                grant: clientCredentials
+                tokenEndpoint: "https://idp.example.com/token"
+                clientId: "{{auth.claims.sub}}"
+                clientSecret: "{{CLIENT_SECRET}}"
+                """);
+
+        List<String> errors = ConsumedOAuth2Checks.findBindingErrors(spec,
+                Map.of("CLIENT_SECRET", "s"));
+
+        assertEquals(1, errors.size(), errors.toString());
+        assertTrue(errors.get(0).contains("client ID") && errors.get(0).contains("bindings only"),
+                errors.get(0));
+    }
+
+    @Test
+    void findBindingErrorsShouldRefuseATokenEndpointThatResolvesToRemoteHttp() throws Exception {
+        IkanosSpec spec = spec("""
+                type: oauth2
+                grant: clientCredentials
+                tokenEndpoint: "{{TOKEN_URL}}"
+                clientId: "crm"
+                clientSecret: "{{CLIENT_SECRET}}"
+                """);
+
+        List<String> remote = ConsumedOAuth2Checks.findBindingErrors(spec,
+                Map.of("TOKEN_URL", "http://idp.example.com/token", "CLIENT_SECRET", "s"));
+        List<String> loopback = ConsumedOAuth2Checks.findBindingErrors(spec,
+                Map.of("TOKEN_URL", "http://localhost:8180/token", "CLIENT_SECRET", "s"));
+        List<String> userinfo = ConsumedOAuth2Checks.findBindingErrors(spec,
+                Map.of("TOKEN_URL", "http://localhost:x@evil.com/token", "CLIENT_SECRET", "s"));
+
+        assertEquals(1, remote.size(), remote.toString());
+        assertTrue(remote.get(0).contains("https://"));
+        assertTrue(loopback.isEmpty(), loopback.toString());
+        assertEquals(1, userinfo.size(), userinfo.toString());
+    }
+
+    @Test
+    void findBindingErrorsShouldIgnoreOtherCredentialTypes() throws Exception {
+        IkanosSpec spec = spec("""
+                type: bearer
+                token: "{{MISSING}}"
+                """);
+        assertTrue(ConsumedOAuth2Checks.findBindingErrors(spec, Map.of()).isEmpty());
+        assertFalse(ConsumedTemplateValidator.findUnboundCredentials(spec, Map.of()).isEmpty(),
+                "A bearer token keeps its warning");
+    }
+
+    @Test
+    void unboundOAuth2CredentialShouldBeAnErrorRatherThanAWarning() throws Exception {
+        IkanosSpec spec = spec("""
+                type: oauth2
+                grant: clientCredentials
+                tokenEndpoint: "https://idp.example.com/token"
+                clientId: "crm"
+                clientSecret: "{{MISSING}}"
+                """);
+        assertTrue(ConsumedTemplateValidator.findUnboundCredentials(spec, Map.of()).isEmpty());
+        assertEquals(1, ConsumedOAuth2Checks.findBindingErrors(spec, Map.of()).size());
+    }
+}

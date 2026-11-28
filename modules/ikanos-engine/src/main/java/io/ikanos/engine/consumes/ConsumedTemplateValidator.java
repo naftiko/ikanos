@@ -23,6 +23,7 @@ import io.ikanos.spec.InputParameterSpec;
 import io.ikanos.spec.IkanosSpec;
 import io.ikanos.spec.consumes.ClientSpec;
 import io.ikanos.spec.consumes.http.AuthenticationSpec;
+import io.ikanos.spec.consumes.http.ConsumedOAuth2AuthenticationSpec;
 import io.ikanos.spec.consumes.http.HttpClientOperationSpec;
 import io.ikanos.spec.consumes.http.HttpClientResourceSpec;
 import io.ikanos.spec.consumes.http.HttpClientSpec;
@@ -153,6 +154,10 @@ public final class ConsumedTemplateValidator {
             AuthenticationSpec authentication = client instanceof HttpClientSpec http
                     ? http.getAuthentication()
                     : client instanceof McpClientSpec mcp ? mcp.getAuthentication() : null;
+            if (authentication instanceof ConsumedOAuth2AuthenticationSpec) {
+                // Rendered from bindings only: ConsumedOAuth2Checks makes it an error (#260)
+                continue;
+            }
             ConsumedAuthentication.credentials(authentication,
                     client.getNamespace() + " authentication").forEach((where, template) -> {
                 List<String> unbound =

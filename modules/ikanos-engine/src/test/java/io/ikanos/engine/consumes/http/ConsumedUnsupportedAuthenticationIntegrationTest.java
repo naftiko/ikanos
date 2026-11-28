@@ -32,16 +32,17 @@ class ConsumedUnsupportedAuthenticationIntegrationTest {
     private static final String IKANOS = VersionHelper.getSchemaVersion();
 
     @Test
-    void capabilityShouldRefuseToLoadWithAnOAuth2ConsumedCredential() {
+    void capabilityShouldRefuseToLoadWithAnOAuth2FeatureNotYetSupported() {
         IllegalArgumentException e = assertThrows(IllegalArgumentException.class,
                 () -> load("type: oauth2\n"
-                        + "        grant: clientCredentials\n"
+                        + "        grant: refreshToken\n"
                         + "        tokenEndpoint: \"https://auth.example.com/token\"\n"
                         + "        clientId: \"crm-client\"\n"
-                        + "        clientSecret: \"{{CRM_CLIENT_SECRET}}\""));
+                        + "        clientSecret: \"{{CRM_CLIENT_SECRET}}\"\n"
+                        + "        refreshToken: \"{{CRM_REFRESH_TOKEN}}\""));
 
         assertTrue(e.getMessage().contains("crm"), e.getMessage());
-        assertTrue(e.getMessage().contains("'oauth2'"), e.getMessage());
+        assertTrue(e.getMessage().contains("refreshToken"), e.getMessage());
     }
 
     @Test

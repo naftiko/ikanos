@@ -1,0 +1,419 @@
+/**
+ * Copyright 2025-2026 Naftiko
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License"); you may not use this file except
+ * in compliance with the License. You may obtain a copy of the License at
+ *
+ * http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software distributed under the License
+ * is distributed on an "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express
+ * or implied. See the License for the specific language governing permissions and limitations under
+ * the License.
+ */
+package io.ikanos.engine.consumes.oauth2;
+
+import java.io.IOException;
+import java.net.URLEncoder;
+import java.nio.charset.StandardCharsets;
+import java.time.Clock;
+import java.time.Duration;
+import java.time.Instant;
+import java.util.List;
+import java.util.Map;
+import java.util.concurrent.locks.ReentrantLock;
+import java.util.logging.Level;
+import java.util.logging.Logger;
+import org.restlet.Context;
+import org.restlet.Request;
+import org.restlet.Response;
+import org.restlet.Restlet;
+import org.restlet.data.ChallengeResponse;
+import org.restlet.data.ChallengeScheme;
+import org.restlet.data.CharacterSet;
+import org.restlet.data.Form;
+import org.restlet.data.MediaType;
+import org.restlet.data.Method;
+import org.restlet.data.Preference;
+import org.restlet.representation.Representation;
+import io.ikanos.engine.consumes.http.ConsumedAuthentication;
+import io.ikanos.engine.observability.TelemetryBootstrap;
+import io.ikanos.spec.consumes.http.ConsumedOAuth2AuthenticationSpec;
+import io.ikanos.spec.util.IkanosMappers;
+import io.opentelemetry.api.trace.Span;
+import io.opentelemetry.api.trace.StatusCode;
+import tools.jackson.core.JacksonException;
+import tools.jackson.databind.JsonNode;
+
+/**
+ * Gets, caches and renews the access token of one consumed {@code oauth2} adapter (#260).
+ *
+ * <p>One manager per adapter, created with it and never shared. The token is fetched on first
+ * use, not at start-up, so a capability starts while its token endpoint is down. Calls that arrive
+ * while a token request is in flight wait for its result: one token request at a time per adapter.
+ * The token is renewed when less than {@code min(refreshBeforeExpiry, expires_in / 2)} remains;
+ * without {@code expires_in}, it is kept until {@link #renew} is told it failed.</p>
+ *
+ * <p>After a failed token request, the next one waits 1 s, then 2, 4… up to 30 s. Calls in that
+ * window fail at once with a {@link TokenUnavailableException} carrying the remaining wait, so a
+ * broken endpoint is not flooded.</p>
+ *
+ * <p>Credentials and every other field render from the capability's bindings only, never from call
+ * parameters or the caller's claims: the token is shared by every caller of the adapter. Tokens and
+ * secrets stay in memory, and are never logged, traced or written to an error. The endpoint's
+ * response body is never logged either, since some providers echo the submitted secret in
+ * {@code error_description}; only the RFC 6749 {@code error} code is.</p>
+ *
+ * <p>This version supports the {@code clientCredentials} grant with {@code clientSecretBasic} and
+ * {@code clientSecretPost}; the capability refuses the other grants and methods when it loads.</p>
+ */
+public final class OAuth2TokenManager {
+
+    /** Longest wait between two token requests after failures. */
+    static final Duration MAX_BACKOFF = Duration.ofSeconds(30);
+
+    /** Longest token endpoint answer read, far above any real token response. */
+    static final int MAX_RESPONSE_CHARS = 64 * 1024;
+
+    private static final String GRANT_CLIENT_CREDENTIALS = "client_credentials";
+
+    private final String namespace;
+    private final ConsumedOAuth2AuthenticationSpec spec;
+    private final Map<String, Object> bindings;
+    private final String resource;
+    private final Restlet client;
+    private final Clock clock;
+    private final ReentrantLock lock = new ReentrantLock();
+
+    /** Guarded by {@link #lock}. */
+    private Token current;
+    /** Guarded by {@link #lock}: no token request before this instant after a failure. */
+    private Instant retryAt = Instant.MIN;
+    /** Guarded by {@link #lock}: failures since the last token obtained. */
+    private int failures;
+
+    /**
+     * @param namespace the consumed adapter's namespace
+     * @param spec      the adapter's {@code oauth2} authentication
+     * @param bindings  the capability's bindings, which the credential templates render from
+     * @param resource  the RFC 8707 resource indicator sent in every token request, or
+     *                  {@code null} to send none (HTTP adapters)
+     * @param client    the adapter's own Restlet client, so the token request uses its trust store
+     *                  and proxy settings
+     */
+    public OAuth2TokenManager(String namespace, ConsumedOAuth2AuthenticationSpec spec,
+            Map<String, Object> bindings, String resource, Restlet client) {
+        this(namespace, spec, bindings, resource, client, Clock.systemUTC());
+    }
+
+    /** Constructor with an injectable clock, for tests. */
+    OAuth2TokenManager(String namespace, ConsumedOAuth2AuthenticationSpec spec,
+            Map<String, Object> bindings, String resource, Restlet client, Clock clock) {
+        this.namespace = namespace;
+        this.spec = spec;
+        this.bindings = bindings == null ? Map.of() : Map.copyOf(bindings);
+        this.resource = resource;
+        this.client = client;
+        this.clock = clock;
+    }
+
+    /** @return the consumed adapter's namespace */
+    public String getNamespace() {
+        return namespace;
+    }
+
+    /**
+     * The access token to send for {@code key}, fetched or renewed when needed.
+     *
+     * @param key whose token; only {@link CallerKey#SERVICE} today
+     * @return the access token, never {@code null}
+     * @throws TokenUnavailableException when no token can be obtained now
+     */
+    public String token(CallerKey key) {
+        requireService(key);
+        lock.lock();
+        try {
+            Instant now = clock.instant();
+            if (current != null && now.isBefore(current.renewAt())) {
+                return current.value();
+            }
+            return fetch(now);
+        } finally {
+            lock.unlock();
+        }
+    }
+
+    /**
+     * Renews the token after the API refused {@code failedToken}, unless another call already
+     * renewed it, and returns the token to retry with.
+     *
+     * @param key         whose token; only {@link CallerKey#SERVICE} today
+     * @param failedToken the token the API refused
+     * @return the token to retry with, never {@code null}
+     * @throws TokenUnavailableException when no token can be obtained now
+     */
+    public String renew(CallerKey key, String failedToken) {
+        requireService(key);
+        lock.lock();
+        try {
+            if (current != null && !current.value().equals(failedToken)) {
+                return current.value();
+            }
+            current = null;
+            return fetch(clock.instant());
+        } finally {
+            lock.unlock();
+        }
+    }
+
+    private static void requireService(CallerKey key) {
+        if (key == null || !key.isService()) {
+            throw new IllegalArgumentException(
+                    "Only propagation: service is supported: one token per adapter");
+        }
+    }
+
+    /** Called with {@link #lock} held. */
+    private String fetch(Instant now) {
+        if (now.isBefore(retryAt)) {
+            TelemetryBootstrap.get().getMetrics().recordOAuth2TokenRequest(namespace,
+                    spec.getGrant(), "backoff");
+            throw new TokenUnavailableException(namespace, secondsUntil(now, retryAt));
+        }
+        try {
+            Token token = request(now);
+            current = token;
+            failures = 0;
+            retryAt = Instant.MIN;
+            return token.value();
+        } catch (TokenRequestFailure failure) {
+            failures++;
+            long delay = Math.min(MAX_BACKOFF.toSeconds(), 1L << Math.min(failures - 1, 5));
+            retryAt = now.plusSeconds(delay);
+            logger().log(failure.level, "consumes '" + namespace + "': " + failure.getMessage()
+                    + "; next token request in " + delay + " s");
+            TokenUnavailableException unavailable =
+                    new TokenUnavailableException(namespace, delay);
+            unavailable.initCause(failure);
+            throw unavailable;
+        }
+    }
+
+    private static long secondsUntil(Instant now, Instant then) {
+        long millis = Duration.between(now, then).toMillis();
+        return Math.max(1, (millis + 999) / 1000);
+    }
+
+    /** One token request; never logs or keeps the response body. */
+    private Token request(Instant now) throws TokenRequestFailure {
+        String endpoint;
+        try {
+            endpoint = render(spec.getTokenEndpoint(), "token endpoint");
+        } catch (RuntimeException e) {
+            TelemetryBootstrap.get().getMetrics().recordOAuth2TokenRequest(namespace,
+                    spec.getGrant(), "error");
+            throw new TokenRequestFailure(Level.SEVERE, "the token endpoint could not be rendered"
+                    + " from the bindings");
+        }
+        TelemetryBootstrap telemetry = TelemetryBootstrap.get();
+        Span span = telemetry.startClientSpan("POST", endpoint, namespace);
+        span.setAttribute("ikanos.oauth2.grant", spec.getGrant());
+        String outcome = "error";
+        try {
+            Request request = buildRequest(endpoint);
+            Response response = client.handle(request);
+            int status = response.getStatus() != null ? response.getStatus().getCode() : 0;
+            if (status > 0) {
+                span.setAttribute(TelemetryBootstrap.ATTR_HTTP_STATUS_CODE, (long) status);
+            }
+            String body = readBody(response);
+            if (status < 200 || status >= 300) {
+                throw failure(status, body);
+            }
+            Token token = parse(body, now);
+            outcome = "ok";
+            return token;
+        } catch (TokenRequestFailure failure) {
+            span.setStatus(StatusCode.ERROR, failure.getMessage());
+            throw failure;
+        } catch (RuntimeException e) {
+            // A rendering or transport problem: report the class only, never a value
+            span.setStatus(StatusCode.ERROR, e.getClass().getSimpleName());
+            throw new TokenRequestFailure(Level.WARNING,
+                    "the token request failed (" + e.getClass().getSimpleName() + ")");
+        } finally {
+            telemetry.getMetrics().recordOAuth2TokenRequest(namespace, spec.getGrant(), outcome);
+            TelemetryBootstrap.endSpan(span);
+        }
+    }
+
+    private Request buildRequest(String endpoint) {
+        String clientId = render(spec.getClientId(), "client ID");
+        String method = spec.effectiveClientAuthentication();
+        Form form = new Form();
+        form.add("grant_type", GRANT_CLIENT_CREDENTIALS);
+        if (spec.getScopes() != null && !spec.getScopes().isEmpty()) {
+            form.add("scope", String.join(" ", spec.getScopes()));
+        }
+        if (resource != null) {
+            form.add("resource", resource);
+        }
+        if (spec.getTokenRequestParameters() != null) {
+            spec.getTokenRequestParameters().forEach((name, value) ->
+                    form.add(name, render(value, "token request parameter '" + name + "'")));
+        }
+
+        Request request = new Request(Method.POST, endpoint);
+        if (ConsumedOAuth2AuthenticationSpec.CLIENT_SECRET_POST.equals(method)) {
+            form.add("client_id", clientId);
+            form.add("client_secret", render(spec.getClientSecret(), "client secret"));
+        } else {
+            // clientSecretBasic: RFC 6749 §2.3.1 form-encodes both parts before Base64
+            ChallengeResponse basic = new ChallengeResponse(ChallengeScheme.HTTP_BASIC);
+            basic.setIdentifier(formEncode(clientId));
+            basic.setSecret(formEncode(render(spec.getClientSecret(), "client secret")));
+            request.setChallengeResponse(basic);
+        }
+        request.setEntity(form.getWebRepresentation(CharacterSet.UTF_8));
+        request.getClientInfo().getAcceptedMediaTypes()
+                .add(new Preference<>(MediaType.APPLICATION_JSON));
+        return request;
+    }
+
+    private static String formEncode(String value) {
+        return URLEncoder.encode(value, StandardCharsets.UTF_8);
+    }
+
+    private String render(String template, String what) {
+        return ConsumedAuthentication.render(template, bindings,
+                namespace + " oauth2 " + what);
+    }
+
+    private static String readBody(Response response) {
+        Representation entity = response.getEntity();
+        if (entity == null) {
+            return null;
+        }
+        try {
+            if (entity.getSize() > MAX_RESPONSE_CHARS) {
+                return null;
+            }
+            String text = entity.getText();
+            return text != null && text.length() <= MAX_RESPONSE_CHARS ? text : null;
+        } catch (IOException e) {
+            return null;
+        } finally {
+            entity.release();
+        }
+    }
+
+    /** The failure of a non-2xx answer, naming the RFC 6749 error code only. */
+    private static TokenRequestFailure failure(int status, String body) {
+        if (status <= 0) {
+            return new TokenRequestFailure(Level.WARNING,
+                    "the token endpoint could not be reached");
+        }
+        if (status == 429 || status >= 500) {
+            return new TokenRequestFailure(Level.WARNING,
+                    "the token endpoint answered HTTP " + status);
+        }
+        String error = errorCode(body);
+        return new TokenRequestFailure(Level.SEVERE, "the token endpoint refused the request (HTTP "
+                + status + (error != null ? ", error " + error : "") + ")");
+    }
+
+    /** The {@code error} member of an RFC 6749 error answer, when it is a plain code. */
+    static String errorCode(String body) {
+        if (body == null || body.isBlank()) {
+            return null;
+        }
+        try {
+            JsonNode node = IkanosMappers.json().readTree(body);
+            String error = node.path("error").asString(null);
+            // Only an ASCII code (RFC 6749 §5.2), so nothing the endpoint echoes is logged
+            return error != null && error.matches("[A-Za-z0-9_.-]{1,64}") ? error : null;
+        } catch (JacksonException e) {
+            return null;
+        }
+    }
+
+    private Token parse(String body, Instant now) throws TokenRequestFailure {
+        JsonNode node;
+        try {
+            node = body == null ? null : IkanosMappers.json().readTree(body);
+        } catch (JacksonException e) {
+            node = null;
+        }
+        if (node == null || !node.isObject()) {
+            throw new TokenRequestFailure(Level.SEVERE,
+                    "the token endpoint's answer is not a JSON object");
+        }
+        String accessToken = node.path("access_token").asString(null);
+        if (accessToken == null || accessToken.isBlank()) {
+            throw new TokenRequestFailure(Level.SEVERE,
+                    "the token endpoint's answer has no access_token");
+        }
+        String tokenType = node.path("token_type").asString(null);
+        if (tokenType == null || !"bearer".equalsIgnoreCase(tokenType)) {
+            throw new TokenRequestFailure(Level.SEVERE, "the token endpoint issued a "
+                    + (tokenType == null ? "token without token_type" : "token of a type other "
+                            + "than Bearer")
+                    + ", which this adapter cannot send");
+        }
+        Long expiresIn = expiresIn(node.get("expires_in"));
+        Instant renewAt = Instant.MAX;
+        if (expiresIn != null) {
+            long margin = Math.min(spec.effectiveRefreshBeforeExpiry(), expiresIn / 2);
+            renewAt = now.plusSeconds(expiresIn - margin);
+        }
+        return new Token(accessToken, renewAt);
+    }
+
+    /** {@code expires_in} as a number or a numeric string, or {@code null}. */
+    private static Long expiresIn(JsonNode node) {
+        if (node == null || node.isNull()) {
+            return null;
+        }
+        if (node.isIntegralNumber()) {
+            long value = node.asLong();
+            return value > 0 ? value : null;
+        }
+        if (node.isString() && node.asString().matches("[0-9]{1,10}")) {
+            long value = Long.parseLong(node.asString());
+            return value > 0 ? value : null;
+        }
+        return null;
+    }
+
+    private static Logger logger() {
+        return Context.getCurrentLogger();
+    }
+
+    /** An access token and the instant from which it is renewed. */
+    private record Token(String value, Instant renewAt) {
+
+        @Override
+        public String toString() {
+            return "Token[renewAt=" + renewAt + "]";
+        }
+    }
+
+    /** Why a token request failed, with the log level of that reason. Never holds a value. */
+    private static final class TokenRequestFailure extends Exception {
+
+        private static final long serialVersionUID = 1L;
+
+        private final transient Level level;
+
+        TokenRequestFailure(Level level, String message) {
+            super(message, null, false, false);
+            this.level = level;
+        }
+    }
+
+    /** @return the token request fields this manager never lets a parameter override */
+    static List<String> reservedParameters() {
+        return List.of("grant_type", "client_id", "client_secret", "client_assertion",
+                "client_assertion_type", "scope", "refresh_token");
+    }
+}

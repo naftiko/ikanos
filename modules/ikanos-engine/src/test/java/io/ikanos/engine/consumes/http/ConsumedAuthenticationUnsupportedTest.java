@@ -41,7 +41,7 @@ class ConsumedAuthenticationUnsupportedTest {
     private static final String TARGET = "https://api.example.com/items";
 
     @Test
-    void applyShouldRefuseAnOAuth2Credential() {
+    void applyShouldRefuseTheExposedOAuth2Form() {
         OAuth2AuthenticationSpec oauth2 = new OAuth2AuthenticationSpec();
         oauth2.setType("oauth2");
         oauth2.setAuthorizationServerUri("https://auth.example.com");
@@ -50,7 +50,7 @@ class ConsumedAuthenticationUnsupportedTest {
         IllegalArgumentException e = assertThrows(IllegalArgumentException.class,
                 () -> ConsumedAuthentication.apply(oauth2, null, request, TARGET, Map.of()));
 
-        assertTrue(e.getMessage().contains("'oauth2'"), e.getMessage());
+        assertTrue(e.getMessage().contains("token manager"), e.getMessage());
         assertNull(request.getChallengeResponse());
     }
 
@@ -107,10 +107,7 @@ class ConsumedAuthenticationUnsupportedTest {
                       baseUri: "https://crm.example.com"
                       authentication:
                         type: oauth2
-                        grant: clientCredentials
-                        tokenEndpoint: "https://auth.example.com/token"
-                        clientId: "crm-client"
-                        clientSecret: "{{CRM_CLIENT_SECRET}}"
+                        authorizationServerUri: "https://auth.example.com"
                       resources:
                         items:
                           path: "/items"
@@ -122,10 +119,7 @@ class ConsumedAuthenticationUnsupportedTest {
                       endpoint: "https://billing.example.com/mcp"
                       authentication:
                         type: oauth2
-                        grant: clientCredentials
-                        tokenEndpoint: "https://auth.example.com/token"
-                        clientId: "crm-client"
-                        clientSecret: "{{CRM_CLIENT_SECRET}}"
+                        authorizationServerUri: "https://auth.example.com"
                     - namespace: erp
                       type: http
                       baseUri: "https://erp.example.com"
@@ -144,7 +138,8 @@ class ConsumedAuthenticationUnsupportedTest {
         List<String> errors = ConsumedAuthentication.findUnsupported(spec);
 
         assertEquals(2, errors.size(), errors.toString());
-        assertTrue(errors.get(0).contains("crm") && errors.get(0).contains("'oauth2'"),
+        // The exposed form of oauth2 (#842), read as a consumed one without its fields (#260)
+        assertTrue(errors.get(0).contains("crm") && errors.get(0).contains("oauth2"),
                 errors.get(0));
         assertTrue(errors.get(1).contains("billing"), errors.get(1));
     }
