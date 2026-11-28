@@ -101,7 +101,8 @@ public final class ParallelTracks {
                     // The guard of a sequence track: a single step's runs with the step.
                     if (track.getValue() instanceof OperationStepSequenceSpec sequence
                             && !StepGuard.holds(name, sequence.getOnlyIf(),
-                                    StepGuard.parametersOf(trackRun))) {
+                                    StepGuard.parametersOf(trackRun),
+                                    nodeRunner.guardEvaluationLimit())) {
                         TelemetryBootstrap.get().recordStepSkipped(stepIndex, name);
                         return trackRun;
                     }

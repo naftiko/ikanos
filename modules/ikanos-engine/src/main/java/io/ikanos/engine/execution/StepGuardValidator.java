@@ -187,7 +187,8 @@ public final class StepGuardValidator {
      * @param inTrack whether the list is, or is inside, a track of a parallel step
      */
     private static void visit(Map<String, OperationStepSpec> steps, Set<String> visible,
-            Set<String> outcomes, String where, int depth, Set<String> siblings, boolean inTrack, Findings findings) {
+            Set<String> outcomes, String where, int depth, Set<String> siblings, boolean inTrack,
+            Findings findings) {
         List<String> errors = findings.errors();
         List<String> warnings = findings.warnings();
         String endedBy = null;
@@ -232,7 +233,8 @@ public final class StepGuardValidator {
                                 + " under its name. Rename one.");
                     }
                 }
-                visitTracks(parallel, steps.keySet(), visible, outcomes, where, depth, findings);
+                visitTracks(parallel, steps.keySet(), visible, outcomes, where, depth, siblings,
+                        findings);
             }
             if (step instanceof OperationStepEndSpec && step.getOnlyIf() == null) {
                 endedBy = step.getName();
@@ -246,7 +248,7 @@ public final class StepGuardValidator {
 
     private static void visitTracks(OperationStepParallelSpec parallel, Set<String> stepNames,
             Set<String> visible, Set<String> outcomes, String where, int depth,
-            Findings findings) {
+            Set<String> siblings, Findings findings) {
         Map<String, OperationStepSpec> tracks = parallel.getTracks();
         String inner = where + ", parallel step '" + parallel.getName() + "'";
         for (Map.Entry<String, OperationStepSpec> track : tracks.entrySet()) {
@@ -258,6 +260,8 @@ public final class StepGuardValidator {
             }
             Set<String> others = new HashSet<>(tracks.keySet());
             others.remove(name);
+            // A group nested in a track runs while the tracks of the enclosing group do
+            others.addAll(siblings);
             Set<String> trackVisible = new HashSet<>(visible);
             Set<String> trackOutcomes = new HashSet<>(outcomes);
             // One level per parallel step: a sequence track is the track's body, not a level
@@ -270,8 +274,8 @@ public final class StepGuardValidator {
             if (track.getValue() instanceof OperationStepSequenceSpec sequence) {
                 // The sequence's own guard, evaluated before its steps run
                 checkGuards(sequence, trackVisible, trackOutcomes, inner, others, findings);
-                visit(sequence.getSteps(), trackVisible, trackOutcomes, inner + ", track '" + name + "'",
-                        trackDepth, others, true, findings);
+                visit(sequence.getSteps(), trackVisible, trackOutcomes,
+                        inner + ", track '" + name + "'", trackDepth, others, true, findings);
             } else {
                 Map<String, OperationStepSpec> one = new java.util.LinkedHashMap<>();
                 one.put(name, track.getValue());
@@ -279,9 +283,13 @@ public final class StepGuardValidator {
             }
         }
         // The steps after the group read each track under its name.
-        tracks.keySet().forEach(name -> {
+        tracks.forEach((name, track) -> {
             addName(visible, name);
-            addName(outcomes, name);
+            // A track's outcome is that of its last call step that ran: none without one
+            if (ParallelTracks.stepsOf(name, track).values().stream()
+                    .anyMatch(OperationStepCallSpec.class::isInstance)) {
+                addName(outcomes, name);
+            }
         });
     }
 
@@ -356,12 +364,17 @@ public final class StepGuardValidator {
             collectStrings(call.getWith(), values);
         } else if (step instanceof io.ikanos.spec.scripting.OperationStepScriptSpec script) {
             collectStrings(script.getWith(), values);
-        } else if (step instanceof io.ikanos.spec.util.OperationStepLookupSpec lookup) {
-            collectStrings(lookup.getIndex(), values);
+        }
+        // A lookup's index names a step output as its whole value; a bare 'with' value is a
+        // literal
+        String index = step instanceof io.ikanos.spec.util.OperationStepLookupSpec lookup
+                ? lookup.getIndex() : null;
+        if (step instanceof io.ikanos.spec.util.OperationStepLookupSpec lookup) {
             collectStrings(lookup.getLookupValue(), values);
         }
         for (String sibling : siblings) {
-            if (values.stream().anyMatch(value -> readsValue(value, sibling))) {
+            if ((index != null && (index.strip().equals(sibling) || readsValue(index, sibling)))
+                    || values.stream().anyMatch(value -> readsValue(value, sibling))) {
                 findings.errors().add("Step '" + step.getName() + "' in " + where
                         + " reads track '" + sibling + "', which runs at the same time: a track"
                         + " sees only the steps before its parallel step.");
@@ -381,12 +394,11 @@ public final class StepGuardValidator {
 
     /**
      * Whether a value reads {@code name}: as a template, as a qualified name
-     * ({@code namespace.name}, {@code namespace.name.field}), as a JSONPath ({@code $.name}) or
-     * as the whole value (a lookup's {@code index}).
+     * ({@code namespace.name}, {@code namespace.name.field}) or as a JSONPath ({@code $.name}).
      */
     static boolean readsValue(String value, String name) {
         String quoted = Pattern.quote(name);
-        return readsName(value, name) || value.strip().equals(name)
+        return readsName(value, name)
                 || Pattern.compile("^\\s*[A-Za-z0-9_-]+\\." + quoted + "(\\.|\\[|\\s*$)")
                         .matcher(value).find()
                 || Pattern.compile("^\\s*\\$\\." + quoted + "(\\.|\\[|\\s*$)").matcher(value)

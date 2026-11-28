@@ -319,9 +319,19 @@ public class OperationStepExecutor {
 
         // The steps compile to an execution tree, walked by the Interpreter: the same path every
         // flow and exposed operation takes, whatever its durability mode.
+        Executions.runSteps(ExecutionTree.compile(steps, registry), run,
+                nodeRunner(namespace, registry));
+        return new StepExecutionResult(run.lastResult(), run.stepContext());
+    }
+
+    /**
+     * The runner of the steps of a unit, and of the tracks of its parallel steps: each guard is
+     * bounded by the capability's {@code management.guards.evaluationLimit}.
+     */
+    NodeRunner nodeRunner(String namespace, StepHandlerRegistry registry) {
         long guardLimit = capability != null ? capability.getGuardEvaluationLimit()
                 : GuardManagementSpec.DEFAULT_EVALUATION_LIMIT;
-        Executions.runSteps(ExecutionTree.compile(steps, registry), run, new NodeRunner() {
+        return new NodeRunner() {
             @Override
             public Object run(StepNode node, StepRun current) {
                 return runStep(node, current, namespace, registry);
@@ -331,8 +341,7 @@ public class OperationStepExecutor {
             public long guardEvaluationLimit() {
                 return guardLimit;
             }
-        });
-        return new StepExecutionResult(run.lastResult(), run.stepContext());
+        };
     }
 
     /**
@@ -601,8 +610,7 @@ public class OperationStepExecutor {
             case OperationStepParallelSpec parallelStep -> {
                 // Each track runs its steps through this same method, on a thread of its own.
                 return ParallelTracks.run(parallelStep, stepIndex, run, registry,
-                        (trackNode, trackRun) -> runStep(trackNode, trackRun, namespace,
-                                registry));
+                        nodeRunner(namespace, registry));
             }
             default -> {
                 // Ignore unsupported step types
