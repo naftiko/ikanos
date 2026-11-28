@@ -17,7 +17,10 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
+import java.io.File;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
@@ -26,14 +29,16 @@ import org.junit.jupiter.api.Test;
 import org.restlet.Request;
 import org.restlet.data.MediaType;
 import org.restlet.data.Method;
+import io.ikanos.Capability;
 import io.ikanos.spec.exposes.rest.RestServerSpec;
 import io.ikanos.spec.scripting.OperationStepScriptSpec;
 import io.ikanos.spec.util.OperationStepCallSpec;
+import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.node.JsonNodeFactory;
 
 /**
- * Unit tests for {@link OperationStepExecutor#mergeWithParameters(Map, Map, String)} and
- * {@code resolveHandlerWith}.
+ * Unit tests for {@link OperationStepExecutor}: {@code mergeWithParameters}, {@code resolveHandlerWith},
+ * and script steps run without a scripting spec.
  */
 public class OperationStepExecutorTest {
 
@@ -294,5 +299,70 @@ public class OperationStepExecutorTest {
         OperationStepCallSpec step = new OperationStepCallSpec("get-ship", "registry.get-ship");
 
         assertNull(OperationStepExecutor.resolveHandlerWith(step, new HashMap<>(), null, null));
+    }
+
+    // ── Script steps without management.scripting (#1148) ──────────────────
+
+    private static String scriptsLocationUri() {
+        String uri = new File("src/test/resources/scripts").toURI().toString();
+        return uri.startsWith("file:///") ? uri : uri.replace("file:/", "file:///");
+    }
+
+    private static Capability capabilityWithoutControlPort() {
+        Capability capability = Capability.builder()
+                .loadFromClasspath("/embedding/embedding-capability.yaml")
+                .build();
+        assertNull(capability.getScriptingSpec(),
+                "the fixture must not declare management.scripting");
+        return capability;
+    }
+
+    @Test
+    void scriptStepShouldRunWhenNoControlPortDeclaresScripting() {
+        OperationStepExecutor executor = new OperationStepExecutor(capabilityWithoutControlPort());
+        OperationStepScriptSpec step = new OperationStepScriptSpec(
+                "transform", "javascript", scriptsLocationUri(), "simple-transform.js");
+
+        OperationStepExecutor.StepExecutionResult result =
+                executor.executeSteps(Map.of(step.getName(), step), new HashMap<>());
+
+        JsonNode output = result.stepContext.getStepOutput("transform");
+        assertNotNull(output);
+        assertEquals("hello", output.get("greeting").asString());
+        assertEquals(42, output.get("count").asInt());
+    }
+
+    @Test
+    void scriptStepShouldRunWhenExecutorHasNoCapability() {
+        OperationStepExecutor executor = new OperationStepExecutor(null);
+        OperationStepScriptSpec step = new OperationStepScriptSpec(
+                "transform", "javascript", scriptsLocationUri(), "simple-transform.js");
+
+        OperationStepExecutor.StepExecutionResult result =
+                executor.executeSteps(Map.of(step.getName(), step), new HashMap<>());
+
+        assertEquals("hello", result.stepContext.getStepOutput("transform")
+                .get("greeting").asString());
+    }
+
+    @Test
+    void scriptStepShouldApplyTheDefaultStatementLimitWhenNoControlPortDeclaresScripting() {
+        OperationStepExecutor executor = new OperationStepExecutor(capabilityWithoutControlPort());
+        OperationStepScriptSpec step = new OperationStepScriptSpec(
+                "loop", "javascript", scriptsLocationUri(), "infinite-loop.js");
+
+        RuntimeException error = assertThrows(RuntimeException.class,
+                () -> executor.executeSteps(Map.of(step.getName(), step), new HashMap<>()));
+
+        assertTrue(messages(error).contains("exceeded the statement limit (100000)"),
+                "the step fails on the default statement limit: " + messages(error));
+    }
+
+    private static String messages(Throwable error) {
+        StringBuilder messages = new StringBuilder();
+        for (Throwable cause = error; cause != null; cause = cause.getCause()) {
+            messages.append(cause.getMessage()).append(" | ");
+        }
+        return messages.toString();
     }
 }
