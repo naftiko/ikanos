@@ -14,7 +14,6 @@
 package io.ikanos.engine.util;
 
 import java.io.IOException;
-import java.net.URI;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.Paths;
@@ -47,18 +46,14 @@ public final class SafePathResolver {
      */
     public static Path resolveAndValidate(String locationUri, String file) {
         try {
-            URI uri;
+            Path root;
             try {
-                uri = URI.create(locationUri);
-            } catch (IllegalArgumentException e) {
+                // An absolute file:/// URI, or file:///./<path> relative to the working directory
+                root = FileLocations.toPath(locationUri).normalize().toAbsolutePath();
+            } catch (IllegalArgumentException | java.nio.file.FileSystemNotFoundException e) {
                 throw new SecurityException(
-                        "Invalid location URI: " + locationUri, e);
+                        "Location URI must be a valid file:/// URI: " + locationUri, e);
             }
-            if (!"file".equals(uri.getScheme())) {
-                throw new SecurityException(
-                        "Location URI must use the file:/// scheme: " + locationUri);
-            }
-            Path root = Paths.get(uri).normalize().toAbsolutePath();
 
             // When the root directory exists, canonicalize via toRealPath() for symlink
             // protection. When it does not exist (e.g. skill location not yet provisioned),

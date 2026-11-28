@@ -14,17 +14,16 @@
 package io.ikanos.engine.exposes.mcp;
 
 import java.io.IOException;
-import java.net.URI;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
-import java.nio.file.Paths;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
+import io.ikanos.engine.util.FileLocations;
 import io.ikanos.spec.exposes.mcp.McpPromptMessageSpec;
 import io.ikanos.spec.exposes.mcp.McpServerPromptSpec;
 
@@ -119,7 +118,8 @@ public class PromptHandler {
 
     private List<RenderedMessage> renderFileBased(McpServerPromptSpec spec,
             Map<String, String> args) throws IOException {
-        Path file = Paths.get(URI.create(spec.getLocation()));
+        // An absolute file:/// URI, or file:///./<path> relative to the working directory
+        Path file = FileLocations.toPath(spec.getLocation());
         if (!Files.isRegularFile(file)) {
             throw new IOException(
                     "Prompt file not found for '" + spec.getName() + "': " + spec.getLocation());
