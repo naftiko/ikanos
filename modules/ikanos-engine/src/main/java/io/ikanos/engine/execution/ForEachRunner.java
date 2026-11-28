@@ -92,7 +92,13 @@ public final class ForEachRunner {
                 String position = "item-" + i;
                 StepRun itemRun = new StepRun(parameters);
                 StepOutcomes.inherit(itemRun.runtimeParameters(), parameters);
-                outputs.forEach(itemRun.stepContext()::storeStepOutput);
+                // Not an earlier step named like the item: the item replaces it for every reader
+                // (guards, templates, scripts, handlers, JSONPath), not for some only
+                outputs.forEach((name, output) -> {
+                    if (!name.equals(itemName) && !name.replace('-', '_').equals(itemName)) {
+                        itemRun.stepContext().storeStepOutput(name, output);
+                    }
+                });
                 // Under its name only: a guard reads a dashed name in snake case through
                 // StepGuard.lookup, so no alias is stored that an inner item could not replace.
                 itemRun.runtimeParameters().put(itemName, items.get(i));
