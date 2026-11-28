@@ -16,18 +16,23 @@ package io.ikanos.engine.step;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.util.HashMap;
 import java.util.LinkedHashMap;
+import java.util.List;
 import java.util.Map;
 import java.util.concurrent.atomic.AtomicReference;
 import org.junit.jupiter.api.Test;
 import io.ikanos.Capability;
 import io.ikanos.engine.util.OperationStepExecutor;
 import io.ikanos.spec.scripting.OperationStepScriptSpec;
+import io.ikanos.spec.util.IkanosMappers;
 import io.ikanos.spec.util.OperationStepCallSpec;
+import io.ikanos.spec.util.OperationStepLookupSpec;
 import io.ikanos.spec.util.OperationStepSpec;
+import tools.jackson.databind.node.ArrayNode;
 import tools.jackson.databind.node.StringNode;
 
 /**
@@ -147,5 +152,58 @@ class StepHandlerWithValuesTest {
         executor.executeSteps(Map.of(step.getName(), step), new HashMap<>());
 
         assertTrue(seen.get().withValues().isEmpty());
+    }
+
+    @Test
+    void callStepHandlerShouldNotReceiveWithKeyWhoseValueIsAbsent() {
+        AtomicReference<StepHandlerContext> seen = new AtomicReference<>();
+        OperationStepExecutor executor = new OperationStepExecutor(
+                capabilityWithHandlers("get-ship", seen, null, null));
+        OperationStepCallSpec step = new OperationStepCallSpec("get-ship", "registry.get-ship",
+                Map.of("imo", "{{missing}}"));
+        Map<String, Object> params = new HashMap<>(Map.of("imo", "IMO-9321483"));
+
+        executor.executeSteps(Map.of(step.getName(), step), params);
+
+        assertFalse(seen.get().withValues().containsKey("imo"));
+        assertNull(seen.get().inputParameter("imo"),
+                "the absent value removes the key, as for the call step's request");
+    }
+
+    @Test
+    void scriptStepHandlerShouldResolveWithValuesFromLookupOutputs() {
+        AtomicReference<StepHandlerContext> seen = new AtomicReference<>();
+        ArrayNode ports = IkanosMappers.json().createArrayNode();
+        ports.addObject().put("name", "Oslo").put("code", "NOOSL");
+        ports.addObject().put("name", "Rotterdam").put("code", "NLRTM");
+        Capability capability = Capability.builder()
+                .loadFromClasspath("/embedding/embedding-capability.yaml")
+                .stepHandler("listPorts", ctx -> ports)
+                .stepHandler("estimate", ctx -> {
+                    seen.set(ctx);
+                    return StringNode.valueOf("handled");
+                })
+                .build();
+        OperationStepExecutor executor = new OperationStepExecutor(capability);
+        OperationStepCallSpec listPorts =
+                new OperationStepCallSpec("listPorts", "registry.list-ports");
+        OperationStepLookupSpec findPort = new OperationStepLookupSpec("findPort", "listPorts",
+                "name", "{{port_name}}", List.of("code"));
+        OperationStepScriptSpec estimate = new OperationStepScriptSpec("estimate", "javascript",
+                "file:///app/scripts", "estimate.js", null, Map.of("port", "{{findPort.code}}"));
+        LinkedHashMap<String, OperationStepSpec> steps = new LinkedHashMap<>();
+        steps.put(listPorts.getName(), listPorts);
+        steps.put(findPort.getName(), findPort);
+        steps.put(estimate.getName(), estimate);
+        Map<String, Object> params = new HashMap<>(Map.of("port_name", "Rotterdam"));
+
+        executor.executeSteps(steps, params);
+
+        assertNotNull(seen.get());
+        assertEquals(Map.of("port", "NLRTM"), seen.get().withValues());
+        assertEquals("NLRTM", seen.get().inputParameter("port"));
+        assertFalse(seen.get().inputParameters().containsKey("findPort"),
+                "a lookup output is only in stepOutputs()");
+        assertNotNull(seen.get().stepOutput("findPort"));
     }
 }

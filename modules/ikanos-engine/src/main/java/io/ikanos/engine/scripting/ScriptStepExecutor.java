@@ -496,15 +496,27 @@ public class ScriptStepExecutor {
             bindings.putAll(runtimeParameters);
         }
 
-        // Add step outputs (converted to plain Java objects)
-        if (stepContext != null) {
-            for (Map.Entry<String, JsonNode> entry : stepContext.getAllStepOutputs().entrySet()) {
-                bindings.put(entry.getKey(), mapper.convertValue(entry.getValue(), Object.class));
-            }
-        }
-
+        putStepOutputs(bindings, stepContext);
         applyWith(with, bindings);
         return bindings;
+    }
+
+    /**
+     * Binds the output of every earlier step, lookups included, by step name, converted to plain
+     * Java objects.
+     *
+     * @param bindings    the values to write into
+     * @param stepContext the execution context holding the step outputs; may be null (no-op)
+     */
+    public static void putStepOutputs(Map<String, Object> bindings,
+            StepExecutionContext stepContext) {
+        if (stepContext == null) {
+            return;
+        }
+        ObjectMapper json = IkanosMappers.json();
+        for (Map.Entry<String, JsonNode> entry : stepContext.getAllStepOutputs().entrySet()) {
+            bindings.put(entry.getKey(), json.convertValue(entry.getValue(), Object.class));
+        }
     }
 
     /**
