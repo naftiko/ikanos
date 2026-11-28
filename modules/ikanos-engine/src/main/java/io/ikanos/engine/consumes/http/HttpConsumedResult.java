@@ -14,14 +14,17 @@
 package io.ikanos.engine.consumes.http;
 
 import java.io.ByteArrayOutputStream;
+import java.io.FilterInputStream;
 import java.io.IOException;
 import java.io.InputStream;
 import org.restlet.Request;
 import org.restlet.Response;
+import org.restlet.data.Encoding;
 import org.restlet.data.Header;
 import org.restlet.data.MediaType;
 import org.restlet.data.Status;
 import org.restlet.representation.EmptyRepresentation;
+import org.restlet.representation.InputRepresentation;
 import org.restlet.representation.Representation;
 import org.restlet.representation.StringRepresentation;
 import org.restlet.util.Series;
@@ -65,6 +68,7 @@ public class HttpConsumedResult implements ConsumedResult, RestletBackedResult {
     private JsonNode document;
     private boolean documentRead;
     private byte[] bytes;
+    private boolean streamed;
 
     /**
      * @param operationSpec the consumed operation, or {@code null} when none is bound
@@ -337,6 +341,107 @@ public class HttpConsumedResult implements ConsumedResult, RestletBackedResult {
     @Override
     public Representation restletEntity() {
         return entity();
+    }
+
+    @Override
+    public Representation restletStream(long maxBytes) throws IOException {
+        if (streamed || bytes != null || textRead || documentRead) {
+            return null;
+        }
+        Representation entity = entity();
+        if (entity == null || entity.isEmpty() || !entity.isAvailable()) {
+            return null;
+        }
+        // Fail fast when the upstream advertises a size beyond the cap, before anything is sent
+        long advertised = advertisedSize(entity);
+        if (advertised > maxBytes) {
+            throw new BinarySizeExceededException(advertised, maxBytes);
+        }
+        InputStream in = entity.getStream();
+        if (in == null) {
+            return null;
+        }
+        streamed = true;
+        InputRepresentation out = new InputRepresentation(new CappedInputStream(in, maxBytes),
+                entity.getMediaType());
+        out.setSize(advertised);
+        return out;
+    }
+
+    /**
+     * The size the upstream advertises for {@code entity}: the entity's, else its
+     * {@code Content-Length}, which the HTTP client leaves out of the entity; unknown when the
+     * body is content-encoded, since the length then counts the encoded bytes.
+     */
+    private long advertisedSize(Representation entity) {
+        if (entity.getEncodings().stream().anyMatch(e -> !Encoding.IDENTITY.equals(e))) {
+            return Representation.UNKNOWN_SIZE;
+        }
+        if (entity.getSize() >= 0) {
+            return entity.getSize();
+        }
+        String length = header("Content-Length");
+        if (length != null) {
+            try {
+                long size = Long.parseLong(length.trim());
+                if (size >= 0) {
+                    return size;
+                }
+            } catch (NumberFormatException e) {
+                // Left unknown, as for a chunked body
+            }
+        }
+        return Representation.UNKNOWN_SIZE;
+    }
+
+    /**
+     * A stream that fails once more than {@code maxBytes} were read from it: an upstream that
+     * sends more than it advertised, or advertises nothing, cannot get past the cap while its body
+     * is streamed on.
+     */
+    static final class CappedInputStream extends FilterInputStream {
+
+        private final long maxBytes;
+        private long total;
+
+        CappedInputStream(InputStream in, long maxBytes) {
+            super(in);
+            this.maxBytes = maxBytes;
+        }
+
+        @Override
+        public int read() throws IOException {
+            int b = super.read();
+            if (b >= 0) {
+                count(1);
+            }
+            return b;
+        }
+
+        @Override
+        public int read(byte[] buffer, int offset, int length) throws IOException {
+            int read = super.read(buffer, offset, length);
+            if (read > 0) {
+                count(read);
+            }
+            return read;
+        }
+
+        @Override
+        public long skip(long n) throws IOException {
+            long skipped = super.skip(n);
+            if (skipped > 0) {
+                count(skipped);
+            }
+            return skipped;
+        }
+
+        private void count(long read) throws BinarySizeExceededException {
+            total += read;
+            if (total > maxBytes) {
+                throw new BinarySizeExceededException(total, maxBytes);
+            }
+        }
     }
 
     @Override

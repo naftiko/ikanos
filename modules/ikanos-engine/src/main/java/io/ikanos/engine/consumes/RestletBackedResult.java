@@ -13,6 +13,7 @@
  */
 package io.ikanos.engine.consumes;
 
+import java.io.IOException;
 import org.restlet.data.Status;
 import org.restlet.representation.Representation;
 
@@ -32,4 +33,20 @@ public interface RestletBackedResult {
 
     /** @return the upstream status as received; may be {@code null} */
     Status restletStatus();
+
+    /**
+     * The body as a representation that streams it from the upstream as it is sent, without
+     * buffering it (#1206), or {@code null} when it cannot: the body is absent, or was already read
+     * (by a step, a mapping or the journal). Reading past {@code maxBytes} fails with a
+     * {@link io.ikanos.engine.util.OperationStepExecutor.BinarySizeExceededException}, which
+     * aborts the answer once it is under way. Once streamed, the body cannot be read again.
+     *
+     * @param maxBytes the cap in bytes
+     * @throws io.ikanos.engine.util.OperationStepExecutor.BinarySizeExceededException when the
+     *         upstream advertises a size above {@code maxBytes}, before anything is read
+     * @throws IOException if the body cannot be opened
+     */
+    default Representation restletStream(long maxBytes) throws IOException {
+        return null;
+    }
 }

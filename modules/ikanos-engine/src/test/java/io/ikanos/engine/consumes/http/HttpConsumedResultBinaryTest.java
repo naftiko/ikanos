@@ -257,4 +257,59 @@ public class HttpConsumedResultBinaryTest {
 
         assertNull(result.document());
     }
+
+    @Test
+    public void restletStreamShouldStreamTheExactBytesWithTheAdvertisedSize() throws Exception {
+        Response response = new Response(new Request());
+        response.setEntity(new ByteArrayRepresentation(PNG_MAGIC, MediaType.IMAGE_PNG,
+                PNG_MAGIC.length));
+        HttpConsumedResult result = resultWith(op("binary", null), response);
+
+        org.restlet.representation.Representation streamed = result.restletStream(1024);
+
+        assertEquals(PNG_MAGIC.length, streamed.getSize());
+        assertArrayEquals(PNG_MAGIC, streamed.getStream().readAllBytes());
+    }
+
+    @Test
+    public void restletStreamShouldBeOfferedOnce() throws Exception {
+        HttpConsumedResult result = resultWith(PNG_MAGIC, MediaType.IMAGE_PNG, "binary", null);
+
+        result.restletStream(1024);
+
+        assertNull(result.restletStream(1024), "A streamed body cannot be streamed again");
+    }
+
+    @Test
+    public void restletStreamShouldNotBeOfferedOnceTheBodyWasRead() throws Exception {
+        HttpConsumedResult result = resultWith(PNG_MAGIC, MediaType.IMAGE_PNG, "binary", null);
+
+        result.bytes(1024);
+
+        assertNull(result.restletStream(1024), "A body already read is buffered instead");
+    }
+
+    @Test
+    public void restletStreamShouldRefuseAnAdvertisedSizeAboveTheCap() {
+        byte[] payload = new byte[64];
+        Response response = new Response(new Request());
+        response.setEntity(new ByteArrayRepresentation(payload, 0, payload.length,
+                MediaType.APPLICATION_PDF, 5000L));
+        HttpConsumedResult result = resultWith(op("binary", null), response);
+
+        assertThrows(BinarySizeExceededException.class, () -> result.restletStream(1024));
+    }
+
+    @Test
+    public void restletStreamShouldFailOncePastTheCap() throws Exception {
+        Response response = new Response(new Request());
+        // Advertises nothing: the cap is only enforced while reading
+        response.setEntity(new org.restlet.representation.InputRepresentation(
+                new java.io.ByteArrayInputStream(new byte[2048]), MediaType.IMAGE_JPEG));
+        HttpConsumedResult result = resultWith(op("binary", null), response);
+
+        java.io.InputStream in = result.restletStream(1024).getStream();
+
+        assertThrows(BinarySizeExceededException.class, in::readAllBytes);
+    }
 }

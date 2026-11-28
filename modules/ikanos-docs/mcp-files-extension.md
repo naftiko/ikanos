@@ -437,7 +437,22 @@ Design choices:
 
 - **`303`, not `307` or `302`.** `303` tells the client to `GET` the `Location`, whatever the method of the operation. That is the right method for a presigned download URL, also for a `POST` that creates an export.
 - **`url` only.** A redirect carries a location and nothing else. `size`, `mimeType` and `name` describe an MCP target for the model and the client; over REST, the storage sends its own `Content-Length`, `Content-Type` and `Content-Disposition`. `expiresAt` stays out for the same reason: a client follows the redirect it was just given, so no later use of the URL is left for an expiry to bound, and the storage refuses an expired URL itself. The `RestOperationDownload` description says so, so that nobody adds `size` or the others back.
-- **No hosted links over REST.** MCP hosts links to keep bytes out of the model's context. A REST client has no such context: what it needs is for large bodies not to be buffered, which is the streaming half of #1206.
+- **No hosted links over REST.** MCP hosts links to keep bytes out of the model's context. A REST client has no such context: what it needs is for large bodies not to be buffered, which §4.8 does.
+
+### 4.8 Over REST: streaming binary answers
+
+[#1206](https://github.com/naftiko/ikanos/issues/1206). A REST operation whose consumed operation declares `outputRawFormat: binary` used to read the upstream body whole, up to `maxBinarySize`, before answering. It now streams it on as it arrives, so a large file never sits in the heap, and the client gets its first bytes before the upstream sent its last.
+
+- **When it streams.** `ResourceRestlet.sendBinaryResponse` asks the result for a stream (`RestletBackedResult.restletStream`). An HTTP result gives one when nothing has read its body yet: a `call` operation, a `steps` operation whose last step's body no mapping read, or a `ref` flow that passes its call's result on. A body already read (by a step or a mapping), or a result of another protocol, is buffered as before, and so is any answer in a round of input requests, which reads the answer back and refuses a binary one (`runForRounds`). A durable task refuses a binary call step altogether: `Executions.runJournaledNode` fails a call step whose body is not JSON ("a durable task cannot journal"), so a flow that streams a binary body cannot run as a durable task.
+- **The cap still holds.** An upstream that advertises a `Content-Length` above `maxBinarySize` gets `500` before anything is sent, as before. One that sends more than the cap without advertising it, such as a chunked body, is cut off once the cap is passed (`HttpConsumedResult.CappedInputStream`): the answer has started by then, so the client sees a `200` status line and an aborted transfer, never a `500` and never a body cut at the cap that ends cleanly. This changes what such a client saw before the streaming commit, a `500` with an error body (§14).
+- **Headers.** `Content-Type` follows the same precedence as buffered answers (§4.3.1 of the binary-content blueprint). `Content-Length` is the upstream's when it advertises one (read from the header, which Restlet's client leaves out of the entity) and the body is not content-encoded; otherwise the answer is chunked. A buffered answer now carries its `Content-Length` too: Restlet's `ByteArrayRepresentation(bytes, type)` left it unknown, so these answers used to be chunked.
+- **A known limit: the stream outlives the request's bookkeeping.** In Restlet 3.0.0-m2, `Response.commit()` is a no-op and `NettyServerHelper.handle` writes the response only after the filter chain returns, so the span, the request metric (recorded as `200`) and the `maxRequestsInProgress` permit (released in `RequestsInProgressFilter`'s `finally`) all end before any byte is streamed. A cut stream shows only as a Restlet `SEVERE` log, and slow-reading clients each hold an upstream connection without being counted. Holding the permit until the body is written is left out for now; the `maxRequestsInProgress` description says so.
+- **Unchanged.** MCP binary results are still read whole: they go inline as base64, or into a hosted download link (§4.5), and both need the bytes. `forward` already passed bodies through.
+
+Design choices:
+
+- **On `RestletBackedResult`, not `ConsumedResult`.** Only a result whose body is a Restlet representation can hand it on unread. A protocol-neutral method would have no other implementation.
+- **Abort past the cap, don't truncate quietly.** Once headers are sent, the only honest signal left is a broken transfer: a body cut at the cap and ended cleanly would look complete.
 
 ---
 
@@ -1227,7 +1242,7 @@ Each phase ships unit tests and an integration test that boots the adapter on a 
 - **A Shipyard page for the files extension.** Thomas asked, on [#1186](https://github.com/naftiko/ikanos/pull/1186), for one specification page for the experimental extension once #1044 landed, covering `files:`, `download:` and the limits of hosted links (replicas, memory, authentication). It is in review as [naftiko/shipyard#424](https://github.com/naftiko/shipyard/pull/424), to merge once this stack ships.
 - **Spooling.** If quotas above a few hundred MiB per adapter become common, a disk-backed `UploadStore` could replace the memory one.
 - **Uploads and elicitation together.** A tool cannot do both: an upload `requestState` would have to carry answers, and a later `input_required` the upload confirmations.
-- **Binary responses over REST are buffered.** A REST operation reads a binary upstream body whole, up to `maxBinarySize`, before it answers. Streaming it is the second half of [#1206](https://github.com/naftiko/ikanos/issues/1206); the first, redirects to pass-through URLs, is in [§4.7](#47-over-rest-redirects). Out-of-band uploads over REST stay a pattern ([§6.7](#67-over-rest-two-operations)).
+- **Some binary REST answers are still buffered.** A body that a step or a mapping already read is buffered up to `maxBinarySize` before the answer, and a durable task refuses a binary call step ([§4.8](#48-over-rest-streaming-binary-answers)); so are MCP binary results, which go inline or into a hosted link. Out-of-band uploads over REST stay a pattern ([§6.7](#67-over-rest-two-operations)).
 - **`form` and `POST` targets.** Not issued; a storage API that takes only multipart cannot be a presigned target yet.
 - **Client side.** The MCP client adapter (binary content, [#781](https://github.com/naftiko/ikanos/issues/781), phase 3) should consume the same extension when it calls upstream MCP servers.
 
@@ -1279,7 +1294,8 @@ Suggestion: keep the server-side list optional and recommended, make the host-si
 | MCP adapters without `files` | No change: the extension is not advertised, results are as before, and no new route answers |
 | Tools without file inputs or `download` | No change, also on adapters with `files`, except that `server/discover` advertises the extension |
 | REST operations whose flow takes no file | No change: the body is read as JSON as before |
-| REST operations without `download` | No change |
+| REST operations without `download` | No change, except for binary answers (§4.8) |
+| Binary REST answers | Streamed when the upstream body was not read yet. An upstream that sends more than `maxBinarySize` without advertising its size now gets an aborted transfer instead of a `500`; one that advertises it still gets the `500`. Buffered answers now carry `Content-Length` |
 | Binary results on adapters with `files` | Inline for clients that do not declare `download`, for tasks and for the `call-tool` meta-tool |
 | `resources/read` | No change |
 | Schema | Additive: `files`, `download`, `type: file` with `accept` and `maxSize`, `upload` on flows, the `binary` body, the `HEAD` method on consumed operations, and the `IsoDuration` definition (now also used by `durability.retention`) |

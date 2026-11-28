@@ -706,9 +706,10 @@ public class ResourceRestlet extends Restlet {
 
     void sendResponse(RestServerOperationSpec serverOp, Response response,
             ConsumedResult found) {
-        // Binary path: the consumed operation declared `outputRawFormat: binary`. Buffer the raw
-        // bytes with the size cap, return them with the resolved Content-Type, and skip output
-        // mappings (they are nonsensical for raw bytes). See capability-binary-content.md §7.5.
+        // Binary path: the consumed operation declared `outputRawFormat: binary`. Stream (or
+        // buffer) the raw bytes under the size cap, return them with the resolved Content-Type,
+        // and skip output mappings (they are nonsensical for raw bytes). See
+        // capability-binary-content.md §7.5 and #1206.
         if (found.operation().isBinary() && sendBinaryResponse(serverOp, response, found)) {
             return;
         }
@@ -767,12 +768,15 @@ public class ResourceRestlet extends Restlet {
     }
 
     /**
-     * Return a buffered binary entity for a REST operation whose consumed operation declares
-     * {@code outputRawFormat: binary} (§7.5).
+     * Return the binary entity of a REST operation whose consumed operation declares
+     * {@code outputRawFormat: binary} (§7.5). An upstream body that nothing read yet is streamed
+     * on as it arrives (#1206, {@link RestletBackedResult#restletStream}); one already read, such
+     * as the result of a flow, is buffered.
      *
      * <p>The size cap is the per-operation {@code maxBinarySize} when declared, otherwise the REST
      * adapter-level {@code maxBinarySize} ({@code exposes.<name>.maxBinarySize}), otherwise the
-     * engine default (§4.7). The {@code Content-Type} follows the precedence in §4.3.1: a declared
+     * engine default (§4.7): an advertised size above it is a {@code 500} before anything is
+     * sent, and a streamed body that grows past it aborts the answer. The {@code Content-Type} follows the precedence in §4.3.1: a declared
      * {@code outputMediaType} on the consumed operation wins (resolved inside
      * {@link ConsumedResult#mediaType()}); otherwise the REST
      * response contract's declared binary media type is used; otherwise the resolved upstream type;
@@ -785,10 +789,17 @@ public class ResourceRestlet extends Restlet {
     private boolean sendBinaryResponse(RestServerOperationSpec serverOp, Response response,
             ConsumedResult found) {
         try {
-            byte[] bytes = found.bytes(
-                    found.operation().maxBinaryBytes(serverSpec.getMaxBinarySize()));
-            if (bytes == null) {
-                return false;
+            long maxBytes = found.operation().maxBinaryBytes(serverSpec.getMaxBinarySize());
+            // Stream an upstream body not read yet, without buffering it (#1206); a body already
+            // read, or a result that cannot stream, is buffered under the same cap
+            Representation streamed = found instanceof RestletBackedResult restlet
+                    ? restlet.restletStream(maxBytes) : null;
+            byte[] bytes = null;
+            if (streamed == null) {
+                bytes = found.bytes(maxBytes);
+                if (bytes == null) {
+                    return false;
+                }
             }
 
             if (serverOp.getOutputParameters() != null
@@ -799,21 +810,14 @@ public class ResourceRestlet extends Restlet {
                                 + "': response is binary (" + found.mediaType() + ")");
             }
 
-            // §4.3.1: declared outputMediaType (already applied in mediaType()) wins;
-            // otherwise prefer the REST response contract's declared binary media type.
-            String mediaType = found.mediaType();
-            Optional<String> declaredRestType = serverOp.findBinaryResponseMediaType();
-            String declaredUpstreamType = found.operation().outputMediaType();
-            boolean hasDeclaredUpstreamType = declaredUpstreamType != null
-                    && !declaredUpstreamType.isBlank();
-            if (!hasDeclaredUpstreamType && declaredRestType.isPresent()) {
-                mediaType = declaredRestType.get();
+            MediaType mediaType = MediaType.valueOf(binaryMediaType(serverOp, found));
+            if (streamed != null) {
+                streamed.setMediaType(mediaType);
+                response.setEntity(streamed);
+            } else {
+                // With its length: Restlet leaves it unknown otherwise, and answers chunked
+                response.setEntity(new ByteArrayRepresentation(bytes, mediaType, bytes.length));
             }
-            if (mediaType == null || mediaType.isBlank()) {
-                mediaType = MediaType.APPLICATION_OCTET_STREAM.getName();
-            }
-
-            response.setEntity(new ByteArrayRepresentation(bytes, MediaType.valueOf(mediaType)));
             commit(serverOp, response);
             return true;
         } catch (OperationStepExecutor.BinarySizeExceededException e) {
@@ -831,6 +835,28 @@ public class ResourceRestlet extends Restlet {
             commit(serverOp, response);
             return true;
         }
+    }
+
+    /**
+     * The media type of a binary answer (§4.3.1): the consumed operation's declared
+     * {@code outputMediaType} (already applied by {@link ConsumedResult#mediaType()}) wins; else
+     * the REST response contract's declared binary media type; else the upstream's; else
+     * {@code application/octet-stream}.
+     */
+    private static String binaryMediaType(RestServerOperationSpec serverOp,
+            ConsumedResult found) {
+        String mediaType = found.mediaType();
+        Optional<String> declaredRestType = serverOp.findBinaryResponseMediaType();
+        String declaredUpstreamType = found.operation().outputMediaType();
+        boolean hasDeclaredUpstreamType = declaredUpstreamType != null
+                && !declaredUpstreamType.isBlank();
+        if (!hasDeclaredUpstreamType && declaredRestType.isPresent()) {
+            mediaType = declaredRestType.get();
+        }
+        if (mediaType == null || mediaType.isBlank()) {
+            mediaType = MediaType.APPLICATION_OCTET_STREAM.getName();
+        }
+        return mediaType;
     }
 
     /**
