@@ -50,6 +50,22 @@ public class SafePathResolverTest {
     }
 
     @Test
+    void resolveAndValidateShouldResolveALocationRelativeToTheWorkingDirectory() {
+        // Relative to the working directory, as for binds and skills: the module root in tests
+        Path result = SafePathResolver.resolveAndValidate(
+                "file:///./src/test/resources/scripts", "filter-active.js");
+
+        assertEquals(SafePathResolver.resolveAndValidate(testLocationUri, "filter-active.js"),
+                result);
+    }
+
+    @Test
+    void resolveAndValidateShouldRejectALocationThatIsNotAFileUri() {
+        assertThrows(SecurityException.class, () ->
+                SafePathResolver.resolveAndValidate("https://example.com/scripts", "a.js"));
+    }
+
+    @Test
     void resolveAndValidateShouldRejectPathTraversal() {
         assertThrows(SecurityException.class, () ->
                 SafePathResolver.resolveAndValidate(testLocationUri, "../../etc/passwd"));

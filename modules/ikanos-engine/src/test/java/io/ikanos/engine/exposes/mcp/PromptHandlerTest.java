@@ -131,6 +131,24 @@ public class PromptHandlerTest {
     }
 
     @Test
+    public void renderFileBasedShouldLoadAFileWhoseLocationIsRelativeToTheWorkingDirectory()
+            throws IOException {
+        // Relative to the working directory, as for binds, skills and resources: the module root
+        Path promptFile = Path.of("target", "prompt-handler-test", "relative-prompt.txt");
+        Files.createDirectories(promptFile.getParent());
+        Files.writeString(promptFile, "Summarize {{topic}}");
+
+        McpServerPromptSpec spec = new McpServerPromptSpec();
+        spec.setName("summarize");
+        spec.setLocation("file:///./target/prompt-handler-test/relative-prompt.txt");
+
+        PromptHandler handler = new PromptHandler(Map.of(spec.getName(), spec));
+
+        assertEquals("Summarize tides",
+                handler.render("summarize", Map.of("topic", "tides")).get(0).text);
+    }
+
+    @Test
     public void renderFileBasedShouldThrowWhenFileNotFound() {
         McpServerPromptSpec spec = new McpServerPromptSpec();
         spec.setName("missing");
