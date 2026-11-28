@@ -54,6 +54,7 @@ import io.ikanos.engine.consumes.http.ConsumedAuthentication;
 import io.ikanos.engine.consumes.http.ConsumedHeaderValidator;
 import io.ikanos.engine.consumes.tunnel.Tunnel;
 import io.ikanos.engine.consumes.tunnel.TunnelBootstrap;
+import io.ikanos.engine.scripting.ScriptRuntimes;
 import io.ikanos.engine.exposes.ServerAdapter;
 import io.ikanos.engine.exposes.ServerHost;
 import io.ikanos.engine.exposes.control.ControlServerAdapter;
@@ -311,6 +312,9 @@ public class Capability {
             // contract-described adapter may come from its contract, known only now.
             ConsumedWriteExposure.validate(spec.getCapability(), this, clientList);
             ConsumedReferenceValidator.validate(spec.getCapability(), clientList);
+            // A script step whose runtime module is missing fails here rather than on its first
+            // call; the runtimes are loaded only when the capability has a script step (#748).
+            ScriptRuntimes.validateDefault(spec.getCapability(), this);
         } catch (RuntimeException | Error e) {
             // An Error too: a module missing a dependency fails with NoClassDefFoundError
             for (Tunnel tunnel : tunnels.values()) {

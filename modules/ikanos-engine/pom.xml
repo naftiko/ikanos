@@ -161,25 +161,8 @@
             <artifactId>commonmark-ext-gfm-tables</artifactId>
         </dependency>
 
-        <!-- Scripting — GraalVM Polyglot, Groovy, Python -->
-        <dependency>
-            <groupId>org.graalvm.polyglot</groupId>
-            <artifactId>polyglot</artifactId>
-        </dependency>
-        <dependency>
-            <groupId>org.graalvm.polyglot</groupId>
-            <artifactId>js</artifactId>
-            <type>pom</type>
-        </dependency>
-        <dependency>
-            <groupId>org.apache.groovy</groupId>
-            <artifactId>groovy</artifactId>
-        </dependency>
-        <dependency>
-            <groupId>org.graalvm.polyglot</groupId>
-            <artifactId>python</artifactId>
-            <type>pom</type>
-        </dependency>
+        <!-- Scripting: no runtime here. Script steps run through a ScriptRuntime found with
+             ServiceLoader, from the ikanos-script-* modules (#748). -->
 
         <!-- Test -->
         <dependency>

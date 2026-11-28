@@ -113,6 +113,19 @@
         <module>modules/ikanos-client-graphql</module>
         <module>modules/ikanos-client-grpc</module>
         <module>modules/ikanos-client-smithy</module>
+        <!--
+          The script step runtimes follow the same rule (#748): ikanos-engine holds the
+          ScriptRuntime SPI and no scripting library, and each runtime is found with
+          java.util.ServiceLoader. ikanos-script-groovy runs Groovy. ikanos-script-graalvm runs
+          every GraalVM language and finds the languages it can run through its own GraalLanguage
+          SPI: ikanos-script-js and ikanos-script-python each add one language and depend on
+          ikanos-script-graalvm, never on each other. Each module writes its jar and its runtime
+          dependencies to target/lib, for the image's /app/lib.
+        -->
+        <module>modules/ikanos-script-groovy</module>
+        <module>modules/ikanos-script-graalvm</module>
+        <module>modules/ikanos-script-js</module>
+        <module>modules/ikanos-script-python</module>
     </modules>
 
     <properties>
@@ -240,6 +253,11 @@
             <dependency>
                 <groupId>io.ikanos</groupId>
                 <artifactId>ikanos-embedded-tck</artifactId>
+                <version>${project.version}</version>
+            </dependency>
+            <dependency>
+                <groupId>io.ikanos</groupId>
+                <artifactId>ikanos-script-graalvm</artifactId>
                 <version>${project.version}</version>
             </dependency>
             <dependency>
@@ -516,27 +534,41 @@
                 <artifactId>commonmark-ext-gfm-tables</artifactId>
                 <version>0.24.0</version>
             </dependency>
+            <!-- Scripting runtimes, used only by the ikanos-script-* modules (#748). The GraalVM
+                 artifacts are the community edition: in GraalVM 25 the plain coordinates bring
+                 truffle-runtime, and the *-community ones are deprecated aliases of them. The
+                 runtime and each language are separate artifacts, so a language module brings
+                 its language only. All of them share one version: Truffle refuses a runtime and
+                 a language of different versions. -->
             <dependency>
                 <groupId>org.graalvm.polyglot</groupId>
                 <artifactId>polyglot</artifactId>
                 <version>${graalvm.polyglot.version}</version>
             </dependency>
             <dependency>
-                <groupId>org.graalvm.polyglot</groupId>
-                <artifactId>js</artifactId>
+                <groupId>org.graalvm.truffle</groupId>
+                <artifactId>truffle-runtime</artifactId>
                 <version>${graalvm.polyglot.version}</version>
-                <type>pom</type>
+            </dependency>
+            <dependency>
+                <groupId>org.graalvm.js</groupId>
+                <artifactId>js-language</artifactId>
+                <version>${graalvm.polyglot.version}</version>
+            </dependency>
+            <dependency>
+                <groupId>org.graalvm.python</groupId>
+                <artifactId>python-language</artifactId>
+                <version>${graalvm.polyglot.version}</version>
+            </dependency>
+            <dependency>
+                <groupId>org.graalvm.python</groupId>
+                <artifactId>python-resources</artifactId>
+                <version>${graalvm.polyglot.version}</version>
             </dependency>
             <dependency>
                 <groupId>org.apache.groovy</groupId>
                 <artifactId>groovy</artifactId>
                 <version>${groovy.version}</version>
-            </dependency>
-            <dependency>
-                <groupId>org.graalvm.polyglot</groupId>
-                <artifactId>python</artifactId>
-                <version>${graalvm.polyglot.version}</version>
-                <type>pom</type>
             </dependency>
 
             <!-- Test -->
@@ -626,6 +658,32 @@
                                         </includes>
                                         <searchTransitive>true</searchTransitive>
                                         <message>ikanos-durable-* modules depend on the JDK and on other ikanos-durable-* modules only.</message>
+                                    </bannedDependencies>
+                                </rules>
+                            </configuration>
+                        </execution>
+                        <execution>
+                            <!--
+                                Keeps the GraalVM scripting modules on the community edition
+                                (#748): truffle-enterprise is an Oracle GraalVM part, under the
+                                GraalVM Free Terms and Conditions rather than an open source
+                                license. The ikanos-script-graalvm, -js and -python modules
+                                declare this plugin, and switch off the execution above, which
+                                is for the ikanos-durable-* modules.
+                            -->
+                            <id>graalvm-community-edition</id>
+                            <goals>
+                                <goal>enforce</goal>
+                            </goals>
+                            <configuration>
+                                <rules>
+                                    <bannedDependencies>
+                                        <excludes>
+                                            <exclude>org.graalvm.truffle:truffle-enterprise</exclude>
+                                            <exclude>org.graalvm.polyglot:*-enterprise</exclude>
+                                        </excludes>
+                                        <searchTransitive>true</searchTransitive>
+                                        <message>The scripting modules use the GraalVM community edition only: no truffle-enterprise and no *-enterprise polyglot artifact.</message>
                                     </bannedDependencies>
                                 </rules>
                             </configuration>

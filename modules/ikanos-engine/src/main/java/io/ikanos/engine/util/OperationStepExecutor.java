@@ -88,9 +88,8 @@ public class OperationStepExecutor {
      */
     private final ScriptingManagementSpec scriptingSpec;
     /**
-     * Runs script steps. Created on the first script step, not here: the scripting runtimes are
-     * optional (the CLI jar leaves GraalVM Polyglot out, #748), and loading them for a capability
-     * without a script step would fail it.
+     * Runs script steps. Created on the first script step, not here: the script runtimes are
+     * optional ikanos-script-* modules (#748), loaded only when a capability uses them.
      */
     private final AtomicReference<ScriptStepExecutor> scriptExecutor = new AtomicReference<>();
     /**
