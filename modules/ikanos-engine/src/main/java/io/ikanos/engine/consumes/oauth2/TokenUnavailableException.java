@@ -29,6 +29,13 @@ public class TokenUnavailableException extends IllegalArgumentException {
 
     private static final long serialVersionUID = 1L;
 
+    /**
+     * The error class under which a journaled action records this failure, so the run that reads
+     * it back answers it as a missing token rather than as an upstream failure. The message of
+     * that record is {@link #getRetryAfterSeconds()}.
+     */
+    public static final String FAILURE_CLASS = "token-unavailable";
+
     private final String namespace;
     private final long retryAfterSeconds;
 
@@ -50,6 +57,21 @@ public class TokenUnavailableException extends IllegalArgumentException {
     /** @return seconds before the token endpoint is asked again, at least 1 */
     public long getRetryAfterSeconds() {
         return retryAfterSeconds;
+    }
+
+    /**
+     * Rebuilds the exception a journaled action recorded under {@link #FAILURE_CLASS}.
+     *
+     * @param namespace the consumed adapter
+     * @param recorded  the record's message, the seconds to wait
+     * @return the exception to throw
+     */
+    public static TokenUnavailableException fromRecord(String namespace, String recorded) {
+        long seconds = 1;
+        if (recorded != null && recorded.matches("[0-9]{1,6}")) {
+            seconds = Long.parseLong(recorded);
+        }
+        return new TokenUnavailableException(namespace, seconds);
     }
 
     /**

@@ -31,6 +31,8 @@ import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.restlet.Application;
 import org.restlet.Component;
 import org.restlet.Request;
@@ -43,12 +45,16 @@ import org.restlet.data.Status;
 import org.restlet.routing.Router;
 import org.restlet.routing.Template;
 import io.ikanos.Capability;
+import io.ikanos.engine.exposes.mcp.McpServerAdapter;
+import io.ikanos.engine.exposes.mcp.ProtocolDispatcher;
 import io.ikanos.engine.exposes.mcp.ToolHandler;
 import io.ikanos.spec.IkanosSpec;
 import io.ikanos.spec.exposes.mcp.McpServerSpec;
 import io.ikanos.spec.util.IkanosMappers;
 import io.ikanos.spec.util.VersionHelper;
 import io.modelcontextprotocol.spec.McpSchema;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.node.ObjectNode;
 
 /**
  * A capability whose consumed HTTP adapter uses {@code oauth2} client credentials (#260), against
@@ -157,6 +163,18 @@ class ConsumedOAuth2IntegrationTest {
                         list-accounts:
                           description: "List accounts"
                           call: "crm.list-accounts"
+                      resources:
+                        accounts:
+                          uri: "crm://accounts"
+                          description: "Accounts"
+                          call: "crm.list-accounts"
+                        accounts-steps:
+                          uri: "crm://accounts/steps"
+                          description: "Accounts, through steps"
+                          steps:
+                            - type: call
+                              name: fetch
+                              call: "crm.list-accounts"
                   consumes:
                     - type: "http"
                       namespace: "crm"
@@ -275,5 +293,43 @@ class ConsumedOAuth2IntegrationTest {
         try (ServerSocket socket = new ServerSocket(0)) {
             return socket.getLocalPort();
         }
+    }
+
+    private JsonNode readResource(String uri) {
+        McpServerAdapter mcp = (McpServerAdapter) capability.getServerAdapters().get(1);
+        ObjectNode request = IkanosMappers.json().createObjectNode();
+        request.put("jsonrpc", "2.0");
+        request.put("id", 1);
+        request.put("method", "resources/read");
+        ObjectNode params = request.putObject("params");
+        params.put("uri", uri);
+        params.putObject("_meta").put("io.modelcontextprotocol/protocolVersion",
+                ProtocolDispatcher.MCP_PROTOCOL_VERSION);
+        return new ProtocolDispatcher(mcp).dispatch(request).responseBody();
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"crm://accounts", "crm://accounts/steps"})
+    void mcpResourceShouldReportAMissingTokenNeitherAsInvalidParamsNorAsUpstream(String uri)
+            throws Exception {
+        tokenStatus.set(503);
+        startCapability();
+
+        JsonNode response = readResource(uri);
+
+        assertEquals(-32603, response.path("error").path("code").asInt(), response.toString());
+        String message = response.path("error").path("message").asString();
+        assertTrue(message.contains("Could not get an access token for 'crm'"), message);
+        assertTrue(apiAuthorizations.isEmpty());
+    }
+
+    @Test
+    void mcpResourceShouldSendTheFetchedToken() throws Exception {
+        startCapability();
+
+        JsonNode response = readResource("crm://accounts");
+
+        assertTrue(response.has("result"), response.toString());
+        assertEquals(List.of("Bearer tok-1"), apiAuthorizations);
     }
 }

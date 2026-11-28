@@ -18,6 +18,7 @@ import static io.ikanos.engine.util.JsonRpcResponseBuilder.buildJsonRpcError;
 import java.util.logging.Level;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.node.ObjectNode;
+import io.ikanos.engine.consumes.oauth2.TokenUnavailableException;
 import io.ikanos.engine.exposes.ErrorReference;
 
 /**
@@ -43,6 +44,18 @@ public final class McpErrors {
      * it: "An upstream call failed" plus a correlation identifier, the same message tools and
      * REST give (#873). The cause stays in the log under the same identifier.
      */
+    /**
+     * Log that a consumed {@code oauth2} adapter could not get an access token (#260) and build
+     * the JSON-RPC error for it: the adapter and the wait, plus a correlation identifier. The API
+     * was never called, so it is not reported as an upstream failure.
+     */
+    public static ObjectNode tokenUnavailable(JsonNode id, String logContext,
+            TokenUnavailableException cause) {
+        String ref = ErrorReference.record(Level.WARNING, logContext, cause);
+        return buildJsonRpcError(id, INTERNAL_ERROR.getCode(), ErrorReference.withReference(
+                cause.getMessage() + "; retry in " + cause.getRetryAfterSeconds() + " s", ref));
+    }
+
     public static ObjectNode upstreamError(JsonNode id, String logContext, Throwable cause) {
         String ref = ErrorReference.record(Level.WARNING, logContext, cause);
         return buildJsonRpcError(id, INTERNAL_ERROR.getCode(),

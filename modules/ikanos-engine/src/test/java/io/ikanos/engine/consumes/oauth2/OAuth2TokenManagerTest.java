@@ -38,6 +38,8 @@ import org.restlet.Restlet;
 import org.restlet.data.Form;
 import org.restlet.data.MediaType;
 import org.restlet.data.Status;
+import org.restlet.representation.Representation;
+import org.restlet.representation.StringRepresentation;
 import io.ikanos.spec.consumes.http.ConsumedOAuth2AuthenticationSpec;
 
 /**
@@ -361,5 +363,53 @@ class OAuth2TokenManagerTest {
                 () -> manager(spec, null).token(CallerKey.SERVICE));
         assertEquals(0, endpoint.requests.size());
         assertFalse(e.getCause().getMessage().contains(SECRET));
+    }
+
+    @Test
+    void failedRenewalShouldKeepServingTheTokenUntilItExpires() {
+        OAuth2TokenManager manager = manager(spec(null), null);
+        manager.token(CallerKey.SERVICE);
+        endpoint.status = 503;
+        endpoint.answer = null;
+
+        clock.advance(3600 - 60);
+        assertEquals("tok-1", manager.token(CallerKey.SERVICE), "Renewal failed: keep tok-1");
+        assertEquals("tok-1", manager.token(CallerKey.SERVICE), "Backing off: keep tok-1");
+        assertEquals(2, endpoint.requests.size());
+
+        clock.advance(60);
+        assertThrows(TokenUnavailableException.class, () -> manager.token(CallerKey.SERVICE));
+    }
+
+    @Test
+    void renewShouldNeverServeTheRefusedTokenAgain() {
+        OAuth2TokenManager manager = manager(spec(null), null);
+        manager.token(CallerKey.SERVICE);
+        endpoint.status = 503;
+        endpoint.answer = null;
+
+        assertThrows(TokenUnavailableException.class,
+                () -> manager.renew(CallerKey.SERVICE, "tok-1"));
+    }
+
+    @Test
+    void answerOfUnknownLengthShouldBeCappedWhileReading() {
+        String huge = "{\"access_token\":\"" + "x".repeat(OAuth2TokenManager.MAX_RESPONSE_CHARS)
+                + "\",\"token_type\":\"Bearer\"}";
+        OAuth2TokenManager manager = new OAuth2TokenManager("crm", spec(null), BINDINGS, null,
+                new Restlet() {
+                    @Override
+                    public void handle(Request request, Response response) {
+                        StringRepresentation chunked =
+                                new StringRepresentation(huge, MediaType.APPLICATION_JSON);
+                        chunked.setSize(Representation.UNKNOWN_SIZE);
+                        response.setEntity(chunked);
+                    }
+                }, clock);
+
+        TokenUnavailableException e = assertThrows(TokenUnavailableException.class,
+                () -> manager.token(CallerKey.SERVICE));
+        assertTrue(e.getCause().getMessage().contains("not a JSON object"),
+                e.getCause().getMessage());
     }
 }

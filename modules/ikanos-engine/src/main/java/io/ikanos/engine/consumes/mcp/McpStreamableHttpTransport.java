@@ -14,7 +14,6 @@
 package io.ikanos.engine.consumes.mcp;
 
 import java.io.BufferedReader;
-import java.io.FilterReader;
 import java.io.IOException;
 import java.io.Reader;
 import java.io.StringReader;
@@ -33,6 +32,7 @@ import tools.jackson.databind.node.ObjectNode;
 import javax.annotation.Nonnull;
 import io.ikanos.engine.consumes.http.ConsumedAuthentication;
 import io.ikanos.engine.consumes.oauth2.OAuth2TokenManager;
+import io.ikanos.engine.util.BoundedReader;
 import io.ikanos.engine.observability.OtelRestletBridge;
 import io.ikanos.engine.observability.TelemetryBootstrap;
 import io.ikanos.engine.util.BinarySize;
@@ -263,17 +263,16 @@ public class McpStreamableHttpTransport {
 
     /** Read a whole (non-streamed) body, failing once it exceeds {@code maxChars}. */
     private static String readAll(Reader reader, long maxChars) throws IOException {
-        StringBuilder out = new StringBuilder();
-        try (Reader bounded = new BoundedReader(reader, maxChars)) {
-            char[] buffer = new char[8192];
-            int n;
-            while ((n = bounded.read(buffer)) != -1) {
-                out.append(buffer, 0, n);
-            }
-        } catch (ResponseTooLargeException e) {
-            throw new McpClientException(e.getMessage(), e);
+        try {
+            return BoundedReader.readAll(reader, maxChars);
+        } catch (BoundedReader.TooLargeException e) {
+            throw tooLarge(maxChars, e);
         }
-        return out.toString();
+    }
+
+    private static McpClientException tooLarge(long maxChars, IOException cause) {
+        return new McpClientException("Upstream MCP response exceeds " + maxChars + " characters",
+                cause);
     }
 
     /** Read SSE events from a complete body until the JSON-RPC message whose id matches. */
@@ -306,8 +305,8 @@ public class McpStreamableHttpTransport {
                     data.append(line.substring(5).stripLeading());
                 }
             }
-        } catch (ResponseTooLargeException e) {
-            throw new McpClientException(e.getMessage(), e);
+        } catch (BoundedReader.TooLargeException e) {
+            throw tooLarge(maxChars, e);
         } catch (IOException e) {
             throw new McpClientException("Cannot read MCP event stream", e);
         }
@@ -329,50 +328,5 @@ public class McpStreamableHttpTransport {
             return message;
         }
         return null;
-    }
-
-    /** Signals that a response body went past the transport's size cap. */
-    private static final class ResponseTooLargeException extends IOException {
-        private static final long serialVersionUID = 1L;
-
-        ResponseTooLargeException(long maxChars) {
-            super("Upstream MCP response exceeds " + maxChars + " characters");
-        }
-    }
-
-    /** A reader that fails once more than {@code maxChars} characters have been read. */
-    private static final class BoundedReader extends FilterReader {
-        private final long maxChars;
-        private long count;
-
-        BoundedReader(Reader in, long maxChars) {
-            super(in);
-            this.maxChars = maxChars;
-        }
-
-        @Override
-        public int read() throws IOException {
-            int c = super.read();
-            if (c >= 0) {
-                count(1);
-            }
-            return c;
-        }
-
-        @Override
-        public int read(char[] buffer, int offset, int length) throws IOException {
-            int n = super.read(buffer, offset, length);
-            if (n > 0) {
-                count(n);
-            }
-            return n;
-        }
-
-        private void count(long n) throws ResponseTooLargeException {
-            count += n;
-            if (count > maxChars) {
-                throw new ResponseTooLargeException(maxChars);
-            }
-        }
     }
 }
