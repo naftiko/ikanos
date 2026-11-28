@@ -178,8 +178,8 @@ public final class StepGuardValidator {
             if (container.declaresOutcome()) {
                 findings.errors().add(reserved("An input or a 'with' key", container.where()));
             }
-            visit(container.steps(), new HashSet<>(container.names()), container.where(), 0,
-                    Set.of(), null, findings);
+            visit(container.steps(), new HashSet<>(container.names()), new HashSet<>(),
+                    container.where(), 0, Set.of(), null, findings);
         }
         return findings;
     }
@@ -197,7 +197,8 @@ public final class StepGuardValidator {
      *        {@code null} where an end ends the flow (a choice path passes its own on)
      */
     private static void visit(Map<String, OperationStepSpec> steps, Set<String> visible,
-            String where, int depth, Set<String> siblings, String noEnd, Findings findings) {
+            Set<String> outcomes, String where, int depth, Set<String> siblings, String noEnd,
+            Findings findings) {
         List<String> errors = findings.errors();
         List<String> warnings = findings.warnings();
         String endedBy = null;
@@ -254,10 +255,10 @@ public final class StepGuardValidator {
                         findings);
             }
             if (step instanceof OperationStepForEachSpec forEach) {
-                visitForEach(forEach, visible, where, depth, siblings, noEnd, findings);
+                visitForEach(forEach, visible, outcomes, where, depth, siblings, noEnd, findings);
             }
             if (step instanceof OperationStepChoiceSpec choice) {
-                visitChoice(choice, visible, where, depth, siblings, noEnd, findings);
+                visitChoice(choice, visible, outcomes, where, depth, siblings, noEnd, findings);
             }
             if (step instanceof OperationStepEndSpec && step.getOnlyIf() == null) {
                 endedBy = step.getName();
@@ -274,7 +275,7 @@ public final class StepGuardValidator {
      * and its {@code do} sees the steps before it and the current item.
      */
     private static void visitForEach(OperationStepForEachSpec forEach, Set<String> visible,
-            String where, int depth, Set<String> siblings, String noEnd,
+            Set<String> outcomes, String where, int depth, Set<String> siblings, String noEnd,
             Findings findings) {
         String label = "The items of step '" + forEach.getName() + "' in " + where;
         String error = StepGuard.parseError(forEach.getItems());
@@ -359,7 +360,8 @@ public final class StepGuardValidator {
             // The sequence's own guard, evaluated for each item before its steps run
             checkGuards(body, bodyVisible, bodyOutcomes, inner, siblings, findings);
         }
-        visit(ParallelTracks.stepsOf(body.getName(), body), bodyVisible, inner, bodyDepth,
+        visit(ParallelTracks.stepsOf(body.getName(), body), bodyVisible, bodyOutcomes, inner,
+                bodyDepth,
                 // An iteration has no early exit: an end would end only the current item's run
                 siblings, "do", findings);
     }
@@ -369,7 +371,8 @@ public final class StepGuardValidator {
      * steps before it.
      */
     private static void visitChoice(OperationStepChoiceSpec choice, Set<String> visible,
-            String where, int depth, Set<String> siblings, String noEnd, Findings findings) {
+            Set<String> outcomes, String where, int depth, Set<String> siblings, String noEnd,
+            Findings findings) {
         String label = "The if of step '" + choice.getName() + "' in " + where;
         if (choice.getIf() == null || choice.getIf().isBlank()) {
             // An empty condition holds, as an absent onlyIf does: then would always run.
@@ -394,7 +397,7 @@ public final class StepGuardValidator {
                     findings.errors().add(label + " reads the outcome of track '" + outcomeOf
                             + "', which runs at the same time: a track sees only the steps"
                             + " before its parallel step.");
-                } else if (!visible.contains(outcomeOf)) {
+                } else if (!outcomes.contains(outcomeOf)) {
                     findings.warnings().add(label + " reads the outcome of '" + outcomeOf
                             + "', which no earlier step has: "
                             + (choice.getElse() != null ? "the else path always runs."
@@ -434,12 +437,13 @@ public final class StepGuardValidator {
                         + " read and to trace.");
             }
             Set<String> pathVisible = new HashSet<>(visible);
+            Set<String> pathOutcomes = new HashSet<>(outcomes);
             if (path instanceof OperationStepSequenceSpec) {
-                checkGuards(path, pathVisible, inner, siblings, findings);
+                checkGuards(path, pathVisible, pathOutcomes, inner, siblings, findings);
             }
             // An end in a path ends the flow, unless the choice itself is where an end may not be
-            visit(ParallelTracks.stepsOf(path.getName(), path), pathVisible, inner, pathDepth,
-                    siblings, noEnd, findings);
+            visit(ParallelTracks.stepsOf(path.getName(), path), pathVisible, pathOutcomes, inner,
+                    pathDepth, siblings, noEnd, findings);
         }
     }
 
@@ -468,8 +472,8 @@ public final class StepGuardValidator {
             int trackDepth = depth + 1;
             if (trackDepth > MAX_NESTING) {
                 findings.warnings().add("Track '" + name + "' of " + inner + " is nested more"
-                        + " than " + MAX_NESTING + " levels deep (parallel steps, forEach steps and choices),"
-                        + " which makes the flow hard to read and to trace.");
+                        + " than " + MAX_NESTING + " levels deep (parallel steps, forEach steps"
+                        + " and choices), which makes the flow hard to read and to trace.");
             }
             if (track.getValue() instanceof OperationStepSequenceSpec sequence) {
                 // A one-step track is checked as its step; a sequence's own name only here. The
@@ -478,13 +482,14 @@ public final class StepGuardValidator {
                     findings.errors().add(reserved("A track", inner));
                 }
                 // The sequence's own guard, evaluated before its steps run
-                checkGuards(sequence, trackVisible, inner, others, findings);
-                visit(sequence.getSteps(), trackVisible, inner + ", track '" + name + "'",
-                        trackDepth, others, "track", findings);
+                checkGuards(sequence, trackVisible, trackOutcomes, inner, others, findings);
+                visit(sequence.getSteps(), trackVisible, trackOutcomes,
+                        inner + ", track '" + name + "'", trackDepth, others, "track", findings);
             } else {
                 Map<String, OperationStepSpec> one = new java.util.LinkedHashMap<>();
                 one.put(name, track.getValue());
-                visit(one, trackVisible, inner, trackDepth, others, "track", findings);
+                visit(one, trackVisible, trackOutcomes, inner, trackDepth, others, "track",
+                        findings);
             }
         }
         // The steps after the group read each track under its name.
