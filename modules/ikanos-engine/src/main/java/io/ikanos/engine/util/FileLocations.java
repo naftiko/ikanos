@@ -19,9 +19,10 @@ import java.nio.file.Paths;
 
 /**
  * Resolves the {@code file:} locations a capability declares, for {@code binds}, skills, static
- * MCP resources, file-based prompts and script steps alike: an absolute {@code file:///} URI names the file or directory directly, and
- * {@code file:///./<path>} (or {@code file://./<path>}) is relative to the working directory of
- * the Ikanos process, so it depends on where {@code ikanos serve} is launched.
+ * MCP resources, file-based prompts and script steps alike: an absolute {@code file:///} URI
+ * names the file or directory directly, and {@code file:///./<path>} (or
+ * {@code file://./<path>}) is relative to the working directory of the Ikanos process, so it
+ * depends on where {@code ikanos serve} is launched.
  */
 public final class FileLocations {
 
