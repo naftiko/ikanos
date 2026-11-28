@@ -206,6 +206,34 @@ public class ForEachRunnerTest {
     }
 
     @Test
+    void aForEachShouldLeaveItsOutputAsTheRunsLastResult() {
+        StepRun run = run(Map.of("prs", List.of(1, 2)), forEach("prs",
+                new OperationStepCallSpec(null, "github.get-issue")));
+
+        assertTrue(run.lastResult() != null && run.lastResult().isSuccessful(),
+                "a tool ending on the forEach answers its list");
+    }
+
+    @Test
+    void aReplayedForEachShouldLeaveItsOutputAsTheRunsLastResult() throws Exception {
+        ExecutionTree tree = tree(forEach("prs",
+                new OperationStepCallSpec(null, "github.get-issue")));
+        DurableScope.with(runner, new ExecutionId("task-last"),
+                () -> Executions.runSteps(tree, new StepRun(Map.of("prs", List.of(1, 2))),
+                        new Nodes()));
+
+        Nodes second = new Nodes();
+        StepRun replayed = DurableScope.with(runner, new ExecutionId("task-last"),
+                () -> Executions.runSteps(tree, new StepRun(Map.of("prs", List.of(1, 2))),
+                        second));
+
+        assertEquals(List.of(), second.invoked, "every item was journaled");
+        assertEquals(2, replayed.stepContext().getStepOutput("issues").size());
+        assertTrue(replayed.lastResult() != null && replayed.lastResult().isSuccessful(),
+                "a replay answers the list, as the run did");
+    }
+
+    @Test
     void aForEachShouldRecordASpanWithASpanPerItem() {
         InMemorySpanExporter spans = InMemorySpanExporter.create();
         TelemetryBootstrap.init(OpenTelemetrySdk.builder()
