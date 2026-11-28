@@ -64,6 +64,11 @@
         <module>modules/ikanos-durable-core</module>
         <module>modules/ikanos-durable-store-memory</module>
         <module>modules/ikanos-durable-store-jdbc</module>
+        <!--
+          The MCP tool approval rule (which tools need review before they run), shared by the
+          engine and the framework bridges. Depends on the JDK only (its own enforcer execution).
+        -->
+        <module>modules/ikanos-tool-approval</module>
         <module>modules/ikanos-spec</module>
         <!--
           Ruleset tests only: lints ikanos-spec's ruleset and fixtures with Polychro, in process.
@@ -205,6 +210,11 @@
                 <groupId>com.h2database</groupId>
                 <artifactId>h2</artifactId>
                 <version>${h2.version}</version>
+            </dependency>
+            <dependency>
+                <groupId>io.ikanos</groupId>
+                <artifactId>ikanos-tool-approval</artifactId>
+                <version>${project.version}</version>
             </dependency>
             <dependency>
                 <groupId>io.ikanos</groupId>
