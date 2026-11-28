@@ -418,6 +418,80 @@ public class StepGuardValidatorTest {
     }
 
     @Test
+    void findErrorsShouldNotTakeABareWithValueNamedLikeATrackForARead() {
+        List<String> errors = StepGuardValidator.findErrors(flow("""
+                - name: gather
+                  type: parallel
+                  tracks:
+                    - name: billing
+                      type: call
+                      what: crm.get-account
+                    - name: region
+                      type: call
+                      what: crm.get-region
+                      with:
+                        section: billing
+                """));
+
+        assertTrue(errors.isEmpty(), errors.toString());
+    }
+
+    @Test
+    void findErrorsShouldReportAGroupInATrackReadingATrackOfTheEnclosingGroup() {
+        List<String> errors = StepGuardValidator.findErrors(flow("""
+                - name: outer
+                  type: parallel
+                  tracks:
+                    - name: profile
+                      type: call
+                      what: crm.get-profile
+                    - name: details
+                      type: sequence
+                      steps:
+                        - name: inner
+                          type: parallel
+                          tracks:
+                            - name: notes
+                              type: call
+                              what: crm.list-notes
+                              with:
+                                id: "{{profile.id}}"
+                            - name: tags
+                              type: call
+                              what: crm.list-tags
+                """));
+
+        assertTrue(errors.stream().anyMatch(e -> e.contains("Step 'notes'")
+                && e.contains("reads track 'profile'")), errors.toString());
+    }
+
+    @Test
+    void findWarningsShouldReportTheOutcomeOfATrackWithoutACallStep() {
+        List<String> warnings = StepGuardValidator.findWarnings(flow("""
+                - name: gather
+                  type: parallel
+                  tracks:
+                    - name: profile
+                      type: call
+                      what: crm.get-profile
+                    - name: pick
+                      type: lookup
+                      index: order
+                      match: id
+                      lookupValue: $.order.id
+                      outputParameters:
+                        - name
+                - name: publish
+                  type: call
+                  what: crm.publish
+                  onlyIf: "outcome.profile == 'success' && outcome.pick == 'success'"
+                """));
+
+        assertEquals(1, warnings.size(), warnings.toString());
+        assertTrue(warnings.get(0).contains("reads the outcome of 'pick'"), warnings.get(0));
+    }
+
+    @Test
     void findErrorsShouldReportATrackNamedLikeAStepOfTheSameList() {
         List<String> errors = StepGuardValidator.findErrors(flow("""
                 - name: profile
