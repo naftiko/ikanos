@@ -1913,7 +1913,7 @@ public class IkanosPolychroRulesetTest {
     public void filesTargetHttpsRuleShouldFireOnPlainHttpPresignVerifyAndDownloadCalls() {
         LintResult result = lintFixture(FILES_VIOLATIONS);
         String output = result.output();
-        assertEquals(4, findings(result, "ikanos-files-target-https"), output);
+        assertEquals(5, findings(result, "ikanos-files-target-https"), output);
         assertTrue(output.contains("upload.presign of flow 'documents.import-scan' calls"
             + " 'storage.create-upload-url'"), output);
         assertTrue(output.contains("upload.verify of flow 'documents.import-scan' calls"
@@ -1922,15 +1922,19 @@ public class IkanosPolychroRulesetTest {
             + " 'exports.export-orders'"), output);
         assertTrue(output.contains("MCP tool 'export-report', which declares download, through"
             + " flow 'documents.export-report', calls 'exports.export-orders'"), output);
+        assertTrue(output.contains("REST operation 'export-orders', which declares download,"
+            + " calls 'exports.export-orders'"), output);
     }
 
     @Test
     public void filesOmitAllowlistRuleShouldWarnWhenOmitTargetsHaveNoAllowedOrigins() {
         LintResult result = lintFixture(FILES_VIOLATIONS);
         String output = result.output();
-        assertEquals(1, findings(result, "ikanos-files-omit-allowlist"), output);
+        assertEquals(2, findings(result, "ikanos-files-omit-allowlist"), output);
         assertTrue(output.contains("from tools 'import-scan', 'export-orders', 'export-report')"),
             output);
+        assertTrue(output.contains("REST adapter 'documents-api' redirects callers to download"
+            + " URLs (from operation 'export-orders')"), output);
     }
 
     @Test

@@ -9,7 +9,9 @@
 #   - get-photo: a binary result above `inlineThreshold` is served once, for `ttl`, from a link
 #     on this adapter (`credentials: include`, authenticated like the MCP endpoint).
 #   - export-orders: the consumed API already returns a presigned URL; `download` names the
-#     output properties that describe the file, returned with `credentials: omit`.
+#     output properties that describe the file, returned with `credentials: omit`. Over REST,
+#     the operation of the same name answers `303 See Other` to that URL, with
+#     `Cache-Control: no-store`; its `files.allowedOrigins` refuses any other origin with `502`.
 #   - import-report: the `documents.import-report` flow takes a file (`type: file`). Over MCP, the
 #     tool takes the draft's file object marked `x-mcp-file`, with the bytes inline in `data` (up
 #     to `uploads.maxInlineBytes` per call), and is listed only to clients that declare the
@@ -218,6 +220,9 @@ capability:
       port: 8080
       namespace: "documents-api"
       maxBinarySize: "50MiB"
+      files:
+        allowedOrigins:
+          - "https://files.exports.example.org"
       resources:
         reports:
           description: "Lab reports."
@@ -227,6 +232,30 @@ capability:
               method: "POST"
               description: "Import a lab report, sent as multipart/form-data."
               ref: "documents.import-report"
+        order-exports:
+          description: "Order exports."
+          path: "/exports/orders/{{quarter}}"
+          operations:
+            export-orders:
+              method: "POST"
+              description: "Export the orders of a quarter, then redirect to the CSV file."
+              inputParameters:
+                quarter:
+                  in: "path"
+                  type: "string"
+                  description: "Quarter to export, such as 2026-Q3."
+              call: "exports.export-orders"
+              with:
+                quarter: "{{quarter}}"
+              outputParameters:
+                - type: "object"
+                  mapping: "$"
+                  properties:
+                    url:
+                      type: "string"
+                      mapping: "$.signedUrl"
+              download:
+                url: "url"
     - type: "mcp"
       address: "0.0.0.0"
       port: 8765

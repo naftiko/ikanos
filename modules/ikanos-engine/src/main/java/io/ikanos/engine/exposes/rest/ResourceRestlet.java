@@ -39,6 +39,7 @@ import io.ikanos.engine.exposes.AccessControl;
 import io.ikanos.engine.exposes.CallerClaims;
 import io.ikanos.engine.exposes.ErrorReference;
 import io.ikanos.engine.exposes.mcp.ResourceHandler;
+import io.ikanos.engine.exposes.mcp.files.OriginAllowlist;
 import io.ikanos.engine.observability.OtelRestletBridge;
 import io.ikanos.engine.observability.TelemetryBootstrap;
 import io.ikanos.engine.util.CallerClaimMissingException;
@@ -110,6 +111,9 @@ public class ResourceRestlet extends Restlet {
      */
     private final Map<RestServerOperationSpec, List<InputParameterSpec>> inheritedInputs;
 
+    /** Where the URLs of {@code download} operations may point, or {@code null} for any. */
+    private final OriginAllowlist allowedOrigins;
+
     public ResourceRestlet(Capability capability, RestServerSpec serverSpec,
             RestServerResourceSpec resourceSpec) {
         this(capability, serverSpec, resourceSpec, null);
@@ -127,6 +131,9 @@ public class ResourceRestlet extends Restlet {
         this.stepExecutor = new OperationStepExecutor(capability, serverSpec.getNamespace());
         this.inputRequests = inputRequests;
         this.inheritedInputs = resolveInheritedInputs(capability, resourceSpec);
+        this.allowedOrigins = serverSpec.getFiles() == null ? null
+                : OriginAllowlist.of("REST namespace '" + serverSpec.getNamespace() + "'",
+                        serverSpec.getFiles().getAllowedOrigins());
     }
 
     private static Map<RestServerOperationSpec, List<InputParameterSpec>> resolveInheritedInputs(
@@ -212,6 +219,26 @@ public class ResourceRestlet extends Restlet {
      * that a declared operation fell back to, commits without them.
      */
     private void commit(RestServerOperationSpec serverOp, Response response) {
+        // An operation that declares download redirects to the file its output names (#1206).
+        // Not in a round of input requests, whose journal keeps only a status and a body.
+        if (serverOp.getDownload() != null && !IN_ROUND.get()) {
+            RestFileDownloads.Outcome outcome = RestFileDownloads.apply(serverOp.getDownload(),
+                    resourceSpec.getPath() + " " + serverOp.getMethod(), response,
+                    allowedOrigins);
+            if (outcome == RestFileDownloads.Outcome.REFUSED) {
+                sendError(response, Status.SERVER_ERROR_BAD_GATEWAY,
+                        "The file is served from an origin that this server does not allow",
+                        "Download URL outside files.allowedOrigins", null);
+                response.commit();
+                return;
+            }
+            if (outcome == RestFileDownloads.Outcome.REDIRECTED) {
+                // A presigned URL expires: no cache may keep the redirect, whatever ttlMs says
+                RestCacheControl.noStore(response);
+                response.commit();
+                return;
+            }
+        }
         if (response.getRequest() != null) {
             RestCacheControl.apply(response.getRequest(), response, getServerSpec(),
                     getResourceSpec(), serverOp);

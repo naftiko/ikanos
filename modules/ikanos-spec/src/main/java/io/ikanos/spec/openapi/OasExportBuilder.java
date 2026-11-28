@@ -408,6 +408,9 @@ public class OasExportBuilder {
             responses.addApiResponse("204", new ApiResponse()
                     .description("No content"));
         }
+        if (opSpec.getDownload() != null) {
+            responses.addApiResponse("303", downloadRedirectResponse());
+        }
         if (operationMayAsk(opSpec)) {
             responses.addApiResponse("202", inputRequiredResponse());
         }
@@ -615,6 +618,19 @@ public class OasExportBuilder {
         return askingTools.contains(target)
                 || ((flowSteps.containsKey(target) || flowCalls.containsKey(target))
                         && mayAsk(target, null, seen));
+    }
+
+    /**
+     * The {@code 303} of an operation that declares {@code download} (#1206): the file's URL, as
+     * the consumed API serves it, in {@code Location}.
+     */
+    private ApiResponse downloadRedirectResponse() {
+        return new ApiResponse()
+                .description("The file: GET it from the Location, where the consumed API serves"
+                        + " it, such as a presigned storage URL")
+                .addHeaderObject("Location", new Header()
+                        .description("The absolute https URL of the file")
+                        .schema(typedSchema("string").format("uri")));
     }
 
     /**

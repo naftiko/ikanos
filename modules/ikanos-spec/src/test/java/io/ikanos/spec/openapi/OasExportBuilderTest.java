@@ -394,6 +394,29 @@ public class OasExportBuilderTest {
     }
 
     @Test
+    void buildShouldDocumentA303WithLocationOnAnOperationThatDeclaresDownload() {
+        IkanosSpec spec = minimalSpec("Test", null);
+        RestServerSpec rest = getRestServer(spec);
+        RestServerResourceSpec exports = resourceWithOperation("/exports", "exports", "GET",
+                "export-orders", null);
+        io.ikanos.spec.exposes.rest.RestOperationDownloadSpec download =
+                new io.ikanos.spec.exposes.rest.RestOperationDownloadSpec();
+        download.setUrl("url");
+        firstOp(exports).setDownload(download);
+        addResource(rest, exports);
+        addResource(rest, resourceWithOperation("/pets", "pets", "GET", "list-pets", null));
+
+        OasExportResult result = builder.build(spec, null);
+
+        Operation export = result.getOpenApi().getPaths().get("/exports").getGet();
+        assertNotNull(export.getResponses().get("303"));
+        assertEquals("uri", export.getResponses().get("303").getHeaders().get("Location")
+                .getSchema().getFormat());
+        Operation list = result.getOpenApi().getPaths().get("/pets").getGet();
+        assertNull(list.getResponses().get("303"), "An operation without download has no 303");
+    }
+
+    @Test
     void buildShouldDocumentNoStoreOnlyOnTheAnswersOfAnOperationThatAsks() {
         IkanosSpec spec = minimalSpec("Test", null);
         RestServerSpec rest = getRestServer(spec);

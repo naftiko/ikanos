@@ -46,17 +46,30 @@ public final class OriginAllowlist {
      *         origin
      */
     public static OriginAllowlist of(McpServerSpec spec) {
-        if (spec.getFiles() == null || spec.getFiles().getAllowedOrigins().isEmpty()) {
+        return spec.getFiles() == null ? null
+                : of("MCP namespace '" + spec.getNamespace() + "'",
+                        spec.getFiles().getAllowedOrigins());
+    }
+
+    /**
+     * The allowlist {@code declared} by an adapter, or {@code null} when it lists none: any target
+     * is then allowed. Shared with the REST adapter, whose {@code download} operations it bounds.
+     *
+     * @param adapter how errors name the adapter, such as {@code REST namespace 'docs'}
+     * @throws IllegalArgumentException when an entry is not an {@code http} or {@code https}
+     *         origin
+     */
+    public static OriginAllowlist of(String adapter, List<String> declared) {
+        if (declared == null || declared.isEmpty()) {
             return null;
         }
-        List<String> declared = spec.getFiles().getAllowedOrigins();
         Set<String> origins = new LinkedHashSet<>();
         for (String entry : declared) {
             String origin = entry != null ? originOf(entry.endsWith("/")
                     ? entry.substring(0, entry.length() - 1) : entry, true) : null;
             if (origin == null) {
-                throw new IllegalArgumentException("files.allowedOrigins of MCP namespace '"
-                        + spec.getNamespace() + "' lists '" + entry
+                throw new IllegalArgumentException("files.allowedOrigins of " + adapter
+                        + " lists '" + entry
                         + "', which is not an origin such as https://storage.example.com (an "
                         + "internationalized host is written in punycode)");
             }

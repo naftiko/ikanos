@@ -138,3 +138,28 @@ capability:
           download:
             url: "url"
             size: "size"
+    - type: "rest"
+      port: 3002
+      namespace: "documents-api"
+      description: "Documents REST API."
+      files:
+        allowedOrigins:
+          - "https://exports-bucket.internal.test"
+      resources:
+        order-exports:
+          path: "/exports"
+          description: "Order exports."
+          operations:
+            export-orders:
+              method: "GET"
+              description: "Redirect to the orders CSV file."
+              call: "exports.export-orders"
+              outputParameters:
+                - type: "object"
+                  mapping: "$"
+                  properties:
+                    url:
+                      type: "string"
+                      mapping: "$.url"
+              download:
+                url: "url"

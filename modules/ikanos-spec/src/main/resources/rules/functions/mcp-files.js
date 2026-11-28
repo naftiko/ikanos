@@ -12,14 +12,17 @@
  *   - "target-https": a consumed HTTP operation that a flow's `upload.presign` or
  *                     `upload.verify` calls, or that an MCP tool with `download`
  *                     calls (its `call`, its `call` steps, or those of the flow it
- *                     `ref`s), has a `baseUri` that is neither `https` nor `http` on
+ *                     `ref`s), or that a REST operation with `download` calls (the
+ *                     same way), has a `baseUri` that is neither `https` nor `http` on
  *                     a loopback host. Its answer carries the presigned URL or the
  *                     download URL the client is sent to. A `baseUri` taken whole
  *                     from a binding, and a namespace imported from another
  *                     document, are out of reach of a single-document lint and skipped;
  *   - "omit-allowlist": an MCP adapter with `files` returns `credentials: omit`
  *                     targets (a tool that `ref`s a flow with `upload`, or a tool with
- *                     `download`) but declares no `files.allowedOrigins`;
+ *                     `download`) but declares no `files.allowedOrigins`, and a
+ *                     REST adapter with an operation that declares `download`
+ *                     (answered with a redirect) declares none either;
  *   - "single-use":   a flow with `upload` whose `semantics` say neither `safe` nor
  *                     `idempotent`, and a tool that takes hosted uploads
  *                     (`files.uploads.hosted: true`) whose resolved hints say neither
@@ -137,10 +140,13 @@ function buildModel(doc) {
   }
 
   const adapters = []; // MCP exposes adapters, with their path
+  const restAdapters = []; // REST exposes adapters, with their path
   for (const { list, base } of sections("exposes")) {
     for (const [key, adapter] of entries(list)) {
       if (adapter && adapter.type === "mcp") {
         adapters.push({ adapter, path: [...base, key] });
+      } else if (adapter && adapter.type === "rest") {
+        restAdapters.push({ adapter, path: [...base, key] });
       }
     }
   }
@@ -153,7 +159,7 @@ function buildModel(doc) {
       }
     }
   }
-  return { consumes, flows, adapters, aggregates };
+  return { consumes, flows, adapters, restAdapters, aggregates };
 }
 
 // ── file inputs ──────────────────────────────────────────────────────
@@ -275,7 +281,43 @@ function checkTargetHttps(model) {
       }
     }
   }
+  for (const { operation, opKey, opPath } of restDownloads(model)) {
+    const role = "REST operation '" + opKey + "', which declares download,";
+    for (const { call, callPath } of callsOf(operation, opPath)) {
+      checkCall(call, callPath, role);
+    }
+    const flow = typeof operation.ref === "string" ? model.flows.get(operation.ref) : null;
+    if (flow) {
+      for (const { call, callPath } of callsOf(flow.flow, flow.path)) {
+        checkCall(call, callPath, role + " through flow '" + flow.name + "',");
+      }
+    }
+  }
   return results;
+}
+
+/** The REST operations that declare `download`, with their adapter and path. */
+function restDownloads(model) {
+  const found = [];
+  for (const { adapter, path } of model.restAdapters) {
+    for (const [resKey, resource] of entries(adapter.resources)) {
+      if (!resource || typeof resource !== "object") {
+        continue;
+      }
+      for (const [opKey, operation] of entries(resource.operations)) {
+        if (operation && typeof operation === "object" && operation.download) {
+          found.push({
+            adapter,
+            adapterPath: path,
+            operation,
+            opKey,
+            opPath: [...path, "resources", resKey, "operations", opKey],
+          });
+        }
+      }
+    }
+  }
+  return found;
 }
 
 /** The `call` of a unit and of its `call` steps, with their paths. */
@@ -319,6 +361,27 @@ function checkOmitAllowlist(model) {
         path: [...path, "files"],
       });
     }
+  }
+  const restByAdapter = new Map(); // adapter -> { path, operations }
+  for (const { adapter, adapterPath, opKey } of restDownloads(model)) {
+    const files = adapter.files;
+    if (files && typeof files === "object" && present(files.allowedOrigins)) {
+      continue;
+    }
+    if (!restByAdapter.has(adapter)) {
+      restByAdapter.set(adapter, { path: adapterPath, operations: [] });
+    }
+    restByAdapter.get(adapter).operations.push("'" + opKey + "'");
+  }
+  for (const [adapter, { path, operations }] of restByAdapter) {
+    const hasFiles = adapter.files && typeof adapter.files === "object";
+    results.push({
+      message: "REST adapter '" + adapter.namespace + "' redirects callers to download URLs"
+        + " (from operation" + (operations.length > 1 ? "s " : " ") + operations.join(", ")
+        + ") but declares no files.allowedOrigins. The upstream decides where callers are"
+        + " sent: list the origins your storage uses, and the adapter refuses any other.",
+      path: hasFiles ? [...path, "files"] : path,
+    });
   }
   return results;
 }
