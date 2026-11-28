@@ -817,6 +817,32 @@ public class IkanosPolychroRulesetTest {
     }
 
     // ────────────────────────────────────────────────────────────────
+    // Consumed oauth2 rules (#1217)
+    // ────────────────────────────────────────────────────────────────
+
+    @Test
+    public void consumedOAuth2TokenEndpointHttpsRuleShouldFireForRemoteHttpAndUserinfoBypass() {
+        LintResult result = lintFixture("rules/polychro-consumed-oauth2-violations.yaml");
+        assertTrue(result.exitCode() != 0,
+            "Expected consumed oauth2 violations to fail linting.\n" + result.output());
+        long findings = result.output().lines()
+            .filter(line -> line.contains("ikanos-consumed-oauth2-token-endpoint-https"))
+            .count();
+        assertEquals(3, findings,
+            "Expected ikanos-consumed-oauth2-token-endpoint-https on all three endpoints.\n"
+                + result.output());
+    }
+
+    @Test
+    public void consumedOAuth2TokenEndpointHttpsRuleShouldNotFireForHttpsLoopbackOrBinding() {
+        LintResult result = lintFixtureAtSeverity("rules/polychro-consumed-oauth2-compliant.yaml",
+            "info");
+        assertFalse(result.output().contains("ikanos-consumed-oauth2-token-endpoint-https"),
+            "Expected no token endpoint findings for HTTPS, loopback and bound endpoints.\n"
+                + result.output());
+    }
+
+    // ────────────────────────────────────────────────────────────────
     // Cache hint rules (#1022)
     // ────────────────────────────────────────────────────────────────
 

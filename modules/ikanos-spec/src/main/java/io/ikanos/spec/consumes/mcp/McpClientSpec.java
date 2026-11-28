@@ -23,6 +23,7 @@ import tools.jackson.databind.ValueDeserializer;
 import tools.jackson.databind.annotation.JsonDeserialize;
 import io.ikanos.spec.consumes.ClientSpec;
 import io.ikanos.spec.consumes.http.AuthenticationSpec;
+import io.ikanos.spec.consumes.http.ConsumedAuthenticationDeserializer;
 
 /**
  * Consumed MCP server specification ({@code consumes: type: mcp}).
@@ -89,6 +90,7 @@ public class McpClientSpec extends ClientSpec {
         return authentication.get();
     }
 
+    @JsonDeserialize(using = ConsumedAuthenticationDeserializer.class)
     public void setAuthentication(AuthenticationSpec authentication) {
         this.authentication.set(authentication);
     }

@@ -1,0 +1,100 @@
+# Polychro fixture — consumed oauth2 rules MUST NOT FIRE:
+#   - ikanos-consumed-oauth2-token-endpoint-https: HTTPS (with a placeholder in the
+#     host or the path), loopback HTTP for tests, a whole binds placeholder (checked
+#     by the engine at load), and an MCP adapter that discovers its token endpoint
+ikanos: "1.0.0-beta11"
+info:
+  display: "Consumed oauth2 rules — compliant"
+  description: "Fixture where every consumed oauth2 token endpoint is acceptable."
+capability:
+  consumes:
+    - type: http
+      namespace: dataverse
+      description: "Entra ID, a placeholder in the path."
+      baseUri: "https://contoso.crm.dynamics.com/api/data/v9.2"
+      authentication:
+        type: oauth2
+        grant: clientCredentials
+        tokenEndpoint: "https://login.microsoftonline.com/{{TENANT_ID}}/oauth2/v2.0/token"
+        clientId: "{{ENTRA_CLIENT_ID}}"
+        clientAuthentication: clientSecretPost
+        clientSecret: "{{ENTRA_CLIENT_SECRET}}"
+        scopes: [ "https://contoso.crm.dynamics.com/.default" ]
+      resources:
+        accounts:
+          path: "/accounts"
+          operations:
+            list-accounts:
+              method: GET
+    - type: http
+      namespace: netsuite
+      description: "A placeholder in the host."
+      baseUri: "https://suitetalk.example.com/services/rest"
+      authentication:
+        type: oauth2
+        grant: refreshToken
+        tokenEndpoint: "https://{{NS_ACCOUNT}}.suitetalk.api.netsuite.com/services/rest/auth/oauth2/v1/token"
+        clientId: "{{NS_CLIENT_ID}}"
+        clientSecret: "{{NS_CLIENT_SECRET}}"
+        refreshToken: "{{NS_REFRESH_TOKEN}}"
+      resources:
+        records:
+          path: "/record"
+          operations:
+            list-records:
+              method: GET
+    - type: http
+      namespace: local-keycloak
+      description: "Loopback HTTP, for tests."
+      baseUri: "http://localhost:9090/api"
+      authentication:
+        type: oauth2
+        grant: clientCredentials
+        tokenEndpoint: "http://localhost:8180/realms/ikanos/protocol/openid-connect/token"
+        clientId: "ikanos-test"
+        clientSecret: "{{KEYCLOAK_CLIENT_SECRET}}"
+      resources:
+        items:
+          path: "/items"
+          operations:
+            list-items:
+              method: GET
+    - type: http
+      namespace: bound-endpoint
+      description: "The whole token endpoint from a binding."
+      baseUri: "https://erp.example.com/api"
+      authentication:
+        type: oauth2
+        grant: clientCredentials
+        tokenEndpoint: "{{ERP_TOKEN_ENDPOINT}}"
+        clientId: "{{ERP_CLIENT_ID}}"
+        clientSecret: "{{ERP_CLIENT_SECRET}}"
+      resources:
+        orders:
+          path: "/orders"
+          operations:
+            list-orders:
+              method: GET
+    - type: mcp
+      namespace: billing
+      description: "Token endpoint discovered from the MCP server."
+      endpoint: "https://billing.example.com/mcp"
+      authentication:
+        type: oauth2
+        grant: clientCredentials
+        clientId: "{{BILLING_CLIENT_ID}}"
+        privateKey: "{{BILLING_KEY_PEM}}"
+        signingAlgorithm: ES256
+      tools:
+        get-invoice:
+          description: Retrieve one invoice
+          hints: { readOnly: true }
+  exposes:
+    - type: mcp
+      namespace: assistant
+      port: 3001
+      tools:
+        get-invoice:
+          description: Retrieve one invoice
+          hints: { readOnly: true }
+          call: billing.get-invoice

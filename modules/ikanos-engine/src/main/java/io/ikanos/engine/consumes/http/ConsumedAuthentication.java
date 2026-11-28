@@ -414,6 +414,11 @@ public final class ConsumedAuthentication {
     }
 
     private static String unsupported(String type) {
+        if ("oauth2".equals(type)) {
+            return "Consumed authentication type 'oauth2' is not supported by the engine yet"
+                    + " (#260): the engine can send apikey, awsSigV4, basic, bearer or digest"
+                    + " credentials";
+        }
         return "Unsupported consumed authentication type '" + type
                 + "': the engine can send apikey, awsSigV4, basic, bearer or digest credentials";
     }

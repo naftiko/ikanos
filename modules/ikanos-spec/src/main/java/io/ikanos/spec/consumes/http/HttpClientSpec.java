@@ -93,6 +93,7 @@ public class HttpClientSpec extends ClientSpec implements TunneledClientSpec {
 
     @JsonInclude(JsonInclude.Include.NON_NULL)
     public AuthenticationSpec getAuthentication() { return authentication.get(); }
+    @JsonDeserialize(using = ConsumedAuthenticationDeserializer.class)
     public void setAuthentication(AuthenticationSpec authentication) { this.authentication.set(authentication); }
 
     public Map<String, HttpClientResourceSpec> getResources() { return resources; }
