@@ -205,6 +205,9 @@ public final class StepGuardValidator {
             if (StepOutcomes.ROOT.equals(step.getName())) {
                 errors.add(reserved("A step", where));
             }
+            if (readsSibling(step.getName(), siblings)) {
+                errors.add(sameNameAsSibling("Step", step.getName(), where));
+            }
             // A track or a do that is a sequence is walked through its steps, never as a step
             // of a list: a sequence met here is misplaced, and would never run.
             if (step instanceof OperationStepSequenceSpec) {
@@ -259,9 +262,12 @@ public final class StepGuardValidator {
                         + " under its name. Rename one.");
             }
             Set<String> others = new HashSet<>(tracks.keySet());
-            others.remove(name);
             // A group nested in a track runs while the tracks of the enclosing group do
             others.addAll(siblings);
+            others.remove(name);
+            if (readsSibling(name, siblings)) {
+                findings.errors().add(sameNameAsSibling("Track", name, inner));
+            }
             Set<String> trackVisible = new HashSet<>(visible);
             Set<String> trackOutcomes = new HashSet<>(outcomes);
             // One level per parallel step: a sequence track is the track's body, not a level
@@ -403,6 +409,16 @@ public final class StepGuardValidator {
                         .matcher(value).find()
                 || Pattern.compile("^\\s*\\$\\." + quoted + "(\\.|\\[|\\s*$)").matcher(value)
                         .find();
+    }
+
+    /**
+     * A step or track named like a track of an enclosing parallel step, which runs at the same
+     * time: a read of that name inside this track would be taken for the sibling's.
+     */
+    private static String sameNameAsSibling(String kind, String name, String where) {
+        return kind + " '" + name + "' in " + where + " has the name of a track of an enclosing"
+                + " parallel step, which runs at the same time: rename one, so that reading it is"
+                + " not taken for reading that track.";
     }
 
     private static boolean readsSibling(String name, Set<String> siblings) {
