@@ -23,7 +23,9 @@ import io.ikanos.engine.consumes.ConsumedResult;
  * {@code outcome.<step>}.
  *
  * <p>One flow mixes HTTP, MCP, SQL and other calls, which share no status codes, so a step's
- * outcome is a word every adapter maps to from the status its result reports:</p>
+ * outcome is a word: the one its adapter reports ({@link ConsumedResult#stepOutcome()}, or a
+ * failure that is {@link Reported}, such as a consumed MCP tool's error), else the one the status
+ * of its result maps to:</p>
  * <ul>
  * <li>{@code success}: a {@code 2xx} answer;</li>
  * <li>{@code not-found}: the target does not exist ({@code 404}, {@code 410});</li>
@@ -32,8 +34,9 @@ import io.ikanos.engine.consumes.ConsumedResult;
  * <li>{@code failure}: any other answer.</li>
  * </ul>
  *
- * <p>The outcome follows from the status alone, which a durable run journals, so a replayed run
- * sees the same outcomes.</p>
+ * <p>A durable run journals each call step's outcome with its result
+ * ({@code RestoredResult.OUTCOME}), so a replayed run reads the same outcomes, including that of
+ * a step a criterion accepted, whose kept result ({@link #accepted()}) no longer tells it.</p>
  */
 public final class StepOutcomes {
 
