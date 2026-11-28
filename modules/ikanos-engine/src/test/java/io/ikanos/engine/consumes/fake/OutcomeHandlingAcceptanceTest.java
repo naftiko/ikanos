@@ -165,6 +165,18 @@ class OutcomeHandlingAcceptanceTest {
         assertEquals(1, FakeClientAdapter.CALLS.size());
     }
 
+    @Test
+    void aSuccessThatMeetsNoCriterionShouldFailTheToolSayingWhy() throws Exception {
+        McpSchema.CallToolResult result = sync(200, """
+                successCriteria:
+                  - "outcome.find == 'not-found'"
+                """, 3);
+
+        assertTrue(Boolean.TRUE.equals(result.isError()), String.valueOf(result));
+        String text = ((McpSchema.TextContent) result.content().get(0)).text();
+        assertTrue(text.contains("meets none of its success criteria"), text);
+    }
+
     /** A flow that ends right after an accepted not-found, exposed over MCP and REST. */
     private static Capability endsOnNotFound() throws Exception {
         return new Capability(IkanosMappers.lenientYaml().readValue("""
