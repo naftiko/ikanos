@@ -188,9 +188,9 @@ public final class StepGuardValidator {
      * Checks a step list.
      *
      * @param visible what its first step can read: inputs, {@code with} values, earlier steps
-     * @param outcomes the earlier steps and tracks whose outcome it can read: only a call step
-     *     or a track records one
-     * @param depth how many parallel steps hold this list
+     * @param outcomes the earlier steps and tracks whose outcome it can read: a call step, a
+     *     choice whose path can record one, or a track holding either (see {@link #recordsOutcome})
+     * @param depth how many parallel, forEach and choice steps hold this list
      * @param siblings in a track, the names of the other tracks of its group; empty otherwise
      * @param noEnd why an {@code end} may not be here: {@code "track"} inside a parallel track,
      *        {@code "do"} inside a forEach do, where it would end only the track or the item;
@@ -264,7 +264,7 @@ public final class StepGuardValidator {
                 endedBy = step.getName();
             }
             addName(visible, step.getName());
-            if (step instanceof OperationStepCallSpec) {
+            if (recordsOutcome(step)) {
                 addName(outcomes, step.getName());
             }
         }
@@ -499,9 +499,9 @@ public final class StepGuardValidator {
         // The steps after the group read each track under its name.
         tracks.forEach((name, track) -> {
             addName(visible, name);
-            // A track's outcome is that of its last call step that ran: none without one
+            // A track's outcome is that of its last step that recorded one: none without one
             if (ParallelTracks.stepsOf(name, track).values().stream()
-                    .anyMatch(OperationStepCallSpec.class::isInstance)) {
+                    .anyMatch(StepGuardValidator::recordsOutcome)) {
                 addName(outcomes, name);
             }
         });
@@ -641,6 +641,27 @@ public final class StepGuardValidator {
             }
         }
         return explained;
+    }
+
+    /**
+     * Whether a step records an outcome under its name when it runs: a call step does, and a
+     * choice does when the path it takes ends on a step that does (its outcome is that step's).
+     * A parallel step records one per track, under the track's name, and a forEach none.
+     */
+    static boolean recordsOutcome(OperationStepSpec step) {
+        if (step instanceof OperationStepCallSpec) {
+            return true;
+        }
+        if (step instanceof OperationStepChoiceSpec choice) {
+            for (OperationStepSpec path : java.util.Arrays.asList(choice.getThen(),
+                    choice.getElse())) {
+                if (path != null && ParallelTracks.stepsOf(path.getName(), path).values()
+                        .stream().anyMatch(StepGuardValidator::recordsOutcome)) {
+                    return true;
+                }
+            }
+        }
+        return false;
     }
 
     private static boolean readsSibling(String name, Set<String> siblings) {
