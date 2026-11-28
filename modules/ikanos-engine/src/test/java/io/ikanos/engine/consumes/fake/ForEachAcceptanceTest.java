@@ -142,6 +142,44 @@ class ForEachAcceptanceTest {
     }
 
     @Test
+    void aGuardInsideADoShouldBeBoundByTheControlPortLimit() throws Exception {
+        String costly = "[1, 2, 3, 4, 5, 6, 7, 8, 9, 10].exists(a,"
+                + " [1, 2, 3, 4, 5, 6, 7, 8, 9, 10].exists(b, a * b == 1000))";
+        String base = capabilityYaml("", 200);
+        assertTrue(base.contains("                what: github.get-linked-issue\n"), base);
+        String yaml = base.replace(
+                "                what: github.get-linked-issue\n",
+                "                what: github.get-linked-issue\n                onlyIf: \""
+                        + costly + "\"\n") + """
+                    - type: control
+                      address: localhost
+                      port: 0
+                      management:
+                        guards:
+                          evaluationLimit: 50
+                """;
+        Capability capability = new Capability(
+                IkanosMappers.lenientYaml().readValue(yaml, IkanosSpec.class));
+        McpServerAdapter mcp = (McpServerAdapter) capability.getServerAdapters().get(0);
+
+        String failure;
+        try {
+            McpSchema.CallToolResult result =
+                    mcp.getToolHandler().handleToolCall("notes", Map.of());
+            failure = Boolean.TRUE.equals(result.isError()) ? String.valueOf(result.content())
+                    : "no failure";
+        } catch (Exception e) {
+            StringBuilder messages = new StringBuilder();
+            for (Throwable t = e; t != null; t = t.getCause()) {
+                messages.append(t.getMessage()).append(" | ");
+            }
+            failure = messages.toString();
+        }
+
+        assertTrue(failure.contains("evaluated more than 50 sub-expressions"), failure);
+    }
+
+    @Test
     void aFailingItemShouldFailTheStep() throws Exception {
         McpSchema.CallToolResult result = notes("", 500, Map.of());
 
