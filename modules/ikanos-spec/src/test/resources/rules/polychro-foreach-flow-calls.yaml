@@ -1,0 +1,49 @@
+# Spectral fixture — a flow call inside the do of a forEach step.
+# MUST FIRE ikanos-flow-call-target-exists: the only call to the missing flow
+# sits in a sequence do, so the rule must walk the do to see it.
+ikanos: "1.0.0-beta11"
+info:
+  display: "Flow call inside a forEach do"
+  description: "Fixture where a forEach do calls a flow that does not exist."
+capability:
+  consumes:
+    - type: http
+      namespace: port
+      description: Port Authority API
+      baseUri: https://port.example.com
+      resources:
+        ships:
+          path: /ships
+          operations:
+            list-ships:
+              method: GET
+  aggregates:
+    - namespace: fleet
+      flows:
+        inspect-all:
+          description: Inspects every ship
+          steps:
+            - name: ships
+              type: call
+              what: port.list-ships
+            - name: inspections
+              type: forEach
+              items: ships
+              as: ship
+              limit: 50
+              do:
+                type: sequence
+                steps:
+                  - name: inspect
+                    type: call
+                    what: fleet.no-such-flow
+  exposes:
+    - type: mcp
+      address: localhost
+      port: 9318
+      namespace: fleet-mcp
+      description: Fleet operations
+      tools:
+        inspect-all:
+          description: Inspect every ship
+          ref: fleet.inspect-all
