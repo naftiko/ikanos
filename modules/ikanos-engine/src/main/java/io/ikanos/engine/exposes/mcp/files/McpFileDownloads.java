@@ -413,7 +413,8 @@ public final class McpFileDownloads {
         return value >= 0 ? value : null;
     }
 
-    static boolean isHttps(String url) {
+    /** Whether {@code url} is an absolute {@code https} URL with a host and no user info. */
+    public static boolean isHttps(String url) {
         try {
             URI uri = new URI(url);
             return "https".equalsIgnoreCase(uri.getScheme()) && uri.getHost() != null

@@ -1585,6 +1585,9 @@
           "minimum": 1,
           "description": "How many requests the adapter works on at once. Past it, a request gets an immediate 503 with Retry-After, before any work is done, so an overload slows clients down instead of taking the adapter down. Default: 16 per CPU available to the engine. Lower it for operations that reshape large answers, raise it for operations that mostly wait on a slow upstream. Each request runs on its own virtual thread, so no thread pool caps the requests below this limit. Ignored by the stdio transport."
         },
+        "files": {
+          "$ref": "#/$defs/RestFiles"
+        },
         "definitions": {
           "$ref": "#/$defs/RestDefinitions",
           "description": "Shared input parameter sets and schemas, visible to the resources and operations of this adapter only. Expanded at load time into the inline equivalent."
@@ -1977,6 +1980,38 @@
       "required": [
         "url",
         "size"
+      ],
+      "additionalProperties": false
+    },
+    "RestFiles": {
+      "type": "object",
+      "description": "**Experimental.** File settings of this REST adapter. File inputs (`type: file`) need no setting here: an operation whose flow takes a file reads a `multipart/form-data` body, bounded by `maxBinarySize`.",
+      "properties": {
+        "allowedOrigins": {
+          "type": "array",
+          "description": "The origins (`scheme://host[:port]`, such as `https://my-bucket.s3.eu-west-1.amazonaws.com`) that the URL of an operation's `download` may point to. A URL on any other origin, whatever its scheme, is answered `502` and never sent: neither as a redirect nor in the mapped output that carries it. Scheme and host compare without case, and a default port (`443` for `https`, `80` for `http`) may be left out. The presigned URL Ikanos itself sends an inline file to (a flow's `upload`) is not affected. Without it, any `https` URL is a redirect.",
+          "minItems": 1,
+          "uniqueItems": true,
+          "items": {
+            "type": "string",
+            "pattern": "^[hH][tT][tT][pP][sS]?://[^/?#@\\s]+/?$"
+          }
+        }
+      },
+      "additionalProperties": false
+    },
+    "RestOperationDownload": {
+      "type": "object",
+      "description": "**Experimental.** Says that this operation's mapped output describes a file that the consumed API already serves, such as a presigned storage URL. The operation answers `303 See Other` with the URL in `Location` and `Cache-Control: no-store`, so the client fetches the file from where it is stored and the bytes never pass through Ikanos. An output that is not a JSON object, or whose property is not an absolute `https` URL without user info, is returned as it is, with a warning in the log. An operation answered through input requests (rounds) returns its output as it is, since a round keeps only a status and a body.",
+      "properties": {
+        "url": {
+          "type": "string",
+          "minLength": 1,
+          "description": "The top-level property of the mapped JSON output that carries the absolute `https` URL of the file."
+        }
+      },
+      "required": [
+        "url"
       ],
       "additionalProperties": false
     },
@@ -3366,6 +3401,9 @@
         "authorization": {
           "$ref": "#/$defs/Authorization",
           "description": "What the caller's validated token must carry to call this operation: scopes, or claims such as roles and groups. Replaces the `authorization` of its resource and adapter. Its scopes are exported to OpenAPI as the operation's `security` requirement. Needs `authentication: oauth2` on the adapter."
+        },
+        "download": {
+          "$ref": "#/$defs/RestOperationDownload"
         }
       },
       "required": [

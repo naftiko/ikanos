@@ -42,7 +42,7 @@ This document describes how Ikanos implements the draft MCP files extension: wha
 
 MCP has had no standard way to move files. Ikanos returned binary results inline as base64 (`outputRawFormat: binary`, capped by `maxBinarySize`) and had no way to declare a file input. The draft extension keeps file bytes out of the model's context: tools take file metadata, and bytes move over HTTPS between the client and a target the server names. Ikanos implements it in five phases:
 
-1. **Downloads and negotiation.** An MCP adapter opts in with a `files` block. `server/discover` advertises the extension. A binary tool result above a threshold becomes a single-use download link on the adapter itself, and a tool whose upstream already returns a presigned URL can return that URL as a download target.
+1. **Downloads and negotiation.** An MCP adapter opts in with a `files` block. `server/discover` advertises the extension. A binary tool result above a threshold becomes a single-use download link on the adapter itself, and a tool whose upstream already returns a presigned URL can return that URL as a download target. A REST operation can redirect to such a URL ([§4.7](#47-over-rest-redirects)).
 2. **File inputs.** A flow or tool input can be `type: file`. Over MCP it is the draft's file object marked `x-mcp-file`, with the bytes inline in `data`. Over REST it is a `multipart/form-data` part. One check (`FileInputs`) runs for both adapters.
 3. **Uploads through upstream presigned URLs.** A flow that declares `upload` answers a file sent without its bytes with an `upload_required` result whose targets are presigned URLs from the upstream's storage. On the retry, the flow's `verify` call confirms the bytes arrived, and the flow runs with the stored object's key.
 4. **Uploads hosted on the adapter.** With `files.uploads.hosted: true`, the adapter receives out-of-band uploads itself, on a path under its MCP address, within a quota, and passes the bytes to the tool as if they had been sent inline.
@@ -386,6 +386,58 @@ sequenceDiagram
 - **Fall back to inline rather than fail.** A full store, an authentication a client cannot resend, stdio, a missing `download` setting or an unusable pass-through output all return the result the tool returned before the extension. A download is an optimization of a result that already worked.
 - **A process-wide bound, not one per adapter.** The first store was bounded per adapter at a fixed size. Review showed that a caller could pin memory across adapters, on a container whose heap defaults to a quarter of its memory, and that idle adapters kept expired entries. The store is now one per process, sized from the heap, with a share per caller and a scheduled sweep.
 - **Resources unchanged.** The draft defines download targets on `CallToolResult` only.
+
+### 4.7 Over REST: redirects
+
+[#1206](https://github.com/naftiko/ikanos/issues/1206). A REST operation can declare `download` too. It has one field, `url`: the top-level property of the mapped output that carries the file's URL. Instead of the output, the operation answers `303 See Other` to that URL, so the client fetches the file from where it is stored. The REST adapter's `files` block takes only `allowedOrigins`.
+
+```yaml
+exposes:
+  - type: "rest"
+    namespace: "exports-api"
+    port: 8080
+    files:
+      allowedOrigins:
+        - "https://exports.example.org"
+    resources:
+      order-exports:
+        path: "/exports/orders/{{quarter}}"
+        operations:
+          export-orders:
+            method: "GET"
+            call: "exports.export-orders"
+            with:
+              quarter: "{{quarter}}"
+            outputParameters:
+              - type: "object"
+                mapping: "$"
+                properties:
+                  url:
+                    type: "string"
+                    mapping: "$.signedUrl"
+            download:
+              url: "url"
+```
+
+```http
+GET /exports/orders/2026-Q3 HTTP/1.1
+
+HTTP/1.1 303 See Other
+Location: https://exports.example.org/o/2026-Q3.csv?X-Amz-Signature=…
+Cache-Control: no-store
+```
+
+- **Where it runs.** `ResourceRestlet.commit`, which every answer of an operation goes through, hands a successful JSON answer to `RestFileDownloads.apply`, whatever the mode (`call`, `steps`, `ref`) and whether the output is mapped or the upstream's own body. A body read to decide is put back when the answer is sent as it is; a content-encoded body is not read: it is returned as it is, or refused with `502` when the adapter declares `files.allowedOrigins`, since its URL cannot be checked (Restlet's client decodes gzip and deflate itself, so only another encoding gets here).
+- **The checks** are those of pass-through MCP targets: an absolute `https` URL without user info (`McpFileDownloads.isHttps`), on an origin of `files.allowedOrigins` when the adapter declares it (`OriginAllowlist`). A URL outside the list, whatever its scheme, is answered `502` with an error reference, and neither it nor the output is sent. Any other output that names no usable URL is returned as it is, with a warning, as MCP falls back to the tool's result.
+- **No cache keeps the redirect.** A presigned URL expires, so the `303` carries `Cache-Control: no-store` whatever the operation's `ttlMs`. An answer returned as it is keeps the operation's caching policy.
+- **No redirect in rounds.** An operation that may ask its caller answers every request through input requests, and a round keeps only a status and a body, not a `Location`. Such an operation returns its output instead of a redirect, but `files.allowedOrigins` still applies: a URL on another origin is answered `502` and never sent.
+- **OpenAPI.** `OasExportBuilder` adds a `303` response with `Location` and `Cache-Control: no-store` headers next to the operation's other responses, except for an operation that may ask, which never redirects.
+
+Design choices:
+
+- **`303`, not `307` or `302`.** `303` tells the client to `GET` the `Location`, whatever the method of the operation. That is the right method for a presigned download URL, also for a `POST` that creates an export.
+- **`url` only.** A redirect carries a location and nothing else. `size`, `mimeType` and `name` describe an MCP target for the model and the client; over REST, the storage sends its own `Content-Length`, `Content-Type` and `Content-Disposition`. `expiresAt` stays out for the same reason: a client follows the redirect it was just given, so no later use of the URL is left for an expiry to bound, and the storage refuses an expired URL itself. The `RestOperationDownload` description says so, so that nobody adds `size` or the others back.
+- **No hosted links over REST.** MCP hosts links to keep bytes out of the model's context. A REST client has no such context: what it needs is for large bodies not to be buffered, which is the streaming half of #1206.
 
 ---
 
@@ -1058,8 +1110,8 @@ All of them share one custom function, `rules/functions/mcp-files.js`. It walks 
 |---|---|---|
 | `ikanos-file-input-max-size` | error | A `type: file` input declares no `maxSize` (flow inputs, MCP tool inputs, and the `definitions.inputParameterSets` of aggregates and MCP adapters) |
 | `ikanos-file-input-accept` | warn | A `type: file` input declares no `accept` (same scope) |
-| `ikanos-files-target-https` | error | A consumed HTTP operation called by a flow's `upload.presign` or `upload.verify`, or by an MCP tool with `download` (its `call`, its call steps, or those of the flow it `ref`s), has a `baseUri` that is neither `https` nor `http` on a loopback host |
-| `ikanos-files-omit-allowlist` | warn | An MCP adapter with `files` returns `credentials: omit` targets (a tool that `ref`s a flow with `upload`, or a tool with `download`) but declares no `files.allowedOrigins` |
+| `ikanos-files-target-https` | error | A consumed HTTP operation called by a flow's `upload.presign` or `upload.verify`, or by an MCP tool or a REST operation with `download` (its `call`, its call steps, or those of the flow it `ref`s), has a `baseUri` that is neither `https` nor `http` on a loopback host |
+| `ikanos-files-omit-allowlist` | warn | An MCP adapter with `files` returns `credentials: omit` targets (a tool that `ref`s a flow with `upload`, or a tool with `download`) but declares no `files.allowedOrigins`; so does a REST adapter with an operation that declares `download` |
 | `ikanos-files-non-idempotent-single-use` | info | A flow with a file input and `upload` is neither `safe` nor `idempotent`, or a tool that takes hosted uploads is neither `readOnly` nor `idempotent` (resolved hints): a second retry with the same `requestState` is refused (`-32602`) |
 | `ikanos-file-input-placement` | error | `accept` or `maxSize` on an input that is not `type: file`, or `type: file`, `accept` or `maxSize` on a consumed input |
 | `ikanos-files-hosted-stdio` | error | `files.uploads.hosted: true` on the `stdio` transport |
@@ -1146,7 +1198,7 @@ So replicas behind one MCP address need session affinity for the whole logical c
 | A tool takes files out of band (presigned or hosted) and may elicit | Load error |
 | `files.uploads.hosted: true` on stdio | Load error |
 | `files.uploads.hosted: true` behind a header `apikey` or `digest` | Load error |
-| An `allowedOrigins` entry that is not an origin | Load error |
+| An `allowedOrigins` entry that is not an origin (MCP or REST) | Load error |
 | `files` behind a header `apikey` or `digest` (downloads) | Warning: binary results stay inline |
 | `files.uploads.quota` above the process budget | Warning |
 
@@ -1175,7 +1227,7 @@ Each phase ships unit tests and an integration test that boots the adapter on a 
 - **A Shipyard page for the files extension.** Thomas asked, on [#1186](https://github.com/naftiko/ikanos/pull/1186), for one specification page for the experimental extension once #1044 landed, covering `files:`, `download:` and the limits of hosted links (replicas, memory, authentication). It is in review as [naftiko/shipyard#424](https://github.com/naftiko/shipyard/pull/424), to merge once this stack ships.
 - **Spooling.** If quotas above a few hundred MiB per adapter become common, a disk-backed `UploadStore` could replace the memory one.
 - **Uploads and elicitation together.** A tool cannot do both: an upload `requestState` would have to carry answers, and a later `input_required` the upload confirmations.
-- **Downloads over REST.** REST operations have no `download` block and buffer binary responses up to `maxBinarySize`. [#1206](https://github.com/naftiko/ikanos/issues/1206) proposes a `303` redirect to a pass-through URL and streaming of binary responses. Out-of-band uploads over REST stay a pattern ([§6.7](#67-over-rest-two-operations)).
+- **Binary responses over REST are buffered.** A REST operation reads a binary upstream body whole, up to `maxBinarySize`, before it answers. Streaming it is the second half of [#1206](https://github.com/naftiko/ikanos/issues/1206); the first, redirects to pass-through URLs, is in [§4.7](#47-over-rest-redirects). Out-of-band uploads over REST stay a pattern ([§6.7](#67-over-rest-two-operations)).
 - **`form` and `POST` targets.** Not issued; a storage API that takes only multipart cannot be a presigned target yet.
 - **Client side.** The MCP client adapter (binary content, [#781](https://github.com/naftiko/ikanos/issues/781), phase 3) should consume the same extension when it calls upstream MCP servers.
 
@@ -1227,6 +1279,7 @@ Suggestion: keep the server-side list optional and recommended, make the host-si
 | MCP adapters without `files` | No change: the extension is not advertised, results are as before, and no new route answers |
 | Tools without file inputs or `download` | No change, also on adapters with `files`, except that `server/discover` advertises the extension |
 | REST operations whose flow takes no file | No change: the body is read as JSON as before |
+| REST operations without `download` | No change |
 | Binary results on adapters with `files` | Inline for clients that do not declare `download`, for tasks and for the `call-tool` meta-tool |
 | `resources/read` | No change |
 | Schema | Additive: `files`, `download`, `type: file` with `accept` and `maxSize`, `upload` on flows, the `binary` body, the `HEAD` method on consumed operations, and the `IsoDuration` definition (now also used by `durability.retention`) |

@@ -43,6 +43,10 @@ public class RestServerSpec extends ServerSpec {
     @JsonInclude(JsonInclude.Include.NON_NULL)
     private volatile String cacheScope;
 
+    /** File settings (experimental): where download URLs may point. */
+    @JsonInclude(JsonInclude.Include.NON_NULL)
+    private volatile RestFilesSpec files;
+
     @JsonInclude(JsonInclude.Include.NON_EMPTY)
     @JsonDeserialize(using = RestServerResourceMapDeserializer.class)
     private final Map<String, RestServerResourceSpec> resources =
@@ -86,6 +90,10 @@ public class RestServerSpec extends ServerSpec {
     /** @return {@code public}, {@code private} or {@code auto}, or {@code null} for private */
     public String getCacheScope() { return cacheScope; }
     public void setCacheScope(String cacheScope) { this.cacheScope = cacheScope; }
+
+    /** @return the file settings of the adapter, or {@code null} when it declares none */
+    public RestFilesSpec getFiles() { return files; }
+    public void setFiles(RestFilesSpec files) { this.files = files; }
 
     public Map<String, RestServerResourceSpec> getResources() { return resources; }
 

@@ -2021,17 +2021,19 @@ rules:
     message: "{{error}}"
     description: >
       The consumed HTTP operations that a flow's `upload.presign` and `upload.verify`
-      call, and those an MCP tool with `download` calls (its `call`, its `call` steps,
-      or those of the flow it `ref`s), answer with the URL a client sends a file to,
-      or downloads it from, with no credential (`credentials: omit`), or confirm what
-      was stored there. Their consumed adapter must use an `https` `baseUri`, or
+      call, and those an MCP tool or a REST operation with `download` calls (its
+      `call`, its `call` steps, or those of the flow it `ref`s), answer with the URL a
+      client sends a file to, or downloads it from, with no credential
+      (`credentials: omit`, or the redirect of a REST operation), or confirm what was
+      stored there. Their consumed adapter must use an `https` `baseUri`, or
       `http` on a loopback host for local development. A `baseUri` taken whole from a
       binding, and a namespace imported from another document, are not known at lint
       time and are skipped. At runtime, the engine refuses a presigned upload URL that
       is not `https` (or `http` on a loopback host) with an error result; a `download`
       URL that is not `https` is not turned into a target, and the tool returns its
       mapped output instead, which still carries the URL, unless `files.allowedOrigins`
-      excludes it.
+      excludes it; a REST operation then answers with its mapped output instead of a
+      redirect, under the same condition.
     severity: error
     recommended: true
     given: "$"
@@ -2049,6 +2051,9 @@ rules:
       `upload`, or a tool with `download`) should list in `files.allowedOrigins` the
       origins its storage uses: the engine then refuses any target outside the list
       with an error result. Hosted targets (`credentials: include`) are not affected.
+      A REST adapter with an operation that declares `download` redirects its callers
+      to the URL the upstream returns, so the upstream decides where they go: list the
+      origins in its `files.allowedOrigins`, and the engine answers `502` for any other.
     severity: warn
     recommended: true
     given: "$"

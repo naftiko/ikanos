@@ -77,6 +77,9 @@ public class RestServerOperationSpec extends OperationSpec {
     private final AtomicReference<String> cacheScope = new AtomicReference<>();
     private final AtomicReference<AuthorizationSpec> authorization = new AtomicReference<>();
 
+    /** The mapped output property that carries a file URL to redirect to (experimental). */
+    private final AtomicReference<RestOperationDownloadSpec> download = new AtomicReference<>();
+
     public RestServerOperationSpec() {
         this(null, null, null, null, null, null, null, null, null);
     }
@@ -233,6 +236,19 @@ public class RestServerOperationSpec extends OperationSpec {
 
     public void setAuthorization(AuthorizationSpec authorization) {
         this.authorization.set(authorization);
+    }
+
+    /**
+     * @return the output property whose URL the operation redirects to ({@code download}), or
+     *         {@code null} when the operation returns its output as it is
+     */
+    @JsonInclude(JsonInclude.Include.NON_NULL)
+    public RestOperationDownloadSpec getDownload() {
+        return download.get();
+    }
+
+    public void setDownload(RestOperationDownloadSpec download) {
+        this.download.set(download);
     }
 
 }
