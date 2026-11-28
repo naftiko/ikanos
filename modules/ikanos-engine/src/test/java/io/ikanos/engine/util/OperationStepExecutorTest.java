@@ -333,6 +333,23 @@ public class OperationStepExecutorTest {
     }
 
     @Test
+    void scriptExecutorShouldNotBeCreatedBeforeTheFirstScriptStep() throws Exception {
+        OperationStepExecutor executor = new OperationStepExecutor(capabilityWithoutControlPort());
+        java.lang.reflect.Field field =
+                OperationStepExecutor.class.getDeclaredField("scriptExecutor");
+        field.setAccessible(true);
+
+        assertNull(field.get(executor),
+                "constructing the executor must not load the optional scripting runtimes");
+
+        OperationStepScriptSpec step = new OperationStepScriptSpec(
+                "transform", "javascript", scriptsLocationUri(), "simple-transform.js");
+        executor.executeSteps(Map.of(step.getName(), step), new HashMap<>());
+
+        assertNotNull(field.get(executor));
+    }
+
+    @Test
     void scriptStepShouldRunWhenExecutorHasNoCapability() {
         OperationStepExecutor executor = new OperationStepExecutor(null);
         OperationStepScriptSpec step = new OperationStepScriptSpec(

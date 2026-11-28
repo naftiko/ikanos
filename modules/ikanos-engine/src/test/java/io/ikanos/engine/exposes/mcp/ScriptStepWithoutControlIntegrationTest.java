@@ -61,7 +61,7 @@ class ScriptStepWithoutControlIntegrationTest {
         String yaml = Files.readString(new File(
                 "src/test/resources/mcp/mcp-script-step-without-control-capability.yaml")
                 .toPath())
-                .replace("SCRIPTS_LOCATION", "\"" + scriptsLocation + "\"");
+                .replace("file:///SCRIPTS_LOCATION", "\"" + scriptsLocation + "\"");
         IkanosSpec spec = IkanosMappers.lenientYaml().readValue(yaml, IkanosSpec.class);
         return new Capability(spec);
     }

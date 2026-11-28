@@ -51,6 +51,7 @@ import io.ikanos.engine.step.StepHandlerRegistry;
 import io.ikanos.spec.InputParameterSpec;
 import io.ikanos.spec.OutputParameterSpec;
 import io.ikanos.spec.exposes.ServerCallSpec;
+import io.ikanos.spec.exposes.control.ScriptingManagementSpec;
 import io.ikanos.spec.exposes.rest.RestServerOperationSpec;
 import io.ikanos.spec.exposes.rest.RestServerResourceSpec;
 import io.ikanos.spec.exposes.rest.RestServerSpec;
@@ -81,10 +82,16 @@ public class OperationStepExecutor {
     private final Capability capability;
     private final ObjectMapper mapper;
     /**
-     * Runs script steps. Always present: without a control adapter declaring
-     * {@code management.scripting}, script steps run with the engine defaults (#1148).
+     * The control adapter's {@code management.scripting}, or {@code null} when none declares it:
+     * script steps then run with the engine defaults (#1148).
      */
-    private final ScriptStepExecutor scriptExecutor;
+    private final ScriptingManagementSpec scriptingSpec;
+    /**
+     * Runs script steps. Created on the first script step, not here: the scripting runtimes are
+     * optional (the CLI jar leaves GraalVM Polyglot out, #748), and loading them for a capability
+     * without a script step would fail it.
+     */
+    private volatile ScriptStepExecutor scriptExecutor;
     /**
      * Namespace used to resolve {@code namespace.param} references in {@code with:} when a caller
      * does not pass one explicitly. Fixed at construction: an executor shared by several aggregate
@@ -100,14 +107,26 @@ public class OperationStepExecutor {
         this.capability = capability;
         this.mapper = IkanosMappers.json();
         this.exposeNamespace = exposeNamespace;
-        this.scriptExecutor = new ScriptStepExecutor();
-        if (capability != null) {
-            this.scriptExecutor.setScriptingSpec(capability.getScriptingSpec());
-        }
+        this.scriptingSpec = (capability != null) ? capability.getScriptingSpec() : null;
     }
 
+    /**
+     * Returns the script executor, creating it on first use with the capability's scripting
+     * spec, or with the engine defaults when it has none.
+     */
     ScriptStepExecutor getScriptExecutor() {
-        return scriptExecutor;
+        ScriptStepExecutor executor = scriptExecutor;
+        if (executor == null) {
+            synchronized (this) {
+                executor = scriptExecutor;
+                if (executor == null) {
+                    executor = new ScriptStepExecutor();
+                    executor.setScriptingSpec(scriptingSpec);
+                    scriptExecutor = executor;
+                }
+            }
+        }
+        return executor;
     }
 
     /**
@@ -467,14 +486,13 @@ public class OperationStepExecutor {
             }
             case OperationStepScriptSpec scriptStep -> {
                 ScriptStepExecutor.requireScriptingPermitted(
-                        scriptStep.getName(), scriptExecutor.getScriptingSpec());
+                        scriptStep.getName(), scriptingSpec);
                 TelemetryBootstrap scriptTelemetry = TelemetryBootstrap.get();
                 String effectiveScriptLanguage = scriptStep.getLanguage();
                 if ((effectiveScriptLanguage == null
                         || effectiveScriptLanguage.isBlank())
-                        && scriptExecutor.getScriptingSpec() != null) {
-                    effectiveScriptLanguage =
-                            scriptExecutor.getScriptingSpec().getDefaultLanguage();
+                        && scriptingSpec != null) {
+                    effectiveScriptLanguage = scriptingSpec.getDefaultLanguage();
                 }
                 Span stepSpan = scriptTelemetry.startStepScriptSpan(
                         stepIndex, scriptStep.getFile(),
@@ -484,7 +502,7 @@ public class OperationStepExecutor {
                                         : effectiveScriptLanguage);
                 long scriptStartNanos = System.nanoTime();
                 try (Scope stepScope = stepSpan.makeCurrent()) {
-                    JsonNode scriptResult = scriptExecutor.execute(
+                    JsonNode scriptResult = getScriptExecutor().execute(
                             scriptStep, runtimeParameters, stepContext);
                     if (scriptResult != null) {
                         stepContext.storeStepOutput(scriptStep.getName(), scriptResult);
