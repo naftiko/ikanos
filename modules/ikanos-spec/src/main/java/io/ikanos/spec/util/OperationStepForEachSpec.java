@@ -82,7 +82,10 @@ public class OperationStepForEachSpec extends OperationStepSpec implements Neste
         return as != null && !as.isBlank() ? as : DEFAULT_ITEM;
     }
 
-    /** @return the limit: a number, the name of an input that gives one, or {@code null} */
+    /**
+     * @return the limit as written: a whole number, or a name or CEL expression that gives one
+     *         (an input the caller can set, or an earlier step's output); {@code null} for none
+     */
     public Object getLimit() {
         return limit;
     }
