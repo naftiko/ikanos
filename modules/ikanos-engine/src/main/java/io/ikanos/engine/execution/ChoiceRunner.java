@@ -74,7 +74,9 @@ public final class ChoiceRunner {
             }
             StepRun pathRun = new StepRun(run.runtimeParameters());
             StepOutcomes.inherit(pathRun.runtimeParameters(), run.runtimeParameters());
-            run.stepContext().getAllStepOutputs().forEach(pathRun.stepContext()::storeStepOutput);
+            Map<String, JsonNode> inherited =
+                    new java.util.LinkedHashMap<>(run.stepContext().getAllStepOutputs());
+            inherited.forEach(pathRun.stepContext()::storeStepOutput);
             if (path instanceof OperationStepSequenceSpec sequence
                     && !StepGuard.holds(path.getName(), sequence.getOnlyIf(),
                             StepGuard.parametersOf(pathRun), nodeRunner.guardEvaluationLimit())) {
@@ -99,7 +101,8 @@ public final class ChoiceRunner {
                     pathRun.setLastResult(null);
                 }
             }
-            JsonNode output = ParallelTracks.outputOf(steps, pathRun);
+            // Only what the path wrote: not an earlier step of the same name it skipped
+            JsonNode output = ParallelTracks.outputOf(steps, pathRun, inherited);
             if (output != null) {
                 journaled.set(OUTPUT, output);
             }
