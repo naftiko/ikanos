@@ -149,6 +149,86 @@ class ChoiceAcceptanceTest {
         assertEquals("incident", payload.path("routed").asString());
     }
 
+    /** A flow that reads a ticket, then runs a call with a plain-text answer for a bug only. */
+    private static final String PLAIN_TEXT_PATH = """
+            ikanos: "%s"
+            capability:
+              consumes:
+                - type: fake
+                  namespace: triage
+                  operations:
+                    read-ticket:
+                      outputParameters: []
+                    page-on-call:
+                      outputParameters: []
+                  responses:
+                    read-ticket: '{"ticket":"t-1"}'
+                    page-on-call: 'paged'
+                  mediaTypes:
+                    page-on-call: text/plain
+              aggregates:
+                - namespace: issues
+                  flows:
+                    page:
+                      description: Page the on-call engineer for a bug
+                      inputParameters:
+                        issue:
+                          type: object
+                          description: The issue
+                      steps:
+                        - name: ticket
+                          type: call
+                          what: triage.read-ticket
+                        - name: route
+                          type: choice
+                          if: "issue.label == 'bug'"
+                          then:
+                            type: call
+                            what: triage.page-on-call
+              exposes:
+                - type: mcp
+                  address: localhost
+                  port: 0
+                  namespace: issues-mcp
+                  description: Issue tools
+                  tools:
+                    page:
+                      description: Page the on-call engineer for a bug
+                      ref: issues.page
+            """.formatted(IKANOS);
+
+    private static McpSchema.CallToolResult page(String label) throws Exception {
+        Capability capability = new Capability(
+                IkanosMappers.lenientYaml().readValue(PLAIN_TEXT_PATH, IkanosSpec.class));
+        McpServerAdapter mcp = (McpServerAdapter) capability.getServerAdapters().get(0);
+        return mcp.getToolHandler().handleToolCall("page", Map.of("issue", Map.of("label", label)));
+    }
+
+    /**
+     * A tool ending on a choice whose path answers a body with no JSON output answers that
+     * body, as when the call is the tool's last step itself.
+     */
+    @Test
+    void aToolEndingOnAChoiceShouldAnswerAPathBodyWithNoJsonOutput() throws Exception {
+        McpSchema.CallToolResult result = page("bug");
+
+        assertFalse(Boolean.TRUE.equals(result.isError()), String.valueOf(result));
+        assertEquals("paged", ((McpSchema.TextContent) result.content().get(0)).text());
+    }
+
+    /**
+     * A tool ending on a choice that runs no path answers the step before it, as when the
+     * choice's step were skipped by its onlyIf.
+     */
+    @Test
+    void aToolEndingOnAChoiceThatRunsNoPathShouldAnswerTheStepBefore() throws Exception {
+        McpSchema.CallToolResult result = page("question");
+
+        assertFalse(Boolean.TRUE.equals(result.isError()), String.valueOf(result));
+        assertTrue(((McpSchema.TextContent) result.content().get(0)).text().contains("t-1"),
+                String.valueOf(result));
+    }
+
     @Test
     void theIfOfAChoiceShouldBeBoundByTheControlPortLimit() throws Exception {
         String costly = "[1, 2, 3, 4, 5, 6, 7, 8, 9, 10].exists(a,"
