@@ -107,7 +107,10 @@ class ConsumedAuthenticationUnsupportedTest {
                       baseUri: "https://crm.example.com"
                       authentication:
                         type: oauth2
-                        authorizationServerUri: "https://auth.example.com"
+                        grant: clientCredentials
+                        tokenEndpoint: "https://auth.example.com/token"
+                        clientId: "crm-client"
+                        clientSecret: "{{CRM_CLIENT_SECRET}}"
                       resources:
                         items:
                           path: "/items"
@@ -119,7 +122,10 @@ class ConsumedAuthenticationUnsupportedTest {
                       endpoint: "https://billing.example.com/mcp"
                       authentication:
                         type: oauth2
-                        authorizationServerUri: "https://auth.example.com"
+                        grant: clientCredentials
+                        tokenEndpoint: "https://auth.example.com/token"
+                        clientId: "crm-client"
+                        clientSecret: "{{CRM_CLIENT_SECRET}}"
                     - namespace: erp
                       type: http
                       baseUri: "https://erp.example.com"

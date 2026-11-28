@@ -34,7 +34,11 @@ class ConsumedUnsupportedAuthenticationIntegrationTest {
     @Test
     void capabilityShouldRefuseToLoadWithAnOAuth2ConsumedCredential() {
         IllegalArgumentException e = assertThrows(IllegalArgumentException.class,
-                () -> load("type: oauth2\n        authorizationServerUri: \"https://auth.example.com\""));
+                () -> load("type: oauth2\n"
+                        + "        grant: clientCredentials\n"
+                        + "        tokenEndpoint: \"https://auth.example.com/token\"\n"
+                        + "        clientId: \"crm-client\"\n"
+                        + "        clientSecret: \"{{CRM_CLIENT_SECRET}}\""));
 
         assertTrue(e.getMessage().contains("crm"), e.getMessage());
         assertTrue(e.getMessage().contains("'oauth2'"), e.getMessage());

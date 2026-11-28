@@ -607,6 +607,24 @@ rules:
       functionOptions:
         match: "^(https://|http://(localhost|127\\.0\\.0\\.1|\\[::1\\])(:[0-9]+)?(/|$)|\\{\\{[A-Za-z0-9_.-]+\\}\\}$)"
 
+  ikanos-consumed-oauth2-token-endpoint-https:
+    message: "A consumed oauth2 `tokenEndpoint` must use `https://` unless it targets localhost."
+    description: >
+      The token request carries the client secret, the signed client assertion or the
+      refresh token, and its response the access token. Plain HTTP is only acceptable
+      for a local authorization server (tests, a sidecar). A token endpoint taken whole
+      from a binding (`{{TOKEN_ENDPOINT}}`) is checked by the engine when the capability
+      loads, since its value is not known at lint time.
+    severity: error
+    recommended: true
+    given:
+      - "$.consumes[*].authentication[?(@.type == 'oauth2')].tokenEndpoint"
+      - "$.capability.consumes[*].authentication[?(@.type == 'oauth2')].tokenEndpoint"
+    then:
+      function: pattern
+      functionOptions:
+        match: "^(https://|http://(localhost|127\\.0\\.0\\.1|\\[::1\\])(:[0-9]+)?(/|$)|\\{\\{[A-Za-z0-9_.-]+\\}\\}$)"
+
   ikanos-mcp-consumed-tool-hints:
     message: "Each consumed MCP tool should declare `hints`."
     description: >

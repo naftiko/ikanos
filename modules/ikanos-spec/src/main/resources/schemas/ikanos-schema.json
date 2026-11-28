@@ -3162,8 +3162,28 @@
           "description": "Adapter-level parameters injected into every request, keyed by parameter name."
         },
         "authentication": {
-          "$ref": "#/$defs/ConsumedAuthentication",
-          "description": "Authentication applied to every request of this adapter. Can be overridden at operation level. Supports `basic`, `apikey`, `bearer`, `digest` and `awsSigV4`."
+          "$ref": "#/$defs/ConsumedHttpAuthentication",
+          "if": {
+            "properties": {
+              "type": {
+                "const": "oauth2"
+              }
+            },
+            "required": [
+              "type"
+            ]
+          },
+          "then": {
+            "required": [
+              "tokenEndpoint"
+            ],
+            "not": {
+              "required": [
+                "resource"
+              ]
+            }
+          },
+          "description": "Authentication applied to every request of this adapter. Can be overridden at operation level. Supports `basic`, `apikey`, `bearer`, `digest`, `awsSigV4` and `oauth2` (which needs a `tokenEndpoint` here, and takes no `resource`)."
         },
         "tunnel": {
           "$ref": "#/$defs/TunnelConfig",
@@ -3404,8 +3424,29 @@
           "pattern": "^(https?://[^/]+(/.*)?|\\{\\{[A-Za-z0-9_.-]+\\}\\})$"
         },
         "authentication": {
-          "$ref": "#/$defs/ConsumedAuthentication",
-          "description": "Credential sent to the upstream MCP server on every request. The exposed-side caller token is never forwarded."
+          "$ref": "#/$defs/ConsumedHttpAuthentication",
+          "if": {
+            "properties": {
+              "type": {
+                "const": "oauth2"
+              }
+            },
+            "required": [
+              "type"
+            ]
+          },
+          "then": {
+            "properties": {
+              "tokenRequestParameters": {
+                "propertyNames": {
+                  "not": {
+                    "const": "resource"
+                  }
+                }
+              }
+            }
+          },
+          "description": "Credential sent to the upstream MCP server on every request. The exposed-side caller token is never forwarded. With `oauth2`, `tokenEndpoint` may be left out (it is then found through the server's Protected Resource Metadata), and `resource` is sent in every token request."
         },
         "discovery": {
           "type": [
@@ -4472,7 +4513,7 @@
       ]
     },
     "ConsumedAuthentication": {
-      "description": "Credential sent on every request to a consumed API (on `ConsumesHttp`, `ConsumesMcp`, `ConsumesGrpc`, `ConsumesGraphql` and `ConsumesSmithy`): `basic`, `apikey`, `bearer`, `digest` or `awsSigV4` (AWS Signature Version 4, which only applies to outgoing requests), the types the engine can send. `oauth2` is for exposed adapters only.",
+      "description": "Credential sent on every request to a consumed API (on `ConsumesHttp`, `ConsumesMcp`, `ConsumesGrpc`, `ConsumesGraphql` and `ConsumesSmithy`): `basic`, `apikey`, `bearer`, `digest` or `awsSigV4` (AWS Signature Version 4, which only applies to outgoing requests), the types the engine can send. `ConsumesHttp` and `ConsumesMcp` also accept `oauth2` (see `ConsumedHttpAuthentication`).",
       "oneOf": [
         {
           "$ref": "#/$defs/AuthBasic"
@@ -4490,6 +4531,303 @@
           "$ref": "#/$defs/AuthAwsSigV4"
         }
       ]
+    },
+    "ConsumedHttpAuthentication": {
+      "description": "Credential sent on every request of a consumed HTTP or MCP adapter (`ConsumesHttp`, `ConsumesMcp`): any `ConsumedAuthentication` type, plus `oauth2`, an access token the engine fetches from an authorization server and renews on its own.",
+      "oneOf": [
+        {
+          "$ref": "#/$defs/AuthBasic"
+        },
+        {
+          "$ref": "#/$defs/AuthApiKey"
+        },
+        {
+          "$ref": "#/$defs/AuthBearer"
+        },
+        {
+          "$ref": "#/$defs/AuthDigest"
+        },
+        {
+          "$ref": "#/$defs/AuthAwsSigV4"
+        },
+        {
+          "$ref": "#/$defs/ConsumedOAuth2"
+        }
+      ]
+    },
+    "SecretString": {
+      "type": "string",
+      "pattern": "^\\{\\{[A-Za-z0-9_.-]+\\}\\}$",
+      "description": "A secret given as exactly one `binds` reference, such as `{{secrets.CLIENT_SECRET}}`. A literal value, or text around the reference, is refused, so the secret never sits in the capability file."
+    },
+    "ConsumedOAuth2": {
+      "type": "object",
+      "description": "OAuth 2.0 client authentication for a consumed HTTP or MCP adapter. The engine requests an access token from the authorization server's token endpoint, sends it as `Authorization: Bearer` on every request, shares it between concurrent calls, and renews it before it expires. One token per adapter: it never depends on who is calling. Not the exposed `oauth2`, which validates the tokens callers send. Secrets come from `binds` only, and tokens are kept in memory only.",
+      "properties": {
+        "type": {
+          "type": "string",
+          "const": "oauth2"
+        },
+        "grant": {
+          "type": "string",
+          "enum": [
+            "clientCredentials",
+            "refreshToken"
+          ],
+          "description": "How the token is obtained: `clientCredentials` (OAuth 2.0 client credentials grant, the adapter's own identity) or `refreshToken` (refresh token grant, starting from a refresh token obtained beforehand through a user's consent)."
+        },
+        "tokenEndpoint": {
+          "type": "string",
+          "pattern": "^(https?://.+|\\{\\{[A-Za-z0-9_.-]+\\}\\})$",
+          "description": "Token endpoint of the authorization server. HTTPS, or HTTP on a loopback address for tests. Placeholders are resolved from `binds`, never from call parameters. Required on `ConsumesHttp`. Optional on `ConsumesMcp`: when left out, the authorization server is found through the MCP server's Protected Resource Metadata (RFC 9728)."
+        },
+        "clientId": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Client identifier registered with the authorization server. May be a `binds` reference."
+        },
+        "clientAuthentication": {
+          "type": "string",
+          "enum": [
+            "clientSecretBasic",
+            "clientSecretPost",
+            "privateKeyJwt",
+            "none"
+          ],
+          "description": "How the client proves its identity at the token endpoint: `clientSecretBasic` (`clientSecret` in an HTTP Basic header), `clientSecretPost` (`clientSecret` in the request body), `privateKeyJwt` (a JWT signed with `privateKey`, RFC 7523) or `none` (only `client_id`, for a public client using the `refreshToken` grant). When left out: `clientSecretBasic` with a `clientSecret`, `privateKeyJwt` with a `privateKey`."
+        },
+        "clientSecret": {
+          "$ref": "#/$defs/SecretString",
+          "description": "Client secret, for `clientSecretBasic` and `clientSecretPost`. Exactly one `binds` reference."
+        },
+        "privateKey": {
+          "$ref": "#/$defs/SecretString",
+          "description": "Private key that signs the client assertion, for `privateKeyJwt`: a PKCS#8 PEM (`-----BEGIN PRIVATE KEY-----`). Exactly one `binds` reference."
+        },
+        "signingAlgorithm": {
+          "type": "string",
+          "enum": [
+            "RS256",
+            "RS384",
+            "ES256",
+            "ES384"
+          ],
+          "description": "Algorithm of the client assertion, matching the key: `RS256` or `RS384` for an RSA key of at least 2048 bits, `ES256` for an EC P-256 key, `ES384` for an EC P-384 key. SMART Backend Services uses `RS384` or `ES384`."
+        },
+        "keyId": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Key identifier sent as the `kid` header of the client assertion, when the authorization server holds several keys for the client."
+        },
+        "assertionAudience": {
+          "type": "string",
+          "minLength": 1,
+          "description": "`aud` claim of the client assertion. Defaults to the token endpoint; some authorization servers expect their issuer URL instead."
+        },
+        "refreshToken": {
+          "$ref": "#/$defs/SecretString",
+          "description": "Refresh token the `refreshToken` grant starts from. Exactly one `binds` reference. When the authorization server rotates it, the new one is kept in memory only, and a warning names the bind to update."
+        },
+        "scopes": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1
+          },
+          "minItems": 1,
+          "uniqueItems": true,
+          "description": "Scopes requested, sent space-separated in `scope`. On `ConsumesMcp`, when left out, the scopes the MCP server asks for are used."
+        },
+        "resource": {
+          "type": "string",
+          "pattern": "^https?://.+",
+          "description": "`ConsumesMcp` only: resource indicator (RFC 8707) sent in every token request. Defaults to the MCP server's canonical URI, taken from `endpoint`. On `ConsumesHttp`, send `resource` or `audience` through `tokenRequestParameters`."
+        },
+        "tokenRequestParameters": {
+          "type": "object",
+          "propertyNames": {
+            "minLength": 1,
+            "not": {
+              "enum": [
+                "grant_type",
+                "client_id",
+                "client_secret",
+                "client_assertion",
+                "client_assertion_type",
+                "scope",
+                "refresh_token"
+              ]
+            }
+          },
+          "additionalProperties": {
+            "type": "string"
+          },
+          "description": "Extra form fields sent in every token request, such as `audience` or a provider-specific `username`. Values may use `binds` placeholders, never call parameters. The fields the grant and the client authentication send themselves are refused, as is `resource` on `ConsumesMcp` (use `resource`)."
+        },
+        "refreshBeforeExpiry": {
+          "type": "integer",
+          "minimum": 0,
+          "default": 60,
+          "description": "Seconds before expiry at which the token is renewed, capped at half the token's lifetime. `0` renews only when the API answers `401`."
+        },
+        "propagation": {
+          "type": "string",
+          "enum": [
+            "service"
+          ],
+          "default": "service",
+          "description": "Whose identity the token carries upstream. `service`, the only value for now: the adapter's own, the same for every caller."
+        }
+      },
+      "required": [
+        "type",
+        "grant",
+        "clientId"
+      ],
+      "dependentRequired": {
+        "privateKey": [
+          "signingAlgorithm"
+        ],
+        "signingAlgorithm": [
+          "privateKey"
+        ],
+        "keyId": [
+          "privateKey"
+        ],
+        "assertionAudience": [
+          "privateKey"
+        ]
+      },
+      "allOf": [
+        {
+          "if": {
+            "properties": {
+              "grant": {
+                "const": "refreshToken"
+              }
+            },
+            "required": [
+              "grant"
+            ]
+          },
+          "then": {
+            "required": [
+              "refreshToken"
+            ]
+          },
+          "else": {
+            "not": {
+              "required": [
+                "refreshToken"
+              ]
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "clientAuthentication": {
+                "enum": [
+                  "clientSecretBasic",
+                  "clientSecretPost"
+                ]
+              }
+            },
+            "required": [
+              "clientAuthentication"
+            ]
+          },
+          "then": {
+            "required": [
+              "clientSecret"
+            ],
+            "not": {
+              "required": [
+                "privateKey"
+              ]
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "clientAuthentication": {
+                "const": "privateKeyJwt"
+              }
+            },
+            "required": [
+              "clientAuthentication"
+            ]
+          },
+          "then": {
+            "required": [
+              "privateKey"
+            ],
+            "not": {
+              "required": [
+                "clientSecret"
+              ]
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "clientAuthentication": {
+                "const": "none"
+              }
+            },
+            "required": [
+              "clientAuthentication"
+            ]
+          },
+          "then": {
+            "properties": {
+              "grant": {
+                "const": "refreshToken"
+              }
+            },
+            "not": {
+              "anyOf": [
+                {
+                  "required": [
+                    "clientSecret"
+                  ]
+                },
+                {
+                  "required": [
+                    "privateKey"
+                  ]
+                }
+              ]
+            }
+          }
+        },
+        {
+          "if": {
+            "not": {
+              "required": [
+                "clientAuthentication"
+              ]
+            }
+          },
+          "then": {
+            "oneOf": [
+              {
+                "required": [
+                  "clientSecret"
+                ]
+              },
+              {
+                "required": [
+                  "privateKey"
+                ]
+              }
+            ]
+          }
+        }
+      ],
+      "additionalProperties": false
     },
     "AuthAwsSigV4": {
       "type": "object",
@@ -4590,7 +4928,7 @@
     },
     "AuthBearer": {
       "type": "object",
-      "description": "Static Bearer token authentication (`Authorization: Bearer <token>`). Use for APIs that issue long-lived tokens (service accounts, PATs). On an exposed adapter, use `oauth2` instead to validate tokens that expire; consumed adapters can't use `oauth2`.",
+      "description": "Static Bearer token authentication (`Authorization: Bearer <token>`). Use for APIs that issue long-lived tokens (service accounts, PATs). For tokens that expire, use `oauth2` instead: on an exposed adapter it validates them, and on a consumed HTTP or MCP adapter it fetches and renews them.",
       "properties": {
         "type": {
           "type": "string",
