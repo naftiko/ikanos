@@ -26,6 +26,7 @@ import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.logging.Level;
 import org.restlet.Context;
 import io.ikanos.engine.exposes.mcp.McpAppsMetadata;
+import io.ikanos.approval.ToolHints;
 import io.ikanos.spec.exposes.mcp.McpServerSpec;
 import io.ikanos.spec.exposes.mcp.McpToolSearchSpec;
 import io.modelcontextprotocol.spec.McpSchema;
@@ -423,15 +424,14 @@ public final class ToolSearchCatalog {
     /**
      * Whether a client must treat the tool as destructive, with the MCP defaults for hints left
      * out: {@code readOnlyHint} false and {@code destructiveHint} true. Only a read-only tool or
-     * one that declares {@code destructiveHint: false} is not.
+     * one that declares {@code destructiveHint: false} is not. The rule is
+     * {@link ToolHints#mayBeDestructive()}, the one approval gates apply in every framework.
      */
     static boolean isDestructive(McpSchema.Tool tool) {
         McpSchema.ToolAnnotations annotations = tool.annotations();
-        if (annotations == null) {
-            return true;
-        }
-        return !Boolean.TRUE.equals(annotations.readOnlyHint())
-                && !Boolean.FALSE.equals(annotations.destructiveHint());
+        ToolHints hints = annotations == null ? ToolHints.NONE
+                : new ToolHints(annotations.readOnlyHint(), annotations.destructiveHint());
+        return hints.mayBeDestructive();
     }
 
     /**

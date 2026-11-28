@@ -30,6 +30,12 @@
             <artifactId>ikanos-durable-core</artifactId>
         </dependency>
 
+        <!-- The MCP rule for which tools may be destructive, shared with the framework bridges -->
+        <dependency>
+            <groupId>io.ikanos</groupId>
+            <artifactId>ikanos-tool-approval</artifactId>
+        </dependency>
+
         <!-- REST adapter and shared HTTP listener -->
         <dependency>
             <groupId>org.restlet</groupId>

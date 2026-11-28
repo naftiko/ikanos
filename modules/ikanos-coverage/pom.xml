@@ -45,6 +45,12 @@
 
         <dependency>
             <groupId>io.ikanos</groupId>
+            <artifactId>ikanos-tool-approval</artifactId>
+            <version>${project.version}</version>
+        </dependency>
+
+        <dependency>
+            <groupId>io.ikanos</groupId>
             <artifactId>ikanos-spec</artifactId>
             <version>${project.version}</version>
         </dependency>
