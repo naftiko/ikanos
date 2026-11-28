@@ -400,8 +400,10 @@ public final class StepGuardValidator {
                 } else if (!outcomes.contains(outcomeOf)) {
                     findings.warnings().add(label + " reads the outcome of '" + outcomeOf
                             + "', which no earlier step has: "
-                            + (choice.getElse() != null ? "the else path always runs."
-                                    : "the then path never runs."));
+                            + (choice.getElse() != null ? "the else path runs unless the rest"
+                                    + " of the if holds without that name."
+                                    : "the then path runs only if the rest of the if holds"
+                                            + " without that name."));
                 }
             }
             Set<String> explained = warnDashedNames(label, choice.getIf(), visible,
@@ -417,8 +419,10 @@ public final class StepGuardValidator {
                 } else if (!visible.contains(name)) {
                     findings.warnings().add(label + " reads '" + name + "', which no input,"
                             + " 'with' value or earlier step provides: "
-                            + (choice.getElse() != null ? "the else path always runs."
-                                    : "the then path never runs."));
+                            + (choice.getElse() != null ? "the else path runs unless the rest"
+                                    + " of the if holds without that name."
+                                    : "the then path runs only if the rest of the if holds"
+                                            + " without that name."));
                 }
             }
         }
