@@ -206,6 +206,21 @@ public class ForEachRunnerTest {
     }
 
     @Test
+    void anItemWhoseStepIsSkippedShouldNotReportAnEarlierStepOfTheSameName() {
+        OperationStepCallSpec before = new OperationStepCallSpec("issue", "github.get-issue");
+        OperationStepCallSpec inner = new OperationStepCallSpec("issue", "github.get-issue");
+        inner.setOnlyIf("pr == 2");
+
+        StepRun run = Executions.runSteps(tree(before, forEach("prs", inner)),
+                new StepRun(Map.of("prs", List.of(1, 2, 3))), new Nodes());
+
+        JsonNode issues = run.stepContext().getStepOutput("issues");
+        assertTrue(issues.get(0).isNull(), issues.toString());
+        assertEquals("issue:2", issues.get(1).path("call").asString());
+        assertTrue(issues.get(2).isNull(), issues.toString());
+    }
+
+    @Test
     void aForEachShouldLeaveItsOutputAsTheRunsLastResult() {
         StepRun run = run(Map.of("prs", List.of(1, 2)), forEach("prs",
                 new OperationStepCallSpec(null, "github.get-issue")));
