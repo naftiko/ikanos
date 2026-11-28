@@ -244,7 +244,9 @@ public class RestBinaryResponseIntegrationTest {
                     @Override
                     public void handle(Request request, Response response) {
                         response.setStatus(Status.SUCCESS_OK);
-                        response.setEntity(new ByteArrayRepresentation(bytes, mediaType));
+                        // With its length, as an upstream that advertises its size
+                        response.setEntity(new ByteArrayRepresentation(bytes, mediaType,
+                                bytes.length));
                     }
                 });
                 return router;

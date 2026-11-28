@@ -1568,7 +1568,7 @@
         },
         "maxBinarySize": {
           "$ref": "#/$defs/BinarySize",
-          "description": "Maximum allowed binary response size before buffering. Accepts sizes like '512KiB', '10MiB', '1GiB'. Default: 10MiB. Can be overridden per consumed operation via `maxBinarySize`."
+          "description": "Maximum size of a binary response. An upstream body nothing read yet is streamed on as it arrives: one that advertises a larger size is refused with 500 before anything is sent, and one that grows past it without advertising its size is cut off. A body already read (by a step or a mapping) is buffered up to it. Accepts sizes like '512KiB', '10MiB', '1GiB'. Default: 10MiB. Can be overridden per consumed operation via `maxBinarySize`."
         },
         "ttlMs": {
           "type": "integer",
