@@ -5,7 +5,7 @@ info:
 capability:
   exposes:
   - type: mcp
-    port: 0
+    port: 9211
     namespace: voyage
     description: Voyage planning tools
     tools:
@@ -24,7 +24,7 @@ capability:
           estimate:
             type: script
             language: javascript
-            location: SCRIPTS_LOCATION
+            location: file:///SCRIPTS_LOCATION
             file: estimate-hours.js
         outputParameters:
           hours:
