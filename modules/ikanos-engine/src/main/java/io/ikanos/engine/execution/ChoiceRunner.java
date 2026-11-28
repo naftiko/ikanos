@@ -130,6 +130,9 @@ public final class ChoiceRunner {
         }
         if (journaled.hasNonNull(OUTPUT)) {
             run.putOutput(stepName, journaled.get(OUTPUT));
+            // The path's output is the run's last result, as a parallel or forEach step's is:
+            // a tool or an operation that ends on the choice with no mappings answers it
+            run.setLastResult(new RestoredResult(journaled.get(OUTPUT)));
         }
         if (journaled.hasNonNull(OUTCOME)) {
             StepOutcomes.put(run.runtimeParameters(), stepName,
