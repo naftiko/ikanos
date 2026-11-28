@@ -63,9 +63,12 @@ final class RestFileDownloads {
      *
      * @param where how warnings name the operation, such as {@code GET /exports}
      * @param allowedOrigins where the URL may point, or {@code null} for any {@code https} origin
+     * @param redirect whether a usable URL becomes a redirect: {@code false} in a round of input
+     *        requests, whose journal keeps only a status and a body, where the answer is sent as
+     *        it is unless {@code allowedOrigins} refuses its URL
      */
     static Outcome apply(RestOperationDownloadSpec download, String where, Response response,
-            OriginAllowlist allowedOrigins) {
+            OriginAllowlist allowedOrigins, boolean redirect) {
         if (download == null || response.getStatus() == null
                 || !response.getStatus().isSuccess()) {
             return Outcome.AS_IS;
@@ -106,6 +109,9 @@ final class RestFileDownloads {
             Context.getCurrentLogger().log(Level.WARNING, "REST operation '" + where
                     + "' returned a download URL outside files.allowedOrigins: refusing it");
             return Outcome.REFUSED;
+        }
+        if (!redirect) {
+            return Outcome.AS_IS;
         }
         if (url == null || !McpFileDownloads.isHttps(url)) {
             warn(where, "property '" + download.getUrl() + "' is not an absolute https URL");

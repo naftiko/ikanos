@@ -265,6 +265,58 @@ class RestFileDownloadsIntegrationTest {
                             call: storage.get-plain
                             download:
                               url: signedUrl
+                      asking-foreign:
+                        path: "/asking-foreign"
+                        operations:
+                          get:
+                            method: GET
+                            steps:
+                              confirm:
+                                type: elicit
+                                message: "Export the file?"
+                                fields:
+                                  confirmed:
+                                    type: boolean
+                                    description: "Whether to export"
+                              sign:
+                                type: call
+                                call: storage.get-foreign
+                            mappings:
+                              - target: url
+                                value: "$.sign.signedUrl"
+                            outputParameters:
+                              - type: object
+                                properties:
+                                  url:
+                                    type: string
+                            download:
+                              url: url
+                      asking-allowed:
+                        path: "/asking-allowed"
+                        operations:
+                          get:
+                            method: GET
+                            steps:
+                              confirm:
+                                type: elicit
+                                message: "Export the file?"
+                                fields:
+                                  confirmed:
+                                    type: boolean
+                                    description: "Whether to export"
+                              sign:
+                                type: call
+                                call: storage.get-signed
+                            mappings:
+                              - target: url
+                                value: "$.sign.signedUrl"
+                            outputParameters:
+                              - type: object
+                                properties:
+                                  url:
+                                    type: string
+                            download:
+                              url: url
                 """.formatted(IKANOS, upstreamPort, port, guardedPort);
         IkanosSpec spec = IkanosMappers.lenientYaml().readValue(yaml, IkanosSpec.class);
         capability = new Capability(spec);
@@ -362,6 +414,23 @@ class RestFileDownloadsIntegrationTest {
     }
 
     @Test
+    void foreignOriginShouldBeRefusedInARoundOfInputRequests() throws Exception {
+        HttpResponse<String> done = answer(guardedPort, "/asking-foreign");
+
+        assertThat(done.statusCode()).isEqualTo(502);
+        assertThat(done.body()).doesNotContain("elsewhere.example.com");
+    }
+
+    @Test
+    void allowedOriginShouldReturnTheOutputInARoundOfInputRequests() throws Exception {
+        HttpResponse<String> done = answer(guardedPort, "/asking-allowed");
+
+        // A round keeps a status and a body, not a Location: the output, not a redirect
+        assertThat(done.statusCode()).isEqualTo(200);
+        assertThat(done.body()).contains("bucket.example.org");
+    }
+
+    @Test
     void invalidAllowedOriginShouldFailTheLoad() throws Exception {
         String yaml = """
                 ikanos: "%s"
@@ -397,6 +466,19 @@ class RestFileDownloadsIntegrationTest {
         assertThat(response.headers().firstValue("Location")).hasValue(SIGNED);
         assertThat(response.headers().firstValue("Cache-Control")).hasValue("no-store");
         assertThat(response.body()).doesNotContain("signedUrl");
+    }
+
+    /** Calls an operation that asks, then accepts its question, and returns the final answer. */
+    static HttpResponse<String> answer(int target, String path) throws Exception {
+        HttpResponse<String> asked = get(target, path);
+        assertThat(asked.statusCode()).isEqualTo(202);
+        String handle = asked.headers().firstValue("Location").orElseThrow();
+        URI answers = URI.create("http://localhost:" + target).resolve(handle);
+        return HTTP.send(HttpRequest.newBuilder(answers)
+                .header("Content-Type", "application/json")
+                .POST(HttpRequest.BodyPublishers.ofString("{\"inputResponses\":{\"steps/confirm\""
+                        + ":{\"action\":\"accept\",\"content\":{\"confirmed\":true}}}}"))
+                .build(), HttpResponse.BodyHandlers.ofString());
     }
 
     static HttpResponse<String> get(int target, String path) throws Exception {

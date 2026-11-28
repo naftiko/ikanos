@@ -2002,7 +2002,7 @@
     },
     "RestOperationDownload": {
       "type": "object",
-      "description": "**Experimental.** Says that this operation's mapped output describes a file that the consumed API already serves, such as a presigned storage URL. The operation answers `303 See Other` with the URL in `Location` and `Cache-Control: no-store`, so the client fetches the file from where it is stored and the bytes never pass through Ikanos. An output that is not a JSON object, or whose property is not an absolute `https` URL without user info, is returned as it is, with a warning in the log. An operation answered through input requests (rounds) returns its output as it is, since a round keeps only a status and a body.",
+      "description": "**Experimental.** Says that this operation's mapped output describes a file that the consumed API already serves, such as a presigned storage URL. The operation answers `303 See Other` with the URL in `Location` and `Cache-Control: no-store`, so the client fetches the file from where it is stored and the bytes never pass through Ikanos. An output that is not a JSON object, or whose property is not an absolute `https` URL without user info, is returned as it is, with a warning in the log. An operation answered through input requests (rounds) returns its output instead of a redirect, since a round keeps only a status and a body; `files.allowedOrigins` still refuses a URL on another origin there.",
       "properties": {
         "url": {
           "type": "string",

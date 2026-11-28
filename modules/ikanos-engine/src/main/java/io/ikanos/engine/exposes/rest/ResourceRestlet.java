@@ -220,11 +220,12 @@ public class ResourceRestlet extends Restlet {
      */
     private void commit(RestServerOperationSpec serverOp, Response response) {
         // An operation that declares download redirects to the file its output names (#1206).
-        // Not in a round of input requests, whose journal keeps only a status and a body.
-        if (serverOp.getDownload() != null && !IN_ROUND.get()) {
+        // In a round of input requests, whose journal keeps only a status and a body, it does
+        // not redirect, but files.allowedOrigins still refuses a URL on another origin.
+        if (serverOp.getDownload() != null) {
             RestFileDownloads.Outcome outcome = RestFileDownloads.apply(serverOp.getDownload(),
                     resourceSpec.getPath() + " " + serverOp.getMethod(), response,
-                    allowedOrigins);
+                    allowedOrigins, !IN_ROUND.get());
             if (outcome == RestFileDownloads.Outcome.REFUSED) {
                 sendError(response, Status.SERVER_ERROR_BAD_GATEWAY,
                         "The file is served from an origin that this server does not allow",
