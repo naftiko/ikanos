@@ -1182,6 +1182,74 @@ public class StepGuardValidatorTest {
         assertTrue(errors.get(0).contains("ends the flow from inside a do"), errors.get(0));
     }
 
+    @Test
+    void findErrorsShouldReportAnEndInADoInsideATrackOnce() {
+        List<String> errors = StepGuardValidator.findErrors(flow("""
+                - name: group
+                  type: parallel
+                  tracks:
+                    - name: lines
+                      type: forEach
+                      items: order.lines
+                      do:
+                        type: sequence
+                        steps:
+                          - name: a
+                            type: call
+                            what: shop.a
+                          - name: stop
+                            type: end
+                    - name: other
+                      type: call
+                      what: shop.b
+                """));
+
+        assertEquals(1, errors.size(), errors.toString());
+        assertTrue(errors.get(0).contains("ends the flow from inside a do"), errors.get(0));
+    }
+
+    @Test
+    void findWarningsShouldLetADoReadTheOutcomeOfACallBeforeTheForEach() {
+        List<String> warnings = StepGuardValidator.findWarnings(flow("""
+                - name: find
+                  type: call
+                  what: shop.find
+                - name: lines
+                  type: forEach
+                  items: order.lines
+                  do:
+                    type: call
+                    what: shop.a
+                    onlyIf: "outcome.find == 'success'"
+                """));
+
+        assertTrue(warnings.isEmpty(), warnings.toString());
+    }
+
+    @Test
+    void findWarningsShouldReportTheOutcomeOfAForEachOrOfAStepInsideItsDo() {
+        List<String> warnings = StepGuardValidator.findWarnings(flow("""
+                - name: lines
+                  type: forEach
+                  items: order.lines
+                  do:
+                    type: sequence
+                    steps:
+                      - name: inner
+                        type: call
+                        what: shop.a
+                - name: after
+                  type: call
+                  what: shop.b
+                  onlyIf: "outcome.lines == 'success' || outcome.inner == 'success'"
+                """));
+
+        assertTrue(warnings.stream().anyMatch(w -> w.contains("reads the outcome of 'lines'")),
+                warnings.toString());
+        assertTrue(warnings.stream().anyMatch(w -> w.contains("reads the outcome of 'inner'")),
+                warnings.toString());
+    }
+
     /**
      * A parallel step whose track holds a forEach whose sequence do holds another forEach:
      * three constructs, the most the memo allows.

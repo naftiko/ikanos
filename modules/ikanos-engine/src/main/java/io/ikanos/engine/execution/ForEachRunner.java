@@ -138,7 +138,26 @@ public final class ForEachRunner {
             TelemetryBootstrap.endSpan(stepSpan);
         }
         run.putOutput(step.getName(), results);
+        // The step's output is the run's last result, as a parallel step's is: a tool or an
+        // operation that ends on it with no mappings answers the list
+        run.setLastResult(new RestoredResult(results));
         return results;
+    }
+
+    /**
+     * Restores a {@code forEach} step an earlier run of a durable execution finished: its
+     * journaled output, the list of each item's output, becomes its output and the run's last
+     * result, as when it ran.
+     */
+    static void restore(String stepName, Object journaled, StepRun run) {
+        if (!(journaled instanceof JsonNode output) || !output.isArray()) {
+            run.restoreOutput(stepName, journaled, false);
+            return;
+        }
+        if (stepName != null) {
+            run.putOutput(stepName, output);
+        }
+        run.setLastResult(new RestoredResult(output));
     }
 
     /** The items: a list, a JSON array, or nothing for an absent value. */
