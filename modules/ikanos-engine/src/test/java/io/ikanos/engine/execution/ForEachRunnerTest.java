@@ -221,6 +221,30 @@ public class ForEachRunnerTest {
     }
 
     @Test
+    void anItemShouldReplaceAnEarlierStepOfTheSameNameInTheStepOutputs() {
+        Map<String, JsonNode> seen = new ConcurrentHashMap<>();
+        Nodes nodes = new Nodes() {
+            @Override
+            public Object run(StepNode node, StepRun run) {
+                if ("do".equals(node.step().getName())) {
+                    JsonNode earlier = run.stepContext().getStepOutput("pr");
+                    seen.put(String.valueOf(run.runtimeParameters().get("pr")),
+                            earlier != null ? earlier : IkanosMappers.json().nullNode());
+                }
+                return super.run(node, run);
+            }
+        };
+
+        Executions.runSteps(tree(new OperationStepCallSpec("pr", "github.get-pr"),
+                forEach("prs", new OperationStepCallSpec(null, "github.get-issue"))),
+                new StepRun(Map.of("prs", List.of(1, 2))), nodes);
+
+        assertTrue(seen.get("1").isNull() && seen.get("2").isNull(),
+                "a script or handler reading step outputs must not see the earlier 'pr': "
+                        + seen);
+    }
+
+    @Test
     void aForEachShouldLeaveItsOutputAsTheRunsLastResult() {
         StepRun run = run(Map.of("prs", List.of(1, 2)), forEach("prs",
                 new OperationStepCallSpec(null, "github.get-issue")));
