@@ -130,6 +130,17 @@ public final class StepGuardValidator {
     }
 
     /**
+     * What a guard reading a name that is never there does: the term that reads it is false, so
+     * the guard holds only when the rest of it decides without that name ({@code a || b} with
+     * {@code a} true).
+     */
+    static String whenAbsent(boolean criterion) {
+        return criterion
+                ? "the criterion holds only if the rest of it does without that name."
+                : "the step is skipped unless the rest of its guard holds without that name.";
+    }
+
+    /**
      * The guards that name a variable their step cannot see, the steps an unguarded
      * {@code end} makes unreachable, steps nested deeper than {@link #MAX_NESTING} levels,
      * and the guarded last steps of units with no {@code mappings}.
@@ -301,8 +312,7 @@ public final class StepGuardValidator {
                 } else if (!(criterion ? ownOutcomes : outcomes).contains(outcomeOf)) {
                     findings.warnings().add(guard.label() + " reads the outcome of '" + outcomeOf
                             + "', which no earlier step has: "
-                            + (criterion ? "it never holds." : "the step will always be"
-                                    + " skipped."));
+                            + whenAbsent(criterion));
                 }
             }
             Set<String> explained = new HashSet<>();
@@ -324,8 +334,7 @@ public final class StepGuardValidator {
                         && !explained.contains(name)) {
                     findings.warnings().add(guard.label() + " reads '" + name + "', which no"
                             + " input, 'with' value or earlier step provides: "
-                            + (criterion ? "it never holds." : "the step will always be"
-                                    + " skipped."));
+                            + whenAbsent(criterion));
                 }
             }
         }
