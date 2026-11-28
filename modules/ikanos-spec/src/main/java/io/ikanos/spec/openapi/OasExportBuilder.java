@@ -408,7 +408,8 @@ public class OasExportBuilder {
             responses.addApiResponse("204", new ApiResponse()
                     .description("No content"));
         }
-        if (opSpec.getDownload() != null) {
+        // An operation that may ask answers through rounds, which return the output instead
+        if (opSpec.getDownload() != null && !operationMayAsk(opSpec)) {
             responses.addApiResponse("303", downloadRedirectResponse());
         }
         if (operationMayAsk(opSpec)) {
@@ -622,7 +623,7 @@ public class OasExportBuilder {
 
     /**
      * The {@code 303} of an operation that declares {@code download} (#1206): the file's URL, as
-     * the consumed API serves it, in {@code Location}.
+     * the consumed API serves it, in {@code Location}, never cached.
      */
     private ApiResponse downloadRedirectResponse() {
         return new ApiResponse()
@@ -630,7 +631,10 @@ public class OasExportBuilder {
                         + " it, such as a presigned storage URL")
                 .addHeaderObject("Location", new Header()
                         .description("The absolute https URL of the file")
-                        .schema(typedSchema("string").format("uri")));
+                        .schema(typedSchema("string").format("uri")))
+                .addHeaderObject("Cache-Control", new Header()
+                        .description("Always no-store: the URL may expire")
+                        .schema(typedSchema("string")._default("no-store")));
     }
 
     /**

@@ -412,8 +412,34 @@ public class OasExportBuilderTest {
         assertNotNull(export.getResponses().get("303"));
         assertEquals("uri", export.getResponses().get("303").getHeaders().get("Location")
                 .getSchema().getFormat());
+        assertNotNull(export.getResponses().get("303").getHeaders().get("Cache-Control"));
         Operation list = result.getOpenApi().getPaths().get("/pets").getGet();
         assertNull(list.getResponses().get("303"), "An operation without download has no 303");
+    }
+
+    @Test
+    void buildShouldDocumentNo303OnADownloadOperationThatAsks() {
+        IkanosSpec spec = minimalSpec("Test", null);
+        RestServerSpec rest = getRestServer(spec);
+        RestServerResourceSpec asking = resourceWithOperation("/exports", "exports", "GET",
+                "export-orders", null);
+        java.util.LinkedHashMap<String, io.ikanos.spec.util.OperationStepSpec> steps =
+                new java.util.LinkedHashMap<>();
+        steps.put("confirm", new io.ikanos.spec.util.OperationStepElicitSpec("confirm",
+                "Export?", Map.of("ok", Map.of("type", "boolean"))));
+        firstOp(asking).setSteps(steps);
+        io.ikanos.spec.exposes.rest.RestOperationDownloadSpec download =
+                new io.ikanos.spec.exposes.rest.RestOperationDownloadSpec();
+        download.setUrl("url");
+        firstOp(asking).setDownload(download);
+        addResource(rest, asking);
+
+        OasExportResult result = builder.build(spec, null);
+
+        Operation export = result.getOpenApi().getPaths().get("/exports").getGet();
+        assertNull(export.getResponses().get("303"),
+                "An operation that asks answers through rounds, never with a redirect");
+        assertNotNull(export.getResponses().get("202"));
     }
 
     @Test
