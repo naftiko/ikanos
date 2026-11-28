@@ -57,10 +57,8 @@ public final class ChoiceRunner {
      */
     public static JsonNode run(OperationStepChoiceSpec step, int stepIndex, StepRun run,
             StepHandlerRegistry registry, NodeRunner nodeRunner) {
-        if (run.lastResult() != null) {
-            run.lastResult().release();
-            run.setLastResult(null);
-        }
+        // The run's last result is kept until a path runs: a choice that runs none leaves it,
+        // as a step its onlyIf skips does
         boolean holds = StepGuard.holdsAs("The if of step '" + step.getName() + "'",
                 step.getIf(), StepGuard.parametersOf(run), nodeRunner.guardEvaluationLimit());
         OperationStepSpec path = holds ? step.getThen() : step.getElse();
@@ -83,24 +81,34 @@ public final class ChoiceRunner {
                 TelemetryBootstrap.get().recordStepSkipped(stepIndex, path.getName());
                 return journaled;
             }
+            if (run.lastResult() != null) {
+                run.lastResult().release();
+                run.setLastResult(null);
+            }
             Map<String, OperationStepSpec> steps = ParallelTracks.stepsOf(path.getName(), path);
             DurableScope scope = DurableScope.current();
             DurableScope pathScope = scope != null ? scope.track(taken) : null;
             Callable<StepRun> work = () -> Executions.runSteps(
                     ExecutionTree.compile(steps, registry), pathRun, nodeRunner);
+            boolean completed = false;
             try {
                 ExecutionInputs.within(ExecutionInputs.capture(), NodePath.of(taken),
                         pathScope != null ? () -> DurableScope.within(pathScope, work) : work);
+                completed = true;
             } catch (RuntimeException e) {
                 throw e;
             } catch (Exception e) {
                 throw new IllegalStateException(e.getMessage(), e);
             } finally {
-                if (pathRun.lastResult() != null) {
+                if (!completed && pathRun.lastResult() != null) {
                     pathRun.lastResult().release();
                     pathRun.setLastResult(null);
                 }
             }
+            // The path's last result becomes the run's, as a step's own does when it is the last
+            // one: a body with no JSON output (204, binary) or an accepted non-2xx answer included
+            run.setLastResult(pathRun.lastResult());
+            pathRun.setLastResult(null);
             // Only what the path wrote: not an earlier step of the same name it skipped
             JsonNode output = ParallelTracks.outputOf(steps, pathRun, inherited);
             if (output != null) {
@@ -119,20 +127,31 @@ public final class ChoiceRunner {
         } finally {
             TelemetryBootstrap.endSpan(span);
         }
-        restore(step.getName(), journaled, run);
+        restore(step.getName(), journaled, run, false);
         return journaled;
     }
 
     /** Records the output and outcome of a {@code choice} step's journaled output in {@code run}. */
     static void restore(String stepName, JsonNode journaled, StepRun run) {
+        restore(stepName, journaled, run, true);
+    }
+
+    /**
+     * @param replay whether the choice is restored from the journal, which keeps its output but
+     *        not the path's live last result: the output becomes the run's last result then
+     */
+    private static void restore(String stepName, JsonNode journaled, StepRun run,
+            boolean replay) {
         if (journaled == null || !journaled.isObject() || stepName == null) {
             return;
         }
         if (journaled.hasNonNull(OUTPUT)) {
             run.putOutput(stepName, journaled.get(OUTPUT));
-            // The path's output is the run's last result, as a parallel or forEach step's is:
-            // a tool or an operation that ends on the choice with no mappings answers it
-            run.setLastResult(new RestoredResult(journaled.get(OUTPUT)));
+            if (replay) {
+                // On a replay, the path's output is the run's last result, as a parallel or
+                // forEach step's is: a tool ending on the choice with no mappings answers it
+                run.setLastResult(new RestoredResult(journaled.get(OUTPUT)));
+            }
         }
         if (journaled.hasNonNull(OUTCOME)) {
             StepOutcomes.put(run.runtimeParameters(), stepName,
