@@ -27,9 +27,13 @@ import org.restlet.Request;
 import org.restlet.data.MediaType;
 import org.restlet.data.Method;
 import io.ikanos.spec.exposes.rest.RestServerSpec;
+import io.ikanos.spec.scripting.OperationStepScriptSpec;
+import io.ikanos.spec.util.OperationStepCallSpec;
+import tools.jackson.databind.node.JsonNodeFactory;
 
 /**
- * Unit tests for {@link OperationStepExecutor#mergeWithParameters(Map, Map, String)}.
+ * Unit tests for {@link OperationStepExecutor#mergeWithParameters(Map, Map, String)} and
+ * {@code resolveHandlerWith}.
  */
 public class OperationStepExecutorTest {
 
@@ -252,5 +256,43 @@ public class OperationStepExecutorTest {
         org.junit.jupiter.api.Assertions.assertThrows(CallerRootExposedException.class,
                 () -> OperationStepExecutor.mergeWithParameters(with, target, "shipyard-api"));
         assertNull(target.get("who"));
+    }
+
+    @Test
+    public void resolveHandlerWithShouldResolveCallStepWithAsForItsRequest() {
+        OperationStepCallSpec step = new OperationStepCallSpec("get-ship", "registry.get-ship",
+                Map.of("imo_number", "{{imo}}", "gone", "{{missing}}"));
+        Map<String, Object> parameters = new HashMap<>(Map.of("imo", "IMO-9321483"));
+
+        Map<String, Object> resolved =
+                OperationStepExecutor.resolveHandlerWith(step, parameters, null, null);
+
+        assertEquals(Map.of("imo_number", "IMO-9321483"), resolved);
+        assertEquals("IMO-9321483", parameters.get("imo_number"));
+        assertFalse(parameters.containsKey("gone"));
+    }
+
+    @Test
+    public void resolveHandlerWithShouldResolveScriptStepWithAgainstStepOutputs() {
+        StepExecutionContext stepContext = new StepExecutionContext();
+        stepContext.storeStepOutput("findPort",
+                JsonNodeFactory.instance.objectNode().put("code", "NLRTM"));
+        OperationStepScriptSpec step = new OperationStepScriptSpec("estimate", "javascript",
+                "file:///app/scripts", "estimate.js", null, Map.of("port", "{{findPort.code}}"));
+        Map<String, Object> parameters = new HashMap<>();
+
+        Map<String, Object> resolved =
+                OperationStepExecutor.resolveHandlerWith(step, parameters, stepContext, null);
+
+        assertEquals(Map.of("port", "NLRTM"), resolved);
+        assertEquals(Map.of("port", "NLRTM"), parameters,
+                "only the with values are added, not the step outputs");
+    }
+
+    @Test
+    public void resolveHandlerWithShouldReturnNullWithoutWithBlock() {
+        OperationStepCallSpec step = new OperationStepCallSpec("get-ship", "registry.get-ship");
+
+        assertNull(OperationStepExecutor.resolveHandlerWith(step, new HashMap<>(), null, null));
     }
 }

@@ -23,7 +23,9 @@ public interface StepHandlerContext {
 
     /**
      * The parameters the replaced step would have received: the operation's input parameters,
-     * the outputs of earlier steps by step name, and this step's resolved 'with' values.
+     * the outputs of earlier call, script, handler and elicit steps by step name, and this step's
+     * resolved 'with' values. A lookup step's output is only in {@link #stepOutputs()}, which
+     * holds every earlier step's output.
      */
     Map<String, Object> inputParameters();
 
