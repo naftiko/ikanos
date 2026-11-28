@@ -52,6 +52,21 @@ public class StepOutcomesTest {
     }
 
     @Test
+    void putShouldReplaceTheAliasOfAnInheritedOutcomeOfTheSameName() {
+        Map<String, Object> before = new HashMap<>();
+        StepOutcomes.put(before, "find-issue", StepOutcomes.NOT_FOUND);
+        Map<String, Object> track = new HashMap<>();
+        StepOutcomes.inherit(track, before);
+
+        StepOutcomes.put(track, "find-issue", StepOutcomes.FAILURE);
+
+        assertEquals(StepOutcomes.FAILURE, StepOutcomes.get(track, "find-issue"));
+        assertEquals(StepOutcomes.FAILURE, StepOutcomes.get(track, "find_issue"),
+                "a guard reads a dashed name through its alias: it must see this run's outcome");
+        assertEquals(StepOutcomes.NOT_FOUND, StepOutcomes.get(before, "find_issue"));
+    }
+
+    @Test
     void putShouldReplaceAValueUnderTheReservedName() {
         Map<String, Object> parameters = new HashMap<>(Map.of("outcome", "won"));
 

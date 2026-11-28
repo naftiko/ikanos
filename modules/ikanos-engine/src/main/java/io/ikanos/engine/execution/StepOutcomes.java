@@ -126,7 +126,11 @@ public final class StepOutcomes {
         outcomes.own.add(step);
         String alias = step.replace('-', '_');
         if (!alias.equals(step)) {
-            outcomes.putIfAbsent(alias, outcome);
+            // Replaced, not kept: a step name has no '_' (kebab-case), so the alias is this
+            // step's alone, and a step of the same name in a track or an item, which inherits
+            // an earlier step's outcome, must not leave the alias on it
+            outcomes.put(alias, outcome);
+            outcomes.own.add(alias);
         }
         parameters.put(ROOT, outcomes);
     }
