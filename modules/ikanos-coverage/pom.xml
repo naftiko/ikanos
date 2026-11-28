@@ -108,6 +108,27 @@
             <artifactId>ikanos-client-smithy</artifactId>
             <version>${project.version}</version>
         </dependency>
+
+        <dependency>
+            <groupId>io.ikanos</groupId>
+            <artifactId>ikanos-script-groovy</artifactId>
+            <version>${project.version}</version>
+        </dependency>
+        <dependency>
+            <groupId>io.ikanos</groupId>
+            <artifactId>ikanos-script-graalvm</artifactId>
+            <version>${project.version}</version>
+        </dependency>
+        <dependency>
+            <groupId>io.ikanos</groupId>
+            <artifactId>ikanos-script-js</artifactId>
+            <version>${project.version}</version>
+        </dependency>
+        <dependency>
+            <groupId>io.ikanos</groupId>
+            <artifactId>ikanos-script-python</artifactId>
+            <version>${project.version}</version>
+        </dependency>
     </dependencies>
 
     <build>
