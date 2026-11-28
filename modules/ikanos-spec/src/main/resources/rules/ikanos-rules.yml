@@ -24,6 +24,7 @@
 #   5. Script steps                 — script step defaults
 #   6. Imports                      — unified import directive validation (§11 of blueprint)
 #   7. Cache hints                  — ttlMs / cacheScope / ttlFromUpstream against the spec
+#   8. MCP files (experimental)     — file inputs and file transfer targets
 
 extends: []
 
@@ -58,6 +59,7 @@ functions:
   - grpc-consumed-endpoint
   - body-markers
   - mcp-server-card
+  - mcp-files
 
 rules:
 
@@ -1975,3 +1977,230 @@ rules:
       function: cache-hints
       functionOptions:
         check: ttl-from-upstream-no-effect
+
+  # ────────────────────────────────────────────────────────────────
+  # 8. MCP FILES (experimental draft extension io.modelcontextprotocol/files) — #1047
+  # ────────────────────────────────────────────────────────────────
+
+  ikanos-file-input-max-size:
+    message: "{{error}}"
+    description: >
+      A `type: file` input (of an aggregate flow, of an exposed MCP tool, or in an
+      input parameter set of their `definitions`) should bound the files it takes
+      with `maxSize`. Without it, an inline file is bounded only by the adapter's
+      `files.uploads.maxInlineBytes` (MCP) or `maxBinarySize` (REST), a hosted upload
+      only by the adapter's `files.uploads.quota` and the process memory budget, and a
+      file sent to a presigned URL by nothing Ikanos checks: whatever size the client
+      declares is presigned, and the storage accepts it. Unbounded files let a client
+      exhaust storage.
+    severity: error
+    recommended: true
+    given: "$"
+    then:
+      function: mcp-files
+      functionOptions:
+        check: max-size
+
+  ikanos-file-input-accept:
+    message: "{{error}}"
+    description: >
+      A `type: file` input should list the media types or extensions it takes in
+      `accept`. Uploaded files are untrusted (a matching digest proves integrity, not
+      safety), and `accept` is what refuses any other type before the tool or flow
+      runs; a hosted upload also checks the bytes of the types Ikanos recognizes
+      against it.
+    severity: warn
+    recommended: true
+    given: "$"
+    then:
+      function: mcp-files
+      functionOptions:
+        check: accept
+
+  ikanos-files-target-https:
+    message: "{{error}}"
+    description: >
+      The consumed HTTP operations that a flow's `upload.presign` and `upload.verify`
+      call, and those an MCP tool with `download` calls (its `call`, its `call` steps,
+      or those of the flow it `ref`s), answer with the URL a client sends a file to,
+      or downloads it from, with no credential (`credentials: omit`), or confirm what
+      was stored there. Their consumed adapter must use an `https` `baseUri`, or
+      `http` on a loopback host for local development. A `baseUri` taken whole from a
+      binding, and a namespace imported from another document, are not known at lint
+      time and are skipped. At runtime, the engine refuses a presigned upload URL that
+      is not `https` (or `http` on a loopback host) with an error result; a `download`
+      URL that is not `https` is not turned into a target, and the tool returns its
+      mapped output instead, which still carries the URL, unless `files.allowedOrigins`
+      excludes it.
+    severity: error
+    recommended: true
+    given: "$"
+    then:
+      function: mcp-files
+      functionOptions:
+        check: target-https
+
+  ikanos-files-omit-allowlist:
+    message: "{{error}}"
+    description: >
+      With `credentials: omit`, the server directs a client's upload or download to
+      any endpoint, and the client's host approves the tool call before it knows the
+      target. An MCP adapter that returns such targets (a tool that `ref`s a flow with
+      `upload`, or a tool with `download`) should list in `files.allowedOrigins` the
+      origins its storage uses: the engine then refuses any target outside the list
+      with an error result. Hosted targets (`credentials: include`) are not affected.
+    severity: warn
+    recommended: true
+    given: "$"
+    then:
+      function: mcp-files
+      functionOptions:
+        check: omit-allowlist
+
+  ikanos-files-non-idempotent-single-use:
+    message: "{{error}}"
+    description: >
+      Over MCP, the `requestState` of an `upload_required` result runs a tool at most
+      once when the flow that takes the upload is not declared `safe` or `idempotent`
+      in its `semantics`, and for a tool that takes hosted uploads
+      (`files.uploads.hosted: true`) whose resolved hints (its own, its flow's
+      `semantics`, then the adapter's) say neither `readOnly` nor `idempotent`. Hosted
+      bytes stay until the `requestState` expires, so a tool that is safe to run twice
+      may be retried. A second retry of a single-use state is refused (`-32602`): the
+      client must call the tool again and upload again. A reminder, not a defect.
+    severity: info
+    recommended: true
+    given: "$"
+    then:
+      function: mcp-files
+      functionOptions:
+        check: single-use
+
+  ikanos-file-input-placement:
+    message: "{{error}}"
+    description: >
+      `accept` and `maxSize` only mean something on a `type: file` input of an
+      aggregate flow or an exposed MCP tool (or of their input parameter sets); on any
+      other input they are ignored. A consumed operation never takes a file: the engine
+      checks `type: file`, `accept` and `maxSize` on exposed inputs only, so on a
+      consumed input (HTTP, gRPC, GraphQL, Smithy or MCP) they are silently unchecked.
+    severity: error
+    recommended: true
+    given: "$"
+    then:
+      function: mcp-files
+      functionOptions:
+        check: file-placement
+
+  ikanos-files-hosted-stdio:
+    message: "{{error}}"
+    description: >
+      Hosted uploads are targets on the adapter's own HTTP address, which the `stdio`
+      transport does not have: `files.uploads.hosted: true` makes the adapter fail to
+      load there.
+    severity: error
+    recommended: true
+    given: "$"
+    then:
+      function: mcp-files
+      functionOptions:
+        check: hosted-stdio
+
+  ikanos-files-hosted-credential:
+    message: "{{error}}"
+    description: >
+      A client resends only the `Authorization` header and the query string of the MCP
+      address to a hosted target, so `files.uploads.hosted: true` behind an `apikey` in
+      a header, or `digest` (bound to one request), makes the adapter fail to load.
+    severity: error
+    recommended: true
+    given: "$"
+    then:
+      function: mcp-files
+      functionOptions:
+        check: hosted-credential
+
+  ikanos-files-credential-warns:
+    message: "{{error}}"
+    description: >
+      Behind an `apikey` in a header, or `digest`, a client cannot authenticate to a
+      hosted download link: the adapter keeps binary results inline (presigned
+      `download` URLs still become targets) and logs a warning at load.
+    severity: warn
+    recommended: true
+    given: "$"
+    then:
+      function: mcp-files
+      functionOptions:
+        check: files-credential
+
+  ikanos-files-upload-elicit:
+    message: "{{error}}"
+    description: >
+      The retry of an out-of-band upload runs the tool directly: its `requestState`
+      cannot also carry answers to questions. A tool that takes files out of band (a
+      `ref` to a flow with `upload`, or hosted uploads) and may ask for input
+      (`elicit`) makes the adapter fail to load.
+    severity: error
+    recommended: true
+    given: "$"
+    then:
+      function: mcp-files
+      functionOptions:
+        check: upload-elicit
+
+  ikanos-files-download-needs-files:
+    message: "{{error}}"
+    description: >
+      A tool's `download` is part of the experimental files extension: an adapter
+      without a `files` block fails to load when one of its tools declares it.
+    severity: error
+    recommended: true
+    given: "$"
+    then:
+      function: mcp-files
+      functionOptions:
+        check: download-needs-files
+
+  ikanos-files-input-needs-files:
+    message: "{{error}}"
+    description: >
+      A tool that takes a file (`type: file`, its own, from an input parameter set or
+      from the flow it `ref`s) needs the experimental files extension: an adapter
+      without a `files` block fails to load.
+    severity: error
+    recommended: true
+    given: "$"
+    then:
+      function: mcp-files
+      functionOptions:
+        check: file-input-needs-files
+
+  ikanos-files-upload-takes-file:
+    message: "{{error}}"
+    description: >
+      A flow's `upload` stores its file inputs through presigned URLs: a flow that
+      declares it and takes no file fails to load.
+    severity: error
+    recommended: true
+    given: "$"
+    then:
+      function: mcp-files
+      functionOptions:
+        check: upload-takes-file
+
+  ikanos-files-upload-accept-peek:
+    message: "{{error}}"
+    description: >
+      A client labels its own file, so when a file input of a flow with `upload`
+      declares `accept`, Ikanos reads the leading bytes of the stored object through
+      the verify's `peek` call (a ranged `GET`) and checks them against what `accept`
+      allows. A flow with `upload` and such an input but no `verify.peek` fails to load.
+    severity: error
+    recommended: true
+    given: "$"
+    then:
+      function: mcp-files
+      functionOptions:
+        check: upload-accept-peek
+
