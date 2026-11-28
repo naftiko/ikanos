@@ -248,12 +248,16 @@ public final class StepGuardValidator {
                         findings);
             }
             if (step instanceof OperationStepForEachSpec forEach) {
-                visitForEach(forEach, visible, where, depth, siblings, inTrack, findings);
+                visitForEach(forEach, visible, outcomes, where, depth, siblings, inTrack,
+                        findings);
             }
             if (step instanceof OperationStepEndSpec && step.getOnlyIf() == null) {
                 endedBy = step.getName();
             }
             addName(visible, step.getName());
+            if (step instanceof OperationStepCallSpec) {
+                addName(outcomes, step.getName());
+            }
         }
     }
 
@@ -262,7 +266,7 @@ public final class StepGuardValidator {
      * and its {@code do} sees the steps before it and the current item.
      */
     private static void visitForEach(OperationStepForEachSpec forEach, Set<String> visible,
-            String where, int depth, Set<String> siblings, boolean inTrack,
+            Set<String> outcomes, String where, int depth, Set<String> siblings, boolean inTrack,
             Findings findings) {
         String label = "The items of step '" + forEach.getName() + "' in " + where;
         String error = StepGuard.parseError(forEach.getItems());
@@ -347,14 +351,15 @@ public final class StepGuardValidator {
                     + " claims). Choose another 'as'.");
         }
         Set<String> bodyVisible = new HashSet<>(visible);
+        Set<String> bodyOutcomes = new HashSet<>(outcomes);
         addName(bodyVisible, item);
         addName(findings.declared(), item);
         if (body instanceof OperationStepSequenceSpec) {
             // The sequence's own guard, evaluated for each item before its steps run
-            checkGuards(body, bodyVisible, inner, siblings, findings);
+            checkGuards(body, bodyVisible, bodyOutcomes, inner, siblings, findings);
         }
-        visit(ParallelTracks.stepsOf(body.getName(), body), bodyVisible, inner, bodyDepth,
-                siblings, inTrack, findings);
+        visit(ParallelTracks.stepsOf(body.getName(), body), bodyVisible, bodyOutcomes, inner,
+                bodyDepth, siblings, inTrack, findings);
     }
 
     private static void visitTracks(OperationStepParallelSpec parallel, Set<String> stepNames,
