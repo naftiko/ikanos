@@ -2032,7 +2032,7 @@
               "app"
             ]
           },
-          "description": "Who may call the tool. Host-enforced hint, not access control. When omitted, the host default (model and app) applies."
+          "description": "Who may call the tool. When omitted, the host default (model and app) applies. A tool without 'model' is app-only: Ikanos lists it in tools/list, and accepts a call to it, only for a request that declares the io.modelcontextprotocol/ui extension (-32021 otherwise), and the host hides it from the model. Not access control: any client can declare the extension, so protect the tool with 'authorization'."
         }
       },
       "required": [
