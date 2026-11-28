@@ -612,7 +612,7 @@ public class OperationStepExecutor {
             case OperationStepForEachSpec forEachStep -> {
                 // Each item runs its steps through this same method, in order.
                 return ForEachRunner.run(forEachStep, stepIndex, run, registry,
-                        (itemNode, itemRun) -> runStep(itemNode, itemRun, namespace, registry));
+                        nodeRunner(namespace, registry));
             }
             case OperationStepParallelSpec parallelStep -> {
                 // Each track runs its steps through this same method, on a thread of its own.
