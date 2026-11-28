@@ -48,7 +48,8 @@ import io.ikanos.spec.util.OperationStepSpec;
  * <li>A guard that compares an outcome ({@code outcome.<step>}) with a word that is not one of
  * {@link StepOutcomes#VOCABULARY} is an <b>error</b>: it can never hold.</li>
  * <li>A guard that names a variable the step cannot see is a <b>warning</b>: the variable is
- * absent at run time, so the step is always skipped, which is usually a typo. A step sees the
+ * absent at run time, so the term that reads it is false and the step is skipped unless the
+ * rest of the guard holds without it, which is usually a typo. A step sees the
  * inputs and {@code with} values of its unit, the outputs of the steps before it, and the
  * caller root ({@code auth}).</li>
  * <li>A CEL guard that subtracts names which, joined by {@code -}, name something the step can
@@ -139,6 +140,17 @@ public final class StepGuardValidator {
     }
 
     /**
+     * What a guard reading a name that is never there does: the term that reads it is false, so
+     * the guard holds only when the rest of it decides without that name ({@code a || b} with
+     * {@code a} true).
+     */
+    static String whenAbsent(boolean criterion) {
+        return criterion
+                ? "the criterion holds only if the rest of it does without that name."
+                : "the step is skipped unless the rest of its guard holds without that name.";
+    }
+
+    /**
      * The guards that name a variable their step cannot see, the steps an unguarded
      * {@code end} makes unreachable, and the guarded last steps of units with no
      * {@code mappings}.
@@ -185,8 +197,7 @@ public final class StepGuardValidator {
                         if (!(criterion ? ranOwn : ran).contains(outcomeOf)) {
                             warnings.add(guard.label() + " reads the outcome of '" + outcomeOf
                                     + "', which no earlier step has: "
-                                    + (criterion ? "it never holds." : "the step will always"
-                                            + " be skipped."));
+                                    + whenAbsent(criterion));
                         }
                     }
                     Set<String> explained = new HashSet<>();
@@ -204,8 +215,7 @@ public final class StepGuardValidator {
                                 && !explained.contains(name)) {
                             warnings.add(guard.label() + " reads '" + name + "', which no input,"
                                     + " 'with' value or earlier step provides: "
-                                    + (criterion ? "it never holds." : "the step will always"
-                                            + " be skipped."));
+                                    + whenAbsent(criterion));
                         }
                     }
                 }
