@@ -53,6 +53,18 @@ class ResourceHandlerFindTest {
         assertThat(handler(first, second).find("data://items/7")).isSameAs(first);
     }
 
+    @Test
+    void listAllShouldServeAStaticResourceWhoseLocationIsRelativeToTheWorkingDirectory()
+            throws Exception {
+        // Relative to the working directory, as for binds and skills: the module root in tests
+        McpServerResourceSpec views = dynamic("views", "ui://ships");
+        views.setLocation("file:///./src/test/resources/mcp/views");
+
+        assertThat(handler(views).listAll()).extracting(ResourceHandler.ResourceDescriptor::uri)
+                .containsExactly("ui://ships/ship-card/index.html");
+        assertThat(handler(views).read("ui://ships/ship-card/index.html")).hasSize(1);
+    }
+
     static ResourceHandler handler(McpServerResourceSpec... specs) {
         Map<String, McpServerResourceSpec> resources = new LinkedHashMap<>();
         for (McpServerResourceSpec spec : specs) {

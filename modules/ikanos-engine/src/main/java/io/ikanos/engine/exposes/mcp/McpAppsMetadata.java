@@ -19,12 +19,16 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 
+import tools.jackson.databind.JsonNode;
+
+import io.ikanos.engine.exposes.mcp.model.RequestClientCapabilities;
 import io.ikanos.spec.exposes.mcp.McpResourceUiCspSpec;
 import io.ikanos.spec.exposes.mcp.McpResourceUiPermissionsSpec;
 import io.ikanos.spec.exposes.mcp.McpResourceUiSpec;
 import io.ikanos.spec.exposes.mcp.McpServerResourceSpec;
 import io.ikanos.spec.exposes.mcp.McpServerToolSpec;
 import io.ikanos.spec.exposes.mcp.McpToolUiSpec;
+import io.modelcontextprotocol.spec.McpSchema;
 
 /**
  * Server-side support for the MCP Apps extension (SEP-1865, {@code io.modelcontextprotocol/ui}).
@@ -133,6 +137,45 @@ public final class McpAppsMetadata {
         if (Boolean.TRUE.equals(requested)) {
             node.put(key, new LinkedHashMap<String, Object>());
         }
+    }
+
+    /**
+     * Whether a tool's {@code ui.visibility} leaves out {@code model}: only its view may call it,
+     * and a host that renders MCP Apps hides it from the model.
+     */
+    public static boolean isAppOnly(McpToolUiSpec ui) {
+        return ui != null && !ui.getVisibility().isEmpty()
+                && !ui.getVisibility().contains("model");
+    }
+
+    /** Whether a listed tool's {@code _meta.ui.visibility} leaves out {@code model}. */
+    public static boolean isAppOnly(McpSchema.Tool tool) {
+        if (tool.meta() == null || !(tool.meta().get("ui") instanceof Map<?, ?> ui)) {
+            return false;
+        }
+        return ui.get("visibility") instanceof List<?> visibility && !visibility.contains("model");
+    }
+
+    /**
+     * Whether the client of a request renders MCP Apps views: it declares the
+     * {@code io.modelcontextprotocol/ui} extension and, when it lists the view types it supports
+     * in {@code mimeTypes}, {@code text/html;profile=mcp-app} is one of them.
+     */
+    public static boolean rendersViews(RequestClientCapabilities capabilities) {
+        JsonNode settings = capabilities.extension(EXTENSION_ID);
+        if (!settings.isObject()) {
+            return false;
+        }
+        JsonNode mimeTypes = settings.path("mimeTypes");
+        if (!mimeTypes.isArray()) {
+            return true;
+        }
+        for (JsonNode mimeType : mimeTypes) {
+            if (mimeType.isString() && isViewMimeType(mimeType.asString())) {
+                return true;
+            }
+        }
+        return false;
     }
 
     /** Whether at least one tool declares a {@code ui} block. */

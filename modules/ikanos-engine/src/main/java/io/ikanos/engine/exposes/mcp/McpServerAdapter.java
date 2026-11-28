@@ -354,6 +354,15 @@ public class McpServerAdapter extends ServerAdapter {
     }
 
     /**
+     * Whether the tool is app-only: its {@code ui.visibility} leaves out {@code model}, so only its
+     * MCP Apps view may call it.
+     */
+    public boolean isAppOnlyTool(String toolName) {
+        McpServerToolSpec toolSpec = getMcpServerSpec().getTools().get(toolName);
+        return toolSpec != null && McpAppsMetadata.isAppOnly(toolSpec.getUi());
+    }
+
+    /**
      * Whether the tool's flow declares {@code semantics.interaction.mode: task}. Only a tool that
      * references a flow with {@code ref:} can: inline steps carry no flow contract.
      */

@@ -53,6 +53,14 @@ public final class RequestClientCapabilities {
         return extensions.isObject() && extensions.has(id);
     }
 
+    /**
+     * The settings the request declares for the extension {@code id}, or a missing node when it
+     * does not declare that extension.
+     */
+    public JsonNode extension(String id) {
+        return capabilities.path("extensions").path(id);
+    }
+
     /** Whether the request declares the tasks extension. */
     public boolean supportsTasks() {
         return hasExtension(TASKS_EXTENSION);

@@ -15,13 +15,11 @@ package io.ikanos.engine.exposes.mcp;
 
 import java.io.IOException;
 import java.io.UncheckedIOException;
-import java.net.URI;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.FileSystemNotFoundException;
 import java.nio.file.FileVisitResult;
 import java.nio.file.Files;
 import java.nio.file.Path;
-import java.nio.file.Paths;
 import java.nio.file.SimpleFileVisitor;
 import java.nio.file.attribute.BasicFileAttributes;
 import java.security.MessageDigest;
@@ -41,6 +39,7 @@ import java.util.regex.Pattern;
 import org.restlet.Context;
 
 import io.ikanos.engine.exposes.mcp.SkillManifest.SkillFile;
+import io.ikanos.engine.util.FileLocations;
 import io.ikanos.spec.exposes.mcp.McpServerSkillSpec;
 
 /**
@@ -81,9 +80,6 @@ public class SkillHandler {
     public static final String DIRECTORY = "inode/directory";
 
     private static final String MARKDOWN = "text/markdown";
-
-    /** Prefix of a location relative to the working directory. */
-    private static final String RELATIVE_FILE = "file:///./";
 
     private final Map<String, SkillManifest> manifests;
 
@@ -332,10 +328,7 @@ public class SkillHandler {
      */
     static Path resolveLocation(String name, String location) {
         try {
-            Path path = location.startsWith(RELATIVE_FILE)
-                    ? Path.of(System.getProperty("user.dir"))
-                            .resolve(location.substring(RELATIVE_FILE.length()))
-                    : Paths.get(URI.create(location));
+            Path path = FileLocations.toPath(location);
             if (!Files.isDirectory(path) || !Files.isReadable(path)) {
                 throw new IllegalStateException("The location of skill '" + name + "' ("
                         + location + ") is not a readable directory.");

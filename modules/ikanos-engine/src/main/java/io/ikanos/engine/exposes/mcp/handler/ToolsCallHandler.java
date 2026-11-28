@@ -20,6 +20,7 @@ import tools.jackson.databind.node.ArrayNode;
 import tools.jackson.databind.node.ObjectNode;
 import io.ikanos.engine.exposes.CallerClaims;
 import io.ikanos.engine.exposes.ErrorReference;
+import io.ikanos.engine.exposes.mcp.McpAppsMetadata;
 import io.ikanos.engine.exposes.mcp.McpServerAdapter;
 import io.ikanos.spec.util.IkanosMappers;
 import io.ikanos.engine.exposes.mcp.McpToolJson;
@@ -111,6 +112,15 @@ public class ToolsCallHandler extends McpCallHandler {
             JsonNode argumentsNode) {
         RequestClientCapabilities capabilities = RequestClientCapabilities.from(params);
         String principal = McpCallContext.principal();
+
+        // MCP Apps: an app-only tool is called from its view, through a host that renders views
+        // and declares so on each request. Any other client is not meant to call it.
+        if (adapter.isAppOnlyTool(toolName) && !McpAppsMetadata.rendersViews(capabilities)) {
+            return missingCapability(idNode, "Tool '" + toolName
+                    + "' is called from its MCP Apps view only; it needs the "
+                    + McpAppsMetadata.EXTENSION_ID + " extension",
+                    requiredExtension(McpAppsMetadata.EXTENSION_ID));
+        }
 
         try {
             Map<String, Object> arguments = argumentsNode != null
