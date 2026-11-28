@@ -1178,6 +1178,14 @@ public class IkanosPolychroRulesetTest {
     }
 
     @Test
+    public void sqlWriteExposureRuleShouldFollowTheDoOfAForEachStep() {
+        LintResult result = lintFixture("rules/polychro-sql-write-exposure-foreach.yaml");
+        assertEquals(1, findings(result, "error  ikanos-sql-write-exposure"),
+            "Expected ikanos-sql-write-exposure on the readOnly tool whose forEach do writes."
+                + System.lineSeparator() + result.output());
+    }
+
+    @Test
     public void sqlWriteExposureRuleShouldFireForWriteToolsInheritingReadOnly() {
         LintResult result = lintFixture(
             "rules/polychro-sql-write-exposure-inherited-violations.yaml");
@@ -1343,6 +1351,12 @@ public class IkanosPolychroRulesetTest {
     public void flowCallSemanticsRuleShouldFireWhenSafeFlowCallsUnsafeOperation() {
         assertRuleFires("rules/polychro-flow-calls-violations.yaml",
             "ikanos-flow-call-semantics-conservative");
+    }
+
+    @Test
+    public void flowCallTargetExistsRuleShouldFireForACallInsideAForEachDo() {
+        assertRuleFires("rules/polychro-foreach-flow-calls.yaml",
+            "ikanos-flow-call-target-exists");
     }
 
     @Test
@@ -1675,6 +1689,12 @@ public class IkanosPolychroRulesetTest {
     public void elicitSafetyRuleShouldCountACallToAFlowThatMayAsk() {
         // The called flow asks through its singleton call to a consumed tool that may ask.
         assertRuleFires("rules/polychro-durability-nested-elicit.yaml",
+            "ikanos-elicit-after-unsafe-requires-durability");
+    }
+
+    @Test
+    public void elicitSafetyRuleShouldCountAWriteInsideAForEachDo() {
+        assertRuleFires("rules/polychro-durability-foreach-elicit.yaml",
             "ikanos-elicit-after-unsafe-requires-durability");
     }
 

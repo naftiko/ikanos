@@ -128,7 +128,7 @@ public final class ForEachRunner {
                         itemRun.setLastResult(null);
                     }
                 }
-                JsonNode output = ParallelTracks.outputOf(body, itemRun);
+                JsonNode output = ParallelTracks.outputOf(body, itemRun, outputs);
                 results.add(output != null ? output : NullNode.getInstance());
             }
         } catch (RuntimeException e) {
