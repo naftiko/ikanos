@@ -614,7 +614,7 @@ public class OperationStepExecutor {
             case OperationStepChoiceSpec choiceStep -> {
                 // The path runs its steps through this same method.
                 return ChoiceRunner.run(choiceStep, stepIndex, run, registry,
-                        (pathNode, pathRun) -> runStep(pathNode, pathRun, namespace, registry));
+                        nodeRunner(namespace, registry));
             }
             case OperationStepForEachSpec forEachStep -> {
                 // Each item runs its steps through this same method, in order.
