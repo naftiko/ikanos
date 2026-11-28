@@ -1,11 +1,11 @@
 /**
  * Copyright 2025-2026 Naftiko
- * 
+ *
  * Licensed under the Apache License, Version 2.0 (the "License"); you may not use this file except
  * in compliance with the License. You may obtain a copy of the License at
- * 
+ *
  * http://www.apache.org/licenses/LICENSE-2.0
- * 
+ *
  * Unless required by applicable law or agreed to in writing, software distributed under the License
  * is distributed on an "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express
  * or implied. See the License for the specific language governing permissions and limitations under
@@ -27,15 +27,17 @@ import static org.junit.jupiter.api.Assertions.*;
 import io.ikanos.spec.util.IkanosMappers;
 
 /**
- * Unit tests for ScriptStepExecutor.
- * Tests JavaScript and Groovy execution, result binding, type mapping, with injection,
- * security, and file resolution.
+ * Unit tests for ScriptStepExecutor: what it decides and resolves before a runtime runs the
+ * script (permission, defaults, allowed languages, limits, sources, bindings, stats). The engine
+ * has no scripting library (#748), so the scripts run on {@link EchoScriptRuntime}, which
+ * returns what it was handed. Each language is tested end to end in its ikanos-script-* module.
  */
 class ScriptStepExecutorTest {
 
     private static String scriptsLocationUri;
 
-    private final ScriptStepExecutor executor = new ScriptStepExecutor();
+    private final ScriptStepExecutor executor =
+            new ScriptStepExecutor(() -> new ScriptRuntimes(List.of(new EchoScriptRuntime())));
 
     @BeforeAll
     static void resolveScriptsLocation() {
@@ -47,290 +49,93 @@ class ScriptStepExecutorTest {
         }
     }
 
-    // ── JavaScript execution ─────────────────────────────────────
+    // ── Running through a runtime ────────────────────────────────
 
     @Test
-    void executeShouldRunJavaScriptAndReturnResult() {
+    void executeShouldHandTheStepToTheRuntimeOfItsLanguage() {
         OperationStepScriptSpec step = new OperationStepScriptSpec(
                 "transform", "javascript", scriptsLocationUri, "simple-transform.js");
 
         JsonNode result = executor.execute(step, new HashMap<>(), new StepExecutionContext());
 
-        assertNotNull(result);
-        assertTrue(result.isObject());
-        assertEquals("hello", result.get("greeting").asString());
-        assertEquals(42, result.get("count").asInt());
-        assertTrue(result.get("flag").asBoolean());
+        assertEquals("javascript", result.get("language").asString());
+        assertEquals("simple-transform.js", result.get("main").asString());
     }
 
     @Test
-    void executeShouldFilterArrayFromStepContext() {
+    void executeShouldReadDependenciesInTheirOrder() {
         OperationStepScriptSpec step = new OperationStepScriptSpec(
-                "filter-active", "javascript", scriptsLocationUri, "filter-active.js");
+                "filter-with-deps", "javascript", scriptsLocationUri,
+                "filter-active.js", List.of("lib/array-utils.js", "simple-transform.js"), null);
 
-        StepExecutionContext stepContext = new StepExecutionContext();
-        tools.jackson.databind.ObjectMapper mapper =
-                IkanosMappers.json();
-        tools.jackson.databind.node.ArrayNode members = mapper.createArrayNode();
-        members.add(mapper.createObjectNode().put("login", "alice").put("id", 1).put("type", "User"));
-        members.add(mapper.createObjectNode().put("login", "bot-ci").put("id", 2).put("type", "Bot"));
-        members.add(mapper.createObjectNode().put("login", "bob").put("id", 3).put("type", "User"));
-        stepContext.storeStepOutput("list-members", members);
+        JsonNode result = executor.execute(step, new HashMap<>(), new StepExecutionContext());
 
-        Map<String, Object> runtimeParams = new HashMap<>();
-
-        JsonNode result = executor.execute(step, runtimeParams, stepContext);
-
-        assertNotNull(result);
-        assertTrue(result.isArray());
-        assertEquals(2, result.size());
-        assertEquals("alice", result.get(0).get("login").asString());
-        assertEquals("bob", result.get(1).get("login").asString());
+        assertEquals("lib/array-utils.js", result.get("dependencies").get(0).asString());
+        assertEquals("simple-transform.js", result.get("dependencies").get(1).asString());
     }
 
     @Test
-    void executeShouldComputeDerivedValues() {
-        OperationStepScriptSpec step = new OperationStepScriptSpec(
-                "compute-totals", "javascript", scriptsLocationUri, "compute-totals.js");
-
-        StepExecutionContext stepContext = new StepExecutionContext();
-        tools.jackson.databind.ObjectMapper mapper =
-                IkanosMappers.json();
-        tools.jackson.databind.node.ArrayNode orders = mapper.createArrayNode();
-        orders.add(mapper.createObjectNode().put("amount", 10.5));
-        orders.add(mapper.createObjectNode().put("amount", 20.0));
-        orders.add(mapper.createObjectNode().put("amount", 30.0));
-        stepContext.storeStepOutput("get-orders", orders);
-
-        JsonNode result = executor.execute(step, new HashMap<>(), stepContext);
-
-        assertNotNull(result);
-        assertEquals(60.5, result.get("totalAmount").asDouble(), 0.001);
-        assertEquals(3, result.get("orderCount").asInt());
-    }
-
-    @Test
-    void executeShouldInjectWithParameters() {
+    void executeShouldBindRuntimeParamsStepOutputsAndWithValues() {
         OperationStepScriptSpec step = new OperationStepScriptSpec(
                 "filter-by-threshold", "javascript", scriptsLocationUri,
-                "filter-by-threshold.js", null,
-                Map.of("threshold", "{{minStock}}"));
-
+                "simple-transform.js", null, Map.of("threshold", "{{minStock}}"));
         StepExecutionContext stepContext = new StepExecutionContext();
-        tools.jackson.databind.ObjectMapper mapper =
-                IkanosMappers.json();
-        tools.jackson.databind.node.ArrayNode items = mapper.createArrayNode();
-        items.add(mapper.createObjectNode().put("name", "Widget").put("stock", 5));
-        items.add(mapper.createObjectNode().put("name", "Gadget").put("stock", 15));
-        items.add(mapper.createObjectNode().put("name", "Gizmo").put("stock", 3));
-        stepContext.storeStepOutput("fetch-items", items);
-
+        stepContext.storeStepOutput("fetch-items",
+                IkanosMappers.json().createArrayNode().add("Widget"));
         Map<String, Object> runtimeParams = new HashMap<>();
         runtimeParams.put("minStock", 10);
 
-        JsonNode result = executor.execute(step, runtimeParams, stepContext);
+        JsonNode context = executor.execute(step, runtimeParams, stepContext).get("context");
 
-        assertNotNull(result);
-        assertTrue(result.isArray());
-        assertEquals(2, result.size());
-        assertEquals("Widget", result.get(0).get("name").asString());
-        assertEquals("Gizmo", result.get(1).get("name").asString());
+        assertEquals(10, context.get("minStock").asInt());
+        assertEquals("Widget", context.get("fetch-items").get(0).asString());
+        assertEquals(10, context.get("threshold").asInt());
     }
 
     @Test
-    void executeShouldReturnNullWhenResultNotAssigned() {
+    void executeShouldReturnNullWhenTheRuntimeReturnsNoResult() {
         OperationStepScriptSpec step = new OperationStepScriptSpec(
-                "no-result", "javascript", scriptsLocationUri, "no-result.js");
+                "no-result", "javascript", scriptsLocationUri, "silent.js");
 
-        StepExecutionContext stepContext = new StepExecutionContext();
-        tools.jackson.databind.ObjectMapper mapper =
-                IkanosMappers.json();
-        stepContext.storeStepOutput("some-step",
-                mapper.createObjectNode().put("key", "value"));
-
-        JsonNode result = executor.execute(step, new HashMap<>(), stepContext);
-
-        // When result is not assigned, GraalVM returns null for the member
-        assertTrue(result == null || result.isNull());
+        assertNull(executor.execute(step, new HashMap<>(), new StepExecutionContext()));
     }
 
-    // ── JavaScript dependencies ──────────────────────────────────
-
     @Test
-    void executeShouldPreEvaluateDependencies() {
+    void executeShouldUseTheDefaultLimitsWithoutAControlAdapter() {
         OperationStepScriptSpec step = new OperationStepScriptSpec(
-                "filter-with-deps", "javascript", scriptsLocationUri,
-                "active-members.js", List.of("lib/array-utils.js"), null);
+                "transform", "javascript", scriptsLocationUri, "simple-transform.js");
 
-        StepExecutionContext stepContext = new StepExecutionContext();
-        tools.jackson.databind.ObjectMapper mapper =
-                IkanosMappers.json();
-        tools.jackson.databind.node.ArrayNode members = mapper.createArrayNode();
-        members.add(mapper.createObjectNode().put("login", "alice").put("id", 1).put("type", "User"));
-        members.add(mapper.createObjectNode().put("login", "bot-ci").put("id", 2).put("type", "Bot"));
-        members.add(mapper.createObjectNode().put("login", "bob").put("id", 3).put("type", "User"));
-        stepContext.storeStepOutput("list-members", members);
+        JsonNode result = executor.execute(step, new HashMap<>(), new StepExecutionContext());
 
-        JsonNode result = executor.execute(step, new HashMap<>(), stepContext);
-
-        assertNotNull(result);
-        assertTrue(result.isArray());
-        assertEquals(2, result.size());
-        assertEquals("alice", result.get(0).get("login").asString());
-        assertEquals(1, result.get(0).get("id").asInt());
-        assertEquals("bob", result.get(1).get("login").asString());
+        assertEquals(100_000, result.get("statementLimit").asLong());
+        assertEquals(60_000, result.get("timeoutMs").asInt());
     }
 
-    // ── Groovy execution ─────────────────────────────────────────
-
     @Test
-    void executeShouldDenyGroovyInvokeMethod() {
+    void executeShouldNameTheModulesWhenNoRuntimeRunsTheLanguage() {
         OperationStepScriptSpec step = new OperationStepScriptSpec(
-                "invoke-method", "groovy", scriptsLocationUri, "groovy-invokemethod.groovy");
+                "analyze", "python", scriptsLocationUri, "simple-transform.js");
 
-        assertThrows(Exception.class, () ->
+        IllegalArgumentException ex = assertThrows(IllegalArgumentException.class, () ->
                 executor.execute(step, new HashMap<>(), new StepExecutionContext()));
+        assertEquals("Script step 'analyze' uses language 'python', which needs the"
+                + " ikanos-script-graalvm and ikanos-script-python modules on the class path"
+                + " (in the image, /app/lib)", ex.getMessage());
     }
 
     @Test
-    void executeShouldDenyGroovyGetMetaClass() {
-        OperationStepScriptSpec step = new OperationStepScriptSpec(
-                "get-metaclass", "groovy", scriptsLocationUri, "groovy-getmetaclass.groovy");
+    void executeShouldNotLoadTheRuntimesBeforeAScriptStepRuns() {
+        int[] loads = {0};
+        ScriptStepExecutor lazy = new ScriptStepExecutor(() -> {
+            loads[0]++;
+            return new ScriptRuntimes(List.of(new EchoScriptRuntime()));
+        });
+        assertEquals(0, loads[0]);
 
-        assertThrows(Exception.class, () ->
-                executor.execute(step, new HashMap<>(), new StepExecutionContext()));
-    }
+        lazy.execute(new OperationStepScriptSpec("transform", "javascript", scriptsLocationUri,
+                "simple-transform.js"), new HashMap<>(), new StepExecutionContext());
 
-    @Test
-    void executeShouldDenyGroovySetMetaClass() {
-        OperationStepScriptSpec step = new OperationStepScriptSpec(
-                "set-metaclass", "groovy", scriptsLocationUri, "groovy-setmetaclass.groovy");
-
-        assertThrows(Exception.class, () ->
-                executor.execute(step, new HashMap<>(), new StepExecutionContext()));
-    }
-
-    @Test
-    void executeShouldRunGroovyScript() {
-        OperationStepScriptSpec step = new OperationStepScriptSpec(
-                "enrich", "groovy", scriptsLocationUri, "enrich-products.groovy");
-
-        StepExecutionContext stepContext = new StepExecutionContext();
-        tools.jackson.databind.ObjectMapper mapper =
-                IkanosMappers.json();
-        tools.jackson.databind.node.ArrayNode products = mapper.createArrayNode();
-        products.add(mapper.createObjectNode().put("name", "Widget").put("price", 100.0));
-        products.add(mapper.createObjectNode().put("name", "Gadget").put("price", 50.0));
-        stepContext.storeStepOutput("fetch-products", products);
-
-        JsonNode result = executor.execute(step, new HashMap<>(), stepContext);
-
-        assertNotNull(result);
-        assertTrue(result.isArray());
-        assertEquals(2, result.size());
-        assertEquals("Widget", result.get(0).get("name").asString());
-        assertEquals(90.0, result.get(0).get("discounted").asDouble(), 0.001);
-    }
-
-    // ── Security ─────────────────────────────────────────────────
-
-    @Test
-    void executeShouldEnforceStatementLimit() {
-        OperationStepScriptSpec step = new OperationStepScriptSpec(
-                "infinite", "javascript", scriptsLocationUri, "infinite-loop.js");
-
-        assertThrows(IllegalArgumentException.class, () ->
-                executor.execute(step, new HashMap<>(), new StepExecutionContext()));
-    }
-
-    @Test
-    void executeShouldDenyHostAccess() {
-        OperationStepScriptSpec step = new OperationStepScriptSpec(
-                "host-access", "javascript", scriptsLocationUri, "host-access.js");
-
-        assertThrows(IllegalArgumentException.class, () ->
-                executor.execute(step, new HashMap<>(), new StepExecutionContext()));
-    }
-
-    @Test
-    void executeShouldDenyGroovySystemExit() {
-        OperationStepScriptSpec step = new OperationStepScriptSpec(
-                "system-exit", "groovy", scriptsLocationUri, "groovy-system-exit.groovy");
-
-        assertThrows(Exception.class, () ->
-                executor.execute(step, new HashMap<>(), new StepExecutionContext()));
-    }
-
-    @Test
-    void executeShouldDenyGroovyRuntimeExec() {
-        OperationStepScriptSpec step = new OperationStepScriptSpec(
-                "runtime-exec", "groovy", scriptsLocationUri, "groovy-runtime-exec.groovy");
-
-        assertThrows(Exception.class, () ->
-                executor.execute(step, new HashMap<>(), new StepExecutionContext()));
-    }
-
-    @Test
-    void executeShouldDenyGroovyProcessBuilder() {
-        OperationStepScriptSpec step = new OperationStepScriptSpec(
-                "process-builder", "groovy", scriptsLocationUri, "groovy-process-builder.groovy");
-
-        assertThrows(Exception.class, () ->
-                executor.execute(step, new HashMap<>(), new StepExecutionContext()));
-    }
-
-    @Test
-    void executeShouldDenyGroovyReflection() {
-        OperationStepScriptSpec step = new OperationStepScriptSpec(
-                "reflection", "groovy", scriptsLocationUri, "groovy-reflection.groovy");
-
-        assertThrows(Exception.class, () ->
-                executor.execute(step, new HashMap<>(), new StepExecutionContext()));
-    }
-
-    @Test
-    void executeShouldDenyGroovyThreadCreation() {
-        OperationStepScriptSpec step = new OperationStepScriptSpec(
-                "thread-create", "groovy", scriptsLocationUri, "groovy-thread.groovy");
-
-        assertThrows(Exception.class, () ->
-                executor.execute(step, new HashMap<>(), new StepExecutionContext()));
-    }
-
-    @Test
-    void executeShouldDenyGroovyClassLoader() {
-        OperationStepScriptSpec step = new OperationStepScriptSpec(
-                "classloader", "groovy", scriptsLocationUri, "groovy-classloader.groovy");
-
-        assertThrows(Exception.class, () ->
-                executor.execute(step, new HashMap<>(), new StepExecutionContext()));
-    }
-
-    @Test
-    void executeShouldDenyGroovyStringExecute() {
-        OperationStepScriptSpec step = new OperationStepScriptSpec(
-                "string-exec", "groovy", scriptsLocationUri, "groovy-string-execute.groovy");
-
-        assertThrows(Exception.class, () ->
-                executor.execute(step, new HashMap<>(), new StepExecutionContext()));
-    }
-
-    @Test
-    void executeShouldDenyGroovyGetClass() {
-        OperationStepScriptSpec step = new OperationStepScriptSpec(
-                "get-class", "groovy", scriptsLocationUri, "groovy-getclass.groovy");
-
-        assertThrows(Exception.class, () ->
-                executor.execute(step, new HashMap<>(), new StepExecutionContext()));
-    }
-
-    @Test
-    void executeShouldDenyGroovyDotClassProperty() {
-        OperationStepScriptSpec step = new OperationStepScriptSpec(
-                "dot-class", "groovy", scriptsLocationUri, "groovy-dot-class.groovy");
-
-        assertThrows(Exception.class, () ->
-                executor.execute(step, new HashMap<>(), new StepExecutionContext()));
+        assertEquals(1, loads[0]);
     }
 
     // ── File resolution ──────────────────────────────────────────
@@ -359,8 +164,9 @@ class ScriptStepExecutorTest {
                 "missing-dep", "javascript", scriptsLocationUri,
                 "simple-transform.js", List.of("nonexistent-dep.js"), null);
 
-        assertThrows(IllegalArgumentException.class, () ->
+        IllegalArgumentException ex = assertThrows(IllegalArgumentException.class, () ->
                 executor.execute(step, new HashMap<>(), new StepExecutionContext()));
+        assertTrue(ex.getMessage().contains("cannot read file 'nonexistent-dep.js'"));
     }
 
     // ── Validation ───────────────────────────────────────────────
@@ -430,156 +236,6 @@ class ScriptStepExecutorTest {
                 "a script still sees every with: key when its value is absent");
     }
 
-    // ── Python execution ─────────────────────────────────────────
-
-    @Test
-    void executeShouldRunPythonAndReturnResult() {
-        OperationStepScriptSpec step = new OperationStepScriptSpec(
-                "transform", "python", scriptsLocationUri, "simple-transform.py");
-
-        JsonNode result = executor.execute(step, new HashMap<>(), new StepExecutionContext());
-
-        assertNotNull(result);
-        assertTrue(result.isObject());
-        assertEquals("hello", result.get("greeting").asString());
-        assertEquals(42, result.get("count").asInt());
-        assertTrue(result.get("flag").asBoolean());
-    }
-
-    @Test
-    void executeShouldFilterArrayWithPython() {
-        OperationStepScriptSpec step = new OperationStepScriptSpec(
-                "filter-active", "python", scriptsLocationUri, "filter-active.py");
-
-        StepExecutionContext stepContext = new StepExecutionContext();
-        tools.jackson.databind.ObjectMapper mapper =
-                IkanosMappers.json();
-        tools.jackson.databind.node.ArrayNode members = mapper.createArrayNode();
-        members.add(mapper.createObjectNode().put("login", "alice").put("id", 1).put("type", "User"));
-        members.add(mapper.createObjectNode().put("login", "bot-ci").put("id", 2).put("type", "Bot"));
-        members.add(mapper.createObjectNode().put("login", "bob").put("id", 3).put("type", "User"));
-        stepContext.storeStepOutput("list-members", members);
-
-        JsonNode result = executor.execute(step, new HashMap<>(), stepContext);
-
-        assertNotNull(result);
-        assertTrue(result.isArray());
-        assertEquals(2, result.size());
-        assertEquals("alice", result.get(0).get("login").asString());
-        assertEquals("bob", result.get(1).get("login").asString());
-    }
-
-    @Test
-    void executeShouldComputeStatisticsWithPython() {
-        OperationStepScriptSpec step = new OperationStepScriptSpec(
-                "analyze", "python", scriptsLocationUri, "analyze-readings.py");
-
-        StepExecutionContext stepContext = new StepExecutionContext();
-        tools.jackson.databind.ObjectMapper mapper =
-                IkanosMappers.json();
-        tools.jackson.databind.node.ArrayNode readings = mapper.createArrayNode();
-        readings.add(mapper.createObjectNode().put("temperature", 20.0));
-        readings.add(mapper.createObjectNode().put("temperature", 25.0));
-        readings.add(mapper.createObjectNode().put("temperature", 30.0));
-        stepContext.storeStepOutput("fetch-readings", readings);
-
-        JsonNode result = executor.execute(step, new HashMap<>(), stepContext);
-
-        assertNotNull(result);
-        assertEquals(25.0, result.get("average").asDouble(), 0.001);
-        assertEquals(20.0, result.get("min").asDouble(), 0.001);
-        assertEquals(30.0, result.get("max").asDouble(), 0.001);
-        assertEquals(3, result.get("count").asInt());
-    }
-
-    @Test
-    void executeShouldInjectWithParametersInPython() {
-        OperationStepScriptSpec step = new OperationStepScriptSpec(
-                "filter-by-threshold", "python", scriptsLocationUri,
-                "filter-by-threshold.py", null,
-                Map.of("threshold", "{{minStock}}"));
-
-        StepExecutionContext stepContext = new StepExecutionContext();
-        tools.jackson.databind.ObjectMapper mapper =
-                IkanosMappers.json();
-        tools.jackson.databind.node.ArrayNode items = mapper.createArrayNode();
-        items.add(mapper.createObjectNode().put("name", "Widget").put("stock", 5));
-        items.add(mapper.createObjectNode().put("name", "Gadget").put("stock", 15));
-        items.add(mapper.createObjectNode().put("name", "Gizmo").put("stock", 3));
-        stepContext.storeStepOutput("fetch-items", items);
-
-        Map<String, Object> runtimeParams = new HashMap<>();
-        runtimeParams.put("minStock", 10);
-
-        JsonNode result = executor.execute(step, runtimeParams, stepContext);
-
-        assertNotNull(result);
-        assertTrue(result.isArray());
-        assertEquals(2, result.size());
-        assertEquals("Widget", result.get(0).get("name").asString());
-        assertEquals("Gizmo", result.get(1).get("name").asString());
-    }
-
-    @Test
-    void executeShouldReturnNullWhenPythonResultNotAssigned() {
-        OperationStepScriptSpec step = new OperationStepScriptSpec(
-                "no-result", "python", scriptsLocationUri, "no-result.py");
-
-        StepExecutionContext stepContext = new StepExecutionContext();
-        tools.jackson.databind.ObjectMapper mapper =
-                IkanosMappers.json();
-        stepContext.storeStepOutput("some-step",
-                mapper.createObjectNode().put("key", "value"));
-
-        JsonNode result = executor.execute(step, new HashMap<>(), stepContext);
-
-        assertTrue(result == null || result.isNull());
-    }
-
-    // ── Python dependencies ──────────────────────────────────────
-
-    @Test
-    void executeShouldPreEvaluatePythonDependencies() {
-        OperationStepScriptSpec step = new OperationStepScriptSpec(
-                "analyze-with-deps", "python", scriptsLocationUri,
-                "analyze-with-deps.py", List.of("lib/stats.py"), null);
-
-        StepExecutionContext stepContext = new StepExecutionContext();
-        tools.jackson.databind.ObjectMapper mapper =
-                IkanosMappers.json();
-        tools.jackson.databind.node.ArrayNode readings = mapper.createArrayNode();
-        readings.add(mapper.createObjectNode().put("temperature", 20.0));
-        readings.add(mapper.createObjectNode().put("temperature", 25.0));
-        readings.add(mapper.createObjectNode().put("temperature", 30.0));
-        stepContext.storeStepOutput("fetch-readings", readings);
-
-        JsonNode result = executor.execute(step, new HashMap<>(), stepContext);
-
-        assertNotNull(result);
-        assertEquals(25.0, result.get("average").asDouble(), 0.001);
-        assertEquals(3, result.get("count").asInt());
-    }
-
-    // ── Python security ──────────────────────────────────────────
-
-    @Test
-    void executeShouldDenyHostAccessInPython() {
-        OperationStepScriptSpec step = new OperationStepScriptSpec(
-                "host-access", "python", scriptsLocationUri, "host-access.py");
-
-        assertThrows(IllegalArgumentException.class, () ->
-                executor.execute(step, new HashMap<>(), new StepExecutionContext()));
-    }
-
-    @Test
-    void executeShouldEnforceStatementLimitInPython() {
-        OperationStepScriptSpec step = new OperationStepScriptSpec(
-                "infinite", "python", scriptsLocationUri, "infinite-loop.py");
-
-        assertThrows(IllegalArgumentException.class, () ->
-                executor.execute(step, new HashMap<>(), new StepExecutionContext()));
-    }
-
     // ── Governance: defaults resolution ──────────────────────────
 
     @Test
@@ -596,8 +252,7 @@ class ScriptStepExecutorTest {
 
         JsonNode result = executor.execute(step, new HashMap<>(), new StepExecutionContext());
 
-        assertNotNull(result);
-        assertEquals("hello", result.get("greeting").asString());
+        assertEquals("simple-transform.js", result.get("main").asString());
     }
 
     @Test
@@ -605,7 +260,7 @@ class ScriptStepExecutorTest {
         ScriptingManagementSpec spec = new ScriptingManagementSpec();
         spec.setEnabled(true);
         spec.setDefaultLocation(scriptsLocationUri);
-        spec.setDefaultLanguage("javascript");
+        spec.setDefaultLanguage("groovy");
         executor.setScriptingSpec(spec);
 
         // Step omits language — should resolve from default
@@ -614,8 +269,7 @@ class ScriptStepExecutorTest {
 
         JsonNode result = executor.execute(step, new HashMap<>(), new StepExecutionContext());
 
-        assertNotNull(result);
-        assertEquals("hello", result.get("greeting").asString());
+        assertEquals("groovy", result.get("language").asString());
     }
 
     @Test
@@ -632,8 +286,8 @@ class ScriptStepExecutorTest {
 
         JsonNode result = executor.execute(step, new HashMap<>(), new StepExecutionContext());
 
-        assertNotNull(result);
-        assertEquals("hello", result.get("greeting").asString());
+        assertEquals("javascript", result.get("language").asString());
+        assertEquals("simple-transform.js", result.get("main").asString());
     }
 
     @Test
@@ -650,8 +304,7 @@ class ScriptStepExecutorTest {
 
         JsonNode result = executor.execute(step, new HashMap<>(), new StepExecutionContext());
 
-        assertNotNull(result);
-        assertEquals("hello", result.get("greeting").asString());
+        assertEquals("simple-transform.js", result.get("main").asString());
     }
 
     @Test
@@ -703,6 +356,22 @@ class ScriptStepExecutorTest {
     }
 
     @Test
+    void executeShouldCheckAllowedLanguagesBeforeLookingForARuntime() {
+        ScriptingManagementSpec spec = new ScriptingManagementSpec();
+        spec.setEnabled(true);
+        spec.getAllowedLanguages().add("javascript");
+        executor.setScriptingSpec(spec);
+
+        OperationStepScriptSpec step = new OperationStepScriptSpec(
+                "analyze", "python", scriptsLocationUri, "simple-transform.js");
+
+        IllegalArgumentException ex = assertThrows(IllegalArgumentException.class, () ->
+                executor.execute(step, new HashMap<>(), new StepExecutionContext()));
+        assertTrue(ex.getMessage().contains("not in the allowed languages"),
+                "a refused language is reported as refused, not as a missing module");
+    }
+
+    @Test
     void executeShouldAllowLanguageInAllowedList() {
         ScriptingManagementSpec spec = new ScriptingManagementSpec();
         spec.setEnabled(true);
@@ -728,35 +397,39 @@ class ScriptStepExecutorTest {
         OperationStepScriptSpec step = new OperationStepScriptSpec(
                 "enrich", "groovy", scriptsLocationUri, "enrich-products.groovy");
 
-        // Should not throw — groovy is allowed when list is empty
-        StepExecutionContext stepContext = new StepExecutionContext();
-        tools.jackson.databind.ObjectMapper mapper =
-                IkanosMappers.json();
-        tools.jackson.databind.node.ArrayNode products = mapper.createArrayNode();
-        products.add(mapper.createObjectNode().put("name", "Widget").put("price", 100.0));
-        stepContext.storeStepOutput("fetch-products", products);
-
-        JsonNode result = executor.execute(step, new HashMap<>(), stepContext);
-        assertNotNull(result);
+        JsonNode result = executor.execute(step, new HashMap<>(), new StepExecutionContext());
+        assertEquals("groovy", result.get("language").asString());
     }
 
-    // ── Governance: statement limit ──────────────────────────────
+    // ── Governance: limits ───────────────────────────────────────
 
     @Test
     void executeShouldUseConfiguredStatementLimit() {
         ScriptingManagementSpec spec = new ScriptingManagementSpec();
         spec.setEnabled(true);
         spec.setDefaultLocation(scriptsLocationUri);
-        spec.setStatementLimit(10); // Very low limit
+        spec.setStatementLimit(10);
         executor.setScriptingSpec(spec);
 
-        // infinite-loop.js will exceed any reasonable limit
         OperationStepScriptSpec step = new OperationStepScriptSpec(
-                "infinite", "javascript", scriptsLocationUri, "infinite-loop.js");
+                "transform", "javascript", scriptsLocationUri, "simple-transform.js");
 
-        IllegalArgumentException ex = assertThrows(IllegalArgumentException.class, () ->
-                executor.execute(step, new HashMap<>(), new StepExecutionContext()));
-        assertTrue(ex.getMessage().contains("exceeded the statement limit (10)"));
+        JsonNode result = executor.execute(step, new HashMap<>(), new StepExecutionContext());
+        assertEquals(10, result.get("statementLimit").asLong());
+    }
+
+    @Test
+    void executeShouldUseConfiguredTimeout() {
+        ScriptingManagementSpec spec = new ScriptingManagementSpec();
+        spec.setEnabled(true);
+        spec.setTimeout(250);
+        executor.setScriptingSpec(spec);
+
+        OperationStepScriptSpec step = new OperationStepScriptSpec(
+                "transform", "javascript", scriptsLocationUri, "simple-transform.js");
+
+        JsonNode result = executor.execute(step, new HashMap<>(), new StepExecutionContext());
+        assertEquals(250, result.get("timeoutMs").asInt());
     }
 
     // ── Governance: execution stats ──────────────────────────────
@@ -787,13 +460,12 @@ class ScriptStepExecutorTest {
         ScriptingManagementSpec spec = new ScriptingManagementSpec();
         spec.setEnabled(true);
         spec.setDefaultLocation(scriptsLocationUri);
-        spec.setStatementLimit(10);
         executor.setScriptingSpec(spec);
 
         assertEquals(0, spec.getTotalErrors());
 
         OperationStepScriptSpec step = new OperationStepScriptSpec(
-                "infinite", "javascript", scriptsLocationUri, "infinite-loop.js");
+                "failing", "javascript", scriptsLocationUri, "failing.js");
 
         assertThrows(IllegalArgumentException.class, () ->
                 executor.execute(step, new HashMap<>(), new StepExecutionContext()));
