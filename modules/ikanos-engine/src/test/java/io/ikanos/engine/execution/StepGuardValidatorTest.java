@@ -466,6 +466,64 @@ public class StepGuardValidatorTest {
     }
 
     @Test
+    void findErrorsShouldReportAStepNamedLikeATrackOfTheEnclosingGroup() {
+        List<String> errors = StepGuardValidator.findErrors(flow("""
+                - name: outer
+                  type: parallel
+                  tracks:
+                    - name: profile
+                      type: call
+                      what: crm.get-profile
+                    - name: billing
+                      type: sequence
+                      steps:
+                        - name: profile
+                          type: call
+                          what: crm.get-billing-profile
+                        - name: invoices
+                          type: call
+                          what: crm.get-invoices
+                          with:
+                            id: "{{profile.id}}"
+                """));
+
+        assertTrue(errors.stream().anyMatch(e -> e.startsWith("Step 'profile'")
+                && e.contains("has the name of a track of an enclosing parallel step")),
+                errors.toString());
+    }
+
+    @Test
+    void findErrorsShouldReportAnInnerTrackNamedLikeATrackOfTheEnclosingGroup() {
+        List<String> errors = StepGuardValidator.findErrors(flow("""
+                - name: outer
+                  type: parallel
+                  tracks:
+                    - name: profile
+                      type: call
+                      what: crm.get-profile
+                    - name: billing
+                      type: sequence
+                      steps:
+                        - name: inner
+                          type: parallel
+                          tracks:
+                            - name: profile
+                              type: call
+                              what: crm.get-billing-profile
+                              successCriteria:
+                                - "outcome.profile == 'success'"
+                            - name: tags
+                              type: call
+                              what: crm.list-tags
+                """));
+
+        assertEquals(1, errors.size(), errors.toString());
+        assertTrue(errors.get(0).startsWith("Track 'profile'")
+                && errors.get(0).contains("has the name of a track of an enclosing parallel"
+                        + " step"), errors.get(0));
+    }
+
+    @Test
     void findWarningsShouldReportTheOutcomeOfATrackWithoutACallStep() {
         List<String> warnings = StepGuardValidator.findWarnings(flow("""
                 - name: gather
