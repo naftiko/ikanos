@@ -146,6 +146,18 @@ public class ChoiceRunnerTest {
     }
 
     @Test
+    void aPathWhoseStepIsSkippedShouldNotGiveAnEarlierStepOfTheSameName() {
+        OperationStepCallSpec skipped = call("incident");
+        skipped.setOnlyIf("bug == false");
+
+        StepRun run = Executions.runSteps(tree(call("incident"), choice("bug", skipped, null)),
+                new StepRun(Map.of("bug", true)), new Nodes());
+
+        assertNull(run.stepContext().getStepOutput("route"),
+                "the path wrote nothing: the earlier incident output is not its own");
+    }
+
+    @Test
     void aConditionThatIsNotABooleanShouldFailTheStep() {
         IllegalArgumentException error = assertThrows(IllegalArgumentException.class,
                 () -> Executions.runSteps(tree(choice("'yes'", call("a"), null)),
