@@ -882,6 +882,50 @@ public class StepGuardValidatorTest {
     }
 
     @Test
+    void findWarningsShouldLetAStepReadTheOutcomeOfAChoiceThatCanRecordOne() {
+        List<String> warnings = StepGuardValidator.findWarnings(flow("""
+                - name: route
+                  type: choice
+                  if: "order.total > 100"
+                  then:
+                    type: call
+                    what: shop.review
+                  else:
+                    type: call
+                    what: shop.accept
+                - name: notify
+                  type: call
+                  what: shop.notify
+                  onlyIf: "outcome.route == 'not-found'"
+                """));
+
+        assertTrue(warnings.isEmpty(), warnings.toString());
+    }
+
+    @Test
+    void findWarningsShouldReportTheOutcomeOfAChoiceWithoutACallInItsPaths() {
+        List<String> warnings = StepGuardValidator.findWarnings(flow("""
+                - name: route
+                  type: choice
+                  if: "order.total > 100"
+                  then:
+                    type: lookup
+                    index: order
+                    match: id
+                    lookupValue: $.order.id
+                    outputParameters:
+                      - name
+                - name: notify
+                  type: call
+                  what: shop.notify
+                  onlyIf: "outcome.route == 'success'"
+                """));
+
+        assertTrue(warnings.stream().anyMatch(w -> w.contains("reads the outcome of 'route'")),
+                warnings.toString());
+    }
+
+    @Test
     void findErrorsShouldReportATrackNamedLikeAStepOfTheSameList() {
         List<String> errors = StepGuardValidator.findErrors(flow("""
                 - name: profile
