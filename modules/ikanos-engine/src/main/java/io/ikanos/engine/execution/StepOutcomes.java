@@ -123,11 +123,21 @@ public final class StepOutcomes {
         OutcomeMap outcomes = parameters.get(ROOT) instanceof OutcomeMap map
                 ? new OutcomeMap(map) : new OutcomeMap();
         outcomes.put(step, outcome);
+        outcomes.own.add(step);
         String alias = step.replace('-', '_');
         if (!alias.equals(step)) {
             outcomes.putIfAbsent(alias, outcome);
         }
         parameters.put(ROOT, outcomes);
+    }
+
+    /**
+     * The outcome {@code step} recorded in this run itself, or {@code null}: not one the run only
+     * inherited from the steps before its group, as a track does.
+     */
+    static String own(Map<String, Object> parameters, String step) {
+        return parameters.get(ROOT) instanceof OutcomeMap map && map.own.contains(step)
+                && map.get(step) instanceof String outcome ? outcome : null;
     }
 
     /** The outcome recorded for {@code step} in the parameters, or {@code null}. */
@@ -142,7 +152,10 @@ public final class StepOutcomes {
      */
     static void inherit(Map<String, Object> target, Map<String, Object> source) {
         if (source.get(ROOT) instanceof OutcomeMap outcomes) {
-            target.put(ROOT, new OutcomeMap(outcomes));
+            OutcomeMap copy = new OutcomeMap(outcomes);
+            // Read by the run, but none of them its own
+            copy.own.clear();
+            target.put(ROOT, copy);
         }
     }
 
@@ -177,11 +190,17 @@ public final class StepOutcomes {
     static final class OutcomeMap extends LinkedHashMap<String, Object> {
         private static final long serialVersionUID = 1L;
 
+        /** The steps whose outcome this run recorded, as opposed to inherited. */
+        final java.util.Set<String> own = new java.util.HashSet<>();
+
         OutcomeMap() {
         }
 
         OutcomeMap(Map<String, Object> outcomes) {
             super(outcomes);
+            if (outcomes instanceof OutcomeMap map) {
+                own.addAll(map.own);
+            }
         }
     }
 }
