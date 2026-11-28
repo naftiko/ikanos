@@ -141,6 +141,65 @@ class ParallelTracksAcceptanceTest {
         assertEquals(3, payload.path("open").asInt(), "a sequence track gives its last output");
     }
 
+    /** A guard that evaluates more than 50 sub-expressions, and is false. */
+    private static final String COSTLY = "[1, 2, 3, 4, 5, 6, 7, 8, 9, 10].exists(a,"
+            + " [1, 2, 3, 4, 5, 6, 7, 8, 9, 10].exists(b, a * b == 1000))";
+
+    /** The capability with the control port's guard limit lowered to 50. */
+    private static String limitedTo50(String yaml) {
+        return yaml + """
+                    - type: control
+                      address: localhost
+                      port: 0
+                      management:
+                        guards:
+                          evaluationLimit: 50
+                """;
+    }
+
+    /** The message of a failure, wherever it surfaces: thrown, or as the tool's error text. */
+    private static String failureOf(String yaml) throws Exception {
+        Capability capability = new Capability(
+                IkanosMappers.lenientYaml().readValue(yaml, IkanosSpec.class));
+        McpServerAdapter mcp = (McpServerAdapter) capability.getServerAdapters().get(0);
+        try {
+            McpSchema.CallToolResult result =
+                    mcp.getToolHandler().handleToolCall("overview", Map.of("customer-id", "c-7"));
+            return Boolean.TRUE.equals(result.isError()) ? String.valueOf(result.content())
+                    : "no failure";
+        } catch (Exception e) {
+            StringBuilder messages = new StringBuilder();
+            for (Throwable t = e; t != null; t = t.getCause()) {
+                messages.append(t.getMessage()).append(" | ");
+            }
+            return messages.toString();
+        }
+    }
+
+    @Test
+    void aGuardInsideATrackShouldBeBoundByTheControlPortLimit() throws Exception {
+        String yaml = limitedTo50(capabilityYaml(200).replace(
+                "                  what: crm.list-tickets\n",
+                "                  what: crm.list-tickets\n                  onlyIf: \"" + COSTLY
+                        + "\"\n"));
+
+        String failure = failureOf(yaml);
+
+        assertTrue(failure.contains("evaluated more than 50 sub-expressions"), failure);
+    }
+
+    @Test
+    void theGuardOfASequenceTrackShouldBeBoundByTheControlPortLimit() throws Exception {
+        String yaml = limitedTo50(capabilityYaml(200).replace(
+                "                  type: sequence\n",
+                "                  type: sequence\n                  onlyIf: \"" + COSTLY
+                        + "\"\n"));
+
+        String failure = failureOf(yaml);
+
+        assertTrue(failure.contains("evaluated more than 50 sub-expressions"), failure);
+    }
+
     @Test
     void aFailingTrackShouldFailTheParallelStep() throws Exception {
         McpSchema.CallToolResult result = overview(500);
