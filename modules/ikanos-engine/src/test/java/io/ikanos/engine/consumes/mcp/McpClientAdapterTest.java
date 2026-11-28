@@ -23,6 +23,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 import java.io.IOException;
 import java.io.Reader;
 import java.io.StringReader;
+import java.time.Clock;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
@@ -31,6 +32,7 @@ import org.junit.jupiter.api.Test;
 import org.restlet.Client;
 import org.restlet.Request;
 import org.restlet.Response;
+import org.restlet.data.Form;
 import org.restlet.data.MediaType;
 import org.restlet.data.Protocol;
 import org.restlet.data.Status;
@@ -38,8 +40,14 @@ import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
 import tools.jackson.databind.node.ObjectNode;
 import io.ikanos.Capability;
+import io.ikanos.durable.ExecutionId;
+import io.ikanos.durable.core.JournaledRunner;
+import io.ikanos.durable.store.memory.MemoryStoreProvider;
+import io.ikanos.engine.execution.DurableScope;
+import io.ikanos.engine.execution.JsonPayloadCodec;
 import io.ikanos.engine.consumes.ConsumedOperationView;
 import io.ikanos.engine.consumes.ConsumedResult;
+import io.ikanos.engine.consumes.oauth2.TokenUnavailableException;
 import io.ikanos.engine.util.CallerRoot;
 import io.ikanos.engine.util.Resolver;
 import io.ikanos.spec.IkanosSpec;
@@ -930,5 +938,117 @@ class McpClientAdapterTest {
                 McpClientAdapter.canonicalResource("https://mcp.example.com:8443/Tools"));
         assertEquals("https://mcp.example.com",
                 McpClientAdapter.canonicalResource("https://mcp.example.com/"));
+    }
+
+    /** An MCP server behind an oauth2 token endpoint, both answered in process (#260). */
+    static final class OAuth2StubClient extends Client {
+        final List<Request> requests = new ArrayList<>();
+        final List<String> bodies = new ArrayList<>();
+        volatile int tokenStatus = 200;
+
+        OAuth2StubClient() {
+            super(Protocol.HTTP);
+        }
+
+        @Override
+        public void handle(Request request, Response response) {
+            requests.add(request);
+            try {
+                bodies.add(request.getEntity().getText());
+            } catch (IOException e) {
+                throw new IllegalStateException(e);
+            }
+            if (request.getResourceRef().getPath().endsWith("/token")) {
+                response.setStatus(Status.valueOf(tokenStatus));
+                if (tokenStatus == 200) {
+                    response.setEntity("{\"access_token\":\"mcp-token\",\"token_type\":"
+                            + "\"Bearer\",\"expires_in\":3600}", MediaType.APPLICATION_JSON);
+                }
+                return;
+            }
+            response.setStatus(Status.SUCCESS_OK);
+            response.setEntity("{\"jsonrpc\":\"2.0\",\"id\":1,\"result\":{\"tools\":"
+                    + "[{\"name\":\"get-invoice\",\"inputSchema\":{\"type\":\"object\"}}]}}",
+                    MediaType.APPLICATION_JSON);
+        }
+
+        @Override
+        public synchronized void start() {
+            // no connector
+        }
+    }
+
+    private static McpClientAdapter oauth2Adapter(OAuth2StubClient client, String discovery)
+            throws Exception {
+        McpClientSpec spec = (McpClientSpec) YAML.readValue("""
+                type: mcp
+                namespace: billing
+                endpoint: "https://Billing.Example.com/mcp/"
+                authentication:
+                  type: oauth2
+                  grant: clientCredentials
+                  tokenEndpoint: "https://idp.example.com/token"
+                  clientId: billing-client
+                  clientSecret: billing-secret
+                discovery: %s
+                tools:
+                  get-invoice:
+                    description: Retrieve one invoice
+                    hints: { readOnly: true }
+                """.formatted(discovery), ClientSpec.class);
+        return new McpClientAdapter(null, spec, client);
+    }
+
+    @Test
+    void discoveryShouldSendTheFetchedTokenAndTheCanonicalResource() throws Exception {
+        OAuth2StubClient client = new OAuth2StubClient();
+
+        oauth2Adapter(client, "verify").start();
+
+        assertEquals(2, client.requests.size());
+        Form token = new Form(client.bodies.get(0));
+        assertEquals("https://billing.example.com/mcp", token.getFirstValue("resource"));
+        assertEquals("mcp-token", client.requests.get(1).getChallengeResponse().getRawValue());
+    }
+
+    @Test
+    void startShouldFailWhenDiscoveryVerifyCannotGetAToken() throws Exception {
+        OAuth2StubClient client = new OAuth2StubClient();
+        client.tokenStatus = 503;
+        McpClientAdapter adapter = oauth2Adapter(client, "verify");
+
+        Exception e = assertThrows(Exception.class, adapter::start);
+
+        assertNotNull(TokenUnavailableException.find(e),
+                e.toString());
+        assertEquals(1, client.requests.size(), "tools/list is never sent without its token");
+    }
+
+    @Test
+    void startShouldNotFetchATokenWhenDiscoveryIsOff() throws Exception {
+        OAuth2StubClient client = new OAuth2StubClient();
+        client.tokenStatus = 503;
+
+        oauth2Adapter(client, "off").start();
+
+        assertTrue(client.requests.isEmpty(), "The token is fetched on first use");
+    }
+
+    @Test
+    void journaledCallShouldKeepATokenFailureApartFromUpstreamFailures() throws Exception {
+        OAuth2StubClient client = new OAuth2StubClient();
+        client.tokenStatus = 503;
+        McpClientAdapter adapter = oauth2Adapter(client, "off");
+        JournaledRunner runner = new JournaledRunner(
+                MemoryStoreProvider.openStores(Clock.systemUTC()), new JsonPayloadCodec(),
+                Clock.systemUTC(), "test");
+
+        Exception e = assertThrows(Exception.class, () -> DurableScope.with(runner,
+                new ExecutionId("task-1"), () -> adapter.prepare("get-invoice", Map.of())
+                        .invoke()));
+
+        TokenUnavailableException unavailable = TokenUnavailableException.find(e);
+        assertNotNull(unavailable, e.toString());
+        assertEquals("billing", unavailable.getNamespace());
     }
 }

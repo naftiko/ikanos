@@ -26,6 +26,7 @@ import io.ikanos.durable.ExecutionView;
 import io.ikanos.durable.Failure;
 import io.ikanos.durable.Interpreter;
 import io.ikanos.durable.NodePath;
+import io.ikanos.engine.consumes.oauth2.TokenUnavailableException;
 import io.ikanos.engine.execution.DurableScope;
 import io.ikanos.engine.execution.ExecutionInputs;
 import io.ikanos.engine.execution.Executions;
@@ -129,6 +130,11 @@ final class UpstreamCall {
                 return await(payload);
             } catch (McpClientException e) {
                 throw new ActionFailedException(new Failure("upstream", e.getMessage()), e);
+            } catch (TokenUnavailableException e) {
+                // Recorded under its own class (#260): the run answers it as a missing token,
+                // 503 or an error result, not as an upstream failure
+                throw new ActionFailedException(new Failure(TokenUnavailableException.FAILURE_CLASS,
+                        String.valueOf(e.getRetryAfterSeconds())), e);
             }
         }).orElseThrow();
         if (result instanceof ExecutionResult.Completed completed) {
@@ -137,7 +143,12 @@ final class UpstreamCall {
         if (result instanceof ExecutionResult.Suspended suspended) {
             throw questions((JsonNode) suspended.awaiting().get(0).request(), Map.of());
         }
-        throw new McpClientException(((ExecutionResult.Failed) result).failure().message());
+        Failure failure = ((ExecutionResult.Failed) result).failure();
+        if (TokenUnavailableException.FAILURE_CLASS.equals(failure.errorClass())) {
+            throw TokenUnavailableException.fromRecord(
+                    adapter.getMcpClientSpec().getNamespace(), failure.message());
+        }
+        throw new McpClientException(failure.message());
     }
 
     /** Without a journal: one call, an upstream question carried in the caller's sealed state. */
@@ -178,7 +189,9 @@ final class UpstreamCall {
                         return List.of(new Command.Complete(reply.get("result")));
                     }
                     case "failed" -> {
-                        return List.of(new Command.Fail(new Failure("upstream",
+                        // The action's own error class, such as token-unavailable (#260)
+                        return List.of(new Command.Fail(new Failure(
+                                reply.path("errorClass").asString("upstream"),
                                 reply.path("message").asString("The upstream task failed"))));
                     }
                     case "task" -> {
@@ -266,6 +279,7 @@ final class UpstreamCall {
         if (outcome.get() instanceof ActionOutcome.Failed failed) {
             ObjectNode node = JSON.createObjectNode();
             node.put("kind", "failed");
+            node.put("errorClass", failed.failure().errorClass());
             node.put("message", failed.failure().message());
             return node;
         }

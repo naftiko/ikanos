@@ -1,0 +1,89 @@
+/**
+ * Copyright 2025-2026 Naftiko
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License"); you may not use this file except
+ * in compliance with the License. You may obtain a copy of the License at
+ *
+ * http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software distributed under the License
+ * is distributed on an "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express
+ * or implied. See the License for the specific language governing permissions and limitations under
+ * the License.
+ */
+package io.ikanos.engine.util;
+
+import java.io.FilterReader;
+import java.io.IOException;
+import java.io.Reader;
+
+/**
+ * A reader that fails once more than {@code maxChars} characters have been read, so an upstream
+ * answer of unknown length (chunked, or a lying {@code Content-Length}) cannot be read whole into
+ * memory. Shared by the consumed MCP transport and the consumed {@code oauth2} token manager.
+ */
+public final class BoundedReader extends FilterReader {
+
+    /** Signals that the reader went past its cap. */
+    public static final class TooLargeException extends IOException {
+        private static final long serialVersionUID = 1L;
+
+        TooLargeException(long maxChars) {
+            super("Response exceeds " + maxChars + " characters");
+        }
+    }
+
+    private final long maxChars;
+    private long count;
+
+    public BoundedReader(Reader in, long maxChars) {
+        super(in);
+        this.maxChars = maxChars;
+    }
+
+    /**
+     * Reads {@code reader} whole, closing it.
+     *
+     * @param reader   the reader to drain
+     * @param maxChars the most characters read
+     * @return the text read
+     * @throws TooLargeException once more than {@code maxChars} characters are read
+     * @throws IOException       when reading fails
+     */
+    public static String readAll(Reader reader, long maxChars) throws IOException {
+        StringBuilder out = new StringBuilder();
+        try (Reader bounded = new BoundedReader(reader, maxChars)) {
+            char[] buffer = new char[8192];
+            int n;
+            while ((n = bounded.read(buffer)) != -1) {
+                out.append(buffer, 0, n);
+            }
+        }
+        return out.toString();
+    }
+
+    @Override
+    public int read() throws IOException {
+        int c = super.read();
+        if (c >= 0) {
+            count(1);
+        }
+        return c;
+    }
+
+    @Override
+    public int read(char[] buffer, int offset, int length) throws IOException {
+        int n = super.read(buffer, offset, length);
+        if (n > 0) {
+            count(n);
+        }
+        return n;
+    }
+
+    private void count(long n) throws TooLargeException {
+        count += n;
+        if (count > maxChars) {
+            throw new TooLargeException(maxChars);
+        }
+    }
+}

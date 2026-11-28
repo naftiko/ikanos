@@ -14,6 +14,7 @@
 package io.ikanos.engine.consumes.oauth2;
 
 import java.io.IOException;
+import java.io.Reader;
 import java.net.URLEncoder;
 import java.nio.charset.StandardCharsets;
 import java.time.Clock;
@@ -38,6 +39,7 @@ import org.restlet.data.Preference;
 import org.restlet.representation.Representation;
 import io.ikanos.engine.consumes.http.ConsumedAuthentication;
 import io.ikanos.engine.observability.TelemetryBootstrap;
+import io.ikanos.engine.util.BoundedReader;
 import io.ikanos.spec.consumes.http.ConsumedOAuth2AuthenticationSpec;
 import io.ikanos.spec.util.IkanosMappers;
 import io.opentelemetry.api.trace.Span;
@@ -49,14 +51,17 @@ import tools.jackson.databind.JsonNode;
  * Gets, caches and renews the access token of one consumed {@code oauth2} adapter (#260).
  *
  * <p>One manager per adapter, created with it and never shared. The token is fetched on first
- * use, not at start-up, so a capability starts while its token endpoint is down. Calls that arrive
+ * use, not at start-up, so a capability starts while its token endpoint is down; a consumed MCP
+ * adapter with {@code discovery: verify} is the exception, since its start-up {@code tools/list}
+ * needs the token, and fails to start as it does when the server is unreachable. Calls that arrive
  * while a token request is in flight wait for its result: one token request at a time per adapter.
  * The token is renewed when less than {@code min(refreshBeforeExpiry, expires_in / 2)} remains;
  * without {@code expires_in}, it is kept until {@link #renew} is told it failed.</p>
  *
- * <p>After a failed token request, the next one waits 1 s, then 2, 4… up to 30 s. Calls in that
- * window fail at once with a {@link TokenUnavailableException} carrying the remaining wait, so a
- * broken endpoint is not flooded.</p>
+ * <p>After a failed token request, the next one waits 1 s, then 2, 4… up to 30 s, so a broken
+ * endpoint is not flooded. While the current token has not expired, calls keep getting it: a
+ * renewal that fails inside the refresh margin costs nothing. Once it has expired, calls in that
+ * window fail at once with a {@link TokenUnavailableException} carrying the remaining wait.</p>
  *
  * <p>Credentials and every other field render from the capability's bindings only, never from call
  * parameters or the caller's claims: the token is shared by every caller of the adapter. Tokens and
@@ -173,11 +178,19 @@ public final class OAuth2TokenManager {
         }
     }
 
-    /** Called with {@link #lock} held. */
+    /**
+     * Called with {@link #lock} held. While the current token has not expired, a failed or
+     * backed-off renewal keeps serving it: an outage of the token endpoint during the refresh
+     * margin does not stop the calls. {@link #renew} drops the current token first, so a token
+     * the API refused is never served again.
+     */
     private String fetch(Instant now) {
         if (now.isBefore(retryAt)) {
             TelemetryBootstrap.get().getMetrics().recordOAuth2TokenRequest(namespace,
                     spec.getGrant(), "backoff");
+            if (stillValid(now)) {
+                return current.value();
+            }
             throw new TokenUnavailableException(namespace, secondsUntil(now, retryAt));
         }
         try {
@@ -192,11 +205,19 @@ public final class OAuth2TokenManager {
             retryAt = now.plusSeconds(delay);
             logger().log(failure.level, "consumes '" + namespace + "': " + failure.getMessage()
                     + "; next token request in " + delay + " s");
+            if (stillValid(now)) {
+                return current.value();
+            }
             TokenUnavailableException unavailable =
                     new TokenUnavailableException(namespace, delay);
             unavailable.initCause(failure);
             throw unavailable;
         }
+    }
+
+    /** Called with {@link #lock} held. */
+    private boolean stillValid(Instant now) {
+        return current != null && now.isBefore(current.expiresAt());
     }
 
     private static long secondsUntil(Instant now, Instant then) {
@@ -298,8 +319,9 @@ public final class OAuth2TokenManager {
             if (entity.getSize() > MAX_RESPONSE_CHARS) {
                 return null;
             }
-            String text = entity.getText();
-            return text != null && text.length() <= MAX_RESPONSE_CHARS ? text : null;
+            Reader reader = entity.getReader();
+            // Bounded while reading: a chunked answer has no size to check first
+            return reader == null ? null : BoundedReader.readAll(reader, MAX_RESPONSE_CHARS);
         } catch (IOException e) {
             return null;
         } finally {
@@ -362,11 +384,13 @@ public final class OAuth2TokenManager {
         }
         Long expiresIn = expiresIn(node.get("expires_in"));
         Instant renewAt = Instant.MAX;
+        Instant expiresAt = Instant.MAX;
         if (expiresIn != null) {
             long margin = Math.min(spec.effectiveRefreshBeforeExpiry(), expiresIn / 2);
             renewAt = now.plusSeconds(expiresIn - margin);
+            expiresAt = now.plusSeconds(expiresIn);
         }
-        return new Token(accessToken, renewAt);
+        return new Token(accessToken, renewAt, expiresAt);
     }
 
     /** {@code expires_in} as a number or a numeric string, or {@code null}. */
@@ -390,11 +414,11 @@ public final class OAuth2TokenManager {
     }
 
     /** An access token and the instant from which it is renewed. */
-    private record Token(String value, Instant renewAt) {
+    private record Token(String value, Instant renewAt, Instant expiresAt) {
 
         @Override
         public String toString() {
-            return "Token[renewAt=" + renewAt + "]";
+            return "Token[renewAt=" + renewAt + ", expiresAt=" + expiresAt + "]";
         }
     }
 

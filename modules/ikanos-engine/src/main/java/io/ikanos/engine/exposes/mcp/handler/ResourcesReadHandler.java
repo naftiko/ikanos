@@ -28,6 +28,7 @@ import io.ikanos.engine.exposes.mcp.model.McpHeader;
 import io.ikanos.engine.exposes.mcp.processor.CacheHints;
 import io.ikanos.engine.exposes.mcp.processor.DispatchPostProcessor;
 import io.ikanos.engine.exposes.mcp.processor.DispatchPreProcessor;
+import io.ikanos.engine.consumes.oauth2.TokenUnavailableException;
 import io.ikanos.engine.util.CallerClaimMissingException;
 import io.ikanos.engine.util.OperationStepExecutor;
 import io.ikanos.engine.exposes.mcp.model.McpResultType;
@@ -84,6 +85,10 @@ public class ResourcesReadHandler extends McpCallHandler {
             }
             return outcome;
         } catch (OperationStepExecutor.StepFailedException e) {
+            HandlerResult noToken = tokenUnavailable(idNode, uri, e);
+            if (noToken != null) {
+                return noToken;
+            }
             // A claim the caller's token does not carry (#998) is the caller's, not the upstream's
             CallerClaimMissingException missing = CallerClaimMissingException.find(e);
             if (missing != null) {
@@ -93,6 +98,10 @@ public class ResourcesReadHandler extends McpCallHandler {
             return new HandlerFailureResult(INTERNAL_ERROR, McpErrors.upstreamError(idNode,
                     "Step failed for resource '" + uri + "'", e));
         } catch (IllegalArgumentException e) {
+            HandlerResult noToken = tokenUnavailable(idNode, uri, e);
+            if (noToken != null) {
+                return noToken;
+            }
             if (CallerClaimMissingException.find(e) != null) {
                 return new HandlerFailureResult(INVALID_PARAMS, buildJsonRpcError(idNode,
                         INVALID_PARAMS.getCode(), "Invalid params: " + e.getMessage()));
@@ -101,6 +110,10 @@ public class ResourcesReadHandler extends McpCallHandler {
             return new HandlerFailureResult(INVALID_PARAMS, buildJsonRpcError(idNode, INVALID_PARAMS.getCode(), "Invalid params: " + e.getMessage()));
         } catch (Exception e) {
             Throwable cause = e instanceof ReadFailure ? e.getCause() : e;
+            HandlerResult noToken = tokenUnavailable(idNode, uri, cause);
+            if (noToken != null) {
+                return noToken;
+            }
             CallerClaimMissingException missing = CallerClaimMissingException.find(cause);
             if (missing != null) {
                 return new HandlerFailureResult(INVALID_PARAMS, buildJsonRpcError(idNode,
@@ -109,6 +122,17 @@ public class ResourcesReadHandler extends McpCallHandler {
             return new HandlerFailureResult(INTERNAL_ERROR,
                     McpErrors.internalError(idNode, "Error handling resources/read", cause));
         }
+    }
+
+    /**
+     * The error of a read whose consumed {@code oauth2} adapter could not get an access token
+     * (#260), or {@code null} when that is not why it failed. Neither the caller's params nor
+     * the upstream are at fault, so it is neither invalid params nor an upstream failure.
+     */
+    private static HandlerResult tokenUnavailable(JsonNode idNode, String uri, Throwable error) {
+        TokenUnavailableException unavailable = TokenUnavailableException.find(error);
+        return unavailable == null ? null : new HandlerFailureResult(INTERNAL_ERROR,
+                McpErrors.tokenUnavailable(idNode, "Resource '" + uri + "'", unavailable));
     }
 
     /** Whether this read asks for input, or completes with answers the caller gave. */
