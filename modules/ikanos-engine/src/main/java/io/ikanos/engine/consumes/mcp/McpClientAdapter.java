@@ -20,6 +20,7 @@ import java.net.URI;
 import java.util.ArrayList;
 import java.util.HashSet;
 import java.util.Iterator;
+import java.util.Locale;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -44,10 +45,13 @@ import io.ikanos.engine.consumes.ConsumedInvocation;
 import io.ikanos.engine.consumes.ConsumedOperationView;
 import io.ikanos.engine.consumes.ConsumedResult;
 import io.ikanos.engine.consumes.http.ConsumedAuthentication;
+import io.ikanos.engine.consumes.oauth2.OAuth2TokenManager;
+import io.ikanos.engine.util.SecureUris;
 import io.ikanos.engine.util.InputDefaults;
 import io.ikanos.engine.util.CallerRoot;
 import io.ikanos.engine.util.Resolver;
 import io.ikanos.spec.InputParameterSpec;
+import io.ikanos.spec.consumes.http.ConsumedOAuth2AuthenticationSpec;
 import io.ikanos.spec.consumes.mcp.McpClientSpec;
 import io.ikanos.spec.consumes.mcp.McpClientToolSpec;
 import io.opentelemetry.api.trace.Span;
@@ -115,8 +119,51 @@ public class McpClientAdapter extends ClientAdapter {
         this.client = client;
         this.endpoint = resolveEndpoint(spec.getNamespace(), spec.getEndpoint(),
                 capability != null ? capability.getBindings() : null);
+        OAuth2TokenManager tokens =
+                spec.getAuthentication() instanceof ConsumedOAuth2AuthenticationSpec oauth2
+                        ? new OAuth2TokenManager(spec.getNamespace(), oauth2,
+                                capability != null ? capability.getBindings() : null,
+                                oauth2.getResource() != null ? oauth2.getResource()
+                                        : canonicalResource(endpoint),
+                                client)
+                        : null;
         this.transport = new McpStreamableHttpTransport(client, endpoint,
-                spec.getAuthentication());
+                spec.getAuthentication(), tokens);
+    }
+
+    /**
+     * The MCP server's canonical URI, sent as the RFC 8707 {@code resource} of every token
+     * request when {@code resource} is left out (#260): the endpoint with a lowercase scheme and
+     * host, no fragment and no trailing slash, as the MCP authorization spec defines it.
+     *
+     * @param endpoint the resolved endpoint
+     * @return the canonical URI, or the endpoint unchanged when it does not parse
+     */
+    static String canonicalResource(String endpoint) {
+        URI uri;
+        try {
+            uri = URI.create(endpoint);
+        } catch (IllegalArgumentException e) {
+            return endpoint;
+        }
+        if (uri.getScheme() == null || uri.getHost() == null) {
+            return endpoint;
+        }
+        StringBuilder canonical = new StringBuilder()
+                .append(uri.getScheme().toLowerCase(Locale.ROOT)).append("://")
+                .append(uri.getHost().toLowerCase(Locale.ROOT));
+        if (uri.getPort() != -1) {
+            canonical.append(':').append(uri.getPort());
+        }
+        String path = uri.getRawPath() == null ? "" : uri.getRawPath();
+        while (path.endsWith("/")) {
+            path = path.substring(0, path.length() - 1);
+        }
+        canonical.append(path);
+        if (uri.getRawQuery() != null) {
+            canonical.append('?').append(uri.getRawQuery());
+        }
+        return canonical.toString();
     }
 
     /**
@@ -140,13 +187,7 @@ public class McpClientAdapter extends ClientAdapter {
     }
 
     private static boolean isHttpsOrLoopback(String uri) {
-        URI parsed = URI.create(uri);
-        if ("https".equalsIgnoreCase(parsed.getScheme())) {
-            return true;
-        }
-        String host = parsed.getHost();
-        return "localhost".equalsIgnoreCase(host) || "127.0.0.1".equals(host)
-                || "[::1]".equals(host);
+        return SecureUris.isHttpsOrLoopback(uri);
     }
 
     public McpClientSpec getMcpClientSpec() {

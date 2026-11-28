@@ -30,6 +30,7 @@ import io.ikanos.engine.consumes.http.ConsumedAuthentication;
 import io.ikanos.engine.consumes.http.HttpClientAdapter;
 import io.ikanos.engine.consumes.http.StandardRequestHeaders;
 import io.ikanos.engine.consumes.http.IkanosHttpClientHelper;
+import io.ikanos.engine.consumes.oauth2.TokenUnavailableException;
 import io.ikanos.engine.execution.Executions;
 import io.ikanos.engine.execution.InputDeclinedException;
 import io.ikanos.engine.execution.InputRequiredException;
@@ -62,6 +63,7 @@ import java.io.IOException;
 import java.net.URLDecoder;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
+import java.util.Date;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
@@ -626,6 +628,18 @@ public class ResourceRestlet extends Restlet {
      */
     void sendError(Response response, Status status, String publicMessage, String logContext,
             Throwable cause) {
+        // A consumed oauth2 adapter could not get an access token (#260): the API was never
+        // called, so it is an outage to retry later, not an upstream failure
+        TokenUnavailableException unavailable = TokenUnavailableException.find(cause);
+        if (unavailable != null) {
+            String reference = ErrorReference.record(Level.WARNING, logContext, unavailable);
+            response.setStatus(Status.SERVER_ERROR_SERVICE_UNAVAILABLE);
+            response.setRetryAfter(new Date(System.currentTimeMillis()
+                    + unavailable.getRetryAfterSeconds() * 1000L));
+            response.setEntity(ErrorReference.withReference(unavailable.getMessage(), reference),
+                    MediaType.TEXT_PLAIN);
+            return;
+        }
         // A template read a claim the caller's token does not carry (#998): the token falls
         // short, whatever the step that found it, so it is a refusal and not a server error.
         CallerClaimMissingException missing = CallerClaimMissingException.find(cause);

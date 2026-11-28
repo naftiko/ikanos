@@ -23,6 +23,8 @@ import org.restlet.Context;
 import org.restlet.Request;
 import org.restlet.data.ChallengeResponse;
 import org.restlet.data.ChallengeScheme;
+import io.ikanos.engine.consumes.oauth2.CallerKey;
+import io.ikanos.engine.consumes.oauth2.OAuth2TokenManager;
 import org.restlet.ext.crypto.internal.HttpAwsSigV4Helper;
 import io.ikanos.engine.util.Resolver;
 import io.ikanos.engine.util.Secrets;
@@ -34,6 +36,7 @@ import io.ikanos.spec.consumes.http.AuthenticationSpec;
 import io.ikanos.spec.consumes.http.AwsSigV4AuthenticationSpec;
 import io.ikanos.spec.consumes.http.BasicAuthenticationSpec;
 import io.ikanos.spec.consumes.http.BearerAuthenticationSpec;
+import io.ikanos.spec.consumes.http.ConsumedOAuth2AuthenticationSpec;
 import io.ikanos.spec.consumes.http.DigestAuthenticationSpec;
 import io.ikanos.spec.consumes.http.HttpClientSpec;
 import io.ikanos.spec.consumes.mcp.McpClientSpec;
@@ -49,7 +52,7 @@ public final class ConsumedAuthentication {
 
     /** The types {@link #apply} sends, written as the schema writes them. */
     static final Set<String> SUPPORTED_TYPES = Set.of("apikey", "awsSigV4", "basic", "bearer",
-            "digest");
+            "digest", "oauth2");
 
     private ConsumedAuthentication() {
     }
@@ -87,6 +90,20 @@ public final class ConsumedAuthentication {
      */
     public static void apply(AuthenticationSpec authenticationSpec, Request serverRequest,
             Request clientRequest, String targetRef, Map<String, Object> parameters) {
+        apply(authenticationSpec, null, serverRequest, clientRequest, targetRef, parameters);
+    }
+
+    /**
+     * Same as {@link #apply(AuthenticationSpec, Request, Request, String, Map)}, with the token
+     * manager of an adapter whose authentication is {@code oauth2} (#260).
+     *
+     * @param tokens the adapter's token manager, required with {@code oauth2}, else ignored
+     * @throws io.ikanos.engine.consumes.oauth2.TokenUnavailableException when the adapter could
+     *         not get an access token; the request is then not decorated
+     */
+    public static void apply(AuthenticationSpec authenticationSpec, OAuth2TokenManager tokens,
+            Request serverRequest, Request clientRequest, String targetRef,
+            Map<String, Object> parameters) {
         if (authenticationSpec == null) {
             if (serverRequest != null && serverRequest.getChallengeResponse() != null) {
                 clientRequest.setChallengeResponse(serverRequest.getChallengeResponse());
@@ -163,6 +180,19 @@ public final class ConsumedAuthentication {
                         awsSigV4((AwsSigV4AuthenticationSpec) authenticationSpec, parameters));
                 break;
 
+            case "oauth2":
+                if (!(authenticationSpec instanceof ConsumedOAuth2AuthenticationSpec)
+                        || tokens == null) {
+                    // An exposed oauth2 spec, or an adapter without a token manager: the
+                    // capability refuses both when it loads (#260)
+                    throw new IllegalArgumentException(
+                            "A consumed oauth2 credential needs the adapter's token manager");
+                }
+                challengeResponse = new ChallengeResponse(ChallengeScheme.HTTP_OAUTH_BEARER);
+                challengeResponse.setRawValue(tokens.token(CallerKey.SERVICE));
+                clientRequest.setChallengeResponse(challengeResponse);
+                break;
+
             default:
                 throw new IllegalArgumentException(unsupported(type));
         }
@@ -221,7 +251,8 @@ public final class ConsumedAuthentication {
      * @return the rendered credential, or {@code null} if {@code template} is null
      * @throws IllegalArgumentException when a variable of the template has no value
      */
-    static String render(String template, Map<String, Object> parameters, String credential) {
+    public static String render(String template, Map<String, Object> parameters,
+            String credential) {
         // Bindings come before call parameters: never send a whole namespace's values (#1064)
         List<String> namespaces = Resolver.namespaceVariables(template, parameters);
         if (!namespaces.isEmpty()) {
@@ -272,6 +303,16 @@ public final class ConsumedAuthentication {
             if (sigV4.getSessionToken() != null) {
                 credentials.put(where + " session token", sigV4.getSessionToken());
             }
+        } else if (authentication instanceof ConsumedOAuth2AuthenticationSpec oauth2) {
+            putIfSet(credentials, where + " token endpoint", oauth2.getTokenEndpoint());
+            putIfSet(credentials, where + " client ID", oauth2.getClientId());
+            putIfSet(credentials, where + " client secret", oauth2.getClientSecret());
+            putIfSet(credentials, where + " private key", oauth2.getPrivateKey());
+            putIfSet(credentials, where + " refresh token", oauth2.getRefreshToken());
+            if (oauth2.getTokenRequestParameters() != null) {
+                oauth2.getTokenRequestParameters().forEach((name, value) -> putIfSet(credentials,
+                        where + " token request parameter '" + name + "'", value));
+            }
         }
         return credentials;
     }
@@ -287,6 +328,12 @@ public final class ConsumedAuthentication {
         return credentials(authentication, "").values().stream()
                 .allMatch(template -> Resolver.emptyVariables(template, parameters).isEmpty()
                         && Resolver.namespaceVariables(template, parameters).isEmpty());
+    }
+
+    private static void putIfSet(Map<String, String> credentials, String where, String template) {
+        if (template != null) {
+            credentials.put(where, template);
+        }
     }
 
     private static String passwordOrNull(char[] password) {
@@ -324,17 +371,7 @@ public final class ConsumedAuthentication {
      */
     public static List<String> findUnsupported(IkanosSpec spec) {
         List<String> errors = new ArrayList<>();
-        if (spec == null) {
-            return errors;
-        }
-        List<ClientSpec> clients = new ArrayList<>();
-        if (spec.getConsumes() != null) {
-            clients.addAll(spec.getConsumes());
-        }
-        if (spec.getCapability() != null && spec.getCapability().getConsumes() != null) {
-            clients.addAll(spec.getCapability().getConsumes());
-        }
-        for (ClientSpec client : clients) {
+        for (ClientSpec client : consumedClients(spec)) {
             AuthenticationSpec authentication = client instanceof HttpClientSpec http
                     ? http.getAuthentication()
                     : client instanceof McpClientSpec mcp ? mcp.getAuthentication()
@@ -346,6 +383,11 @@ public final class ConsumedAuthentication {
             if (!isSupported(authentication.getType())) {
                 errors.add("consumes '" + client.getNamespace() + "': "
                         + unsupported(authentication.getType()));
+            } else if ("oauth2".equals(authentication.getType())) {
+                String unsupported = ConsumedOAuth2Checks.unsupported(client, authentication);
+                if (unsupported != null) {
+                    errors.add("consumes '" + client.getNamespace() + "': " + unsupported);
+                }
             } else if (authentication instanceof ApiKeyAuthenticationSpec apiKey) {
                 String missing = missing(apiKey);
                 if (missing != null) {
@@ -363,6 +405,25 @@ public final class ConsumedAuthentication {
             }
         }
         return errors;
+    }
+
+    /**
+     * @param spec the capability spec, may be null
+     * @return the consumed adapters of a standalone {@code consumes} document and of its
+     *         capability, in that order
+     */
+    static List<ClientSpec> consumedClients(IkanosSpec spec) {
+        List<ClientSpec> clients = new ArrayList<>();
+        if (spec == null) {
+            return clients;
+        }
+        if (spec.getConsumes() != null) {
+            clients.addAll(spec.getConsumes());
+        }
+        if (spec.getCapability() != null && spec.getCapability().getConsumes() != null) {
+            clients.addAll(spec.getCapability().getConsumes());
+        }
+        return clients;
     }
 
     /**
@@ -414,12 +475,8 @@ public final class ConsumedAuthentication {
     }
 
     private static String unsupported(String type) {
-        if ("oauth2".equals(type)) {
-            return "Consumed authentication type 'oauth2' is not supported by the engine yet"
-                    + " (#260): the engine can send apikey, awsSigV4, basic, bearer or digest"
-                    + " credentials";
-        }
         return "Unsupported consumed authentication type '" + type
-                + "': the engine can send apikey, awsSigV4, basic, bearer or digest credentials";
+                + "': the engine can send apikey, awsSigV4, basic, bearer, digest or oauth2"
+                + " credentials";
     }
 }

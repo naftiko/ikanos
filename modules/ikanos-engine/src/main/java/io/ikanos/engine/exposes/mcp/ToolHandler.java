@@ -33,6 +33,7 @@ import io.ikanos.engine.aggregates.FlowResult;
 import io.ikanos.engine.consumes.ConsumedResult;
 import io.ikanos.engine.consumes.Outcome;
 import io.ikanos.engine.observability.TelemetryBootstrap;
+import io.ikanos.engine.consumes.oauth2.TokenUnavailableException;
 import io.ikanos.engine.util.CallerClaimMissingException;
 import io.ikanos.engine.util.InputDefaults;
 import io.ikanos.engine.util.OperationStepExecutor;
@@ -238,10 +239,13 @@ public class ToolHandler {
             } catch (Exception e) {
                 // A claim the caller's token does not carry (#998), found by a step, a flow or
                 // the tool's 'with': an error result naming it, never a protocol error
-                if (CallerClaimMissingException.find(e) == null) {
+                // So is a consumed oauth2 adapter that could not get an access token (#260)
+                if (CallerClaimMissingException.find(e) == null
+                        && TokenUnavailableException.find(e) == null) {
                     throw e;
                 }
-                result = errorResult("", "Missing caller claim for tool '" + toolName + "'", e);
+                result = errorResult("", "Caller claim or access token missing for tool '"
+                        + toolName + "'", e);
             }
             if (result.isError() != null && result.isError()) {
                 status = "ERROR";
@@ -478,6 +482,14 @@ public class ToolHandler {
         if (missing != null) {
             String reference = ErrorReference.record(Level.INFO, logContext, missing);
             return textResult(ErrorReference.withReference(missing.getMessage(), reference), true);
+        }
+        // A consumed oauth2 adapter could not get an access token (#260): name the adapter, so
+        // the agent can tell an outage from a refusal; the API itself was never called
+        TokenUnavailableException unavailable = TokenUnavailableException.find(cause);
+        if (unavailable != null) {
+            String reference = ErrorReference.record(Level.WARNING, logContext, unavailable);
+            return textResult(ErrorReference.withReference(unavailable.getMessage()
+                    + "; retry in " + unavailable.getRetryAfterSeconds() + " s", reference), true);
         }
         String ref = ErrorReference.record(Level.WARNING, logContext, cause);
         return textResult(ErrorReference.withReference(publicMessage, ref), true);

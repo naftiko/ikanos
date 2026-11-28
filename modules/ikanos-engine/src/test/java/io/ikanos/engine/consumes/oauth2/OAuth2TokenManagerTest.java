@@ -1,0 +1,365 @@
+/**
+ * Copyright 2025-2026 Naftiko
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License"); you may not use this file except
+ * in compliance with the License. You may obtain a copy of the License at
+ *
+ * http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software distributed under the License
+ * is distributed on an "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express
+ * or implied. See the License for the specific language governing permissions and limitations under
+ * the License.
+ */
+package io.ikanos.engine.consumes.oauth2;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+import java.time.Clock;
+import java.time.Instant;
+import java.time.ZoneId;
+import java.time.ZoneOffset;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.Map;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicReference;
+import org.junit.jupiter.api.Test;
+import org.restlet.Request;
+import org.restlet.Response;
+import org.restlet.Restlet;
+import org.restlet.data.Form;
+import org.restlet.data.MediaType;
+import org.restlet.data.Status;
+import io.ikanos.spec.consumes.http.ConsumedOAuth2AuthenticationSpec;
+
+/**
+ * Unit tests of {@link OAuth2TokenManager} (#260), against an in-process token endpoint stub and a
+ * clock the test moves.
+ */
+class OAuth2TokenManagerTest {
+
+    private static final String SECRET = "s3cr3t/with+chars";
+    private static final Map<String, Object> BINDINGS = Map.of("CLIENT_ID", "crm client",
+            "CLIENT_SECRET", SECRET, "TENANT", "contoso");
+
+    /** A clock the test moves. */
+    private static final class MovableClock extends Clock {
+        private final AtomicReference<Instant> now =
+                new AtomicReference<>(Instant.parse("2026-11-28T12:00:00Z"));
+
+        void advance(long seconds) {
+            now.updateAndGet(instant -> instant.plusSeconds(seconds));
+        }
+
+        @Override
+        public ZoneId getZone() {
+            return ZoneOffset.UTC;
+        }
+
+        @Override
+        public Clock withZone(ZoneId zone) {
+            return this;
+        }
+
+        @Override
+        public Instant instant() {
+            return now.get();
+        }
+    }
+
+    /** A token endpoint stub that records each request and answers from a queue or a default. */
+    private static final class TokenEndpoint extends Restlet {
+        final List<Request> requests = new ArrayList<>();
+        final List<String> bodies = new ArrayList<>();
+        volatile int status = 200;
+        volatile String answer = token("tok-1", 3600);
+        volatile long delayMillis;
+
+        @Override
+        public synchronized void handle(Request request, Response response) {
+            requests.add(request);
+            try {
+                bodies.add(request.getEntity().getText());
+            } catch (Exception e) {
+                bodies.add(null);
+            }
+            if (delayMillis > 0) {
+                try {
+                    Thread.sleep(delayMillis);
+                } catch (InterruptedException e) {
+                    Thread.currentThread().interrupt();
+                }
+            }
+            response.setStatus(Status.valueOf(status));
+            if (answer != null) {
+                response.setEntity(answer, MediaType.APPLICATION_JSON);
+            }
+        }
+
+        Form form(int index) {
+            return new Form(bodies.get(index));
+        }
+    }
+
+    private static String token(String value, long expiresIn) {
+        return "{\"access_token\":\"" + value + "\",\"token_type\":\"Bearer\",\"expires_in\":"
+                + expiresIn + "}";
+    }
+
+    private static ConsumedOAuth2AuthenticationSpec spec(String method) {
+        ConsumedOAuth2AuthenticationSpec spec = new ConsumedOAuth2AuthenticationSpec();
+        spec.setGrant("clientCredentials");
+        spec.setTokenEndpoint("https://login.example.com/{{TENANT}}/token");
+        spec.setClientId("{{CLIENT_ID}}");
+        spec.setClientSecret("{{CLIENT_SECRET}}");
+        spec.setClientAuthentication(method);
+        spec.setScopes(List.of("crm.read", "crm.write"));
+        return spec;
+    }
+
+    private final MovableClock clock = new MovableClock();
+    private final TokenEndpoint endpoint = new TokenEndpoint();
+
+    private OAuth2TokenManager manager(ConsumedOAuth2AuthenticationSpec spec, String resource) {
+        return new OAuth2TokenManager("crm", spec, BINDINGS, resource, endpoint, clock);
+    }
+
+    @Test
+    void tokenShouldBeFetchedOnceAndReusedWhileValid() {
+        OAuth2TokenManager manager = manager(spec(null), null);
+
+        assertEquals("tok-1", manager.token(CallerKey.SERVICE));
+        assertEquals("tok-1", manager.token(CallerKey.SERVICE));
+
+        assertEquals(1, endpoint.requests.size());
+        assertEquals("https://login.example.com/contoso/token",
+                endpoint.requests.get(0).getResourceRef().toString());
+    }
+
+    @Test
+    void clientSecretBasicShouldSendFormEncodedCredentialsInTheHeaderOnly() {
+        manager(spec("clientSecretBasic"), null).token(CallerKey.SERVICE);
+
+        Request request = endpoint.requests.get(0);
+        assertEquals("crm+client", request.getChallengeResponse().getIdentifier());
+        assertEquals("s3cr3t%2Fwith%2Bchars",
+                new String(request.getChallengeResponse().getSecret()));
+        Form form = endpoint.form(0);
+        assertEquals("client_credentials", form.getFirstValue("grant_type"));
+        assertEquals("crm.read crm.write", form.getFirstValue("scope"));
+        assertNull(form.getFirst("client_secret"));
+        assertNull(form.getFirst("client_id"));
+    }
+
+    @Test
+    void clientSecretPostShouldSendCredentialsInTheBodyOnly() {
+        manager(spec("clientSecretPost"), null).token(CallerKey.SERVICE);
+
+        assertNull(endpoint.requests.get(0).getChallengeResponse());
+        Form form = endpoint.form(0);
+        assertEquals("crm client", form.getFirstValue("client_id"));
+        assertEquals(SECRET, form.getFirstValue("client_secret"));
+    }
+
+    @Test
+    void tokenRequestShouldCarryTheResourceAndRenderedParameters() {
+        ConsumedOAuth2AuthenticationSpec spec = spec(null);
+        spec.setTokenRequestParameters(Map.of("audience", "https://{{TENANT}}.example.com"));
+
+        manager(spec, "https://mcp.example.com/mcp").token(CallerKey.SERVICE);
+
+        Form form = endpoint.form(0);
+        assertEquals("https://mcp.example.com/mcp", form.getFirstValue("resource"));
+        assertEquals("https://contoso.example.com", form.getFirstValue("audience"));
+    }
+
+    @Test
+    void tokenShouldBeRenewedOnceTheRefreshMarginIsReached() {
+        OAuth2TokenManager manager = manager(spec(null), null);
+        manager.token(CallerKey.SERVICE);
+
+        clock.advance(3600 - 61);
+        manager.token(CallerKey.SERVICE);
+        assertEquals(1, endpoint.requests.size());
+
+        clock.advance(1);
+        endpoint.answer = token("tok-2", 3600);
+        assertEquals("tok-2", manager.token(CallerKey.SERVICE));
+        assertEquals(2, endpoint.requests.size());
+    }
+
+    @Test
+    void refreshMarginShouldBeCappedAtHalfTheTokenLifetime() {
+        endpoint.answer = token("short", 60);
+        OAuth2TokenManager manager = manager(spec(null), null);
+        manager.token(CallerKey.SERVICE);
+
+        clock.advance(29);
+        manager.token(CallerKey.SERVICE);
+        assertEquals(1, endpoint.requests.size());
+
+        clock.advance(1);
+        manager.token(CallerKey.SERVICE);
+        assertEquals(2, endpoint.requests.size());
+    }
+
+    @Test
+    void tokenWithoutExpiryShouldBeKeptUntilRenewIsCalled() {
+        endpoint.answer = "{\"access_token\":\"forever\",\"token_type\":\"bearer\"}";
+        OAuth2TokenManager manager = manager(spec(null), null);
+        manager.token(CallerKey.SERVICE);
+        clock.advance(365L * 24 * 3600);
+
+        assertEquals("forever", manager.token(CallerKey.SERVICE));
+        assertEquals(1, endpoint.requests.size());
+
+        endpoint.answer = token("renewed", 3600);
+        assertEquals("renewed", manager.renew(CallerKey.SERVICE, "forever"));
+        assertEquals(2, endpoint.requests.size());
+    }
+
+    @Test
+    void renewShouldNotRequestAgainWhenAnotherCallAlreadyRenewed() {
+        OAuth2TokenManager manager = manager(spec(null), null);
+        manager.token(CallerKey.SERVICE);
+        endpoint.answer = token("tok-2", 3600);
+        manager.renew(CallerKey.SERVICE, "tok-1");
+
+        assertEquals("tok-2", manager.renew(CallerKey.SERVICE, "tok-1"));
+        assertEquals(2, endpoint.requests.size());
+    }
+
+    @Test
+    void tokenShouldRefuseATokenTypeOtherThanBearer() {
+        endpoint.answer = "{\"access_token\":\"x\",\"token_type\":\"DPoP\",\"expires_in\":60}";
+
+        TokenUnavailableException e = assertThrows(TokenUnavailableException.class,
+                () -> manager(spec(null), null).token(CallerKey.SERVICE));
+        assertTrue(e.getCause().getMessage().contains("other than Bearer"),
+                e.getCause().getMessage());
+    }
+
+    @Test
+    void tokenShouldRefuseAnAnswerWithoutAccessToken() {
+        endpoint.answer = "{\"token_type\":\"Bearer\"}";
+
+        assertThrows(TokenUnavailableException.class,
+                () -> manager(spec(null), null).token(CallerKey.SERVICE));
+    }
+
+    @Test
+    void failedRequestShouldBackOffBeforeAskingAgain() {
+        endpoint.status = 503;
+        endpoint.answer = null;
+        OAuth2TokenManager manager = manager(spec(null), null);
+
+        TokenUnavailableException first = assertThrows(TokenUnavailableException.class,
+                () -> manager.token(CallerKey.SERVICE));
+        assertEquals(1, first.getRetryAfterSeconds());
+        TokenUnavailableException backedOff = assertThrows(TokenUnavailableException.class,
+                () -> manager.token(CallerKey.SERVICE));
+        assertEquals(1, backedOff.getRetryAfterSeconds());
+        assertEquals(1, endpoint.requests.size(), "No request while backing off");
+
+        clock.advance(1);
+        TokenUnavailableException second = assertThrows(TokenUnavailableException.class,
+                () -> manager.token(CallerKey.SERVICE));
+        assertEquals(2, second.getRetryAfterSeconds());
+        assertEquals(2, endpoint.requests.size());
+
+        clock.advance(2);
+        endpoint.status = 200;
+        endpoint.answer = token("back", 3600);
+        assertEquals("back", manager.token(CallerKey.SERVICE));
+    }
+
+    @Test
+    void backoffShouldNotExceedThirtySeconds() {
+        endpoint.status = 500;
+        endpoint.answer = null;
+        OAuth2TokenManager manager = manager(spec(null), null);
+        long last = 0;
+        for (int i = 0; i < 8; i++) {
+            last = assertThrows(TokenUnavailableException.class,
+                    () -> manager.token(CallerKey.SERVICE)).getRetryAfterSeconds();
+            clock.advance(last);
+        }
+        assertEquals(30, last);
+    }
+
+    @Test
+    void refusedRequestShouldNameTheErrorCodeButNeverTheBody() {
+        endpoint.status = 401;
+        endpoint.answer = "{\"error\":\"invalid_client\",\"error_description\":\"bad secret "
+                + SECRET + "\"}";
+
+        TokenUnavailableException e = assertThrows(TokenUnavailableException.class,
+                () -> manager(spec(null), null).token(CallerKey.SERVICE));
+
+        String messages = e.getMessage() + " / " + e.getCause().getMessage();
+        assertTrue(messages.contains("invalid_client"), messages);
+        assertFalse(messages.contains(SECRET), messages);
+        assertFalse(messages.contains("bad secret"), messages);
+        assertTrue(e.getMessage().contains("'crm'"), e.getMessage());
+    }
+
+    @Test
+    void errorCodeShouldIgnoreAnythingButAPlainCode() {
+        assertEquals("invalid_grant", OAuth2TokenManager.errorCode("{\"error\":\"invalid_grant\"}"));
+        assertNull(OAuth2TokenManager.errorCode("{\"error\":\"echo: " + SECRET + "\"}"));
+        assertNull(OAuth2TokenManager.errorCode("<html>"));
+        assertNull(OAuth2TokenManager.errorCode(null));
+    }
+
+    @Test
+    void concurrentCallsShouldShareOneTokenRequest() throws Exception {
+        endpoint.delayMillis = 200;
+        OAuth2TokenManager manager = manager(spec(null), null);
+        ExecutorService pool = Executors.newFixedThreadPool(8);
+        try {
+            CountDownLatch start = new CountDownLatch(1);
+            List<Future<String>> results = new ArrayList<>();
+            for (int i = 0; i < 8; i++) {
+                results.add(pool.submit(() -> {
+                    start.await();
+                    return manager.token(CallerKey.SERVICE);
+                }));
+            }
+            start.countDown();
+            for (Future<String> result : results) {
+                assertEquals("tok-1", result.get(5, TimeUnit.SECONDS));
+            }
+        } finally {
+            pool.shutdownNow();
+        }
+        assertEquals(1, endpoint.requests.size());
+    }
+
+    @Test
+    void tokenShouldRefuseAKeyOtherThanTheService() {
+        OAuth2TokenManager manager = manager(spec(null), null);
+        CallerKey caller = new CallerKey("https://idp", "alice", "agent", List.of());
+
+        assertThrows(IllegalArgumentException.class, () -> manager.token(caller));
+        assertEquals(0, endpoint.requests.size());
+    }
+
+    @Test
+    void unboundVariableShouldFailWithoutNamingItsValue() {
+        ConsumedOAuth2AuthenticationSpec spec = spec(null);
+        spec.setClientSecret("{{MISSING}}");
+
+        TokenUnavailableException e = assertThrows(TokenUnavailableException.class,
+                () -> manager(spec, null).token(CallerKey.SERVICE));
+        assertEquals(0, endpoint.requests.size());
+        assertFalse(e.getCause().getMessage().contains(SECRET));
+    }
+}

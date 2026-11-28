@@ -49,6 +49,7 @@ public class EngineMetrics {
     private final LongCounter toolSearchTotal;
     private final DoubleHistogram toolSearchDuration;
     private final LongCounter toolSearchCalls;
+    private final LongCounter oauth2TokenRequests;
 
     EngineMetrics(Meter meter, boolean enabled) {
         this.enabled = enabled;
@@ -107,6 +108,27 @@ public class EngineMetrics {
                         + "compared with ikanos.mcp.tool_search.total, the share of searches "
                         + "that led to a call")
                 .build();
+
+        this.oauth2TokenRequests = meter.counterBuilder("ikanos.oauth2.token.requests")
+                .setDescription("Access token requests of consumed oauth2 adapters, by outcome: "
+                        + "ok, error, or backoff (refused at once after a recent failure)")
+                .build();
+    }
+
+    /**
+     * Record one access token request of a consumed {@code oauth2} adapter (#260).
+     *
+     * @param namespace the consumed adapter's namespace
+     * @param grant the grant, such as {@code clientCredentials}
+     * @param outcome {@code ok}, {@code error} or {@code backoff}
+     */
+    public void recordOAuth2TokenRequest(String namespace, String grant, String outcome) {
+        if (!enabled) return;
+        oauth2TokenRequests.add(1, nonNull(Attributes.builder()
+                .put(nonNullStringKey(TelemetryBootstrap.ATTR_NAMESPACE), nonNull(namespace))
+                .put(stringKey("ikanos.oauth2.grant"), nonNull(grant))
+                .put(stringKey("ikanos.oauth2.outcome"), nonNull(outcome))
+                .build()));
     }
 
     /**

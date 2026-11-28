@@ -27,6 +27,7 @@ import tools.jackson.databind.ObjectMapper;
 import tools.jackson.databind.ObjectReader;
 import io.ikanos.Capability;
 import io.ikanos.engine.consumes.ClientAdapter;
+import io.ikanos.engine.consumes.oauth2.OAuth2TokenManager;
 import io.ikanos.engine.consumes.tunnel.Tunnel;
 import io.ikanos.engine.consumes.tunnel.TunnelClientTransport;
 import io.ikanos.engine.consumes.tunnel.TunnelRouteTable;
@@ -34,6 +35,7 @@ import io.ikanos.engine.util.Resolver;
 import io.ikanos.spec.InputParameterSpec;
 import io.ikanos.spec.consumes.http.HttpClientOperationSpec;
 import io.ikanos.spec.consumes.http.HttpClientResourceSpec;
+import io.ikanos.spec.consumes.http.ConsumedOAuth2AuthenticationSpec;
 import io.ikanos.spec.consumes.http.HttpClientSpec;
 import static org.restlet.data.Protocol.HTTP;
 import static org.restlet.data.Protocol.HTTPS;
@@ -68,6 +70,9 @@ public class HttpClientAdapter extends ClientAdapter {
 
     /** {@code baseUri} after binding resolution; never resolved from call parameters. */
     private final String baseUri;
+
+    /** The token manager of an {@code oauth2} adapter (#260), or {@code null}. */
+    private final OAuth2TokenManager tokens;
     public HttpClientAdapter(Capability capability, HttpClientSpec spec) {
         this(capability, spec, Map.of());
     }
@@ -100,6 +105,10 @@ public class HttpClientAdapter extends ClientAdapter {
         }
         this.httpClient = new Client(restletContext, List.of(HTTP, HTTPS),
                 HTTP_CLIENT_HELPER_CLASS_NAME);
+        this.tokens = spec.getAuthentication() instanceof ConsumedOAuth2AuthenticationSpec oauth2
+                ? new OAuth2TokenManager(spec.getNamespace(), oauth2,
+                        capability != null ? capability.getBindings() : null, null, httpClient)
+                : null;
     }
 
     /**
@@ -549,13 +558,18 @@ public class HttpClientAdapter extends ClientAdapter {
      */
     public void setChallengeResponse(Request serverRequest, Request clientRequest, String targetRef,
             Map<String, Object> parameters) {
-        ConsumedAuthentication.apply(getHttpClientSpec().getAuthentication(), serverRequest,
-                clientRequest, targetRef, ConsumedAuthentication.withBindings(parameters,
+        ConsumedAuthentication.apply(getHttpClientSpec().getAuthentication(), tokens,
+                serverRequest, clientRequest, targetRef, ConsumedAuthentication.withBindings(parameters,
                         getCapability() != null ? getCapability().getBindings() : null));
     }
 
     public Client getHttpClient() {
         return httpClient;
+    }
+
+    /** @return the token manager of an {@code oauth2} adapter, or {@code null} */
+    public OAuth2TokenManager getTokenManager() {
+        return tokens;
     }
 
     /**

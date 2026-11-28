@@ -51,6 +51,7 @@ import io.ikanos.engine.consumes.ConsumedWriteExposure;
 import io.ikanos.engine.consumes.ConsumedQueryParameterValidator;
 import io.ikanos.engine.consumes.ConsumedTemplateValidator;
 import io.ikanos.engine.consumes.http.ConsumedAuthentication;
+import io.ikanos.engine.consumes.http.ConsumedOAuth2Checks;
 import io.ikanos.engine.consumes.http.ConsumedHeaderValidator;
 import io.ikanos.engine.consumes.tunnel.Tunnel;
 import io.ikanos.engine.consumes.tunnel.TunnelBootstrap;
@@ -287,6 +288,11 @@ public class Capability {
                 spec, this.bindings.get());
         if (!namespaceCredentials.isEmpty()) {
             throw new IllegalArgumentException(String.join("; ", namespaceCredentials));
+        }
+        List<String> oauth2Errors = ConsumedOAuth2Checks.findBindingErrors(spec,
+                this.bindings.get());
+        if (!oauth2Errors.isEmpty()) {
+            throw new IllegalArgumentException(String.join("; ", oauth2Errors));
         }
         for (String warning : ConsumedTemplateValidator.findUnboundCredentials(spec,
                 this.bindings.get())) {

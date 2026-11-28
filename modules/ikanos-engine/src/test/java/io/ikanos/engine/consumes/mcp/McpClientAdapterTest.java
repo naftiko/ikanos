@@ -921,4 +921,14 @@ class McpClientAdapterTest {
                 .isEmpty(), "Sealed by an earlier process with a random key");
         assertTrue(SealedCredentials.open(key, "billing", "not-sealed").isEmpty());
     }
+
+    @Test
+    void canonicalResourceShouldLowercaseSchemeAndHostAndDropTrailingSlashAndFragment() {
+        assertEquals("https://mcp.example.com/mcp",
+                McpClientAdapter.canonicalResource("HTTPS://MCP.Example.com/mcp/#top"));
+        assertEquals("https://mcp.example.com:8443/Tools",
+                McpClientAdapter.canonicalResource("https://mcp.example.com:8443/Tools"));
+        assertEquals("https://mcp.example.com",
+                McpClientAdapter.canonicalResource("https://mcp.example.com/"));
+    }
 }
