@@ -191,7 +191,10 @@ public final class ForEachRunner {
                 + value.getClass().getSimpleName() + ".");
     }
 
-    /** The limit: a number, the value of the input it names, or {@code null} for none. */
+    /**
+     * The limit: the number written, or the one its name or CEL expression gives; {@code null}
+     * for none, or when the expression reads something the run does not have.
+     */
     static Integer limitOf(OperationStepForEachSpec step, Map<String, Object> parameters) {
         return limitOf(step, parameters, GuardManagementSpec.DEFAULT_EVALUATION_LIMIT);
     }
