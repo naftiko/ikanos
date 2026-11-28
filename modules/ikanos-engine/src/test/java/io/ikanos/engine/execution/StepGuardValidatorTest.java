@@ -633,7 +633,8 @@ public class StepGuardValidatorTest {
                 """));
 
         assertEquals(1, warnings.size(), warnings.toString());
-        assertTrue(warnings.get(0).endsWith("the then path never runs."), warnings.get(0));
+        assertTrue(warnings.get(0).endsWith("the then path runs only if the rest of the if"
+                + " holds without that name."), warnings.get(0));
     }
 
     @Test
