@@ -14,11 +14,9 @@
 package io.ikanos.engine.exposes.mcp;
 
 import java.io.IOException;
-import java.net.URI;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
-import java.nio.file.Paths;
 import java.util.ArrayList;
 import java.util.Base64;
 import java.util.HashMap;
@@ -32,6 +30,7 @@ import io.ikanos.Capability;
 import io.ikanos.engine.consumes.ConsumedResult;
 import io.ikanos.engine.consumes.Freshness;
 import io.ikanos.engine.util.BinarySize;
+import io.ikanos.engine.util.FileLocations;
 import io.ikanos.engine.exposes.CallerClaims;
 import io.ikanos.engine.util.OperationStepExecutor;
 import io.ikanos.spec.exposes.mcp.McpServerResourceSpec;
@@ -344,8 +343,8 @@ public class ResourceHandler {
     }
 
     private static Path locationToPath(String location) {
-        // location is a file:/// URI
-        return Paths.get(URI.create(location));
+        // An absolute file:/// URI, or file:///./<path> relative to the working directory
+        return FileLocations.toPath(location);
     }
 
     static String probeMimeType(Path path) {

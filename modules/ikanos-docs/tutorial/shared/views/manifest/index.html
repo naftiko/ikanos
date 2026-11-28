@@ -1,0 +1,154 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Voyage manifest</title>
+<style>
+  :root { color-scheme: light dark; --muted: #6b7280; --line: #d1d5db; --accent: #0e7490; --warn: #b45309; }
+  body { font: 14px/1.45 system-ui, sans-serif; margin: 0; padding: 16px; }
+  h1 { font-size: 18px; margin: 0 0 4px; }
+  h2 { font-size: 14px; margin: 16px 0 6px; text-transform: uppercase; letter-spacing: .04em; color: var(--muted); }
+  .route { font-size: 16px; }
+  .status { display: inline-block; padding: 1px 8px; border-radius: 999px; border: 1px solid var(--line); font-size: 12px; }
+  table { border-collapse: collapse; width: 100%; }
+  td, th { text-align: left; padding: 4px 8px 4px 0; border-bottom: 1px solid var(--line); }
+  th { font-weight: 600; color: var(--muted); }
+  .hazard { color: var(--warn); font-weight: 600; }
+  button { font: inherit; padding: 4px 10px; border-radius: 6px; border: 1px solid var(--accent); background: none; color: var(--accent); cursor: pointer; }
+  button[disabled] { opacity: .5; cursor: default; }
+  .muted { color: var(--muted); }
+</style>
+</head>
+<body>
+<p id="waiting" class="muted">Waiting for the manifest…</p>
+<main id="manifest" hidden>
+  <h1>Voyage <span id="voyage-id"></span> <span id="status" class="status"></span></h1>
+  <div class="route"><span id="from"></span> → <span id="to"></span></div>
+
+  <h2>Ship</h2>
+  <p><strong id="ship-name"></strong> <span id="ship-meta" class="muted"></span>
+     <button id="ship-details" type="button">Ship details</button></p>
+  <div id="ship-panel" hidden></div>
+
+  <h2>Crew</h2>
+  <table><thead><tr><th>Name</th><th>Role</th></tr></thead><tbody id="crew"></tbody></table>
+
+  <h2>Cargo</h2>
+  <table><thead><tr><th>Type</th><th>Description</th><th>Weight (t)</th></tr></thead><tbody id="cargo"></tbody></table>
+</main>
+
+<script>
+  // MCP Apps (SEP-1865) over postMessage, without a library: the view is a JSON-RPC peer of
+  // its host. It initializes, receives the tool result as a notification, and calls server
+  // tools with tools/call, which the host forwards to the MCP server.
+  let nextId = 1;
+  const pending = new Map();
+  let manifest = null;
+
+  function request(method, params) {
+    const id = nextId++;
+    window.parent.postMessage({ jsonrpc: "2.0", id, method, params }, "*");
+    return new Promise((resolve, reject) => pending.set(id, { resolve, reject }));
+  }
+
+  function notify(method, params) {
+    window.parent.postMessage({ jsonrpc: "2.0", method, params }, "*");
+  }
+
+  window.addEventListener("message", (event) => {
+    if (event.source !== window.parent) return;
+    const message = event.data;
+    if (!message || message.jsonrpc !== "2.0") return;
+    if (message.id !== undefined && pending.has(message.id) && !message.method) {
+      const { resolve, reject } = pending.get(message.id);
+      pending.delete(message.id);
+      message.error ? reject(message.error) : resolve(message.result);
+      return;
+    }
+    if (message.method === "ui/notifications/tool-result") {
+      render(resultData(message.params));
+    } else if (message.id !== undefined && message.method) {
+      // A request from the host this view does not act on (e.g. teardown): acknowledge it
+      window.parent.postMessage({ jsonrpc: "2.0", id: message.id, result: {} }, "*");
+    }
+  });
+
+  // A tool result carries the declared output as structuredContent, and as JSON text too
+  function resultData(result) {
+    if (!result) return null;
+    if (result.structuredContent) return result.structuredContent;
+    const text = (result.content || []).find((block) => block.type === "text");
+    try { return text ? JSON.parse(text.text) : null; } catch (e) { return null; }
+  }
+
+  function text(id, value) { document.getElementById(id).textContent = value ?? ""; }
+
+  function rows(id, items, cells) {
+    const body = document.getElementById(id);
+    body.replaceChildren();
+    for (const item of items || []) {
+      const tr = document.createElement("tr");
+      for (const cell of cells(item)) {
+        const td = document.createElement("td");
+        td.textContent = cell.value ?? "";
+        if (cell.className) td.className = cell.className;
+        tr.appendChild(td);
+      }
+      body.appendChild(tr);
+    }
+  }
+
+  function render(data) {
+    if (!data) return;
+    manifest = data;
+    document.getElementById("waiting").hidden = true;
+    document.getElementById("manifest").hidden = false;
+    text("voyage-id", data.voyageId);
+    text("status", data.status);
+    text("from", data.route?.from);
+    text("to", data.route?.to);
+    text("ship-name", data.ship?.name);
+    text("ship-meta", [data.ship?.type, data.ship?.flag].filter(Boolean).join(" · "));
+    document.getElementById("ship-details").disabled = !data.ship?.imo;
+    rows("crew", data.crew, (member) => [{ value: member.fullName }, { value: member.role }]);
+    rows("cargo", data.cargo, (item) => [
+      { value: item.type },
+      { value: item.description + (item.hazardous ? " (hazardous)" : ""),
+        className: item.hazardous ? "hazard" : "" },
+      { value: item.weight }]);
+  }
+
+  // The view asks the server for more: get-ship-details is app-only, so the model never sees it
+  document.getElementById("ship-details").addEventListener("click", async () => {
+    const button = document.getElementById("ship-details");
+    const panel = document.getElementById("ship-panel");
+    button.disabled = true;
+    panel.hidden = false;
+    panel.textContent = "Loading…";
+    try {
+      const result = await request("tools/call",
+          { name: "get-ship-details", arguments: { imo: manifest.ship.imo } });
+      const ship = resultData(result);
+      if (result?.isError || !ship) throw new Error("no details");
+      panel.textContent = `IMO ${ship.imo} · built ${ship.yearBuilt} · ${ship.tonnage} GT · `
+          + `${ship.length} m · ${ship.crew?.length ?? 0} crew assigned`;
+    } catch (e) {
+      panel.textContent = "The ship details are not available.";
+      button.disabled = false;
+    }
+  });
+
+  // Let the host size the iframe to the content
+  new ResizeObserver(() => notify("ui/notifications/size-changed", {
+    width: document.documentElement.scrollWidth,
+    height: document.documentElement.scrollHeight
+  })).observe(document.body);
+
+  request("ui/initialize", {
+    appInfo: { name: "shipyard-manifest-view", version: "1.0.0" },
+    appCapabilities: {},
+    protocolVersion: "2026-01-26"
+  }).then(() => notify("ui/notifications/initialized", {}));
+</script>
+</body>
+</html>

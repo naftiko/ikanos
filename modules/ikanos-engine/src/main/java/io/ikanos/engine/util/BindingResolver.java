@@ -15,7 +15,6 @@ package io.ikanos.engine.util;
 
 import java.io.IOException;
 import java.lang.Iterable;
-import java.net.URI;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.Collections;
@@ -200,14 +199,7 @@ public class BindingResolver {
     @SuppressWarnings("unchecked")
     private Map<String, Object> parseFileContent(String uriString) throws IOException {
         try {
-            Path filePath;
-            if (uriString.startsWith("file:///./") || uriString.startsWith("file://./")) {
-                // Relative path: resolve against current working directory
-                String relative = uriString.replaceFirst("file:///\\./|file://\\./", "");
-                filePath = Path.of(System.getProperty("user.dir")).resolve(relative);
-            } else {
-                filePath = Path.of(URI.create(uriString));
-            }
+            Path filePath = FileLocations.toPath(uriString);
 
             if (!Files.exists(filePath)) {
                 throw new IOException("File not found: " + filePath);

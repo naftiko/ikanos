@@ -2428,7 +2428,7 @@
           "type": "string",
           "format": "uri",
           "pattern": "^file:///",
-          "description": "For static resources: file:/// URI pointing to a directory whose files are served as MCP resources."
+          "description": "For static resources: file:/// URI pointing to a directory whose files are served as MCP resources. An absolute URI (file:///opt/views/manifest) names the directory directly. A relative URI (file:///./views/manifest) is resolved against the working directory of the Ikanos process, as for 'binds' and skills, so it depends on where 'ikanos serve' is launched."
         },
         "ui": {
           "$ref": "#/$defs/McpResourceUi"

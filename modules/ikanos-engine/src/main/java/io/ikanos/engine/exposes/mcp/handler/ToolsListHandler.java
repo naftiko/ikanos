@@ -16,12 +16,14 @@ package io.ikanos.engine.exposes.mcp.handler;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.node.ArrayNode;
 import tools.jackson.databind.node.ObjectNode;
+import io.ikanos.engine.exposes.mcp.McpAppsMetadata;
 import io.ikanos.engine.exposes.mcp.McpServerAdapter;
 import io.ikanos.engine.exposes.mcp.McpToolJson;
 import io.ikanos.engine.exposes.mcp.model.HandlerSuccessResult;
 import io.ikanos.engine.exposes.mcp.model.HandlerResult;
 import io.ikanos.engine.exposes.mcp.model.McpHeader;
 import io.ikanos.engine.exposes.mcp.model.McpRequestContext;
+import io.ikanos.engine.exposes.mcp.model.RequestClientCapabilities;
 import io.ikanos.engine.exposes.mcp.search.ToolSearchCatalog;
 import io.ikanos.engine.exposes.mcp.search.ToolSearchMode;
 import io.ikanos.engine.exposes.mcp.processor.DispatchPostProcessor;
@@ -59,6 +61,10 @@ public class ToolsListHandler extends McpCallHandler {
      * <p>In deferred mode, the list is the two meta-tools, never filtered, followed by the pinned
      * tools. It never changes between requests, so it stays in the client's cached prompt
      * prefix; the model finds the other tools with the search meta-tool.</p>
+     *
+     * <p>An app-only tool (MCP Apps {@code visibility} without {@code model}) is listed only to a
+     * client whose request declares the {@code io.modelcontextprotocol/ui} extension: a client
+     * that renders no views would show it to its model, which is not meant to call it.</p>
      */
     @Override
     public HandlerResult handle(JsonNode requestBody, McpRequestContext context) {
@@ -68,6 +74,9 @@ public class ToolsListHandler extends McpCallHandler {
         Map<String, List<String>> tags = adapter.getToolTags();
         ToolSearchCatalog catalog = adapter.getToolSearchCatalog();
 
+        boolean rendersViews = McpAppsMetadata.rendersViews(
+                RequestClientCapabilities.from(requestBody.get("params")));
+
         List<McpSchema.Tool> listed = adapter.getTools();
         if (context.mode() == ToolSearchMode.DEFERRED) {
             for (McpSchema.Tool metaTool : catalog.metaTools()) {
@@ -76,6 +85,9 @@ public class ToolsListHandler extends McpCallHandler {
             listed = catalog.pinnedTools();
         }
         for (McpSchema.Tool tool : listed) {
+            if (!rendersViews && McpAppsMetadata.isAppOnly(tool)) {
+                continue;
+            }
             if (context.acceptsTags(tags.getOrDefault(tool.name(), List.of()))) {
                 toolsArray.add(McpToolJson.write(tool, labels, MAPPER));
             }

@@ -42,6 +42,7 @@ import io.ikanos.engine.exposes.mcp.McpServerAdapter;
 import io.ikanos.spec.IkanosSpec;
 import io.ikanos.spec.consumes.ClientSpec;
 import io.ikanos.spec.consumes.http.ImportedConsumesHttpSpec;
+import io.ikanos.spec.exposes.mcp.McpServerResourceSpec;
 import io.ikanos.spec.exposes.mcp.McpServerSkillSpec;
 import io.ikanos.spec.exposes.mcp.McpServerSpec;
 import io.ikanos.spec.exposes.ServerSpec;
@@ -302,7 +303,12 @@ abstract class AbstractShipyardMcpClientIntegrationTest {
                     request.has("params") && request.get("params").isObject()
                             ? (tools.jackson.databind.node.ObjectNode) request.get("params")
                             : request.putObject("params");
-            params.putObject("_meta").put("io.modelcontextprotocol/protocolVersion", ProtocolDispatcher.MCP_PROTOCOL_VERSION);
+            // Keep the _meta a test sets (e.g. clientCapabilities), and add the protocol version
+            tools.jackson.databind.node.ObjectNode meta = params.has("_meta")
+                    && params.get("_meta").isObject()
+                            ? (tools.jackson.databind.node.ObjectNode) params.get("_meta")
+                            : params.putObject("_meta");
+            meta.put("io.modelcontextprotocol/protocolVersion", ProtocolDispatcher.MCP_PROTOCOL_VERSION);
             return json.writeValueAsString(request);
         } catch (Exception e) {
             throw new IllegalStateException("Failed to inject protocolVersion into request body", e);
@@ -345,6 +351,22 @@ abstract class AbstractShipyardMcpClientIntegrationTest {
         normalizeBindLocations(spec.getCapability().getBinds());
         normalizeConsumesImports(spec.getCapability().getConsumes());
         normalizeSkillLocations(spec.getCapability().getExposes());
+        normalizeResourceLocations(spec.getCapability().getExposes());
+    }
+
+    private void normalizeResourceLocations(List<ServerSpec> exposes) {
+        for (ServerSpec server : exposes) {
+            if (!(server instanceof McpServerSpec mcp)) {
+                continue;
+            }
+            for (McpServerResourceSpec resource : mcp.getResources().values()) {
+                String location = resource.getLocation();
+                if (location != null && location.startsWith(SHARED_FILE_URI_PREFIX)) {
+                    resource.setLocation(resolveSharedPath(
+                            location.substring(SHARED_FILE_URI_PREFIX.length())).toUri().toString());
+                }
+            }
+        }
     }
 
     private void normalizeSkillLocations(List<ServerSpec> exposes) {

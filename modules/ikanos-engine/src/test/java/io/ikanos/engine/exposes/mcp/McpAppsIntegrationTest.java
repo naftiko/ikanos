@@ -44,6 +44,9 @@ class McpAppsIntegrationTest {
     private static final String IKANOS = VersionHelper.getSchemaVersion();
     private static final String VIEW_URI = "ui://weather/forecast/index.html";
     private static final String VIEW_HTML = "<!doctype html><html><body>forecast</body></html>";
+    /** The capabilities of a host that renders MCP Apps views, as it declares them per request. */
+    private static final String UI_CLIENT = "{\"extensions\":{\"io.modelcontextprotocol/ui\":"
+            + "{\"mimeTypes\":[\"text/html;profile=mcp-app\"]}}}";
 
     private final ObjectMapper yamlMapper = IkanosMappers.yaml();
     private final ObjectMapper jsonMapper = IkanosMappers.json();
@@ -91,7 +94,8 @@ class McpAppsIntegrationTest {
     void toolsListShouldEmitMetaUiResourceUriAndVisibility() throws Exception {
         McpServerAdapter adapter = load(appsCapability("text/html;profile=mcp-app", VIEW_URI));
 
-        JsonNode tools = dispatch(adapter, "tools/list", "{}").path("result").path("tools");
+        JsonNode tools = dispatch(adapter, "tools/list", "{}", UI_CLIENT)
+                .path("result").path("tools");
 
         JsonNode getForecast = toolNamed(tools, "get-forecast");
         assertEquals(VIEW_URI, getForecast.path("_meta").path("ui").path("resourceUri").asString());
@@ -100,6 +104,63 @@ class McpAppsIntegrationTest {
 
         JsonNode refresh = toolNamed(tools, "refresh-forecast");
         assertEquals("app", refresh.path("_meta").path("ui").path("visibility").get(0).asString());
+    }
+
+    @Test
+    void toolsListShouldLeaveOutAppOnlyToolsWhenTheClientRendersNoViews() throws Exception {
+        McpServerAdapter adapter = load(appsCapability("text/html;profile=mcp-app", VIEW_URI));
+
+        JsonNode tools = dispatch(adapter, "tools/list", "{}").path("result").path("tools");
+
+        assertEquals(1, tools.size(), "Only the model-visible tool is listed: " + tools);
+        assertEquals("get-forecast", tools.get(0).path("name").asString());
+    }
+
+    @Test
+    void toolsListShouldLeaveOutAppOnlyToolsWhenTheClientViewTypesLackMcpApp() throws Exception {
+        McpServerAdapter adapter = load(appsCapability("text/html;profile=mcp-app", VIEW_URI));
+
+        JsonNode tools = dispatch(adapter, "tools/list", "{}",
+                "{\"extensions\":{\"io.modelcontextprotocol/ui\":{\"mimeTypes\":[\"text/html\"]}}}")
+                .path("result").path("tools");
+
+        assertEquals(1, tools.size(), "Only the model-visible tool is listed: " + tools);
+    }
+
+    // ── tools/call ───────────────────────────────────────────────────────────────────────────────
+
+    @Test
+    void toolsCallShouldRefuseAnAppOnlyToolWhenTheClientRendersNoViews() throws Exception {
+        McpServerAdapter adapter = load(appsCapability("text/html;profile=mcp-app", VIEW_URI));
+
+        JsonNode error = dispatch(adapter, "tools/call",
+                "{\"name\":\"refresh-forecast\",\"arguments\":{}}").path("error");
+
+        assertEquals(-32021, error.path("code").asInt());
+        assertTrue(error.path("data").path("requiredCapabilities").path("extensions")
+                .has("io.modelcontextprotocol/ui"), "The error names the missing extension");
+    }
+
+    @Test
+    void toolsCallShouldRunAnAppOnlyToolWhenTheClientRendersViews() throws Exception {
+        McpServerAdapter adapter = load(appsCapability("text/html;profile=mcp-app", VIEW_URI));
+
+        JsonNode result = dispatch(adapter, "tools/call",
+                "{\"name\":\"refresh-forecast\",\"arguments\":{}}", UI_CLIENT).path("result");
+
+        assertFalse(result.isMissingNode(), "The view's call is answered");
+        assertFalse(result.path("isError").asBoolean(), "The view's call succeeds: " + result);
+    }
+
+    @Test
+    void toolsCallShouldRunAModelVisibleUiToolForAClientThatRendersNoViews() throws Exception {
+        McpServerAdapter adapter = load(appsCapability("text/html;profile=mcp-app", VIEW_URI));
+
+        JsonNode result = dispatch(adapter, "tools/call",
+                "{\"name\":\"get-forecast\",\"arguments\":{}}").path("result");
+
+        assertFalse(result.isMissingNode(), "A tool the model may call keeps working");
+        assertFalse(result.path("isError").asBoolean(), "The call succeeds: " + result);
     }
 
     @Test
@@ -233,13 +294,24 @@ class McpAppsIntegrationTest {
 
     private ObjectNode dispatch(McpServerAdapter adapter, String method, String paramsJson)
             throws Exception {
+        return dispatch(adapter, method, paramsJson, null);
+    }
+
+    /** Dispatches a request whose client declares {@code clientCapabilities}, when not null. */
+    private ObjectNode dispatch(McpServerAdapter adapter, String method, String paramsJson,
+            String clientCapabilities) throws Exception {
         ObjectNode request = jsonMapper.createObjectNode();
         request.put("jsonrpc", "2.0");
         request.put("id", 1);
         request.put("method", method);
         ObjectNode params = (ObjectNode) jsonMapper.readTree(paramsJson);
-        params.putObject("_meta").put("io.modelcontextprotocol/protocolVersion",
+        ObjectNode meta = params.putObject("_meta");
+        meta.put("io.modelcontextprotocol/protocolVersion",
                 ProtocolDispatcher.MCP_PROTOCOL_VERSION);
+        if (clientCapabilities != null) {
+            meta.set("io.modelcontextprotocol/clientCapabilities",
+                    jsonMapper.readTree(clientCapabilities));
+        }
         request.set("params", params);
         return new ProtocolDispatcher(adapter).dispatch(request).responseBody();
     }

@@ -25,6 +25,7 @@ import java.util.TreeSet;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.logging.Level;
 import org.restlet.Context;
+import io.ikanos.engine.exposes.mcp.McpAppsMetadata;
 import io.ikanos.spec.exposes.mcp.McpServerSpec;
 import io.ikanos.spec.exposes.mcp.McpToolSearchSpec;
 import io.modelcontextprotocol.spec.McpSchema;
@@ -438,10 +439,7 @@ public final class ToolSearchCatalog {
      * host hides it from the model and only its view may call it.
      */
     static boolean isAppOnly(McpSchema.Tool tool) {
-        if (tool.meta() == null || !(tool.meta().get("ui") instanceof Map<?, ?> ui)) {
-            return false;
-        }
-        return ui.get("visibility") instanceof List<?> visibility && !visibility.contains("model");
+        return McpAppsMetadata.isAppOnly(tool);
     }
 
     static boolean isReadOnly(McpSchema.Tool tool) {
