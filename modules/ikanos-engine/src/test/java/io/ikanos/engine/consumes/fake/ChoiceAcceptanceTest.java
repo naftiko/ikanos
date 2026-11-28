@@ -15,9 +15,11 @@ package io.ikanos.engine.consumes.fake;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.util.Map;
 import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
 import io.ikanos.Capability;
@@ -117,5 +119,40 @@ class ChoiceAcceptanceTest {
                 ((McpSchema.TextContent) result.content().get(0)).text());
         assertEquals(routed, payload.path("routed").asString());
         assertEquals(1, FakeClientAdapter.CALLS.size(), "one path, one call");
+    }
+
+    @Test
+    void theIfOfAChoiceShouldBeBoundByTheControlPortLimit() throws Exception {
+        String costly = "[1, 2, 3, 4, 5, 6, 7, 8, 9, 10].exists(a,"
+                + " [1, 2, 3, 4, 5, 6, 7, 8, 9, 10].exists(b, a * b == 1000))";
+        assertTrue(CAPABILITY.contains("if: \"issue.label == 'bug'\""), CAPABILITY);
+        String yaml = CAPABILITY.replace("if: \"issue.label == 'bug'\"",
+                "if: \"" + costly + "\"") + """
+                    - type: control
+                      address: localhost
+                      port: 0
+                      management:
+                        guards:
+                          evaluationLimit: 50
+                """;
+        Capability capability = new Capability(
+                IkanosMappers.lenientYaml().readValue(yaml, IkanosSpec.class));
+        McpServerAdapter mcp = (McpServerAdapter) capability.getServerAdapters().get(0);
+
+        String failure;
+        try {
+            McpSchema.CallToolResult result = mcp.getToolHandler().handleToolCall("route",
+                    Map.of("issue", Map.of("label", "bug")));
+            failure = Boolean.TRUE.equals(result.isError()) ? String.valueOf(result.content())
+                    : "no failure";
+        } catch (Exception e) {
+            StringBuilder messages = new StringBuilder();
+            for (Throwable t = e; t != null; t = t.getCause()) {
+                messages.append(t.getMessage()).append(" | ");
+            }
+            failure = messages.toString();
+        }
+
+        assertTrue(failure.contains("evaluated more than 50 sub-expressions"), failure);
     }
 }
