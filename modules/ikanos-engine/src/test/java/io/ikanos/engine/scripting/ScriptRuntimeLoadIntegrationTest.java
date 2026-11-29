@@ -32,6 +32,10 @@ class ScriptRuntimeLoadIntegrationTest {
 
     private static final String IKANOS = VersionHelper.getSchemaVersion();
 
+    private static final String MISSING_PYTHON = "Script step 'score' uses language 'python',"
+            + " which needs the ikanos-script-graalvm and ikanos-script-python modules on the"
+            + " class path (in the image, /app/lib)";
+
     private static final String PYTHON_STEP = """
                     score:
                       type: script
@@ -101,14 +105,88 @@ class ScriptRuntimeLoadIntegrationTest {
                 "javascript")));
     }
 
+    @Test
+    void buildShouldAcceptAScriptStepAStepHandlerReplaces() throws Exception {
+        IkanosSpec spec = parse(mcpTool(PYTHON_STEP), "");
+
+        assertDoesNotThrow(() -> Capability.builder().spec(spec).telemetry(false)
+                .stepHandler("score", context -> null).build(),
+                "a step a Java handler replaces never runs a script, so it needs no runtime");
+    }
+
+    @Test
+    void loadShouldRefuseAnAggregateFlowScriptStepWhoseRuntimeIsMissing() {
+        String exposes = """
+                  - type: mcp
+                    port: 13107
+                    namespace: scoring-tools
+                    description: Scores orders
+                    tools:
+                      score-order:
+                        description: Score one order
+                        ref: scoring.score-order
+                """;
+        String aggregates = """
+                  aggregates:
+                  - namespace: scoring
+                    flows:
+                      score-order:
+                        description: Score one order
+                        steps:
+                %s
+                """.formatted(indent(PYTHON_STEP, 2));
+
+        IllegalArgumentException ex = assertThrows(IllegalArgumentException.class,
+                () -> load(exposes, "", aggregates));
+
+        assertEquals(MISSING_PYTHON, ex.getMessage());
+    }
+
+    @Test
+    void loadShouldRefuseAnMcpResourceScriptStepWhoseRuntimeIsMissing() {
+        String exposes = """
+                  - type: mcp
+                    port: 13108
+                    namespace: scoring
+                    description: Scores orders
+                    resources:
+                      scores:
+                        uri: data://scores
+                        description: The scores
+                        mimeType: application/json
+                        steps:
+                %s
+                """.formatted(indent(PYTHON_STEP, 2));
+
+        IllegalArgumentException ex = assertThrows(IllegalArgumentException.class,
+                () -> load(exposes, ""));
+
+        assertEquals(MISSING_PYTHON, ex.getMessage());
+    }
+
     private static Capability load(String exposes, String control) throws Exception {
+        return load(exposes, control, "");
+    }
+
+    private static Capability load(String exposes, String control, String aggregates)
+            throws Exception {
+        return new Capability(parse(exposes, control, aggregates));
+    }
+
+    private static IkanosSpec parse(String exposes, String control) throws Exception {
+        return parse(exposes, control, "");
+    }
+
+    private static IkanosSpec parse(String exposes, String control, String aggregates)
+            throws Exception {
         String yaml = """
                 ikanos: "%s"
                 capability:
+                %s
                   exposes:
                 %s%s
-                """.formatted(IKANOS, exposes, control);
-        return new Capability(IkanosMappers.lenientYaml().readValue(yaml, IkanosSpec.class));
+                """.formatted(IKANOS, aggregates.stripTrailing(), exposes, control);
+        return IkanosMappers.lenientYaml().readValue(yaml, IkanosSpec.class);
     }
 
     private static String mcpTool(String steps) {
