@@ -178,7 +178,10 @@ public final class ScriptRuntimes {
         StepHandlerRegistry handlers = capability != null ? capability.getStepHandlerRegistry()
                 : null;
         if (handlers != null) {
-            found.removeIf(step -> handlers.has(step.getName()));
+            // A step built in Java may have no name (only the YAML reader sets it from the map
+            // key); the registry, a ConcurrentHashMap, refuses a null key. Same guard as
+            // ExecutionTree.compile.
+            found.removeIf(step -> step.getName() != null && handlers.has(step.getName()));
         }
         return found;
     }
