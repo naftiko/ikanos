@@ -26,10 +26,10 @@ import io.modelcontextprotocol.spec.McpSchema;
  * with, and the one a framework shows to its model ({@link #exposedName()}), possibly prefixed to
  * keep tools of several capabilities apart.</p>
  *
- * <p>{@link #call} runs the tool without the checks an MCP endpoint makes before {@code tools/call}:
- * the application calling it is the trust boundary. In particular the tool's {@code authorization}
- * requirement ({@link #authorization()}) is not checked; a bridge that serves callers of different
- * rights checks it before calling.</p>
+ * <p>{@link #call} runs the tool without the checks an MCP endpoint makes before
+ * {@code tools/call}: the application calling it is the trust boundary. In particular the tool's
+ * {@code authorization} requirement ({@link #authorization()}) is not checked; a bridge that serves
+ * callers of different rights checks it before calling.</p>
  */
 public final class EmbeddedTool {
 

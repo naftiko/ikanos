@@ -129,7 +129,8 @@ public abstract class EmbeddedBridgeConformanceTest {
 
     @Test
     void callShouldReturnTheUpstreamResultAndPassArguments() throws IOException {
-        BridgeResult result = fleetBridge().call(FleetFixture.LIST_SHIPS, "{\"status\":\"active\"}");
+        BridgeResult result =
+                fleetBridge().call(FleetFixture.LIST_SHIPS, "{\"status\":\"active\"}");
 
         BridgeResult.Text text = assertInstanceOf(BridgeResult.Text.class, result);
         assertTrue(text.text().contains("Sea Eagle"), text.text());

@@ -105,13 +105,15 @@ public final class EmbeddedCapabilities implements AutoCloseable {
         }
     }
 
-    /** A new temporary directory, readable by the current user only where the file system can say so. */
+    /** A new temporary directory, readable by the current user only where that can be said. */
     static Path createPrivateTempDirectory() throws IOException {
         if (FileSystems.getDefault().supportedFileAttributeViews().contains("posix")) {
             return Files.createTempDirectory("ikanos-capability-",
-                    PosixFilePermissions.asFileAttribute(PosixFilePermissions.fromString("rwx------")));
+                    PosixFilePermissions.asFileAttribute(
+                            PosixFilePermissions.fromString("rwx------")));
         }
-        // On Windows, a new directory under the user's temp directory inherits its owner-only ACL
+        // On Windows, a new directory under the usual per-user temp directory inherits its
+        // owner-only ACL; a shared java.io.tmpdir (such as C:\Windows\Temp) does not give one
         return Files.createTempDirectory("ikanos-capability-");
     }
 
