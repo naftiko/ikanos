@@ -416,48 +416,6 @@ class OAuth2TokenManagerTest {
     }
 
     @Test
-    void callsInTheRefreshMarginShouldNotWaitForAnotherCallsRenewal() throws Exception {
-        CountDownLatch entered = new CountDownLatch(1);
-        CountDownLatch release = new CountDownLatch(1);
-        AtomicReference<Integer> calls = new AtomicReference<>(0);
-        OAuth2TokenManager manager = new OAuth2TokenManager("crm", spec(null), BINDINGS, null,
-                new Restlet() {
-                    @Override
-                    public void handle(Request request, Response response) {
-                        int call = calls.updateAndGet(n -> n + 1);
-                        if (call == 2) {
-                            entered.countDown();
-                            try {
-                                release.await(5, TimeUnit.SECONDS);
-                            } catch (InterruptedException e) {
-                                Thread.currentThread().interrupt();
-                            }
-                        }
-                        response.setEntity(token("tok-" + call, 3600),
-                                MediaType.APPLICATION_JSON);
-                    }
-                }, clock);
-        assertEquals("tok-1", manager.token(CallerKey.SERVICE));
-        clock.advance(3600 - 30);
-
-        ExecutorService pool = Executors.newSingleThreadExecutor();
-        try {
-            Future<String> renewing = pool.submit(() -> manager.token(CallerKey.SERVICE));
-            assertTrue(entered.await(5, TimeUnit.SECONDS), "The renewal started");
-
-            assertEquals("tok-1", manager.token(CallerKey.SERVICE),
-                    "A call during the renewal keeps the still-valid token");
-
-            release.countDown();
-            assertEquals("tok-2", renewing.get(5, TimeUnit.SECONDS));
-            assertEquals("tok-2", manager.token(CallerKey.SERVICE));
-        } finally {
-            release.countDown();
-            pool.shutdownNow();
-        }
-    }
-
-    @Test
     void callsShouldKeepTheValidTokenWhileAnotherCallRenewsIt() throws Exception {
         CountDownLatch renewing = new CountDownLatch(1);
         CountDownLatch release = new CountDownLatch(1);

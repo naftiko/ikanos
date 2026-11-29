@@ -16,7 +16,6 @@ package io.ikanos.engine.exposes.rest;
 import java.io.IOException;
 import java.time.Clock;
 import java.util.ArrayList;
-import java.util.Date;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -33,6 +32,7 @@ import io.ikanos.durable.ExecutionId;
 import io.ikanos.durable.NodePath;
 import io.ikanos.durable.store.ExecutionRecord;
 import io.ikanos.durable.store.ExecutionStatus;
+import io.ikanos.engine.consumes.oauth2.TokenUnavailableException;
 import io.ikanos.engine.consumes.mcp.UpstreamTasks;
 import io.ikanos.engine.execution.Durability;
 import io.ikanos.engine.execution.Elicitation;
@@ -133,15 +133,30 @@ public final class RestInputRequests {
         // The caller's claims (#998) are never written into the handle or the journal: an answer
         // rebuilds them from its own validated token
         JsonNode arguments = MAPPER.valueToTree(withoutCallerRoot(parameters));
-        if (inline != null) {
-            InlineRounds.Round round = inline.run(entry(restlet, operation), principal, arguments,
-                    null, 0, null, () -> restlet.runForRounds(operation, parameters));
-            render(round, principal, bound, response);
-        } else {
-            bound.set("parameters", arguments);
-            replay(restlet, operation, parameters, MAPPER.createObjectNode(),
-                    MAPPER.createObjectNode(), principal, bound, response);
+        try {
+            if (inline != null) {
+                InlineRounds.Round round = inline.run(entry(restlet, operation), principal,
+                        arguments, null, 0, null,
+                        () -> restlet.runForRounds(operation, parameters));
+                render(round, principal, bound, response);
+            } else {
+                bound.set("parameters", arguments);
+                replay(restlet, operation, parameters, MAPPER.createObjectNode(),
+                        MAPPER.createObjectNode(), principal, bound, response);
+            }
+        } catch (TokenUnavailableException e) {
+            noToken(restlet, response, e);
         }
+    }
+
+    /**
+     * A consumed oauth2 adapter could not get an access token (#260): the round failed, so a
+     * retry of its handle is gone, and the caller gets the 503 and its {@code Retry-After}.
+     */
+    private static void noToken(ResourceRestlet restlet, Response response,
+            TokenUnavailableException e) {
+        restlet.sendError(response, Status.SERVER_ERROR_SERVICE_UNAVAILABLE, e.getMessage(),
+                "Operation in rounds could not get an access token", e);
     }
 
     /** The answer resource: {@code POST} answers, {@code GET} replays, {@code DELETE} cancels. */
@@ -256,9 +271,14 @@ public final class RestInputRequests {
                 .map(arguments -> (Map<String, Object>) MAPPER.convertValue(arguments, Map.class))
                 .orElseGet(LinkedHashMap::new);
         CallerClaims.putInto(parameters, CallerClaims.of(request));
-        InlineRounds.Round round = inline.run(entry(restlet, operation), principal, null, id,
-                state.round(), responses,
-                () -> restlet.runForRounds(operation, parameters));
+        InlineRounds.Round round;
+        try {
+            round = inline.run(entry(restlet, operation), principal, null, id, state.round(),
+                    responses, () -> restlet.runForRounds(operation, parameters));
+        } catch (TokenUnavailableException e) {
+            noToken(restlet, response, e);
+            return;
+        }
         render(round, principal, (ObjectNode) bound, response);
     }
 
@@ -342,9 +362,6 @@ public final class RestInputRequests {
 
     private static void write(JsonNode outcome, Response response) {
         response.setStatus(Status.valueOf(outcome.path("status").asInt(200)));
-        if (outcome.has("retryAfterMillis")) {
-            response.setRetryAfter(new Date(outcome.path("retryAfterMillis").asLong()));
-        }
         if (outcome.has("body")) {
             response.setEntity(outcome.path("body").asString(),
                     MediaType.valueOf(outcome.path("mediaType").asString("application/json")));

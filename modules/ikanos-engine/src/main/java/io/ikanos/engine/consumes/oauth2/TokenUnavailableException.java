@@ -32,7 +32,7 @@ public class TokenUnavailableException extends IllegalArgumentException {
     /**
      * The error class under which a journaled action records this failure, so the run that reads
      * it back answers it as a missing token rather than as an upstream failure. The message of
-     * that record is {@link #getRetryAfterSeconds()}.
+     * that record is {@link #toRecord()}.
      */
     public static final String FAILURE_CLASS = "token-unavailable";
 
@@ -60,16 +60,31 @@ public class TokenUnavailableException extends IllegalArgumentException {
     }
 
     /**
+     * @return the message of the journal record of this failure: the wait, then the namespace,
+     *         as {@code 4:crm}; {@link #fromRecord} reads it back
+     */
+    public String toRecord() {
+        return retryAfterSeconds + ":" + namespace;
+    }
+
+    /**
      * Rebuilds the exception a journaled action recorded under {@link #FAILURE_CLASS}.
      *
-     * @param namespace the consumed adapter
-     * @param recorded  the record's message, the seconds to wait
+     * @param record the record's message, written by {@link #toRecord}
      * @return the exception to throw
      */
-    public static TokenUnavailableException fromRecord(String namespace, String recorded) {
+    public static TokenUnavailableException fromRecord(String record) {
         long seconds = 1;
-        if (recorded != null && recorded.matches("[0-9]{1,6}")) {
-            seconds = Long.parseLong(recorded);
+        String namespace = "unknown";
+        if (record != null) {
+            int colon = record.indexOf(':');
+            String wait = colon < 0 ? record : record.substring(0, colon);
+            if (wait.matches("[0-9]{1,6}")) {
+                seconds = Long.parseLong(wait);
+            }
+            if (colon >= 0 && colon + 1 < record.length()) {
+                namespace = record.substring(colon + 1);
+            }
         }
         return new TokenUnavailableException(namespace, seconds);
     }
