@@ -113,7 +113,8 @@ public class McpClientAdapter extends ClientAdapter {
     /**
      * The client of an adapter. It runs on {@link IkanosHttpClientHelper}, which honors
      * {@link IkanosHttpClientHelper#NO_REDIRECTS}: a token request must not follow a redirect to
-     * another origin with its credentials (#260).
+     * another origin with its credentials (#260), and authorization discovery must not follow one
+     * away from the URLs it checked (#1220).
      */
     static Client newClient(McpClientSpec spec) {
         IkanosHttpClientHelper.ensureRegistered();
