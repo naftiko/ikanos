@@ -243,9 +243,22 @@ class RestletToolSearchParityIntegrationTest {
         assertTrue(names(lists[0]).contains("search-tools"), names(lists[0]).toString());
         assertFalse(names(lists[0]).contains("call-tool"), names(lists[0]).toString());
         assertEquals(lists[1], lists[0]);
-        called[0] = ((tools.jackson.databind.node.ObjectNode) called[0].deepCopy());
-        called[1] = ((tools.jackson.databind.node.ObjectNode) called[1].deepCopy());
-        assertEquals(called[1].path("error"), called[0].path("error"));
+        // the capability's own tool ran on both: its call to the upstream failed, as a tool error
+        // that carries no schema rejection (which would be the meta-tool's definition) and
+        // differs only by a random reference
+        for (JsonNode response : called) {
+            assertFalse(response.has("error"), response.toString());
+            assertTrue(response.path("result").path("isError").asBoolean(), response.toString());
+            assertFalse(response.toString().contains("Invalid arguments"), response.toString());
+        }
+        assertEquals(masked(called[1]), masked(called[0]));
+    }
+
+    /** A response without its {@code _meta} and the random reference of a tool error. */
+    private static String masked(JsonNode response) {
+        ObjectNode copy = (ObjectNode) response.deepCopy();
+        ((ObjectNode) copy.path("result")).remove("_meta");
+        return copy.toString().replaceAll("\\(reference: [0-9a-f-]+\\)", "(reference)");
     }
 
     @Test
