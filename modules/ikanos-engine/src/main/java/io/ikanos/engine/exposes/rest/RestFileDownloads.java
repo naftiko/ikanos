@@ -50,7 +50,10 @@ final class RestFileDownloads {
         AS_IS,
         /** The answer is now a {@code 303} to the file. */
         REDIRECTED,
-        /** The URL is outside {@code files.allowedOrigins}: send neither it nor the output. */
+        /**
+         * The URL is outside {@code files.allowedOrigins}, or cannot be read to be checked against
+         * it (a content-encoded output): send neither it nor the output.
+         */
         REFUSED
     }
 
@@ -78,6 +81,13 @@ final class RestFileDownloads {
             return Outcome.AS_IS;
         }
         if (entity.getEncodings().stream().anyMatch(e -> !Encoding.IDENTITY.equals(e))) {
+            if (allowedOrigins != null) {
+                // Its URL cannot be read, so it cannot be checked: fail closed
+                Context.getCurrentLogger().log(Level.WARNING, "REST operation '" + where
+                        + "' returned a content-encoded output, whose download URL cannot be"
+                        + " checked against files.allowedOrigins: refusing it");
+                return Outcome.REFUSED;
+            }
             warn(where, "it is content-encoded");
             return Outcome.AS_IS;
         }
