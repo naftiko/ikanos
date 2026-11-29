@@ -22,6 +22,8 @@ import io.ikanos.spec.exposes.mcp.McpServerSpec;
 import io.ikanos.spec.util.IkanosMappers;
 import io.ikanos.spec.util.VersionHelper;
 import java.net.ServerSocket;
+import java.util.Base64;
+import java.util.Map;
 import java.net.URI;
 import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
@@ -77,6 +79,33 @@ class RestletMcpServerRoundTripIntegrationTest {
                     outputParameters:
                       confirmed:
                         type: boolean
+                  confirm-twice:
+                    description: Ask twice, the second question after the first answer.
+                    steps:
+                      first:
+                        type: elicit
+                        message: First, confirm the departure?
+                        fields:
+                          confirmed:
+                            type: boolean
+                            description: Whether the departure is confirmed
+                      second:
+                        type: elicit
+                        message: Then, confirm the crew?
+                        fields:
+                          crew:
+                            type: boolean
+                            description: Whether the crew is confirmed
+                    mappings:
+                    - target: confirmed
+                      value: $.first.confirmed
+                    - target: crew
+                      value: $.second.crew
+                    outputParameters:
+                      confirmed:
+                        type: boolean
+                      crew:
+                        type: boolean
               exposes:
               - type: mcp
                 address: localhost
@@ -87,6 +116,9 @@ class RestletMcpServerRoundTripIntegrationTest {
                   confirm-departure:
                     description: Confirm a departure.
                     ref: departure.confirm-departure
+                  confirm-twice:
+                    description: Confirm a departure and its crew.
+                    ref: departure.confirm-twice
                 resources:
                   departure-note:
                     uri: shipyard://departures/note
@@ -99,7 +131,23 @@ class RestletMcpServerRoundTripIntegrationTest {
                           confirmed:
                             type: boolean
                             description: Whether the note is published
-            """.formatted(VersionHelper.getSchemaVersion());
+            %s""";
+
+    private static final String SEALING_KEY = Base64.getEncoder().encodeToString(new byte[16]);
+
+    /** The control adapter that gives the capability its sealing key, under {@code none}. */
+    private static final String KEYED = """
+              - type: control
+                address: localhost
+                port: 0
+                durability:
+                  mode: none
+                  sealingKey: "%s"
+            """.formatted(SEALING_KEY);
+
+    private static String capability(String control) {
+        return CAPABILITY.formatted(VersionHelper.getSchemaVersion(), control);
+    }
 
     private static ObjectNode arguments(String voyage) {
         return JSON.createObjectNode().put("voyageId", voyage);
@@ -107,7 +155,7 @@ class RestletMcpServerRoundTripIntegrationTest {
 
     @Test
     void anInteractiveCallShouldAskForTheSameInput() throws Exception {
-        try (Servers servers = new Servers(CAPABILITY)) {
+        try (Servers servers = new Servers(capability(""))) {
             JsonNode onRestlet = servers.restlet.call(arguments("VOY-1"), null, null, true);
             JsonNode onDefault = servers.standard.call(arguments("VOY-1"), null, null, true);
 
@@ -122,7 +170,7 @@ class RestletMcpServerRoundTripIntegrationTest {
 
     @Test
     void aRetryShouldCompleteLikeTheDefaultServerWhateverTheAnswer() throws Exception {
-        try (Servers servers = new Servers(CAPABILITY)) {
+        try (Servers servers = new Servers(capability(""))) {
             for (String answer : new String[] {ACCEPT, "{\"action\":\"decline\"}",
                     "{\"action\":\"cancel\"}", null}) {
                 JsonNode restlet = servers.restlet.retry(arguments("VOY-1"), answer, true);
@@ -133,13 +181,14 @@ class RestletMcpServerRoundTripIntegrationTest {
             JsonNode completed = servers.restlet.retry(arguments("VOY-1"), ACCEPT, true);
             assertEquals("complete", completed.path("resultType").asString(),
                     completed.toString());
-            assertTrue(completed.toString().contains("true"), completed.toString());
+            assertTrue(completed.path("structuredContent").path("confirmed").asBoolean(),
+                    completed.toString());
         }
     }
 
     @Test
     void aStateShouldNotApplyToOtherArgumentsOrToAnotherMethod() throws Exception {
-        try (Servers servers = new Servers(CAPABILITY)) {
+        try (Servers servers = new Servers(capability(""))) {
             for (Server server : new Server[] {servers.restlet, servers.standard}) {
                 String state = server.call(arguments("VOY-1"), null, null, true)
                         .path("requestState").asString();
@@ -147,16 +196,15 @@ class RestletMcpServerRoundTripIntegrationTest {
                 JsonNode otherArguments = server.call(arguments("VOY-2"), state, ACCEPT, true);
                 JsonNode otherMethod = server.read(state, ACCEPT, true);
 
-                assertEquals(-32602, otherArguments.path("code").asInt(),
-                        otherArguments.toString());
-                assertEquals(-32602, otherMethod.path("code").asInt(), otherMethod.toString());
+                assertInvalidState(otherArguments);
+                assertInvalidState(otherMethod);
             }
         }
     }
 
     @Test
     void aTamperedStateShouldBeRejectedAsOnTheDefaultServer() throws Exception {
-        try (Servers servers = new Servers(CAPABILITY)) {
+        try (Servers servers = new Servers(capability(""))) {
             JsonNode[] errors = new JsonNode[2];
             Server[] both = {servers.restlet, servers.standard};
             for (int i = 0; i < 2; i++) {
@@ -168,14 +216,14 @@ class RestletMcpServerRoundTripIntegrationTest {
             }
 
             // Restlet words its own message: the code is the same
-            assertEquals(-32602, errors[0].path("code").asInt(), errors[0].toString());
-            assertEquals(-32602, errors[1].path("code").asInt(), errors[1].toString());
+            assertInvalidState(errors[0]);
+            assertInvalidState(errors[1]);
         }
     }
 
     @Test
     void anAnswerWithoutAStateShouldBeIgnored() throws Exception {
-        try (Servers servers = new Servers(CAPABILITY)) {
+        try (Servers servers = new Servers(capability(""))) {
             JsonNode onRestlet = servers.restlet.call(arguments("VOY-1"), null, ACCEPT, true);
             JsonNode onDefault = servers.standard.call(arguments("VOY-1"), null, ACCEPT, true);
 
@@ -187,7 +235,7 @@ class RestletMcpServerRoundTripIntegrationTest {
 
     @Test
     void aClientWithoutElicitationShouldGetTheSameRequirement() throws Exception {
-        try (Servers servers = new Servers(CAPABILITY)) {
+        try (Servers servers = new Servers(capability(""))) {
             JsonNode onRestlet = servers.restlet.call(arguments("VOY-1"), null, null, false);
             JsonNode onDefault = servers.standard.call(arguments("VOY-1"), null, null, false);
 
@@ -200,7 +248,7 @@ class RestletMcpServerRoundTripIntegrationTest {
 
     @Test
     void aResourcesReadShouldAskAndCompleteLikeTheDefaultServer() throws Exception {
-        try (Servers servers = new Servers(CAPABILITY)) {
+        try (Servers servers = new Servers(capability(""))) {
             JsonNode onRestlet = servers.restlet.read(null, null, true);
             JsonNode onDefault = servers.standard.read(null, null, true);
 
@@ -218,6 +266,83 @@ class RestletMcpServerRoundTripIntegrationTest {
             assertEquals("complete", completed.path("resultType").asString(),
                     completed.toString());
             assertEquals(expected, completed);
+        }
+    }
+
+    /** The error of a state the server does not accept: invalid params, naming the state. */
+    private static void assertInvalidState(JsonNode error) {
+        assertEquals(-32602, error.path("code").asInt(), error.toString());
+        assertTrue(error.path("message").asString().contains("requestState"), error.toString());
+    }
+
+    @Test
+    void aSecondRoundShouldCarryTheFirstAnswerLikeTheDefaultServer() throws Exception {
+        try (Servers servers = new Servers(capability(""))) {
+            JsonNode[] done = new JsonNode[2];
+            Server[] both = {servers.restlet, servers.standard};
+            for (int i = 0; i < 2; i++) {
+                JsonNode first = both[i].callTool("confirm-twice", JSON.createObjectNode(), null,
+                        null);
+                assertEquals("input_required", first.path("resultType").asString(),
+                        first.toString());
+                assertTrue(first.path("inputRequests").has("steps/first"), first.toString());
+
+                JsonNode second = both[i].callTool("confirm-twice", JSON.createObjectNode(),
+                        first.path("requestState").asString(), Map.of("steps/first", ACCEPT));
+                assertEquals("input_required", second.path("resultType").asString(),
+                        second.toString());
+                assertTrue(second.path("inputRequests").has("steps/second"), second.toString());
+
+                done[i] = both[i].callTool("confirm-twice", JSON.createObjectNode(),
+                        second.path("requestState").asString(),
+                        Map.of("steps/first", ACCEPT,
+                                "steps/second", "{\"action\":\"accept\",\"content\":"
+                                        + "{\"crew\":true}}"));
+            }
+
+            assertEquals("complete", done[0].path("resultType").asString(), done[0].toString());
+            assertTrue(done[0].path("structuredContent").path("crew").asBoolean(),
+                    done[0].toString());
+            assertEquals(done[1], done[0]);
+        }
+    }
+
+    @Test
+    void aStateShouldBeOpenedByAReplicaSharingTheSealingKeyAndByNoOtherServer()
+            throws Exception {
+        String yaml = capability(KEYED);
+        String fromRestlet;
+        String fromDefault;
+        int port;
+        int standardPort;
+        // the state is scoped to the capability's spec, which names its port: a replica of the
+        // same capability is the same spec, so it takes the port of the one that sealed the state
+        try (Servers first = new Servers(yaml)) {
+            port = first.restlet.port;
+            standardPort = first.standard.port;
+            fromRestlet = first.restlet.call(arguments("VOY-1"), null, null, true)
+                    .path("requestState").asString();
+            fromDefault = first.standard.call(arguments("VOY-1"), null, null, true)
+                    .path("requestState").asString();
+        }
+        Server replica = new Server(yaml, true, port);
+        try {
+            JsonNode opened = replica.call(arguments("VOY-1"), fromRestlet, ACCEPT, true);
+
+            assertEquals("complete", opened.path("resultType").asString(), opened.toString());
+            // each server seals its own form: the Restlet one does not open the default's
+            assertInvalidState(replica.call(arguments("VOY-1"), fromDefault, ACCEPT, true));
+        } finally {
+            replica.adapter.stop();
+        }
+        Server standard = new Server(yaml, false, standardPort);
+        try {
+            assertInvalidState(standard.call(arguments("VOY-1"), fromRestlet, ACCEPT, true));
+            JsonNode reopened = standard.call(arguments("VOY-1"), fromDefault, ACCEPT, true);
+            assertEquals("complete", reopened.path("resultType").asString(),
+                    reopened.toString());
+        } finally {
+            standard.adapter.stop();
         }
     }
 
@@ -243,13 +368,21 @@ class RestletMcpServerRoundTripIntegrationTest {
 
         Servers(String yaml) throws Exception {
             restlet = new Server(yaml, true);
-            standard = new Server(yaml, false);
+            try {
+                standard = new Server(yaml, false);
+            } catch (Exception | Error e) {
+                restlet.adapter.stop();
+                throw e;
+            }
         }
 
         @Override
         public void close() throws Exception {
-            restlet.adapter.stop();
-            standard.adapter.stop();
+            try {
+                restlet.adapter.stop();
+            } finally {
+                standard.adapter.stop();
+            }
         }
     }
 
@@ -259,11 +392,20 @@ class RestletMcpServerRoundTripIntegrationTest {
         final int port;
 
         Server(String yaml, boolean onRestlet) throws Exception {
+            this(yaml, onRestlet, 0);
+        }
+
+        /** On the given port, the same spec as another replica, or on a free one when 0. */
+        Server(String yaml, boolean onRestlet, int fixedPort) throws Exception {
             IkanosSpec spec = IkanosMappers.lenientYaml().readValue(yaml, IkanosSpec.class);
             McpServerSpec serverSpec =
                     (McpServerSpec) spec.getCapability().getExposes().getFirst();
-            try (ServerSocket socket = new ServerSocket(0)) {
-                port = socket.getLocalPort();
+            if (fixedPort > 0) {
+                port = fixedPort;
+            } else {
+                try (ServerSocket socket = new ServerSocket(0)) {
+                    port = socket.getLocalPort();
+                }
             }
             serverSpec.setPort(port);
             serverSpec.setAddress("127.0.0.1");
@@ -277,6 +419,23 @@ class RestletMcpServerRoundTripIntegrationTest {
             ObjectNode params = JSON.createObjectNode().put("name", "confirm-departure");
             params.set("arguments", arguments);
             return send("tools/call", "confirm-departure", params, state, answer, elicitation);
+        }
+
+        /** A {@code tools/call} of any tool, with the answers by input key. */
+        JsonNode callTool(String tool, ObjectNode arguments, String state,
+                Map<String, String> answers) throws Exception {
+            ObjectNode params = JSON.createObjectNode().put("name", tool);
+            params.set("arguments", arguments);
+            if (state != null) {
+                params.put("requestState", state);
+            }
+            if (answers != null) {
+                ObjectNode responses = params.putObject("inputResponses");
+                for (Map.Entry<String, String> answer : answers.entrySet()) {
+                    responses.set(answer.getKey(), JSON.readTree(answer.getValue()));
+                }
+            }
+            return send("tools/call", tool, params, null, null, true);
         }
 
         /** A retry of {@code call} with the state the first call gave and the answer. */
