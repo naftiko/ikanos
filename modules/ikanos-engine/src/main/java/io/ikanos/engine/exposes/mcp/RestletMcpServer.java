@@ -19,9 +19,13 @@ import io.ikanos.engine.exposes.CallerClaims;
 import io.ikanos.engine.exposes.mcp.handler.McpCallHandler;
 import io.ikanos.engine.exposes.mcp.handler.PromptsGetHandler;
 import io.ikanos.engine.exposes.mcp.handler.PromptsListHandler;
+import io.ikanos.engine.exposes.mcp.handler.ResourcesDirectoryReadHandler;
 import io.ikanos.engine.exposes.mcp.handler.ResourcesListHandler;
 import io.ikanos.engine.exposes.mcp.handler.ResourcesReadHandler;
 import io.ikanos.engine.exposes.mcp.handler.ResourcesTemplatesListHandler;
+import io.ikanos.engine.exposes.mcp.handler.ServerDiscoverHandler;
+import io.ikanos.engine.exposes.mcp.handler.SkillsGetHandler;
+import io.ikanos.engine.exposes.mcp.handler.SkillsListHandler;
 import io.ikanos.engine.exposes.mcp.handler.ToolsCallHandler;
 import io.ikanos.engine.exposes.mcp.model.HandlerFailureResult;
 import io.ikanos.engine.exposes.mcp.model.HandlerResult;
@@ -61,6 +65,7 @@ import org.restlet.Response;
 import org.restlet.ext.mcp.McpBlocking;
 import org.restlet.ext.mcp.McpCacheHint;
 import org.restlet.ext.mcp.McpInterceptor;
+import org.restlet.ext.mcp.McpJsonResult;
 import org.restlet.ext.mcp.McpResource;
 import org.restlet.ext.mcp.McpResourceTemplate;
 import org.restlet.ext.mcp.McpServerAdapter;
@@ -78,8 +83,8 @@ import tools.jackson.databind.node.ObjectNode;
  * {@link ToolsCallHandler} as the default server, within the same span, identity, owner and
  * caller claims, after the same {@code authorization} check.
  *
- * <p>Experimental, and partial: this server serves tools, resources, resource templates, prompts
- * and MCP Apps views, in listed tool search mode. Skills, deferred tool search, tasks and stdio
+ * <p>Experimental, and partial: this server serves tools, resources, resource templates, prompts,
+ * Skills and MCP Apps views, in listed tool search mode. Deferred tool search, tasks and stdio
  * come in later steps of #838, and a capability that declares them fails to start on this server
  * until then.</p>
  */
@@ -133,8 +138,10 @@ final class RestletMcpServer {
         McpServerAdapter server = new McpServerAdapter(context);
         McpJsonMapper mapper = McpJsonDefaults.getMapper();
         server.setServerInfo(serverInfo(adapter));
-        if (adapter.getMcpServerSpec().getDescription() != null) {
-            server.setInstructions(adapter.getMcpServerSpec().getDescription());
+        // The description plus, with skills, where to find them, as server/discover gives it
+        String instructions = instructions(dispatcher);
+        if (instructions != null) {
+            server.setInstructions(instructions);
         }
         // The default server bounds neither calls in progress (the chain's limit does, in front of
         // both servers), nor the time of a call, nor the size of a message; allowedOrigins keeps
@@ -206,11 +213,86 @@ final class RestletMcpServer {
         for (String method : McpCacheHint.METHODS) {
             server.setCacheHint(method, hint);
         }
+        // Skills (SEP-2640): the three methods of the extension, answered by the default server's
+        // handlers, and its advertisement
+        SkillHandler skills = adapter.getSkillHandler();
+        if (skills != null && !skills.isEmpty()) {
+            for (String method : List.of(SkillsListHandler.METHOD_NAME,
+                    SkillsGetHandler.METHOD_NAME, ResourcesDirectoryReadHandler.METHOD_NAME)) {
+                McpCallHandler handler = dispatcher.getMethodHandler(method);
+                server.getMethods().add(McpBlocking.method(method,
+                        (ctx, params) -> McpSyncResponse.result(
+                                extension(dispatcher, handler, method, params, mapper, hint))));
+            }
+            // A skill's files are read by URI, at any depth, which only a template of the file's
+            // depth matches; none is listed as a resource, as on the default server
+            server.getResourceTemplates().addAll(skillFileTemplates(skills, read));
+            server.getExtensions().put(SkillHandler.EXTENSION_ID, Map.of("directoryRead", true));
+        }
         // MCP Apps (SEP-1865): advertised when a tool links a ui:// view, as on the default server
         if (McpAppsMetadata.anyToolDeclaresUi(adapter.getMcpServerSpec().getTools().values())) {
             server.getExtensions().put(McpAppsMetadata.EXTENSION_ID, Map.of());
         }
         return server;
+    }
+
+    /**
+     * The templates that make Restlet resolve a read of any file of a served skill: one per file
+     * depth, {@code skill://{p1}/{p2}} up to the deepest file. Restlet matches a variable to one
+     * path segment only. Every file URI is {@code skill://<name>/<path>}, so a depth below 2 has no
+     * file; the files are those snapshotted at startup, so the depths are fixed.
+     */
+    static List<McpResourceTemplate> skillFileTemplates(SkillHandler skills,
+            McpAsyncResource read) {
+        int deepest = 1;
+        for (SkillManifest skill : skills.list()) {
+            for (SkillManifest.SkillFile file : skill.files()) {
+                String path = file.uri().substring(SkillHandler.SCHEME.length());
+                deepest = Math.max(deepest, path.split("/").length);
+            }
+        }
+        List<McpResourceTemplate> templates = new ArrayList<>();
+        for (int depth = 2; depth <= deepest; depth++) {
+            StringBuilder uri = new StringBuilder(SkillHandler.SCHEME);
+            for (int segment = 1; segment <= depth; segment++) {
+                uri.append(segment > 1 ? "/" : "").append("{p").append(segment).append('}');
+            }
+            templates.add(new McpResourceTemplate(
+                    McpSchema.ResourceTemplate.builder(uri.toString(), "skill-file-" + depth)
+                            .description("A file of a skill, " + depth + " segments deep (SEP-2640)")
+                            .build(), read));
+        }
+        return templates;
+    }
+
+    /**
+     * The instructions {@code server/discover} gives on the default server: the adapter's
+     * description, plus where to find the skills.
+     */
+    static String instructions(ProtocolDispatcher dispatcher) {
+        ObjectNode body = JSON.createObjectNode().put("jsonrpc", ProtocolDispatcher.JSONRPC_VERSION)
+                .put("id", 0).put("method", ServerDiscoverHandler.METHOD_NAME);
+        body.putObject("params");
+        HandlerResult result = dispatcher.getMethodHandler(ServerDiscoverHandler.METHOD_NAME)
+                .handle(body);
+        return result instanceof HandlerSuccessResult success
+                ? success.result().path("instructions").asString(null) : null;
+    }
+
+    /**
+     * Answers a method of an extension, such as {@code skills/list}, with the Ikanos handler as
+     * {@link #call} does, its complete result carrying the adapter's cache hints, as
+     * {@code CacheDataAppender} gives it on the default server.
+     */
+    static McpJsonResult extension(ProtocolDispatcher dispatcher, McpCallHandler handler,
+            String method, Map<String, Object> params, McpJsonMapper mapper, McpCacheHint hint) {
+        HandlerResult result = handle(dispatcher, handler, method, params, mapper);
+        if (!(result instanceof HandlerSuccessResult success)) {
+            throw error(((HandlerFailureResult) result).body());
+        }
+        ObjectNode fields = success.result().deepCopy();
+        fields.remove(McpResultType.FIELD);
+        return McpJsonResult.complete(JSON.treeToValue(fields, Map.class)).withCacheHint(hint);
     }
 
     /** The adapter's cache hints, a negative {@code ttlMs} sent as 0 (SEP-2549). */
@@ -242,9 +324,6 @@ final class RestletMcpServer {
     static List<String> unserved(io.ikanos.engine.exposes.mcp.McpServerAdapter adapter) {
         McpServerSpec spec = adapter.getMcpServerSpec();
         List<String> unserved = new ArrayList<>();
-        if (!spec.getSkills().isEmpty()) {
-            unserved.add("skills");
-        }
         if (adapter.servesTasks()) {
             unserved.add("task tools");
         }
