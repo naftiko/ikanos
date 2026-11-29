@@ -809,7 +809,7 @@ class OAuth2TokenManagerTest {
     }
 
     @Test
-    void discoveryShouldPreferBasicThenPostWhenNoMethodIsDeclared() {
+    void discoveryShouldPreferBasicWhenNoMethodIsDeclared() {
         OAuth2TokenManager manager = discovered(spec(null), new AtomicInteger(),
                 found(List.of(), List.of("client_secret_post", "client_secret_basic"), List.of()));
 
@@ -817,11 +817,16 @@ class OAuth2TokenManagerTest {
 
         assertNull(endpoint.form(0).getFirst("client_id"), "Basic is preferred when listed");
         assertNotNull(endpoint.requests.get(0).getChallengeResponse());
+    }
 
+    @Test
+    void discoveryShouldFallBackToPostWhenBasicIsNotListed() {
         OAuth2TokenManager post = discovered(spec(null), new AtomicInteger(),
                 found(List.of(), List.of("client_secret_post"), List.of()));
+
         post.token(CallerKey.SERVICE);
-        assertEquals("crm client", endpoint.form(1).getFirstValue("client_id"));
+
+        assertEquals("crm client", endpoint.form(0).getFirstValue("client_id"));
     }
 
     @Test

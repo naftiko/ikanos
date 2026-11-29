@@ -138,7 +138,7 @@ public class McpClientAdapter extends ClientAdapter {
             // No tokenEndpoint: found through the server's Protected Resource Metadata (#1220)
             TokenEndpointDiscovery discovery =
                     oauth2.getTokenEndpoint() == null || oauth2.getTokenEndpoint().isBlank()
-                            ? new McpAuthorizationDiscovery(client, endpoint, resource) : null;
+                            ? new McpAuthorizationDiscovery(client, endpoint) : null;
             tokens = new OAuth2TokenManager(spec.getNamespace(), oauth2,
                     capability != null ? capability.getBindings() : null, resource, client,
                     discovery);

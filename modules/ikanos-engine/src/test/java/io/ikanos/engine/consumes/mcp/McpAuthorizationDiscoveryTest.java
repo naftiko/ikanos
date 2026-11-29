@@ -49,6 +49,7 @@ class McpAuthorizationDiscoveryTest {
     private final List<String> requested = new ArrayList<>();
     private String challenge =
             "Bearer realm=\"mcp\", resource_metadata=\"" + PRM_AT_PATH + "\"";
+    private final List<Boolean> noRedirects = new ArrayList<>();
     private Status endpointStatus = Status.CLIENT_ERROR_UNAUTHORIZED;
 
     private final Restlet client = new Restlet() {
@@ -56,6 +57,8 @@ class McpAuthorizationDiscoveryTest {
         public void handle(Request request, Response response) {
             String url = request.getResourceRef().toString();
             requested.add(request.getMethod() + " " + url);
+            noRedirects.add(Boolean.TRUE.equals(request.getAttributes()
+                    .get(io.ikanos.engine.consumes.http.IkanosHttpClientHelper.NO_REDIRECTS)));
             if (url.equals(ENDPOINT)) {
                 response.setStatus(endpointStatus);
                 if (challenge != null) {
@@ -74,7 +77,7 @@ class McpAuthorizationDiscoveryTest {
     };
 
     private McpAuthorizationDiscovery discovery() {
-        return new McpAuthorizationDiscovery(client, ENDPOINT, "https://mcp.example.com/mcp");
+        return new McpAuthorizationDiscovery(client, ENDPOINT);
     }
 
     private void serveEverything() {
@@ -147,19 +150,46 @@ class McpAuthorizationDiscoveryTest {
     }
 
     @Test
-    void discoverShouldRefuseAnInsecureMetadataUrlOrTokenEndpoint() {
+    void discoverShouldRefuseAnInsecureMetadataUrl() {
         serveEverything();
         challenge = "Bearer resource_metadata=\"http://mcp.example.com/prm\"";
-        DiscoveryException url = assertThrows(DiscoveryException.class,
-                () -> discovery().discover());
-        assertTrue(url.getMessage().contains("https://"), url.getMessage());
 
-        challenge = "Bearer resource_metadata=\"" + PRM_AT_PATH + "\"";
+        DiscoveryException e = assertThrows(DiscoveryException.class, () -> discovery().discover());
+
+        assertTrue(e.getMessage().contains("https://"), e.getMessage());
+    }
+
+    @Test
+    void discoverShouldRefuseAnInsecureTokenEndpoint() {
+        serveEverything();
         documents.put(AS_METADATA, documents.get(AS_METADATA).replace(
                 "https://idp.example.com/tenant1/token", "http://idp.example.com/token"));
-        DiscoveryException endpoint = assertThrows(DiscoveryException.class,
-                () -> discovery().discover());
-        assertTrue(endpoint.getMessage().contains("token endpoint"), endpoint.getMessage());
+
+        DiscoveryException e = assertThrows(DiscoveryException.class, () -> discovery().discover());
+
+        assertTrue(e.getMessage().contains("token endpoint"), e.getMessage());
+    }
+
+    @Test
+    void discoverShouldAskTheClientNotToFollowRedirects() {
+        serveEverything();
+
+        discovery().discover();
+
+        assertTrue(noRedirects.size() >= 3 && noRedirects.stream().allMatch(Boolean::booleanValue),
+                "The probe and each metadata request: " + noRedirects);
+    }
+
+    @Test
+    void discoverShouldCompareTheMetadataWithTheEndpointNotADeclaredResource() {
+        serveEverything();
+        documents.put(PRM_AT_PATH, documents.get(PRM_AT_PATH).replace(
+                "\"resource\":\"https://mcp.example.com/mcp\"",
+                "\"resource\":\"https://declared.example.com/api\""));
+
+        DiscoveryException e = assertThrows(DiscoveryException.class, () -> discovery().discover());
+
+        assertTrue(e.getMessage().contains("another resource"), e.getMessage());
     }
 
     @Test
