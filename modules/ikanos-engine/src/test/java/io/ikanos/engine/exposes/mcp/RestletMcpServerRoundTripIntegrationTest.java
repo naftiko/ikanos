@@ -147,7 +147,7 @@ class RestletMcpServerRoundTripIntegrationTest {
                   sealingKey: "%s"
             """.formatted(SEALING_KEY);
 
-    private static String capability(String control) {
+    static String capability(String control) {
         return CAPABILITY.formatted(VersionHelper.getSchemaVersion(), control);
     }
 

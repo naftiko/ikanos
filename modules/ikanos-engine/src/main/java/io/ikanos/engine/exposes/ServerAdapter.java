@@ -192,7 +192,7 @@ public abstract class ServerAdapter extends Adapter {
     }
 
     /** The spec's maxRequestsInProgress, or {@value #DEFAULT_REQUESTS_IN_PROGRESS_PER_CPU} per CPU. */
-    int maxRequestsInProgress() {
+    protected int maxRequestsInProgress() {
         Integer configured = getSpec().getMaxRequestsInProgress();
         return configured != null ? configured
                 : DEFAULT_REQUESTS_IN_PROGRESS_PER_CPU * Runtime.getRuntime().availableProcessors();

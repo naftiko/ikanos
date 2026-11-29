@@ -16,6 +16,7 @@ package io.ikanos.engine.exposes.mcp;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import io.ikanos.spec.IkanosSpec;
@@ -49,6 +50,46 @@ class RestletMcpServerStdioIntegrationTest {
     private static final String VERSION = ProtocolDispatcher.MCP_PROTOCOL_VERSION;
     private static final String CAPABILITY =
             "src/test/resources/mcp/mcp-untyped-input-capability.yaml";
+
+    /** A flow that runs as a task under the {@code memory} durability mode. */
+    private static final String TASKS_CAPABILITY = """
+            ikanos: "%s"
+            info:
+              display: "Departure clearance"
+              description: "Tasks over stdio"
+            capability:
+              aggregates:
+              - namespace: departure
+                flows:
+                  clear-for-departure:
+                    description: Clear a voyage for departure.
+                    semantics:
+                      interaction:
+                        mode: task
+                    inputParameters:
+                      voyageId:
+                        type: string
+                        description: Voyage to clear
+                    outputParameters:
+                      status:
+                        type: string
+                        value: cleared
+              exposes:
+              - type: mcp
+                address: localhost
+                port: 0
+                namespace: shipyard-ops
+                description: Shipyard operations.
+                tools:
+                  clear-for-departure:
+                    description: Clear a voyage for departure.
+                    ref: departure.clear-for-departure
+              - type: control
+                address: localhost
+                port: 0
+                durability:
+                  mode: memory
+            """.formatted(io.ikanos.spec.util.VersionHelper.getSchemaVersion());
 
     @Test
     void serverDiscoverShouldNameTheNamespaceAndAdvertiseTools() throws Exception {
@@ -111,13 +152,21 @@ class RestletMcpServerStdioIntegrationTest {
     @Test
     void aNotificationShouldGetNoAnswer() throws Exception {
         try (Session restlet = new Session(true)) {
-            restlet.send("{\"jsonrpc\":\"2.0\",\"method\":\"notifications/initialized\"}");
+            for (String notification : new String[] {
+                    "{\"jsonrpc\":\"2.0\",\"method\":\"notifications/initialized\"}",
+                    "{\"jsonrpc\":\"2.0\",\"method\":\"notifications/initialized\",\"params\":"
+                            + "{\"_meta\":{\"io.modelcontextprotocol/protocolVersion\":\"" + VERSION
+                            + "\"}}}"}) {
+                restlet.send(notification);
+            }
 
             // the next answer is the one of the next request: nothing came before it
             JsonNode answer = restlet.request("tools/list", JSON.createObjectNode());
 
             assertEquals(1, answer.path("id").asInt(), answer.toString());
             assertTrue(answer.has("result"), answer.toString());
+            // and none follows it
+            assertNull(restlet.lines.poll(500, TimeUnit.MILLISECONDS));
         }
     }
 
@@ -154,6 +203,58 @@ class RestletMcpServerStdioIntegrationTest {
         }
     }
 
+    @Test
+    void anInputRequiredRoundShouldBeAskedAndAnsweredOverStdio() throws Exception {
+        String yaml = RestletMcpServerRoundTripIntegrationTest.capability("");
+        try (Session restlet = new Session(true, yaml); Session standard = new Session(false, yaml)) {
+            ObjectNode arguments = JSON.createObjectNode().put("voyageId", "VOY-1");
+            ObjectNode elicitation = JSON.createObjectNode();
+            elicitation.putObject("elicitation");
+
+            JsonNode asked = restlet.result("tools/call", call("confirm-departure",
+                    arguments.deepCopy()), elicitation);
+            JsonNode askedByDefault = standard.result("tools/call", call("confirm-departure",
+                    arguments.deepCopy()), elicitation);
+
+            assertEquals("input_required", asked.path("resultType").asString(), asked.toString());
+            assertEquals(askedByDefault.path("inputRequests"), asked.path("inputRequests"));
+
+            ObjectNode retry = call("confirm-departure", arguments.deepCopy());
+            retry.put("requestState", asked.path("requestState").asString());
+            retry.putObject("inputResponses").set("steps/confirm", JSON.readTree(
+                    "{\"action\":\"accept\",\"content\":{\"confirmed\":true}}"));
+            JsonNode done = restlet.result("tools/call", retry, elicitation);
+
+            assertEquals("complete", done.path("resultType").asString(), done.toString());
+            assertTrue(done.toString().contains("true"), done.toString());
+        }
+    }
+
+    @Test
+    void aTaskShouldBeStartedAndReadOverStdio() throws Exception {
+        try (Session restlet = new Session(true, TASKS_CAPABILITY)) {
+            ObjectNode tasks = JSON.createObjectNode();
+            tasks.putObject("extensions").putObject("io.modelcontextprotocol/tasks");
+
+            JsonNode created = restlet.result("tools/call", call("clear-for-departure",
+                    JSON.createObjectNode().put("voyageId", "VOY-1")), tasks);
+
+            assertEquals("task", created.path("resultType").asString(), created.toString());
+            String taskId = created.path("taskId").asString();
+            JsonNode task = null;
+            for (int i = 0; i < 100; i++) {
+                task = restlet.result("tasks/get", JSON.createObjectNode().put("taskId", taskId),
+                        tasks);
+                if (!"working".equals(task.path("status").asString())) {
+                    break;
+                }
+                Thread.sleep(20);
+            }
+            assertEquals("completed", task.path("status").asString(), task.toString());
+            assertTrue(task.path("result").toString().contains("cleared"), task.toString());
+        }
+    }
+
     private static ObjectNode call(String tool, ObjectNode arguments) {
         ObjectNode params = JSON.createObjectNode().put("name", tool);
         params.set("arguments", arguments);
@@ -164,14 +265,18 @@ class RestletMcpServerStdioIntegrationTest {
     private static final class Session implements AutoCloseable {
         private final McpServerAdapter adapter;
         private final Pipe toServer = new Pipe();
-        private final BlockingQueue<String> lines = new LinkedBlockingQueue<>();
+        final BlockingQueue<String> lines = new LinkedBlockingQueue<>();
         private final Thread reader;
         private int ids;
 
         Session(boolean onRestlet) throws Exception {
+            this(onRestlet, null);
+        }
+
+        Session(boolean onRestlet, String yaml) throws Exception {
             Pipe serverOutput = new Pipe();
-            IkanosSpec spec = IkanosMappers.lenientYaml()
-                    .readValue(Files.readString(Path.of(CAPABILITY)), IkanosSpec.class);
+            IkanosSpec spec = IkanosMappers.lenientYaml().readValue(
+                    yaml != null ? yaml : Files.readString(Path.of(CAPABILITY)), IkanosSpec.class);
             ((McpServerSpec) spec.getCapability().getExposes().getFirst()).setTransport("stdio");
             adapter = RestletMcpServerIntegrationTest.build(spec, onRestlet);
             adapter.useStdioStreams(toServer.input(), serverOutput.output());
@@ -202,9 +307,15 @@ class RestletMcpServerStdioIntegrationTest {
 
         /** A request and the response to it, whole. */
         JsonNode request(String method, ObjectNode params) throws Exception {
+            return request(method, params, JSON.createObjectNode());
+        }
+
+        /** A request from a client with these capabilities, and the response to it, whole. */
+        JsonNode request(String method, ObjectNode params, ObjectNode capabilities)
+                throws Exception {
             ObjectNode meta = params.putObject("_meta");
             meta.put("io.modelcontextprotocol/protocolVersion", VERSION);
-            meta.putObject("io.modelcontextprotocol/clientCapabilities");
+            meta.set("io.modelcontextprotocol/clientCapabilities", capabilities);
             ObjectNode request = JSON.createObjectNode().put("jsonrpc", "2.0").put("id", ++ids)
                     .put("method", method);
             request.set("params", params);
@@ -214,7 +325,13 @@ class RestletMcpServerStdioIntegrationTest {
 
         /** The result of a request, or its error, without {@code _meta}. */
         JsonNode result(String method, ObjectNode params) throws Exception {
-            JsonNode response = request(method, params);
+            return result(method, params, JSON.createObjectNode());
+        }
+
+        /** As {@link #result(String, ObjectNode)}, for a client with these capabilities. */
+        JsonNode result(String method, ObjectNode params, ObjectNode capabilities)
+                throws Exception {
+            JsonNode response = request(method, params, capabilities);
             if (response.has("error")) {
                 return response.path("error");
             }
