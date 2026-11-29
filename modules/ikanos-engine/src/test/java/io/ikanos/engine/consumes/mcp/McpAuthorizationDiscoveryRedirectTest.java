@@ -16,18 +16,14 @@ package io.ikanos.engine.consumes.mcp;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import java.net.InetSocketAddress;
-import java.util.List;
 import java.util.concurrent.atomic.AtomicInteger;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.restlet.Client;
-import org.restlet.Context;
-import org.restlet.data.Protocol;
 import com.sun.net.httpserver.HttpServer;
-import io.ikanos.engine.consumes.http.HttpClientAdapter;
-import io.ikanos.engine.consumes.http.IkanosHttpClientHelper;
 import io.ikanos.engine.consumes.oauth2.TokenEndpointDiscovery.DiscoveryException;
+import io.ikanos.spec.consumes.mcp.McpClientSpec;
 
 /**
  * Discovery with the client an MCP adapter really builds: a redirect of the metadata URL is not
@@ -37,6 +33,7 @@ class McpAuthorizationDiscoveryRedirectTest {
 
     private final AtomicInteger followed = new AtomicInteger();
     private HttpServer server;
+    private Client client;
 
     @BeforeEach
     void start() throws Exception {
@@ -65,15 +62,16 @@ class McpAuthorizationDiscoveryRedirectTest {
     }
 
     @AfterEach
-    void stop() {
+    void stop() throws Exception {
+        if (client != null) {
+            client.stop();
+        }
         server.stop(0);
     }
 
     @Test
     void aRedirectedMetadataUrlShouldNotBeFollowed() {
-        IkanosHttpClientHelper.ensureRegistered();
-        Client client = new Client(new Context(), List.of(Protocol.HTTP),
-                HttpClientAdapter.HTTP_CLIENT_HELPER_CLASS_NAME);
+        client = McpClientAdapter.newClient(new McpClientSpec());
         String endpoint = "http://localhost:" + server.getAddress().getPort() + "/mcp";
 
         assertThrows(DiscoveryException.class,
