@@ -132,8 +132,6 @@ final class RestletMcpServer {
      * @param dispatcher the dispatcher whose handlers, requirements and tracing the tools reuse
      * @param context the Restlet context of the server
      * @return Restlet's adapter, to start before the server and stop after it
-     * @throws IllegalArgumentException when the capability declares what this server does not
-     *         serve yet
      */
     static McpServerAdapter create(io.ikanos.engine.exposes.mcp.McpServerAdapter adapter,
             ProtocolDispatcher dispatcher, Context context) {
@@ -161,13 +159,14 @@ final class RestletMcpServer {
         // answers tools/list itself, so the tag filter is a tool filter there
         ToolSearchCatalog catalog = adapter.getToolSearchCatalog();
         server.getInterceptors().add(requestContext(catalog));
-        server.getToolFilters().add(toolFilter(catalog, adapter.getToolTags()));
+        server.getToolFilters().add(toolFilter(servesDeferred(catalog) ? catalog : null,
+                adapter.getToolTags()));
         server.getToolFilters().add(appOnlyFilter(appOnlyTools(adapter)));
         McpCallHandler calls = dispatcher.getMethodHandler(ToolsCallHandler.METHOD_NAME);
         // The meta-tools of deferred tool search come first, as tools/list writes them, and are
         // listed only to a request in that mode (see toolFilter); the handler answers their calls
         List<io.modelcontextprotocol.spec.McpSchema.Tool> registered = new ArrayList<>();
-        if (catalog != null) {
+        if (servesDeferred(catalog)) {
             registered.addAll(catalog.metaTools());
         }
         registered.addAll(adapter.getTools());
@@ -587,6 +586,17 @@ final class RestletMcpServer {
             }
             return chain.proceed(message, context);
         };
+    }
+
+    /**
+     * Whether a request can be in deferred mode, which is when the meta-tools exist. Without it
+     * the catalog keeps the listed mode, and a tool of the capability may be named like a
+     * meta-tool: the catalog only warns of that, so neither the registration nor the filter may
+     * take the name from the tool.
+     */
+    static boolean servesDeferred(ToolSearchCatalog catalog) {
+        return catalog != null && (catalog.defaultMode() == ToolSearchMode.DEFERRED
+                || catalog.isClientSelectable() && catalog.isAvailable());
     }
 
     /**

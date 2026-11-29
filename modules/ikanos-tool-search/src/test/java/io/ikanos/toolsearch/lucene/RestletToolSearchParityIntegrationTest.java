@@ -18,6 +18,13 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
+import io.ikanos.spec.IkanosSpec;
+import io.ikanos.spec.exposes.mcp.McpServerSpec;
+import io.ikanos.spec.exposes.mcp.McpToolSearchSpec;
+import io.ikanos.spec.util.IkanosMappers;
+import java.io.File;
+import java.nio.file.Files;
+import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.List;
 import org.junit.jupiter.api.AfterAll;
@@ -187,6 +194,58 @@ class RestletToolSearchParityIntegrationTest {
         assertEquals(search[1], search[0]);
         assertEquals(-32602, call[0].path("code").asInt(), call[0].toString());
         assertEquals(call[1], call[0]);
+    }
+
+    @Test
+    void aCapabilityDeclaringDeferredModeShouldBeDeferredWithoutTheParameter() throws Exception {
+        for (String query : new String[] {null, "toolSearch=listed"}) {
+            JsonNode[] lists = new JsonNode[2];
+            boolean[] kinds = {true, false};
+            for (int i = 0; i < 2; i++) {
+                IkanosSpec spec = IkanosMappers.lenientYaml()
+                        .readValue(new File(CATALOG), IkanosSpec.class);
+                McpToolSearchSpec toolSearch = new McpToolSearchSpec();
+                toolSearch.setMode("deferred");
+                ((McpServerSpec) spec.getCapability().getExposes().getFirst())
+                        .setToolSearch(toolSearch);
+                try (McpTestServer server = McpTestServer.start(spec, kinds[i])) {
+                    lists[i] = McpTestServer.tools(server.listTools(query));
+                }
+            }
+
+            assertEquals(lists[1], lists[0], String.valueOf(query));
+            if (query == null) {
+                assertEquals("search-tools", lists[0].get(0).path("name").asString());
+            } else {
+                assertEquals(40, lists[0].size());
+            }
+        }
+    }
+
+    @Test
+    void aToolNamedLikeAMetaToolShouldKeepItsNameWithoutDeferredSearch() throws Exception {
+        JsonNode[] lists = new JsonNode[2];
+        JsonNode[] called = new JsonNode[2];
+        boolean[] kinds = {true, false};
+        for (int i = 0; i < 2; i++) {
+            // the catalog warns and stays listed: the capability's tool is its own
+            String yaml = Files.readString(Path.of(CATALOG)).replace("      get-incident:\n",
+                    "      search-tools:\n");
+            IkanosSpec spec = IkanosMappers.lenientYaml().readValue(yaml, IkanosSpec.class);
+            try (McpTestServer server = McpTestServer.start(spec, kinds[i])) {
+                lists[i] = McpTestServer.tools(server.listTools("toolSearch=deferred"));
+                called[i] = server.callToolResponse(null, "search-tools",
+                        JSON.createObjectNode().put("incident-id", "INC-1"));
+            }
+        }
+
+        assertEquals(40, lists[0].size());
+        assertTrue(names(lists[0]).contains("search-tools"), names(lists[0]).toString());
+        assertFalse(names(lists[0]).contains("call-tool"), names(lists[0]).toString());
+        assertEquals(lists[1], lists[0]);
+        called[0] = ((tools.jackson.databind.node.ObjectNode) called[0].deepCopy());
+        called[1] = ((tools.jackson.databind.node.ObjectNode) called[1].deepCopy());
+        assertEquals(called[1].path("error"), called[0].path("error"));
     }
 
     @Test

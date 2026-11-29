@@ -70,9 +70,15 @@ final class McpTestServer implements AutoCloseable {
         }
         serverSpec.setPort(port);
         serverSpec.setAddress("127.0.0.1");
+        McpServerAdapter adapter = adapterOf(new Capability(spec), onRestlet);
+        adapter.start();
+        return new McpTestServer(adapter, "http://127.0.0.1:" + port + "/");
+    }
+
+    /** The MCP adapter of a capability, built on the Restlet MCP server or the default one. */
+    static McpServerAdapter adapterOf(Capability capability, boolean onRestlet) {
         // The property is read when the adapter is built, so it is set only around that
         String previous = System.getProperty(McpServerAdapter.SERVER_PROPERTY);
-        McpServerAdapter adapter;
         try {
             if (onRestlet) {
                 System.setProperty(McpServerAdapter.SERVER_PROPERTY,
@@ -80,7 +86,7 @@ final class McpTestServer implements AutoCloseable {
             } else {
                 System.clearProperty(McpServerAdapter.SERVER_PROPERTY);
             }
-            adapter = adapterOf(new Capability(spec));
+            return adapterOf(capability);
         } finally {
             if (previous == null) {
                 System.clearProperty(McpServerAdapter.SERVER_PROPERTY);
@@ -88,8 +94,6 @@ final class McpTestServer implements AutoCloseable {
                 System.setProperty(McpServerAdapter.SERVER_PROPERTY, previous);
             }
         }
-        adapter.start();
-        return new McpTestServer(adapter, "http://127.0.0.1:" + port + "/");
     }
 
     static McpServerAdapter adapterOf(Capability capability) {
