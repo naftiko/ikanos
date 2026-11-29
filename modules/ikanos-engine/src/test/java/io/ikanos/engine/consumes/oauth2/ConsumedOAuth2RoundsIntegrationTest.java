@@ -130,6 +130,20 @@ class ConsumedOAuth2RoundsIntegrationTest {
                                 confirmed:
                                   type: boolean
                                   description: Whether the note is kept
+                        later:
+                          uri: crm://notes/later
+                          description: Confirm, then publish a note.
+                          steps:
+                            confirm:
+                              type: elicit
+                              message: Publish the note?
+                              fields:
+                                confirmed:
+                                  type: boolean
+                                  description: Whether the note is published
+                            publish:
+                              type: call
+                              call: crm.publish-note
                     - type: rest
                       address: localhost
                       port: %d
@@ -150,6 +164,21 @@ class ConsumedOAuth2RoundsIntegrationTest {
                                     confirmed:
                                       type: boolean
                                       description: Whether the note is kept
+                        - path: /notes/later
+                          operations:
+                            - method: POST
+                              name: publish-later
+                              steps:
+                                confirm:
+                                  type: elicit
+                                  message: Publish the note?
+                                  fields:
+                                    confirmed:
+                                      type: boolean
+                                      description: Whether the note is published
+                                publish:
+                                  type: call
+                                  call: crm.publish-note
                     - type: control
                       address: localhost
                       port: 0
@@ -215,5 +244,78 @@ class ConsumedOAuth2RoundsIntegrationTest {
         try (ServerSocket socket = new ServerSocket(0)) {
             return socket.getLocalPort();
         }
+    }
+
+    private static final String ACCEPT = "{\"steps/confirm\":{\"action\":\"accept\","
+            + "\"content\":{\"confirmed\":true}}}";
+
+    private McpServerAdapter mcp() {
+        for (ServerAdapter adapter : capability.getServerAdapters()) {
+            if (adapter instanceof McpServerAdapter found) {
+                return found;
+            }
+        }
+        throw new IllegalStateException("No MCP adapter");
+    }
+
+    private JsonNode read(String uri, String requestState) throws Exception {
+        ObjectNode request = IkanosMappers.json().createObjectNode();
+        request.put("jsonrpc", "2.0");
+        request.put("id", 1);
+        request.put("method", "resources/read");
+        ObjectNode params = request.putObject("params");
+        params.put("uri", uri);
+        if (requestState != null) {
+            params.put("requestState", requestState);
+            params.set("inputResponses", IkanosMappers.json().readTree(ACCEPT));
+        }
+        ObjectNode meta = params.putObject("_meta");
+        meta.put("io.modelcontextprotocol/protocolVersion",
+                ProtocolDispatcher.MCP_PROTOCOL_VERSION);
+        meta.putObject("io.modelcontextprotocol/clientCapabilities").putObject("elicitation");
+        return new ProtocolDispatcher(mcp()).dispatch(request).responseBody();
+    }
+
+    @Test
+    void mcpResourceShouldReportTheMissingTokenInALaterRoundAndOnItsRetry() throws Exception {
+        JsonNode asked = read("crm://notes/later", null).path("result");
+        assertEquals("input_required", asked.path("resultType").asString(), asked.toString());
+        String state = asked.path("requestState").asString();
+
+        for (int attempt = 0; attempt < 2; attempt++) {
+            JsonNode response = read("crm://notes/later", state);
+            assertEquals(-32603, response.path("error").path("code").asInt(),
+                    "attempt " + attempt + ": " + response);
+            String message = response.path("error").path("message").asString();
+            assertTrue(message.contains("Could not get an access token for 'crm'"), message);
+        }
+        assertEquals(0, apiCalls.get());
+    }
+
+    private HttpResponse<String> post(String path, String body) throws Exception {
+        return HttpClient.newHttpClient().send(HttpRequest
+                .newBuilder(URI.create("http://localhost:" + restPort + path))
+                .POST(HttpRequest.BodyPublishers.ofString(body))
+                .header("Content-Type", "application/json").build(),
+                HttpResponse.BodyHandlers.ofString());
+    }
+
+    @Test
+    void restOperationShouldAnswer503InALaterRoundThenGoneOnItsRetry() throws Exception {
+        HttpResponse<String> asked = post("/notes/later", "{}");
+        assertEquals(202, asked.statusCode(), asked.body());
+        String location = URI.create(asked.headers().firstValue("Location").orElseThrow())
+                .getPath();
+        String answer = "{\"inputResponses\":" + ACCEPT + "}";
+
+        HttpResponse<String> failed = post(location, answer);
+        assertEquals(503, failed.statusCode(), failed.body());
+        assertTrue(failed.headers().firstValue("Retry-After").isPresent(),
+                failed.headers().map().toString());
+
+        HttpResponse<String> retried = post(location, answer);
+        assertEquals(410, retried.statusCode(), "A failed round is not replayed as a 503: "
+                + retried.body());
+        assertEquals(0, apiCalls.get());
     }
 }

@@ -31,6 +31,7 @@ import io.ikanos.durable.Interpreter;
 import io.ikanos.durable.NodePath;
 import io.ikanos.durable.core.JournaledRunner;
 import io.ikanos.durable.store.ExecutionStatus;
+import io.ikanos.engine.consumes.oauth2.TokenUnavailableException;
 import io.ikanos.engine.execution.DurableScope;
 import io.ikanos.engine.execution.ExecutionInputs;
 import io.ikanos.engine.execution.InputRequiredException;
@@ -138,6 +139,12 @@ public final class InputRounds {
                 return ExecutionInputs.with(input.answers(), input.latest(), input.latestRound(),
                         input.carried(), () -> DurableScope.with(runner, executionId, stop, work));
             } catch (IllegalArgumentException e) {
+                // A missing consumed oauth2 token (#260) is not invalid params
+                TokenUnavailableException unavailable = TokenUnavailableException.find(e);
+                if (unavailable != null) {
+                    throw new ActionFailedException(new Failure(
+                            TokenUnavailableException.FAILURE_CLASS, unavailable.toRecord()), e);
+                }
                 throw new ActionFailedException(new Failure(INVALID_PARAMS, e.getMessage()), e);
             } catch (InputRequiredException e) {
                 ObjectNode asked = MAPPER.createObjectNode();

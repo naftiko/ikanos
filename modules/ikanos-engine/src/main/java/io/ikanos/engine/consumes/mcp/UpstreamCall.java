@@ -134,7 +134,7 @@ final class UpstreamCall {
                 // Recorded under its own class (#260): the run answers it as a missing token,
                 // 503 or an error result, not as an upstream failure
                 throw new ActionFailedException(new Failure(TokenUnavailableException.FAILURE_CLASS,
-                        String.valueOf(e.getRetryAfterSeconds())), e);
+                        e.toRecord()), e);
             }
         }).orElseThrow();
         if (result instanceof ExecutionResult.Completed completed) {
@@ -145,8 +145,7 @@ final class UpstreamCall {
         }
         Failure failure = ((ExecutionResult.Failed) result).failure();
         if (TokenUnavailableException.FAILURE_CLASS.equals(failure.errorClass())) {
-            throw TokenUnavailableException.fromRecord(
-                    adapter.getMcpClientSpec().getNamespace(), failure.message());
+            throw TokenUnavailableException.fromRecord(failure.message());
         }
         throw new McpClientException(failure.message());
     }

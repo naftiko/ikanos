@@ -204,6 +204,10 @@ public final class InlineRounds {
             throw raised.get();
         }
         Failure failure = ((ExecutionResult.Failed) result).failure();
+        if (TokenUnavailableException.FAILURE_CLASS.equals(failure.errorClass())) {
+            // Read back from the journal, such as when a later round is retried (#260)
+            throw TokenUnavailableException.fromRecord(failure.message());
+        }
         if (InputRounds.INVALID_PARAMS.equals(failure.errorClass())) {
             throw new IllegalArgumentException(failure.message());
         }

@@ -429,10 +429,6 @@ public class ResourceRestlet extends Restlet {
         tools.jackson.databind.node.ObjectNode outcome =
                 MAPPER.createObjectNode();
         outcome.put("status", scratch.getStatus() != null ? scratch.getStatus().getCode() : 200);
-        if (scratch.getRetryAfter() != null) {
-            // A 503 for a missing consumed oauth2 token (#260) keeps its wait
-            outcome.put("retryAfterMillis", scratch.getRetryAfter().getTime());
-        }
         Representation entity = scratch.getEntity();
         if (entity != null && entity.isAvailable()) {
             MediaType type = entity.getMediaType();
@@ -635,6 +631,11 @@ public class ResourceRestlet extends Restlet {
         // A consumed oauth2 adapter could not get an access token (#260): the API was never
         // called, so it is an outage to retry later, not an upstream failure
         TokenUnavailableException unavailable = TokenUnavailableException.find(cause);
+        if (unavailable != null && IN_ROUND.get()) {
+            // Inside a round, a 503 would be journaled as the operation's result and replayed
+            // to every retry: fail the round instead, and RestInputRequests answers the 503
+            throw unavailable;
+        }
         if (unavailable != null) {
             String reference = ErrorReference.record(Level.WARNING, logContext, unavailable);
             response.setStatus(Status.SERVER_ERROR_SERVICE_UNAVAILABLE);
