@@ -20,6 +20,7 @@ import org.restlet.Restlet;
 import org.restlet.data.MediaType;
 import org.restlet.data.Status;
 import io.ikanos.Capability;
+import io.ikanos.engine.consumes.oauth2.OAuth2Retry;
 import io.ikanos.engine.aggregates.AggregateFlow;
 import io.ikanos.engine.aggregates.FlowResult;
 import io.ikanos.engine.consumes.ClientAdapter;
@@ -900,7 +901,10 @@ public class ResourceRestlet extends Restlet {
                         setIdentityHeaders(clientRequest, forwardSpec, caller);
 
                         // Send the request to the target endpoint
-                        httpAdapter.getHttpClient().handle(clientRequest, clientResponse);
+                        // With oauth2, a 401 renews the token and sends the request once
+                        // more, unless its body is streamed from the caller (#1218)
+                        OAuth2Retry.handle(httpAdapter.getHttpClient(), clientRequest,
+                                clientResponse, httpAdapter.getTokenManager());
                         int forwardedStatus = clientResponse.getStatus().getCode();
                         if (ConsumedResult.noResponseReceived(forwardedStatus)) {
                             clientResponse.release();
