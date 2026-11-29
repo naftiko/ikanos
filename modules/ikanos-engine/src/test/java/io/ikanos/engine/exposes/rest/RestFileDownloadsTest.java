@@ -49,11 +49,17 @@ class RestFileDownloadsTest {
     }
 
     @Test
-    void contentEncodedOutputShouldBeRefusedWithAnAllowlist() {
+    void contentEncodedOutputShouldBeRefusedWithAnAllowlistAndReleased() {
+        Response response = encodedAnswer();
+        Representation entity = response.getEntity();
+
         RestFileDownloads.Outcome outcome = RestFileDownloads.apply(download(), "GET /exports",
-                encodedAnswer(), ALLOWED, true);
+                response, ALLOWED, true);
 
         assertThat(outcome).isEqualTo(RestFileDownloads.Outcome.REFUSED);
+        assertThat(entity.isAvailable())
+                .as("A refused body is released, so its connection goes back to the pool")
+                .isFalse();
     }
 
     @Test

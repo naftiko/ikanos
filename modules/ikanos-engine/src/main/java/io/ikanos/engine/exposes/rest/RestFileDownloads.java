@@ -86,6 +86,9 @@ final class RestFileDownloads {
                 Context.getCurrentLogger().log(Level.WARNING, "REST operation '" + where
                         + "' returned a content-encoded output, whose download URL cannot be"
                         + " checked against files.allowedOrigins: refusing it");
+                // Nothing will read it, and the refusal replaces it: release it, so the client
+                // connection goes back to its pool
+                entity.release();
                 return Outcome.REFUSED;
             }
             warn(where, "it is content-encoded");
