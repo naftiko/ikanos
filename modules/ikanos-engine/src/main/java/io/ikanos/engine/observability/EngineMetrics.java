@@ -50,6 +50,7 @@ public class EngineMetrics {
     private final DoubleHistogram toolSearchDuration;
     private final LongCounter toolSearchCalls;
     private final LongCounter oauth2TokenRequests;
+    private final LongCounter oauth2RetriesOn401;
 
     EngineMetrics(Meter meter, boolean enabled) {
         this.enabled = enabled;
@@ -113,6 +114,11 @@ public class EngineMetrics {
                 .setDescription("Access token requests of consumed oauth2 adapters, by outcome: "
                         + "ok, error, or backoff (refused at once after a recent failure)")
                 .build();
+
+        this.oauth2RetriesOn401 = meter.counterBuilder("ikanos.oauth2.token.retries_on_401")
+                .setDescription("Calls of consumed oauth2 adapters sent once more with a renewed "
+                        + "token after the API answered 401")
+                .build();
     }
 
     /**
@@ -128,6 +134,19 @@ public class EngineMetrics {
                 .put(nonNullStringKey(TelemetryBootstrap.ATTR_NAMESPACE), nonNull(namespace))
                 .put(stringKey("ikanos.oauth2.grant"), nonNull(grant))
                 .put(stringKey("ikanos.oauth2.outcome"), nonNull(outcome))
+                .build()));
+    }
+
+    /**
+     * Record that a call of a consumed {@code oauth2} adapter was sent once more with a renewed
+     * token after a {@code 401} (#1218).
+     *
+     * @param namespace the consumed adapter's namespace
+     */
+    public void recordOAuth2RetryOn401(String namespace) {
+        if (!enabled) return;
+        oauth2RetriesOn401.add(1, nonNull(Attributes.builder()
+                .put(nonNullStringKey(TelemetryBootstrap.ATTR_NAMESPACE), nonNull(namespace))
                 .build()));
     }
 

@@ -954,6 +954,9 @@ class McpClientAdapterTest {
         final List<Request> requests = new ArrayList<>();
         final List<String> bodies = new ArrayList<>();
         volatile int tokenStatus = 200;
+        /** A token the MCP server refuses with 401, such as a revoked one; null for none. */
+        volatile String revoked;
+        int tokens;
 
         OAuth2StubClient() {
             super(Protocol.HTTP);
@@ -970,9 +973,16 @@ class McpClientAdapterTest {
             if (request.getResourceRef().getPath().endsWith("/token")) {
                 response.setStatus(Status.valueOf(tokenStatus));
                 if (tokenStatus == 200) {
-                    response.setEntity("{\"access_token\":\"mcp-token\",\"token_type\":"
+                    tokens++;
+                    String token = tokens == 1 ? "mcp-token" : "mcp-token-" + tokens;
+                    response.setEntity("{\"access_token\":\"" + token + "\",\"token_type\":"
                             + "\"Bearer\",\"expires_in\":3600}", MediaType.APPLICATION_JSON);
                 }
+                return;
+            }
+            if (revoked != null && request.getChallengeResponse() != null
+                    && revoked.equals(request.getChallengeResponse().getRawValue())) {
+                response.setStatus(Status.CLIENT_ERROR_UNAUTHORIZED);
                 return;
             }
             response.setStatus(Status.SUCCESS_OK);
@@ -1059,5 +1069,17 @@ class McpClientAdapterTest {
         TokenUnavailableException unavailable = TokenUnavailableException.find(e);
         assertNotNull(unavailable, e.toString());
         assertEquals("billing", unavailable.getNamespace());
+    }
+
+    @Test
+    void mcpRequestShouldRenewARefusedTokenAndRetryOnce() throws Exception {
+        OAuth2StubClient client = new OAuth2StubClient();
+        client.revoked = "mcp-token";
+
+        oauth2Adapter(client, "verify").start();
+
+        // token, tools/list refused, token renewed, tools/list again
+        assertEquals(4, client.requests.size());
+        assertEquals("mcp-token-2", client.requests.get(3).getChallengeResponse().getRawValue());
     }
 }

@@ -30,6 +30,7 @@ import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
 import tools.jackson.databind.node.ObjectNode;
 import javax.annotation.Nonnull;
+import io.ikanos.engine.consumes.oauth2.OAuth2Retry;
 import io.ikanos.engine.consumes.http.ConsumedAuthentication;
 import io.ikanos.engine.consumes.oauth2.OAuth2TokenManager;
 import io.ikanos.engine.util.BoundedReader;
@@ -169,7 +170,9 @@ public class McpStreamableHttpTransport {
                 request, endpoint, templates);
         OtelRestletBridge.injectContext(request);
 
-        Response response = client.handle(request);
+        Response response = new Response(request);
+        // With oauth2, a 401 renews the token and sends the request once more (#1218)
+        OAuth2Retry.handle(client, request, response, withCredential ? tokens : null);
         return unwrap(method, id, response);
     }
 
