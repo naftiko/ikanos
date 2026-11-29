@@ -303,6 +303,34 @@ class RestletMcpServerIntegrationTest {
         assertListingsMatch(RESOURCES, "tools/list");
     }
 
+    /**
+     * Restlet keeps a filtered {@code tools/list} private, and the tag filter is always there, so
+     * a public adapter's tool list is private on this server: the safer answer, as the list
+     * depends on the URL. Its other listings stay public, as on the default server.
+     */
+    @Test
+    void toolsListShouldStayPrivateOnAPublicAdapter() throws Exception {
+        String yaml = Files.readString(Path.of(CAPABILITY)).replace("    namespace: untyped-mcp\n",
+                "    namespace: untyped-mcp\n    ttlMs: 60000\n    cacheScope: public\n");
+        McpServerAdapter onRestlet = startText(yaml, true);
+        McpServerAdapter onDefault = startText(yaml, false);
+        try {
+            JsonNode tools = result(onRestlet, "tools/list", JSON.createObjectNode(), null);
+            JsonNode discover = result(onRestlet, "server/discover", JSON.createObjectNode(),
+                    null);
+
+            assertEquals("public", result(onDefault, "tools/list", JSON.createObjectNode(), null)
+                    .path("cacheScope").asString());
+            assertEquals("private", tools.path("cacheScope").asString(), "tools/list: " + tools);
+            assertEquals(60000, tools.path("ttlMs").asInt());
+            assertEquals("public", discover.path("cacheScope").asString(),
+                    "server/discover: " + discover);
+        } finally {
+            onRestlet.stop();
+            onDefault.stop();
+        }
+    }
+
     @Test
     void promptsGetShouldMatchTheDefaultServer() throws Exception {
         McpServerAdapter onRestlet = start(RESOURCES, true);
