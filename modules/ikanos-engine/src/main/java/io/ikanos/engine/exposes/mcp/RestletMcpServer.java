@@ -59,6 +59,7 @@ import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.Callable;
 import javax.crypto.Mac;
 import javax.crypto.SecretKey;
 import javax.crypto.spec.SecretKeySpec;
@@ -293,6 +294,15 @@ final class RestletMcpServer {
     }
 
     /**
+     * Runs {@code work} with the request of the call current, as in a tool: Restlet calls a task
+     * store outside the scope it gives a tool, so the request, which names the caller that owns
+     * the task, would be missing, and every task would be read as the anonymous caller's.
+     */
+    static <T> T asCaller(McpRequestContext context, Callable<T> work) throws Exception {
+        return context.withRestletLocals(work);
+    }
+
+    /**
      * The store Restlet's {@code tasks/*} methods read and write, answered by the handlers of the
      * default server, so a task is the same task, owned by the same principal, whichever server
      * runs it. An unknown task, or one of another principal, is empty or {@code false}, which
@@ -306,8 +316,8 @@ final class RestletMcpServer {
             @Override
             @SuppressWarnings("unchecked")
             public Mono<McpTask> get(String taskId, McpRequestContext context) {
-                return Mono.fromCallable(() -> handle(dispatcher, gets,
-                        TasksGetHandler.METHOD_NAME, Map.of("taskId", taskId), mapper))
+                return Mono.fromCallable(() -> asCaller(context, () -> handle(dispatcher, gets,
+                        TasksGetHandler.METHOD_NAME, Map.of("taskId", taskId), mapper)))
                         .flatMap(result -> {
                             if (!(result instanceof HandlerSuccessResult success)) {
                                 return Mono.empty();
@@ -325,16 +335,16 @@ final class RestletMcpServer {
                 Map<String, Object> params = new java.util.LinkedHashMap<>();
                 params.put("taskId", taskId);
                 params.put("inputResponses", responses);
-                return Mono.fromCallable(() -> handle(dispatcher, updates,
-                        TasksUpdateHandler.METHOD_NAME, params, mapper)
+                return Mono.fromCallable(() -> asCaller(context, () -> handle(dispatcher,
+                        updates, TasksUpdateHandler.METHOD_NAME, params, mapper))
                         instanceof HandlerSuccessResult);
             }
 
             @Override
             public Mono<Boolean> cancel(String taskId, McpRequestContext context) {
-                return Mono.fromCallable(() -> handle(dispatcher, cancels,
-                        TasksCancelHandler.METHOD_NAME, Map.of("taskId", taskId), mapper)
-                        instanceof HandlerSuccessResult);
+                return Mono.fromCallable(() -> asCaller(context, () -> handle(dispatcher,
+                        cancels, TasksCancelHandler.METHOD_NAME, Map.of("taskId", taskId),
+                        mapper)) instanceof HandlerSuccessResult);
             }
         };
     }
@@ -379,11 +389,9 @@ final class RestletMcpServer {
 
     /**
      * What the capability declares that this server does not serve yet, empty when it serves it
-     * all. A task tool is served synchronously when the capability keeps no executions, as on the
-     * default server, so only a durable one counts.
+     * all: deferred tool search is all that is left.
      */
     static List<String> unserved(io.ikanos.engine.exposes.mcp.McpServerAdapter adapter) {
-        McpServerSpec spec = adapter.getMcpServerSpec();
         List<String> unserved = new ArrayList<>();
         if (adapter.getToolSearchCatalog() != null
                 && adapter.getToolSearchCatalog().defaultMode() == ToolSearchMode.DEFERRED) {
