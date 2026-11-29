@@ -3739,7 +3739,7 @@
             "binary"
           ],
           "default": "json",
-          "description": "The raw format of the response from the consumed API. It is used to determine how to parse the response and extract the output parameters. Delimited formats: csv (comma), tsv (tab), psv (pipe). Use `binary` to buffer the raw bytes without UTF-8 decoding (images, audio, PDFs, archives) and propagate the upstream Content-Type. Default value is json."
+          "description": "The raw format of the response from the consumed API. It is used to determine how to parse the response and extract the output parameters. Delimited formats: csv (comma), tsv (tab), psv (pipe). Use `binary` to pass the raw bytes through without UTF-8 decoding (images, audio, PDFs, archives) and propagate the upstream Content-Type: a REST operation streams them on, and MCP returns them inline or as a download link. Default value is json."
         },
         "outputMediaType": {
           "type": "string",
