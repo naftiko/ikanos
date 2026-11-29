@@ -1,0 +1,144 @@
+ikanos: "1.0.0-beta11"
+
+# Consumed OAuth2 (#1221): the adapter gets, shares and renews its own access token.
+# The "API" is Keycloak's userinfo endpoint, which answers 200 only to a valid access token
+# and names the token's subject, so each tool proves the token it sent. The credentials are
+# written by prepare.sh into consumed-oauth2.yaml (never committed).
+capability:
+  binds:
+  - namespace: "kc-env"
+    description: "Credentials of the Keycloak clients, written by prepare.sh."
+    location: "file:///app/shared/consumed-oauth2.yaml"
+    keys:
+      KC_SECRET: "client-secret"
+      KC_JWT_KEY: "jwt-private-key"
+      KC_REFRESH_TOKEN: "refresh-token"
+  consumes:
+  - namespace: kc-basic
+    type: http
+    baseUri: "http://localhost:8180/realms/e2e-test/protocol/openid-connect"
+    authentication:
+      type: oauth2
+      grant: clientCredentials
+      tokenEndpoint: "http://localhost:8180/realms/e2e-test/protocol/openid-connect/token"
+      clientId: "ikanos-e2e"
+      clientAuthentication: clientSecretBasic
+      clientSecret: "{{KC_SECRET}}"
+      scopes: [ "openid" ]
+    resources:
+      userinfo:
+        path: "/userinfo"
+        operations:
+          get-userinfo:
+            method: GET
+  - namespace: kc-post
+    type: http
+    baseUri: "http://localhost:8180/realms/e2e-test/protocol/openid-connect"
+    authentication:
+      type: oauth2
+      grant: clientCredentials
+      tokenEndpoint: "http://localhost:8180/realms/e2e-test/protocol/openid-connect/token"
+      clientId: "ikanos-e2e"
+      clientAuthentication: clientSecretPost
+      clientSecret: "{{KC_SECRET}}"
+      scopes: [ "openid" ]
+    resources:
+      userinfo:
+        path: "/userinfo"
+        operations:
+          get-userinfo:
+            method: GET
+  - namespace: kc-jwt
+    type: http
+    baseUri: "http://localhost:8180/realms/e2e-test/protocol/openid-connect"
+    authentication:
+      type: oauth2
+      grant: clientCredentials
+      tokenEndpoint: "http://localhost:8180/realms/e2e-test/protocol/openid-connect/token"
+      clientId: "ikanos-e2e-jwt"
+      clientAuthentication: privateKeyJwt
+      privateKey: "{{KC_JWT_KEY}}"
+      signingAlgorithm: RS256
+      scopes: [ "openid" ]
+    resources:
+      userinfo:
+        path: "/userinfo"
+        operations:
+          get-userinfo:
+            method: GET
+  - namespace: kc-refresh
+    type: http
+    baseUri: "http://localhost:8180/realms/e2e-test/protocol/openid-connect"
+    authentication:
+      type: oauth2
+      grant: refreshToken
+      tokenEndpoint: "http://localhost:8180/realms/e2e-test/protocol/openid-connect/token"
+      clientId: "ikanos-e2e-refresh"
+      clientAuthentication: clientSecretBasic
+      clientSecret: "{{KC_SECRET}}"
+      refreshToken: "{{KC_REFRESH_TOKEN}}"
+    resources:
+      userinfo:
+        path: "/userinfo"
+        operations:
+          get-userinfo:
+            method: GET
+  # An MCP server behind Protected Resource Metadata: no tokenEndpoint, found by discovery
+  - namespace: upstream-mcp
+    type: mcp
+    endpoint: "http://localhost:3004"
+    authentication:
+      type: oauth2
+      grant: clientCredentials
+      clientId: "ikanos-e2e-mcp"
+      clientSecret: "{{KC_SECRET}}"
+    tools:
+      list-ships:
+        description: "List ships through the upstream MCP server."
+        hints: { readOnly: true }
+  exposes:
+  - type: mcp
+    address: "0.0.0.0"
+    port: 3003
+    namespace: consumed-oauth2-tools
+    description: "Tools that call APIs through consumed OAuth2 adapters"
+    tools:
+      whoami-basic:
+        description: "Who the clientSecretBasic adapter's token is"
+        call: kc-basic.get-userinfo
+        outputParameters:
+        - type: object
+          properties:
+            sub:
+              type: string
+              mapping: "$.sub"
+      whoami-post:
+        description: "Who the clientSecretPost adapter's token is"
+        call: kc-post.get-userinfo
+        outputParameters:
+        - type: object
+          properties:
+            sub:
+              type: string
+              mapping: "$.sub"
+      whoami-jwt:
+        description: "Who the privateKeyJwt adapter's token is"
+        call: kc-jwt.get-userinfo
+        outputParameters:
+        - type: object
+          properties:
+            sub:
+              type: string
+              mapping: "$.sub"
+      whoami-refresh:
+        description: "Who the refreshToken adapter's token is"
+        call: kc-refresh.get-userinfo
+        outputParameters:
+        - type: object
+          properties:
+            sub:
+              type: string
+              mapping: "$.sub"
+      list-ships-upstream:
+        description: "Ships listed by an upstream MCP server that needs a token"
+        call: upstream-mcp.list-ships

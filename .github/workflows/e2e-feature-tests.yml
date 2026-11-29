@@ -183,6 +183,13 @@ jobs:
             CAPABILITY_FILE="$FEATURE_DIR/capability.yml"
             echo ""
 
+            # ── Prepare the feature, when it needs more than a capability ─────
+            # prepare.sh registers what the feature needs in Keycloak and writes the
+            # credentials the capability's binds read, before ikanos resolves them
+            if [ -f "$FEATURE_DIR/prepare.sh" ]; then
+              bash "$FEATURE_DIR/prepare.sh" || { TOTAL_FAILED=$((TOTAL_FAILED + 1)); continue; }
+            fi
+
             # ── Start ikanos for this feature ──────────────────────────────────
             start_ikanos "$CAPABILITY_FILE"
 
