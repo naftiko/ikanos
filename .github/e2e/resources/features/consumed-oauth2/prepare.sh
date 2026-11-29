@@ -24,14 +24,16 @@ set -euo pipefail
 KC="http://localhost:8180"
 REALM="e2e-test"
 WORK="$(mktemp -d)"
+# A failing step says which one, and never leaves the upstream MCP server container behind
 trap 'rm -rf "$WORK"' EXIT
+trap 'echo "prepare.sh failed at line $LINENO: $BASH_COMMAND" >&2; docker rm -f ikanos-e2e-rs > /dev/null 2>&1 || true' ERR
 
-ADMIN_TOKEN=$(curl -sf \
+ADMIN_TOKEN=$(curl -sSf \
   -d "grant_type=password" -d "client_id=admin-cli" -d "username=admin" -d "password=admin" \
   "$KC/realms/master/protocol/openid-connect/token" | jq -r '.access_token')
 
 create_client() {
-  curl -sf -o /dev/null -X POST "$KC/admin/realms/$REALM/clients" \
+  curl -sSf -o /dev/null -X POST "$KC/admin/realms/$REALM/clients" \
     -H "Authorization: Bearer $ADMIN_TOKEN" -H "Content-Type: application/json" -d "$1"
 }
 
@@ -51,7 +53,7 @@ create_client "$(jq -n --arg secret "$KC_CLIENT_SECRET" '{
   clientId: "ikanos-e2e-refresh", enabled: true, publicClient: false, secret: $secret,
   serviceAccountsEnabled: true, standardFlowEnabled: false, directAccessGrantsEnabled: false,
   attributes: { "client_credentials.use_refresh_token": "true" } }')"
-REFRESH_TOKEN=$(curl -sf -u "ikanos-e2e-refresh:${KC_CLIENT_SECRET}" \
+REFRESH_TOKEN=$(curl -sSf -u "ikanos-e2e-refresh:${KC_CLIENT_SECRET}" \
   -d "grant_type=client_credentials" -d "scope=openid" \
   "$KC/realms/$REALM/protocol/openid-connect/token" | jq -r '.refresh_token')
 if [ -z "$REFRESH_TOKEN" ] || [ "$REFRESH_TOKEN" = "null" ]; then
@@ -69,8 +71,8 @@ create_client "$(jq -n --arg secret "$KC_CLIENT_SECRET" '{
 
 # ── Credentials for the capability's binds ──────────────────────────────────────────────────
 {
-  echo "client-secret: ${KC_CLIENT_SECRET}"
-  echo "refresh-token: ${REFRESH_TOKEN}"
+  echo "client-secret: \"${KC_CLIENT_SECRET}\""
+  echo "refresh-token: \"${REFRESH_TOKEN}\""
   echo "jwt-private-key: |"
   sed 's/^/  /' "$WORK/key.pem"
 } > "${SECRETS_DIR}/consumed-oauth2.yaml"
@@ -94,4 +96,5 @@ for _ in $(seq 1 30); do
 done
 echo "  upstream MCP server did not answer 401 on :3004"
 docker logs ikanos-e2e-rs || true
+docker rm -f ikanos-e2e-rs > /dev/null 2>&1 || true
 exit 1
