@@ -329,6 +329,9 @@ public final class RestInputRequests {
                 return;
             }
             accepted(response, handle, InputRequests.of(e));
+        } catch (TokenUnavailableException e) {
+            // Under none, a retry replays the operation from the start: 503, never gone (#260)
+            noToken(restlet, response, e);
         } catch (RuntimeException e) {
             throw e;
         } catch (Exception e) {

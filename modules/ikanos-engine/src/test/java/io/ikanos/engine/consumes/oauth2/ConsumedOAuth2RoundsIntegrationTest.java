@@ -60,6 +60,7 @@ class ConsumedOAuth2RoundsIntegrationTest {
     private int upstreamPort;
     private int restPort;
     private Capability capability;
+    private String yaml;
 
     @BeforeEach
     void start() throws Exception {
@@ -187,7 +188,20 @@ class ConsumedOAuth2RoundsIntegrationTest {
                         sealingKey: "%s"
                 """.formatted(VersionHelper.getSchemaVersion(), upstreamPort, upstreamPort,
                 restPort, SEALING_KEY);
+        this.yaml = yaml;
         capability = new Capability(IkanosMappers.yaml().readValue(yaml, IkanosSpec.class));
+        capability.start();
+    }
+
+    /** The capability of {@link #start()}, but no durability: answers replay from the start. */
+    private void restartWithoutDurability() throws Exception {
+        capability.stop();
+        int control = yaml.lastIndexOf('\n', yaml.indexOf("- type: control"));
+        String none = yaml.substring(0, control + 1);
+        restPort = freePort();
+        none = none.replaceFirst("port: [0-9]+(\\s+namespace: crm-rest)",
+                "port: " + restPort + "$1");
+        capability = new Capability(IkanosMappers.yaml().readValue(none, IkanosSpec.class));
         capability.start();
     }
 
@@ -316,6 +330,25 @@ class ConsumedOAuth2RoundsIntegrationTest {
         HttpResponse<String> retried = post(location, answer);
         assertEquals(410, retried.statusCode(), "A failed round is not replayed as a 503: "
                 + retried.body());
+        assertEquals(0, apiCalls.get());
+    }
+
+    @Test
+    void restOperationWithoutDurabilityShouldAnswer503InALaterRoundAndOnItsRetry()
+            throws Exception {
+        restartWithoutDurability();
+        HttpResponse<String> asked = post("/notes/later", "{}");
+        assertEquals(202, asked.statusCode(), asked.body());
+        String location = URI.create(asked.headers().firstValue("Location").orElseThrow())
+                .getPath();
+        String answer = "{\"inputResponses\":" + ACCEPT + "}";
+
+        for (int attempt = 0; attempt < 2; attempt++) {
+            HttpResponse<String> failed = post(location, answer);
+            assertEquals(503, failed.statusCode(), "attempt " + attempt + ": " + failed.body());
+            assertTrue(failed.headers().firstValue("Retry-After").isPresent(),
+                    failed.headers().map().toString());
+        }
         assertEquals(0, apiCalls.get());
     }
 }
