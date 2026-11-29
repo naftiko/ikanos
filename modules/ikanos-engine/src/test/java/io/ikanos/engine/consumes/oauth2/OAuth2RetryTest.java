@@ -104,7 +104,7 @@ class OAuth2RetryTest {
         Request request = request(tokens);
         Response response = new Response(request);
 
-        OAuth2Retry.handle(api, request, response, tokens);
+        response = OAuth2Retry.handle(api, request, response, tokens);
 
         assertEquals(Status.SUCCESS_OK, response.getStatus());
         assertEquals("ok", response.getEntity().getText());
@@ -119,7 +119,7 @@ class OAuth2RetryTest {
         Request request = request(tokens);
         Response response = new Response(request);
 
-        OAuth2Retry.handle(api, request, response, tokens);
+        response = OAuth2Retry.handle(api, request, response, tokens);
 
         assertEquals(Status.CLIENT_ERROR_UNAUTHORIZED, response.getStatus());
         assertEquals(List.of("tok-1", "tok-2"), api.tokens, "Retried once, not more");
@@ -133,7 +133,7 @@ class OAuth2RetryTest {
         Request request = request(tokens);
         Response response = new Response(request);
 
-        OAuth2Retry.handle(api, request, response, tokens);
+        response = OAuth2Retry.handle(api, request, response, tokens);
 
         assertEquals(Status.CLIENT_ERROR_FORBIDDEN, response.getStatus());
         assertEquals(1, api.tokens.size());
@@ -149,7 +149,7 @@ class OAuth2RetryTest {
                 MediaType.APPLICATION_OCTET_STREAM));
         Response response = new Response(request);
 
-        OAuth2Retry.handle(api, request, response, tokens);
+        response = OAuth2Retry.handle(api, request, response, tokens);
 
         assertEquals(Status.CLIENT_ERROR_UNAUTHORIZED, response.getStatus());
         assertEquals(1, api.tokens.size());
@@ -184,7 +184,7 @@ class OAuth2RetryTest {
                     Request request = request(tokens);
                     // Every call starts with tok-1 unless the renewal already happened
                     Response response = new Response(request);
-                    OAuth2Retry.handle(api, request, response, tokens);
+                    response = OAuth2Retry.handle(api, request, response, tokens);
                     return response.getStatus();
                 }));
             }

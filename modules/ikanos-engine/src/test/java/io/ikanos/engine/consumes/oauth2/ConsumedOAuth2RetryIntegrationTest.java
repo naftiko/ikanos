@@ -14,6 +14,8 @@
 package io.ikanos.engine.consumes.oauth2;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import java.net.ServerSocket;
 import java.net.URI;
 import java.net.http.HttpClient;
@@ -32,6 +34,7 @@ import org.restlet.Component;
 import org.restlet.Request;
 import org.restlet.Response;
 import org.restlet.Restlet;
+import org.restlet.data.CacheDirective;
 import org.restlet.data.MediaType;
 import org.restlet.data.Protocol;
 import org.restlet.data.Status;
@@ -52,6 +55,7 @@ class ConsumedOAuth2RetryIntegrationTest {
     private final AtomicInteger tokenRequests = new AtomicInteger();
     private final Set<String> revoked = ConcurrentHashMap.newKeySet();
     private final List<String> apiTokens = new CopyOnWriteArrayList<>();
+    private final List<String> apiBodies = new CopyOnWriteArrayList<>();
 
     private Component upstream;
     private int upstreamPort;
@@ -85,10 +89,19 @@ class ConsumedOAuth2RetryIntegrationTest {
                         String token = authorization == null ? ""
                                 : authorization.substring("Bearer ".length());
                         apiTokens.add(token);
+                        if (request.getEntity() != null && request.getEntity().isAvailable()) {
+                            try {
+                                apiBodies.add(request.getEntity().getText());
+                            } catch (java.io.IOException e) {
+                                apiBodies.add("unreadable");
+                            }
+                        }
                         if (revoked.contains(token) || revoked.contains("*")) {
                             response.setStatus(Status.CLIENT_ERROR_UNAUTHORIZED);
+                            response.getCacheDirectives().add(CacheDirective.noStore());
                             return;
                         }
+                        response.getCacheDirectives().add(CacheDirective.maxAge(60));
                         response.setEntity("{\"ok\":true}", MediaType.APPLICATION_JSON);
                     }
                 });
@@ -112,6 +125,9 @@ class ConsumedOAuth2RetryIntegrationTest {
                             - method: "GET"
                               name: "list-items"
                               call: "crm.list-items"
+                            - method: "POST"
+                              name: "create-item"
+                              call: "crm.create-item"
                         - path: "/raw/{{path}}"
                           forward:
                             targetNamespace: "crm"
@@ -131,6 +147,12 @@ class ConsumedOAuth2RetryIntegrationTest {
                           operations:
                             list-items:
                               method: "GET"
+                            create-item:
+                              method: "POST"
+                              body:
+                                type: "json"
+                                data:
+                                  note: "kept for the retry"
                 """.formatted(VersionHelper.getSchemaVersion(), restPort, upstreamPort,
                 upstreamPort);
         capability = new Capability(IkanosMappers.lenientYaml().readValue(yaml, IkanosSpec.class));
@@ -193,6 +215,33 @@ class ConsumedOAuth2RetryIntegrationTest {
 
         assertEquals(502, response.statusCode(), response.body());
         assertEquals(List.of("tok-1"), apiTokens);
+    }
+
+    @Test
+    void declaredCallShouldSendTheSameBodyAgainOnItsRetry() throws Exception {
+        revoked.add("tok-1");
+
+        HttpResponse<String> response = send(at("/items")
+                .POST(HttpRequest.BodyPublishers.ofString("{}"))
+                .header("Content-Type", "application/json"));
+
+        assertEquals(200, response.statusCode(), response.body());
+        assertEquals(List.of("tok-1", "tok-2"), apiTokens);
+        assertEquals(2, apiBodies.size(), apiBodies.toString());
+        assertEquals(apiBodies.get(0), apiBodies.get(1), "The retry sends the same body");
+        assertTrue(apiBodies.get(1).contains("kept for the retry"), apiBodies.get(1));
+    }
+
+    @Test
+    void forwardModeShouldRelayOnlyTheHeadersOfTheRetriedAnswer() throws Exception {
+        revoked.add("tok-1");
+
+        HttpResponse<String> response = send(at("/raw/items").GET());
+
+        assertEquals(200, response.statusCode(), response.body());
+        String cacheControl = String.join(",", response.headers().allValues("Cache-Control"));
+        assertFalse(cacheControl.contains("no-store"),
+                "Nothing of the refused 401 reaches the caller: " + cacheControl);
     }
 
     private static int freePort() throws Exception {

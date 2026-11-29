@@ -13,12 +13,15 @@
  */
 package io.ikanos.engine.consumes.oauth2;
 
+import java.io.IOException;
+import java.io.InputStream;
 import org.restlet.Request;
 import org.restlet.Response;
 import org.restlet.Restlet;
 import org.restlet.data.ChallengeResponse;
 import org.restlet.data.ChallengeScheme;
 import org.restlet.data.Status;
+import org.restlet.representation.ByteArrayRepresentation;
 import org.restlet.representation.Representation;
 import io.ikanos.engine.observability.TelemetryBootstrap;
 
@@ -43,28 +46,68 @@ public final class OAuth2Retry {
 
     /**
      * Sends {@code request} through {@code client} into {@code response}, retrying once after a
-     * {@code 401} when {@code tokens} is not {@code null}.
+     * {@code 401} when {@code tokens} is not {@code null}. The retry goes into a new response,
+     * so nothing of the refused answer (a header the client appends, such as
+     * {@code Cache-Control} or {@code Vary}) reaches the caller.
      *
      * @param client   the adapter's client
      * @param request  the request, already carrying the manager's bearer token
-     * @param response the response to fill
+     * @param response the response to fill first
      * @param tokens   the adapter's token manager, or {@code null} for another credential
+     * @return the response to read: {@code response}, or the retry's
      * @throws TokenUnavailableException when the token cannot be renewed
      */
-    public static void handle(Restlet client, Request request, Response response,
+    public static Response handle(Restlet client, Request request, Response response,
             OAuth2TokenManager tokens) {
         // Decided before sending: a streamed body reads as unavailable once it was sent
         boolean replayable = tokens != null && canReplay(request);
+        // And the body is copied before sending: the client releases what it sent
+        Representation original = request.getEntity();
+        byte[] body = replayable ? snapshot(original) : null;
+        if (replayable && body == null && original != null && original.isAvailable()
+                && original.getSize() != 0) {
+            replayable = false;
+        }
         client.handle(request, response);
         if (!replayable || !isRejected(response)) {
-            return;
+            return response;
         }
         String failed = request.getChallengeResponse().getRawValue();
         String renewed = tokens.renew(CallerKey.SERVICE, failed);
         TelemetryBootstrap.get().getMetrics().recordOAuth2RetryOn401(tokens.getNamespace());
+        if (response.getEntity() != null) {
+            response.getEntity().release();
+        }
         attach(request, renewed);
-        reset(response);
-        client.handle(request, response);
+        if (body != null) {
+            request.setEntity(copy(original, body));
+        }
+        Response retry = new Response(request);
+        client.handle(request, retry);
+        return retry;
+    }
+
+    /** The bytes of a body that can be read again, or {@code null} for none or unreadable. */
+    private static byte[] snapshot(Representation entity) {
+        if (entity == null || !entity.isAvailable() || entity.getSize() == 0) {
+            return null;
+        }
+        try (InputStream in = entity.getStream()) {
+            return in == null ? null : in.readAllBytes();
+        } catch (IOException e) {
+            return null;
+        }
+    }
+
+    /** A new body with {@code bytes} and the metadata of {@code original}. */
+    private static Representation copy(Representation original, byte[] bytes) {
+        ByteArrayRepresentation copy =
+                new ByteArrayRepresentation(bytes, original.getMediaType());
+        copy.setCharacterSet(original.getCharacterSet());
+        copy.setLanguages(original.getLanguages());
+        copy.setEncodings(original.getEncodings());
+        copy.setDisposition(original.getDisposition());
+        return copy;
     }
 
     /** Puts {@code token} on {@code request} as {@code Authorization: Bearer}. */
@@ -94,18 +137,5 @@ public final class OAuth2Retry {
         // A forwarded GET carries the caller's empty, transient entity: nothing to read twice
         return entity == null || !entity.isAvailable() || entity.getSize() == 0
                 || !entity.isTransient();
-    }
-
-    /** Clears what the refused answer left in {@code response}, so the retry fills it anew. */
-    private static void reset(Response response) {
-        if (response.getEntity() != null) {
-            response.getEntity().release();
-        }
-        response.setEntity(null);
-        response.setStatus(Status.SUCCESS_OK);
-        response.getHeaders().clear();
-        response.getChallengeRequests().clear();
-        response.getCookieSettings().clear();
-        response.setLocationRef((String) null);
     }
 }

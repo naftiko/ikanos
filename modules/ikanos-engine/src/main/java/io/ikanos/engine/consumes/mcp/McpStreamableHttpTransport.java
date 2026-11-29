@@ -170,9 +170,9 @@ public class McpStreamableHttpTransport {
                 request, endpoint, templates);
         OtelRestletBridge.injectContext(request);
 
-        Response response = new Response(request);
         // With oauth2, a 401 renews the token and sends the request once more (#1218)
-        OAuth2Retry.handle(client, request, response, withCredential ? tokens : null);
+        Response response = OAuth2Retry.handle(client, request, new Response(request),
+                withCredential ? tokens : null);
         return unwrap(method, id, response);
     }
 

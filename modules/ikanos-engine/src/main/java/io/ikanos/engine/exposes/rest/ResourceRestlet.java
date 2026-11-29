@@ -888,7 +888,7 @@ public class ResourceRestlet extends Restlet {
                                 normalizedPath, baseRef, resolvedRef, query));
 
                         // Set any authentication needed on the client request
-                        Response clientResponse = new Response(clientRequest);
+                        Response firstResponse = new Response(clientRequest);
                         // The caller's credential is forwarded only when Authorization is a
                         // trusted header: when the target declares no authentication,
                         // ConsumedAuthentication copies the inbound challenge response (#1010)
@@ -903,8 +903,9 @@ public class ResourceRestlet extends Restlet {
                         // Send the request to the target endpoint
                         // With oauth2, a 401 renews the token and sends the request once
                         // more, unless its body is streamed from the caller (#1218)
-                        OAuth2Retry.handle(httpAdapter.getHttpClient(), clientRequest,
-                                clientResponse, httpAdapter.getTokenManager());
+                        Response clientResponse = OAuth2Retry.handle(
+                                httpAdapter.getHttpClient(), clientRequest, firstResponse,
+                                httpAdapter.getTokenManager());
                         int forwardedStatus = clientResponse.getStatus().getCode();
                         if (ConsumedResult.noResponseReceived(forwardedStatus)) {
                             clientResponse.release();
