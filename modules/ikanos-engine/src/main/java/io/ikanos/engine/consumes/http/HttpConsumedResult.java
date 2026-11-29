@@ -355,6 +355,8 @@ public class HttpConsumedResult implements ConsumedResult, RestletBackedResult {
         // Fail fast when the upstream advertises a size beyond the cap, before anything is sent
         long advertised = advertisedSize(entity);
         if (advertised > maxBytes) {
+            // Nothing will read it: release it, so the client connection goes back to its pool
+            entity.release();
             throw new BinarySizeExceededException(advertised, maxBytes);
         }
         InputStream in = entity.getStream();
