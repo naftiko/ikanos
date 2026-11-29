@@ -45,6 +45,7 @@ import org.restlet.data.MediaType;
 import org.restlet.data.Status;
 import org.restlet.representation.Representation;
 import org.restlet.representation.StringRepresentation;
+import io.ikanos.engine.LogCapture;
 import io.ikanos.spec.consumes.http.ConsumedOAuth2AuthenticationSpec;
 import com.nimbusds.jose.JWSAlgorithm;
 import com.nimbusds.jose.crypto.ECDSAVerifier;
@@ -592,5 +593,85 @@ class OAuth2TokenManagerTest {
 
         assertEquals(0, endpoint.requests.size());
         assertFalse(e.getCause().getMessage().contains("PRIVATE KEY"), e.getCause().getMessage());
+    }
+
+    private OAuth2TokenManager refreshManager(String method) {
+        ConsumedOAuth2AuthenticationSpec spec = spec(method);
+        spec.setGrant("refreshToken");
+        spec.setRefreshToken("{{REFRESH}}");
+        if ("none".equals(method)) {
+            spec.setClientSecret(null);
+        }
+        Map<String, Object> bindings = new java.util.HashMap<>(BINDINGS);
+        bindings.put("REFRESH", "rt-1");
+        return new OAuth2TokenManager("crm", spec, bindings, null, endpoint, clock);
+    }
+
+    private static String rotating(String access, String refresh) {
+        return "{\"access_token\":\"" + access + "\",\"token_type\":\"Bearer\","
+                + "\"expires_in\":3600,\"refresh_token\":\"" + refresh + "\"}";
+    }
+
+    @Test
+    void refreshGrantShouldSendTheBoundRefreshToken() {
+        refreshManager("clientSecretBasic").token(CallerKey.SERVICE);
+
+        Form form = endpoint.form(0);
+        assertEquals("refresh_token", form.getFirstValue("grant_type"));
+        assertEquals("rt-1", form.getFirstValue("refresh_token"));
+        assertEquals("crm+client", endpoint.requests.get(0).getChallengeResponse().getIdentifier());
+    }
+
+    @Test
+    void rotatedRefreshTokenShouldBeUsedNextAndNamedWithoutItsValue() {
+        endpoint.answer = rotating("tok-1", "rt-2");
+        OAuth2TokenManager manager = refreshManager("clientSecretBasic");
+        try (LogCapture records = new LogCapture()) {
+            manager.token(CallerKey.SERVICE);
+            endpoint.answer = rotating("tok-2", "rt-3");
+            manager.renew(CallerKey.SERVICE, "tok-1");
+
+            assertEquals("rt-2", endpoint.form(1).getFirstValue("refresh_token"));
+            String logged = String.join("\n", records.messages());
+            assertTrue(logged.contains("rotated the refresh token")
+                    && logged.contains("{{REFRESH}}"), logged);
+            assertFalse(logged.contains("rt-2") || logged.contains("rt-3"), logged);
+        }
+    }
+
+    @Test
+    void sameRefreshTokenAgainShouldNotCountAsARotation() {
+        endpoint.answer = rotating("tok-1", "rt-1");
+        try (LogCapture records = new LogCapture()) {
+            refreshManager("clientSecretBasic").token(CallerKey.SERVICE);
+
+            assertFalse(records.messages().toString().contains("rotated"),
+                    records.messages().toString());
+        }
+    }
+
+    @Test
+    void invalidGrantShouldHintThatAnEarlierRunRotatedTheRefreshToken() {
+        endpoint.status = 400;
+        endpoint.answer = "{\"error\":\"invalid_grant\"}";
+
+        TokenUnavailableException e = assertThrows(TokenUnavailableException.class,
+                () -> refreshManager("clientSecretBasic").token(CallerKey.SERVICE));
+
+        String message = e.getCause().getMessage();
+        assertTrue(message.contains("invalid_grant") && message.contains("update the bind {{REFRESH}}"),
+                message);
+        assertFalse(message.contains("rt-1"), message);
+    }
+
+    @Test
+    void noneShouldSendOnlyTheClientId() {
+        refreshManager("none").token(CallerKey.SERVICE);
+
+        Form form = endpoint.form(0);
+        assertNull(endpoint.requests.get(0).getChallengeResponse());
+        assertEquals("crm client", form.getFirstValue("client_id"));
+        assertNull(form.getFirst("client_secret"));
+        assertNull(form.getFirst("client_assertion"));
     }
 }

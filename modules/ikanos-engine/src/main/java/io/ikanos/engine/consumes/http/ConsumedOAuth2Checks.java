@@ -65,10 +65,16 @@ public final class ConsumedOAuth2Checks {
         if (isBlank(oauth2.getGrant()) || isBlank(oauth2.getClientId())) {
             return "an oauth2 credential needs a grant and a clientId";
         }
-        if (ConsumedOAuth2AuthenticationSpec.GRANT_REFRESH_TOKEN.equals(oauth2.getGrant())) {
-            return "the refreshToken grant is not supported yet (#1219)";
+        boolean refresh =
+                ConsumedOAuth2AuthenticationSpec.GRANT_REFRESH_TOKEN.equals(oauth2.getGrant());
+        if (refresh && isBlank(oauth2.getRefreshToken())) {
+            return "the refreshToken grant needs a refreshToken";
         }
-        if (!ConsumedOAuth2AuthenticationSpec.GRANT_CLIENT_CREDENTIALS.equals(oauth2.getGrant())) {
+        if (!refresh && !isBlank(oauth2.getRefreshToken())) {
+            return "a refreshToken is only for the refreshToken grant";
+        }
+        if (!refresh
+                && !ConsumedOAuth2AuthenticationSpec.GRANT_CLIENT_CREDENTIALS.equals(oauth2.getGrant())) {
             return "unknown oauth2 grant '" + oauth2.getGrant()
                     + "': use clientCredentials or refreshToken";
         }
@@ -81,10 +87,16 @@ public final class ConsumedOAuth2Checks {
                 return "clientAuthentication privateKeyJwt needs a signingAlgorithm: RS256,"
                         + " RS384, ES256 or ES384";
             }
+        } else if (ConsumedOAuth2AuthenticationSpec.NONE.equals(method)) {
+            if (!refresh) {
+                return "clientAuthentication none is only for the refreshToken grant";
+            }
+            if (!isBlank(oauth2.getClientSecret()) || !isBlank(oauth2.getPrivateKey())) {
+                return "clientAuthentication none sends no clientSecret or privateKey";
+            }
         } else if (!ConsumedOAuth2AuthenticationSpec.CLIENT_SECRET_BASIC.equals(method)
                 && !ConsumedOAuth2AuthenticationSpec.CLIENT_SECRET_POST.equals(method)) {
-            return "clientAuthentication '" + method
-                    + "' needs the refreshToken grant, which is not supported yet (#1219)";
+            return "unknown clientAuthentication '" + method + "'";
         } else if (isBlank(oauth2.getClientSecret())) {
             return "clientAuthentication " + method + " needs a clientSecret";
         }

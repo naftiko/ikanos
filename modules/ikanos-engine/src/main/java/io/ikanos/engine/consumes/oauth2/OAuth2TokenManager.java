@@ -81,10 +81,11 @@ import tools.jackson.databind.JsonNode;
  * response body is never logged either, since some providers echo the submitted secret in
  * {@code error_description}; only the RFC 6749 {@code error} code is.</p>
  *
- * <p>This version supports the {@code clientCredentials} grant with {@code clientSecretBasic},
- * {@code clientSecretPost} and {@code privateKeyJwt}: a JWT client assertion (RFC 7523), signed
- * with nimbus-jose-jwt for every token request; the capability refuses the other grants and
- * methods when it loads.</p>
+ * <p>Both grants are supported: {@code clientCredentials}, and {@code refreshToken}, which starts
+ * from the bound refresh token and keeps a rotated one in memory only, warning the operator to
+ * update the bind. The client authenticates with {@code clientSecretBasic},
+ * {@code clientSecretPost}, {@code privateKeyJwt} (a JWT client assertion, RFC 7523, signed with
+ * nimbus-jose-jwt for every token request) or {@code none} (a public client).</p>
  */
 public final class OAuth2TokenManager {
 
@@ -98,6 +99,8 @@ public final class OAuth2TokenManager {
     static final int MAX_RESPONSE_CHARS = 64 * 1024;
 
     private static final String GRANT_CLIENT_CREDENTIALS = "client_credentials";
+
+    private static final String GRANT_REFRESH_TOKEN = "refresh_token";
 
     /** {@code client_assertion_type} of a JWT client assertion (RFC 7523 §2.2). */
     static final String JWT_BEARER_ASSERTION =
@@ -124,6 +127,11 @@ public final class OAuth2TokenManager {
     private int failures;
     /** Guarded by {@link #lock}: the parsed key of {@code privateKeyJwt}; the PEM is not kept. */
     private PrivateKey signingKey;
+    /**
+     * Guarded by {@link #lock}: the refresh token the authorization server rotated to, kept in
+     * memory only (#1219); {@code null} while the bound one is still current.
+     */
+    private String rotatedRefreshToken;
 
     /**
      * @param namespace the consumed adapter's namespace
@@ -304,7 +312,7 @@ public final class OAuth2TokenManager {
             }
             String body = readBody(response);
             if (status < 200 || status >= 300) {
-                throw failure(status, body);
+                throw refusal(status, body);
             }
             Token token = parse(body, now);
             outcome = "ok";
@@ -327,7 +335,12 @@ public final class OAuth2TokenManager {
         String clientId = render(spec.getClientId(), "client ID");
         String method = spec.effectiveClientAuthentication();
         Form form = new Form();
-        form.add("grant_type", GRANT_CLIENT_CREDENTIALS);
+        boolean refresh = isRefreshGrant();
+        form.add("grant_type", refresh ? GRANT_REFRESH_TOKEN : GRANT_CLIENT_CREDENTIALS);
+        if (refresh) {
+            form.add("refresh_token", rotatedRefreshToken != null ? rotatedRefreshToken
+                    : render(spec.getRefreshToken(), "refresh token"));
+        }
         if (spec.getScopes() != null && !spec.getScopes().isEmpty()) {
             form.add("scope", String.join(" ", spec.getScopes()));
         }
@@ -350,6 +363,9 @@ public final class OAuth2TokenManager {
             // No client_id in the body: the assertion's sub carries it (RFC 7523 §3)
             form.add("client_assertion_type", JWT_BEARER_ASSERTION);
             form.add("client_assertion", assertion(clientId, endpoint, now));
+        } else if (ConsumedOAuth2AuthenticationSpec.NONE.equals(method)) {
+            // A public client identifies itself and proves nothing (RFC 6749 §3.2.1)
+            form.add("client_id", clientId);
         } else {
             // clientSecretBasic: RFC 6749 §2.3.1 form-encodes both parts before Base64
             ChallengeResponse basic = new ChallengeResponse(ChallengeScheme.HTTP_BASIC);
@@ -431,6 +447,24 @@ public final class OAuth2TokenManager {
         }
     }
 
+    private boolean isRefreshGrant() {
+        return ConsumedOAuth2AuthenticationSpec.GRANT_REFRESH_TOKEN.equals(spec.getGrant());
+    }
+
+    /**
+     * The failure of a non-2xx answer. An {@code invalid_grant} on a refresh token adds the
+     * likely cause: a previous run had it rotated, and the bind still holds the old one.
+     */
+    private TokenRequestFailure refusal(int status, String body) {
+        TokenRequestFailure failure = failure(status, body);
+        if (isRefreshGrant() && "invalid_grant".equals(errorCode(body))) {
+            return new TokenRequestFailure(failure.level, failure.getMessage()
+                    + "; if an earlier run had the refresh token rotated, update the bind "
+                    + spec.getRefreshToken() + " with the current one");
+        }
+        return failure;
+    }
+
     /** The failure of a non-2xx answer, naming the RFC 6749 error code only. */
     private static TokenRequestFailure failure(int status, String body) {
         if (status <= 0) {
@@ -484,6 +518,7 @@ public final class OAuth2TokenManager {
                             + "than Bearer")
                     + ", which this adapter cannot send");
         }
+        rotate(node.path("refresh_token").asString(null));
         Long expiresIn = expiresIn(node.get("expires_in"));
         Instant renewAt = Instant.MAX;
         Instant expiresAt = Instant.MAX;
@@ -493,6 +528,27 @@ public final class OAuth2TokenManager {
             expiresAt = now.plusSeconds(expiresIn);
         }
         return new Token(accessToken, renewAt, expiresAt);
+    }
+
+    /**
+     * Keeps a refresh token the authorization server rotated to (#1219), in memory only: the
+     * bind is never written. Each rotation logs a warning naming the bind to update, never a
+     * value, and is counted. Called with {@link #lock} held.
+     */
+    private void rotate(String issued) {
+        if (!isRefreshGrant() || issued == null || issued.isBlank()) {
+            return;
+        }
+        String sent = rotatedRefreshToken != null ? rotatedRefreshToken
+                : render(spec.getRefreshToken(), "refresh token");
+        if (issued.equals(sent)) {
+            return;
+        }
+        rotatedRefreshToken = issued;
+        TelemetryBootstrap.get().getMetrics().recordOAuth2RefreshTokenRotation(namespace);
+        logger().log(Level.WARNING, "consumes '" + namespace + "': the authorization server "
+                + "rotated the refresh token. The new one is kept in memory only: update the "
+                + "bind " + spec.getRefreshToken() + " before the capability restarts");
     }
 
     /** {@code expires_in} as a number or a numeric string, or {@code null}. */

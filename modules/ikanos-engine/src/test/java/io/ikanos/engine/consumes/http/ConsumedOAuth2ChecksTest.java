@@ -61,10 +61,6 @@ class ConsumedOAuth2ChecksTest {
 
     @Test
     void unsupportedShouldNameTheIssueOfEachFeatureNotYetSupported() {
-        ConsumedOAuth2AuthenticationSpec refresh = valid();
-        refresh.setGrant("refreshToken");
-        assertTrue(ConsumedOAuth2Checks.unsupported(HTTP, refresh).contains("#1219"));
-
         ConsumedOAuth2AuthenticationSpec discovered = valid();
         discovered.setTokenEndpoint(null);
         assertTrue(ConsumedOAuth2Checks.unsupported(mcp(), discovered).contains("#1220"));
@@ -283,5 +279,46 @@ class ConsumedOAuth2ChecksTest {
 
         assertEquals(1, errors.size(), errors.toString());
         assertTrue(errors.get(0).contains("RS256"), errors.get(0));
+    }
+
+    private static ConsumedOAuth2AuthenticationSpec refresh(String method) {
+        ConsumedOAuth2AuthenticationSpec spec = valid();
+        spec.setGrant("refreshToken");
+        spec.setRefreshToken("{{REFRESH}}");
+        spec.setClientAuthentication(method);
+        if ("none".equals(method)) {
+            spec.setClientSecret(null);
+        }
+        return spec;
+    }
+
+    @Test
+    void unsupportedShouldAcceptTheRefreshTokenGrant() {
+        assertNull(ConsumedOAuth2Checks.unsupported(HTTP, refresh("clientSecretBasic")));
+        assertNull(ConsumedOAuth2Checks.unsupported(HTTP, refresh("none")));
+    }
+
+    @Test
+    void unsupportedShouldTieTheRefreshTokenToItsGrant() {
+        ConsumedOAuth2AuthenticationSpec noToken = refresh("clientSecretBasic");
+        noToken.setRefreshToken(null);
+        assertTrue(ConsumedOAuth2Checks.unsupported(HTTP, noToken).contains("needs a refreshToken"));
+
+        ConsumedOAuth2AuthenticationSpec extra = valid();
+        extra.setRefreshToken("{{REFRESH}}");
+        assertTrue(ConsumedOAuth2Checks.unsupported(HTTP, extra).contains("only for the"));
+    }
+
+    @Test
+    void unsupportedShouldRefuseNoneOutsideTheRefreshTokenGrantOrWithACredential() {
+        ConsumedOAuth2AuthenticationSpec clientCredentials = valid();
+        clientCredentials.setClientSecret(null);
+        clientCredentials.setClientAuthentication("none");
+        assertTrue(ConsumedOAuth2Checks.unsupported(HTTP, clientCredentials)
+                .contains("only for the refreshToken grant"));
+
+        ConsumedOAuth2AuthenticationSpec withSecret = refresh("none");
+        withSecret.setClientSecret("{{SECRET}}");
+        assertTrue(ConsumedOAuth2Checks.unsupported(HTTP, withSecret).contains("sends no"));
     }
 }

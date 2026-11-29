@@ -35,14 +35,14 @@ class ConsumedUnsupportedAuthenticationIntegrationTest {
     void capabilityShouldRefuseToLoadWithAnOAuth2FeatureNotYetSupported() {
         IllegalArgumentException e = assertThrows(IllegalArgumentException.class,
                 () -> load("type: oauth2\n"
-                        + "        grant: refreshToken\n"
+                        + "        grant: clientCredentials\n"
                         + "        tokenEndpoint: \"https://auth.example.com/token\"\n"
                         + "        clientId: \"crm-client\"\n"
                         + "        clientSecret: \"{{CRM_CLIENT_SECRET}}\"\n"
-                        + "        refreshToken: \"{{CRM_REFRESH_TOKEN}}\""));
+                        + "        propagation: exchange"));
 
         assertTrue(e.getMessage().contains("crm"), e.getMessage());
-        assertTrue(e.getMessage().contains("refreshToken"), e.getMessage());
+        assertTrue(e.getMessage().contains("propagation 'exchange'"), e.getMessage());
     }
 
     @Test
