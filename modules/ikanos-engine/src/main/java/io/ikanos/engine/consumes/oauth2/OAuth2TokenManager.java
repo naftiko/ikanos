@@ -90,8 +90,8 @@ public final class OAuth2TokenManager {
     private final Clock clock;
     private final ReentrantLock lock = new ReentrantLock();
 
-    /** Guarded by {@link #lock}. */
-    private Token current;
+    /** Written under {@link #lock}; read without it by calls that can use a still-valid token. */
+    private volatile Token current;
     /** Guarded by {@link #lock}: no token request before this instant after a failure. */
     private Instant retryAt = Instant.MIN;
     /** Guarded by {@link #lock}: failures since the last token obtained. */
@@ -136,11 +136,25 @@ public final class OAuth2TokenManager {
      */
     public String token(CallerKey key) {
         requireService(key);
-        lock.lock();
+        Token snapshot = current;
+        Instant now = clock.instant();
+        if (snapshot != null && now.isBefore(snapshot.renewAt())) {
+            return snapshot.value();
+        }
+        if (snapshot != null && now.isBefore(snapshot.expiresAt())) {
+            // In the refresh margin: one call renews, the others keep the valid token rather
+            // than wait for a token endpoint that may be slow or hanging
+            if (!lock.tryLock()) {
+                return snapshot.value();
+            }
+        } else {
+            lock.lock();
+        }
         try {
-            Instant now = clock.instant();
-            if (current != null && now.isBefore(current.renewAt())) {
-                return current.value();
+            now = clock.instant();
+            Token renewed = current;
+            if (renewed != null && now.isBefore(renewed.renewAt())) {
+                return renewed.value();
             }
             return fetch(now);
         } finally {
