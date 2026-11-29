@@ -57,8 +57,8 @@ public final class ChoiceRunner {
      */
     public static JsonNode run(OperationStepChoiceSpec step, int stepIndex, StepRun run,
             StepHandlerRegistry registry, NodeRunner nodeRunner) {
-        // The run's last result is kept until a path runs: a choice that runs none leaves it,
-        // as a step its onlyIf skips does
+        // The run's last result is kept unless the path produces one of its own: a choice that
+        // runs no path, or a path that ends or calls nothing, leaves it, as a skipped step does
         boolean holds = StepGuard.holdsAs("The if of step '" + step.getName() + "'",
                 step.getIf(), StepGuard.parametersOf(run), nodeRunner.guardEvaluationLimit());
         OperationStepSpec path = holds ? step.getThen() : step.getElse();
@@ -81,10 +81,6 @@ public final class ChoiceRunner {
                 TelemetryBootstrap.get().recordStepSkipped(stepIndex, path.getName());
                 return journaled;
             }
-            if (run.lastResult() != null) {
-                run.lastResult().release();
-                run.setLastResult(null);
-            }
             Map<String, OperationStepSpec> steps = ParallelTracks.stepsOf(path.getName(), path);
             DurableScope scope = DurableScope.current();
             DurableScope pathScope = scope != null ? scope.track(taken) : null;
@@ -105,10 +101,16 @@ public final class ChoiceRunner {
                     pathRun.setLastResult(null);
                 }
             }
-            // The path's last result becomes the run's, as a step's own does when it is the last
-            // one: a body with no JSON output (204, binary) or an accepted non-2xx answer included
-            run.setLastResult(pathRun.lastResult());
-            pathRun.setLastResult(null);
+            // The path's last result, if it has one, replaces the run's, as a step's own does
+            // when it is the last one: a body with no JSON output (204, binary) or an accepted
+            // non-2xx answer included
+            if (pathRun.lastResult() != null) {
+                if (run.lastResult() != null) {
+                    run.lastResult().release();
+                }
+                run.setLastResult(pathRun.lastResult());
+                pathRun.setLastResult(null);
+            }
             // Only what the path wrote: not an earlier step of the same name it skipped
             JsonNode output = ParallelTracks.outputOf(steps, pathRun, inherited);
             if (output != null) {
