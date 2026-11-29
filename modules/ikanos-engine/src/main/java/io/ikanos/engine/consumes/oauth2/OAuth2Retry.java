@@ -34,10 +34,10 @@ import io.ikanos.engine.observability.TelemetryBootstrap;
  *
  * <p>This is the HTTP form of the credential contract the design describes: the token travels as
  * {@code Authorization: Bearer} ({@link #attach}), a {@code 401} means it was refused
- * ({@link #isRejected}), and a request can be sent again unless its body is a stream
- * ({@link #canReplay}). Only {@code 401} is retried: a {@code 403} means the token lacks a right,
- * which a new token of the same client does not grant. A second {@code 401} is the caller's to
- * answer, as any upstream error.</p>
+ * ({@link #isRejected}), and a request can be sent again unless its body is a stream from the
+ * caller ({@link #canReplay}). Only {@code 401} is retried: a {@code 403} means the token lacks
+ * a right, which a new token of the same client does not grant. A second {@code 401} is the
+ * caller's to answer, as any upstream error.</p>
  */
 public final class OAuth2Retry {
 
@@ -61,23 +61,29 @@ public final class OAuth2Retry {
             OAuth2TokenManager tokens) {
         // Decided before sending: a streamed body reads as unavailable once it was sent
         boolean replayable = tokens != null && canReplay(request);
-        // And the body is copied before sending: the client releases what it sent
+        // And the body is copied before sending: the client releases what it sent, and an
+        // in-memory byte array (a multipart body) can be read only once, so the first send
+        // gets a copy too
         Representation original = request.getEntity();
         byte[] body = replayable ? snapshot(original) : null;
         if (replayable && body == null && original != null && original.isAvailable()
                 && original.getSize() != 0) {
             replayable = false;
         }
+        if (body != null) {
+            request.setEntity(copy(original, body));
+        }
         client.handle(request, response);
         if (!replayable || !isRejected(response)) {
             return response;
         }
-        String failed = request.getChallengeResponse().getRawValue();
-        String renewed = tokens.renew(CallerKey.SERVICE, failed);
-        TelemetryBootstrap.get().getMetrics().recordOAuth2RetryOn401(tokens.getNamespace());
+        // Released first, so the connection returns to the pool even if renewal fails
         if (response.getEntity() != null) {
             response.getEntity().release();
         }
+        String failed = request.getChallengeResponse().getRawValue();
+        String renewed = tokens.renew(CallerKey.SERVICE, failed);
+        TelemetryBootstrap.get().getMetrics().recordOAuth2RetryOn401(tokens.getNamespace());
         attach(request, renewed);
         if (body != null) {
             request.setEntity(copy(original, body));
@@ -99,10 +105,14 @@ public final class OAuth2Retry {
         }
     }
 
-    /** A new body with {@code bytes} and the metadata of {@code original}. */
+    /**
+     * A new body with {@code bytes} and the metadata of {@code original}, with its size set, so
+     * it is sent with {@code Content-Length} rather than chunked.
+     */
     private static Representation copy(Representation original, byte[] bytes) {
         ByteArrayRepresentation copy =
                 new ByteArrayRepresentation(bytes, original.getMediaType());
+        copy.setSize(bytes.length);
         copy.setCharacterSet(original.getCharacterSet());
         copy.setLanguages(original.getLanguages());
         copy.setEncodings(original.getEncodings());
@@ -134,8 +144,9 @@ public final class OAuth2Retry {
             return false;
         }
         Representation entity = request.getEntity();
-        // A forwarded GET carries the caller's empty, transient entity: nothing to read twice
+        // A forwarded GET carries the caller's empty, transient entity: nothing to read twice.
+        // A byte array is in memory, whatever it says: only a caller's stream is refused.
         return entity == null || !entity.isAvailable() || entity.getSize() == 0
-                || !entity.isTransient();
+                || !entity.isTransient() || entity instanceof ByteArrayRepresentation;
     }
 }
