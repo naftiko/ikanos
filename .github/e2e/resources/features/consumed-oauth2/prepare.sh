@@ -19,7 +19,7 @@
 # Env: IKANOS_IMAGE, SECRETS_DIR, KC_CLIENT_SECRET. Starts the upstream MCP server container
 # (ikanos-e2e-rs), which run.sh stops.
 
-set -euo pipefail
+set -Eeuo pipefail
 
 KC="http://localhost:8180"
 REALM="e2e-test"
