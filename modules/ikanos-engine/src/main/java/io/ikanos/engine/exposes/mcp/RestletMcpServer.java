@@ -68,6 +68,8 @@ import org.restlet.Request;
 import org.restlet.Response;
 import org.restlet.ext.mcp.McpBlocking;
 import org.restlet.ext.mcp.McpCacheHint;
+import org.restlet.ext.mcp.McpProtocol;
+import org.restlet.ext.mcp.StdioServerHelper;
 import org.restlet.ext.mcp.McpRequestContext;
 import org.restlet.ext.mcp.McpTask;
 import org.restlet.ext.mcp.McpTaskStore;
@@ -84,7 +86,7 @@ import tools.jackson.databind.ObjectMapper;
 import tools.jackson.databind.node.ObjectNode;
 
 /**
- * The MCP Streamable HTTP server on Restlet's {@code org.restlet.ext.mcp} (#838), selected with
+ * The MCP server on Restlet's {@code org.restlet.ext.mcp} (#838), selected with
  * {@link io.ikanos.engine.exposes.mcp.McpServerAdapter#SERVER_PROPERTY}. Restlet's adapter owns
  * the protocol: dispatch, {@code server/discover}, the header checks and the legacy
  * {@code 2025-11-25} edge. Ikanos registers its tools there, each answered by the same
@@ -92,9 +94,9 @@ import tools.jackson.databind.node.ObjectNode;
  * caller claims, after the same {@code authorization} check.
  *
  * <p>Experimental, and partial: this server serves tools, resources, resource templates, prompts,
- * Skills, tasks and MCP Apps views, in listed tool search mode. Deferred tool search and stdio
- * come in later steps of #838, and a capability that declares deferred tool search fails to start
- * on this server until then.</p>
+ * Skills, tasks and MCP Apps views, in listed tool search mode, over HTTP and over stdio
+ * ({@link #serveStdio}). Deferred tool search comes in a later step of #838, and a capability that
+ * declares it fails to start on this server until then.</p>
  */
 final class RestletMcpServer {
 
@@ -292,6 +294,45 @@ final class RestletMcpServer {
                 .handle(body);
         return result instanceof HandlerSuccessResult success
                 ? success.result().path("instructions").asString(null) : null;
+    }
+
+    /**
+     * Serves a Restlet MCP adapter on stdio: Restlet's stdio connector reads one message per line
+     * of the input and writes the answers to the output, over the adapter's methods, tools and
+     * limits. Closing the input releases the read, as on the default server.
+     *
+     * @param adapter Restlet's adapter, already started
+     * @param input the protocol input, such as stdin
+     * @param output the protocol output, such as stdout
+     * @return the started connector, to stop before the adapter
+     */
+    static org.restlet.Server serveStdio(McpServerAdapter adapter, java.io.InputStream input,
+            java.io.OutputStream output) throws Exception {
+        registerStdioConnector();
+        org.restlet.util.StreamTransport stream = new org.restlet.util.StreamTransport(input,
+                output, () -> {
+                    try {
+                        input.close();
+                    } catch (java.io.IOException e) {
+                        // best effort: the read is released or the stop reports it
+                    }
+                });
+        Context context = new Context();
+        context.getAttributes().put(McpProtocol.STREAM_TRANSPORT_ATTRIBUTE, stream);
+        org.restlet.Server server = new org.restlet.Server(context,
+                List.of(org.restlet.data.Protocol.STDIO), null, -1, adapter,
+                StdioServerHelper.class.getCanonicalName());
+        server.start();
+        return server;
+    }
+
+    /** Makes Restlet's engine know the stdio connector, once. */
+    private static synchronized void registerStdioConnector() {
+        List<org.restlet.engine.connector.ConnectorHelper<org.restlet.Server>> registered =
+                org.restlet.engine.Engine.getInstance().getRegisteredServers();
+        if (registered.stream().noneMatch(StdioServerHelper.class::isInstance)) {
+            registered.add(new StdioServerHelper(null));
+        }
     }
 
     /**

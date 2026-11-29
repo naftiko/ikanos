@@ -108,6 +108,19 @@ public class McpServerAdapter extends ServerAdapter {
     private final AtomicReference<StdioJsonRpcHandler> stdioHandler = new AtomicReference<>();
     private final AtomicReference<Thread> stdioThread = new AtomicReference<>();
 
+    /** The Restlet server of the stdio connector, set when {@link #SERVER_PROPERTY} selects it. */
+    private final AtomicReference<org.restlet.Server> stdioServer = new AtomicReference<>();
+
+    /** The dispatcher of the stdio transport, which starts its handler on the streams then. */
+    private final AtomicReference<ProtocolDispatcher> stdioDispatcher = new AtomicReference<>();
+
+    /** The streams the stdio transport reads and writes, for the tests: else stdin and stdout. */
+    private final AtomicReference<Streams> stdioStreams = new AtomicReference<>();
+
+    /** The input and the output of the stdio transport. */
+    record Streams(java.io.InputStream input, java.io.OutputStream output) {
+    }
+
     /** OAuth 2.1 restlet, set when the HTTP transport uses {@code oauth2} authentication. */
     private final AtomicReference<McpOAuth2Restlet> oauth2Restlet = new AtomicReference<>();
 
@@ -433,7 +446,22 @@ public class McpServerAdapter extends ServerAdapter {
         // stdio has no authentication chain: refuse awsSigV4 here, as buildServerChain does
         refuseAwsSigV4();
         ProtocolDispatcher dispatcher = new ProtocolDispatcher(this);
-        this.stdioHandler.set(new StdioJsonRpcHandler(dispatcher));
+        this.stdioDispatcher.set(dispatcher);
+        if (RESTLET_SERVER.equals(System.getProperty(SERVER_PROPERTY))) {
+            Context context = new Context();
+            context.getAttributes().put("dispatcher", dispatcher);
+            this.restletServer.set(RestletMcpServer.create(this, dispatcher, context));
+        } else {
+            this.stdioHandler.set(new StdioJsonRpcHandler(dispatcher));
+        }
+    }
+
+    /**
+     * Makes the stdio transport read and write these streams rather than stdin and stdout, for
+     * the tests. Call it before {@link #start()}.
+     */
+    void useStdioStreams(java.io.InputStream input, java.io.OutputStream output) {
+        stdioStreams.set(new Streams(input, output));
     }
 
     /**
@@ -753,10 +781,23 @@ public class McpServerAdapter extends ServerAdapter {
             taskService.takeOverPeriodically(taskWork());
         }
         if (getMcpServerSpec().isStdio()) {
-            Thread thread = new Thread(stdioHandler.get(), "mcp-stdio");
-            thread.setDaemon(true);
-            thread.start();
-            stdioThread.set(thread);
+            org.restlet.ext.mcp.McpServerAdapter server = restletServer.get();
+            Streams streams = stdioStreams.get();
+            if (server != null) {
+                server.start();
+                stdioServer.set(RestletMcpServer.serveStdio(server,
+                        streams != null ? streams.input() : System.in,
+                        streams != null ? streams.output() : System.out));
+            } else {
+                if (streams != null) {
+                    stdioHandler.set(new StdioJsonRpcHandler(stdioDispatcher.get(),
+                            streams.input(), streams.output()));
+                }
+                Thread thread = new Thread(stdioHandler.get(), "mcp-stdio");
+                thread.setDaemon(true);
+                thread.start();
+                stdioThread.set(thread);
+            }
             System.err.println("MCP Server started on stdio" + " (namespace: "
                     + getMcpServerSpec().getNamespace() + ")");
             Context.getCurrentLogger().log(Level.INFO, "MCP Server started on stdio"
@@ -810,6 +851,12 @@ public class McpServerAdapter extends ServerAdapter {
             fileDownloads.dropLinksOf(getMcpServerSpec().getNamespace());
         }
         if (getMcpServerSpec().isStdio()) {
+            org.restlet.Server connector = stdioServer.get();
+            if (connector != null) {
+                connector.stop();
+                restletServer.get().stop();
+                Context.getCurrentLogger().log(Level.INFO, "MCP Server stopped on stdio");
+            }
             StdioJsonRpcHandler handler = stdioHandler.get();
             if (handler != null) {
                 handler.shutdown();
