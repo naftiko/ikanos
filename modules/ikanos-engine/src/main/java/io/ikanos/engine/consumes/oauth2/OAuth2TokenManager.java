@@ -133,6 +133,11 @@ public final class OAuth2TokenManager {
      * memory only (#1219); {@code null} while the bound one is still current.
      */
     private String rotatedRefreshToken;
+    /** Guarded by {@link #lock}: what discovery found, once (#1220); credentials stay bound to it. */
+    private volatile TokenEndpointDiscovery.Discovered discovered;
+    /** Guarded by {@link #lock}: the client authentication method chosen with discovery. */
+    private String discoveredMethod;
+    private final TokenEndpointDiscovery discovery;
 
     /**
      * @param namespace the consumed adapter's namespace
@@ -151,6 +156,24 @@ public final class OAuth2TokenManager {
     /** Constructor with an injectable clock, for tests. */
     OAuth2TokenManager(String namespace, ConsumedOAuth2AuthenticationSpec spec,
             Map<String, Object> bindings, String resource, Restlet client, Clock clock) {
+        this(namespace, spec, bindings, resource, client, clock, null);
+    }
+
+    /**
+     * Constructor of an adapter that declares no {@code tokenEndpoint} (#1220): the first token
+     * request asks {@code discovery} for it.
+     */
+    public OAuth2TokenManager(String namespace, ConsumedOAuth2AuthenticationSpec spec,
+            Map<String, Object> bindings, String resource, Restlet client,
+            TokenEndpointDiscovery discovery) {
+        this(namespace, spec, bindings, resource, client, Clock.systemUTC(), discovery);
+    }
+
+    /** Constructor with an injectable clock and discovery, for tests. */
+    OAuth2TokenManager(String namespace, ConsumedOAuth2AuthenticationSpec spec,
+            Map<String, Object> bindings, String resource, Restlet client, Clock clock,
+            TokenEndpointDiscovery discovery) {
+        this.discovery = discovery;
         this.namespace = namespace;
         this.spec = spec;
         this.bindings = bindings == null ? Map.of() : Map.copyOf(bindings);
@@ -162,6 +185,15 @@ public final class OAuth2TokenManager {
     /** @return the consumed adapter's namespace */
     public String getNamespace() {
         return namespace;
+    }
+
+    /** @return the scopes this adapter requests: declared, or found by discovery; never null */
+    public List<String> requestedScopes() {
+        if (spec.getScopes() != null && !spec.getScopes().isEmpty()) {
+            return spec.getScopes();
+        }
+        TokenEndpointDiscovery.Discovered found = discovered;
+        return found != null ? found.scopes() : List.of();
     }
 
     /**
@@ -293,7 +325,15 @@ public final class OAuth2TokenManager {
     private Token request(Instant now) throws TokenRequestFailure {
         String endpoint;
         try {
-            endpoint = render(spec.getTokenEndpoint(), "token endpoint");
+            endpoint = discover();
+        } catch (TokenRequestFailure failure) {
+            TelemetryBootstrap.get().getMetrics().recordOAuth2TokenRequest(namespace,
+                    spec.getGrant(), "error");
+            throw failure;
+        }
+        try {
+            endpoint = endpoint != null ? endpoint
+                    : render(spec.getTokenEndpoint(), "token endpoint");
         } catch (RuntimeException e) {
             TelemetryBootstrap.get().getMetrics().recordOAuth2TokenRequest(namespace,
                     spec.getGrant(), "error");
@@ -334,7 +374,8 @@ public final class OAuth2TokenManager {
 
     private Request buildRequest(String endpoint, Instant now) {
         String clientId = render(spec.getClientId(), "client ID");
-        String method = spec.effectiveClientAuthentication();
+        String method = discoveredMethod != null ? discoveredMethod
+                : spec.effectiveClientAuthentication();
         Form form = new Form();
         boolean refresh = isRefreshGrant();
         form.add("grant_type", refresh ? GRANT_REFRESH_TOKEN : GRANT_CLIENT_CREDENTIALS);
@@ -344,6 +385,9 @@ public final class OAuth2TokenManager {
         }
         if (spec.getScopes() != null && !spec.getScopes().isEmpty()) {
             form.add("scope", String.join(" ", spec.getScopes()));
+        } else if (discovered != null && !discovered.scopes().isEmpty()) {
+            // Left out: what the server's challenge asked for, then its scopes_supported
+            form.add("scope", String.join(" ", discovered.scopes()));
         }
         if (resource != null) {
             form.add("resource", resource);
@@ -446,6 +490,86 @@ public final class OAuth2TokenManager {
         } finally {
             entity.release();
         }
+    }
+
+    /**
+     * Runs discovery once when the adapter declares no {@code tokenEndpoint} (#1220), and chooses
+     * the client authentication method the authorization server accepts. Called with
+     * {@link #lock} held.
+     *
+     * @return the token endpoint found, or {@code null} when the adapter declares its own
+     */
+    private String discover() throws TokenRequestFailure {
+        if (spec.getTokenEndpoint() != null && !spec.getTokenEndpoint().isBlank()) {
+            return null;
+        }
+        if (discovery == null) {
+            throw new TokenRequestFailure(Level.SEVERE,
+                    "the adapter declares no tokenEndpoint and cannot discover one");
+        }
+        if (discovered == null) {
+            TokenEndpointDiscovery.Discovered found;
+            try {
+                found = discovery.discover();
+            } catch (TokenEndpointDiscovery.DiscoveryException e) {
+                throw new TokenRequestFailure(Level.SEVERE,
+                        "authorization server discovery failed: " + e.getMessage());
+            } catch (RuntimeException e) {
+                throw new TokenRequestFailure(Level.WARNING, "authorization server discovery "
+                        + "failed (" + e.getClass().getSimpleName() + ")");
+            }
+            discoveredMethod = chooseMethod(found);
+            discovered = found;
+        }
+        return discovered.tokenEndpoint();
+    }
+
+    /**
+     * The client authentication method for {@code found}: the declared one, which the server must
+     * list (with its signing algorithm), or, when left out, the first of {@code privateKeyJwt}
+     * (a key is bound), {@code clientSecretBasic} and {@code clientSecretPost} that it lists.
+     */
+    private String chooseMethod(TokenEndpointDiscovery.Discovered found) throws TokenRequestFailure {
+        List<String> listed = found.authMethods();
+        String declared = spec.getClientAuthentication();
+        String method = declared;
+        if (declared == null) {
+            boolean key = spec.getPrivateKey() != null;
+            boolean secret = spec.getClientSecret() != null;
+            if (key && listed.contains("private_key_jwt")) {
+                method = ConsumedOAuth2AuthenticationSpec.PRIVATE_KEY_JWT;
+            } else if (secret && listed.contains("client_secret_basic")) {
+                method = ConsumedOAuth2AuthenticationSpec.CLIENT_SECRET_BASIC;
+            } else if (secret && listed.contains("client_secret_post")) {
+                method = ConsumedOAuth2AuthenticationSpec.CLIENT_SECRET_POST;
+            } else {
+                throw new TokenRequestFailure(Level.SEVERE, "authorization server "
+                        + found.issuer() + " accepts none of the client authentication methods "
+                        + "this adapter has credentials for (it lists " + listed + ")");
+            }
+        } else if (!listed.contains(wireName(declared))) {
+            throw new TokenRequestFailure(Level.SEVERE, "authorization server " + found.issuer()
+                    + " does not accept clientAuthentication " + declared + " (it lists "
+                    + listed + ")");
+        }
+        if (ConsumedOAuth2AuthenticationSpec.PRIVATE_KEY_JWT.equals(method)
+                && !found.signingAlgorithms().isEmpty()
+                && !found.signingAlgorithms().contains(spec.getSigningAlgorithm())) {
+            throw new TokenRequestFailure(Level.SEVERE, "authorization server " + found.issuer()
+                    + " does not accept signingAlgorithm " + spec.getSigningAlgorithm()
+                    + " (it lists " + found.signingAlgorithms() + ")");
+        }
+        return method;
+    }
+
+    /** The RFC 7591 name of a {@code clientAuthentication} value. */
+    static String wireName(String method) {
+        return switch (method) {
+            case ConsumedOAuth2AuthenticationSpec.CLIENT_SECRET_BASIC -> "client_secret_basic";
+            case ConsumedOAuth2AuthenticationSpec.CLIENT_SECRET_POST -> "client_secret_post";
+            case ConsumedOAuth2AuthenticationSpec.PRIVATE_KEY_JWT -> "private_key_jwt";
+            default -> "none";
+        };
     }
 
     private boolean isRefreshGrant() {

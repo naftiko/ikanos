@@ -15,6 +15,7 @@ package io.ikanos.engine.consumes.oauth2;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTimeoutPreemptively;
@@ -35,6 +36,7 @@ import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 import org.junit.jupiter.api.Test;
 import org.restlet.Request;
@@ -735,5 +737,145 @@ class OAuth2TokenManagerTest {
                 .filter(metric -> metric.getName().equals("ikanos.oauth2.refresh_token.rotations"))
                 .flatMap(metric -> metric.getLongSumData().getPoints().stream())
                 .mapToLong(point -> point.getValue()).sum();
+    }
+
+    private static TokenEndpointDiscovery.Discovered found(List<String> scopes,
+            List<String> methods, List<String> algorithms) {
+        return new TokenEndpointDiscovery.Discovered("https://idp.example.com",
+                "https://idp.example.com/token", scopes, methods, algorithms);
+    }
+
+    /** An MCP-style adapter: no tokenEndpoint, no scopes, no clientAuthentication. */
+    private OAuth2TokenManager discovered(ConsumedOAuth2AuthenticationSpec spec,
+            AtomicInteger calls, TokenEndpointDiscovery.Discovered result) {
+        spec.setTokenEndpoint(null);
+        spec.setScopes(null);
+        spec.setClientAuthentication(null);
+        Map<String, Object> bindings = new java.util.HashMap<>(BINDINGS);
+        bindings.put("KEY", TestKeys.pem(JWT_RSA.getPrivate()));
+        return new OAuth2TokenManager("crm", spec, bindings, "https://mcp.example.com/mcp",
+                endpoint, clock, () -> {
+                    calls.incrementAndGet();
+                    return result;
+                });
+    }
+
+    @Test
+    void discoveryShouldRunOnceAndSendTheRequestToTheDiscoveredEndpointWithItsScopes() {
+        AtomicInteger calls = new AtomicInteger();
+        OAuth2TokenManager manager = discovered(spec(null), calls,
+                found(List.of("crm.read"), List.of("client_secret_post"), List.of()));
+
+        manager.token(CallerKey.SERVICE);
+        manager.renew(CallerKey.SERVICE, "tok-1");
+
+        assertEquals(1, calls.get(), "Discovered once, kept for the adapter's lifetime");
+        assertEquals("https://idp.example.com/token",
+                endpoint.requests.get(0).getResourceRef().toString());
+        Form form = endpoint.form(0);
+        assertEquals("crm.read", form.getFirstValue("scope"));
+        assertEquals("https://mcp.example.com/mcp", form.getFirstValue("resource"));
+        assertEquals("crm client", form.getFirstValue("client_id"), "clientSecretPost was chosen");
+    }
+
+    @Test
+    void declaredScopesShouldWinOverDiscoveredOnes() {
+        ConsumedOAuth2AuthenticationSpec spec = spec(null);
+        AtomicInteger calls = new AtomicInteger();
+        OAuth2TokenManager manager = discovered(spec, calls,
+                found(List.of("found"), List.of("client_secret_basic"), List.of()));
+        spec.setScopes(List.of("declared"));
+
+        manager.token(CallerKey.SERVICE);
+
+        assertEquals("declared", endpoint.form(0).getFirstValue("scope"));
+    }
+
+    @Test
+    void discoveryShouldChoosePrivateKeyJwtWhenAKeyIsBoundAndListed() throws Exception {
+        ConsumedOAuth2AuthenticationSpec spec = spec(null);
+        spec.setClientSecret(null);
+        spec.setPrivateKey("{{KEY}}");
+        spec.setSigningAlgorithm("RS256");
+        OAuth2TokenManager manager = discovered(spec, new AtomicInteger(),
+                found(List.of(), List.of("client_secret_basic", "private_key_jwt"),
+                        List.of("RS256")));
+
+        manager.token(CallerKey.SERVICE);
+
+        assertNull(endpoint.form(0).getFirst("client_id"), "No client_id with an assertion");
+        assertEquals(OAuth2TokenManager.JWT_BEARER_ASSERTION,
+                endpoint.form(0).getFirstValue("client_assertion_type"));
+    }
+
+    @Test
+    void discoveryShouldPreferBasicThenPostWhenNoMethodIsDeclared() {
+        OAuth2TokenManager manager = discovered(spec(null), new AtomicInteger(),
+                found(List.of(), List.of("client_secret_post", "client_secret_basic"), List.of()));
+
+        manager.token(CallerKey.SERVICE);
+
+        assertNull(endpoint.form(0).getFirst("client_id"), "Basic is preferred when listed");
+        assertNotNull(endpoint.requests.get(0).getChallengeResponse());
+
+        OAuth2TokenManager post = discovered(spec(null), new AtomicInteger(),
+                found(List.of(), List.of("client_secret_post"), List.of()));
+        post.token(CallerKey.SERVICE);
+        assertEquals("crm client", endpoint.form(1).getFirstValue("client_id"));
+    }
+
+    @Test
+    void aDeclaredMethodTheServerDoesNotListShouldFailBeforeAnyTokenRequest() {
+        ConsumedOAuth2AuthenticationSpec spec = spec(null);
+        AtomicInteger calls = new AtomicInteger();
+        TokenEndpointDiscovery.Discovered result =
+                found(List.of(), List.of("private_key_jwt"), List.of("ES256"));
+        OAuth2TokenManager manager = discovered(spec, calls, result);
+        spec.setClientAuthentication("clientSecretBasic");
+
+        TokenUnavailableException e = assertThrows(TokenUnavailableException.class,
+                () -> manager.token(CallerKey.SERVICE));
+
+        assertEquals(0, endpoint.requests.size());
+        assertTrue(e.getCause().getMessage().contains("does not accept clientAuthentication"),
+                e.getCause().getMessage());
+    }
+
+    @Test
+    void aSigningAlgorithmTheServerDoesNotListShouldFailBeforeAnyTokenRequest() {
+        ConsumedOAuth2AuthenticationSpec spec = spec(null);
+        spec.setClientSecret(null);
+        spec.setPrivateKey("{{KEY}}");
+        spec.setSigningAlgorithm("RS256");
+        OAuth2TokenManager manager = discovered(spec, new AtomicInteger(),
+                found(List.of(), List.of("private_key_jwt"), List.of("ES256")));
+
+        TokenUnavailableException e = assertThrows(TokenUnavailableException.class,
+                () -> manager.token(CallerKey.SERVICE));
+
+        assertEquals(0, endpoint.requests.size());
+        assertTrue(e.getCause().getMessage().contains("signingAlgorithm RS256"),
+                e.getCause().getMessage());
+    }
+
+    @Test
+    void aFailedDiscoveryShouldFailTheCallNamingTheCheckAndBackOff() {
+        ConsumedOAuth2AuthenticationSpec spec = spec(null);
+        spec.setTokenEndpoint(null);
+        OAuth2TokenManager manager = new OAuth2TokenManager("crm", spec, BINDINGS, null, endpoint,
+                clock, () -> {
+                    throw new TokenEndpointDiscovery.DiscoveryException(
+                            "no protected resource metadata at https://mcp.example.com/prm");
+                });
+
+        TokenUnavailableException e = assertThrows(TokenUnavailableException.class,
+                () -> manager.token(CallerKey.SERVICE));
+
+        assertEquals(0, endpoint.requests.size());
+        assertTrue(e.getCause().getMessage().contains("https://mcp.example.com/prm"),
+                e.getCause().getMessage());
+        TokenUnavailableException again = assertThrows(TokenUnavailableException.class,
+                () -> manager.token(CallerKey.SERVICE));
+        assertEquals(1, again.getRetryAfterSeconds(), "Backing off after the failure");
     }
 }

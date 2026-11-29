@@ -40,6 +40,7 @@ import com.networknt.schema.SchemaRegistry;
 import com.networknt.schema.SpecificationVersion;
 import com.networknt.schema.Error;
 import io.ikanos.Capability;
+import io.ikanos.engine.consumes.oauth2.TokenEndpointDiscovery;
 import io.ikanos.engine.consumes.ClientAdapter;
 import io.ikanos.engine.consumes.ConsumedInvocation;
 import io.ikanos.engine.consumes.ConsumedOperationView;
@@ -130,14 +131,18 @@ public class McpClientAdapter extends ClientAdapter {
         this.client = client;
         this.endpoint = resolveEndpoint(spec.getNamespace(), spec.getEndpoint(),
                 capability != null ? capability.getBindings() : null);
-        OAuth2TokenManager tokens =
-                spec.getAuthentication() instanceof ConsumedOAuth2AuthenticationSpec oauth2
-                        ? new OAuth2TokenManager(spec.getNamespace(), oauth2,
-                                capability != null ? capability.getBindings() : null,
-                                oauth2.getResource() != null ? oauth2.getResource()
-                                        : canonicalResource(endpoint),
-                                client)
-                        : null;
+        OAuth2TokenManager tokens = null;
+        if (spec.getAuthentication() instanceof ConsumedOAuth2AuthenticationSpec oauth2) {
+            String resource = oauth2.getResource() != null ? oauth2.getResource()
+                    : canonicalResource(endpoint);
+            // No tokenEndpoint: found through the server's Protected Resource Metadata (#1220)
+            TokenEndpointDiscovery discovery =
+                    oauth2.getTokenEndpoint() == null || oauth2.getTokenEndpoint().isBlank()
+                            ? new McpAuthorizationDiscovery(client, endpoint, resource) : null;
+            tokens = new OAuth2TokenManager(spec.getNamespace(), oauth2,
+                    capability != null ? capability.getBindings() : null, resource, client,
+                    discovery);
+        }
         this.transport = new McpStreamableHttpTransport(client, endpoint,
                 spec.getAuthentication(), tokens);
     }

@@ -128,6 +128,10 @@ final class UpstreamCall {
                     return task;
                 }
                 return await(payload);
+            } catch (InsufficientScopeException e) {
+                // Recorded under its own class (#1220), so the run names the scopes
+                throw new ActionFailedException(new Failure(
+                        InsufficientScopeException.FAILURE_CLASS, e.toRecord()), e);
             } catch (McpClientException e) {
                 throw new ActionFailedException(new Failure("upstream", e.getMessage()), e);
             } catch (TokenUnavailableException e) {
@@ -146,6 +150,9 @@ final class UpstreamCall {
         Failure failure = ((ExecutionResult.Failed) result).failure();
         if (TokenUnavailableException.FAILURE_CLASS.equals(failure.errorClass())) {
             throw TokenUnavailableException.fromRecord(failure.message());
+        }
+        if (InsufficientScopeException.FAILURE_CLASS.equals(failure.errorClass())) {
+            throw InsufficientScopeException.fromRecord(failure.message());
         }
         throw new McpClientException(failure.message());
     }

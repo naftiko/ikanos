@@ -105,11 +105,9 @@ public final class ConsumedOAuth2Checks {
         } else if (isBlank(oauth2.getClientSecret())) {
             return "clientAuthentication " + method + " needs a clientSecret";
         }
-        if (isBlank(oauth2.getTokenEndpoint())) {
-            return mcp
-                    ? "finding the token endpoint through the MCP server's metadata is not"
-                            + " supported yet (#1220): set tokenEndpoint"
-                    : "an oauth2 credential needs a tokenEndpoint";
+        if (isBlank(oauth2.getTokenEndpoint()) && !mcp) {
+            // An MCP adapter finds it through the server's metadata (#1220)
+            return "an oauth2 credential needs a tokenEndpoint";
         }
         if (!mcp && oauth2.getResource() != null) {
             return "resource is for consumes type mcp; send it through tokenRequestParameters";
