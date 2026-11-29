@@ -28,6 +28,7 @@ import java.util.List;
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.TestInstance;
 import org.restlet.Request;
 import org.restlet.Response;
 import org.restlet.Restlet;
@@ -62,6 +63,7 @@ import tools.jackson.databind.node.ObjectNode;
  * {@code tools:execute} and the {@code editor} or {@code admin} role instead; {@code ping} keeps
  * the adapter's requirement. Both are read-only, so deferred mode makes them searchable.</p>
  */
+@TestInstance(TestInstance.Lifecycle.PER_CLASS)
 class McpToolSearchAuthorizationIntegrationTest {
 
     private static RSAKey signingKey;
@@ -70,8 +72,13 @@ class McpToolSearchAuthorizationIntegrationTest {
     private static McpServerAdapter adapter;
     private static String baseUrl;
 
+    /** Whether the adapter runs on the Restlet MCP server (#838), for the subclass that says so. */
+    protected boolean onRestlet() {
+        return false;
+    }
+
     @BeforeAll
-    static void start() throws Exception {
+    void start() throws Exception {
         signingKey = new RSAKeyGenerator(2048).keyID("tool-search-key").generate();
         String jwks = new JWKSet(signingKey.toPublicJWK()).toString();
         authorizationServerPort = freePort();
@@ -144,12 +151,12 @@ class McpToolSearchAuthorizationIntegrationTest {
                   consumes: []
                 """.formatted(VersionHelper.getSchemaVersion(), port, issuer, port);
         adapter = McpTestServer.adapterOf(new Capability(
-                IkanosMappers.lenientYaml().readValue(yaml, IkanosSpec.class)));
+                IkanosMappers.lenientYaml().readValue(yaml, IkanosSpec.class)), onRestlet());
         adapter.start();
     }
 
     @AfterAll
-    static void stop() throws Exception {
+    void stop() throws Exception {
         if (adapter != null) {
             adapter.stop();
         }
@@ -264,8 +271,9 @@ class McpToolSearchAuthorizationIntegrationTest {
         ObjectNode params = body.putObject("params");
         params.put("name", name);
         params.set("arguments", arguments);
-        params.putObject("_meta").put("io.modelcontextprotocol/protocolVersion",
-                ProtocolDispatcher.MCP_PROTOCOL_VERSION);
+        ObjectNode meta = params.putObject("_meta");
+        meta.put("io.modelcontextprotocol/protocolVersion", ProtocolDispatcher.MCP_PROTOCOL_VERSION);
+        meta.putObject("io.modelcontextprotocol/clientCapabilities");
         try (HttpClient client = HttpClient.newHttpClient()) {
             return client.send(HttpRequest.newBuilder(URI.create(baseUrl))
                     .POST(HttpRequest.BodyPublishers.ofString(JSON.writeValueAsString(body)))
