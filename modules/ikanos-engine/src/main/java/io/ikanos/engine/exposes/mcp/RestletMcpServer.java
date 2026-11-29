@@ -224,8 +224,8 @@ final class RestletMcpServer {
                         (ctx, params) -> McpSyncResponse.result(
                                 extension(dispatcher, handler, method, params, mapper, hint))));
             }
-            // A skill's files are read by URI, at any depth, which only a template of the file's
-            // depth matches; none is listed as a resource, as on the default server
+            // A skill's SKILL.md is listed as a resource; its other files are read by URI, at any
+            // depth, which only a template of the file's depth matches, so they are not listed
             server.getResourceTemplates().addAll(skillFileTemplates(skills, read));
             server.getExtensions().put(SkillHandler.EXTENSION_ID, Map.of("directoryRead", true));
         }
