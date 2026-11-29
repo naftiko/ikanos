@@ -53,6 +53,7 @@ class RestletMcpServerIntegrationTest {
     private static final String VIEWS =
             "src/test/resources/mcp/mcp-output-schema-ui-capability.yaml";
     private static final String VIEW = "ui://ships/card/index.html";
+    private static final String FLEET_OPS = "skill://fleet-ops";
     private static final String SKILLS = "src/test/resources/conformance/sep-2640/capability.yml";
     private static final String TITLED = "src/test/resources/mcp/mcp-hints-capability.yaml";
     private static final String TAGGED = "src/test/resources/mcp/mcp-tool-catalog-capability.yaml";
@@ -269,17 +270,116 @@ class RestletMcpServerIntegrationTest {
     }
 
     @Test
-    void constructorShouldRefuseACapabilityWithSkills() throws Exception {
-        String yaml = Files.readString(Path.of(SKILLS)).replace(
-                "file:///./modules/ikanos-engine/", Path.of("").toAbsolutePath().toUri().toString());
-        IkanosSpec spec = IkanosMappers.lenientYaml().readValue(yaml, IkanosSpec.class);
+    void skillsListShouldMatchTheDefaultServer() throws Exception {
+        McpServerAdapter onRestlet = startText(skills(), true);
+        McpServerAdapter onDefault = startText(skills(), false);
+        try {
+            JsonNode result = result(onRestlet, "skills/list", JSON.createObjectNode(), null);
 
-        Throwable failure = org.junit.jupiter.api.Assertions.assertThrows(Exception.class,
-                () -> build(spec, true));
+            assertFalse(result.path("skills").isEmpty(), "skills: " + result);
+            assertTrue(result.has("ttlMs") && result.has("cacheScope"), "hints: " + result);
+            assertEquals(result(onDefault, "skills/list", JSON.createObjectNode(), null), result);
+        } finally {
+            onRestlet.stop();
+            onDefault.stop();
+        }
+    }
 
-        String messages = messages(failure);
-        assertTrue(messages.contains("skills") && messages.contains("does not serve yet"),
-                messages);
+    @Test
+    void skillsGetAndDirectoryReadShouldMatchTheDefaultServer() throws Exception {
+        McpServerAdapter onRestlet = startText(skills(), true);
+        McpServerAdapter onDefault = startText(skills(), false);
+        try {
+            for (String method : new String[] {"skills/get", "resources/directory/read"}) {
+                for (String uri : new String[] {FLEET_OPS + "/SKILL.md", FLEET_OPS,
+                        FLEET_OPS + "/templates", "skill://nothing", "skill://fleet-ops/../x"}) {
+                    ObjectNode params = JSON.createObjectNode().put("uri", uri);
+
+                    JsonNode result = result(onRestlet, method, params.deepCopy(), null);
+
+                    assertEquals(result(onDefault, method, params, null), result,
+                            method + " " + uri);
+                }
+            }
+        } finally {
+            onRestlet.stop();
+            onDefault.stop();
+        }
+    }
+
+    /** Files at every depth: the one directory deep, the nested ones, and the SKILL.md. */
+    @Test
+    void resourcesReadShouldMatchTheDefaultServerForTheFilesOfASkill() throws Exception {
+        McpServerAdapter onRestlet = startText(skills(), true);
+        McpServerAdapter onDefault = startText(skills(), false);
+        try {
+            for (String file : new String[] {"SKILL.md", "lookup-fallback.md",
+                    "templates/ship-report.md", "templates/regional/eu.md"}) {
+                String uri = FLEET_OPS + "/" + file;
+                ObjectNode params = JSON.createObjectNode().put("uri", uri);
+
+                JsonNode result = result(onRestlet, "resources/read", params.deepCopy(), uri);
+
+                assertFalse(result.path("contents").isEmpty(), file + ": " + result);
+                assertEquals(result(onDefault, "resources/read", params, uri), result, file);
+            }
+        } finally {
+            onRestlet.stop();
+            onDefault.stop();
+        }
+    }
+
+    @Test
+    void resourcesListShouldMatchTheDefaultServerWithSkills() throws Exception {
+        McpServerAdapter onRestlet = startText(skills(), true);
+        McpServerAdapter onDefault = startText(skills(), false);
+        try {
+            JsonNode listed = result(onRestlet, "resources/list", JSON.createObjectNode(), null);
+
+            assertTrue(listed.toString().contains(FLEET_OPS + "/SKILL.md"), "listed: " + listed);
+            assertEquals(result(onDefault, "resources/list", JSON.createObjectNode(), null),
+                    listed);
+        } finally {
+            onRestlet.stop();
+            onDefault.stop();
+        }
+    }
+
+    @Test
+    void serverDiscoverShouldAdvertiseTheSkillsExtensionAndTheirInstructions() throws Exception {
+        McpServerAdapter onRestlet = startText(skills(), true);
+        McpServerAdapter onDefault = startText(skills(), false);
+        try {
+            JsonNode result = result(onRestlet, "server/discover", JSON.createObjectNode(), null);
+
+            assertTrue(result.path("capabilities").path("extensions")
+                    .path("io.modelcontextprotocol/skills").path("directoryRead").asBoolean(),
+                    "extensions: " + result);
+            assertTrue(result.path("capabilities").has("resources"), "resources: " + result);
+            assertTrue(result.path("instructions").asString().contains(FLEET_OPS + "/SKILL.md"),
+                    "instructions: " + result);
+            assertEquals(result(onDefault, "server/discover", JSON.createObjectNode(), null)
+                    .path("instructions"), result.path("instructions"));
+        } finally {
+            onRestlet.stop();
+            onDefault.stop();
+        }
+    }
+
+    /** The templates that let Restlet resolve a skill's files; Restlet matches one segment each. */
+    @Test
+    void resourcesTemplatesListShouldAddOneTemplateForEachDepthOfSkillFile() throws Exception {
+        McpServerAdapter onRestlet = startText(skills(), true);
+        try {
+            JsonNode templates = result(onRestlet, "resources/templates/list",
+                    JSON.createObjectNode(), null).path("resourceTemplates");
+
+            assertEquals(java.util.List.of("skill://{p1}/{p2}", "skill://{p1}/{p2}/{p3}",
+                    "skill://{p1}/{p2}/{p3}/{p4}"),
+                    templates.valueStream().map(t -> t.path("uriTemplate").asString()).toList());
+        } finally {
+            onRestlet.stop();
+        }
     }
 
     /** TODO(Restlet M4, #1269): replaced by {@code setResourceSubscriptions(false)}. */
@@ -640,6 +740,12 @@ class RestletMcpServerIntegrationTest {
         ObjectNode result = (ObjectNode) response.path("result");
         result.remove("_meta");
         return result;
+    }
+
+    /** The Skills fixture, its skill locations made absolute: the tests run in the module. */
+    private static String skills() throws Exception {
+        return Files.readString(Path.of(SKILLS)).replace("file:///./modules/ikanos-engine/",
+                Path.of("").toAbsolutePath().toUri().toString());
     }
 
     /** The Apps fixture, its views directory resolved. */
