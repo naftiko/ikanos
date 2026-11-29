@@ -229,6 +229,47 @@ class ChoiceAcceptanceTest {
                 String.valueOf(result));
     }
 
+    private static McpSchema.CallToolResult page(String yaml, String label) throws Exception {
+        Capability capability = new Capability(
+                IkanosMappers.lenientYaml().readValue(yaml, IkanosSpec.class));
+        McpServerAdapter mcp = (McpServerAdapter) capability.getServerAdapters().get(0);
+        return mcp.getToolHandler().handleToolCall("page", Map.of("issue", Map.of("label", label)));
+    }
+
+    private static final String THEN_CALL = """
+                          then:
+                            type: call
+                            what: triage.page-on-call
+            """;
+
+    @Test
+    void aToolEndingOnAChoiceWhosePathEndsShouldAnswerTheStepBefore() throws Exception {
+        assertTrue(PLAIN_TEXT_PATH.contains(THEN_CALL), PLAIN_TEXT_PATH);
+        McpSchema.CallToolResult result = page(PLAIN_TEXT_PATH.replace(THEN_CALL, """
+                          then:
+                            type: end
+            """), "bug");
+
+        assertFalse(Boolean.TRUE.equals(result.isError()), String.valueOf(result));
+        assertTrue(((McpSchema.TextContent) result.content().get(0)).text().contains("t-1"),
+                String.valueOf(result));
+    }
+
+    @Test
+    void aToolEndingOnAChoiceWhosePathStepIsSkippedShouldAnswerTheStepBefore()
+            throws Exception {
+        McpSchema.CallToolResult result = page(PLAIN_TEXT_PATH.replace(THEN_CALL, """
+                          then:
+                            type: call
+                            what: triage.page-on-call
+                            onlyIf: "issue.urgent == true"
+            """), "bug");
+
+        assertFalse(Boolean.TRUE.equals(result.isError()), String.valueOf(result));
+        assertTrue(((McpSchema.TextContent) result.content().get(0)).text().contains("t-1"),
+                String.valueOf(result));
+    }
+
     @Test
     void theIfOfAChoiceShouldBeBoundByTheControlPortLimit() throws Exception {
         String costly = "[1, 2, 3, 4, 5, 6, 7, 8, 9, 10].exists(a,"
