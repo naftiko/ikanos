@@ -14,6 +14,7 @@
 package io.ikanos.engine.exposes.rest;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import java.io.IOException;
 import java.io.OutputStream;
 import java.net.ServerSocket;
@@ -207,14 +208,10 @@ class RestBinaryStreamingIntegrationTest {
     }
 
     @Test
-    void chunkedBodyThatGrowsPastTheCapShouldBeCutOff() throws Exception {
-        try {
-            HttpResponse<byte[]> response = get("/chunked");
-            // The answer started before the cap was reached: it must not arrive whole
-            assertThat(response.body().length).isLessThanOrEqualTo(4 * 1024 * 1024);
-        } catch (IOException e) {
-            // The connection was aborted mid-body, as expected
-        }
+    void chunkedBodyThatGrowsPastTheCapShouldAbortTheTransfer() {
+        // The answer started before the cap was reached: it ends in an aborted transfer, never a
+        // body cut at the cap and ended cleanly, nor a 500
+        assertThatThrownBy(() -> get("/chunked")).isInstanceOf(IOException.class);
     }
 
     private static byte[] pattern(int size) {

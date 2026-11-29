@@ -791,8 +791,11 @@ public class ResourceRestlet extends Restlet {
         try {
             long maxBytes = found.operation().maxBinaryBytes(serverSpec.getMaxBinarySize());
             // Stream an upstream body not read yet, without buffering it (#1206); a body already
-            // read, or a result that cannot stream, is buffered under the same cap
-            Representation streamed = found instanceof RestletBackedResult restlet
+            // read, or a result that cannot stream, is buffered under the same cap. Not in a round
+            // of input requests, which reads the answer back and refuses a binary one: a stream
+            // left unread there would hold the upstream connection open.
+            Representation streamed = !IN_ROUND.get()
+                    && found instanceof RestletBackedResult restlet
                     ? restlet.restletStream(maxBytes) : null;
             byte[] bytes = null;
             if (streamed == null) {
