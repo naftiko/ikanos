@@ -127,7 +127,7 @@ public class Capability {
      * @throws Exception if bindings cannot be resolved
      */
     public Capability(IkanosSpec spec, String capabilityDir) throws Exception {
-        this(spec, capabilityDir, System::getenv);
+        this(spec, capabilityDir, System::getenv, null);
     }
 
     /**
@@ -139,6 +139,19 @@ public class Capability {
      */
     Capability(IkanosSpec spec, String capabilityDir,
             java.util.function.Function<String, String> environment) throws Exception {
+        this(spec, capabilityDir, environment, null);
+    }
+
+    /**
+     * Creates a capability whose step handlers are known while it loads, so the load-time checks
+     * skip the steps a handler replaces, such as a script step whose runtime is not on the class
+     * path (#748). Used by {@link Builder#build()} with a registry, and by the other constructors
+     * without one.
+     */
+    private Capability(IkanosSpec spec, String capabilityDir,
+            java.util.function.Function<String, String> environment, StepHandlerRegistry registry)
+            throws Exception {
+        this.stepHandlerRegistry.set(registry);
         this.spec.set(spec);
         this.capabilityDir.set(capabilityDir != null && !capabilityDir.isEmpty()
                 ? Path.of(capabilityDir) : null);
@@ -702,9 +715,7 @@ public class Capability {
                     }
                     TelemetryBootstrap.init(serviceName);
                 }
-                Capability capability = new Capability(spec, capabilityDir);
-                capability.setStepHandlerRegistry(registry);
-                return capability;
+                return new Capability(spec, capabilityDir, System::getenv, registry);
             } catch (Exception e) {
                 throw new IllegalStateException("Failed to initialize capability", e);
             }
