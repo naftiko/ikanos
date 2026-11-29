@@ -329,6 +329,28 @@ class RestletMcpServerIntegrationTest {
         }
     }
 
+    /** Unknown skill URIs a template matches get the default server's error; the rest, Restlet's. */
+    @Test
+    void resourcesReadOfUnknownSkillFilesShouldMatchTheDefaultServerWhereATemplateMatches()
+            throws Exception {
+        McpServerAdapter onRestlet = startText(skills(), true);
+        McpServerAdapter onDefault = startText(skills(), false);
+        try {
+            for (String uri : new String[] {FLEET_OPS + "/missing.md", "skill://nothing/SKILL.md",
+                    "skill://fleet-ops/../SKILL.md", FLEET_OPS + "/templates/missing.md"}) {
+                ObjectNode params = JSON.createObjectNode().put("uri", uri);
+
+                JsonNode error = result(onRestlet, "resources/read", params.deepCopy(), uri);
+
+                assertTrue(error.has("code"), uri + ": " + error);
+                assertEquals(result(onDefault, "resources/read", params, uri), error, uri);
+            }
+        } finally {
+            onRestlet.stop();
+            onDefault.stop();
+        }
+    }
+
     @Test
     void resourcesListShouldMatchTheDefaultServerWithSkills() throws Exception {
         McpServerAdapter onRestlet = startText(skills(), true);
@@ -752,14 +774,6 @@ class RestletMcpServerIntegrationTest {
     private static String views() throws Exception {
         return Files.readString(Path.of(VIEWS)).replace("file:///@VIEWS_DIR@/",
                 Path.of("src/test/resources/mcp/views").toAbsolutePath().toUri().toString());
-    }
-
-    private static String messages(Throwable failure) {
-        StringBuilder text = new StringBuilder();
-        for (Throwable t = failure; t != null; t = t.getCause()) {
-            text.append(t.getMessage()).append('\n');
-        }
-        return text.toString();
     }
 
     private static JsonNode tools(McpServerAdapter adapter) throws Exception {
