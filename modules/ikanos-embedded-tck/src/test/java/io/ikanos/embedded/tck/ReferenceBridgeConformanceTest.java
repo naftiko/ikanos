@@ -17,6 +17,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import io.ikanos.Capability;
+import io.ikanos.approval.ToolHints;
 import io.ikanos.embedded.EmbeddedTool;
 import io.ikanos.embedded.EmbeddedToolCatalog;
 import io.ikanos.embedded.ToolOutcome;
@@ -49,6 +50,11 @@ class ReferenceBridgeConformanceTest extends EmbeddedBridgeConformanceTest {
             @Override
             public String description(String exposedName) {
                 return catalog.tool(exposedName).orElseThrow().mcpTool().description();
+            }
+
+            @Override
+            public ToolHints hints(String exposedName) {
+                return catalog.tool(exposedName).orElseThrow().hints();
             }
 
             @Override

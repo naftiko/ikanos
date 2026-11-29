@@ -14,6 +14,7 @@
 package io.ikanos.embedded.tck;
 
 import java.util.List;
+import io.ikanos.approval.ToolHints;
 
 /**
  * What a framework bridge looks like to the conformance cases: the tools its framework shows to a
@@ -29,6 +30,14 @@ public interface EmbeddedBridge {
      * @return the tool's description, as the framework shows it to its model
      */
     String description(String exposedName);
+
+    /**
+     * @param exposedName a tool name from {@link #toolNames()}
+     * @return the tool's {@code readOnly} and {@code destructive} hints, as the framework carries
+     *     them (MCP annotations, tool metadata), which its approval gate classifies with
+     *     {@link io.ikanos.approval.ToolApprovalPolicy}
+     */
+    ToolHints hints(String exposedName);
 
     /**
      * Calls a tool the way the framework's tool-calling loop does.

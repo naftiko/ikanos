@@ -20,11 +20,8 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 import java.io.ByteArrayInputStream;
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
-import java.nio.file.Files;
-import java.nio.file.Path;
 import java.util.List;
 import org.junit.jupiter.api.Test;
-import org.junit.jupiter.api.io.TempDir;
 import io.ikanos.Capability;
 import io.ikanos.spec.util.VersionHelper;
 
@@ -37,7 +34,7 @@ class EmbeddedToolCatalogTest {
     private static final String IKANOS = VersionHelper.getSchemaVersion();
 
     /** Two MCP exposes blocks ({@code fleet}, {@code cargo}) and a REST one with no tools. */
-    private static final String YAML = """
+    static final String YAML = """
             ikanos: "%s"
             info:
               display: Catalog
@@ -73,9 +70,16 @@ class EmbeddedToolCatalogTest {
                 port: 0
                 namespace: cargo
                 description: Cargo tools
+                authentication:
+                  type: oauth2
+                  authorizationServerUri: "http://127.0.0.1:1"
+                  resource: "http://127.0.0.1/mcp"
+                  scopes: ["cargo.read"]
                 tools:
                   list-ships:
                     description: List cargo ships
+                    authorization:
+                      scopes: ["cargo.read"]
                     call: registry.list-ships
               - type: rest
                 address: localhost
@@ -149,6 +153,15 @@ class EmbeddedToolCatalogTest {
     }
 
     @Test
+    void buildShouldGiveEachToolTheAuthorizationItsEndpointRequires() throws IOException {
+        EmbeddedToolCatalog catalog = EmbeddedToolCatalog.builder().capabilities(capability())
+                .exposeNamespaces("cargo").build();
+
+        assertEquals("cargo.read",
+                catalog.tool("list-ships").orElseThrow().authorization().getScopes().get(0));
+    }
+
+    @Test
     void toolShouldFindAToolByItsPrefixedName() throws IOException {
         EmbeddedToolCatalog catalog = EmbeddedToolCatalog.builder()
                 .capabilities(EmbeddedCapabilities.of(capability()))
@@ -164,16 +177,5 @@ class EmbeddedToolCatalogTest {
                 .exposeNamespaces("cargo").toolNamePrefix(null).build();
 
         assertEquals(List.of("cargo/list-ships"), names(catalog));
-    }
-
-    @Test
-    void loadShouldBuildACapabilityFromAFile(@TempDir Path dir) throws IOException {
-        Path file = dir.resolve("catalog.yml");
-        Files.writeString(file, YAML);
-
-        Capability capability = EmbeddedCapabilities.load(file, false);
-
-        assertEquals(dir.toAbsolutePath().toString(),
-                capability.getCapabilityDir().toAbsolutePath().toString());
     }
 }

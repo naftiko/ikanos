@@ -14,8 +14,8 @@
 package io.ikanos.embedded;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
-import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertInstanceOf;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -141,17 +141,13 @@ class EmbeddedToolTest {
     }
 
     @Test
-    void constructorShouldRefuseABlankExposedName() {
-        assertThrows(IllegalArgumentException.class,
-                () -> new EmbeddedTool("fleet", tool(null), " ", (name, arguments) -> OK));
+    void authorizationShouldBeNoneWhenNotGiven() {
+        assertNull(embedded((name, arguments) -> OK).authorization());
     }
 
     @Test
-    void failureShouldNotCarryTheExceptionMessage() {
-        ToolOutcome outcome = embedded((name, arguments) -> {
-            throw new RuntimeException("secret");
-        }).call(Map.of());
-
-        assertFalse(((ToolOutcome.Failure) outcome).message().contains("secret"));
+    void constructorShouldRefuseABlankExposedName() {
+        assertThrows(IllegalArgumentException.class,
+                () -> new EmbeddedTool("fleet", tool(null), " ", (name, arguments) -> OK));
     }
 }

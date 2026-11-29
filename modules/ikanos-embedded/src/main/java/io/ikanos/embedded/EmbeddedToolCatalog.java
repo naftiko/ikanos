@@ -167,7 +167,8 @@ public final class EmbeddedToolCatalog {
                     ToolInvoker invoker = mcp.getToolHandler()::handleToolCall;
                     for (McpSchema.Tool tool : mcp.getTools()) {
                         add(byName, new EmbeddedTool(namespace, tool,
-                                exposedName(namespace, tool), invoker));
+                                exposedName(namespace, tool), invoker,
+                                mcp.requirementFor(tool.name())));
                     }
                 }
             }
