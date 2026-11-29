@@ -56,9 +56,11 @@ import java.nio.charset.StandardCharsets;
 import java.security.GeneralSecurityException;
 import java.time.Duration;
 import java.util.ArrayList;
+import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.concurrent.Callable;
 import javax.crypto.Mac;
 import javax.crypto.SecretKey;
@@ -93,10 +95,9 @@ import tools.jackson.databind.node.ObjectNode;
  * {@link ToolsCallHandler} as the default server, within the same span, identity, owner and
  * caller claims, after the same {@code authorization} check.
  *
- * <p>Experimental, and partial: this server serves tools, resources, resource templates, prompts,
- * Skills, tasks and MCP Apps views, in listed tool search mode, over HTTP and over stdio
- * ({@link #serveStdio}). Deferred tool search comes in a later step of #838, and a capability that
- * declares it fails to start on this server until then.</p>
+ * <p>Experimental: this server serves tools, resources, resource templates, prompts,
+ * Skills, tasks, MCP Apps views and deferred tool search, over HTTP and over stdio
+ * ({@link #serveStdio}).</p>
  */
 final class RestletMcpServer {
 
@@ -136,15 +137,6 @@ final class RestletMcpServer {
      */
     static McpServerAdapter create(io.ikanos.engine.exposes.mcp.McpServerAdapter adapter,
             ProtocolDispatcher dispatcher, Context context) {
-        List<String> unserved = unserved(adapter);
-        if (!unserved.isEmpty()) {
-            throw new IllegalArgumentException("MCP adapter '"
-                    + adapter.getMcpServerSpec().getNamespace() + "' declares "
-                    + String.join(", ", unserved) + ", which the Restlet MCP server ("
-                    + io.ikanos.engine.exposes.mcp.McpServerAdapter.SERVER_PROPERTY + "="
-                    + io.ikanos.engine.exposes.mcp.McpServerAdapter.RESTLET_SERVER
-                    + ") does not serve yet (#838); start it on the default server");
-        }
         McpServerAdapter server = new McpServerAdapter(context);
         McpJsonMapper mapper = McpJsonDefaults.getMapper();
         server.setServerInfo(serverInfo(adapter));
@@ -169,10 +161,17 @@ final class RestletMcpServer {
         // answers tools/list itself, so the tag filter is a tool filter there
         ToolSearchCatalog catalog = adapter.getToolSearchCatalog();
         server.getInterceptors().add(requestContext(catalog));
-        server.getToolFilters().add(tagFilter(catalog, adapter.getToolTags()));
+        server.getToolFilters().add(toolFilter(catalog, adapter.getToolTags()));
         server.getToolFilters().add(appOnlyFilter(appOnlyTools(adapter)));
         McpCallHandler calls = dispatcher.getMethodHandler(ToolsCallHandler.METHOD_NAME);
-        for (io.modelcontextprotocol.spec.McpSchema.Tool tool : adapter.getTools()) {
+        // The meta-tools of deferred tool search come first, as tools/list writes them, and are
+        // listed only to a request in that mode (see toolFilter); the handler answers their calls
+        List<io.modelcontextprotocol.spec.McpSchema.Tool> registered = new ArrayList<>();
+        if (catalog != null) {
+            registered.addAll(catalog.metaTools());
+        }
+        registered.addAll(adapter.getTools());
+        for (io.modelcontextprotocol.spec.McpSchema.Tool tool : registered) {
             // Written as the default server lists it, the tool's title included
             McpSchema.Tool definition = mapper.convertValue(
                     McpToolJson.write(tool, adapter.getToolLabels(), JSON), McpSchema.Tool.class);
@@ -464,19 +463,6 @@ final class RestletMcpServer {
         return entries;
     }
 
-    /**
-     * What the capability declares that this server does not serve yet, empty when it serves it
-     * all: deferred tool search is all that is left.
-     */
-    static List<String> unserved(io.ikanos.engine.exposes.mcp.McpServerAdapter adapter) {
-        List<String> unserved = new ArrayList<>();
-        if (adapter.getToolSearchCatalog() != null
-                && adapter.getToolSearchCatalog().defaultMode() == ToolSearchMode.DEFERRED) {
-            unserved.add("toolSearch mode deferred");
-        }
-        return unserved;
-    }
-
     /** The name and version {@code server/discover} gives, as the default server's. */
     static McpSchema.Implementation serverInfo(
             io.ikanos.engine.exposes.mcp.McpServerAdapter adapter) {
@@ -604,11 +590,19 @@ final class RestletMcpServer {
     }
 
     /**
-     * Lists only the tools that carry one of the tags the endpoint URL asks for
-     * ({@code ?tags=a,b}), as {@code ToolsListHandler} does. The filter limits discovery, not
-     * access: {@code tools/call} still calls a tool it leaves out.
+     * Lists the tools as {@code ToolsListHandler} does: in deferred tool search mode
+     * ({@code ?toolSearch=deferred}), the meta-tools, whatever the tags, then the pinned tools;
+     * otherwise every tool but the meta-tools. A tag filter ({@code ?tags=a,b}) keeps the tools
+     * that carry one of its tags. The filter limits discovery, not access: {@code tools/call}
+     * still calls a tool it leaves out.
      */
-    static McpToolFilter tagFilter(ToolSearchCatalog catalog, Map<String, List<String>> tags) {
+    static McpToolFilter toolFilter(ToolSearchCatalog catalog, Map<String, List<String>> tags) {
+        Set<String> metaTools = new HashSet<>();
+        Set<String> pinned = new HashSet<>();
+        if (catalog != null) {
+            catalog.metaTools().forEach(tool -> metaTools.add(tool.name()));
+            catalog.pinnedTools().forEach(tool -> pinned.add(tool.name()));
+        }
         return (context, tool) -> {
             Request http = context.transportRequest().orElse(null);
             io.ikanos.engine.exposes.mcp.model.McpRequestContext request;
@@ -618,7 +612,13 @@ final class RestletMcpServer {
             } catch (IllegalArgumentException e) {
                 return Mono.just(true); // refused by requestContext before listing
             }
-            return Mono.just(request.acceptsTags(tags.getOrDefault(tool.name(), List.of())));
+            boolean meta = metaTools.contains(tool.name());
+            if (request.mode() == ToolSearchMode.DEFERRED) {
+                return Mono.just(meta || pinned.contains(tool.name())
+                        && request.acceptsTags(tags.getOrDefault(tool.name(), List.of())));
+            }
+            return Mono.just(!meta
+                    && request.acceptsTags(tags.getOrDefault(tool.name(), List.of())));
         };
     }
 

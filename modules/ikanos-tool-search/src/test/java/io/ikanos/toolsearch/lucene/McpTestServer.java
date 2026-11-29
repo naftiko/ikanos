@@ -53,6 +53,15 @@ final class McpTestServer implements AutoCloseable {
     }
 
     static McpTestServer start(IkanosSpec spec) throws Exception {
+        return start(spec, false);
+    }
+
+    /** As {@link #start(String)}, on the Restlet MCP server when {@code onRestlet} (#838). */
+    static McpTestServer start(String fixture, boolean onRestlet) throws Exception {
+        return start(YAML.readValue(new File(fixture), IkanosSpec.class), onRestlet);
+    }
+
+    static McpTestServer start(IkanosSpec spec, boolean onRestlet) throws Exception {
         McpServerSpec serverSpec = (McpServerSpec) spec.getCapability().getExposes().stream()
                 .filter(McpServerSpec.class::isInstance).findFirst().orElseThrow();
         int port;
@@ -61,7 +70,24 @@ final class McpTestServer implements AutoCloseable {
         }
         serverSpec.setPort(port);
         serverSpec.setAddress("127.0.0.1");
-        McpServerAdapter adapter = adapterOf(new Capability(spec));
+        // The property is read when the adapter is built, so it is set only around that
+        String previous = System.getProperty(McpServerAdapter.SERVER_PROPERTY);
+        McpServerAdapter adapter;
+        try {
+            if (onRestlet) {
+                System.setProperty(McpServerAdapter.SERVER_PROPERTY,
+                        McpServerAdapter.RESTLET_SERVER);
+            } else {
+                System.clearProperty(McpServerAdapter.SERVER_PROPERTY);
+            }
+            adapter = adapterOf(new Capability(spec));
+        } finally {
+            if (previous == null) {
+                System.clearProperty(McpServerAdapter.SERVER_PROPERTY);
+            } else {
+                System.setProperty(McpServerAdapter.SERVER_PROPERTY, previous);
+            }
+        }
         adapter.start();
         return new McpTestServer(adapter, "http://127.0.0.1:" + port + "/");
     }
@@ -89,6 +115,14 @@ final class McpTestServer implements AutoCloseable {
         return JSON.readTree(response.body()).path("result");
     }
 
+    /** Sends tools/call and returns its whole JSON-RPC response, an error included. */
+    JsonNode callToolResponse(String query, String name, ObjectNode arguments) throws Exception {
+        ObjectNode params = JSON.createObjectNode();
+        params.put("name", name);
+        params.set("arguments", arguments);
+        return JSON.readTree(send(query, "tools/call", name, params).body());
+    }
+
     /** Returns the tools of a tools/list result. */
     static JsonNode tools(HttpResponse<String> response) throws Exception {
         return JSON.readTree(response.body()).path("result").path("tools");
@@ -96,8 +130,12 @@ final class McpTestServer implements AutoCloseable {
 
     private HttpResponse<String> send(String query, String method, String name,
             ObjectNode params) throws Exception {
-        params.putObject("_meta").put("io.modelcontextprotocol/protocolVersion",
+        ObjectNode meta = params.putObject("_meta");
+        meta.put("io.modelcontextprotocol/protocolVersion",
                 ProtocolDispatcher.MCP_PROTOCOL_VERSION);
+        // Every 2026-07-28 request names its client capabilities, which the Restlet MCP server
+        // requires
+        meta.putObject("io.modelcontextprotocol/clientCapabilities");
         ObjectNode body = JSON.createObjectNode();
         body.put("jsonrpc", "2.0");
         body.put("id", nextId++);

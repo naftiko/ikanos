@@ -1,0 +1,202 @@
+/**
+ * Copyright 2025-2026 Naftiko
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License"); you may not use this file except
+ * in compliance with the License. You may obtain a copy of the License at
+ *
+ * http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software distributed under the License
+ * is distributed on an "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express
+ * or implied. See the License for the specific language governing permissions and limitations under
+ * the License.
+ */
+package io.ikanos.toolsearch.lucene;
+
+import static io.ikanos.toolsearch.lucene.McpTestServer.JSON;
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+
+import java.util.ArrayList;
+import java.util.List;
+import org.junit.jupiter.api.AfterAll;
+import org.junit.jupiter.api.BeforeAll;
+import org.junit.jupiter.api.Test;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.node.ObjectNode;
+
+/**
+ * Deferred tool search on the Restlet MCP server (#838) against the default one: the same catalog
+ * on both, the same requests, and the results must match. The module is on the classpath, so
+ * {@code ?toolSearch=deferred} lists the two meta-tools and the pinned tools, and the meta-tools
+ * search the others and call them.
+ */
+class RestletToolSearchParityIntegrationTest {
+
+    private static final String CATALOG = McpToolSearchIntegrationTest.CATALOG;
+    private static final String DEFERRED = "toolSearch=deferred";
+
+    private static McpTestServer restlet;
+    private static McpTestServer standard;
+
+    @BeforeAll
+    static void startServers() throws Exception {
+        restlet = McpTestServer.start(CATALOG, true);
+        standard = McpTestServer.start(CATALOG, false);
+    }
+
+    @AfterAll
+    static void stopServers() throws Exception {
+        try {
+            restlet.close();
+        } finally {
+            standard.close();
+        }
+    }
+
+    private static List<String> names(JsonNode tools) {
+        List<String> names = new ArrayList<>();
+        tools.forEach(tool -> names.add(tool.path("name").asString()));
+        return names;
+    }
+
+    /** The tools a request lists, on each server. */
+    private static JsonNode[] lists(String query) throws Exception {
+        return new JsonNode[] {McpTestServer.tools(restlet.listTools(query)),
+                McpTestServer.tools(standard.listTools(query))};
+    }
+
+    /** The result of a call on each server, or its error, without {@code _meta}. */
+    private static JsonNode[] calls(String query, String tool, ObjectNode arguments)
+            throws Exception {
+        JsonNode[] results = new JsonNode[2];
+        McpTestServer[] both = {restlet, standard};
+        for (int i = 0; i < 2; i++) {
+            JsonNode response = both[i].callToolResponse(query, tool, arguments.deepCopy());
+            if (response.has("error")) {
+                results[i] = response.path("error");
+                continue;
+            }
+            ObjectNode result = (ObjectNode) response.path("result");
+            result.remove("_meta");
+            results[i] = result;
+        }
+        return results;
+    }
+
+    private static ObjectNode query(String text) {
+        return JSON.createObjectNode().put("query", text);
+    }
+
+    private static ObjectNode batch(String... names) {
+        ObjectNode arguments = JSON.createObjectNode();
+        var list = arguments.putArray("calls");
+        for (String name : names) {
+            list.addObject().put("name", name).putObject("arguments");
+        }
+        return arguments;
+    }
+
+    @Test
+    void deferredListShouldHoldTheMetaToolsThenThePinnedToolsLikeTheDefaultServer()
+            throws Exception {
+        JsonNode[] lists = lists(DEFERRED);
+
+        assertEquals(List.of("search-tools", "call-tool", "delete-namespace", "cancel-subscription",
+                "rotate-api-key"), names(lists[0]));
+        assertEquals(lists[1], lists[0]);
+    }
+
+    @Test
+    void deferredListShouldApplyTheTagFilterToPinnedToolsOnly() throws Exception {
+        JsonNode[] lists = lists(DEFERRED + "&tags=kubernetes");
+
+        assertEquals(List.of("search-tools", "call-tool", "delete-namespace"), names(lists[0]));
+        assertEquals(lists[1], lists[0]);
+    }
+
+    @Test
+    void listedListShouldHoldEveryToolButNotTheMetaTools() throws Exception {
+        for (String query : new String[] {null, "toolSearch=listed", "tags=incidents"}) {
+            JsonNode[] lists = lists(query);
+
+            assertFalse(names(lists[0]).contains("search-tools"), String.valueOf(query));
+            assertEquals(lists[1], lists[0], String.valueOf(query));
+        }
+        assertEquals(40, lists(null)[0].size());
+    }
+
+    @Test
+    void searchToolsShouldFindTheSameTools() throws Exception {
+        ObjectNode tagged = query("list");
+        tagged.putArray("tags").add("billing");
+        ObjectNode limited = query("incident").put("limit", 2);
+
+        for (JsonNode[] results : List.of(
+                calls(DEFERRED, "search-tools", query("deployment")),
+                calls(DEFERRED, "search-tools", tagged),
+                calls(DEFERRED, "search-tools", limited),
+                calls(DEFERRED + "&tags=incidents", "search-tools", query("list")),
+                calls(DEFERRED, "search-tools", query("delete a kubernetes namespace")))) {
+            assertFalse(results[0].path("isError").asBoolean(), results[0].toString());
+            assertEquals(results[1], results[0]);
+        }
+    }
+
+    @Test
+    void searchToolsShouldReportBadArgumentsLikeTheDefaultServer() throws Exception {
+        ObjectNode nonStringTags = query("list");
+        nonStringTags.putArray("tags").addObject();
+
+        JsonNode[] results = calls(DEFERRED, "search-tools", nonStringTags);
+
+        // a tool error on both, Restlet's SDK wording a schema violation its own way
+        assertTrue(results[0].path("isError").asBoolean(), results[0].toString());
+        assertTrue(results[1].path("isError").asBoolean(), results[1].toString());
+        JsonNode[] missing = calls(DEFERRED, "search-tools", JSON.createObjectNode());
+        assertTrue(missing[0].path("isError").asBoolean(), missing[0].toString());
+        assertTrue(missing[1].path("isError").asBoolean(), missing[1].toString());
+    }
+
+    @Test
+    void callToolShouldRunTheNamedToolsLikeTheDefaultServer() throws Exception {
+        JsonNode[] results = calls(DEFERRED, "call-tool",
+                batch("get-status-page", "launch-rocket", "get-status-page"));
+
+        assertFalse(results[0].path("isError").asBoolean(), results[0].toString());
+        assertEquals(3, results[0].path("structuredContent").path("results").size());
+        assertEquals(results[1], results[0]);
+    }
+
+    @Test
+    void anUnlistedToolShouldStillBeCalledByNameInDeferredMode() throws Exception {
+        JsonNode[] results = calls(DEFERRED, "get-status-page", JSON.createObjectNode());
+
+        assertFalse(results[0].path("isError").asBoolean(), results[0].toString());
+        assertEquals(results[1], results[0]);
+    }
+
+    @Test
+    void theMetaToolsShouldBeUnknownInListedMode() throws Exception {
+        // each with the arguments it takes: the SDK checks a registered tool's arguments first
+        JsonNode[] search = calls(null, "search-tools", query("deployment"));
+        JsonNode[] call = calls(null, "call-tool", batch("get-status-page"));
+
+        assertEquals(-32602, search[0].path("code").asInt(), search[0].toString());
+        assertEquals(search[1], search[0]);
+        assertEquals(-32602, call[0].path("code").asInt(), call[0].toString());
+        assertEquals(call[1], call[0]);
+    }
+
+    @Test
+    void anUnknownToolSearchValueShouldBeRefusedOnBothServers() throws Exception {
+        JsonNode onRestlet = JSON.readTree(restlet.listTools("toolSearch=lazy").body())
+                .path("error");
+        JsonNode onDefault = JSON.readTree(standard.listTools("toolSearch=lazy").body())
+                .path("error");
+
+        assertEquals(-32600, onRestlet.path("code").asInt(), onRestlet.toString());
+        assertEquals(onDefault, onRestlet);
+    }
+}
