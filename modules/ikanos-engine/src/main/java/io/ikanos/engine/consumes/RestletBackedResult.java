@@ -43,7 +43,8 @@ public interface RestletBackedResult {
      *
      * @param maxBytes the cap in bytes
      * @throws io.ikanos.engine.util.OperationStepExecutor.BinarySizeExceededException when the
-     *         upstream advertises a size above {@code maxBytes}, before anything is read
+     *         upstream advertises a size above {@code maxBytes}, before anything is read; the body
+     *         is released first
      * @throws IOException if the body cannot be opened
      */
     default Representation restletStream(long maxBytes) throws IOException {

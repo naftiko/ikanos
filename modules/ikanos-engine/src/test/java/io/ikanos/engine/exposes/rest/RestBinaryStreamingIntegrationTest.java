@@ -81,6 +81,17 @@ class RestBinaryStreamingIntegrationTest {
                             case "/too-big" -> response.setEntity(new ByteArrayRepresentation(
                                     pattern(6 * 1024 * 1024), MediaType.APPLICATION_OCTET_STREAM,
                                     6 * 1024 * 1024));
+                            // 1 MiB, chunked: under the cap, the size known only at the end
+                            case "/chunked-small" -> response.setEntity(new OutputRepresentation(
+                                    MediaType.APPLICATION_OCTET_STREAM) {
+                                @Override
+                                public void write(OutputStream out) throws IOException {
+                                    byte[] chunk = pattern(64 * 1024);
+                                    for (int i = 0; i < 16; i++) {
+                                        out.write(chunk);
+                                    }
+                                }
+                            });
                             // 6 MiB, chunked: the size is only known once it is read
                             default -> response.setEntity(new OutputRepresentation(
                                     MediaType.APPLICATION_OCTET_STREAM) {
@@ -127,6 +138,12 @@ class RestBinaryStreamingIntegrationTest {
                           get-chunked:
                             method: GET
                             outputRawFormat: binary
+                      chunked-small:
+                        path: "/chunked-small"
+                        operations:
+                          get-chunked-small:
+                            method: GET
+                            outputRawFormat: binary
                   aggregates:
                   - namespace: files
                     flows:
@@ -164,6 +181,12 @@ class RestBinaryStreamingIntegrationTest {
                           get:
                             method: GET
                             call: storage.get-chunked
+                      chunked-small:
+                        path: "/chunked-small"
+                        operations:
+                          get:
+                            method: GET
+                            call: storage.get-chunked-small
                 """.formatted(IKANOS, upstreamPort, port);
         IkanosSpec spec = IkanosMappers.lenientYaml().readValue(yaml, IkanosSpec.class);
         capability = new Capability(spec);
@@ -205,6 +228,21 @@ class RestBinaryStreamingIntegrationTest {
 
         assertThat(response.statusCode()).isEqualTo(500);
         assertThat(new String(response.body())).contains("maxBinarySize");
+    }
+
+    @Test
+    void chunkedBodyUnderTheCapShouldArriveIntactAndChunked() throws Exception {
+        HttpResponse<byte[]> response = get("/chunked-small");
+
+        assertThat(response.statusCode()).isEqualTo(200);
+        // No length advertised upstream: none forwarded, the answer is chunked
+        assertThat(response.headers().firstValue("Content-Length")).isEmpty();
+        byte[] expected = new byte[16 * 64 * 1024];
+        byte[] chunk = pattern(64 * 1024);
+        for (int i = 0; i < 16; i++) {
+            System.arraycopy(chunk, 0, expected, i * chunk.length, chunk.length);
+        }
+        assertThat(Arrays.equals(response.body(), expected)).isTrue();
     }
 
     @Test

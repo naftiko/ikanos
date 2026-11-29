@@ -298,6 +298,8 @@ public class HttpConsumedResultBinaryTest {
         HttpConsumedResult result = resultWith(op("binary", null), response);
 
         assertThrows(BinarySizeExceededException.class, () -> result.restletStream(1024));
+        assertFalse(response.getEntity().isAvailable(),
+                "A refused body is released, so its connection goes back to the pool");
     }
 
     @Test
