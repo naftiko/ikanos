@@ -51,6 +51,7 @@ public class EngineMetrics {
     private final LongCounter toolSearchCalls;
     private final LongCounter oauth2TokenRequests;
     private final LongCounter oauth2RetriesOn401;
+    private final LongCounter oauth2RefreshTokenRotations;
 
     EngineMetrics(Meter meter, boolean enabled) {
         this.enabled = enabled;
@@ -119,6 +120,12 @@ public class EngineMetrics {
                 .setDescription("Calls of consumed oauth2 adapters sent once more with a renewed "
                         + "token after the API answered 401")
                 .build();
+
+        this.oauth2RefreshTokenRotations = meter
+                .counterBuilder("ikanos.oauth2.refresh_token.rotations")
+                .setDescription("Refresh tokens the authorization server rotated for a consumed "
+                        + "oauth2 adapter, kept in memory only until the bind is updated")
+                .build();
     }
 
     /**
@@ -134,6 +141,19 @@ public class EngineMetrics {
                 .put(nonNullStringKey(TelemetryBootstrap.ATTR_NAMESPACE), nonNull(namespace))
                 .put(stringKey("ikanos.oauth2.grant"), nonNull(grant))
                 .put(stringKey("ikanos.oauth2.outcome"), nonNull(outcome))
+                .build()));
+    }
+
+    /**
+     * Record that the authorization server rotated the refresh token of a consumed
+     * {@code oauth2} adapter (#1219).
+     *
+     * @param namespace the consumed adapter's namespace
+     */
+    public void recordOAuth2RefreshTokenRotation(String namespace) {
+        if (!enabled) return;
+        oauth2RefreshTokenRotations.add(1, nonNull(Attributes.builder()
+                .put(nonNullStringKey(TelemetryBootstrap.ATTR_NAMESPACE), nonNull(namespace))
                 .build()));
     }
 
