@@ -17,6 +17,7 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import io.ikanos.engine.consumes.oauth2.ClientAssertionKeys;
 import io.ikanos.engine.util.Resolver;
 import io.ikanos.engine.util.SecureUris;
 import io.ikanos.spec.IkanosSpec;
@@ -37,6 +38,9 @@ public final class ConsumedOAuth2Checks {
     static final Set<String> RESERVED_PARAMETERS = Set.of("grant_type", "client_id",
             "client_secret", "client_assertion", "client_assertion_type", "scope",
             "refresh_token");
+
+    /** The algorithms of a {@code privateKeyJwt} client assertion. */
+    static final Set<String> SIGNING_ALGORITHMS = Set.of("RS256", "RS384", "ES256", "ES384");
 
     private ConsumedOAuth2Checks() {
     }
@@ -70,14 +74,18 @@ public final class ConsumedOAuth2Checks {
         }
         String method = oauth2.effectiveClientAuthentication();
         if (ConsumedOAuth2AuthenticationSpec.PRIVATE_KEY_JWT.equals(method)) {
-            return "privateKeyJwt client authentication is not supported yet (#1102)";
-        }
-        if (!ConsumedOAuth2AuthenticationSpec.CLIENT_SECRET_BASIC.equals(method)
+            if (isBlank(oauth2.getPrivateKey())) {
+                return "clientAuthentication privateKeyJwt needs a privateKey";
+            }
+            if (!SIGNING_ALGORITHMS.contains(oauth2.getSigningAlgorithm())) {
+                return "clientAuthentication privateKeyJwt needs a signingAlgorithm: RS256,"
+                        + " RS384, ES256 or ES384";
+            }
+        } else if (!ConsumedOAuth2AuthenticationSpec.CLIENT_SECRET_BASIC.equals(method)
                 && !ConsumedOAuth2AuthenticationSpec.CLIENT_SECRET_POST.equals(method)) {
             return "clientAuthentication '" + method
                     + "' needs the refreshToken grant, which is not supported yet (#1219)";
-        }
-        if (isBlank(oauth2.getClientSecret())) {
+        } else if (isBlank(oauth2.getClientSecret())) {
             return "clientAuthentication " + method + " needs a clientSecret";
         }
         if (isBlank(oauth2.getTokenEndpoint())) {
@@ -134,6 +142,18 @@ public final class ConsumedOAuth2Checks {
                             + " from bindings only");
                 }
             });
+            String key = oauth2.getPrivateKey();
+            if (key != null && SIGNING_ALGORITHMS.contains(oauth2.getSigningAlgorithm())
+                    && Resolver.emptyVariables(key, bindings).isEmpty()
+                    && Resolver.namespaceVariables(key, bindings).isEmpty()) {
+                // Read at load, so a wrong key fails the capability, not every call (#1102)
+                try {
+                    ClientAssertionKeys.read(Resolver.resolveMustacheTemplate(key, bindings),
+                            oauth2.getSigningAlgorithm());
+                } catch (IllegalArgumentException e) {
+                    errors.add(where + " private key: " + e.getMessage());
+                }
+            }
             String endpoint = oauth2.getTokenEndpoint();
             if (endpoint != null && Resolver.emptyVariables(endpoint, bindings).isEmpty()
                     && Resolver.namespaceVariables(endpoint, bindings).isEmpty()

@@ -20,6 +20,10 @@ import java.nio.charset.StandardCharsets;
 import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
+import java.security.PrivateKey;
+import java.security.interfaces.ECPrivateKey;
+import java.util.Date;
+import java.util.UUID;
 import java.util.Map;
 import java.util.concurrent.locks.ReentrantLock;
 import java.util.logging.Level;
@@ -42,6 +46,14 @@ import io.ikanos.engine.observability.TelemetryBootstrap;
 import io.ikanos.engine.util.BoundedReader;
 import io.ikanos.spec.consumes.http.ConsumedOAuth2AuthenticationSpec;
 import io.ikanos.spec.util.IkanosMappers;
+import com.nimbusds.jose.JOSEException;
+import com.nimbusds.jose.JOSEObjectType;
+import com.nimbusds.jose.JWSAlgorithm;
+import com.nimbusds.jose.JWSHeader;
+import com.nimbusds.jose.crypto.ECDSASigner;
+import com.nimbusds.jose.crypto.RSASSASigner;
+import com.nimbusds.jwt.JWTClaimsSet;
+import com.nimbusds.jwt.SignedJWT;
 import io.opentelemetry.api.trace.Span;
 import io.opentelemetry.api.trace.StatusCode;
 import tools.jackson.core.JacksonException;
@@ -69,8 +81,10 @@ import tools.jackson.databind.JsonNode;
  * response body is never logged either, since some providers echo the submitted secret in
  * {@code error_description}; only the RFC 6749 {@code error} code is.</p>
  *
- * <p>This version supports the {@code clientCredentials} grant with {@code clientSecretBasic} and
- * {@code clientSecretPost}; the capability refuses the other grants and methods when it loads.</p>
+ * <p>This version supports the {@code clientCredentials} grant with {@code clientSecretBasic},
+ * {@code clientSecretPost} and {@code privateKeyJwt}: a JWT client assertion (RFC 7523), signed
+ * with nimbus-jose-jwt for every token request; the capability refuses the other grants and
+ * methods when it loads.</p>
  */
 public final class OAuth2TokenManager {
 
@@ -81,6 +95,13 @@ public final class OAuth2TokenManager {
     static final int MAX_RESPONSE_CHARS = 64 * 1024;
 
     private static final String GRANT_CLIENT_CREDENTIALS = "client_credentials";
+
+    /** {@code client_assertion_type} of a JWT client assertion (RFC 7523 §2.2). */
+    static final String JWT_BEARER_ASSERTION =
+            "urn:ietf:params:oauth:client-assertion-type:jwt-bearer";
+
+    /** Lifetime of a client assertion, the SMART Backend Services maximum. */
+    static final Duration ASSERTION_LIFETIME = Duration.ofMinutes(5);
 
     private final String namespace;
     private final ConsumedOAuth2AuthenticationSpec spec;
@@ -96,6 +117,8 @@ public final class OAuth2TokenManager {
     private Instant retryAt = Instant.MIN;
     /** Guarded by {@link #lock}: failures since the last token obtained. */
     private int failures;
+    /** Guarded by {@link #lock}: the parsed key of {@code privateKeyJwt}; the PEM is not kept. */
+    private PrivateKey signingKey;
 
     /**
      * @param namespace the consumed adapter's namespace
@@ -256,7 +279,7 @@ public final class OAuth2TokenManager {
         span.setAttribute("ikanos.oauth2.grant", spec.getGrant());
         String outcome = "error";
         try {
-            Request request = buildRequest(endpoint);
+            Request request = buildRequest(endpoint, now);
             Response response = client.handle(request);
             int status = response.getStatus() != null ? response.getStatus().getCode() : 0;
             if (status > 0) {
@@ -283,7 +306,7 @@ public final class OAuth2TokenManager {
         }
     }
 
-    private Request buildRequest(String endpoint) {
+    private Request buildRequest(String endpoint, Instant now) {
         String clientId = render(spec.getClientId(), "client ID");
         String method = spec.effectiveClientAuthentication();
         Form form = new Form();
@@ -306,6 +329,10 @@ public final class OAuth2TokenManager {
         if (ConsumedOAuth2AuthenticationSpec.CLIENT_SECRET_POST.equals(method)) {
             form.add("client_id", clientId);
             form.add("client_secret", render(spec.getClientSecret(), "client secret"));
+        } else if (ConsumedOAuth2AuthenticationSpec.PRIVATE_KEY_JWT.equals(method)) {
+            // No client_id in the body: the assertion's sub carries it (RFC 7523 §3)
+            form.add("client_assertion_type", JWT_BEARER_ASSERTION);
+            form.add("client_assertion", assertion(clientId, endpoint, now));
         } else {
             // clientSecretBasic: RFC 6749 §2.3.1 form-encodes both parts before Base64
             ChallengeResponse basic = new ChallengeResponse(ChallengeScheme.HTTP_BASIC);
@@ -317,6 +344,46 @@ public final class OAuth2TokenManager {
         request.getClientInfo().getAcceptedMediaTypes()
                 .add(new Preference<>(MediaType.APPLICATION_JSON));
         return request;
+    }
+
+    /**
+     * A new client assertion (#1102): {@code iss} and {@code sub} the client ID, {@code aud} the
+     * declared {@code assertionAudience} or the token endpoint, a random {@code jti}, issued now
+     * and valid for {@link #ASSERTION_LIFETIME}. Called with {@link #lock} held.
+     */
+    String assertion(String clientId, String endpoint, Instant now) {
+        PrivateKey key = signingKey();
+        String audience = spec.getAssertionAudience() != null
+                ? render(spec.getAssertionAudience(), "assertion audience") : endpoint;
+        JWSHeader.Builder header =
+                new JWSHeader.Builder(JWSAlgorithm.parse(spec.getSigningAlgorithm()))
+                        .type(JOSEObjectType.JWT);
+        if (spec.getKeyId() != null) {
+            header.keyID(spec.getKeyId());
+        }
+        JWTClaimsSet claims = new JWTClaimsSet.Builder().issuer(clientId).subject(clientId)
+                .audience(audience).jwtID(UUID.randomUUID().toString())
+                .issueTime(Date.from(now)).expirationTime(Date.from(now.plus(ASSERTION_LIFETIME)))
+                .build();
+        SignedJWT jwt = new SignedJWT(header.build(), claims);
+        try {
+            jwt.sign(key instanceof ECPrivateKey ec ? new ECDSASigner(ec)
+                    : new RSASSASigner(key));
+        } catch (JOSEException e) {
+            // The class only: a JOSE message may describe the key
+            throw new IllegalStateException(
+                    "could not sign the client assertion (" + e.getClass().getSimpleName() + ")");
+        }
+        return jwt.serialize();
+    }
+
+    /** The parsed key, read from the bindings on first use. Called with {@link #lock} held. */
+    private PrivateKey signingKey() {
+        if (signingKey == null) {
+            signingKey = ClientAssertionKeys.read(render(spec.getPrivateKey(), "private key"),
+                    spec.getSigningAlgorithm());
+        }
+        return signingKey;
     }
 
     private static String formEncode(String value) {

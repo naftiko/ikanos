@@ -19,6 +19,9 @@ import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTimeoutPreemptively;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+import java.security.KeyPair;
+import java.security.interfaces.ECPublicKey;
+import java.security.interfaces.RSAPublicKey;
 import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
@@ -43,6 +46,11 @@ import org.restlet.data.Status;
 import org.restlet.representation.Representation;
 import org.restlet.representation.StringRepresentation;
 import io.ikanos.spec.consumes.http.ConsumedOAuth2AuthenticationSpec;
+import com.nimbusds.jose.JWSAlgorithm;
+import com.nimbusds.jose.crypto.ECDSAVerifier;
+import com.nimbusds.jose.crypto.RSASSAVerifier;
+import com.nimbusds.jwt.JWTClaimsSet;
+import com.nimbusds.jwt.SignedJWT;
 
 /**
  * Unit tests of {@link OAuth2TokenManager} (#260), against an in-process token endpoint stub and a
@@ -455,5 +463,92 @@ class OAuth2TokenManagerTest {
             release.countDown();
             pool.shutdownNow();
         }
+    }
+
+    private static final KeyPair JWT_RSA = TestKeys.rsa(2048);
+
+    private OAuth2TokenManager jwtManager(KeyPair keys, String algorithm, String audience) {
+        ConsumedOAuth2AuthenticationSpec spec = spec("privateKeyJwt");
+        spec.setClientSecret(null);
+        spec.setPrivateKey("{{KEY}}");
+        spec.setSigningAlgorithm(algorithm);
+        spec.setKeyId("ikanos-2026-11");
+        spec.setAssertionAudience(audience);
+        Map<String, Object> bindings = new java.util.HashMap<>(BINDINGS);
+        bindings.put("KEY", TestKeys.pem(keys.getPrivate()));
+        return new OAuth2TokenManager("crm", spec, bindings, null, endpoint, clock);
+    }
+
+    private SignedJWT assertionOf(int request) throws Exception {
+        Form form = endpoint.form(request);
+        assertEquals(OAuth2TokenManager.JWT_BEARER_ASSERTION,
+                form.getFirstValue("client_assertion_type"));
+        return SignedJWT.parse(form.getFirstValue("client_assertion"));
+    }
+
+    @Test
+    void privateKeyJwtShouldSendASignedAssertionWithoutClientId() throws Exception {
+        jwtManager(JWT_RSA, "RS384", null).token(CallerKey.SERVICE);
+
+        assertNull(endpoint.requests.get(0).getChallengeResponse());
+        Form form = endpoint.form(0);
+        assertNull(form.getFirst("client_id"), "sub carries the client ID (RFC 7523 §3)");
+        assertNull(form.getFirst("client_secret"));
+        assertEquals("client_credentials", form.getFirstValue("grant_type"));
+
+        SignedJWT jwt = assertionOf(0);
+        assertTrue(jwt.verify(new RSASSAVerifier((RSAPublicKey) JWT_RSA.getPublic())));
+        assertEquals(JWSAlgorithm.RS384, jwt.getHeader().getAlgorithm());
+        assertEquals("JWT", jwt.getHeader().getType().getType());
+        assertEquals("ikanos-2026-11", jwt.getHeader().getKeyID());
+        JWTClaimsSet claims = jwt.getJWTClaimsSet();
+        assertEquals("crm client", claims.getIssuer());
+        assertEquals("crm client", claims.getSubject());
+        assertEquals(List.of("https://login.example.com/contoso/token"), claims.getAudience());
+        assertEquals(clock.instant(), claims.getIssueTime().toInstant());
+        assertEquals(clock.instant().plusSeconds(300), claims.getExpirationTime().toInstant());
+        assertTrue(claims.getJWTID() != null && !claims.getJWTID().isBlank());
+    }
+
+    @Test
+    void privateKeyJwtShouldUseTheDeclaredAssertionAudience() throws Exception {
+        jwtManager(JWT_RSA, "RS256", "https://login.example.com/{{TENANT}}")
+                .token(CallerKey.SERVICE);
+
+        assertEquals(List.of("https://login.example.com/contoso"),
+                assertionOf(0).getJWTClaimsSet().getAudience());
+    }
+
+    @Test
+    void privateKeyJwtShouldSignANewAssertionForEveryTokenRequest() throws Exception {
+        OAuth2TokenManager manager = jwtManager(JWT_RSA, "RS256", null);
+        manager.token(CallerKey.SERVICE);
+        manager.renew(CallerKey.SERVICE, "tok-1");
+
+        assertEquals(2, endpoint.requests.size());
+        assertTrue(!assertionOf(0).getJWTClaimsSet().getJWTID()
+                .equals(assertionOf(1).getJWTClaimsSet().getJWTID()), "jti is never reused");
+    }
+
+    @Test
+    void privateKeyJwtShouldSignWithAnEcKey() throws Exception {
+        KeyPair p384 = TestKeys.ec("secp384r1");
+
+        jwtManager(p384, "ES384", null).token(CallerKey.SERVICE);
+
+        SignedJWT jwt = assertionOf(0);
+        assertEquals(JWSAlgorithm.ES384, jwt.getHeader().getAlgorithm());
+        assertTrue(jwt.verify(new ECDSAVerifier((ECPublicKey) p384.getPublic())));
+    }
+
+    @Test
+    void privateKeyJwtWithAKeyOfTheWrongTypeShouldFailWithoutAnyRequest() {
+        OAuth2TokenManager manager = jwtManager(TestKeys.ec("secp256r1"), "RS256", null);
+
+        TokenUnavailableException e = assertThrows(TokenUnavailableException.class,
+                () -> manager.token(CallerKey.SERVICE));
+
+        assertEquals(0, endpoint.requests.size());
+        assertFalse(e.getCause().getMessage().contains("PRIVATE KEY"), e.getCause().getMessage());
     }
 }
