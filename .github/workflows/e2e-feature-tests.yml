@@ -187,7 +187,10 @@ jobs:
             # prepare.sh registers what the feature needs in Keycloak and writes the
             # credentials the capability's binds read, before ikanos resolves them
             if [ -f "$FEATURE_DIR/prepare.sh" ]; then
-              bash "$FEATURE_DIR/prepare.sh" || { TOTAL_FAILED=$((TOTAL_FAILED + 1)); continue; }
+              bash "$FEATURE_DIR/prepare.sh" || {
+                echo "::error::prepare.sh of feature $(basename "$FEATURE_DIR") failed"
+                TOTAL_FAILED=$((TOTAL_FAILED + 1)); continue
+              }
             fi
 
             # ── Start ikanos for this feature ──────────────────────────────────
