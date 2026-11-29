@@ -15,9 +15,11 @@ package io.ikanos.embedded;
 
 import java.io.IOException;
 import java.io.InputStream;
+import java.nio.file.FileSystems;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.StandardCopyOption;
+import java.nio.file.attribute.PosixFilePermissions;
 import java.util.ArrayDeque;
 import java.util.Collection;
 import java.util.Deque;
@@ -81,8 +83,10 @@ public final class EmbeddedCapabilities implements AutoCloseable {
 
     /**
      * Builds a capability from a YAML stream, such as a resource inside a jar. The stream is
-     * copied to a temporary file the engine parses, then deleted, so relative {@code import}s do
-     * not resolve: use {@link #load(Path, boolean)} for a capability that has some.
+     * copied into a new temporary directory only the current user can read, parsed by the engine,
+     * and deleted with that directory. Paths relative to the capability, such as {@code import}s,
+     * therefore point into an empty directory and fail: use {@link #load(Path, boolean)} for a
+     * capability that has some.
      *
      * @param yaml the capability YAML; not closed
      * @param telemetry whether Ikanos' own OpenTelemetry tracing and metrics are on
@@ -90,13 +94,25 @@ public final class EmbeddedCapabilities implements AutoCloseable {
      * @throws IOException when the stream cannot be read or the temporary file written
      */
     public static Capability load(InputStream yaml, boolean telemetry) throws IOException {
-        Path tmp = Files.createTempFile("ikanos-capability-", ".yml");
+        Path dir = createPrivateTempDirectory();
+        Path file = dir.resolve("capability.yml");
         try {
-            Files.copy(yaml, tmp, StandardCopyOption.REPLACE_EXISTING);
-            return load(tmp, telemetry);
+            Files.copy(yaml, file, StandardCopyOption.REPLACE_EXISTING);
+            return load(file, telemetry);
         } finally {
-            Files.deleteIfExists(tmp);
+            Files.deleteIfExists(file);
+            Files.deleteIfExists(dir);
         }
+    }
+
+    /** A new temporary directory, readable by the current user only where the file system can say so. */
+    static Path createPrivateTempDirectory() throws IOException {
+        if (FileSystems.getDefault().supportedFileAttributeViews().contains("posix")) {
+            return Files.createTempDirectory("ikanos-capability-",
+                    PosixFilePermissions.asFileAttribute(PosixFilePermissions.fromString("rwx------")));
+        }
+        // On Windows, a new directory under the user's temp directory inherits its owner-only ACL
+        return Files.createTempDirectory("ikanos-capability-");
     }
 
     /** @return the capabilities */
@@ -129,6 +145,10 @@ public final class EmbeddedCapabilities implements AutoCloseable {
         } catch (Exception e) {
             stopStarted();
             throw new IllegalStateException("Failed to start Ikanos client adapters", e);
+        } catch (Error e) {
+            // Such as a NoClassDefFoundError from a missing optional module: roll back too
+            stopStarted();
+            throw e;
         }
         running = true;
         return this;

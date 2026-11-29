@@ -26,16 +26,22 @@ import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
+import java.io.ByteArrayInputStream;
+import java.io.IOException;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Path;
 import java.util.List;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
 import org.mockito.InOrder;
 import io.ikanos.Capability;
 import io.ikanos.engine.consumes.ClientAdapter;
 import io.ikanos.engine.execution.Durability;
 
 /**
- * The lifecycle of client adapters. Capabilities and adapters are mocks: what matters is which
- * adapter is started or stopped, and in what order.
+ * Loading, and the lifecycle of client adapters. For the lifecycle, capabilities and adapters are
+ * mocks: what matters is which adapter is started or stopped, and in what order.
  */
 class EmbeddedCapabilitiesTest {
 
@@ -94,6 +100,40 @@ class EmbeddedCapabilitiesTest {
         verify(first).stop();
         verify(never, never()).start();
         assertFalse(caps.isRunning());
+    }
+
+    @Test
+    void startShouldStopStartedAdaptersAndRethrowWhenAnAdapterThrowsAnError() throws Exception {
+        ClientAdapter first = mock(ClientAdapter.class);
+        ClientAdapter broken = mock(ClientAdapter.class);
+        NoClassDefFoundError missing = new NoClassDefFoundError("io/ikanos/client/Missing");
+        doThrow(missing).when(broken).start();
+        EmbeddedCapabilities caps = EmbeddedCapabilities.of(capability(first, broken));
+
+        NoClassDefFoundError error = assertThrows(NoClassDefFoundError.class, caps::start);
+
+        assertSame(missing, error);
+        verify(first).stop();
+        assertFalse(caps.isRunning());
+    }
+
+    @Test
+    void loadShouldResolveTheCapabilityDirectoryFromTheFile(@TempDir Path dir) throws IOException {
+        Path file = dir.resolve("catalog.yml");
+        Files.writeString(file, EmbeddedToolCatalogTest.YAML);
+
+        Capability capability = EmbeddedCapabilities.load(file, false);
+
+        assertEquals(dir.toAbsolutePath(), capability.getCapabilityDir().toAbsolutePath());
+    }
+
+    @Test
+    void loadShouldDeleteTheTemporaryCopyOfAStream() throws IOException {
+        Capability capability = EmbeddedCapabilities.load(new ByteArrayInputStream(
+                EmbeddedToolCatalogTest.YAML.getBytes(StandardCharsets.UTF_8)), false);
+
+        assertFalse(Files.exists(capability.getCapabilityDir()),
+                "the temporary directory must be gone: " + capability.getCapabilityDir());
     }
 
     @Test

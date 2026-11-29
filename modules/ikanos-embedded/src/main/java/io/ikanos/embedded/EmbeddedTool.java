@@ -16,6 +16,7 @@ package io.ikanos.embedded;
 import java.util.Map;
 import java.util.Objects;
 import io.ikanos.approval.ToolHints;
+import io.ikanos.spec.exposes.AuthorizationSpec;
 import io.modelcontextprotocol.spec.McpSchema;
 
 /**
@@ -24,6 +25,11 @@ import io.modelcontextprotocol.spec.McpSchema;
  * <p>The tool keeps two names: the one its capability declares, which the engine is always called
  * with, and the one a framework shows to its model ({@link #exposedName()}), possibly prefixed to
  * keep tools of several capabilities apart.</p>
+ *
+ * <p>{@link #call} runs the tool without the checks an MCP endpoint makes before {@code tools/call}:
+ * the application calling it is the trust boundary. In particular the tool's {@code authorization}
+ * requirement ({@link #authorization()}) is not checked; a bridge that serves callers of different
+ * rights checks it before calling.</p>
  */
 public final class EmbeddedTool {
 
@@ -33,6 +39,7 @@ public final class EmbeddedTool {
     private final McpSchema.Tool mcpTool;
     private final String exposedName;
     private final ToolInvoker invoker;
+    private final AuthorizationSpec authorization;
 
     /**
      * Binds a tool to the invoker that runs it. The catalog creates tools; bridges create them
@@ -45,6 +52,22 @@ public final class EmbeddedTool {
      */
     public EmbeddedTool(String namespace, McpSchema.Tool mcpTool, String exposedName,
             ToolInvoker invoker) {
+        this(namespace, mcpTool, exposedName, invoker, null);
+    }
+
+    /**
+     * Binds a tool to the invoker that runs it, with the authorization its MCP endpoint requires.
+     *
+     * @param namespace the namespace of the MCP exposes block that declares the tool
+     * @param mcpTool the tool as the capability advertises it
+     * @param exposedName the name shown to the model
+     * @param invoker runs the tool
+     * @param authorization the requirement {@code tools/call} checks for this tool, or
+     *     {@code null} for none
+     */
+    public EmbeddedTool(String namespace, McpSchema.Tool mcpTool, String exposedName,
+            ToolInvoker invoker, AuthorizationSpec authorization) {
+        this.authorization = authorization;
         this.namespace = Objects.requireNonNull(namespace, "namespace");
         this.mcpTool = Objects.requireNonNull(mcpTool, "mcpTool");
         this.exposedName = Objects.requireNonNull(exposedName, "exposedName");
@@ -75,6 +98,15 @@ public final class EmbeddedTool {
      */
     public McpSchema.Tool mcpTool() {
         return mcpTool;
+    }
+
+    /**
+     * @return the authorization the tool's MCP endpoint requires of a caller before
+     *     {@code tools/call} (the tool's own, else its exposes block's), or {@code null} for none;
+     *     {@link #call} does not check it
+     */
+    public AuthorizationSpec authorization() {
+        return authorization;
     }
 
     /** @return the tool's {@code readOnly} and {@code destructive} hints, as authored */

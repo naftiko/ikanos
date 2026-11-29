@@ -26,6 +26,10 @@ import java.util.Set;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
+import io.ikanos.approval.ToolApprovalPolicy;
+import io.ikanos.approval.ToolHints;
 import io.ikanos.Capability;
 import io.ikanos.embedded.EmbeddedCapabilities;
 import io.ikanos.embedded.tck.EmbeddedBridge.BridgeResult;
@@ -37,11 +41,17 @@ import io.ikanos.embedded.tck.EmbeddedBridge.BridgeResult;
  * <p>A bridge extends this class and implements {@link #bridge}. The cases start the capabilities
  * themselves, with {@link EmbeddedCapabilities}, before handing them to the bridge.</p>
  *
- * <p>The engine turns every failure inside a tool into an error result that names a log reference
- * only, which {@link #callShouldHideTheCauseWhenAStepFails} covers. A
- * {@link io.ikanos.embedded.ToolOutcome.Failure} therefore cannot be reached through a capability:
- * a bridge covers how it maps one in its own unit tests, with an
- * {@link io.ikanos.embedded.EmbeddedTool} bound to a stub {@link io.ikanos.embedded.ToolInvoker}.</p>
+ * <p>The engine turns a failure inside a tool (a step, an upstream call) into an error result that
+ * names a log reference only ({@link #callShouldHideTheCauseWhenAStepFails}). It throws when it
+ * rejects the call itself, such as an argument of the wrong type, which a bridge reports as a
+ * failure naming the tool only ({@link #callShouldNameOnlyTheToolWhenTheEngineRejectsAnArgument}).
+ * </p>
+ *
+ * <p>Not covered here: the lifecycle of the framework's own components, which each bridge tests in
+ * its framework (the shared {@link EmbeddedCapabilities} lifecycle is tested in
+ * {@code ikanos-embedded}); and the approval gate itself, whose framework wiring lands with each
+ * bridge's approval module. The cases do check that a bridge carries the hints the gate classifies.
+ * </p>
  */
 public abstract class EmbeddedBridgeConformanceTest {
 
@@ -151,6 +161,37 @@ public abstract class EmbeddedBridgeConformanceTest {
         BridgeResult.VisibleError error = assertInstanceOf(BridgeResult.VisibleError.class, result);
         assertFalse(error.text().contains("internal.example"), error.text());
         assertFalse(error.text().contains("Crew service down"), error.text());
+    }
+
+    @Test
+    void callShouldNameOnlyTheToolWhenTheEngineRejectsAnArgument() throws IOException {
+        BridgeResult result = fleetBridge().call(FleetFixture.LIST_SHIPS, "{\"status\":{\"a\":1}}");
+
+        BridgeResult.Failure failure = assertInstanceOf(BridgeResult.Failure.class, result);
+        assertTrue(failure.message().contains("Tool '" + FleetFixture.LIST_SHIPS + "' failed"),
+                failure.message());
+        assertFalse(failure.message().contains("declared type"), failure.message());
+        assertTrue(fixture.requests.isEmpty(), "the upstream must not be called");
+    }
+
+    @Test
+    void hintsShouldCarryTheHintsTheCapabilityDeclares() throws IOException {
+        EmbeddedBridge bridge = fleetBridge();
+
+        assertEquals(new ToolHints(true, null), bridge.hints(FleetFixture.LIST_SHIPS));
+        assertEquals(new ToolHints(false, true), bridge.hints(FleetFixture.DECOMMISSION_SHIP));
+    }
+
+    @ParameterizedTest(name = "{0} -> approval={1}")
+    @CsvSource({
+        "list-ships,        false",
+        "inspect-ship,      false",
+        "count-crew,        false",
+        "decommission-ship, true"
+    })
+    void hintsShouldGateOnlyToolsThatMayBeDestructive(String tool, boolean gated)
+            throws IOException {
+        assertEquals(gated, ToolApprovalPolicy.requiresApproval(fleetBridge().hints(tool)));
     }
 
     @Test
