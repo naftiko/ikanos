@@ -27,6 +27,7 @@ import org.restlet.data.Method;
 import org.restlet.data.Preference;
 import org.restlet.data.Status;
 import org.restlet.representation.Representation;
+import io.ikanos.engine.consumes.http.IkanosHttpClientHelper;
 import io.ikanos.engine.consumes.oauth2.BearerChallenge;
 import io.ikanos.engine.consumes.oauth2.TokenEndpointDiscovery;
 import io.ikanos.engine.util.BoundedReader;
@@ -62,18 +63,15 @@ final class McpAuthorizationDiscovery implements TokenEndpointDiscovery {
 
     private final Restlet client;
     private final String endpoint;
-    private final String resource;
 
     /**
      * @param client   the adapter's client
-     * @param endpoint the resolved MCP endpoint
-     * @param resource the resource indicator sent in token requests: the declared one, or the
-     *                 endpoint's canonical URI
+     * @param endpoint the resolved MCP endpoint: the URL the metadata must describe (RFC 9728
+     *                 §3.3), whatever {@code resource} the token requests carry
      */
-    McpAuthorizationDiscovery(Restlet client, String endpoint, String resource) {
+    McpAuthorizationDiscovery(Restlet client, String endpoint) {
         this.client = client;
         this.endpoint = endpoint;
-        this.resource = resource;
     }
 
     @Override
@@ -111,6 +109,8 @@ final class McpAuthorizationDiscovery implements TokenEndpointDiscovery {
                 .add(new Preference<>(MediaType.APPLICATION_JSON));
         request.getClientInfo().getAcceptedMediaTypes()
                 .add(new Preference<>(MediaType.valueOf("text/event-stream")));
+        // A redirect could lead the metadata requests off the checked https URL
+        request.getAttributes().put(IkanosHttpClientHelper.NO_REDIRECTS, Boolean.TRUE);
         Response response = client.handle(request);
         try {
             return Status.CLIENT_ERROR_UNAUTHORIZED.equals(response.getStatus())
@@ -132,9 +132,9 @@ final class McpAuthorizationDiscovery implements TokenEndpointDiscovery {
         JsonNode metadata = firstFound(candidates, "protected resource metadata of " + endpoint);
         String declared = metadata.path("resource").asString(null);
         if (declared == null || !McpClientAdapter.canonicalResource(declared)
-                .equals(McpClientAdapter.canonicalResource(resource))) {
+                .equals(McpClientAdapter.canonicalResource(endpoint))) {
             throw new DiscoveryException("the protected resource metadata of " + endpoint
-                    + " names another resource than " + resource);
+                    + " names another resource than " + endpoint);
         }
         return metadata;
     }
@@ -226,6 +226,7 @@ final class McpAuthorizationDiscovery implements TokenEndpointDiscovery {
         Request request = new Request(Method.GET, url);
         request.getClientInfo().getAcceptedMediaTypes()
                 .add(new Preference<>(MediaType.APPLICATION_JSON));
+        request.getAttributes().put(IkanosHttpClientHelper.NO_REDIRECTS, Boolean.TRUE);
         Response response = client.handle(request);
         Representation entity = response.getEntity();
         try {
