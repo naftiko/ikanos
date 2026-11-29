@@ -226,7 +226,7 @@ class RestletMcpServerStdioIntegrationTest {
             JsonNode done = restlet.result("tools/call", retry, elicitation);
 
             assertEquals("complete", done.path("resultType").asString(), done.toString());
-            assertTrue(done.toString().contains("true"), done.toString());
+            assertTrue(done.path("structuredContent").path("confirmed").asBoolean(), done.toString());
         }
     }
 
