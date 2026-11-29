@@ -26,6 +26,9 @@ import io.ikanos.engine.exposes.mcp.handler.ResourcesTemplatesListHandler;
 import io.ikanos.engine.exposes.mcp.handler.ServerDiscoverHandler;
 import io.ikanos.engine.exposes.mcp.handler.SkillsGetHandler;
 import io.ikanos.engine.exposes.mcp.handler.SkillsListHandler;
+import io.ikanos.engine.exposes.mcp.handler.TasksCancelHandler;
+import io.ikanos.engine.exposes.mcp.handler.TasksGetHandler;
+import io.ikanos.engine.exposes.mcp.handler.TasksUpdateHandler;
 import io.ikanos.engine.exposes.mcp.handler.ToolsCallHandler;
 import io.ikanos.engine.exposes.mcp.model.HandlerFailureResult;
 import io.ikanos.engine.exposes.mcp.model.HandlerResult;
@@ -64,6 +67,10 @@ import org.restlet.Request;
 import org.restlet.Response;
 import org.restlet.ext.mcp.McpBlocking;
 import org.restlet.ext.mcp.McpCacheHint;
+import org.restlet.ext.mcp.McpRequestContext;
+import org.restlet.ext.mcp.McpTask;
+import org.restlet.ext.mcp.McpTaskStore;
+import org.restlet.ext.mcp.McpTaskResult;
 import org.restlet.ext.mcp.McpInterceptor;
 import org.restlet.ext.mcp.McpJsonResult;
 import org.restlet.ext.mcp.McpResource;
@@ -84,9 +91,9 @@ import tools.jackson.databind.node.ObjectNode;
  * caller claims, after the same {@code authorization} check.
  *
  * <p>Experimental, and partial: this server serves tools, resources, resource templates, prompts,
- * Skills and MCP Apps views, in listed tool search mode. Deferred tool search, tasks and stdio
- * come in later steps of #838, and a capability that declares them fails to start on this server
- * until then.</p>
+ * Skills, tasks and MCP Apps views, in listed tool search mode. Deferred tool search and stdio
+ * come in later steps of #838, and a capability that declares deferred tool search fails to start
+ * on this server until then.</p>
  */
 final class RestletMcpServer {
 
@@ -103,7 +110,7 @@ final class RestletMcpServer {
     /**
      * The longest a call may run. The default server bounds none; Restlet's adapter requires a
      * bound, so this one is long enough never to cut a synchronous call short (a flow expected to
-     * run longer is a task, which this server does not serve yet).
+     * run longer is a task, answered with the task).
      */
     static final Duration REQUEST_TIMEOUT = Duration.ofDays(1);
 
@@ -229,6 +236,12 @@ final class RestletMcpServer {
             server.getResourceTemplates().addAll(skillFileTemplates(skills, read));
             server.getExtensions().put(SkillHandler.EXTENSION_ID, Map.of("directoryRead", true));
         }
+        // Tasks (SEP-2663): Restlet serves tasks/*, over a store that asks Ikanos's handlers,
+        // which keep the principal that owns a task; a task tool's call answers with the task
+        if (adapter.servesTasks()) {
+            server.setTaskStore(taskStore(dispatcher, mapper));
+            server.getExtensions().put(McpTask.EXTENSION_ID, Map.of());
+        }
         // MCP Apps (SEP-1865): advertised when a tool links a ui:// view, as on the default server
         if (McpAppsMetadata.anyToolDeclaresUi(adapter.getMcpServerSpec().getTools().values())) {
             server.getExtensions().put(McpAppsMetadata.EXTENSION_ID, Map.of());
@@ -280,6 +293,53 @@ final class RestletMcpServer {
     }
 
     /**
+     * The store Restlet's {@code tasks/*} methods read and write, answered by the handlers of the
+     * default server, so a task is the same task, owned by the same principal, whichever server
+     * runs it. An unknown task, or one of another principal, is empty or {@code false}, which
+     * Restlet answers as a task not found.
+     */
+    static McpTaskStore taskStore(ProtocolDispatcher dispatcher, McpJsonMapper mapper) {
+        McpCallHandler gets = dispatcher.getMethodHandler(TasksGetHandler.METHOD_NAME);
+        McpCallHandler updates = dispatcher.getMethodHandler(TasksUpdateHandler.METHOD_NAME);
+        McpCallHandler cancels = dispatcher.getMethodHandler(TasksCancelHandler.METHOD_NAME);
+        return new McpTaskStore() {
+            @Override
+            @SuppressWarnings("unchecked")
+            public Mono<McpTask> get(String taskId, McpRequestContext context) {
+                return Mono.fromCallable(() -> handle(dispatcher, gets,
+                        TasksGetHandler.METHOD_NAME, Map.of("taskId", taskId), mapper))
+                        .flatMap(result -> {
+                            if (!(result instanceof HandlerSuccessResult success)) {
+                                return Mono.empty();
+                            }
+                            ObjectNode fields = success.result().deepCopy();
+                            fields.remove(McpResultType.FIELD);
+                            return Mono.just(McpTask.fromFields(
+                                    (Map<String, ?>) JSON.treeToValue(fields, Map.class)));
+                        });
+            }
+
+            @Override
+            public Mono<Boolean> update(String taskId, Map<String, Object> responses,
+                    McpRequestContext context) {
+                Map<String, Object> params = new java.util.LinkedHashMap<>();
+                params.put("taskId", taskId);
+                params.put("inputResponses", responses);
+                return Mono.fromCallable(() -> handle(dispatcher, updates,
+                        TasksUpdateHandler.METHOD_NAME, params, mapper)
+                        instanceof HandlerSuccessResult);
+            }
+
+            @Override
+            public Mono<Boolean> cancel(String taskId, McpRequestContext context) {
+                return Mono.fromCallable(() -> handle(dispatcher, cancels,
+                        TasksCancelHandler.METHOD_NAME, Map.of("taskId", taskId), mapper)
+                        instanceof HandlerSuccessResult);
+            }
+        };
+    }
+
+    /**
      * Answers a method of an extension, such as {@code skills/list}, with the Ikanos handler as
      * {@link #call} does, its complete result carrying the adapter's cache hints, as
      * {@code CacheDataAppender} gives it on the default server.
@@ -292,7 +352,8 @@ final class RestletMcpServer {
         }
         ObjectNode fields = success.result().deepCopy();
         fields.remove(McpResultType.FIELD);
-        return McpJsonResult.complete(JSON.treeToValue(fields, Map.class)).withCacheHint(hint);
+        McpJsonResult complete = McpJsonResult.complete(JSON.treeToValue(fields, Map.class));
+        return hint != null ? complete.withCacheHint(hint) : complete;
     }
 
     /** The adapter's cache hints, a negative {@code ttlMs} sent as 0 (SEP-2549). */
@@ -324,9 +385,6 @@ final class RestletMcpServer {
     static List<String> unserved(io.ikanos.engine.exposes.mcp.McpServerAdapter adapter) {
         McpServerSpec spec = adapter.getMcpServerSpec();
         List<String> unserved = new ArrayList<>();
-        if (adapter.servesTasks()) {
-            unserved.add("task tools");
-        }
         if (adapter.getToolSearchCatalog() != null
                 && adapter.getToolSearchCatalog().defaultMode() == ToolSearchMode.DEFERRED) {
             unserved.add("toolSearch mode deferred");
@@ -593,9 +651,8 @@ final class RestletMcpServer {
                     // An input_required result answers every method that may ask for input
                     case INPUT_REQUIRED ->
                             (O) mapper.convertValue(fields, McpSchema.InputRequiredResult.class);
-                    // Unreachable: a capability whose tools may become tasks does not start here
-                    case TASK -> throw new McpException(INTERNAL_ERROR,
-                            "Tasks are not served by the Restlet MCP server yet (#838)");
+                    // A task tool the request allows to run as a task: Restlet writes the task
+                    case TASK -> (O) new McpTaskResult(McpTask.fromFields((Map<String, ?>) fields));
                     // The out-of-band upload round of the files extension, which the SDK has
                     // no type for: written as the handler wrote it
                     case UPLOAD_REQUIRED -> (O) new PassThroughResult(asFields(fields));
