@@ -450,7 +450,13 @@ public class McpServerAdapter extends ServerAdapter {
         if (RESTLET_SERVER.equals(System.getProperty(SERVER_PROPERTY))) {
             Context context = new Context();
             context.getAttributes().put("dispatcher", dispatcher);
-            this.restletServer.set(RestletMcpServer.create(this, dispatcher, context));
+            org.restlet.ext.mcp.McpServerAdapter server =
+                    RestletMcpServer.create(this, dispatcher, context);
+            // The default stdio handler answers one request at a time; the HTTP chain's limit on
+            // requests in progress is not in front of stdio, so the same limit bounds the calls
+            // Restlet's connector runs at once
+            server.setMaxConcurrentCalls(maxRequestsInProgress());
+            this.restletServer.set(server);
         } else {
             this.stdioHandler.set(new StdioJsonRpcHandler(dispatcher));
         }
@@ -851,10 +857,18 @@ public class McpServerAdapter extends ServerAdapter {
             fileDownloads.dropLinksOf(getMcpServerSpec().getNamespace());
         }
         if (getMcpServerSpec().isStdio()) {
-            org.restlet.Server connector = stdioServer.get();
+            org.restlet.Server connector = stdioServer.getAndSet(null);
             if (connector != null) {
-                connector.stop();
-                restletServer.get().stop();
+                try {
+                    connector.stop();
+                } catch (Exception e) {
+                    // A read of the real stdin may not be released by closing it: the connector
+                    // reports it after its timeout, and the adapter stops all the same
+                    Context.getCurrentLogger().log(Level.WARNING,
+                            "MCP stdio connector did not stop cleanly: " + e.getMessage());
+                } finally {
+                    restletServer.get().stop();
+                }
                 Context.getCurrentLogger().log(Level.INFO, "MCP Server stopped on stdio");
             }
             StdioJsonRpcHandler handler = stdioHandler.get();
