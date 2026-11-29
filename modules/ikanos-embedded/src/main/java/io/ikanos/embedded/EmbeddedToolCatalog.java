@@ -184,8 +184,9 @@ public final class EmbeddedToolCatalog {
         String exposedName(String namespace, McpSchema.Tool tool) {
             String name = nameMapper.apply(namespace, tool);
             if (name == null || name.isBlank()) {
-                throw new IllegalArgumentException("The tool name mapper returned no name for tool '"
-                        + tool.name() + "' (MCP namespace '" + namespace + "')");
+                throw new IllegalArgumentException(
+                        "The tool name mapper returned no name for tool '" + tool.name()
+                                + "' (MCP namespace '" + namespace + "')");
             }
             return name;
         }

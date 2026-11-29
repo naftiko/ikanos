@@ -74,12 +74,14 @@ class EmbeddedToolCatalogTest {
                   type: oauth2
                   authorizationServerUri: "http://127.0.0.1:1"
                   resource: "http://127.0.0.1/mcp"
+                  scopes: ["cargo.read", "cargo.admin"]
+                authorization:
                   scopes: ["cargo.read"]
                 tools:
                   list-ships:
                     description: List cargo ships
                     authorization:
-                      scopes: ["cargo.read"]
+                      scopes: ["cargo.admin"]
                     call: registry.list-ships
               - type: rest
                 address: localhost
@@ -153,12 +155,12 @@ class EmbeddedToolCatalogTest {
     }
 
     @Test
-    void buildShouldGiveEachToolTheAuthorizationItsEndpointRequires() throws IOException {
+    void buildShouldGiveEachToolItsOwnAuthorizationOverItsEndpoints() throws IOException {
         EmbeddedToolCatalog catalog = EmbeddedToolCatalog.builder().capabilities(capability())
                 .exposeNamespaces("cargo").build();
 
-        assertEquals("cargo.read",
-                catalog.tool("list-ships").orElseThrow().authorization().getScopes().get(0));
+        assertEquals(List.of("cargo.admin"),
+                catalog.tool("list-ships").orElseThrow().authorization().getScopes());
     }
 
     @Test
