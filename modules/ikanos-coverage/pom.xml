@@ -69,6 +69,18 @@
 
         <dependency>
             <groupId>io.ikanos</groupId>
+            <artifactId>ikanos-embedded</artifactId>
+            <version>${project.version}</version>
+        </dependency>
+
+        <dependency>
+            <groupId>io.ikanos</groupId>
+            <artifactId>ikanos-embedded-tck</artifactId>
+            <version>${project.version}</version>
+        </dependency>
+
+        <dependency>
+            <groupId>io.ikanos</groupId>
             <artifactId>ikanos-tunnel-ziti</artifactId>
             <version>${project.version}</version>
         </dependency>

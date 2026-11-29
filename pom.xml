@@ -77,6 +77,12 @@
         -->
         <module>modules/ikanos-rules-tests</module>
         <module>modules/ikanos-engine</module>
+        <!--
+          In-JVM tool execution for framework bridges (Spring AI, LangChain4j) and the
+          conformance kit they run. Neither ikanos-cli nor the image depends on them.
+        -->
+        <module>modules/ikanos-embedded</module>
+        <module>modules/ikanos-embedded-tck</module>
         <module>modules/ikanos-cli</module>
         <module>modules/ikanos-docs</module>
         <module>modules/ikanos-coverage</module>
@@ -224,6 +230,16 @@
             <dependency>
                 <groupId>io.ikanos</groupId>
                 <artifactId>ikanos-engine</artifactId>
+                <version>${project.version}</version>
+            </dependency>
+            <dependency>
+                <groupId>io.ikanos</groupId>
+                <artifactId>ikanos-embedded</artifactId>
+                <version>${project.version}</version>
+            </dependency>
+            <dependency>
+                <groupId>io.ikanos</groupId>
+                <artifactId>ikanos-embedded-tck</artifactId>
                 <version>${project.version}</version>
             </dependency>
             <dependency>
