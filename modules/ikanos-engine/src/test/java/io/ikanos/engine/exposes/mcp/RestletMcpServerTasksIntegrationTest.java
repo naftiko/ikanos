@@ -161,6 +161,10 @@ class RestletMcpServerTasksIntegrationTest {
                     port: 0
                     namespace: shipyard-ops
                     description: Shipyard operations.
+                    trust:
+                      mode: forwarded
+                      agentIdentityHeader: X-Agent-Id
+                      trustedNetworks: ["127.0.0.0/8", "::1/128"]
                     tools:
                       clear-for-departure:
                         description: Clear a voyage for departure.
@@ -326,6 +330,33 @@ class RestletMcpServerTasksIntegrationTest {
         }
     }
 
+    @Test
+    void aTaskShouldBelongToTheCallerThatStartedItOnBothServers() throws Exception {
+        try (Servers servers = new Servers(capability(MEMORY))) {
+            Server[] both = {servers.restlet, servers.standard};
+            for (int i = 0; i < 2; i++) {
+                String taskId = both[i].send("tools/call", "book-and-confirm", book(), true,
+                        "agent-a").path("taskId").asString();
+                // its creator finds it, whatever is asked
+                JsonNode own = both[i].send("tasks/get", null, task(taskId), true, "agent-a");
+                assertEquals(taskId, own.path("taskId").asString(), "server " + i + own);
+                // another caller does not, and cannot answer or cancel it
+                ObjectNode answer = task(taskId);
+                answer.putObject("inputResponses").set(KEY, JSON.readTree(ACCEPT));
+                for (JsonNode refused : new JsonNode[] {
+                        both[i].send("tasks/get", null, task(taskId), true, "agent-b"),
+                        both[i].send("tasks/update", null, answer, true, "agent-b"),
+                        both[i].send("tasks/cancel", null, task(taskId), true, "agent-b")}) {
+                    assertEquals(-32602, refused.path("code").asInt(), "server " + i + refused);
+                    assertEquals("Task not found", refused.path("message").asString());
+                }
+                // and it still waits for the answer of its owner
+                assertEquals("input_required", both[i].awaitStatus(taskId, "input_required")
+                        .path("status").asString());
+            }
+        }
+    }
+
     /** A task's result without the ID and the times, which differ from one task to the next. */
     private static JsonNode masked(JsonNode result) {
         ObjectNode copy = (ObjectNode) result.deepCopy();
@@ -410,6 +441,12 @@ class RestletMcpServerTasksIntegrationTest {
         /** The result of a request, or its error, without {@code _meta}. */
         JsonNode send(String method, String name, ObjectNode params, boolean declareTasks)
                 throws Exception {
+            return send(method, name, params, declareTasks, "agent-a");
+        }
+
+        /** As {@code agent}, the identity a trusted gateway forwards. */
+        JsonNode send(String method, String name, ObjectNode params, boolean declareTasks,
+                String agent) throws Exception {
             ObjectNode meta = params.putObject("_meta");
             meta.put("io.modelcontextprotocol/protocolVersion", VERSION);
             ObjectNode capabilities =
@@ -426,6 +463,7 @@ class RestletMcpServerTasksIntegrationTest {
                     .header("Content-Type", "application/json")
                     .header("Accept", "application/json, text/event-stream")
                     .header("MCP-Protocol-Version", VERSION).header("Mcp-Method", method)
+                    .header("X-Agent-Id", agent)
                     .POST(HttpRequest.BodyPublishers.ofString(JSON.writeValueAsString(request)));
             String named = name != null ? name : params.path("taskId").asString(null);
             if (named != null) {
