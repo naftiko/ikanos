@@ -20,6 +20,7 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
 import org.junit.jupiter.api.Test;
 import io.ikanos.Capability;
 import io.ikanos.spec.IkanosSpec;
+import io.ikanos.spec.exposes.mcp.McpServerSpec;
 import io.ikanos.spec.util.IkanosMappers;
 import io.ikanos.spec.util.VersionHelper;
 
@@ -49,9 +50,7 @@ class ScriptRuntimeLoadIntegrationTest {
         IllegalArgumentException ex = assertThrows(IllegalArgumentException.class,
                 () -> load(mcpTool(PYTHON_STEP), ""));
 
-        assertEquals("Script step 'score' uses language 'python', which needs the"
-                + " ikanos-script-graalvm and ikanos-script-python modules on the class path"
-                + " (in the image, /app/lib)", ex.getMessage());
+        assertEquals(MISSING_PYTHON, ex.getMessage());
     }
 
     @Test
@@ -78,9 +77,7 @@ class ScriptRuntimeLoadIntegrationTest {
         IllegalArgumentException ex = assertThrows(IllegalArgumentException.class,
                 () -> load(rest, ""));
 
-        assertEquals("Script step 'score' uses language 'python', which needs the"
-                + " ikanos-script-graalvm and ikanos-script-python modules on the class path"
-                + " (in the image, /app/lib)", ex.getMessage());
+        assertEquals(MISSING_PYTHON, ex.getMessage());
     }
 
     @Test
@@ -94,9 +91,7 @@ class ScriptRuntimeLoadIntegrationTest {
         IllegalArgumentException ex = assertThrows(IllegalArgumentException.class,
                 () -> load(mcpTool(step), control("enabled: true", "python")));
 
-        assertEquals("Script step 'score' uses language 'python', which needs the"
-                + " ikanos-script-graalvm and ikanos-script-python modules on the class path"
-                + " (in the image, /app/lib)", ex.getMessage());
+        assertEquals(MISSING_PYTHON, ex.getMessage());
     }
 
     @Test
@@ -112,6 +107,17 @@ class ScriptRuntimeLoadIntegrationTest {
         assertDoesNotThrow(() -> Capability.builder().spec(spec).telemetry(false)
                 .stepHandler("score", context -> null).build(),
                 "a step a Java handler replaces never runs a script, so it needs no runtime");
+    }
+
+    @Test
+    void buildShouldAcceptAScriptStepWithoutAName() throws Exception {
+        IkanosSpec spec = parse(mcpTool(PYTHON_STEP.replace("python", "javascript")), "");
+        McpServerSpec mcp = (McpServerSpec) spec.getCapability().getExposes().get(0);
+        // Only the YAML reader names a step after its key: a step built in Java may have none
+        mcp.getTools().get("score-order").getSteps().get("score").setName(null);
+
+        assertDoesNotThrow(() -> Capability.builder().spec(spec).telemetry(false).build(),
+                "a nameless step must not break the handler lookup of the load-time check");
     }
 
     @Test
