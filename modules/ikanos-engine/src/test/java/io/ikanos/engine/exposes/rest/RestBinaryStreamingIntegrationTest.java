@@ -150,6 +150,9 @@ class RestBinaryStreamingIntegrationTest {
                       get-big:
                         description: "Get the big file"
                         call: storage.get-big
+                      get-chunked:
+                        description: "Get the chunked file"
+                        call: storage.get-chunked
                   exposes:
                   - type: rest
                     address: localhost
@@ -187,6 +190,12 @@ class RestBinaryStreamingIntegrationTest {
                           get:
                             method: GET
                             call: storage.get-chunked-small
+                      chunked-ref:
+                        path: "/chunked-ref"
+                        operations:
+                          get:
+                            method: GET
+                            ref: files.get-chunked
                 """.formatted(IKANOS, upstreamPort, port);
         IkanosSpec spec = IkanosMappers.lenientYaml().readValue(yaml, IkanosSpec.class);
         capability = new Capability(spec);
@@ -250,6 +259,12 @@ class RestBinaryStreamingIntegrationTest {
         // The answer started before the cap was reached: it ends in an aborted transfer, never a
         // body cut at the cap and ended cleanly, nor a 500
         assertThatThrownBy(() -> get("/chunked")).isInstanceOf(IOException.class);
+    }
+
+    @Test
+    void chunkedBodyThroughAFlowShouldStreamAndAbortPastTheCap() {
+        // Only a streamed body can abort: one the flow path buffered would be a 500
+        assertThatThrownBy(() -> get("/chunked-ref")).isInstanceOf(IOException.class);
     }
 
     private static byte[] pattern(int size) {
