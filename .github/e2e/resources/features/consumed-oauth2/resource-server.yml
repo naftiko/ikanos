@@ -1,0 +1,57 @@
+ikanos: "1.0.0-beta11"
+
+# The upstream MCP server of the consumed-oauth2 feature: validates Keycloak JWTs, and
+# advertises its authorization server through Protected Resource Metadata (RFC 9728).
+# `resource` is the URL of this server, the audience the Keycloak client ikanos-e2e-mcp
+# adds to its tokens.
+capability:
+  binds:
+  - namespace: "registry-env"
+    description: "Maritime Registry API credentials and config."
+    location: "file:///app/shared/secrets.yaml"
+    keys:
+      REGISTRY_TOKEN: "registry-bearer-token"
+      REGISTRY_VERSION: "registry-api-version"
+  consumes:
+  - namespace: registry
+    type: http
+    baseUri: "http://localhost:8080/rest/naftiko-shipyard-maritime-registry-api/1.0.0-alpha2"
+    authentication:
+      type: bearer
+      token: "{{REGISTRY_TOKEN}}"
+    inputParameters:
+      Registry-Version:
+        in: header
+        value: "{{REGISTRY_VERSION}}"
+    resources:
+      ships:
+        path: "/ships"
+        operations:
+          list-ships:
+            method: GET
+  exposes:
+  - type: mcp
+    address: "0.0.0.0"
+    port: 3004
+    namespace: upstream-tools
+    authentication:
+      type: oauth2
+      authorizationServerUri: "http://localhost:8180/realms/e2e-test"
+      resource: "http://localhost:3004"
+    description: "Upstream MCP server behind OAuth 2.1"
+    tools:
+      list-ships:
+        description: "List ships in the shipyard"
+        call: registry.list-ships
+        outputParameters:
+        - type: array
+          mapping: "$."
+          items:
+            type: object
+            properties:
+              imo:
+                type: string
+                mapping: "$.imo_number"
+              name:
+                type: string
+                mapping: "$.vessel_name"
