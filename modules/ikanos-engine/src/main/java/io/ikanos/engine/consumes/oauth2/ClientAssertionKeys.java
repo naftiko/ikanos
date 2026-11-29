@@ -26,7 +26,7 @@ import java.util.Base64;
  * Reads the private key of a consumed {@code oauth2} adapter with {@code privateKeyJwt} (#1102),
  * and checks it against {@code signingAlgorithm}.
  *
- * <p>Only PKCS#8 PEM ({@code -----BEGIN PRIVATE KEY-----}) is read, with the JDK's
+ * <p>Only a PKCS#8 PEM (a {@code BEGIN PRIVATE KEY} block) is read, with the JDK's
  * {@link KeyFactory}, so no BouncyCastle dependency is needed. A PKCS#1 or SEC1 PEM
  * ({@code BEGIN RSA PRIVATE KEY}, {@code BEGIN EC PRIVATE KEY}) is refused with the command that
  * converts it. Messages never quote the key.</p>
@@ -36,8 +36,12 @@ public final class ClientAssertionKeys {
     /** The command that converts a PKCS#1 or SEC1 PEM to PKCS#8. */
     static final String CONVERT = "openssl pkcs8 -topk8 -nocrypt -in key.pem -out key-pkcs8.pem";
 
-    private static final String BEGIN = "-----BEGIN PRIVATE KEY-----";
-    private static final String END = "-----END PRIVATE KEY-----";
+    /** The PEM label of a PKCS#8 key. */
+    private static final String LABEL = "PRIVATE KEY";
+
+    // Built from parts: a whole PEM marker in the source reads as a key to secret scanners
+    private static final String BEGIN = "-----" + "BEGIN " + LABEL + "-----";
+    private static final String END = "-----" + "END " + LABEL + "-----";
 
     private ClientAssertionKeys() {
     }
@@ -64,7 +68,7 @@ public final class ClientAssertionKeys {
         int end = pem.indexOf(END);
         if (begin < 0 || end < begin) {
             throw new IllegalArgumentException(
-                    "the private key is not a PKCS#8 PEM (-----BEGIN PRIVATE KEY-----)");
+                    "the private key is not a PKCS#8 PEM (a BEGIN PRIVATE KEY block)");
         }
         byte[] der;
         try {

@@ -86,6 +86,16 @@ class ClientAssertionKeysTest {
     }
 
     @Test
+    void readShouldRefuseAnEncryptedKey() {
+        String encrypted = TestKeys.pem("ENCRYPTED PRIVATE KEY", RSA.getPrivate().getEncoded());
+
+        IllegalArgumentException e = assertThrows(IllegalArgumentException.class,
+                () -> ClientAssertionKeys.read(encrypted, "RS256"));
+
+        assertTrue(e.getMessage().contains("encrypted"), e.getMessage());
+    }
+
+    @Test
     void readShouldRefuseTextThatIsNotAPem() {
         assertThrows(IllegalArgumentException.class,
                 () -> ClientAssertionKeys.read("not a key", "RS256"));
