@@ -14,14 +14,21 @@
 package io.ikanos.engine.exposes.mcp;
 
 import io.ikanos.engine.exposes.AccessControl;
+import io.ikanos.engine.exposes.CacheScopes;
 import io.ikanos.engine.exposes.CallerClaims;
 import io.ikanos.engine.exposes.mcp.handler.McpCallHandler;
+import io.ikanos.engine.exposes.mcp.handler.PromptsGetHandler;
+import io.ikanos.engine.exposes.mcp.handler.PromptsListHandler;
+import io.ikanos.engine.exposes.mcp.handler.ResourcesListHandler;
+import io.ikanos.engine.exposes.mcp.handler.ResourcesReadHandler;
+import io.ikanos.engine.exposes.mcp.handler.ResourcesTemplatesListHandler;
 import io.ikanos.engine.exposes.mcp.handler.ToolsCallHandler;
 import io.ikanos.engine.exposes.mcp.model.HandlerFailureResult;
 import io.ikanos.engine.exposes.mcp.model.HandlerResult;
 import io.ikanos.engine.exposes.mcp.model.HandlerSuccessResult;
 import io.ikanos.engine.exposes.mcp.model.McpResultType;
 import io.ikanos.engine.exposes.mcp.model.RequestClientCapabilities;
+import io.ikanos.engine.exposes.mcp.processor.CacheHints;
 import io.ikanos.engine.exposes.mcp.search.ToolSearchCatalog;
 import io.ikanos.engine.exposes.mcp.search.ToolSearchMode;
 import io.ikanos.spec.InfoSpec;
@@ -34,6 +41,9 @@ import io.modelcontextprotocol.modern.JsonRpc;
 import io.modelcontextprotocol.modern.McpException;
 import io.modelcontextprotocol.modern.McpSchema;
 import io.modelcontextprotocol.modern.server.McpSyncResponse;
+import io.modelcontextprotocol.modern.server.feature.McpAsyncResource;
+import io.modelcontextprotocol.modern.server.feature.McpSyncPrompt;
+import io.modelcontextprotocol.modern.server.feature.McpSyncResource;
 import io.modelcontextprotocol.modern.server.feature.McpSyncTool;
 import java.nio.charset.StandardCharsets;
 import java.security.GeneralSecurityException;
@@ -49,7 +59,10 @@ import org.restlet.Context;
 import org.restlet.Request;
 import org.restlet.Response;
 import org.restlet.ext.mcp.McpBlocking;
+import org.restlet.ext.mcp.McpCacheHint;
 import org.restlet.ext.mcp.McpInterceptor;
+import org.restlet.ext.mcp.McpResource;
+import org.restlet.ext.mcp.McpResourceTemplate;
 import org.restlet.ext.mcp.McpServerAdapter;
 import org.restlet.ext.mcp.McpToolFilter;
 import reactor.core.publisher.Mono;
@@ -65,9 +78,10 @@ import tools.jackson.databind.node.ObjectNode;
  * {@link ToolsCallHandler} as the default server, within the same span, identity, owner and
  * caller claims, after the same {@code authorization} check.
  *
- * <p>Experimental, and partial: this server lists and calls tools, in listed tool search mode.
- * Resources, prompts, Skills, Apps, deferred tool search, tasks and stdio come in later steps of
- * #838, and a capability that declares them fails to start on this server until then.</p>
+ * <p>Experimental, and partial: this server serves tools, resources, resource templates, prompts
+ * and MCP Apps views, in listed tool search mode. Skills, deferred tool search, tasks and stdio
+ * come in later steps of #838, and a capability that declares them fails to start on this server
+ * until then.</p>
  */
 final class RestletMcpServer {
 
@@ -147,7 +161,67 @@ final class RestletMcpServer {
                     (ctx, request) -> McpSyncResponse.result(
                             call(dispatcher, calls, mapper, request)))));
         }
+        // Resources, templates and prompts, listed from the JSON the default server's handlers
+        // write and read or rendered by its handlers: Ikanos picks which resource serves a URI
+        McpCallHandler reads = dispatcher.getMethodHandler(ResourcesReadHandler.METHOD_NAME);
+        CacheHints hints = serverHints(adapter.getMcpServerSpec());
+        McpAsyncResource read = McpBlocking.resource(McpSyncResource.of(
+                (ctx, request) -> McpSyncResponse.result(
+                        read(dispatcher, reads, mapper, request, hints))));
+        for (JsonNode resource : listed(dispatcher, ResourcesListHandler.METHOD_NAME,
+                "resources")) {
+            server.getResources().add(new McpResource(
+                    mapper.convertValue(JSON.treeToValue(resource, Map.class),
+                            McpSchema.Resource.class), read));
+        }
+        for (JsonNode template : listed(dispatcher, ResourcesTemplatesListHandler.METHOD_NAME,
+                "resourceTemplates")) {
+            server.getResourceTemplates().add(new McpResourceTemplate(
+                    mapper.convertValue(JSON.treeToValue(template, Map.class),
+                            McpSchema.ResourceTemplate.class), read));
+        }
+        McpCallHandler gets = dispatcher.getMethodHandler(PromptsGetHandler.METHOD_NAME);
+        for (JsonNode prompt : listed(dispatcher, PromptsListHandler.METHOD_NAME, "prompts")) {
+            McpSchema.Prompt definition = mapper.convertValue(
+                    JSON.treeToValue(prompt, Map.class), McpSchema.Prompt.class);
+            server.getPrompts().add(McpBlocking.prompt(McpSyncPrompt.of(definition,
+                    (ctx, request) -> McpSyncResponse.result(
+                            prompt(dispatcher, gets, mapper, request)))));
+        }
+        // The adapter's cache hints on server/discover and every listing, as CacheDataAppender
+        // writes them on the default server
+        McpCacheHint hint = new McpCacheHint(hints.ttlMs(),
+                CacheScopes.PUBLIC.equals(hints.cacheScope()) ? McpSchema.CacheScope.PUBLIC
+                        : McpSchema.CacheScope.PRIVATE);
+        for (String method : McpCacheHint.METHODS) {
+            server.setCacheHint(method, hint);
+        }
+        // MCP Apps (SEP-1865): advertised when a tool links a ui:// view, as on the default server
+        if (McpAppsMetadata.anyToolDeclaresUi(adapter.getMcpServerSpec().getTools().values())) {
+            server.getExtensions().put(McpAppsMetadata.EXTENSION_ID, Map.of());
+        }
         return server;
+    }
+
+    /** The adapter's cache hints, a negative {@code ttlMs} sent as 0 (SEP-2549). */
+    static CacheHints serverHints(McpServerSpec spec) {
+        CacheHints hints = CacheHints.forServer(spec);
+        return new CacheHints(Math.max(0, hints.ttlMs()), hints.cacheScope());
+    }
+
+    /** The entries a list handler of the default server writes under {@code field}. */
+    static List<JsonNode> listed(ProtocolDispatcher dispatcher, String method, String field) {
+        ObjectNode body = JSON.createObjectNode().put("jsonrpc", ProtocolDispatcher.JSONRPC_VERSION)
+                .put("id", 0).put("method", method);
+        body.putObject("params");
+        HandlerResult result = dispatcher.getMethodHandler(method).handle(body);
+        if (!(result instanceof HandlerSuccessResult success)) {
+            throw new IllegalStateException("Cannot list " + method + " for the Restlet MCP"
+                    + " server: " + ((HandlerFailureResult) result).body());
+        }
+        List<JsonNode> entries = new ArrayList<>();
+        success.result().path(field).forEach(entries::add);
+        return entries;
     }
 
     /**
@@ -158,12 +232,6 @@ final class RestletMcpServer {
     static List<String> unserved(io.ikanos.engine.exposes.mcp.McpServerAdapter adapter) {
         McpServerSpec spec = adapter.getMcpServerSpec();
         List<String> unserved = new ArrayList<>();
-        if (!spec.getResources().isEmpty()) {
-            unserved.add("resources");
-        }
-        if (!spec.getPrompts().isEmpty()) {
-            unserved.add("prompts");
-        }
         if (!spec.getSkills().isEmpty()) {
             unserved.add("skills");
         }
@@ -318,26 +386,68 @@ final class RestletMcpServer {
      */
     static McpSchema.CallToolOutcome call(ProtocolDispatcher dispatcher, McpCallHandler calls,
             McpJsonMapper mapper, McpSchema.CallToolRequest request) {
+        return outcome(handle(dispatcher, calls, ToolsCallHandler.METHOD_NAME, request, mapper),
+                mapper, McpSchema.CallToolResult.class);
+    }
+
+    /**
+     * Answers a {@code resources/read} with the Ikanos handler, as {@link #call} does, the
+     * adapter's cache hints added where the resource sets none, as {@code CacheDataAppender}
+     * does on the default server.
+     */
+    static McpSchema.ReadResourceOutcome read(ProtocolDispatcher dispatcher,
+            McpCallHandler reads, McpJsonMapper mapper, McpSchema.ReadResourceRequest request,
+            CacheHints hints) {
+        HandlerResult result = handle(dispatcher, reads, ResourcesReadHandler.METHOD_NAME,
+                request, mapper);
+        if (result instanceof HandlerSuccessResult success && McpResultType.COMPLETE
+                == McpResultType.fromWire(
+                        success.result().path(McpResultType.FIELD).asString(null))) {
+            ObjectNode value = success.result();
+            if (!value.has("ttlMs")) {
+                value.put("ttlMs", hints.ttlMs());
+            }
+            if (!value.has("cacheScope")) {
+                value.put("cacheScope", hints.cacheScope());
+            }
+        }
+        return outcome(result, mapper, McpSchema.ReadResourceResult.class);
+    }
+
+    /** Answers a {@code prompts/get} with the Ikanos handler, as {@link #call} does. */
+    static McpSchema.GetPromptOutcome prompt(ProtocolDispatcher dispatcher, McpCallHandler gets,
+            McpJsonMapper mapper, McpSchema.GetPromptRequest request) {
+        return outcome(handle(dispatcher, gets, PromptsGetHandler.METHOD_NAME, request, mapper),
+                mapper, McpSchema.GetPromptResult.class);
+    }
+
+    /**
+     * Runs an Ikanos method handler for an SDK request, within the request's span, identity,
+     * owner and caller claims, as the default server dispatches it.
+     */
+    static HandlerResult handle(ProtocolDispatcher dispatcher, McpCallHandler handler,
+            String method, Object request, McpJsonMapper mapper) {
         ObjectNode body = JSON.createObjectNode();
         body.put("jsonrpc", ProtocolDispatcher.JSONRPC_VERSION);
         body.put("id", 0);
-        body.put("method", ToolsCallHandler.METHOD_NAME);
+        body.put("method", method);
         body.set("params", JSON.valueToTree(mapper.convertValue(request, Map.class)));
         Request http = Request.getCurrent();
         // The caller's validated claims, for {{auth.claims...}} templates (#998), as the default
         // server binds them around its dispatch
-        HandlerResult result = CallerClaims.runAs(CallerClaims.of(http),
-                () -> dispatcher.traced(body, http, context -> calls.handle(body, context), e -> {
+        return CallerClaims.runAs(CallerClaims.of(http),
+                () -> dispatcher.traced(body, http, context -> handler.handle(body, context), e -> {
                     throw new McpException(INVALID_REQUEST, "Invalid Request: " + e.getMessage());
                 }));
-        return outcome(result, mapper);
     }
 
     /**
-     * The SDK's form of a handler result: a tool result, or the input a tool asks for. A handler
-     * failure becomes the same JSON-RPC error.
+     * The SDK's form of a handler result: the complete result as {@code complete}, or the input
+     * the handler asks for. A handler failure becomes the same JSON-RPC error.
      */
-    static McpSchema.CallToolOutcome outcome(HandlerResult result, McpJsonMapper mapper) {
+    @SuppressWarnings("unchecked")
+    static <O extends McpSchema.Result> O outcome(HandlerResult result, McpJsonMapper mapper,
+            Class<? extends O> complete) {
         return switch (result) {
             case HandlerFailureResult failure -> throw error(failure.body());
             case HandlerSuccessResult success -> {
@@ -346,15 +456,16 @@ final class RestletMcpServer {
                         .fromWire(value.path(McpResultType.FIELD).asString(null));
                 Map<?, ?> fields = JSON.treeToValue(value, Map.class);
                 yield switch (type) {
-                    case COMPLETE -> mapper.convertValue(fields, McpSchema.CallToolResult.class);
+                    case COMPLETE -> mapper.convertValue(fields, complete);
+                    // An input_required result answers every method that may ask for input
                     case INPUT_REQUIRED ->
-                            mapper.convertValue(fields, McpSchema.InputRequiredResult.class);
+                            (O) mapper.convertValue(fields, McpSchema.InputRequiredResult.class);
                     // Unreachable: a capability whose tools may become tasks does not start here
                     case TASK -> throw new McpException(INTERNAL_ERROR,
                             "Tasks are not served by the Restlet MCP server yet (#838)");
                     // The out-of-band upload round of the files extension, which the SDK has
                     // no type for: written as the handler wrote it
-                    case UPLOAD_REQUIRED -> new PassThroughResult(asFields(fields));
+                    case UPLOAD_REQUIRED -> (O) new PassThroughResult(asFields(fields));
                 };
             }
         };

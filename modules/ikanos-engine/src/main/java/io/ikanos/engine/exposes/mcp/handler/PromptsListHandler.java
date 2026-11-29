@@ -33,7 +33,7 @@ import java.util.List;
  */
 public class PromptsListHandler extends McpCallHandler {
 
-    private static final String METHOD_NAME = "prompts/list";
+    public static final String METHOD_NAME = "prompts/list";
 
     public PromptsListHandler(McpServerAdapter adapter, List<McpHeader> requiredHeaders, List<DispatchPreProcessor> preProcessors, List<DispatchPostProcessor> postProcessors) {
         super(adapter, requiredHeaders, preProcessors, postProcessors);

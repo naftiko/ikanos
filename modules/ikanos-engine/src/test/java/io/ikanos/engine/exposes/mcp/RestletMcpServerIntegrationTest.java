@@ -21,6 +21,8 @@ import io.ikanos.Capability;
 import io.ikanos.spec.IkanosSpec;
 import io.ikanos.spec.exposes.mcp.McpServerSpec;
 import io.ikanos.spec.util.IkanosMappers;
+import java.nio.file.Files;
+import java.nio.file.Path;
 import java.io.File;
 import java.net.ServerSocket;
 import java.net.URI;
@@ -46,6 +48,12 @@ class RestletMcpServerIntegrationTest {
     private static final String CAPABILITY =
             "src/test/resources/mcp/mcp-untyped-input-capability.yaml";
     private static final String VERSION = ProtocolDispatcher.MCP_PROTOCOL_VERSION;
+    private static final String RESOURCES =
+            "src/test/resources/mcp/mcp-resources-prompts-capability.yaml";
+    private static final String VIEWS =
+            "src/test/resources/mcp/mcp-output-schema-ui-capability.yaml";
+    private static final String VIEW = "ui://ships/card/index.html";
+    private static final String SKILLS = "src/test/resources/conformance/sep-2640/capability.yml";
     private static final String TITLED = "src/test/resources/mcp/mcp-hints-capability.yaml";
     private static final String TAGGED = "src/test/resources/mcp/mcp-tool-catalog-capability.yaml";
 
@@ -261,17 +269,122 @@ class RestletMcpServerIntegrationTest {
     }
 
     @Test
-    void constructorShouldRefuseACapabilityWithResourcesAndPrompts() throws Exception {
-        IkanosSpec spec = IkanosMappers.lenientYaml().readValue(
-                new File("src/test/resources/mcp/mcp-resources-prompts-capability.yaml"),
-                IkanosSpec.class);
+    void constructorShouldRefuseACapabilityWithSkills() throws Exception {
+        String yaml = Files.readString(Path.of(SKILLS)).replace(
+                "file:///./modules/ikanos-engine/", Path.of("").toAbsolutePath().toUri().toString());
+        IkanosSpec spec = IkanosMappers.lenientYaml().readValue(yaml, IkanosSpec.class);
 
         Throwable failure = org.junit.jupiter.api.Assertions.assertThrows(Exception.class,
                 () -> build(spec, true));
 
         String messages = messages(failure);
-        assertTrue(messages.contains("resources") && messages.contains("prompts")
-                && messages.contains("does not serve yet"), messages);
+        assertTrue(messages.contains("skills") && messages.contains("does not serve yet"),
+                messages);
+    }
+
+    @Test
+    void resourcesListShouldMatchTheDefaultServer() throws Exception {
+        assertListingsMatch(RESOURCES, "resources/list");
+    }
+
+    @Test
+    void resourcesTemplatesListShouldMatchTheDefaultServer() throws Exception {
+        assertListingsMatch(RESOURCES, "resources/templates/list");
+    }
+
+    @Test
+    void promptsListShouldMatchTheDefaultServer() throws Exception {
+        assertListingsMatch(RESOURCES, "prompts/list");
+    }
+
+    /** The adapter's ttlMs and cacheScope, which CacheDataAppender writes on every listing. */
+    @Test
+    void toolsListShouldCarryTheAdapterCacheHintsOfTheDefaultServer() throws Exception {
+        assertListingsMatch(RESOURCES, "tools/list");
+    }
+
+    @Test
+    void promptsGetShouldMatchTheDefaultServer() throws Exception {
+        McpServerAdapter onRestlet = start(RESOURCES, true);
+        McpServerAdapter onDefault = start(RESOURCES, false);
+        try {
+            ObjectNode params = JSON.createObjectNode().put("name", "participant-outreach");
+            params.putObject("arguments").put("participant_name", "Ada")
+                    .put("product_name", "Ikanos");
+
+            JsonNode result = result(onRestlet, "prompts/get", params.deepCopy(),
+                    "participant-outreach");
+
+            assertTrue(result.toString().contains("Ada"), "rendered prompt: " + result);
+            assertEquals(result(onDefault, "prompts/get", params, "participant-outreach"),
+                    result);
+        } finally {
+            onRestlet.stop();
+            onDefault.stop();
+        }
+    }
+
+    @Test
+    void resourcesReadShouldMatchTheDefaultServerForAStaticView() throws Exception {
+        McpServerAdapter onRestlet = startText(views(), true);
+        McpServerAdapter onDefault = startText(views(), false);
+        try {
+            ObjectNode params = JSON.createObjectNode().put("uri", VIEW);
+
+            JsonNode result = result(onRestlet, "resources/read", params.deepCopy(), VIEW);
+
+            assertFalse(result.path("contents").isEmpty(), "contents: " + result);
+            assertEquals(result(onDefault, "resources/read", params, VIEW), result);
+        } finally {
+            onRestlet.stop();
+            onDefault.stop();
+        }
+    }
+
+    @Test
+    void serverDiscoverShouldAdvertiseTheAppsExtensionForAToolWithAView() throws Exception {
+        McpServerAdapter onRestlet = startText(views(), true);
+        try {
+            JsonNode extensions = send(onRestlet, "server/discover", JSON.createObjectNode(),
+                    null).path("result").path("capabilities").path("extensions");
+
+            assertTrue(extensions.has("io.modelcontextprotocol/ui"), "extensions: " + extensions);
+        } finally {
+            onRestlet.stop();
+        }
+    }
+
+    /** The same listing, without {@code _meta}, from both servers for one capability. */
+    private static void assertListingsMatch(String capability, String method) throws Exception {
+        McpServerAdapter onRestlet = start(capability, true);
+        McpServerAdapter onDefault = start(capability, false);
+        try {
+            JsonNode listed = result(onRestlet, method, JSON.createObjectNode(), null);
+
+            assertTrue(listed.has("ttlMs") && listed.has("cacheScope"), "hints: " + listed);
+            assertEquals(result(onDefault, method, JSON.createObjectNode(), null), listed);
+        } finally {
+            onRestlet.stop();
+            onDefault.stop();
+        }
+    }
+
+    /** A request's result, or its error, without {@code _meta}. */
+    private static JsonNode result(McpServerAdapter adapter, String method, ObjectNode params,
+            String name) throws Exception {
+        JsonNode response = send(adapter, method, params, name);
+        if (response.has("error")) {
+            return response.path("error");
+        }
+        ObjectNode result = (ObjectNode) response.path("result");
+        result.remove("_meta");
+        return result;
+    }
+
+    /** The Apps fixture, its views directory resolved. */
+    private static String views() throws Exception {
+        return Files.readString(Path.of(VIEWS)).replace("file:///@VIEWS_DIR@/",
+                Path.of("src/test/resources/mcp/views").toAbsolutePath().toUri().toString());
     }
 
     private static String messages(Throwable failure) {
@@ -435,8 +548,11 @@ class RestletMcpServerIntegrationTest {
 
     private static McpServerAdapter start(String capability, boolean onRestlet)
             throws Exception {
-        return start(IkanosMappers.lenientYaml().readValue(new File(capability),
-                IkanosSpec.class), onRestlet);
+        return startText(Files.readString(Path.of(capability)), onRestlet);
+    }
+
+    private static McpServerAdapter startText(String yaml, boolean onRestlet) throws Exception {
+        return start(IkanosMappers.lenientYaml().readValue(yaml, IkanosSpec.class), onRestlet);
     }
 
     private static McpServerAdapter start(IkanosSpec spec, boolean onRestlet)
