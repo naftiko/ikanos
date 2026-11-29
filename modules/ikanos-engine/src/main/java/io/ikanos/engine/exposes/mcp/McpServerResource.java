@@ -18,7 +18,6 @@ import tools.jackson.databind.ObjectMapper;
 import tools.jackson.databind.node.ObjectNode;
 import io.ikanos.engine.exposes.AccessControl;
 import io.ikanos.engine.exposes.CallerClaims;
-import io.ikanos.engine.exposes.mcp.handler.LegacyInitializeHandler;
 import io.ikanos.engine.exposes.mcp.handler.McpCallHandler;
 import io.ikanos.engine.exposes.mcp.model.DispatchResult;
 import io.ikanos.engine.exposes.mcp.model.JsonRpcCodeMapper;
@@ -49,15 +48,17 @@ import static io.ikanos.engine.util.JsonRpcResponseBuilder.buildJsonRpcError;
  *
  * Handles a single endpoint supporting:
  * <ul>
- * <li>POST: JSON-RPC requests (tools/list, tools/call, server/discover, …). A legacy
- * {@code initialize} is answered with an {@code UnsupportedProtocolVersionError} naming the
- * supported versions.</li>
+ * <li>POST: JSON-RPC requests (tools/list, tools/call, server/discover, …). A client of a
+ * handshake-based revision (2025-06-18, 2025-11-25) is served statelessly (#747): its
+ * {@code initialize} is answered without an {@code Mcp-Session-Id}, and its later messages,
+ * recognized by their {@code MCP-Protocol-Version} header, are rewritten into the 2026-07-28 shape
+ * ({@link LegacyProtocol}).</li>
  * <li>GET: SSE stream for server-initiated messages (returns 405 - not supported)</li>
  * <li>DELETE: returns 405 - not supported, kept for backwards compatibility</li>
  * </ul>
  *
  * Delegates protocol dispatch to {@link ProtocolDispatcher} and adds HTTP-specific concerns:
- * session management, HTTP status codes, content types.
+ * HTTP status codes and content types. It keeps no session.
  */
 public class McpServerResource extends ServerResource {
 
@@ -78,13 +79,18 @@ public class McpServerResource extends ServerResource {
                 return toJsonRepresentation(mapper, error);
             }
 
-            JsonNode root = mapper.readTree(body);
+            JsonNode parsed = mapper.readTree(body);
             Series<Header> headers = getRequest().getHeaders();
-            Optional<String> error = validateHeaders(headers, root);
+            // A client of a handshake-based revision (#747) sends none of the 2026-07-28
+            // headers: its message is rewritten into the 2026-07-28 shape instead of checked.
+            boolean legacy = LegacyProtocol.isLegacy(parsed,
+                    McpHeader.MCP_PROTOCOL_VERSION.getHeaderValue(headers));
+            Optional<String> error = legacy ? Optional.empty() : validateHeaders(headers, parsed);
             if (error.isPresent()) {
                 setStatusCode(HEADER_MISMATCH);
-                return toJsonRepresentation(mapper, buildJsonRpcError(root.get("id"), HEADER_MISMATCH.getCode(), error.get()));
+                return toJsonRepresentation(mapper, buildJsonRpcError(parsed.get("id"), HEADER_MISMATCH.getCode(), error.get()));
             }
+            JsonNode root = legacy ? LegacyProtocol.toModern(parsed) : parsed;
 
             // Refuse a token that lacks the tool's (or adapter's) scopes or claims before
             // dispatching: the OAuth2 restlet in front turns the denial into a 403 with an
@@ -151,11 +157,14 @@ public class McpServerResource extends ServerResource {
     }
 
     private Optional<String> validateHeaders(Series<Header> headers, JsonNode requestBody) {
-        // A legacy initialize carries none of the 2026-07-28 headers. Let it through so the
-        // dispatcher answers with an UnsupportedProtocolVersionError naming the supported
-        // versions, instead of a header error that gives the client no hint (#732).
-        if (LegacyInitializeHandler.METHOD_NAME.equals(requestBody.path("method").asString())) {
-            return Optional.empty();
+        // A protocol version header naming a revision this server serves neither way (such as
+        // 2025-03-26) gets an error naming the versions it serves, not a missing header (#747).
+        String version = McpHeader.MCP_PROTOCOL_VERSION.getHeaderValue(headers);
+        if (version != null && !ProtocolDispatcher.SUPPORTED_PROTOCOL_VERSIONS.contains(version)) {
+            return Optional.of("Unsupported %s '%s': this server serves %s, and %s after an initialize"
+                    .formatted(McpHeader.MCP_PROTOCOL_VERSION.getHeaderName(), version,
+                            String.join(", ", ProtocolDispatcher.SUPPORTED_PROTOCOL_VERSIONS),
+                            String.join(", ", LegacyProtocol.VERSIONS)));
         }
 
         // 1. Validate the presence of the mandatory headers

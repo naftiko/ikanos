@@ -15,26 +15,27 @@ package io.ikanos.engine.exposes.mcp.handler;
 
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.node.ObjectNode;
+import io.ikanos.engine.exposes.mcp.LegacyProtocol;
 import io.ikanos.engine.exposes.mcp.McpServerAdapter;
-import io.ikanos.engine.exposes.mcp.model.HandlerFailureResult;
+import io.ikanos.engine.exposes.mcp.SkillManifest;
 import io.ikanos.engine.exposes.mcp.model.HandlerResult;
+import io.ikanos.engine.exposes.mcp.model.HandlerSuccessResult;
+import io.ikanos.engine.exposes.mcp.processor.ServerDataAppender;
+import io.ikanos.spec.exposes.mcp.McpServerSpec;
 
 import java.util.List;
 
-import static io.ikanos.engine.exposes.mcp.ProtocolDispatcher.SUPPORTED_PROTOCOL_VERSIONS;
-import static io.ikanos.engine.exposes.mcp.ProtocolDispatcher.putSupportedProtocolVersions;
-import static io.ikanos.engine.exposes.mcp.model.JsonRpcError.UNSUPPORTED_PROTOCOL_VERSION;
-import static io.ikanos.engine.util.JsonRpcResponseBuilder.buildJsonRpcError;
-
 /**
- * Rejects the legacy {@code initialize} handshake with an {@code UnsupportedProtocolVersionError}.
+ * Answers the {@code initialize} handshake of the earlier MCP revisions (2025-06-18, 2025-11-25)
+ * statelessly (#747).
  *
- * <p>The engine only speaks the modern, handshake-free revisions listed in {@link
- * io.ikanos.engine.exposes.mcp.ProtocolDispatcher#SUPPORTED_PROTOCOL_VERSIONS}. Per the spec's
- * backward-compatibility section, a modern-only server SHOULD name the protocol versions it
- * supports in any error it returns to {@code initialize}: legacy clients have no fall-forward
- * mechanism, and the error message may be the only diagnostic they can show. The versions are
- * therefore named both in {@code error.data.supported} and in the human-readable message.</p>
+ * <p>The result negotiates a legacy version ({@link LegacyProtocol#negotiate}), and carries the
+ * server's {@code serverInfo}, its {@code instructions} and the capabilities a legacy client
+ * understands: {@code tools}, {@code resources} and {@code prompts}, as declared, with no
+ * {@code listChanged} (the server sends no notifications). The 2026-07-28 extensions (skills
+ * methods, tasks, MCP Apps) are not advertised: their methods need per-request metadata. No
+ * session is created, so the transport assigns no {@code Mcp-Session-Id}; later requests are
+ * recognized as legacy by their {@code MCP-Protocol-Version} header.</p>
  *
  * <p>Legacy clients send no MCP request headers and no {@code _meta}, so this handler has no
  * required headers and no pre- or post-processors. The constructor fixes that, so it cannot be
@@ -44,27 +45,39 @@ public class LegacyInitializeHandler extends McpCallHandler {
 
     public static final String METHOD_NAME = "initialize";
 
-    private static final String MESSAGE_FORMAT = "Unsupported protocol version%s: this server supports "
-            + "only MCP %s, which has no initialize handshake";
-
     public LegacyInitializeHandler(McpServerAdapter adapter) {
         super(adapter, List.of(), List.of(), List.of());
     }
 
     @Override
     public HandlerResult handle(JsonNode requestBody) {
-        // Legacy clients declare their version in params.protocolVersion, not in _meta.
-        String requested = requestBody.path("params").path("protocolVersion").asString("");
+        String requested = requestBody.path("params").path("protocolVersion").asString(null);
 
-        ObjectNode data = MAPPER.createObjectNode();
-        putSupportedProtocolVersions(data, "supported");
-        data.put("requested", requested);
+        ObjectNode result = MAPPER.createObjectNode();
+        result.put("protocolVersion", LegacyProtocol.negotiate(requested));
 
-        String message = MESSAGE_FORMAT.formatted(
-                requested.isEmpty() ? "" : " " + requested,
-                String.join(", ", SUPPORTED_PROTOCOL_VERSIONS));
-        return new HandlerFailureResult(UNSUPPORTED_PROTOCOL_VERSION, buildJsonRpcError(
-                requestBody.get("id"), UNSUPPORTED_PROTOCOL_VERSION.getCode(), message, data));
+        McpServerSpec spec = adapter.getMcpServerSpec();
+        List<SkillManifest> skills = adapter.getSkillHandler() != null
+                ? adapter.getSkillHandler().list() : List.of();
+        ObjectNode capabilities = result.putObject("capabilities");
+        if (!spec.getTools().isEmpty()) {
+            capabilities.putObject("tools");
+        }
+        // Skills are resources, so a legacy client reads them with resources/read
+        if (!spec.getResources().isEmpty() || !skills.isEmpty()) {
+            capabilities.putObject("resources");
+        }
+        if (!spec.getPrompts().isEmpty()) {
+            capabilities.putObject("prompts");
+        }
+
+        result.set("serverInfo", ServerDataAppender.serverInfo(adapter, MAPPER));
+
+        String instructions = ServerDiscoverHandler.instructions(spec.getDescription(), skills);
+        if (instructions != null) {
+            result.put("instructions", instructions);
+        }
+        return new HandlerSuccessResult(result);
     }
 
     @Override

@@ -433,6 +433,13 @@
                 <artifactId>mcp-core</artifactId>
                 <version>2.0.1</version>
             </dependency>
+            <!-- The SDK's Jackson 3 mapper, for its client in the engine tests (#747); same
+                 release as mcp-core -->
+            <dependency>
+                <groupId>io.modelcontextprotocol.sdk</groupId>
+                <artifactId>mcp-json-jackson3</artifactId>
+                <version>2.0.1</version>
+            </dependency>
             <dependency>
                 <groupId>net.minidev</groupId>
                 <artifactId>json-smart</artifactId>

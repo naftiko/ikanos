@@ -108,46 +108,35 @@ public class ProtocolDispatcherNegativeTest {
     }
 
     @Test
-    public void dispatchShouldRejectLegacyInitializeNamingTheSupportedVersions() throws Exception {
+    public void dispatchShouldAnswerLegacyInitializeWithTheRequestedVersion() throws Exception {
         JsonNode response = dispatcher.dispatch(mapper.readTree("""
                 {"jsonrpc":"2.0","id":0,"method":"initialize","params":{
                   "protocolVersion":"2025-11-25","capabilities":{},
                   "clientInfo":{"name":"legacy-client","version":"1.0.0"}}}
                 """)).responseBody();
 
-        JsonNode error = response.path("error");
-        assertEquals(-32022, error.path("code").asInt(),
-                "#732: a legacy initialize must get UnsupportedProtocolVersionError, not "
-                        + "'Method not found'");
+        assertTrue(response.path("error").isMissingNode(),
+                "#747: a legacy initialize is served, not rejected, got: " + response);
         assertEquals(0, response.path("id").asInt());
-        assertEquals(ProtocolDispatcher.MCP_PROTOCOL_VERSION,
-                error.path("data").path("supported").path(0).asString(),
-                "#732: the error data must list the protocol versions the server supports");
-        assertEquals("2025-11-25", error.path("data").path("requested").asString(),
-                "#732: the error data must echo the version the legacy client asked for");
-        assertTrue(error.path("message").asString().contains(ProtocolDispatcher.MCP_PROTOCOL_VERSION),
-                "#732: legacy clients often surface only the message, so it must name the "
-                        + "supported version, got: " + error.path("message").asString());
+        assertEquals("2025-11-25", response.path("result").path("protocolVersion").asString());
     }
 
     @Test
-    public void dispatchShouldRejectLegacyInitializeWithoutProtocolVersion() throws Exception {
+    public void dispatchShouldAnswerLegacyInitializeWithoutProtocolVersion() throws Exception {
         JsonNode response = dispatcher.dispatch(mapper.readTree("""
                 {"jsonrpc":"2.0","id":1,"method":"initialize"}
                 """)).responseBody();
 
-        JsonNode error = response.path("error");
-        assertEquals(-32022, error.path("code").asInt(),
-                "#732: an initialize without params must still get UnsupportedProtocolVersionError");
-        assertEquals("", error.path("data").path("requested").asString());
-        assertTrue(error.path("message").asString().contains(ProtocolDispatcher.MCP_PROTOCOL_VERSION));
+        assertEquals(LegacyProtocol.VERSIONS.get(0),
+                response.path("result").path("protocolVersion").asString(),
+                "#747: an initialize without params is offered the newest legacy version");
     }
 
     @Test
     public void discoveryAndVersionErrorsShouldAdvertiseTheSameSupportedVersions() throws Exception {
-        // The versions this server speaks are one fact. If server/discover, the per-request
-        // version check and the legacy initialize error ever disagree, a client gets
-        // contradictory answers depending on the path it hits (#732 review).
+        // The versions this server speaks are one fact. If server/discover and the per-request
+        // version check ever disagree, a client gets contradictory answers depending on the path
+        // it hits (#732 review). A legacy initialize negotiates a legacy version instead (#747).
         JsonNode discovered = dispatcher.dispatch(mapper.readTree(withProtocolVersion("""
                 {"jsonrpc":"2.0","id":1,"method":"server/discover"}
                 """))).responseBody().path("result").path("supportedVersions");
@@ -155,16 +144,11 @@ public class ProtocolDispatcherNegativeTest {
                 {"jsonrpc":"2.0","id":2,"method":"tools/list","params":{"_meta":{
                   "io.modelcontextprotocol/protocolVersion":"1900-01-01"}}}
                 """)).responseBody().path("error").path("data").path("supported");
-        JsonNode rejectedInitialize = dispatcher.dispatch(mapper.readTree("""
-                {"jsonrpc":"2.0","id":3,"method":"initialize","params":{"protocolVersion":"2025-11-25"}}
-                """)).responseBody().path("error").path("data").path("supported");
 
         assertTrue(discovered.isArray() && discovered.size() > 0,
                 "server/discover must list at least one supported version");
         assertEquals(discovered, rejectedVersion,
                 "UnsupportedProtocolVersionError must list the same versions as server/discover");
-        assertEquals(discovered, rejectedInitialize,
-                "The legacy initialize error must list the same versions as server/discover");
     }
 
     private String withProtocolVersion(String requestJson) throws Exception {

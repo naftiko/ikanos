@@ -32,6 +32,21 @@ public class ServerDataAppender implements DispatchPostProcessor {
     private final JsonNode serverInfo;
 
     public ServerDataAppender(McpServerAdapter adapter, ObjectMapper mapper) {
+        ObjectNode severInfoObjectNode = mapper.createObjectNode();
+        severInfoObjectNode.set("io.modelcontextprotocol/serverInfo", serverInfo(adapter, mapper));
+        this.serverInfo = severInfoObjectNode;
+    }
+
+    /**
+     * The server's {@code name} (the adapter's namespace) and {@code version} (the capability's
+     * {@code info.version}, else {@code unspecified}), as every result carries them in its
+     * {@code _meta} and as a legacy {@code initialize} result carries them in {@code serverInfo}.
+     *
+     * @param adapter the MCP adapter
+     * @param mapper the mapper to build the node with
+     * @return a new {@code {name, version}} object
+     */
+    public static ObjectNode serverInfo(McpServerAdapter adapter, ObjectMapper mapper) {
         ObjectNode serverInfoData = mapper.createObjectNode();
         serverInfoData.put("name", adapter.getMcpServerSpec().getNamespace());
         InfoSpec infoSpec = adapter.getCapability().getSpec().getInfo();
@@ -40,9 +55,7 @@ public class ServerDataAppender implements DispatchPostProcessor {
         } else {
             serverInfoData.put("version", "unspecified");
         }
-        ObjectNode severInfoObjectNode = mapper.createObjectNode();
-        severInfoObjectNode.set("io.modelcontextprotocol/serverInfo", serverInfoData);
-        this.serverInfo = severInfoObjectNode;
+        return serverInfoData;
     }
 
     @Override

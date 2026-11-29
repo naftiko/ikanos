@@ -28,6 +28,7 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.Arguments;
 import org.junit.jupiter.params.provider.MethodSource;
+import org.junit.jupiter.params.provider.ValueSource;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
 import io.ikanos.Capability;
@@ -194,7 +195,7 @@ class McpServerResourceTest {
 
     @ParameterizedTest(name = "legacy initialize with {0}")
     @MethodSource("legacyInitializeHeaders")
-    void postShouldReturnUnsupportedProtocolVersionForLegacyInitialize(String scenario,
+    void postShouldAnswerLegacyInitializeWithoutSession(String scenario,
             String[] headers) throws Exception {
         McpServerAdapter adapter = startAdapterOnFreePort();
         try (HttpClient client = HttpClient.newHttpClient()) {
@@ -208,7 +209,70 @@ class McpServerResourceTest {
                                 .build(),
                         HttpResponse.BodyHandlers.ofString());
 
-                assertLegacyInitializeRejected(scenario, response);
+                assertLegacyInitializeAnswered(scenario, response);
+            } finally {
+                adapter.stop();
+            }
+        }
+    }
+
+    @ParameterizedTest(name = "legacy tools/call with MCP-Protocol-Version {0}")
+    @ValueSource(strings = {"2025-06-18", "2025-11-25"})
+    void postShouldServeALegacyRequestRecognizedByItsProtocolVersionHeader(String version)
+            throws Exception {
+        McpServerAdapter adapter = startAdapterOnFreePort();
+        try (HttpClient client = HttpClient.newHttpClient()) {
+            try {
+                HttpResponse<String> response = postLegacy(client, baseUrlFor(adapter), version,
+                        "{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"tools/call\","
+                                + "\"params\":{\"name\":\"query-database\",\"arguments\":{}}}");
+
+                assertEquals(200, response.statusCode(),
+                        "#747: no Mcp-Method or Mcp-Name is needed, got: " + response.body());
+                JsonNode body = JSON.readTree(response.body());
+                assertTrue(body.path("error").isMissingNode(), response.body());
+                assertTrue(body.path("result").path("content").isArray(), response.body());
+            } finally {
+                adapter.stop();
+            }
+        }
+    }
+
+    @Test
+    void postShouldAcceptTheLegacyInitializedNotification() throws Exception {
+        McpServerAdapter adapter = startAdapterOnFreePort();
+        try (HttpClient client = HttpClient.newHttpClient()) {
+            try {
+                HttpResponse<String> response = client.send(
+                        HttpRequest.newBuilder(URI.create(baseUrlFor(adapter)))
+                                .POST(HttpRequest.BodyPublishers.ofString(
+                                        "{\"jsonrpc\":\"2.0\",\"method\":\"notifications/initialized\"}"))
+                                .header("Content-Type", "application/json")
+                                .build(),
+                        HttpResponse.BodyHandlers.ofString());
+
+                assertEquals(202, response.statusCode(),
+                        "#747: the handshake's notification needs no header, got: " + response.body());
+            } finally {
+                adapter.stop();
+            }
+        }
+    }
+
+    @Test
+    void postShouldNameTheServedVersionsForAnUnservedProtocolVersionHeader() throws Exception {
+        McpServerAdapter adapter = startAdapterOnFreePort();
+        try (HttpClient client = HttpClient.newHttpClient()) {
+            try {
+                HttpResponse<String> response = postLegacy(client, baseUrlFor(adapter),
+                        "2025-03-26", "{\"jsonrpc\":\"2.0\",\"id\":3,\"method\":\"tools/list\"}");
+
+                assertEquals(400, response.statusCode());
+                String message = JSON.readTree(response.body()).path("error").path("message")
+                        .asString();
+                assertTrue(message.contains("'2025-03-26'") && message.contains("2025-11-25")
+                        && message.contains(ProtocolDispatcher.MCP_PROTOCOL_VERSION),
+                        "#747: name the versions served, not a missing header, got: " + message);
             } finally {
                 adapter.stop();
             }
@@ -399,22 +463,27 @@ class McpServerResourceTest {
                 + adapter.getMcpServerSpec().getPort() + "/";
     }
 
-    private static void assertLegacyInitializeRejected(String scenario,
+    private static void assertLegacyInitializeAnswered(String scenario,
             HttpResponse<String> response) throws Exception {
-        assertEquals(400, response.statusCode(),
-                "#732 (" + scenario + "): a legacy initialize must be rejected with 400 Bad Request");
+        assertEquals(200, response.statusCode(),
+                "#747 (" + scenario + "): a legacy initialize is served, got: " + response.body());
+        assertFalse(response.headers().firstValue("Mcp-Session-Id").isPresent(),
+                "#747 (" + scenario + "): served statelessly, so no session is assigned");
         JsonNode body = JSON.readTree(response.body());
-        JsonNode error = body.path("error");
-        assertEquals(-32022, error.path("code").asInt(),
-                "#732 (" + scenario + "): expected UnsupportedProtocolVersionError, got: "
-                        + response.body());
         assertEquals(0, body.path("id").asInt());
-        assertEquals(ProtocolDispatcher.MCP_PROTOCOL_VERSION,
-                error.path("data").path("supported").path(0).asString());
-        assertEquals("2025-11-25", error.path("data").path("requested").asString());
-        assertTrue(error.path("message").asString().contains(ProtocolDispatcher.MCP_PROTOCOL_VERSION),
-                "#732 (" + scenario + "): the message must name the supported version, got: "
-                        + error.path("message").asString());
+        assertEquals("2025-11-25", body.path("result").path("protocolVersion").asString());
+        assertEquals("test-mcp", body.path("result").path("serverInfo").path("name").asString());
+    }
+
+    /** A request of a legacy client after initialize: no 2026-07-28 header, no {@code _meta}. */
+    private static HttpResponse<String> postLegacy(HttpClient client, String baseUrl,
+            String version, String body) throws Exception {
+        return client.send(HttpRequest.newBuilder(URI.create(baseUrl))
+                .POST(HttpRequest.BodyPublishers.ofString(body))
+                .header("Content-Type", "application/json")
+                .header("Accept", "application/json, text/event-stream")
+                .header("MCP-Protocol-Version", version)
+                .build(), HttpResponse.BodyHandlers.ofString());
     }
 
     private static McpServerAdapter startAdapterOnFreePort() throws Exception {

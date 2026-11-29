@@ -20,6 +20,7 @@ import java.io.InputStreamReader;
 import java.io.OutputStream;
 import java.io.PrintStream;
 import java.nio.charset.StandardCharsets;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.logging.Level;
 
 import io.ikanos.engine.exposes.mcp.model.DispatchResult;
@@ -47,6 +48,8 @@ public class StdioJsonRpcHandler implements Runnable {
     private final InputStream input;
     private final PrintStream output;
     private volatile boolean running;
+    /** Whether this process was initialized by a client of a handshake-based revision (#747). */
+    private final AtomicBoolean legacyClient = new AtomicBoolean();
 
     /**
      * Create a stdio handler using System.in / System.out.
@@ -81,7 +84,7 @@ public class StdioJsonRpcHandler implements Runnable {
                 }
 
                 try {
-                    JsonNode request = dispatcher.getMapper().readTree(line);
+                    JsonNode request = legacyShaped(dispatcher.getMapper().readTree(line));
                     // Extract W3C trace context from params._meta (stdio has no HTTP headers,
                     // so _meta is the only carrier — see McpMetaTraceContextBridge), create the
                     // SERVER span, and populate MDC identically to the Streamable HTTP transport.
@@ -116,6 +119,24 @@ public class StdioJsonRpcHandler implements Runnable {
                 Context.getCurrentLogger().log(Level.SEVERE, "MCP stdio error", e);
             }
         }
+    }
+
+    /**
+     * Serve a client of a handshake-based revision (#747). Stdio has no headers, but the
+     * specification scopes the legacy semantics to the process: once an {@code initialize} has
+     * been read, a message without the 2026-07-28 per-request protocol version is rewritten into
+     * the 2026-07-28 shape. A message that carries it is served as is, so both eras still work.
+     *
+     * @param request the message read
+     * @return the message to dispatch
+     */
+    JsonNode legacyShaped(JsonNode request) {
+        if (LegacyProtocol.isHandshake(request)) {
+            legacyClient.set(true);
+            return request;
+        }
+        return legacyClient.get() && !LegacyProtocol.carriesModernVersion(request)
+                ? LegacyProtocol.toModern(request) : request;
     }
 
     /**

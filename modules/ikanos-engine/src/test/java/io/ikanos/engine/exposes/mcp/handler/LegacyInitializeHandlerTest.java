@@ -13,65 +13,86 @@
  */
 package io.ikanos.engine.exposes.mcp.handler;
 
+import java.io.File;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
+import io.ikanos.Capability;
+import io.ikanos.engine.exposes.mcp.McpServerAdapter;
+import io.ikanos.engine.exposes.mcp.model.HandlerSuccessResult;
+import io.ikanos.spec.IkanosSpec;
+import io.ikanos.spec.util.IkanosMappers;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
-import io.ikanos.engine.exposes.mcp.McpServerAdapter;
-import io.ikanos.engine.exposes.mcp.model.HandlerFailureResult;
-import org.junit.jupiter.api.Test;
 
-import static io.ikanos.engine.exposes.mcp.ProtocolDispatcher.MCP_PROTOCOL_VERSION;
-import static io.ikanos.engine.exposes.mcp.model.JsonRpcError.UNSUPPORTED_PROTOCOL_VERSION;
 import static org.assertj.core.api.Assertions.assertThat;
-import static org.mockito.Mockito.mock;
-import io.ikanos.spec.util.IkanosMappers;
 
+/**
+ * The legacy {@code initialize} answer (#747), on the {@code mcp-capability.yaml} fixture: one
+ * tool, no resource or prompt, no {@code info.version}.
+ */
 class LegacyInitializeHandlerTest {
 
-    ObjectMapper mapper = IkanosMappers.json();
-    McpServerAdapter adapter = mock();
-    McpCallHandler handler = new LegacyInitializeHandler(adapter);
+    private final ObjectMapper mapper = IkanosMappers.json();
+    private McpCallHandler handler;
 
-    @Test
-    void handleShouldRejectWithUnsupportedProtocolVersionNamingSupportedAndRequested()
-            throws Exception {
-        // Given
-        JsonNode request = mapper.readTree("""
-                {"jsonrpc":"2.0","id":0,"method":"initialize",
-                 "params":{"protocolVersion":"2025-11-25","capabilities":{}}}
-                """);
-
-        // When
-        HandlerFailureResult result = (HandlerFailureResult) handler.handle(request);
-
-        // Then
-        JsonNode error = result.body().path("error");
-        assertThat(result.rpcError()).isEqualTo(UNSUPPORTED_PROTOCOL_VERSION);
-        assertThat(result.body().path("id").asInt()).isZero();
-        assertThat(error.path("code").asInt()).isEqualTo(UNSUPPORTED_PROTOCOL_VERSION.getCode());
-        assertThat(error.path("data").path("supported").get(0).asString())
-                .isEqualTo(MCP_PROTOCOL_VERSION);
-        assertThat(error.path("data").path("requested").asString()).isEqualTo("2025-11-25");
-        assertThat(error.path("message").asString())
-                .contains("2025-11-25")
-                .contains(MCP_PROTOCOL_VERSION);
+    @BeforeEach
+    void loadAdapter() throws Exception {
+        IkanosSpec spec = IkanosMappers.lenientYaml().readValue(
+                new File("src/test/resources/mcp/mcp-capability.yaml"), IkanosSpec.class);
+        McpServerAdapter adapter = (McpServerAdapter) new Capability(spec).getServerAdapters()
+                .getFirst();
+        handler = new LegacyInitializeHandler(adapter);
     }
 
     @Test
-    void handleShouldNameSupportedVersionWhenRequestedVersionIsMissing() throws Exception {
-        // Given
+    void handleShouldAnswerWithTheRequestedVersionWhenItIsServed() throws Exception {
+        assertThat(initialize("2025-06-18").path("protocolVersion").asString())
+                .isEqualTo("2025-06-18");
+    }
+
+    @Test
+    void handleShouldOfferTheNewestLegacyVersionWhenTheRequestedOneIsNotServed()
+            throws Exception {
+        assertThat(initialize("2025-03-26").path("protocolVersion").asString())
+                .isEqualTo("2025-11-25");
+    }
+
+    @Test
+    void handleShouldOfferTheNewestLegacyVersionWhenNoneIsRequested() throws Exception {
         JsonNode request = mapper.readTree("""
                 {"jsonrpc":"2.0","id":"init-1","method":"initialize"}
                 """);
 
-        // When
-        HandlerFailureResult result = (HandlerFailureResult) handler.handle(request);
+        JsonNode result = ((HandlerSuccessResult) handler.handle(request)).result();
 
-        // Then
-        JsonNode error = result.body().path("error");
-        assertThat(result.body().path("id").asString()).isEqualTo("init-1");
-        assertThat(error.path("data").path("requested").asString()).isEmpty();
-        assertThat(error.path("message").asString())
-                .startsWith("Unsupported protocol version:")
-                .contains(MCP_PROTOCOL_VERSION);
+        assertThat(result.path("protocolVersion").asString()).isEqualTo("2025-11-25");
+    }
+
+    @Test
+    void handleShouldAdvertiseOnlyTheDeclaredFeaturesWithoutListChanged() throws Exception {
+        JsonNode capabilities = initialize("2025-11-25").path("capabilities");
+
+        assertThat(capabilities.propertyNames()).containsExactly("tools");
+        assertThat(capabilities.path("tools").isEmpty())
+                .as("no listChanged: the server sends no notifications").isTrue();
+    }
+
+    @Test
+    void handleShouldCarryServerInfoAndInstructions() throws Exception {
+        JsonNode result = initialize("2025-11-25");
+
+        assertThat(result.path("serverInfo").path("name").asString()).isEqualTo("test-mcp");
+        assertThat(result.path("serverInfo").path("version").asString()).isEqualTo("unspecified");
+        assertThat(result.path("instructions").asString())
+                .startsWith("Test MCP server for validating adapter deserialization");
+    }
+
+    private JsonNode initialize(String version) throws Exception {
+        JsonNode request = mapper.readTree("""
+                {"jsonrpc":"2.0","id":0,"method":"initialize",
+                 "params":{"protocolVersion":"%s","capabilities":{},
+                           "clientInfo":{"name":"legacy-client","version":"1.0.0"}}}
+                """.formatted(version));
+        return ((HandlerSuccessResult) handler.handle(request)).result();
     }
 }

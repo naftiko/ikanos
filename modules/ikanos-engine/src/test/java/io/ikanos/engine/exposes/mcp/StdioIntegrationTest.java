@@ -226,7 +226,7 @@ public class StdioIntegrationTest {
     }
 
     @Test
-    public void stdioShouldRejectLegacyInitializeNamingTheSupportedVersions() throws Exception {
+    public void stdioShouldAnswerLegacyInitializeWithANegotiatedVersion() throws Exception {
         McpServerAdapter adapter = (McpServerAdapter) capability.getServerAdapters().get(0);
         ProtocolDispatcher dispatcher = new ProtocolDispatcher(adapter);
 
@@ -240,15 +240,9 @@ public class StdioIntegrationTest {
                 new ByteArrayInputStream(input.getBytes(StandardCharsets.UTF_8)), out).run();
 
         JsonNode response = IkanosMappers.lenientJson().readTree(out.toString(StandardCharsets.UTF_8).strip());
-        JsonNode error = response.path("error");
-        assertEquals(-32022, error.path("code").asInt(),
-                "#732: stdio must answer a legacy initialize with UnsupportedProtocolVersionError");
         assertEquals(0, response.path("id").asInt());
-        assertEquals(ProtocolDispatcher.MCP_PROTOCOL_VERSION,
-                error.path("data").path("supported").path(0).asString());
-        assertEquals("2025-11-25", error.path("data").path("requested").asString());
-        assertTrue(error.path("message").asString().contains(ProtocolDispatcher.MCP_PROTOCOL_VERSION),
-                "#732: the message must name the supported version");
+        assertEquals("2025-11-25", response.path("result").path("protocolVersion").asString(),
+                "#747: stdio serves a legacy client, got: " + response);
     }
 
     @Test
@@ -258,9 +252,8 @@ public class StdioIntegrationTest {
 
         // The error echoes the requested version, so the response carries non-ASCII text.
         String requested = "2025-ö-ß-€";
-        String input = "{\"jsonrpc\":\"2.0\",\"id\":0,\"method\":\"initialize\",\"params\":{"
-                + "\"protocolVersion\":\"" + requested + "\",\"capabilities\":{},"
-                + "\"clientInfo\":{\"name\":\"legacy-client\",\"version\":\"1.0.0\"}}}\n";
+        String input = "{\"jsonrpc\":\"2.0\",\"id\":0,\"method\":\"tools/list\",\"params\":{"
+                + "\"_meta\":{\"io.modelcontextprotocol/protocolVersion\":\"" + requested + "\"}}}\n";
         ByteArrayOutputStream bytes = new ByteArrayOutputStream();
         // Like System.out on a console whose code page is not UTF-8 (#1034).
         PrintStream platformOut = new PrintStream(bytes, true, StandardCharsets.ISO_8859_1);
