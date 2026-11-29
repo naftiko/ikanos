@@ -306,7 +306,7 @@ class RestletMcpServerIntegrationTest {
     /**
      * Restlet keeps a filtered {@code tools/list} private, and the tag filter is always there, so
      * a public adapter's tool list is private on this server: the safer answer, as the list
-     * depends on the URL. Its other listings stay public, as on the default server.
+     * depends on the URL. Its {@code server/discover} stays public, as on the default server.
      */
     @Test
     void toolsListShouldStayPrivateOnAPublicAdapter() throws Exception {
