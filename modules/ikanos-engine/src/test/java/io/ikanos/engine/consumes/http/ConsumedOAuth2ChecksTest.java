@@ -60,10 +60,12 @@ class ConsumedOAuth2ChecksTest {
     }
 
     @Test
-    void unsupportedShouldNameTheIssueOfEachFeatureNotYetSupported() {
+    void unsupportedShouldLetAnMcpAdapterDiscoverItsTokenEndpointButNotAnHttpOne() {
         ConsumedOAuth2AuthenticationSpec discovered = valid();
         discovered.setTokenEndpoint(null);
-        assertTrue(ConsumedOAuth2Checks.unsupported(mcp(), discovered).contains("#1220"));
+
+        assertNull(ConsumedOAuth2Checks.unsupported(mcp(), discovered));
+        assertTrue(ConsumedOAuth2Checks.unsupported(HTTP, discovered).contains("tokenEndpoint"));
     }
 
     @Test

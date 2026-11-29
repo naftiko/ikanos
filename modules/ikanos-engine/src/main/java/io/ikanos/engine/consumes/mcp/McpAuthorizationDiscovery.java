@@ -1,0 +1,262 @@
+/**
+ * Copyright 2025-2026 Naftiko
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License"); you may not use this file except
+ * in compliance with the License. You may obtain a copy of the License at
+ *
+ * http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software distributed under the License
+ * is distributed on an "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express
+ * or implied. See the License for the specific language governing permissions and limitations under
+ * the License.
+ */
+package io.ikanos.engine.consumes.mcp;
+
+import java.io.IOException;
+import java.io.Reader;
+import java.net.URI;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.Map;
+import org.restlet.Request;
+import org.restlet.Response;
+import org.restlet.Restlet;
+import org.restlet.data.MediaType;
+import org.restlet.data.Method;
+import org.restlet.data.Preference;
+import org.restlet.data.Status;
+import org.restlet.representation.Representation;
+import io.ikanos.engine.consumes.oauth2.BearerChallenge;
+import io.ikanos.engine.consumes.oauth2.TokenEndpointDiscovery;
+import io.ikanos.engine.util.BoundedReader;
+import io.ikanos.engine.util.SecureUris;
+import io.ikanos.spec.util.IkanosMappers;
+import tools.jackson.core.JacksonException;
+import tools.jackson.databind.JsonNode;
+
+/**
+ * Finds the authorization server of an upstream MCP server, as the MCP authorization
+ * specification (2026-07-28) asks of a client (#1220):
+ *
+ * <ol>
+ * <li>send one request without a token; on {@code 401}, read {@code resource_metadata} and
+ * {@code scope} from the {@code Bearer} challenge;</li>
+ * <li>fetch the Protected Resource Metadata (RFC 9728) there, otherwise at the well-known URI
+ * with the endpoint's path, then at the root;</li>
+ * <li>require its {@code resource} to be this server, and take its first authorization
+ * server;</li>
+ * <li>fetch that server's metadata (RFC 8414, then OpenID Connect discovery, path-aware) and
+ * require its {@code issuer} to match exactly;</li>
+ * <li>take its {@code token_endpoint}.</li>
+ * </ol>
+ *
+ * <p>Every URL fetched, and the token endpoint, must be {@code https://} or target the loopback
+ * interface. Together with the {@code resource} and {@code issuer} checks, this keeps a server, or
+ * anyone in between, from steering the client's credentials to another authorization server.</p>
+ */
+final class McpAuthorizationDiscovery implements TokenEndpointDiscovery {
+
+    /** Longest metadata document read. */
+    static final int MAX_METADATA_CHARS = 256 * 1024;
+
+    private final Restlet client;
+    private final String endpoint;
+    private final String resource;
+
+    /**
+     * @param client   the adapter's client
+     * @param endpoint the resolved MCP endpoint
+     * @param resource the resource indicator sent in token requests: the declared one, or the
+     *                 endpoint's canonical URI
+     */
+    McpAuthorizationDiscovery(Restlet client, String endpoint, String resource) {
+        this.client = client;
+        this.endpoint = endpoint;
+        this.resource = resource;
+    }
+
+    @Override
+    public Discovered discover() {
+        Map<String, String> challenge = probe();
+        JsonNode resourceMetadata = protectedResourceMetadata(challenge.get("resource_metadata"));
+        String issuer = authorizationServer(resourceMetadata);
+        JsonNode serverMetadata = authorizationServerMetadata(issuer);
+
+        String tokenEndpoint = serverMetadata.path("token_endpoint").asString(null);
+        if (tokenEndpoint == null || tokenEndpoint.isBlank()) {
+            throw new DiscoveryException("the metadata of authorization server " + issuer
+                    + " has no token_endpoint");
+        }
+        requireSecure(tokenEndpoint, "the token endpoint of authorization server " + issuer);
+
+        List<String> scopes = BearerChallenge.scopes(challenge.get("scope"));
+        if (scopes.isEmpty()) {
+            scopes = BearerChallenge.scopes(
+                    String.join(" ", strings(resourceMetadata.get("scopes_supported"))));
+        }
+        return new Discovered(issuer, tokenEndpoint, scopes,
+                strings(serverMetadata.get("token_endpoint_auth_methods_supported")),
+                strings(serverMetadata.get("token_endpoint_auth_signing_alg_values_supported")));
+    }
+
+    /** The server's {@code Bearer} challenge to a request without a token; empty for none. */
+    Map<String, String> probe() {
+        // The first request an MCP client sends, with no token: a POST, as a GET may be refused
+        // (405) before the server reaches authorization
+        Request request = new Request(Method.POST, endpoint);
+        request.setEntity("{\"jsonrpc\":\"2.0\",\"id\":0,\"method\":\"ping\"}",
+                MediaType.APPLICATION_JSON);
+        request.getClientInfo().getAcceptedMediaTypes()
+                .add(new Preference<>(MediaType.APPLICATION_JSON));
+        request.getClientInfo().getAcceptedMediaTypes()
+                .add(new Preference<>(MediaType.valueOf("text/event-stream")));
+        Response response = client.handle(request);
+        try {
+            return Status.CLIENT_ERROR_UNAUTHORIZED.equals(response.getStatus())
+                    ? BearerChallenge.parameters(response) : Map.of();
+        } finally {
+            if (response.getEntity() != null) {
+                response.getEntity().release();
+            }
+        }
+    }
+
+    private JsonNode protectedResourceMetadata(String challenged) {
+        List<String> candidates = new ArrayList<>();
+        if (challenged != null && !challenged.isBlank()) {
+            candidates.add(challenged);
+        } else {
+            candidates.addAll(wellKnown(endpoint, "oauth-protected-resource", false));
+        }
+        JsonNode metadata = firstFound(candidates, "protected resource metadata of " + endpoint);
+        String declared = metadata.path("resource").asString(null);
+        if (declared == null || !McpClientAdapter.canonicalResource(declared)
+                .equals(McpClientAdapter.canonicalResource(resource))) {
+            throw new DiscoveryException("the protected resource metadata of " + endpoint
+                    + " names another resource than " + resource);
+        }
+        return metadata;
+    }
+
+    private String authorizationServer(JsonNode resourceMetadata) {
+        List<String> servers = strings(resourceMetadata.get("authorization_servers"));
+        if (servers.isEmpty()) {
+            throw new DiscoveryException("the protected resource metadata of " + endpoint
+                    + " names no authorization server");
+        }
+        return servers.get(0);
+    }
+
+    private JsonNode authorizationServerMetadata(String issuer) {
+        List<String> candidates = new ArrayList<>();
+        candidates.addAll(wellKnown(issuer, "oauth-authorization-server", false));
+        candidates.addAll(wellKnown(issuer, "openid-configuration", true));
+        // Only the path-inserted and path-appended forms of this issuer: never the root's
+        JsonNode metadata = firstFound(dedupe(candidates),
+                "metadata of authorization server " + issuer);
+        if (!issuer.equals(metadata.path("issuer").asString(null))) {
+            throw new DiscoveryException("the metadata of authorization server " + issuer
+                    + " declares another issuer");
+        }
+        return metadata;
+    }
+
+    /**
+     * The well-known URIs of {@code suffix} for {@code url}: with the path inserted after the
+     * well-known segment (RFC 8414 §3.1, RFC 9728 §3.1), then, for a protected resource, at the
+     * root, and, for OpenID Connect, with the segment appended to the path.
+     */
+    static List<String> wellKnown(String url, String suffix, boolean alsoAppended) {
+        URI uri;
+        try {
+            uri = URI.create(url);
+        } catch (IllegalArgumentException e) {
+            throw new DiscoveryException(url + " is not a URI");
+        }
+        if (uri.getScheme() == null || uri.getRawAuthority() == null) {
+            throw new DiscoveryException(url + " is not an absolute URI");
+        }
+        String origin = uri.getScheme() + "://" + uri.getRawAuthority();
+        String path = uri.getRawPath() == null ? "" : uri.getRawPath();
+        while (path.endsWith("/")) {
+            path = path.substring(0, path.length() - 1);
+        }
+        List<String> urls = new ArrayList<>();
+        urls.add(origin + "/.well-known/" + suffix + path);
+        if (alsoAppended) {
+            urls.add(origin + path + "/.well-known/" + suffix);
+        } else if (suffix.equals("oauth-protected-resource") && !path.isEmpty()) {
+            urls.add(origin + "/.well-known/" + suffix);
+        }
+        return urls;
+    }
+
+    private static List<String> dedupe(List<String> urls) {
+        List<String> unique = new ArrayList<>();
+        for (String url : urls) {
+            if (!unique.contains(url)) {
+                unique.add(url);
+            }
+        }
+        return unique;
+    }
+
+    /** The first candidate that answers a JSON object; fails naming every URL tried. */
+    private JsonNode firstFound(List<String> candidates, String what) {
+        for (String url : candidates) {
+            requireSecure(url, "the URL of the " + what);
+            JsonNode found = fetch(url);
+            if (found != null) {
+                return found;
+            }
+        }
+        throw new DiscoveryException("no " + what + " at " + String.join(" or ", candidates));
+    }
+
+    private static void requireSecure(String url, String what) {
+        if (!SecureUris.isHttpsOrLoopback(url)) {
+            throw new DiscoveryException(what + " must be https:// unless it targets localhost: "
+                    + url);
+        }
+    }
+
+    /** The JSON object at {@code url}, or {@code null} when it answers anything else. */
+    private JsonNode fetch(String url) {
+        Request request = new Request(Method.GET, url);
+        request.getClientInfo().getAcceptedMediaTypes()
+                .add(new Preference<>(MediaType.APPLICATION_JSON));
+        Response response = client.handle(request);
+        Representation entity = response.getEntity();
+        try {
+            if (!Status.SUCCESS_OK.equals(response.getStatus()) || entity == null) {
+                return null;
+            }
+            Reader reader = entity.getReader();
+            if (reader == null) {
+                return null;
+            }
+            JsonNode node = IkanosMappers.json()
+                    .readTree(BoundedReader.readAll(reader, MAX_METADATA_CHARS));
+            return node != null && node.isObject() ? node : null;
+        } catch (IOException | JacksonException e) {
+            return null;
+        } finally {
+            if (entity != null) {
+                entity.release();
+            }
+        }
+    }
+
+    private static List<String> strings(JsonNode array) {
+        List<String> values = new ArrayList<>();
+        if (array != null && array.isArray()) {
+            for (JsonNode item : array) {
+                if (item.isString() && !item.asString().isBlank()) {
+                    values.add(item.asString());
+                }
+            }
+        }
+        return values;
+    }
+}

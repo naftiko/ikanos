@@ -31,7 +31,6 @@ import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
 import tools.jackson.databind.node.ObjectNode;
 import javax.annotation.Nonnull;
-import io.ikanos.engine.consumes.oauth2.OAuth2RetryFilter;
 import io.ikanos.engine.consumes.http.ConsumedAuthentication;
 import io.ikanos.engine.consumes.oauth2.OAuth2TokenManager;
 import io.ikanos.engine.util.BoundedReader;
@@ -94,8 +93,8 @@ public class McpStreamableHttpTransport {
     private final String endpoint;
     private final AuthenticationSpec authentication;
     private final OAuth2TokenManager tokens;
-    /** Sends a request through the client, renewing the token once after a {@code 401}. */
-    private final Restlet retrying;
+    /** Sends a request through the client with the token's handling: see the filter. */
+    private final Restlet authorizing;
     private final AtomicLong ids = new AtomicLong();
 
     public McpStreamableHttpTransport(Client client, String endpoint,
@@ -113,7 +112,7 @@ public class McpStreamableHttpTransport {
         this.authentication = authentication;
         this.tokens = tokens;
         // In front of the connector, not inside this class: what sends the request can change
-        this.retrying = tokens != null ? new OAuth2RetryFilter(client, tokens) : null;
+        this.authorizing = tokens != null ? new McpAuthorizationFilter(client, tokens) : null;
     }
 
     public String getEndpoint() {
@@ -177,7 +176,7 @@ public class McpStreamableHttpTransport {
 
         // With oauth2, a 401 renews the token and sends the request once more (#1218)
         Response response = new Response(request);
-        (withCredential && retrying != null ? retrying : client).handle(request, response);
+        (withCredential && authorizing != null ? authorizing : client).handle(request, response);
         return unwrap(method, id, response);
     }
 

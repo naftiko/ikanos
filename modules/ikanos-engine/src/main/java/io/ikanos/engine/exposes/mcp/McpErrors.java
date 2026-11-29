@@ -18,6 +18,7 @@ import static io.ikanos.engine.util.JsonRpcResponseBuilder.buildJsonRpcError;
 import java.util.logging.Level;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.node.ObjectNode;
+import io.ikanos.engine.consumes.mcp.InsufficientScopeException;
 import io.ikanos.engine.consumes.oauth2.TokenUnavailableException;
 import io.ikanos.engine.exposes.ErrorReference;
 
@@ -49,6 +50,17 @@ public final class McpErrors {
         String ref = ErrorReference.record(Level.WARNING, logContext, cause);
         return buildJsonRpcError(id, INTERNAL_ERROR.getCode(), ErrorReference.withReference(
                 cause.getMessage() + "; retry in " + cause.getRetryAfterSeconds() + " s", ref));
+    }
+
+    /**
+     * Log that an upstream MCP server refused the adapter's token for a missing scope (#1220)
+     * and build the JSON-RPC error naming the scopes it asked for, with a reference.
+     */
+    public static ObjectNode insufficientScope(JsonNode id, String logContext,
+            InsufficientScopeException cause) {
+        String ref = ErrorReference.record(Level.WARNING, logContext, cause);
+        return buildJsonRpcError(id, INTERNAL_ERROR.getCode(),
+                ErrorReference.withReference(cause.getMessage(), ref));
     }
 
     /**

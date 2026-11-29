@@ -25,6 +25,7 @@ import java.util.concurrent.ConcurrentHashMap;
 import org.restlet.Context;
 import org.restlet.data.Status;
 import io.modelcontextprotocol.spec.McpSchema;
+import io.ikanos.engine.consumes.mcp.InsufficientScopeException;
 import io.ikanos.engine.exposes.CallerClaims;
 import io.ikanos.engine.exposes.ErrorReference;
 import io.ikanos.Capability;
@@ -490,6 +491,14 @@ public class ToolHandler {
             String reference = ErrorReference.record(Level.WARNING, logContext, unavailable);
             return textResult(ErrorReference.withReference(unavailable.getMessage()
                     + "; retry in " + unavailable.getRetryAfterSeconds() + " s", reference), true);
+        }
+        // The MCP server refused the adapter's token for a missing scope (#1220): name the
+        // scopes it asked for, so the operator can grant them or declare them
+        InsufficientScopeException insufficient = InsufficientScopeException.find(cause);
+        if (insufficient != null) {
+            String reference = ErrorReference.record(Level.WARNING, logContext, insufficient);
+            return textResult(ErrorReference.withReference(insufficient.getMessage(),
+                    reference), true);
         }
         String ref = ErrorReference.record(Level.WARNING, logContext, cause);
         return textResult(ErrorReference.withReference(publicMessage, ref), true);

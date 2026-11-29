@@ -31,6 +31,7 @@ import io.ikanos.durable.Interpreter;
 import io.ikanos.durable.NodePath;
 import io.ikanos.durable.core.JournaledRunner;
 import io.ikanos.durable.store.ExecutionStatus;
+import io.ikanos.engine.consumes.mcp.InsufficientScopeException;
 import io.ikanos.engine.consumes.oauth2.TokenUnavailableException;
 import io.ikanos.engine.execution.DurableScope;
 import io.ikanos.engine.execution.ExecutionInputs;
@@ -161,6 +162,11 @@ public final class InputRounds {
                 if (unavailable != null) {
                     throw new ActionFailedException(new Failure(
                             TokenUnavailableException.FAILURE_CLASS, unavailable.toRecord()), e);
+                }
+                InsufficientScopeException insufficient = InsufficientScopeException.find(e);
+                if (insufficient != null) {
+                    throw new ActionFailedException(new Failure(
+                            InsufficientScopeException.FAILURE_CLASS, insufficient.toRecord()), e);
                 }
                 throw e;
             }

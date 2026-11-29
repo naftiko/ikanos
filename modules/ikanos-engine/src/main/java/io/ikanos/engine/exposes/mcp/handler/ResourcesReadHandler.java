@@ -16,6 +16,7 @@ package io.ikanos.engine.exposes.mcp.handler;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.node.ArrayNode;
 import tools.jackson.databind.node.ObjectNode;
+import io.ikanos.engine.consumes.mcp.InsufficientScopeException;
 import io.ikanos.engine.consumes.Freshness;
 import io.ikanos.engine.exposes.mcp.McpErrors;
 import io.ikanos.engine.exposes.mcp.McpServerAdapter;
@@ -130,6 +131,11 @@ public class ResourcesReadHandler extends McpCallHandler {
      * the upstream are at fault, so it is neither invalid params nor an upstream failure.
      */
     private static HandlerResult tokenUnavailable(JsonNode idNode, String uri, Throwable error) {
+        InsufficientScopeException insufficient = InsufficientScopeException.find(error);
+        if (insufficient != null) {
+            return new HandlerFailureResult(INTERNAL_ERROR, McpErrors.insufficientScope(idNode,
+                    "Resource '" + uri + "'", insufficient));
+        }
         TokenUnavailableException unavailable = TokenUnavailableException.find(error);
         return unavailable == null ? null : new HandlerFailureResult(INTERNAL_ERROR,
                 McpErrors.tokenUnavailable(idNode, "Resource '" + uri + "'", unavailable));
