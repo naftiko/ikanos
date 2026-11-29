@@ -21,6 +21,7 @@ import java.util.List;
 import java.util.Map;
 import org.junit.jupiter.api.Test;
 import io.ikanos.engine.consumes.ConsumedTemplateValidator;
+import io.ikanos.engine.consumes.oauth2.TestKeys;
 import io.ikanos.spec.IkanosSpec;
 import io.ikanos.spec.consumes.http.ConsumedOAuth2AuthenticationSpec;
 import io.ikanos.spec.consumes.http.HttpClientSpec;
@@ -63,11 +64,6 @@ class ConsumedOAuth2ChecksTest {
         ConsumedOAuth2AuthenticationSpec refresh = valid();
         refresh.setGrant("refreshToken");
         assertTrue(ConsumedOAuth2Checks.unsupported(HTTP, refresh).contains("#1219"));
-
-        ConsumedOAuth2AuthenticationSpec jwt = valid();
-        jwt.setClientSecret(null);
-        jwt.setPrivateKey("{{KEY}}");
-        assertTrue(ConsumedOAuth2Checks.unsupported(HTTP, jwt).contains("#1102"));
 
         ConsumedOAuth2AuthenticationSpec discovered = valid();
         discovered.setTokenEndpoint(null);
@@ -200,5 +196,74 @@ class ConsumedOAuth2ChecksTest {
                 """);
         assertTrue(ConsumedTemplateValidator.findUnboundCredentials(spec, Map.of()).isEmpty());
         assertEquals(1, ConsumedOAuth2Checks.findBindingErrors(spec, Map.of()).size());
+    }
+
+    private static ConsumedOAuth2AuthenticationSpec privateKeyJwt() {
+        ConsumedOAuth2AuthenticationSpec spec = valid();
+        spec.setClientSecret(null);
+        spec.setClientAuthentication("privateKeyJwt");
+        spec.setPrivateKey("{{KEY}}");
+        spec.setSigningAlgorithm("RS384");
+        return spec;
+    }
+
+    @Test
+    void unsupportedShouldAcceptPrivateKeyJwtWithAKeyAndAnAlgorithm() {
+        assertNull(ConsumedOAuth2Checks.unsupported(HTTP, privateKeyJwt()));
+        assertNull(ConsumedOAuth2Checks.unsupported(mcp(), privateKeyJwt()));
+    }
+
+    @Test
+    void unsupportedShouldRequireTheKeyAndAlgorithmOfPrivateKeyJwt() {
+        ConsumedOAuth2AuthenticationSpec noKey = privateKeyJwt();
+        noKey.setPrivateKey(null);
+        assertTrue(ConsumedOAuth2Checks.unsupported(HTTP, noKey).contains("privateKey"));
+
+        ConsumedOAuth2AuthenticationSpec noAlgorithm = privateKeyJwt();
+        noAlgorithm.setSigningAlgorithm("HS256");
+        assertTrue(ConsumedOAuth2Checks.unsupported(HTTP, noAlgorithm)
+                .contains("signingAlgorithm"));
+    }
+
+    private static final String JWT_AUTH = """
+            type: oauth2
+            grant: clientCredentials
+            tokenEndpoint: "https://idp.example.com/token"
+            clientId: "crm"
+            clientAuthentication: privateKeyJwt
+            privateKey: "{{KEY}}"
+            signingAlgorithm: RS256
+            """;
+
+    @Test
+    void findBindingErrorsShouldAcceptAMatchingPkcs8Key() throws Exception {
+        String pem = TestKeys.pem(TestKeys.rsa(2048).getPrivate());
+
+        assertTrue(ConsumedOAuth2Checks.findBindingErrors(spec(JWT_AUTH), Map.of("KEY", pem))
+                .isEmpty());
+    }
+
+    @Test
+    void findBindingErrorsShouldRefuseAPkcs1KeyWithTheCommandThatConvertsIt() throws Exception {
+        String pkcs1 = TestKeys.pem("RSA PRIVATE KEY",
+                TestKeys.rsa(2048).getPrivate().getEncoded());
+
+        List<String> errors = ConsumedOAuth2Checks.findBindingErrors(spec(JWT_AUTH),
+                Map.of("KEY", pkcs1));
+
+        assertEquals(1, errors.size(), errors.toString());
+        assertTrue(errors.get(0).contains("crm authentication private key")
+                && errors.get(0).contains("openssl pkcs8"), errors.get(0));
+    }
+
+    @Test
+    void findBindingErrorsShouldRefuseAKeyThatDoesNotMatchTheAlgorithm() throws Exception {
+        String ec = TestKeys.pem(TestKeys.ec("secp256r1").getPrivate());
+
+        List<String> errors = ConsumedOAuth2Checks.findBindingErrors(spec(JWT_AUTH),
+                Map.of("KEY", ec));
+
+        assertEquals(1, errors.size(), errors.toString());
+        assertTrue(errors.get(0).contains("RS256"), errors.get(0));
     }
 }
