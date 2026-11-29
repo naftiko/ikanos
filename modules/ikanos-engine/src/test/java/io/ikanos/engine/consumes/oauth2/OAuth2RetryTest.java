@@ -46,11 +46,16 @@ import io.ikanos.spec.consumes.http.ConsumedOAuth2AuthenticationSpec;
 class OAuth2RetryTest {
 
     private final AtomicInteger tokenRequests = new AtomicInteger();
+    private volatile boolean tokenEndpointFails;
 
     private final Restlet tokenEndpoint = new Restlet() {
         @Override
         public void handle(Request request, Response response) {
             int n = tokenRequests.incrementAndGet();
+            if (tokenEndpointFails) {
+                response.setStatus(Status.SERVER_ERROR_SERVICE_UNAVAILABLE);
+                return;
+            }
             response.setEntity("{\"access_token\":\"tok-" + n + "\",\"token_type\":\"Bearer\","
                     + "\"expires_in\":3600}", MediaType.APPLICATION_JSON);
         }
@@ -197,5 +202,32 @@ class OAuth2RetryTest {
         }
         assertEquals(2, tokenRequests.get(), "One renewal for every 401");
         assertTrue(api.tokens.contains("tok-1"));
+    }
+
+    @Test
+    void handleShouldReleaseTheRefusedAnswerEvenWhenRenewalFails() {
+        OAuth2TokenManager tokens = tokens();
+        Request request = request(tokens);
+        AtomicInteger released = new AtomicInteger();
+        Restlet refusing = new Restlet() {
+            @Override
+            public void handle(Request request, Response response) {
+                response.setStatus(Status.CLIENT_ERROR_UNAUTHORIZED);
+                response.setEntity(new StringRepresentation("refused") {
+                    @Override
+                    public void release() {
+                        released.incrementAndGet();
+                        super.release();
+                    }
+                });
+            }
+        };
+        // The token endpoint now fails, so the renewal throws
+        tokenEndpointFails = true;
+
+        org.junit.jupiter.api.Assertions.assertThrows(TokenUnavailableException.class,
+                () -> OAuth2Retry.handle(refusing, request, new Response(request), tokens));
+
+        assertEquals(1, released.get(), "The 401 body is released before renewing");
     }
 }

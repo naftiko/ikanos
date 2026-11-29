@@ -56,6 +56,7 @@ class ConsumedOAuth2RetryIntegrationTest {
     private final Set<String> revoked = ConcurrentHashMap.newKeySet();
     private final List<String> apiTokens = new CopyOnWriteArrayList<>();
     private final List<String> apiBodies = new CopyOnWriteArrayList<>();
+    private final List<String> apiContentLengths = new CopyOnWriteArrayList<>();
 
     private Component upstream;
     private int upstreamPort;
@@ -89,6 +90,10 @@ class ConsumedOAuth2RetryIntegrationTest {
                         String token = authorization == null ? ""
                                 : authorization.substring("Bearer ".length());
                         apiTokens.add(token);
+                        String length = request.getHeaders().getFirstValue("Content-Length", true);
+                        if (length != null) {
+                            apiContentLengths.add(length);
+                        }
                         if (request.getEntity() != null && request.getEntity().isAvailable()) {
                             try {
                                 apiBodies.add(request.getEntity().getText());
@@ -128,6 +133,11 @@ class ConsumedOAuth2RetryIntegrationTest {
                             - method: "POST"
                               name: "create-item"
                               call: "crm.create-item"
+                        - path: "/uploads"
+                          operations:
+                            - method: "POST"
+                              name: "upload"
+                              call: "crm.upload"
                         - path: "/raw/{{path}}"
                           forward:
                             targetNamespace: "crm"
@@ -153,6 +163,16 @@ class ConsumedOAuth2RetryIntegrationTest {
                                 type: "json"
                                 data:
                                   note: "kept for the retry"
+                        uploads:
+                          path: "/uploads"
+                          operations:
+                            upload:
+                              method: "POST"
+                              body:
+                                type: "multipartForm"
+                                data:
+                                  - name: "note"
+                                    value: "multipart kept for the retry"
                 """.formatted(VersionHelper.getSchemaVersion(), restPort, upstreamPort,
                 upstreamPort);
         capability = new Capability(IkanosMappers.lenientYaml().readValue(yaml, IkanosSpec.class));
@@ -230,6 +250,24 @@ class ConsumedOAuth2RetryIntegrationTest {
         assertEquals(2, apiBodies.size(), apiBodies.toString());
         assertEquals(apiBodies.get(0), apiBodies.get(1), "The retry sends the same body");
         assertTrue(apiBodies.get(1).contains("kept for the retry"), apiBodies.get(1));
+        assertEquals(2, apiContentLengths.size(), "Sent with Content-Length both times, never "
+                + "chunked: " + apiContentLengths);
+        assertEquals(apiContentLengths.get(0), apiContentLengths.get(1));
+    }
+
+    @Test
+    void declaredMultipartCallShouldBeRetriedWithTheSameBody() throws Exception {
+        revoked.add("tok-1");
+
+        HttpResponse<String> response = send(at("/uploads")
+                .POST(HttpRequest.BodyPublishers.ofString("{}"))
+                .header("Content-Type", "application/json"));
+
+        assertEquals(200, response.statusCode(), response.body());
+        assertEquals(List.of("tok-1", "tok-2"), apiTokens);
+        assertEquals(2, apiBodies.size(), apiBodies.toString());
+        assertEquals(apiBodies.get(0), apiBodies.get(1), "The retry sends the same multipart");
+        assertTrue(apiBodies.get(0).contains("multipart kept for the retry"), apiBodies.get(0));
     }
 
     @Test
