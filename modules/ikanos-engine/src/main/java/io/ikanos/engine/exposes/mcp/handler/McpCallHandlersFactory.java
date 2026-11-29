@@ -124,8 +124,9 @@ public class McpCallHandlersFactory {
                         List.of(protocolsVersionsValidator), List.of(serverDataAppender)),
                 new ServerDiscoverHandler(adapter, List.of(MCP_PROTOCOL_VERSION, MCP_METHOD),
                         List.of(protocolsVersionsValidator), List.of(cacheDataAppender, serverDataAppender)),
-                // Takes no headers or processors: legacy clients send neither MCP headers nor _meta.
-                new LegacyInitializeHandler(adapter)
+                // Take no headers or processors: legacy clients send neither MCP headers nor _meta.
+                new LegacyInitializeHandler(adapter),
+                new PingHandler(adapter)
         ));
 
         // Skills Extension (SEP-2640) methods exist only when the server serves skills.

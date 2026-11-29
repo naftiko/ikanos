@@ -43,14 +43,19 @@ class LegacyProtocolTest {
     }
 
     @Test
-    void isLegacyShouldLeaveModernAndUnservedVersionsToTheModernChecks() throws Exception {
-        JsonNode toolsList = json("""
-                {"jsonrpc":"2.0","id":1,"method":"tools/list"}""");
-
-        assertThat(LegacyProtocol.isLegacy(toolsList, ProtocolDispatcher.MCP_PROTOCOL_VERSION))
+    void isLegacyShouldBeFalseForTheModernProtocolVersionHeader() throws Exception {
+        assertThat(LegacyProtocol.isLegacy(toolsList(), ProtocolDispatcher.MCP_PROTOCOL_VERSION))
                 .isFalse();
-        assertThat(LegacyProtocol.isLegacy(toolsList, "2025-03-26")).isFalse();
-        assertThat(LegacyProtocol.isLegacy(toolsList, null)).isFalse();
+    }
+
+    @Test
+    void isLegacyShouldBeFalseForAnUnservedProtocolVersionHeader() throws Exception {
+        assertThat(LegacyProtocol.isLegacy(toolsList(), "2025-03-26")).isFalse();
+    }
+
+    @Test
+    void isLegacyShouldBeFalseWithoutAProtocolVersionHeader() throws Exception {
+        assertThat(LegacyProtocol.isLegacy(toolsList(), null)).isFalse();
     }
 
     @Test
@@ -73,11 +78,44 @@ class LegacyProtocolTest {
     }
 
     @Test
-    void toModernShouldAddParamsToARequestWithout() throws Exception {
-        JsonNode modern = LegacyProtocol.toModern(json("""
-                {"jsonrpc":"2.0","id":1,"method":"tools/list"}"""));
+    void toModernShouldAddParamsWhenTheRequestHasNone() throws Exception {
+        JsonNode modern = LegacyProtocol.toModern(toolsList());
 
         assertThat(LegacyProtocol.carriesModernVersion(modern)).isTrue();
+    }
+
+    @Test
+    void toModernShouldReplaceParamsThatAreNotAnObject() throws Exception {
+        JsonNode modern = LegacyProtocol.toModern(json("""
+                {"jsonrpc":"2.0","id":1,"method":"tools/call","params":"query-database"}"""));
+
+        assertThat(modern.path("params").isObject()).isTrue();
+        assertThat(LegacyProtocol.carriesModernVersion(modern)).isTrue();
+        assertThat(modern.path("params").has("name")).as("nothing is taken from it").isFalse();
+    }
+
+    @Test
+    void toModernShouldReplaceAMetaThatIsNotAnObject() throws Exception {
+        JsonNode modern = LegacyProtocol.toModern(json("""
+                {"jsonrpc":"2.0","id":1,"method":"tools/list","params":{"_meta":"x"}}"""));
+
+        assertThat(LegacyProtocol.carriesModernVersion(modern)).isTrue();
+    }
+
+    @Test
+    void toModernShouldLeaveABatchArrayUnchanged() throws Exception {
+        JsonNode batch = json("""
+                [{"jsonrpc":"2.0","id":1,"method":"tools/list"}]""");
+
+        assertThat(LegacyProtocol.toModern(batch)).isSameAs(batch);
+    }
+
+    @Test
+    void toModernShouldLeaveAMessageWithoutAMethodUnchanged() throws Exception {
+        JsonNode response = json("""
+                {"jsonrpc":"2.0","id":1,"result":{}}""");
+
+        assertThat(LegacyProtocol.toModern(response)).isSameAs(response);
     }
 
     @Test
@@ -109,6 +147,11 @@ class LegacyProtocolTest {
                 {"jsonrpc":"2.0","id":0,"method":"initialize","params":{"protocolVersion":"2025-11-25"}}""");
 
         assertThat(LegacyProtocol.toModern(initialize)).isSameAs(initialize);
+    }
+
+    private JsonNode toolsList() throws Exception {
+        return json("""
+                {"jsonrpc":"2.0","id":1,"method":"tools/list"}""");
     }
 
     private JsonNode json(String text) throws Exception {

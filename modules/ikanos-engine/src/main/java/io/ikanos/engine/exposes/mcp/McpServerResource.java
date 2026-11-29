@@ -35,12 +35,14 @@ import org.restlet.resource.Post;
 import org.restlet.resource.ServerResource;
 import org.restlet.util.Series;
 import tools.jackson.core.JacksonException;
+import java.util.List;
 import java.util.Optional;
 import java.util.logging.Level;
 
 import static io.ikanos.engine.exposes.mcp.model.JsonRpcError.HEADER_MISMATCH;
 import static io.ikanos.engine.exposes.mcp.model.JsonRpcError.INTERNAL_ERROR;
 import static io.ikanos.engine.exposes.mcp.model.JsonRpcError.PARSE_ERROR;
+import static io.ikanos.engine.exposes.mcp.model.JsonRpcError.UNSUPPORTED_PROTOCOL_VERSION;
 import static io.ikanos.engine.util.JsonRpcResponseBuilder.buildJsonRpcError;
 
 /**
@@ -81,11 +83,18 @@ public class McpServerResource extends ServerResource {
 
             JsonNode parsed = mapper.readTree(body);
             Series<Header> headers = getRequest().getHeaders();
+            String versionHeader = McpHeader.MCP_PROTOCOL_VERSION.getHeaderValue(headers);
             // A client of a handshake-based revision (#747) sends none of the 2026-07-28
-            // headers: its message is rewritten into the 2026-07-28 shape instead of checked.
-            boolean legacy = LegacyProtocol.isLegacy(parsed,
-                    McpHeader.MCP_PROTOCOL_VERSION.getHeaderValue(headers));
-            Optional<String> error = legacy ? Optional.empty() : validateHeaders(headers, parsed);
+            // headers: its message is rewritten into the 2026-07-28 shape instead of checked
+            // against them, but a header it does send is still checked against the body.
+            boolean legacy = LegacyProtocol.isLegacy(parsed, versionHeader);
+            if (!legacy && versionHeader != null
+                    && !ProtocolDispatcher.SUPPORTED_PROTOCOL_VERSIONS.contains(versionHeader)) {
+                setStatusCode(UNSUPPORTED_PROTOCOL_VERSION);
+                return toJsonRepresentation(mapper, unsupportedVersion(mapper, parsed, versionHeader));
+            }
+            Optional<String> error = legacy ? validateLegacyHeaders(headers, parsed)
+                    : validateHeaders(headers, parsed);
             if (error.isPresent()) {
                 setStatusCode(HEADER_MISMATCH);
                 return toJsonRepresentation(mapper, buildJsonRpcError(parsed.get("id"), HEADER_MISMATCH.getCode(), error.get()));
@@ -156,17 +165,64 @@ public class McpServerResource extends ServerResource {
         }
     }
 
-    private Optional<String> validateHeaders(Series<Header> headers, JsonNode requestBody) {
-        // A protocol version header naming a revision this server serves neither way (such as
-        // 2025-03-26) gets an error naming the versions it serves, not a missing header (#747).
-        String version = McpHeader.MCP_PROTOCOL_VERSION.getHeaderValue(headers);
-        if (version != null && !ProtocolDispatcher.SUPPORTED_PROTOCOL_VERSIONS.contains(version)) {
-            return Optional.of("Unsupported %s '%s': this server serves %s, and %s after an initialize"
-                    .formatted(McpHeader.MCP_PROTOCOL_VERSION.getHeaderName(), version,
-                            String.join(", ", ProtocolDispatcher.SUPPORTED_PROTOCOL_VERSIONS),
-                            String.join(", ", LegacyProtocol.VERSIONS)));
-        }
+    /**
+     * The error for a protocol version header naming a revision served neither way (such as
+     * 2025-03-26): the same {@code UnsupportedProtocolVersionError} a body version gets, with the
+     * versions served in {@code error.data.supported} and, in the message, the handshake-based
+     * ones served after an {@code initialize} (#747).
+     */
+    private static ObjectNode unsupportedVersion(ObjectMapper mapper, JsonNode request,
+            String version) {
+        ObjectNode data = mapper.createObjectNode();
+        ProtocolDispatcher.putSupportedProtocolVersions(data, "supported");
+        data.put("requested", version);
+        return buildJsonRpcError(request.get("id"), UNSUPPORTED_PROTOCOL_VERSION.getCode(),
+                "Unsupported protocol version %s: this server serves %s, and %s after an initialize"
+                        .formatted(version,
+                                String.join(", ", ProtocolDispatcher.SUPPORTED_PROTOCOL_VERSIONS),
+                                String.join(", ", LegacyProtocol.VERSIONS)),
+                data);
+    }
 
+    /**
+     * Check a message of a handshake-based client (#747). It sends none of the 2026-07-28
+     * headers, so none is required; but one it does send must still agree with the body, as on
+     * the 2026-07-28 path, so a gateway that routes or denies on {@code Mcp-Method} or
+     * {@code Mcp-Name} sees what the server runs. The handshake itself is not checked: some
+     * clients send a 2026-07-28 {@code Mcp-Method} header with an {@code initialize} body (#732).
+     * A body that carries the 2026-07-28 per-request protocol version contradicts a header
+     * naming a handshake-based revision, and is refused rather than overwritten.
+     */
+    private Optional<String> validateLegacyHeaders(Series<Header> headers, JsonNode requestBody) {
+        if (LegacyProtocol.isHandshake(requestBody)) {
+            return Optional.empty();
+        }
+        if (LegacyProtocol.carriesModernVersion(requestBody)) {
+            return Optional.of("%s header '%s' names a handshake-based revision, but the body"
+                    .formatted(McpHeader.MCP_PROTOCOL_VERSION.getHeaderName(),
+                            McpHeader.MCP_PROTOCOL_VERSION.getHeaderValue(headers))
+                    + " carries a 2026-07-28 protocol version in params._meta");
+        }
+        String method = requestBody.path("method").asString("");
+        McpCallHandler handler = getDispatcher().getMethodHandler(method);
+        try {
+            for (McpHeader header : List.of(McpHeader.MCP_METHOD, McpHeader.MCP_NAME)) {
+                boolean named = header != McpHeader.MCP_NAME
+                        || (handler != null && handler.getRequiredHeaders().contains(header));
+                if (named && header.getHeaderValue(headers) != null) {
+                    Optional<String> error = validateHeader(header, method, headers, requestBody);
+                    if (error.isPresent()) {
+                        return error;
+                    }
+                }
+            }
+        } catch (IllegalArgumentException e) {
+            return Optional.of("A header value contains invalid characters");
+        }
+        return Optional.empty();
+    }
+
+    private Optional<String> validateHeaders(Series<Header> headers, JsonNode requestBody) {
         // 1. Validate the presence of the mandatory headers
         // The Mcp-Method is required on all requests and allows us to get the mandatory headers for the relevant method
         String mcpMethod = McpHeader.MCP_METHOD.getHeaderValue(headers);

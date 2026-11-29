@@ -305,6 +305,67 @@ class McpOAuth2IntegrationTest {
     }
 
     @Test
+    void toolAuthorizationShouldRefuseALegacyCallBeforeUpstreamWithInsufficientScope()
+            throws Exception {
+        // #747: a handshake-based client sends no 2026-07-28 header and no _meta, and the
+        // message is rewritten before the requirement is read, so it gets the same refusal
+        try (RecordingUpstream upstream = new RecordingUpstream()) {
+            McpServerAdapter adapter = startOAuth2ServerWithAuthorization(upstream);
+            try {
+                HttpResponse<String> response = sendLegacy(adapter, tokenWithClaims(adapter,
+                        new JWTClaimsSet.Builder().claim("scope", "tools:read")
+                                .claim("roles", List.of("editor"))),
+                        "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/call\","
+                                + "\"params\":{\"name\":\"order-status\",\"arguments\":{}}}");
+
+                assertEquals(403, response.statusCode(), response.body());
+                String wwwAuth = response.headers().firstValue("WWW-Authenticate").orElse("");
+                assertTrue(wwwAuth.contains("error=\"insufficient_scope\""), wwwAuth);
+            } finally {
+                adapter.stop();
+            }
+            assertTrue(upstream.requests().isEmpty(), "A refused call must not reach the upstream");
+        }
+    }
+
+    @Test
+    void toolAuthorizationShouldRefuseALegacyNotificationToCallATool() throws Exception {
+        try (RecordingUpstream upstream = new RecordingUpstream()) {
+            McpServerAdapter adapter = startOAuth2ServerWithAuthorization(upstream);
+            try {
+                HttpResponse<String> response = sendLegacy(adapter, tokenWithClaims(adapter,
+                        new JWTClaimsSet.Builder().claim("scope", "tools:read")
+                                .claim("roles", List.of("editor"))),
+                        "{\"jsonrpc\":\"2.0\",\"method\":\"tools/call\","
+                                + "\"params\":{\"name\":\"order-status\",\"arguments\":{}}}");
+
+                assertEquals(403, response.statusCode(), response.body());
+            } finally {
+                adapter.stop();
+            }
+            assertTrue(upstream.requests().isEmpty(), "A refused call must not reach the upstream");
+        }
+    }
+
+    @Test
+    void adapterAuthorizationShouldRefuseALegacyInitializeWithInsufficientScope()
+            throws Exception {
+        try (RecordingUpstream upstream = new RecordingUpstream()) {
+            McpServerAdapter adapter = startOAuth2ServerWithAuthorization(upstream);
+            try {
+                HttpResponse<String> response = sendLegacy(adapter, tokenWithClaims(adapter,
+                        new JWTClaimsSet.Builder().claim("scope", "tools:execute")),
+                        "{\"jsonrpc\":\"2.0\",\"id\":0,\"method\":\"initialize\",\"params\":{"
+                                + "\"protocolVersion\":\"2025-11-25\"}}");
+
+                assertEquals(403, response.statusCode(), response.body());
+            } finally {
+                adapter.stop();
+            }
+        }
+    }
+
+    @Test
     void adapterAuthorizationShouldChallengeForItsScopesAndTheGrantedScopesStillRequired()
             throws Exception {
         try (RecordingUpstream upstream = new RecordingUpstream()) {
@@ -1010,6 +1071,19 @@ class McpOAuth2IntegrationTest {
                     .header("MCP-Protocol-Version", ProtocolDispatcher.MCP_PROTOCOL_VERSION)
                     .header("Mcp-Method", "tools/call")
                     .header("Mcp-Name", "order-status")
+                    .header("Authorization", "Bearer " + token)
+                    .build(), HttpResponse.BodyHandlers.ofString());
+        }
+    }
+
+    /** A message of a handshake-based client: only the legacy protocol version header (#747). */
+    private static HttpResponse<String> sendLegacy(McpServerAdapter adapter, String token,
+            String body) throws Exception {
+        try (HttpClient client = HttpClient.newHttpClient()) {
+            return client.send(HttpRequest.newBuilder(URI.create(baseUrlFor(adapter)))
+                    .POST(HttpRequest.BodyPublishers.ofString(body))
+                    .header("Content-Type", "application/json")
+                    .header("MCP-Protocol-Version", "2025-11-25")
                     .header("Authorization", "Bearer " + token)
                     .build(), HttpResponse.BodyHandlers.ofString());
         }
