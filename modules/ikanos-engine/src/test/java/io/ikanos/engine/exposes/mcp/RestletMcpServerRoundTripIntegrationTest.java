@@ -1,0 +1,330 @@
+/**
+ * Copyright 2025-2026 Naftiko
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License"); you may not use this file except
+ * in compliance with the License. You may obtain a copy of the License at
+ *
+ * http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software distributed under the License
+ * is distributed on an "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express
+ * or implied. See the License for the specific language governing permissions and limitations under
+ * the License.
+ */
+package io.ikanos.engine.exposes.mcp;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+
+import io.ikanos.spec.IkanosSpec;
+import io.ikanos.spec.exposes.mcp.McpServerSpec;
+import io.ikanos.spec.util.IkanosMappers;
+import io.ikanos.spec.util.VersionHelper;
+import java.net.ServerSocket;
+import java.net.URI;
+import java.net.http.HttpClient;
+import java.net.http.HttpRequest;
+import java.net.http.HttpResponse;
+import org.junit.jupiter.api.Test;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.ObjectNode;
+
+/**
+ * Multi round-trip requests (MCP {@code 2026-07-28}) on the Restlet MCP server ({@link
+ * RestletMcpServer}, #838) against the default one: an {@code elicit} step under the {@code none}
+ * durability mode asks for input with an {@code input_required} result and a sealed {@code
+ * requestState}, and the retry carries the answer. Each server seals its own state, so a state is
+ * only replayed to the server that issued it.
+ */
+class RestletMcpServerRoundTripIntegrationTest {
+
+    private static final ObjectMapper JSON = IkanosMappers.lenientJson();
+    private static final String VERSION = ProtocolDispatcher.MCP_PROTOCOL_VERSION;
+    private static final String KEY = "steps/confirm";
+    private static final String ACCEPT =
+            "{\"action\":\"accept\",\"content\":{\"confirmed\":true}}";
+    private static final String READ = "shipyard://departures/note";
+    private static final HttpClient CLIENT = HttpClient.newHttpClient();
+
+    private static final String CAPABILITY = """
+            ikanos: "%s"
+            info:
+              display: "Departure confirmation"
+              description: "Multi round-trip parity test"
+            capability:
+              aggregates:
+              - namespace: departure
+                flows:
+                  confirm-departure:
+                    description: Ask the duty officer to confirm a departure.
+                    inputParameters:
+                      voyageId:
+                        type: string
+                        description: Voyage to confirm
+                    steps:
+                      confirm:
+                        type: elicit
+                        message: Confirm the departure?
+                        fields:
+                          confirmed:
+                            type: boolean
+                            description: Whether the departure is confirmed
+                    mappings:
+                    - target: confirmed
+                      value: $.confirm.confirmed
+                    outputParameters:
+                      confirmed:
+                        type: boolean
+              exposes:
+              - type: mcp
+                address: localhost
+                port: 0
+                namespace: shipyard-ops
+                description: Shipyard operations.
+                tools:
+                  confirm-departure:
+                    description: Confirm a departure.
+                    ref: departure.confirm-departure
+                resources:
+                  departure-note:
+                    uri: shipyard://departures/note
+                    description: A departure note, confirmed by the duty officer.
+                    steps:
+                      confirm:
+                        type: elicit
+                        message: Publish the departure note?
+                        fields:
+                          confirmed:
+                            type: boolean
+                            description: Whether the note is published
+            """.formatted(VersionHelper.getSchemaVersion());
+
+    private static ObjectNode arguments(String voyage) {
+        return JSON.createObjectNode().put("voyageId", voyage);
+    }
+
+    @Test
+    void anInteractiveCallShouldAskForTheSameInput() throws Exception {
+        try (Servers servers = new Servers(CAPABILITY)) {
+            JsonNode onRestlet = servers.restlet.call(arguments("VOY-1"), null, null, true);
+            JsonNode onDefault = servers.standard.call(arguments("VOY-1"), null, null, true);
+
+            assertEquals("input_required", onRestlet.path("resultType").asString(),
+                    onRestlet.toString());
+            assertFalse(onRestlet.path("requestState").asString().isEmpty());
+            assertEquals("Confirm the departure?", onRestlet.path("inputRequests").path(KEY)
+                    .path("params").path("message").asString());
+            assertEquals(withoutState(onDefault), withoutState(onRestlet));
+        }
+    }
+
+    @Test
+    void aRetryShouldCompleteLikeTheDefaultServerWhateverTheAnswer() throws Exception {
+        try (Servers servers = new Servers(CAPABILITY)) {
+            for (String answer : new String[] {ACCEPT, "{\"action\":\"decline\"}",
+                    "{\"action\":\"cancel\"}", null}) {
+                JsonNode restlet = servers.restlet.retry(arguments("VOY-1"), answer, true);
+                JsonNode standard = servers.standard.retry(arguments("VOY-1"), answer, true);
+
+                assertEquals(withoutState(standard), withoutState(restlet), String.valueOf(answer));
+            }
+            JsonNode completed = servers.restlet.retry(arguments("VOY-1"), ACCEPT, true);
+            assertEquals("complete", completed.path("resultType").asString(),
+                    completed.toString());
+            assertTrue(completed.toString().contains("true"), completed.toString());
+        }
+    }
+
+    @Test
+    void aStateShouldNotApplyToOtherArgumentsOrToAnotherMethod() throws Exception {
+        try (Servers servers = new Servers(CAPABILITY)) {
+            for (Server server : new Server[] {servers.restlet, servers.standard}) {
+                String state = server.call(arguments("VOY-1"), null, null, true)
+                        .path("requestState").asString();
+
+                JsonNode otherArguments = server.call(arguments("VOY-2"), state, ACCEPT, true);
+                JsonNode otherMethod = server.read(state, ACCEPT, true);
+
+                assertEquals(-32602, otherArguments.path("code").asInt(),
+                        otherArguments.toString());
+                assertEquals(-32602, otherMethod.path("code").asInt(), otherMethod.toString());
+            }
+        }
+    }
+
+    @Test
+    void aTamperedStateShouldBeRejectedAsOnTheDefaultServer() throws Exception {
+        try (Servers servers = new Servers(CAPABILITY)) {
+            JsonNode[] errors = new JsonNode[2];
+            Server[] both = {servers.restlet, servers.standard};
+            for (int i = 0; i < 2; i++) {
+                String state = both[i].call(arguments("VOY-1"), null, null, true)
+                        .path("requestState").asString();
+                String tampered = state.substring(0, state.length() - 2)
+                        + (state.endsWith("AA") ? "BB" : "AA");
+                errors[i] = both[i].call(arguments("VOY-1"), tampered, ACCEPT, true);
+            }
+
+            // Restlet words its own message: the code is the same
+            assertEquals(-32602, errors[0].path("code").asInt(), errors[0].toString());
+            assertEquals(-32602, errors[1].path("code").asInt(), errors[1].toString());
+        }
+    }
+
+    @Test
+    void anAnswerWithoutAStateShouldBeIgnored() throws Exception {
+        try (Servers servers = new Servers(CAPABILITY)) {
+            JsonNode onRestlet = servers.restlet.call(arguments("VOY-1"), null, ACCEPT, true);
+            JsonNode onDefault = servers.standard.call(arguments("VOY-1"), null, ACCEPT, true);
+
+            assertEquals("input_required", onRestlet.path("resultType").asString(),
+                    onRestlet.toString());
+            assertEquals(withoutState(onDefault), withoutState(onRestlet));
+        }
+    }
+
+    @Test
+    void aClientWithoutElicitationShouldGetTheSameRequirement() throws Exception {
+        try (Servers servers = new Servers(CAPABILITY)) {
+            JsonNode onRestlet = servers.restlet.call(arguments("VOY-1"), null, null, false);
+            JsonNode onDefault = servers.standard.call(arguments("VOY-1"), null, null, false);
+
+            assertEquals(-32021, onRestlet.path("code").asInt(), onRestlet.toString());
+            assertEquals(onDefault, onRestlet);
+            assertEquals(servers.standard.read(null, null, false),
+                    servers.restlet.read(null, null, false));
+        }
+    }
+
+    @Test
+    void aResourcesReadShouldAskAndCompleteLikeTheDefaultServer() throws Exception {
+        try (Servers servers = new Servers(CAPABILITY)) {
+            JsonNode onRestlet = servers.restlet.read(null, null, true);
+            JsonNode onDefault = servers.standard.read(null, null, true);
+
+            assertEquals("input_required", onRestlet.path("resultType").asString(),
+                    onRestlet.toString());
+            // the SDK's input_required result has no cache fields: the default server's
+            // ttlMs 0 and cacheScope private on the ask are not sent
+            assertEquals(withoutHints(withoutState(onDefault)), withoutState(onRestlet));
+            assertEquals(0, onDefault.path("ttlMs").asInt(-1));
+
+            JsonNode completed = servers.restlet.read(
+                    onRestlet.path("requestState").asString(), ACCEPT, true);
+            JsonNode expected = servers.standard.read(
+                    onDefault.path("requestState").asString(), ACCEPT, true);
+            assertEquals("complete", completed.path("resultType").asString(),
+                    completed.toString());
+            assertEquals(expected, completed);
+        }
+    }
+
+    private static JsonNode withoutHints(JsonNode result) {
+        ObjectNode copy = (ObjectNode) result.deepCopy();
+        copy.remove("ttlMs");
+        copy.remove("cacheScope");
+        return copy;
+    }
+
+    private static JsonNode withoutState(JsonNode result) {
+        // the reference of an error is random, so it is masked
+        String masked = result.toString().replaceAll("\\(reference: [0-9a-f-]+\\)", "(reference)");
+        ObjectNode copy = (ObjectNode) JSON.readTree(masked);
+        copy.remove("requestState");
+        return copy;
+    }
+
+    /** Both servers on the same capability. */
+    private static final class Servers implements AutoCloseable {
+        final Server restlet;
+        final Server standard;
+
+        Servers(String yaml) throws Exception {
+            restlet = new Server(yaml, true);
+            standard = new Server(yaml, false);
+        }
+
+        @Override
+        public void close() throws Exception {
+            restlet.adapter.stop();
+            standard.adapter.stop();
+        }
+    }
+
+    /** A started adapter and the requests of the round trips. */
+    private static final class Server {
+        final McpServerAdapter adapter;
+        final int port;
+
+        Server(String yaml, boolean onRestlet) throws Exception {
+            IkanosSpec spec = IkanosMappers.lenientYaml().readValue(yaml, IkanosSpec.class);
+            McpServerSpec serverSpec =
+                    (McpServerSpec) spec.getCapability().getExposes().getFirst();
+            try (ServerSocket socket = new ServerSocket(0)) {
+                port = socket.getLocalPort();
+            }
+            serverSpec.setPort(port);
+            serverSpec.setAddress("127.0.0.1");
+            adapter = RestletMcpServerIntegrationTest.build(spec, onRestlet);
+            adapter.start();
+        }
+
+        /** The result, or the error, of a {@code tools/call}; {@code _meta} left out. */
+        JsonNode call(ObjectNode arguments, String state, String answer, boolean elicitation)
+                throws Exception {
+            ObjectNode params = JSON.createObjectNode().put("name", "confirm-departure");
+            params.set("arguments", arguments);
+            return send("tools/call", "confirm-departure", params, state, answer, elicitation);
+        }
+
+        /** A retry of {@code call} with the state the first call gave and the answer. */
+        JsonNode retry(ObjectNode arguments, String answer, boolean elicitation)
+                throws Exception {
+            String state = call(arguments.deepCopy(), null, null, elicitation)
+                    .path("requestState").asString();
+            return call(arguments, state, answer, elicitation);
+        }
+
+        JsonNode read(String state, String answer, boolean elicitation) throws Exception {
+            ObjectNode params = JSON.createObjectNode().put("uri", READ);
+            return send("resources/read", READ, params, state, answer, elicitation);
+        }
+
+        private JsonNode send(String method, String name, ObjectNode params, String state,
+                String answer, boolean elicitation) throws Exception {
+            if (state != null) {
+                params.put("requestState", state);
+            }
+            if (answer != null) {
+                params.putObject("inputResponses").set(KEY, JSON.readTree(answer));
+            }
+            ObjectNode meta = params.putObject("_meta");
+            meta.put("io.modelcontextprotocol/protocolVersion", VERSION);
+            ObjectNode capabilities = meta.putObject("io.modelcontextprotocol/clientCapabilities");
+            if (elicitation) {
+                capabilities.putObject("elicitation");
+            }
+            ObjectNode request = JSON.createObjectNode().put("jsonrpc", "2.0").put("id", 1)
+                    .put("method", method);
+            request.set("params", params);
+            HttpRequest http = HttpRequest
+                    .newBuilder(URI.create("http://127.0.0.1:" + port + "/"))
+                    .header("Content-Type", "application/json")
+                    .header("Accept", "application/json, text/event-stream")
+                    .header("MCP-Protocol-Version", VERSION).header("Mcp-Method", method)
+                    .header("Mcp-Name", name)
+                    .POST(HttpRequest.BodyPublishers.ofString(JSON.writeValueAsString(request)))
+                    .build();
+            JsonNode response = JSON.readTree(
+                    CLIENT.send(http, HttpResponse.BodyHandlers.ofString()).body());
+            if (response.has("error")) {
+                return response.path("error");
+            }
+            ObjectNode result = (ObjectNode) response.path("result");
+            result.remove("_meta");
+            return result;
+        }
+    }
+}
