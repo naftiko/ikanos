@@ -770,18 +770,19 @@ public class ResourceRestlet extends Restlet {
     /**
      * Return the binary entity of a REST operation whose consumed operation declares
      * {@code outputRawFormat: binary} (§7.5). An upstream body that nothing read yet is streamed
-     * on as it arrives (#1206, {@link RestletBackedResult#restletStream}); one already read, such
-     * as the result of a flow, is buffered.
+     * on as it arrives (#1206, {@link RestletBackedResult#restletStream}), including the result a
+     * {@code ref} flow passes on. A body that a step, a mapping or the journal already read is
+     * buffered, and so is any answer in a round of input requests.
      *
      * <p>The size cap is the per-operation {@code maxBinarySize} when declared, otherwise the REST
      * adapter-level {@code maxBinarySize} ({@code exposes.<name>.maxBinarySize}), otherwise the
      * engine default (§4.7): an advertised size above it is a {@code 500} before anything is
-     * sent, and a streamed body that grows past it aborts the answer. The {@code Content-Type} follows the precedence in §4.3.1: a declared
-     * {@code outputMediaType} on the consumed operation wins (resolved inside
-     * {@link ConsumedResult#mediaType()}); otherwise the REST
-     * response contract's declared binary media type is used; otherwise the resolved upstream type;
-     * otherwise {@code application/octet-stream}. {@code outputParameters} mappings are skipped with
-     * an INFO log (§4.6).</p>
+     * sent, and a streamed body that grows past it aborts the answer. The {@code Content-Type}
+     * follows the precedence in §4.3.1: a declared {@code outputMediaType} on the consumed
+     * operation wins (resolved inside {@link ConsumedResult#mediaType()}); otherwise the REST
+     * response contract's declared binary media type is used; otherwise the resolved upstream
+     * type; otherwise {@code application/octet-stream}. {@code outputParameters} mappings are
+     * skipped with an INFO log (§4.6).</p>
      *
      * @return {@code true} when the binary entity was written (response committed); {@code false}
      *         when there were no bytes to return, so the caller falls back to the text path
