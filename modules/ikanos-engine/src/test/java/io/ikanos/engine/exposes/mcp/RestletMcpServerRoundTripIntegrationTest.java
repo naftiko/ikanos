@@ -325,24 +325,25 @@ class RestletMcpServerRoundTripIntegrationTest {
             fromDefault = first.standard.call(arguments("VOY-1"), null, null, true)
                     .path("requestState").asString();
         }
-        Server replica = new Server(yaml, true, port);
-        try {
-            JsonNode opened = replica.call(arguments("VOY-1"), fromRestlet, ACCEPT, true);
+        // a replica of each server, on the port that sealed the state it is given: the spec is
+        // the same, so only the kind of server differs
+        JsonNode sameKind = replicaOpens(yaml, true, port, fromRestlet);
+        assertEquals("complete", sameKind.path("resultType").asString(), sameKind.toString());
+        sameKind = replicaOpens(yaml, false, standardPort, fromDefault);
+        assertEquals("complete", sameKind.path("resultType").asString(), sameKind.toString());
+        // each server seals its own form: neither opens the other's
+        assertInvalidState(replicaOpens(yaml, true, standardPort, fromDefault));
+        assertInvalidState(replicaOpens(yaml, false, port, fromRestlet));
+    }
 
-            assertEquals("complete", opened.path("resultType").asString(), opened.toString());
-            // each server seals its own form: the Restlet one does not open the default's
-            assertInvalidState(replica.call(arguments("VOY-1"), fromDefault, ACCEPT, true));
+    /** What a replica started on the port answers when it is given the state to continue. */
+    private static JsonNode replicaOpens(String yaml, boolean onRestlet, int port, String state)
+            throws Exception {
+        Server replica = new Server(yaml, onRestlet, port);
+        try {
+            return replica.call(arguments("VOY-1"), state, ACCEPT, true);
         } finally {
             replica.adapter.stop();
-        }
-        Server standard = new Server(yaml, false, standardPort);
-        try {
-            assertInvalidState(standard.call(arguments("VOY-1"), fromRestlet, ACCEPT, true));
-            JsonNode reopened = standard.call(arguments("VOY-1"), fromDefault, ACCEPT, true);
-            assertEquals("complete", reopened.path("resultType").asString(),
-                    reopened.toString());
-        } finally {
-            standard.adapter.stop();
         }
     }
 
