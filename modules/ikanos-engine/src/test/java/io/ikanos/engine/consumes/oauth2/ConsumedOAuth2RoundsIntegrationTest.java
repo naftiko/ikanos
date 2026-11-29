@@ -110,6 +110,20 @@ class ConsumedOAuth2RoundsIntegrationTest {
                           operations:
                             publish-note:
                               method: POST
+                    - type: mcp
+                      namespace: billing
+                      endpoint: "http://localhost:%d/mcp"
+                      discovery: "off"
+                      authentication:
+                        type: oauth2
+                        grant: clientCredentials
+                        tokenEndpoint: "http://localhost:%d/oauth2/token"
+                        clientId: billing-client
+                        clientSecret: billing-secret
+                      tools:
+                        get-invoice:
+                          description: Retrieve one invoice
+                          hints: { readOnly: true }
                   exposes:
                     - type: mcp
                       address: localhost
@@ -145,6 +159,20 @@ class ConsumedOAuth2RoundsIntegrationTest {
                             publish:
                               type: call
                               call: crm.publish-note
+                        invoice-later:
+                          uri: billing://invoices/later
+                          description: Confirm, then read an invoice from the billing MCP server.
+                          steps:
+                            confirm:
+                              type: elicit
+                              message: Read the invoice?
+                              fields:
+                                confirmed:
+                                  type: boolean
+                                  description: Whether the invoice is read
+                            fetch:
+                              type: call
+                              call: billing.get-invoice
                     - type: rest
                       address: localhost
                       port: %d
@@ -187,7 +215,7 @@ class ConsumedOAuth2RoundsIntegrationTest {
                         mode: memory
                         sealingKey: "%s"
                 """.formatted(VersionHelper.getSchemaVersion(), upstreamPort, upstreamPort,
-                restPort, SEALING_KEY);
+                upstreamPort, upstreamPort, restPort, SEALING_KEY);
         this.yaml = yaml;
         capability = new Capability(IkanosMappers.yaml().readValue(yaml, IkanosSpec.class));
         capability.start();
@@ -350,5 +378,22 @@ class ConsumedOAuth2RoundsIntegrationTest {
                     failed.headers().map().toString());
         }
         assertEquals(0, apiCalls.get());
+    }
+
+    @Test
+    void mcpResourceCallingAConsumedMcpAdapterShouldReportTheMissingTokenOnARetriedRound()
+            throws Exception {
+        JsonNode asked = read("billing://invoices/later", null).path("result");
+        assertEquals("input_required", asked.path("resultType").asString(), asked.toString());
+        String state = asked.path("requestState").asString();
+
+        for (int attempt = 0; attempt < 2; attempt++) {
+            JsonNode response = read("billing://invoices/later", state);
+            assertEquals(-32603, response.path("error").path("code").asInt(),
+                    "attempt " + attempt + ": " + response);
+            String message = response.path("error").path("message").asString();
+            assertTrue(message.contains("Could not get an access token for 'billing'"),
+                    "attempt " + attempt + ": " + message);
+        }
     }
 }
