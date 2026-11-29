@@ -459,8 +459,8 @@ public final class OAuth2TokenManager {
         TokenRequestFailure failure = failure(status, body);
         if (isRefreshGrant() && "invalid_grant".equals(errorCode(body))) {
             return new TokenRequestFailure(failure.level, failure.getMessage()
-                    + "; if an earlier run had the refresh token rotated, update the bind "
-                    + spec.getRefreshToken() + " with the current one");
+                    + "; if an earlier run had the refresh token rotated, update "
+                    + refreshTokenBind() + " with the current one");
         }
         return failure;
     }
@@ -506,6 +506,9 @@ public final class OAuth2TokenManager {
             throw new TokenRequestFailure(Level.SEVERE,
                     "the token endpoint's answer is not a JSON object");
         }
+        // Kept first: the server already spent the old refresh token, even if the rest of
+        // this answer is unusable, so losing the new one would lock the adapter out
+        rotate(node.path("refresh_token").asString(null));
         String accessToken = node.path("access_token").asString(null);
         if (accessToken == null || accessToken.isBlank()) {
             throw new TokenRequestFailure(Level.SEVERE,
@@ -518,7 +521,6 @@ public final class OAuth2TokenManager {
                             + "than Bearer")
                     + ", which this adapter cannot send");
         }
-        rotate(node.path("refresh_token").asString(null));
         Long expiresIn = expiresIn(node.get("expires_in"));
         Instant renewAt = Instant.MAX;
         Instant expiresAt = Instant.MAX;
@@ -547,8 +549,19 @@ public final class OAuth2TokenManager {
         rotatedRefreshToken = issued;
         TelemetryBootstrap.get().getMetrics().recordOAuth2RefreshTokenRotation(namespace);
         logger().log(Level.WARNING, "consumes '" + namespace + "': the authorization server "
-                + "rotated the refresh token. The new one is kept in memory only: update the "
-                + "bind " + spec.getRefreshToken() + " before the capability restarts");
+                + "rotated the refresh token. The new one is kept in memory only: update "
+                + refreshTokenBind() + " before the capability restarts");
+    }
+
+    /**
+     * How a message names where the refresh token is bound: its {@code binds} reference, such
+     * as {@code the bind {{secrets.NS_REFRESH_TOKEN}}}, and never the field's text otherwise,
+     * which could be the token itself in a capability loaded without the schema.
+     */
+    private String refreshTokenBind() {
+        String declared = spec.getRefreshToken();
+        return declared != null && declared.matches("\\{\\{[A-Za-z0-9_.-]+\\}\\}")
+                ? "the bind " + declared : "the refreshToken bind";
     }
 
     /** {@code expires_in} as a number or a numeric string, or {@code null}. */

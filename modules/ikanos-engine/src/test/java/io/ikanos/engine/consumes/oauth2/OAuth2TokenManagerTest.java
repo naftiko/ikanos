@@ -46,6 +46,10 @@ import org.restlet.data.Status;
 import org.restlet.representation.Representation;
 import org.restlet.representation.StringRepresentation;
 import io.ikanos.engine.LogCapture;
+import io.ikanos.engine.observability.OtelTestFixtures;
+import io.ikanos.engine.observability.TelemetryBootstrap;
+import io.opentelemetry.sdk.OpenTelemetrySdk;
+import io.opentelemetry.sdk.testing.exporter.InMemoryMetricReader;
 import io.ikanos.spec.consumes.http.ConsumedOAuth2AuthenticationSpec;
 import com.nimbusds.jose.JWSAlgorithm;
 import com.nimbusds.jose.crypto.ECDSAVerifier;
@@ -673,5 +677,63 @@ class OAuth2TokenManagerTest {
         assertEquals("crm client", form.getFirstValue("client_id"));
         assertNull(form.getFirst("client_secret"));
         assertNull(form.getFirst("client_assertion"));
+    }
+
+    @Test
+    void rotatedRefreshTokenShouldBeKeptEvenWhenTheRestOfTheAnswerIsUnusable() {
+        endpoint.answer = "{\"refresh_token\":\"rt-2\",\"token_type\":\"DPoP\"}";
+        OAuth2TokenManager manager = refreshManager("clientSecretBasic");
+        assertThrows(TokenUnavailableException.class, () -> manager.token(CallerKey.SERVICE));
+
+        clock.advance(1);
+        endpoint.answer = rotating("tok-1", "rt-3");
+        assertEquals("tok-1", manager.token(CallerKey.SERVICE));
+
+        assertEquals("rt-2", endpoint.form(1).getFirstValue("refresh_token"),
+                "The server spent rt-1: the next request must send rt-2");
+    }
+
+    @Test
+    void messagesShouldNeverQuoteARefreshTokenWrittenAsALiteral() {
+        ConsumedOAuth2AuthenticationSpec spec = spec("clientSecretBasic");
+        spec.setGrant("refreshToken");
+        spec.setRefreshToken("rt-literal-value");
+        endpoint.status = 400;
+        endpoint.answer = "{\"error\":\"invalid_grant\"}";
+        OAuth2TokenManager manager =
+                new OAuth2TokenManager("crm", spec, BINDINGS, null, endpoint, clock);
+
+        TokenUnavailableException e = assertThrows(TokenUnavailableException.class,
+                () -> manager.token(CallerKey.SERVICE));
+
+        String message = e.getCause().getMessage();
+        assertFalse(message.contains("rt-literal-value"), message);
+        assertTrue(message.contains("the refreshToken bind"), message);
+    }
+
+    @Test
+    void rotationsShouldBeCountedOnlyWhenTheTokenChanges() {
+        InMemoryMetricReader reader = InMemoryMetricReader.create();
+        TelemetryBootstrap.init(OpenTelemetrySdk.builder()
+                .setMeterProvider(OtelTestFixtures.meterProvider(reader)).build());
+        try {
+            endpoint.answer = rotating("tok-1", "rt-1");
+            OAuth2TokenManager manager = refreshManager("clientSecretBasic");
+            manager.token(CallerKey.SERVICE);
+            assertEquals(0, rotations(reader), "The same refresh token is no rotation");
+
+            endpoint.answer = rotating("tok-2", "rt-2");
+            manager.renew(CallerKey.SERVICE, "tok-1");
+            assertEquals(1, rotations(reader));
+        } finally {
+            TelemetryBootstrap.reset();
+        }
+    }
+
+    private static long rotations(InMemoryMetricReader reader) {
+        return reader.collectAllMetrics().stream()
+                .filter(metric -> metric.getName().equals("ikanos.oauth2.refresh_token.rotations"))
+                .flatMap(metric -> metric.getLongSumData().getPoints().stream())
+                .mapToLong(point -> point.getValue()).sum();
     }
 }

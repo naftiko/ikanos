@@ -70,6 +70,11 @@ public final class ConsumedOAuth2Checks {
         if (refresh && isBlank(oauth2.getRefreshToken())) {
             return "the refreshToken grant needs a refreshToken";
         }
+        if (refresh && !isBindsReference(oauth2.getRefreshToken())) {
+            // As the schema's SecretString: the token is never written in the capability
+            return "refreshToken must be exactly one binds reference, such as"
+                    + " {{secrets.REFRESH_TOKEN}}";
+        }
         if (!refresh && !isBlank(oauth2.getRefreshToken())) {
             return "a refreshToken is only for the refreshToken grant";
         }
@@ -176,6 +181,11 @@ public final class ConsumedOAuth2Checks {
             }
         }
         return errors;
+    }
+
+    /** Whether {@code value} is exactly one {@code binds} reference, as {@code SecretString}. */
+    static boolean isBindsReference(String value) {
+        return value != null && value.matches("\\{\\{[A-Za-z0-9_.-]+\\}\\}");
     }
 
     private static boolean isBlank(String value) {
