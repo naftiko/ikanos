@@ -30,6 +30,7 @@ import io.ikanos.durable.Failure;
 import io.ikanos.durable.core.JournaledRunner;
 import io.ikanos.durable.store.ExecutionRecord;
 import io.ikanos.durable.store.ExecutionStatus;
+import io.ikanos.engine.consumes.oauth2.TokenUnavailableException;
 import io.ikanos.engine.execution.InputRequiredException;
 import io.ikanos.spec.util.IkanosMappers;
 import tools.jackson.databind.JsonNode;
@@ -163,7 +164,13 @@ public final class InlineRounds {
         Callable<JsonNode> watched = () -> {
             try {
                 return work.call();
-            } catch (IllegalArgumentException | InputRequiredException e) {
+            } catch (IllegalArgumentException e) {
+                // A missing consumed oauth2 token (#260) is not invalid params: keep it as thrown
+                if (TokenUnavailableException.find(e) != null) {
+                    raised.set(e);
+                }
+                throw e;
+            } catch (InputRequiredException e) {
                 throw e;
             } catch (RuntimeException e) {
                 raised.set(e);

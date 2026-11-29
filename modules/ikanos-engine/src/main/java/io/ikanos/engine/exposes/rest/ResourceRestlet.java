@@ -429,6 +429,10 @@ public class ResourceRestlet extends Restlet {
         tools.jackson.databind.node.ObjectNode outcome =
                 MAPPER.createObjectNode();
         outcome.put("status", scratch.getStatus() != null ? scratch.getStatus().getCode() : 200);
+        if (scratch.getRetryAfter() != null) {
+            // A 503 for a missing consumed oauth2 token (#260) keeps its wait
+            outcome.put("retryAfterMillis", scratch.getRetryAfter().getTime());
+        }
         Representation entity = scratch.getEntity();
         if (entity != null && entity.isAvailable()) {
             MediaType type = entity.getMediaType();

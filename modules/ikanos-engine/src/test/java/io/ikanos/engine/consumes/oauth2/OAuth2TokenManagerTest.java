@@ -17,8 +17,10 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTimeoutPreemptively;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import java.time.Clock;
+import java.time.Duration;
 import java.time.Instant;
 import java.time.ZoneId;
 import java.time.ZoneOffset;
@@ -411,5 +413,89 @@ class OAuth2TokenManagerTest {
                 () -> manager.token(CallerKey.SERVICE));
         assertTrue(e.getCause().getMessage().contains("not a JSON object"),
                 e.getCause().getMessage());
+    }
+
+    @Test
+    void callsInTheRefreshMarginShouldNotWaitForAnotherCallsRenewal() throws Exception {
+        CountDownLatch entered = new CountDownLatch(1);
+        CountDownLatch release = new CountDownLatch(1);
+        AtomicReference<Integer> calls = new AtomicReference<>(0);
+        OAuth2TokenManager manager = new OAuth2TokenManager("crm", spec(null), BINDINGS, null,
+                new Restlet() {
+                    @Override
+                    public void handle(Request request, Response response) {
+                        int call = calls.updateAndGet(n -> n + 1);
+                        if (call == 2) {
+                            entered.countDown();
+                            try {
+                                release.await(5, TimeUnit.SECONDS);
+                            } catch (InterruptedException e) {
+                                Thread.currentThread().interrupt();
+                            }
+                        }
+                        response.setEntity(token("tok-" + call, 3600),
+                                MediaType.APPLICATION_JSON);
+                    }
+                }, clock);
+        assertEquals("tok-1", manager.token(CallerKey.SERVICE));
+        clock.advance(3600 - 30);
+
+        ExecutorService pool = Executors.newSingleThreadExecutor();
+        try {
+            Future<String> renewing = pool.submit(() -> manager.token(CallerKey.SERVICE));
+            assertTrue(entered.await(5, TimeUnit.SECONDS), "The renewal started");
+
+            assertEquals("tok-1", manager.token(CallerKey.SERVICE),
+                    "A call during the renewal keeps the still-valid token");
+
+            release.countDown();
+            assertEquals("tok-2", renewing.get(5, TimeUnit.SECONDS));
+            assertEquals("tok-2", manager.token(CallerKey.SERVICE));
+        } finally {
+            release.countDown();
+            pool.shutdownNow();
+        }
+    }
+
+    @Test
+    void callsShouldKeepTheValidTokenWhileAnotherCallRenewsIt() throws Exception {
+        CountDownLatch renewing = new CountDownLatch(1);
+        CountDownLatch release = new CountDownLatch(1);
+        AtomicReference<Integer> count = new AtomicReference<>(0);
+        OAuth2TokenManager manager = new OAuth2TokenManager("crm", spec(null), BINDINGS, null,
+                new Restlet() {
+                    @Override
+                    public void handle(Request request, Response response) {
+                        int n = count.updateAndGet(c -> c + 1);
+                        if (n > 1) {
+                            // The renewal hangs until the test releases it
+                            renewing.countDown();
+                            try {
+                                release.await(5, TimeUnit.SECONDS);
+                            } catch (InterruptedException e) {
+                                Thread.currentThread().interrupt();
+                            }
+                        }
+                        response.setEntity(token("tok-" + n, 3600), MediaType.APPLICATION_JSON);
+                    }
+                }, clock);
+        manager.token(CallerKey.SERVICE);
+        clock.advance(3600 - 30);
+
+        ExecutorService pool = Executors.newSingleThreadExecutor();
+        try {
+            Future<String> renewer = pool.submit(() -> manager.token(CallerKey.SERVICE));
+            assertTrue(renewing.await(5, TimeUnit.SECONDS), "The renewal started");
+
+            assertEquals("tok-1", assertTimeoutPreemptively(Duration.ofSeconds(2),
+                    () -> manager.token(CallerKey.SERVICE)), "Not blocked by the renewal");
+
+            release.countDown();
+            assertEquals("tok-2", renewer.get(5, TimeUnit.SECONDS));
+            assertEquals("tok-2", manager.token(CallerKey.SERVICE));
+        } finally {
+            release.countDown();
+            pool.shutdownNow();
+        }
     }
 }

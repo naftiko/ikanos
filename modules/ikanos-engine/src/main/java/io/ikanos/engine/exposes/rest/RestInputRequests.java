@@ -16,6 +16,7 @@ package io.ikanos.engine.exposes.rest;
 import java.io.IOException;
 import java.time.Clock;
 import java.util.ArrayList;
+import java.util.Date;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -341,6 +342,9 @@ public final class RestInputRequests {
 
     private static void write(JsonNode outcome, Response response) {
         response.setStatus(Status.valueOf(outcome.path("status").asInt(200)));
+        if (outcome.has("retryAfterMillis")) {
+            response.setRetryAfter(new Date(outcome.path("retryAfterMillis").asLong()));
+        }
         if (outcome.has("body")) {
             response.setEntity(outcome.path("body").asString(),
                     MediaType.valueOf(outcome.path("mediaType").asString("application/json")));

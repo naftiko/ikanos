@@ -40,11 +40,6 @@ public final class McpErrors {
     }
 
     /**
-     * Log a failed upstream call (no answer, or a failed step) and build the JSON-RPC error for
-     * it: "An upstream call failed" plus a correlation identifier, the same message tools and
-     * REST give (#873). The cause stays in the log under the same identifier.
-     */
-    /**
      * Log that a consumed {@code oauth2} adapter could not get an access token (#260) and build
      * the JSON-RPC error for it: the adapter and the wait, plus a correlation identifier. The API
      * was never called, so it is not reported as an upstream failure.
@@ -56,6 +51,11 @@ public final class McpErrors {
                 cause.getMessage() + "; retry in " + cause.getRetryAfterSeconds() + " s", ref));
     }
 
+    /**
+     * Log a failed upstream call (no answer, or a failed step) and build the JSON-RPC error for
+     * it: "An upstream call failed" plus a correlation identifier, the same message tools and
+     * REST give (#873). The cause stays in the log under the same identifier.
+     */
     public static ObjectNode upstreamError(JsonNode id, String logContext, Throwable cause) {
         String ref = ErrorReference.record(Level.WARNING, logContext, cause);
         return buildJsonRpcError(id, INTERNAL_ERROR.getCode(),
