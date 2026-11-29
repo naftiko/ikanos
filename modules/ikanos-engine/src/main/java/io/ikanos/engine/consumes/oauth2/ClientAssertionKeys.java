@@ -21,6 +21,7 @@ import java.security.interfaces.RSAPrivateKey;
 import java.security.spec.InvalidKeySpecException;
 import java.security.spec.PKCS8EncodedKeySpec;
 import java.util.Base64;
+import com.nimbusds.jose.jwk.Curve;
 
 /**
  * Reads the private key of a consumed {@code oauth2} adapter with {@code privateKeyJwt} (#1102),
@@ -93,7 +94,12 @@ public final class ClientAssertionKeys {
         }
     }
 
-    private static void check(PrivateKey key, String algorithm) {
+    /**
+     * Checks {@code key} against {@code algorithm}. An EC key is checked by its curve, not its
+     * size: secp256k1 is 256 bits too, but ES256 is P-256 only, and the signer would refuse it on
+     * every token request. Package-private for tests.
+     */
+    static void check(PrivateKey key, String algorithm) {
         if (key instanceof RSAPrivateKey rsa) {
             int bits = rsa.getModulus().bitLength();
             if (bits < 2048) {
@@ -101,11 +107,12 @@ public final class ClientAssertionKeys {
                         + " bits; " + algorithm + " needs at least 2048");
             }
         } else if (key instanceof ECPrivateKey ec) {
-            int bits = ec.getParams().getCurve().getField().getFieldSize();
-            int expected = "ES384".equals(algorithm) ? 384 : 256;
-            if (bits != expected) {
-                throw new IllegalArgumentException("the EC private key is on a " + bits
-                        + "-bit curve; " + algorithm + " needs P-" + expected);
+            Curve expected = "ES384".equals(algorithm) ? Curve.P_384 : Curve.P_256;
+            Curve actual = Curve.forECParameterSpec(ec.getParams());
+            if (!expected.equals(actual)) {
+                throw new IllegalArgumentException("the EC private key is on "
+                        + (actual != null ? actual.getName() : "another curve") + "; "
+                        + algorithm + " needs " + expected.getName());
             }
         }
     }

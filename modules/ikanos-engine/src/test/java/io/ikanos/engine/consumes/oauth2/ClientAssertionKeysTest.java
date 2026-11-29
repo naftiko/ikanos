@@ -18,6 +18,11 @@ import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertInstanceOf;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+import java.math.BigInteger;
+import java.security.spec.ECFieldFp;
+import java.security.spec.ECParameterSpec;
+import java.security.spec.ECPoint;
+import java.security.spec.EllipticCurve;
 import java.security.KeyPair;
 import java.security.PrivateKey;
 import java.security.interfaces.ECPrivateKey;
@@ -112,5 +117,61 @@ class ClientAssertionKeysTest {
 
         assertFalse(e.getMessage().contains(body), e.getMessage());
         assertEquals(-1, e.getMessage().indexOf("MII"), e.getMessage());
+    }
+
+    /**
+     * A key on secp256k1, a 256-bit curve that is not P-256. The JDK can't generate one any more,
+     * so it is built from the curve's public domain parameters (SEC 2), with a private value of 1:
+     * the check only reads the curve.
+     */
+    private static ECPrivateKey secp256k1Key() {
+        BigInteger p = new BigInteger(
+                "FFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFEFFFFFC2F", 16);
+        EllipticCurve curve =
+                new EllipticCurve(new ECFieldFp(p), BigInteger.ZERO, BigInteger.valueOf(7));
+        ECPoint generator = new ECPoint(
+                new BigInteger("79BE667EF9DCBBAC55A06295CE870B07029BFCDB2DCE28D959F2815B16F81798",
+                        16),
+                new BigInteger("483ADA7726A3C4655DA4FBFC0E1108A8FD17B448A68554199C47D08FFB10D4B8",
+                        16));
+        BigInteger order = new BigInteger(
+                "FFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFEBAAEDCE6AF48A03BBFD25E8CD0364141", 16);
+        ECParameterSpec params = new ECParameterSpec(curve, generator, order, 1);
+        return new ECPrivateKey() {
+            private static final long serialVersionUID = 1L;
+
+            @Override
+            public BigInteger getS() {
+                return BigInteger.ONE;
+            }
+
+            @Override
+            public ECParameterSpec getParams() {
+                return params;
+            }
+
+            @Override
+            public String getAlgorithm() {
+                return "EC";
+            }
+
+            @Override
+            public String getFormat() {
+                return null;
+            }
+
+            @Override
+            public byte[] getEncoded() {
+                return null;
+            }
+        };
+    }
+
+    @Test
+    void checkShouldRefuseA256BitCurveThatIsNotP256() {
+        IllegalArgumentException e = assertThrows(IllegalArgumentException.class,
+                () -> ClientAssertionKeys.check(secp256k1Key(), "ES256"));
+
+        assertTrue(e.getMessage().contains("ES256 needs P-256"), e.getMessage());
     }
 }
