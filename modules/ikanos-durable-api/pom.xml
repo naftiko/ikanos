@@ -29,6 +29,14 @@
             <plugin>
                 <groupId>org.apache.maven.plugins</groupId>
                 <artifactId>maven-enforcer-plugin</artifactId>
+                <executions>
+                    <!-- For the GraalVM script modules only -->
+                    <execution>
+                        <id>graalvm-community-edition</id>
+                        <phase>none</phase>
+                    </execution>
+                    <!-- durable-modules-jdk-only, inherited from the parent, applies -->
+                </executions>
             </plugin>
             <!-- The store conformance suite (StoreConformanceTest), run by every store module -->
             <plugin>

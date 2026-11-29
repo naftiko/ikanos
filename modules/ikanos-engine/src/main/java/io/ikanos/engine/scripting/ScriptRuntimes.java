@@ -23,6 +23,7 @@ import java.util.Set;
 import io.ikanos.Capability;
 import io.ikanos.engine.aggregates.Aggregate;
 import io.ikanos.engine.aggregates.AggregateFlow;
+import io.ikanos.engine.step.StepHandlerRegistry;
 import io.ikanos.spec.CapabilitySpec;
 import io.ikanos.spec.exposes.ServerSpec;
 import io.ikanos.spec.exposes.control.ScriptingManagementSpec;
@@ -168,10 +169,22 @@ public final class ScriptRuntimes {
 
     /**
      * @return the script steps of the capability's MCP tools and resources, REST operations and
-     *         aggregate flows
+     *         aggregate flows, except those a registered {@code StepHandler} replaces: they never
+     *         reach a script runtime
      */
     static List<OperationStepScriptSpec> scriptSteps(CapabilitySpec spec, Capability capability) {
         List<OperationStepScriptSpec> found = new ArrayList<>();
+        collectAll(spec, capability, found);
+        StepHandlerRegistry handlers = capability != null ? capability.getStepHandlerRegistry()
+                : null;
+        if (handlers != null) {
+            found.removeIf(step -> handlers.has(step.getName()));
+        }
+        return found;
+    }
+
+    private static void collectAll(CapabilitySpec spec, Capability capability,
+            List<OperationStepScriptSpec> found) {
         if (capability != null && capability.getAggregates() != null) {
             for (Aggregate aggregate : capability.getAggregates()) {
                 for (AggregateFlow flow : aggregate.getFlows()) {
@@ -180,7 +193,7 @@ public final class ScriptRuntimes {
             }
         }
         if (spec == null || spec.getExposes() == null) {
-            return found;
+            return;
         }
         for (ServerSpec server : spec.getExposes()) {
             if (server instanceof McpServerSpec mcp) {
@@ -198,7 +211,6 @@ public final class ScriptRuntimes {
                 }
             }
         }
-        return found;
     }
 
     private static void collect(Map<String, OperationStepSpec> steps,

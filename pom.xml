@@ -631,8 +631,12 @@
 
                 <plugin>
                     <!--
-                        Applied by the ikanos-durable-* engine modules only. Their compile
-                        and runtime classpath may hold nothing but other ikanos-durable-*
+                        Applied by the ikanos-durable-* engine modules and the GraalVM script
+                        modules, each with an execution of its own; a module that declares the
+                        plugin inherits both, so each kind switches the other's off with
+                        <phase>none</phase>.
+                        durable-modules-jdk-only: the compile and runtime classpath of an
+                        ikanos-durable-* module may hold nothing but other ikanos-durable-*
                         modules, so the engine stays JDK-only and free of Ikanos concepts.
                         Test-scoped libraries (JUnit, AssertJ) are allowed.
                     -->
@@ -667,9 +671,8 @@
                                 Keeps the GraalVM scripting modules on the community edition
                                 (#748): truffle-enterprise is an Oracle GraalVM part, under the
                                 GraalVM Free Terms and Conditions rather than an open source
-                                license. The ikanos-script-graalvm, -js and -python modules
-                                declare this plugin, and switch off the execution above, which
-                                is for the ikanos-durable-* modules.
+                                license. Runs in the ikanos-script-graalvm, -js and -python
+                                modules; the ikanos-durable-* modules switch it off.
                             -->
                             <id>graalvm-community-edition</id>
                             <goals>
