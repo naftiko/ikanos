@@ -155,6 +155,14 @@ public final class InputRounds {
                 }
                 asked.put(ASKED_AT, clock.millis());
                 return asked;
+            } catch (RuntimeException e) {
+                // A step may wrap it, such as a consumed MCP call's IllegalStateException
+                TokenUnavailableException unavailable = TokenUnavailableException.find(e);
+                if (unavailable != null) {
+                    throw new ActionFailedException(new Failure(
+                            TokenUnavailableException.FAILURE_CLASS, unavailable.toRecord()), e);
+                }
+                throw e;
             }
         };
     }
