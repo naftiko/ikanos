@@ -321,4 +321,17 @@ class ConsumedOAuth2ChecksTest {
         withSecret.setClientSecret("{{SECRET}}");
         assertTrue(ConsumedOAuth2Checks.unsupported(HTTP, withSecret).contains("sends no"));
     }
+
+    @Test
+    void unsupportedShouldRefuseARefreshTokenThatIsNotExactlyOneBindsReference() {
+        ConsumedOAuth2AuthenticationSpec literal = refresh("clientSecretBasic");
+        literal.setRefreshToken("rt-literal");
+        assertTrue(ConsumedOAuth2Checks.unsupported(HTTP, literal)
+                .contains("exactly one binds reference"));
+        assertFalse(ConsumedOAuth2Checks.unsupported(HTTP, literal).contains("rt-literal"));
+
+        ConsumedOAuth2AuthenticationSpec wrapped = refresh("clientSecretBasic");
+        wrapped.setRefreshToken("Bearer {{REFRESH}}");
+        assertTrue(ConsumedOAuth2Checks.unsupported(HTTP, wrapped) != null);
+    }
 }
