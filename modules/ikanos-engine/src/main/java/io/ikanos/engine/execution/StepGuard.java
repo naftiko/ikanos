@@ -214,9 +214,12 @@ public final class StepGuard {
     /**
      * Counts the work of an evaluation and stops it past the limit: one for each sub-expression
      * evaluated, each iteration of a macro included, plus the length of each list that an
-     * {@code in} or {@code +} walks in one step, and the shorter length of the two lists that
-     * {@code ==} or {@code !=} compares. Reading a field of a map walks nothing, and a macro's
-     * iterations already count, so neither is charged more.
+     * {@code in} or {@code +} walks in one step, the shorter length of the two lists that
+     * {@code ==} or {@code !=} compares, and the length of each string that {@code +},
+     * {@code ==}, {@code !=}, {@code contains}, {@code startsWith}, {@code endsWith} or
+     * {@code matches} reads (one item per 256 characters, one per 16 for the string a pattern
+     * is matched against). Reading a field of a map walks nothing, and a macro's iterations
+     * already count, so neither is charged more.
      */
     private static final class Budget implements CelEvaluationListener {
         private final String label;
@@ -250,8 +253,8 @@ public final class StepGuard {
             if (walk == null) {
                 return 0;
             }
-            long size = sizeOf(result);
-            if (walk.alone()) {
+            long size = sizeOf(result, walk.heavy());
+            if (walk.alone() || walk.heavy()) {
                 return size;
             }
             if (walk.left()) {
@@ -263,9 +266,25 @@ public final class StepGuard {
         }
     }
 
-    /** The number of items of a list, or 0 for any other value. */
-    static long sizeOf(Object value) {
-        return value instanceof java.util.Collection<?> items ? items.size() : 0;
+    /** Characters of a string that cost one item, so reading a long string once stays cheap. */
+    static final int CHARS_PER_ITEM = 256;
+    /** Characters of a string a regular expression is matched against that cost one item. */
+    static final int MATCHED_CHARS_PER_ITEM = 16;
+
+    /**
+     * The items a value costs to walk: the length of a list, or the length of a string in
+     * units of {@link #CHARS_PER_ITEM} ({@link #MATCHED_CHARS_PER_ITEM} when {@code heavy}),
+     * rounded up; 0 for any other value.
+     */
+    static long sizeOf(Object value, boolean heavy) {
+        if (value instanceof java.util.Collection<?> items) {
+            return items.size();
+        }
+        if (value instanceof String text) {
+            long unit = heavy ? MATCHED_CHARS_PER_ITEM : CHARS_PER_ITEM;
+            return (text.length() + unit - 1) / unit;
+        }
+        return 0;
     }
 
     /** Stops an evaluation past its budget, carrying the failure to report. */
