@@ -27,13 +27,12 @@ import java.io.ByteArrayOutputStream;
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.util.concurrent.atomic.AtomicReference;
-import org.junit.jupiter.params.ParameterizedTest;
-import org.junit.jupiter.params.provider.ValueSource;
+import org.junit.jupiter.api.Test;
 
 /**
  * {@code ikanos serve} of a stdio MCP server exits when its standard input is closed, as MCP
- * 2026-07-28 asks of a stdio server, once the requests it read are answered: on the default
- * server and on the Restlet one (#838).
+ * 2026-07-28 asks of a stdio server, once the requests it read are answered, unless it serves
+ * beside another adapter.
  */
 class CapabilityRuntimeStdioTest {
 
@@ -93,16 +92,15 @@ class CapabilityRuntimeStdioTest {
      * Beside an HTTP adapter, the end of stdin, which a process started without one reads at once,
      * ends only the stdio transport: the runtime keeps running and the REST adapter keeps serving.
      */
-    @ParameterizedTest
-    @ValueSource(booleans = {false, true})
-    void runUntilShutdownShouldKeepServingHttpWhenStdinClosesBesideARestAdapter(
-            boolean onRestlet) throws Exception {
+    @Test
+    void runUntilShutdownShouldKeepServingHttpWhenStdinClosesBesideARestAdapter()
+            throws Exception {
         int port;
         try (java.net.ServerSocket socket = new java.net.ServerSocket(0)) {
             port = socket.getLocalPort();
         }
         Capability capability = build(STDIO_BESIDE_REST.formatted(
-                VersionHelper.getSchemaVersion(), port), onRestlet);
+                VersionHelper.getSchemaVersion(), port));
         McpServerAdapter adapter = capability.getServerAdapters().stream()
                 .filter(McpServerAdapter.class::isInstance).map(McpServerAdapter.class::cast)
                 .findFirst().orElseThrow();
@@ -148,11 +146,10 @@ class CapabilityRuntimeStdioTest {
         }
     }
 
-    @ParameterizedTest
-    @ValueSource(booleans = {false, true})
-    void runUntilShutdownShouldEndWhenStdinClosesAfterAnsweringItsRequests(boolean onRestlet)
+    @Test
+    void runUntilShutdownShouldEndWhenStdinClosesAfterAnsweringItsRequests()
             throws Exception {
-        Capability capability = build(onRestlet);
+        Capability capability = build(CAPABILITY.formatted(VersionHelper.getSchemaVersion()));
         McpServerAdapter adapter = (McpServerAdapter) capability.getServerAdapters().getFirst();
         String request = "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/list\",\"params\":"
                 + "{\"_meta\":{\"io.modelcontextprotocol/protocolVersion\":\"2026-07-28\","
@@ -183,27 +180,7 @@ class CapabilityRuntimeStdioTest {
                 "the piped request must be answered first: " + output);
     }
 
-    private static Capability build(boolean onRestlet) throws Exception {
-        return build(CAPABILITY.formatted(VersionHelper.getSchemaVersion()), onRestlet);
-    }
-
-    private static Capability build(String yaml, boolean onRestlet) throws Exception {
-        IkanosSpec spec = IkanosMappers.lenientYaml().readValue(yaml, IkanosSpec.class);
-        String previous = System.getProperty(McpServerAdapter.SERVER_PROPERTY);
-        try {
-            if (onRestlet) {
-                System.setProperty(McpServerAdapter.SERVER_PROPERTY,
-                        McpServerAdapter.RESTLET_SERVER);
-            } else {
-                System.clearProperty(McpServerAdapter.SERVER_PROPERTY);
-            }
-            return new Capability(spec);
-        } finally {
-            if (previous == null) {
-                System.clearProperty(McpServerAdapter.SERVER_PROPERTY);
-            } else {
-                System.setProperty(McpServerAdapter.SERVER_PROPERTY, previous);
-            }
-        }
+    private static Capability build(String yaml) throws Exception {
+        return new Capability(IkanosMappers.lenientYaml().readValue(yaml, IkanosSpec.class));
     }
 }

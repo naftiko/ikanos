@@ -23,7 +23,6 @@ import io.ikanos.spec.exposes.mcp.McpServerSpec;
 import io.ikanos.spec.util.IkanosMappers;
 import java.nio.file.Files;
 import java.nio.file.Path;
-import java.io.File;
 import java.net.ServerSocket;
 import java.net.URI;
 import java.net.http.HttpClient;
@@ -37,10 +36,9 @@ import tools.jackson.databind.ObjectMapper;
 import tools.jackson.databind.node.ObjectNode;
 
 /**
- * The Restlet MCP server ({@link RestletMcpServer}, #838) against the default one: the same
- * capability runs on both, over HTTP, and the tools they list and the results of their calls
- * must match. The {@code _meta} of results is left out, as Restlet merges it where the default
- * server replaces it, a wire change #838 accepts.
+ * The Restlet MCP server ({@link RestletMcpServer}, #838) over HTTP: the tools it lists, the
+ * results of its calls, and its skills, resources, prompts and views. The {@code _meta} of results
+ * is left out of the helpers' answers.
  */
 class RestletMcpServerIntegrationTest {
 
@@ -59,23 +57,18 @@ class RestletMcpServerIntegrationTest {
     private static final String TAGGED = "src/test/resources/mcp/mcp-tool-catalog-capability.yaml";
 
     private static McpServerAdapter restlet;
-    private static McpServerAdapter standard;
     private static HttpClient client;
 
     @BeforeAll
-    static void startBoth() throws Exception {
+    static void startServer() throws Exception {
         client = HttpClient.newHttpClient();
-        standard = start(false);
-        restlet = start(true);
+        restlet = start();
     }
 
     @AfterAll
-    static void stopBoth() throws Exception {
+    static void stopServer() throws Exception {
         if (restlet != null) {
             restlet.stop();
-        }
-        if (standard != null) {
-            standard.stop();
         }
         client.close();
     }
@@ -93,33 +86,35 @@ class RestletMcpServerIntegrationTest {
     }
 
     @Test
-    void toolsListShouldMatchTheDefaultServer() throws Exception {
-        assertEquals(tools(standard), tools(restlet));
+    void toolsListShouldListTheDeclaredTools() throws Exception {
+        String listed = tools(restlet).toString();
+
+        assertTrue(listed.contains("\"name\":\"hello\""), "tools: " + listed);
+        assertTrue(listed.contains("\"name\":\"echo-owner\""), "tools: " + listed);
     }
 
     @Test
-    void toolsCallShouldMatchTheDefaultServerForAFlowTool() throws Exception {
+    void toolsCallShouldAnswerAFlowTool() throws Exception {
         ObjectNode arguments = JSON.createObjectNode().put("name", "Ada");
 
         JsonNode result = call(restlet, "hello", arguments);
 
         assertFalse(result.path("isError").asBoolean(), "tool call failed: " + result);
-        assertEquals(call(standard, "hello", arguments), result);
+        assertFalse(result.isEmpty(), "empty result: " + result);
     }
 
     @Test
-    void toolsCallShouldMatchTheDefaultServerForAnInlineTool() throws Exception {
+    void toolsCallShouldAnswerAnInlineTool() throws Exception {
         ObjectNode arguments = JSON.createObjectNode().put("owner", "naftiko");
 
-        assertEquals(call(standard, "echo-owner", arguments), call(restlet, "echo-owner",
-                arguments));
+        JsonNode result = call(restlet, "echo-owner", arguments);
+
+        assertFalse(result.isEmpty(), "empty result: " + result);
     }
 
     /**
      * Arguments that break the tool's {@code inputSchema} are a tool error the model can act on,
-     * as MCP asks since {@code 2025-11-25}, on both servers: the SDK checks them before the call
-     * on Restlet's, Ikanos's handler on the default one. Only the message differs (the SDK's
-     * {@code Invalid arguments: ...} against {@code Invalid arguments for <tool>: ...}).
+     * as MCP asks since {@code 2025-11-25}: the SDK checks them before the call.
      */
     @Test
     void toolsCallShouldAnswerAToolErrorWhenArgumentsBreakTheInputSchema() throws Exception {
@@ -127,63 +122,51 @@ class RestletMcpServerIntegrationTest {
         arguments.putArray("name").add("a").add("b");
 
         JsonNode result = call(restlet, "hello", arguments);
-        JsonNode standardResult = call(standard, "hello", arguments);
 
         assertTrue(result.path("isError").asBoolean(), "expected a tool error: " + result);
         assertTrue(result.path("content").toString().contains("/name"),
                 "the error names the input: " + result);
-        assertEquals(standardResult.path("isError"), result.path("isError"),
-                "the default server answers a tool error too: " + standardResult);
     }
 
     /**
      * A tool with an {@code outputSchema} whose upstream answers 2xx with no body is a tool error
-     * on both servers (MCP 2026-07-28, {@code server/tools}), not the SDK's {@code -32603} from its
-     * output check.
+     * (MCP 2026-07-28, {@code server/tools}), not the SDK's {@code -32603} from its output check.
      */
     @Test
-    void toolsCallShouldMatchTheDefaultServerWhenAToolWithAnOutputSchemaGetsNoBody()
+    void toolsCallShouldAnswerAToolErrorWhenAToolWithAnOutputSchemaGetsNoBody()
             throws Exception {
         org.restlet.Component upstream = noContentUpstream();
         upstream.start();
         int upstreamPort = upstream.getServers().getFirst().getEphemeralPort();
-        McpServerAdapter onRestlet = start(IkanosMappers.lenientYaml()
-                .readValue(outputSchemaCapability(upstreamPort), IkanosSpec.class), true);
-        McpServerAdapter onStandard = start(IkanosMappers.lenientYaml()
-                .readValue(outputSchemaCapability(upstreamPort), IkanosSpec.class), false);
+        McpServerAdapter adapter = startText(outputSchemaCapability(upstreamPort));
         try {
             ObjectNode arguments = JSON.createObjectNode().put("id", "42");
 
-            JsonNode result = call(onRestlet, "get-item", arguments);
+            JsonNode result = call(adapter, "get-item", arguments);
 
             assertTrue(result.path("isError").asBoolean(), "expected a tool error: " + result);
-            assertEquals(call(onStandard, "get-item", arguments), result);
         } finally {
-            onRestlet.stop();
-            onStandard.stop();
+            adapter.stop();
             upstream.stop();
         }
     }
 
-    /** A request without {@code clientCapabilities} in {@code _meta} gets -32602 and 400 here. */
+    /** A request without {@code clientCapabilities} in {@code _meta} gets -32602 and 400. */
     @Test
-    void requestsShouldNeedClientCapabilitiesOnTheRestletServerOnly() throws Exception {
+    void requestsShouldNeedClientCapabilities() throws Exception {
         ObjectNode meta = JSON.createObjectNode().put("io.modelcontextprotocol/protocolVersion",
                 VERSION);
 
         HttpResponse<String> response = post(restlet, "", "tools/list", meta, null,
                 "application/json, text/event-stream");
-        HttpResponse<String> standardResponse = post(standard, "", "tools/list", meta.deepCopy(),
-                null, "application/json, text/event-stream");
 
         assertEquals(400, response.statusCode(), response.body());
         assertEquals(-32602, JSON.readTree(response.body()).path("error").path("code").asInt());
-        assertEquals(200, standardResponse.statusCode(), standardResponse.body());
     }
 
     /** {@code Accept} must list both {@code application/json} and {@code text/event-stream}. */
     @Test
-    void requestsShouldNeedBothMediaTypesInAcceptOnTheRestletServer() throws Exception {
+    void requestsShouldNeedBothMediaTypesInAccept() throws Exception {
         HttpResponse<String> response = post(restlet, "", "tools/list", clientMeta(), null,
                 "application/json");
 
@@ -192,7 +175,7 @@ class RestletMcpServerIntegrationTest {
 
     /** An unsupported version gets -32022, whose {@code data.supported} lists the legacy one. */
     @Test
-    void anUnsupportedVersionShouldListTheLegacyVersionOnTheRestletServer() throws Exception {
+    void anUnsupportedVersionShouldListTheLegacyVersion() throws Exception {
         ObjectNode meta = clientMeta().put("io.modelcontextprotocol/protocolVersion",
                 "1999-01-01");
 
@@ -214,212 +197,6 @@ class RestletMcpServerIntegrationTest {
         assertEquals("private", result.path("cacheScope").asString(), "result: " + result);
     }
 
-    @Test
-    void toolsCallShouldAnswerInvalidRequestForAnUnknownToolSearchMode() throws Exception {
-        ObjectNode params = JSON.createObjectNode().put("name", "hello");
-        params.putObject("arguments").put("name", "Ada");
-
-        JsonNode error = send(restlet, "?toolSearch=bogus", "tools/call", params, "hello")
-                .path("error");
-
-        assertEquals(-32600, error.path("code").asInt(), "error: " + error);
-        assertEquals(send(standard, "?toolSearch=bogus", "tools/call", params.deepCopy(),
-                "hello").path("error").path("code").asInt(), error.path("code").asInt());
-    }
-
-    @Test
-    void toolsListShouldMatchTheDefaultServerForATagFilter() throws Exception {
-        McpServerAdapter tagged = start(TAGGED, true);
-        McpServerAdapter taggedStandard = start(TAGGED, false);
-        try {
-            JsonNode listed = send(tagged, "?tags=billing", "tools/list",
-                    JSON.createObjectNode(), null).path("result").path("tools");
-
-            assertFalse(listed.isEmpty(), "no billing tool listed");
-            assertTrue(listed.size() < tools(tagged).size(), "the tag filter must narrow the list");
-            assertEquals(send(taggedStandard, "?tags=billing", "tools/list",
-                    JSON.createObjectNode(), null).path("result").path("tools"), listed);
-        } finally {
-            tagged.stop();
-            taggedStandard.stop();
-        }
-    }
-
-    @Test
-    void toolsListShouldMatchTheDefaultServerForAToolWithATitle() throws Exception {
-        McpServerAdapter titled = start(TITLED, true);
-        McpServerAdapter titledStandard = start(TITLED, false);
-        try {
-            JsonNode listed = tools(titled);
-
-            assertTrue(listed.toString().contains("\"title\":\"Read Data\""),
-                    "the tool's title is listed: " + listed);
-            assertEquals(tools(titledStandard), listed);
-        } finally {
-            titled.stop();
-            titledStandard.stop();
-        }
-    }
-
-    @Test
-    void toolsListShouldAnswerInvalidRequestForAnUnknownToolSearchMode() throws Exception {
-        JsonNode error = send(restlet, "?toolSearch=bogus", "tools/list",
-                JSON.createObjectNode(), null).path("error");
-
-        assertEquals(-32600, error.path("code").asInt(), "error: " + error);
-    }
-
-    @Test
-    void skillsListShouldMatchTheDefaultServer() throws Exception {
-        McpServerAdapter onRestlet = startText(skills(), true);
-        McpServerAdapter onDefault = startText(skills(), false);
-        try {
-            JsonNode result = result(onRestlet, "skills/list", JSON.createObjectNode(), null);
-
-            assertFalse(result.path("skills").isEmpty(), "skills: " + result);
-            assertTrue(result.has("ttlMs") && result.has("cacheScope"), "hints: " + result);
-            assertEquals(result(onDefault, "skills/list", JSON.createObjectNode(), null), result);
-        } finally {
-            onRestlet.stop();
-            onDefault.stop();
-        }
-    }
-
-    @Test
-    void skillsGetAndDirectoryReadShouldMatchTheDefaultServer() throws Exception {
-        McpServerAdapter onRestlet = startText(skills(), true);
-        McpServerAdapter onDefault = startText(skills(), false);
-        try {
-            for (String method : new String[] {"skills/get", "resources/directory/read"}) {
-                for (String uri : new String[] {FLEET_OPS + "/SKILL.md", FLEET_OPS,
-                        FLEET_OPS + "/templates", "skill://nothing", "skill://fleet-ops/../x"}) {
-                    ObjectNode params = JSON.createObjectNode().put("uri", uri);
-
-                    JsonNode result = result(onRestlet, method, params.deepCopy(), null);
-
-                    assertEquals(result(onDefault, method, params, null), result,
-                            method + " " + uri);
-                }
-            }
-        } finally {
-            onRestlet.stop();
-            onDefault.stop();
-        }
-    }
-
-    /** Files at every depth: the one directory deep, the nested ones, and the SKILL.md. */
-    @Test
-    void resourcesReadShouldMatchTheDefaultServerForTheFilesOfASkill() throws Exception {
-        McpServerAdapter onRestlet = startText(skills(), true);
-        McpServerAdapter onDefault = startText(skills(), false);
-        try {
-            for (String file : new String[] {"SKILL.md", "lookup-fallback.md",
-                    "templates/ship-report.md", "templates/regional/eu.md"}) {
-                String uri = FLEET_OPS + "/" + file;
-                ObjectNode params = JSON.createObjectNode().put("uri", uri);
-
-                JsonNode result = result(onRestlet, "resources/read", params.deepCopy(), uri);
-
-                assertFalse(result.path("contents").isEmpty(), file + ": " + result);
-                assertEquals(result(onDefault, "resources/read", params, uri), result, file);
-            }
-        } finally {
-            onRestlet.stop();
-            onDefault.stop();
-        }
-    }
-
-    /** Unknown skill URIs a template matches get the default server's error; the rest, Restlet's. */
-    @Test
-    void resourcesReadOfUnknownSkillFilesShouldMatchTheDefaultServerWhereATemplateMatches()
-            throws Exception {
-        McpServerAdapter onRestlet = startText(skills(), true);
-        McpServerAdapter onDefault = startText(skills(), false);
-        try {
-            for (String uri : new String[] {FLEET_OPS + "/missing.md", "skill://nothing/SKILL.md",
-                    "skill://fleet-ops/../SKILL.md", FLEET_OPS + "/templates/missing.md"}) {
-                ObjectNode params = JSON.createObjectNode().put("uri", uri);
-
-                JsonNode error = result(onRestlet, "resources/read", params.deepCopy(), uri);
-
-                assertTrue(error.has("code"), uri + ": " + error);
-                assertEquals(result(onDefault, "resources/read", params, uri), error, uri);
-            }
-        } finally {
-            onRestlet.stop();
-            onDefault.stop();
-        }
-    }
-
-    @Test
-    void resourcesListShouldMatchTheDefaultServerWithSkills() throws Exception {
-        McpServerAdapter onRestlet = startText(skills(), true);
-        McpServerAdapter onDefault = startText(skills(), false);
-        try {
-            JsonNode listed = result(onRestlet, "resources/list", JSON.createObjectNode(), null);
-
-            assertTrue(listed.toString().contains(FLEET_OPS + "/SKILL.md"), "listed: " + listed);
-            assertEquals(result(onDefault, "resources/list", JSON.createObjectNode(), null),
-                    listed);
-        } finally {
-            onRestlet.stop();
-            onDefault.stop();
-        }
-    }
-
-    @Test
-    void serverDiscoverShouldAdvertiseTheSkillsExtensionAndTheirInstructions() throws Exception {
-        McpServerAdapter onRestlet = startText(skills(), true);
-        McpServerAdapter onDefault = startText(skills(), false);
-        try {
-            JsonNode result = result(onRestlet, "server/discover", JSON.createObjectNode(), null);
-
-            assertTrue(result.path("capabilities").path("extensions")
-                    .path("io.modelcontextprotocol/skills").path("directoryRead").asBoolean(),
-                    "extensions: " + result);
-            assertTrue(result.path("capabilities").has("resources"), "resources: " + result);
-            assertTrue(result.path("instructions").asString().contains(FLEET_OPS + "/SKILL.md"),
-                    "instructions: " + result);
-            assertEquals(result(onDefault, "server/discover", JSON.createObjectNode(), null)
-                    .path("instructions"), result.path("instructions"));
-        } finally {
-            onRestlet.stop();
-            onDefault.stop();
-        }
-    }
-
-    /** The templates that let Restlet resolve a skill's files; Restlet matches one segment each. */
-    @Test
-    void resourcesTemplatesListShouldAddOneTemplateForEachDepthOfSkillFile() throws Exception {
-        McpServerAdapter onRestlet = startText(skills(), true);
-        try {
-            JsonNode templates = result(onRestlet, "resources/templates/list",
-                    JSON.createObjectNode(), null).path("resourceTemplates");
-
-            assertEquals(java.util.List.of("skill://{p1}/{p2}", "skill://{p1}/{p2}/{p3}",
-                    "skill://{p1}/{p2}/{p3}/{p4}"),
-                    templates.valueStream().map(t -> t.path("uriTemplate").asString()).toList());
-        } finally {
-            onRestlet.stop();
-        }
-    }
-
-    /** TODO(Restlet M4, #1269): replaced by {@code setResourceSubscriptions(false)}. */
-    @Test
-    void serverDiscoverShouldNotAdvertiseResourceSubscriptions() throws Exception {
-        McpServerAdapter onRestlet = start(RESOURCES, true);
-        try {
-            JsonNode capabilities = result(onRestlet, "server/discover", JSON.createObjectNode(),
-                    null).path("capabilities");
-
-            assertTrue(capabilities.has("resources"), "capabilities: " + capabilities);
-            assertFalse(capabilities.path("resources").has("subscribe"),
-                    "capabilities: " + capabilities);
-        } finally {
-            onRestlet.stop();
-        }
-    }
-
     /**
      * A {@code subscriptions/listen} asking for resource updates and list changes gets an
      * acknowledgment without {@code resourceSubscriptions}, {@code toolsListChanged},
@@ -429,7 +206,7 @@ class RestletMcpServerIntegrationTest {
      */
     @Test
     void subscriptionsListenShouldNotAcknowledgeWhatIkanosNeverSends() throws Exception {
-        McpServerAdapter onRestlet = start(RESOURCES, true);
+        McpServerAdapter adapter = start(RESOURCES);
         try {
             ObjectNode notifications = JSON.createObjectNode();
             notifications.putArray("resourceSubscriptions")
@@ -438,7 +215,7 @@ class RestletMcpServerIntegrationTest {
             notifications.put("resourcesListChanged", true);
             notifications.put("promptsListChanged", true);
 
-            JsonNode honoured = acknowledged(onRestlet, notifications).path("params")
+            JsonNode honoured = acknowledged(adapter, notifications).path("params")
                     .path("notifications");
 
             for (String field : new String[] {"resourceSubscriptions", "toolsListChanged",
@@ -446,30 +223,13 @@ class RestletMcpServerIntegrationTest {
                 assertFalse(honoured.has(field), field + " honoured: " + honoured);
             }
         } finally {
-            onRestlet.stop();
-        }
-    }
-
-    /** Both servers advertise the same capabilities for the same capability. */
-    @Test
-    void serverDiscoverShouldAdvertiseTheCapabilitiesOfTheDefaultServer() throws Exception {
-        McpServerAdapter onRestlet = start(RESOURCES, true);
-        McpServerAdapter onDefault = start(RESOURCES, false);
-        try {
-            JsonNode capabilities = result(onRestlet, "server/discover",
-                    JSON.createObjectNode(), null).path("capabilities");
-
-            assertEquals(result(onDefault, "server/discover", JSON.createObjectNode(), null)
-                    .path("capabilities"), capabilities);
-        } finally {
-            onRestlet.stop();
-            onDefault.stop();
+            adapter.stop();
         }
     }
 
     /**
-     * Two resources with the same URI, or the same template, start on this server as on the
-     * default one, which serves the first declared: Restlet refuses a duplicate at start.
+     * Two resources with the same URI, or the same template, start, and the first declared is
+     * served: Restlet refuses a duplicate at start, so only the first is registered.
      */
     @Test
     void startShouldKeepTheFirstOfTwoResourcesWithTheSameUri() throws Exception {
@@ -492,12 +252,11 @@ class RestletMcpServerIntegrationTest {
                           datasource_id: '{{userId}}'
                     prompts:
                 """);
-        McpServerAdapter onRestlet = startText(yaml, true);
-        McpServerAdapter onDefault = startText(yaml, false);
+        McpServerAdapter adapter = startText(yaml);
         try {
-            JsonNode templates = result(onRestlet, "resources/templates/list",
+            JsonNode templates = result(adapter, "resources/templates/list",
                     JSON.createObjectNode(), null).path("resourceTemplates");
-            JsonNode resources = result(onRestlet, "resources/list", JSON.createObjectNode(),
+            JsonNode resources = result(adapter, "resources/list", JSON.createObjectNode(),
                     null).path("resources");
 
             assertEquals(1, templates.size(), "templates: " + templates);
@@ -505,8 +264,7 @@ class RestletMcpServerIntegrationTest {
             assertEquals(1, resources.size(), "resources: " + resources);
             assertEquals("application/json", resources.get(0).path("mimeType").asString());
         } finally {
-            onRestlet.stop();
-            onDefault.stop();
+            adapter.stop();
         }
     }
 
@@ -543,276 +301,6 @@ class RestletMcpServerIntegrationTest {
         }
     }
 
-    @Test
-    void resourcesListShouldMatchTheDefaultServer() throws Exception {
-        assertListingsMatch(RESOURCES, "resources/list");
-    }
-
-    @Test
-    void resourcesTemplatesListShouldMatchTheDefaultServer() throws Exception {
-        assertListingsMatch(RESOURCES, "resources/templates/list");
-    }
-
-    @Test
-    void promptsListShouldMatchTheDefaultServer() throws Exception {
-        assertListingsMatch(RESOURCES, "prompts/list");
-    }
-
-    /** The adapter's ttlMs and cacheScope, which CacheDataAppender writes on every listing. */
-    @Test
-    void toolsListShouldCarryTheAdapterCacheHintsOfTheDefaultServer() throws Exception {
-        assertListingsMatch(RESOURCES, "tools/list");
-    }
-
-    /**
-     * Restlet keeps a filtered {@code tools/list} private, and the tag filter is always there, so
-     * a public adapter's tool list is private on this server: the safer answer, as the list
-     * depends on the URL. Its {@code server/discover} stays public, as on the default server.
-     */
-    @Test
-    void toolsListShouldStayPrivateOnAPublicAdapter() throws Exception {
-        String yaml = Files.readString(Path.of(CAPABILITY)).replace("    namespace: untyped-mcp\n",
-                "    namespace: untyped-mcp\n    ttlMs: 60000\n    cacheScope: public\n");
-        McpServerAdapter onRestlet = startText(yaml, true);
-        McpServerAdapter onDefault = startText(yaml, false);
-        try {
-            JsonNode tools = result(onRestlet, "tools/list", JSON.createObjectNode(), null);
-            JsonNode discover = result(onRestlet, "server/discover", JSON.createObjectNode(),
-                    null);
-
-            assertEquals("public", result(onDefault, "tools/list", JSON.createObjectNode(), null)
-                    .path("cacheScope").asString());
-            assertEquals("private", tools.path("cacheScope").asString(), "tools/list: " + tools);
-            assertEquals(60000, tools.path("ttlMs").asInt());
-            assertEquals("public", discover.path("cacheScope").asString(),
-                    "server/discover: " + discover);
-        } finally {
-            onRestlet.stop();
-            onDefault.stop();
-        }
-    }
-
-    @Test
-    void promptsGetShouldMatchTheDefaultServer() throws Exception {
-        McpServerAdapter onRestlet = start(RESOURCES, true);
-        McpServerAdapter onDefault = start(RESOURCES, false);
-        try {
-            ObjectNode params = JSON.createObjectNode().put("name", "participant-outreach");
-            params.putObject("arguments").put("participant_name", "Ada")
-                    .put("product_name", "Ikanos");
-
-            JsonNode result = result(onRestlet, "prompts/get", params.deepCopy(),
-                    "participant-outreach");
-
-            assertTrue(result.toString().contains("Ada"), "rendered prompt: " + result);
-            assertEquals(result(onDefault, "prompts/get", params, "participant-outreach"),
-                    result);
-        } finally {
-            onRestlet.stop();
-            onDefault.stop();
-        }
-    }
-
-    @Test
-    void resourcesReadShouldMatchTheDefaultServerForAStaticView() throws Exception {
-        McpServerAdapter onRestlet = startText(views(), true);
-        McpServerAdapter onDefault = startText(views(), false);
-        try {
-            ObjectNode params = JSON.createObjectNode().put("uri", VIEW);
-
-            JsonNode result = result(onRestlet, "resources/read", params.deepCopy(), VIEW);
-
-            assertFalse(result.path("contents").isEmpty(), "contents: " + result);
-            assertEquals(result(onDefault, "resources/read", params, VIEW), result);
-        } finally {
-            onRestlet.stop();
-            onDefault.stop();
-        }
-    }
-
-    /**
-     * Restlet resolves a URI against the templates registered at startup, then the handler
-     * re-matches it: the two matchers must agree, or the read is Restlet's not-found where the
-     * default server serves it. The upstream of the fixture is not running, so the answer is the
-     * same upstream failure code on both servers, and never a not-found.
-     */
-    @Test
-    void resourcesReadShouldMatchTheDefaultServerForATemplatedResource() throws Exception {
-        McpServerAdapter onRestlet = start(RESOURCES, true);
-        McpServerAdapter onDefault = start(RESOURCES, false);
-        try {
-            String uri = "data://users/42/profile";
-            ObjectNode params = JSON.createObjectNode().put("uri", uri);
-
-            JsonNode result = result(onRestlet, "resources/read", params.deepCopy(), uri);
-
-            assertFalse(result.toString().toLowerCase().contains("not found"),
-                    "the template was not matched: " + result);
-            // Each failure carries its own reference: the code is what both servers share
-            assertEquals(result(onDefault, "resources/read", params, uri).path("code"),
-                    result.path("code"));
-        } finally {
-            onRestlet.stop();
-            onDefault.stop();
-        }
-    }
-
-    @Test
-    void resourcesReadShouldMatchTheDefaultServerForAnUnknownUri() throws Exception {
-        McpServerAdapter onRestlet = start(RESOURCES, true);
-        McpServerAdapter onDefault = start(RESOURCES, false);
-        try {
-            String uri = "data://nothing/here";
-            ObjectNode params = JSON.createObjectNode().put("uri", uri);
-
-            JsonNode result = result(onRestlet, "resources/read", params.deepCopy(), uri);
-
-            assertTrue(result.has("code"), "an error was expected: " + result);
-            assertEquals(result(onDefault, "resources/read", params, uri).path("code"),
-                    result.path("code"));
-        } finally {
-            onRestlet.stop();
-            onDefault.stop();
-        }
-    }
-
-    @Test
-    void promptsGetShouldMatchTheDefaultServerForAnUnknownPrompt() throws Exception {
-        McpServerAdapter onRestlet = start(RESOURCES, true);
-        McpServerAdapter onDefault = start(RESOURCES, false);
-        try {
-            ObjectNode params = JSON.createObjectNode().put("name", "no-such-prompt");
-
-            JsonNode result = result(onRestlet, "prompts/get", params.deepCopy(),
-                    "no-such-prompt");
-
-            assertTrue(result.has("code"), "an error was expected: " + result);
-            assertEquals(result(onDefault, "prompts/get", params, "no-such-prompt").path("code"),
-                    result.path("code"));
-        } finally {
-            onRestlet.stop();
-            onDefault.stop();
-        }
-    }
-
-    /**
-     * An app-only tool is listed only to a client that declares the MCP Apps extension, on both
-     * servers: a client that renders no views would show it to its model.
-     */
-    @Test
-    void toolsListShouldKeepAnAppOnlyToolFromAClientThatRendersNoViews() throws Exception {
-        McpServerAdapter onRestlet = startText(views(), true);
-        McpServerAdapter onDefault = startText(views(), false);
-        try {
-            ObjectNode viewClient = JSON.createObjectNode();
-            viewClient.putObject("_meta").putObject("io.modelcontextprotocol/clientCapabilities")
-                    .putObject("extensions").putObject("io.modelcontextprotocol/ui")
-                    .putArray("mimeTypes").add("text/html;profile=mcp-app");
-
-            JsonNode plain = tools(onRestlet);
-            JsonNode withViews = send(onRestlet, "tools/list", viewClient.deepCopy(), null)
-                    .path("result").path("tools");
-
-            assertEquals(tools(onDefault), plain);
-            assertEquals(send(onDefault, "tools/list", viewClient, null).path("result")
-                    .path("tools"), withViews);
-            assertEquals(withViews.size() - 1, plain.size(),
-                    "the app-only tool is kept from a client that renders no views: " + plain);
-        } finally {
-            onRestlet.stop();
-            onDefault.stop();
-        }
-    }
-
-    @Test
-    void serverDiscoverShouldAdvertiseTheAppsExtensionForAToolWithAView() throws Exception {
-        McpServerAdapter onRestlet = startText(views(), true);
-        try {
-            JsonNode extensions = send(onRestlet, "server/discover", JSON.createObjectNode(),
-                    null).path("result").path("capabilities").path("extensions");
-
-            assertTrue(extensions.has("io.modelcontextprotocol/ui"), "extensions: " + extensions);
-        } finally {
-            onRestlet.stop();
-        }
-    }
-
-    /** The same listing, without {@code _meta}, from both servers for one capability. */
-    private static void assertListingsMatch(String capability, String method) throws Exception {
-        McpServerAdapter onRestlet = start(capability, true);
-        McpServerAdapter onDefault = start(capability, false);
-        try {
-            JsonNode listed = result(onRestlet, method, JSON.createObjectNode(), null);
-
-            assertTrue(listed.has("ttlMs") && listed.has("cacheScope"), "hints: " + listed);
-            assertEquals(result(onDefault, method, JSON.createObjectNode(), null), listed);
-        } finally {
-            onRestlet.stop();
-            onDefault.stop();
-        }
-    }
-
-    /** A request's result, or its error, without {@code _meta}. */
-    private static JsonNode result(McpServerAdapter adapter, String method, ObjectNode params,
-            String name) throws Exception {
-        JsonNode response = send(adapter, method, params, name);
-        if (response.has("error")) {
-            return response.path("error");
-        }
-        ObjectNode result = (ObjectNode) response.path("result");
-        result.remove("_meta");
-        return result;
-    }
-
-    /** The Skills fixture, its skill locations made absolute: the tests run in the module. */
-    private static String skills() throws Exception {
-        return Files.readString(Path.of(SKILLS)).replace("file:///./modules/ikanos-engine/",
-                Path.of("").toAbsolutePath().toUri().toString());
-    }
-
-    /** The Apps fixture, its views directory resolved. */
-    private static String views() throws Exception {
-        return Files.readString(Path.of(VIEWS)).replace("file:///@VIEWS_DIR@/",
-                Path.of("src/test/resources/mcp/views").toAbsolutePath().toUri().toString());
-    }
-
-    private static JsonNode tools(McpServerAdapter adapter) throws Exception {
-        return send(adapter, "tools/list", JSON.createObjectNode(), null).path("result")
-                .path("tools");
-    }
-
-    /** The result of a call, or its error, without {@code _meta}. */
-    private static JsonNode call(McpServerAdapter adapter, String tool, ObjectNode arguments)
-            throws Exception {
-        ObjectNode params = JSON.createObjectNode().put("name", tool);
-        params.set("arguments", arguments.deepCopy());
-        JsonNode response = send(adapter, "tools/call", params, tool);
-        if (response.has("error")) {
-            return response.path("error");
-        }
-        ObjectNode result = (ObjectNode) response.path("result");
-        result.remove("_meta");
-        return result;
-    }
-
-    private static JsonNode send(McpServerAdapter adapter, String method, ObjectNode params,
-            String name) throws Exception {
-        return send(adapter, "", method, params, name);
-    }
-
-    private static JsonNode send(McpServerAdapter adapter, String query, String method,
-            ObjectNode params, String name) throws Exception {
-        // A test may set its own clientCapabilities
-        ObjectNode meta = params.has("_meta") ? (ObjectNode) params.get("_meta")
-                : params.putObject("_meta");
-        meta.put("io.modelcontextprotocol/protocolVersion", VERSION);
-        if (!meta.has("io.modelcontextprotocol/clientCapabilities")) {
-            meta.putObject("io.modelcontextprotocol/clientCapabilities");
-        }
-        return JSON.readTree(post(adapter, query, method, params, name,
-                "application/json, text/event-stream").body());
-    }
-
     /** The {@code _meta} of a 2026-07-28 client that declares no capability. */
     private static ObjectNode clientMeta() {
         ObjectNode meta = JSON.createObjectNode();
@@ -835,9 +323,9 @@ class RestletMcpServerIntegrationTest {
         ObjectNode request = JSON.createObjectNode().put("jsonrpc", "2.0").put("id", 1)
                 .put("method", method);
         request.set("params", params);
-        McpServerSpec spec = adapter.getMcpServerSpec();
         HttpRequest.Builder http = HttpRequest
-                .newBuilder(URI.create("http://127.0.0.1:" + spec.getPort() + "/" + query))
+                .newBuilder(URI.create("http://127.0.0.1:" + adapter.getMcpServerSpec().getPort()
+                        + "/" + query))
                 .header("Content-Type", "application/json")
                 .header("Accept", accept)
                 .header("MCP-Protocol-Version", params.path("_meta")
@@ -905,17 +393,444 @@ class RestletMcpServerIntegrationTest {
                 """.formatted(io.ikanos.spec.util.VersionHelper.getSchemaVersion(), upstreamPort);
     }
 
+    @Test
+    void toolsCallShouldAnswerInvalidRequestForAnUnknownToolSearchMode() throws Exception {
+        ObjectNode params = JSON.createObjectNode().put("name", "hello");
+        params.putObject("arguments").put("name", "Ada");
+
+        JsonNode error = send(restlet, "?toolSearch=bogus", "tools/call", params, "hello")
+                .path("error");
+
+        assertEquals(-32600, error.path("code").asInt(), "error: " + error);
+    }
+
+    @Test
+    void toolsListShouldNarrowTheListForATagFilter() throws Exception {
+        McpServerAdapter tagged = start(TAGGED);
+        try {
+            JsonNode listed = send(tagged, "?tags=billing", "tools/list",
+                    JSON.createObjectNode(), null).path("result").path("tools");
+
+            assertFalse(listed.isEmpty(), "no billing tool listed");
+            assertTrue(listed.size() < tools(tagged).size(), "the tag filter must narrow the list");
+        } finally {
+            tagged.stop();
+        }
+    }
+
+    @Test
+    void toolsListShouldTitleAToolWithADisplay() throws Exception {
+        McpServerAdapter titled = start(TITLED);
+        try {
+            JsonNode listed = tools(titled);
+
+            assertTrue(listed.toString().contains("\"title\":\"Read Data\""),
+                    "the tool's display is its title: " + listed);
+        } finally {
+            titled.stop();
+        }
+    }
+
+    @Test
+    void toolsListShouldAnswerInvalidRequestForAnUnknownToolSearchMode() throws Exception {
+        JsonNode error = send(restlet, "?toolSearch=bogus", "tools/list",
+                JSON.createObjectNode(), null).path("error");
+
+        assertEquals(-32600, error.path("code").asInt(), "error: " + error);
+    }
+
+    @Test
+    void skillsListShouldListTheSkillsWithCacheHints() throws Exception {
+        McpServerAdapter adapter = startText(skills());
+        try {
+            JsonNode result = result(adapter, "skills/list", JSON.createObjectNode(), null);
+
+            assertFalse(result.path("skills").isEmpty(), "skills: " + result);
+            assertTrue(result.has("ttlMs") && result.has("cacheScope"), "hints: " + result);
+        } finally {
+            adapter.stop();
+        }
+    }
+
+    @Test
+    void skillsGetAndDirectoryReadShouldAnswerForEachSkillUri() throws Exception {
+        McpServerAdapter adapter = startText(skills());
+        try {
+            for (String method : new String[] {"skills/get", "resources/directory/read"}) {
+                for (String uri : new String[] {FLEET_OPS + "/SKILL.md", FLEET_OPS,
+                        FLEET_OPS + "/templates", "skill://nothing", "skill://fleet-ops/../x"}) {
+                    ObjectNode params = JSON.createObjectNode().put("uri", uri);
+
+                    JsonNode result = result(adapter, method, params.deepCopy(), null);
+
+                    assertFalse(result.isEmpty(), method + " " + uri + ": " + result);
+                }
+            }
+        } finally {
+            adapter.stop();
+        }
+    }
+
+    /** Files at every depth: the one directory deep, the nested ones, and the SKILL.md. */
+    @Test
+    void resourcesReadShouldReadTheFilesOfASkill() throws Exception {
+        McpServerAdapter adapter = startText(skills());
+        try {
+            for (String file : new String[] {"SKILL.md", "lookup-fallback.md",
+                    "templates/ship-report.md", "templates/regional/eu.md"}) {
+                String uri = FLEET_OPS + "/" + file;
+                ObjectNode params = JSON.createObjectNode().put("uri", uri);
+
+                JsonNode result = result(adapter, "resources/read", params.deepCopy(), uri);
+
+                assertFalse(result.path("contents").isEmpty(), file + ": " + result);
+            }
+        } finally {
+            adapter.stop();
+        }
+    }
+
+    /** Unknown skill URIs answer a JSON-RPC error. */
+    @Test
+    void resourcesReadOfUnknownSkillFilesShouldAnswerAnError() throws Exception {
+        McpServerAdapter adapter = startText(skills());
+        try {
+            for (String uri : new String[] {FLEET_OPS + "/missing.md", "skill://nothing/SKILL.md",
+                    "skill://fleet-ops/../SKILL.md", FLEET_OPS + "/templates/missing.md"}) {
+                ObjectNode params = JSON.createObjectNode().put("uri", uri);
+
+                JsonNode error = result(adapter, "resources/read", params.deepCopy(), uri);
+
+                assertTrue(error.has("code"), uri + ": " + error);
+            }
+        } finally {
+            adapter.stop();
+        }
+    }
+
+    @Test
+    void resourcesListShouldListTheFilesOfASkill() throws Exception {
+        McpServerAdapter adapter = startText(skills());
+        try {
+            JsonNode listed = result(adapter, "resources/list", JSON.createObjectNode(), null);
+
+            assertTrue(listed.toString().contains(FLEET_OPS + "/SKILL.md"), "listed: " + listed);
+        } finally {
+            adapter.stop();
+        }
+    }
+
+    @Test
+    void serverDiscoverShouldAdvertiseTheSkillsExtensionAndTheirInstructions() throws Exception {
+        McpServerAdapter adapter = startText(skills());
+        try {
+            JsonNode result = result(adapter, "server/discover", JSON.createObjectNode(), null);
+
+            assertTrue(result.path("capabilities").path("extensions")
+                    .path("io.modelcontextprotocol/skills").path("directoryRead").asBoolean(),
+                    "extensions: " + result);
+            assertTrue(result.path("capabilities").has("resources"), "resources: " + result);
+            assertTrue(result.path("instructions").asString().contains(FLEET_OPS + "/SKILL.md"),
+                    "instructions: " + result);
+        } finally {
+            adapter.stop();
+        }
+    }
+
+    /** The templates that let Restlet resolve a skill's files; Restlet matches one segment each. */
+    @Test
+    void resourcesTemplatesListShouldAddOneTemplateForEachDepthOfSkillFile() throws Exception {
+        McpServerAdapter adapter = startText(skills());
+        try {
+            JsonNode templates = result(adapter, "resources/templates/list",
+                    JSON.createObjectNode(), null).path("resourceTemplates");
+
+            assertEquals(java.util.List.of("skill://{p1}/{p2}", "skill://{p1}/{p2}/{p3}",
+                    "skill://{p1}/{p2}/{p3}/{p4}"),
+                    templates.valueStream().map(t -> t.path("uriTemplate").asString()).toList());
+        } finally {
+            adapter.stop();
+        }
+    }
+
+    /** TODO(Restlet M4, #1269): replaced by {@code setResourceSubscriptions(false)}. */
+    @Test
+    void serverDiscoverShouldNotAdvertiseResourceSubscriptions() throws Exception {
+        McpServerAdapter onRestlet = start(RESOURCES);
+        try {
+            JsonNode capabilities = result(onRestlet, "server/discover", JSON.createObjectNode(),
+                    null).path("capabilities");
+
+            assertTrue(capabilities.has("resources"), "capabilities: " + capabilities);
+            assertFalse(capabilities.path("resources").has("subscribe"),
+                    "capabilities: " + capabilities);
+        } finally {
+            onRestlet.stop();
+        }
+    }
+
+    @Test
+    void resourcesListShouldCarryTheAdapterCacheHints() throws Exception {
+        assertListingCarriesCacheHints(RESOURCES, "resources/list");
+    }
+
+    @Test
+    void resourcesTemplatesListShouldCarryTheAdapterCacheHints() throws Exception {
+        assertListingCarriesCacheHints(RESOURCES, "resources/templates/list");
+    }
+
+    @Test
+    void promptsListShouldCarryTheAdapterCacheHints() throws Exception {
+        assertListingCarriesCacheHints(RESOURCES, "prompts/list");
+    }
+
+    /** The adapter's ttlMs and cacheScope, which CacheDataAppender writes on every listing. */
+    @Test
+    void toolsListShouldCarryTheAdapterCacheHints() throws Exception {
+        assertListingCarriesCacheHints(RESOURCES, "tools/list");
+    }
+
+    /**
+     * Restlet keeps a filtered {@code tools/list} private, and the tag filter is always there, so
+     * a public adapter's tool list is private on this server: the safer answer, as the list
+     * depends on the URL. Its {@code server/discover} stays public.
+     */
+    @Test
+    void toolsListShouldStayPrivateOnAPublicAdapter() throws Exception {
+        String yaml = Files.readString(Path.of(CAPABILITY)).replace("    namespace: untyped-mcp\n",
+                "    namespace: untyped-mcp\n    ttlMs: 60000\n    cacheScope: public\n");
+        McpServerAdapter adapter = startText(yaml);
+        try {
+            JsonNode tools = result(adapter, "tools/list", JSON.createObjectNode(), null);
+            JsonNode discover = result(adapter, "server/discover", JSON.createObjectNode(),
+                    null);
+
+            assertEquals("private", tools.path("cacheScope").asString(), "tools/list: " + tools);
+            assertEquals(60000, tools.path("ttlMs").asInt());
+            assertEquals("public", discover.path("cacheScope").asString(),
+                    "server/discover: " + discover);
+        } finally {
+            adapter.stop();
+        }
+    }
+
+    @Test
+    void promptsGetShouldRenderThePrompt() throws Exception {
+        McpServerAdapter adapter = start(RESOURCES);
+        try {
+            ObjectNode params = JSON.createObjectNode().put("name", "participant-outreach");
+            params.putObject("arguments").put("participant_name", "Ada")
+                    .put("product_name", "Ikanos");
+
+            JsonNode result = result(adapter, "prompts/get", params.deepCopy(),
+                    "participant-outreach");
+
+            assertTrue(result.toString().contains("Ada"), "rendered prompt: " + result);
+        } finally {
+            adapter.stop();
+        }
+    }
+
+    @Test
+    void resourcesReadShouldReadAStaticView() throws Exception {
+        McpServerAdapter adapter = startText(views());
+        try {
+            ObjectNode params = JSON.createObjectNode().put("uri", VIEW);
+
+            JsonNode result = result(adapter, "resources/read", params.deepCopy(), VIEW);
+
+            assertFalse(result.path("contents").isEmpty(), "contents: " + result);
+        } finally {
+            adapter.stop();
+        }
+    }
+
+    /**
+     * Restlet resolves a URI against the templates registered at startup, then the handler
+     * re-matches it: the two matchers must agree, or the read is Restlet's not-found where the
+     * handler serves it. The upstream of the fixture is not running, so the answer is the
+     * upstream failure, and never a not-found.
+     */
+    @Test
+    void resourcesReadShouldReachTheHandlerForATemplatedResource() throws Exception {
+        McpServerAdapter adapter = start(RESOURCES);
+        try {
+            String uri = "data://users/42/profile";
+
+            JsonNode result = result(adapter, "resources/read",
+                    JSON.createObjectNode().put("uri", uri), uri);
+
+            assertFalse(result.toString().toLowerCase().contains("not found"),
+                    "the template was not matched: " + result);
+        } finally {
+            adapter.stop();
+        }
+    }
+
+    @Test
+    void resourcesReadShouldAnswerAnErrorForAnUnknownUri() throws Exception {
+        McpServerAdapter adapter = start(RESOURCES);
+        try {
+            String uri = "data://nothing/here";
+
+            JsonNode result = result(adapter, "resources/read",
+                    JSON.createObjectNode().put("uri", uri), uri);
+
+            assertTrue(result.has("code"), "an error was expected: " + result);
+        } finally {
+            adapter.stop();
+        }
+    }
+
+    @Test
+    void promptsGetShouldAnswerAnErrorForAnUnknownPrompt() throws Exception {
+        McpServerAdapter adapter = start(RESOURCES);
+        try {
+            JsonNode result = result(adapter, "prompts/get",
+                    JSON.createObjectNode().put("name", "no-such-prompt"), "no-such-prompt");
+
+            assertTrue(result.has("code"), "an error was expected: " + result);
+        } finally {
+            adapter.stop();
+        }
+    }
+
+    /**
+     * An app-only tool is listed only to a client that declares the MCP Apps extension: a client
+     * that renders no views would show it to its model.
+     */
+    @Test
+    void toolsListShouldKeepAnAppOnlyToolFromAClientThatRendersNoViews() throws Exception {
+        McpServerAdapter adapter = startText(views());
+        try {
+            ObjectNode viewClient = JSON.createObjectNode();
+            viewClient.putObject("_meta").putObject("io.modelcontextprotocol/clientCapabilities")
+                    .putObject("extensions").putObject("io.modelcontextprotocol/ui")
+                    .putArray("mimeTypes").add("text/html;profile=mcp-app");
+
+            JsonNode plain = tools(adapter);
+            JsonNode withViews = send(adapter, "tools/list", viewClient, null).path("result")
+                    .path("tools");
+
+            assertEquals(withViews.size() - 1, plain.size(),
+                    "the app-only tool is kept from a client that renders no views: " + plain);
+        } finally {
+            adapter.stop();
+        }
+    }
+
+    @Test
+    void serverDiscoverShouldAdvertiseTheAppsExtensionForAToolWithAView() throws Exception {
+        McpServerAdapter adapter = startText(views());
+        try {
+            JsonNode extensions = send(adapter, "server/discover", JSON.createObjectNode(),
+                    null).path("result").path("capabilities").path("extensions");
+
+            assertTrue(extensions.has("io.modelcontextprotocol/ui"), "extensions: " + extensions);
+        } finally {
+            adapter.stop();
+        }
+    }
+
+    /** A listing of one capability carries the adapter's cache hints. */
+    private static void assertListingCarriesCacheHints(String capability, String method)
+            throws Exception {
+        McpServerAdapter adapter = start(capability);
+        try {
+            JsonNode listed = result(adapter, method, JSON.createObjectNode(), null);
+
+            assertTrue(listed.has("ttlMs") && listed.has("cacheScope"), "hints: " + listed);
+        } finally {
+            adapter.stop();
+        }
+    }
+
+    /** A request's result, or its error, without {@code _meta}. */
+    private static JsonNode result(McpServerAdapter adapter, String method, ObjectNode params,
+            String name) throws Exception {
+        JsonNode response = send(adapter, method, params, name);
+        if (response.has("error")) {
+            return response.path("error");
+        }
+        ObjectNode result = (ObjectNode) response.path("result");
+        result.remove("_meta");
+        return result;
+    }
+
+    /** The Skills fixture, its skill locations made absolute: the tests run in the module. */
+    private static String skills() throws Exception {
+        return Files.readString(Path.of(SKILLS)).replace("file:///./modules/ikanos-engine/",
+                Path.of("").toAbsolutePath().toUri().toString());
+    }
+
+    /** The Apps fixture, its views directory resolved. */
+    private static String views() throws Exception {
+        return Files.readString(Path.of(VIEWS)).replace("file:///@VIEWS_DIR@/",
+                Path.of("src/test/resources/mcp/views").toAbsolutePath().toUri().toString());
+    }
+
+    private static JsonNode tools(McpServerAdapter adapter) throws Exception {
+        return send(adapter, "tools/list", JSON.createObjectNode(), null).path("result")
+                .path("tools");
+    }
+
+    /** The result of a call, or its error, without {@code _meta}. */
+    private static JsonNode call(McpServerAdapter adapter, String tool, ObjectNode arguments)
+            throws Exception {
+        ObjectNode params = JSON.createObjectNode().put("name", tool);
+        params.set("arguments", arguments.deepCopy());
+        JsonNode response = send(adapter, "tools/call", params, tool);
+        if (response.has("error")) {
+            return response.path("error");
+        }
+        ObjectNode result = (ObjectNode) response.path("result");
+        result.remove("_meta");
+        return result;
+    }
+
+    private static JsonNode send(McpServerAdapter adapter, String method, ObjectNode params,
+            String name) throws Exception {
+        return send(adapter, "", method, params, name);
+    }
+
+    private static JsonNode send(McpServerAdapter adapter, String query, String method,
+            ObjectNode params, String name) throws Exception {
+        // A test may set its own clientCapabilities
+        ObjectNode meta = params.has("_meta") ? (ObjectNode) params.get("_meta")
+                : params.putObject("_meta");
+        meta.put("io.modelcontextprotocol/protocolVersion", VERSION);
+        if (!meta.has("io.modelcontextprotocol/clientCapabilities")) {
+            meta.putObject("io.modelcontextprotocol/clientCapabilities");
+        }
+        ObjectNode request = JSON.createObjectNode().put("jsonrpc", "2.0").put("id", 1)
+                .put("method", method);
+        request.set("params", params);
+        McpServerSpec spec = adapter.getMcpServerSpec();
+        HttpRequest.Builder http = HttpRequest
+                .newBuilder(URI.create("http://127.0.0.1:" + spec.getPort() + "/" + query))
+                .header("Content-Type", "application/json")
+                .header("Accept", "application/json, text/event-stream")
+                .header("MCP-Protocol-Version", VERSION).header("Mcp-Method", method)
+                .POST(HttpRequest.BodyPublishers.ofString(JSON.writeValueAsString(request)));
+        if (name != null) {
+            http.header("Mcp-Name", name);
+        }
+        HttpResponse<String> response =
+                client.send(http.build(), HttpResponse.BodyHandlers.ofString());
+        return JSON.readTree(response.body());
+    }
+
     /** A listener that can't bind must not leave Restlet's adapter started, with its executors. */
     @Test
     void startShouldStopTheRestletServerWhenTheListenerCannotStart() throws Exception {
-        IkanosSpec spec = IkanosMappers.lenientYaml().readValue(new File(CAPABILITY),
-                IkanosSpec.class);
+        IkanosSpec spec = IkanosMappers.lenientYaml().readValue(
+                Files.readString(Path.of(CAPABILITY)), IkanosSpec.class);
         McpServerSpec serverSpec = (McpServerSpec) spec.getCapability().getExposes().getFirst();
         serverSpec.setAddress("127.0.0.1");
         try (ServerSocket taken = new ServerSocket(0, 1,
                 java.net.InetAddress.getLoopbackAddress())) {
             serverSpec.setPort(taken.getLocalPort());
-            McpServerAdapter adapter = build(spec, true);
+            McpServerAdapter adapter = build(spec);
 
             try {
                 adapter.start();
@@ -929,48 +844,27 @@ class RestletMcpServerIntegrationTest {
         }
     }
 
-    private static McpServerAdapter start(boolean onRestlet) throws Exception {
-        return start(CAPABILITY, onRestlet);
+    private static McpServerAdapter start() throws Exception {
+        return start(CAPABILITY);
     }
 
-    private static McpServerAdapter start(String capability, boolean onRestlet)
-            throws Exception {
-        return startText(Files.readString(Path.of(capability)), onRestlet);
+    private static McpServerAdapter start(String capability) throws Exception {
+        return startText(Files.readString(Path.of(capability)));
     }
 
-    private static McpServerAdapter startText(String yaml, boolean onRestlet) throws Exception {
-        return start(IkanosMappers.lenientYaml().readValue(yaml, IkanosSpec.class), onRestlet);
-    }
-
-    private static McpServerAdapter start(IkanosSpec spec, boolean onRestlet)
-            throws Exception {
+    private static McpServerAdapter startText(String yaml) throws Exception {
+        IkanosSpec spec = IkanosMappers.lenientYaml().readValue(yaml, IkanosSpec.class);
         McpServerSpec serverSpec = (McpServerSpec) spec.getCapability().getExposes().getFirst();
         serverSpec.setPort(freePort());
         serverSpec.setAddress("127.0.0.1");
-        McpServerAdapter adapter = build(spec, onRestlet);
+        McpServerAdapter adapter = build(spec);
         adapter.start();
         return adapter;
     }
 
-    /** The spec's first adapter, built on the Restlet server or the default one. */
-    static McpServerAdapter build(IkanosSpec spec, boolean onRestlet) throws Exception {
-        // The property is read when the adapter is built, so it is set only around that
-        String previous = System.getProperty(McpServerAdapter.SERVER_PROPERTY);
-        try {
-            if (onRestlet) {
-                System.setProperty(McpServerAdapter.SERVER_PROPERTY,
-                        McpServerAdapter.RESTLET_SERVER);
-            } else {
-                System.clearProperty(McpServerAdapter.SERVER_PROPERTY);
-            }
-            return (McpServerAdapter) new Capability(spec).getServerAdapters().getFirst();
-        } finally {
-            if (previous == null) {
-                System.clearProperty(McpServerAdapter.SERVER_PROPERTY);
-            } else {
-                System.setProperty(McpServerAdapter.SERVER_PROPERTY, previous);
-            }
-        }
+    /** The spec's first adapter. */
+    static McpServerAdapter build(IkanosSpec spec) throws Exception {
+        return (McpServerAdapter) new Capability(spec).getServerAdapters().getFirst();
     }
 
     private static int freePort() throws Exception {

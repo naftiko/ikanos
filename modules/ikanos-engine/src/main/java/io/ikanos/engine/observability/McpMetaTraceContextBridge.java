@@ -60,7 +60,7 @@ public final class McpMetaTraceContextBridge {
      * transport-independent carrier, but the HTTP header remains a valid carrier for clients
      * that have not yet adopted the {@code _meta} convention — so it is kept as a fallback
      * rather than dropped. Used by the Streamable HTTP transport ({@link
-     * io.ikanos.engine.exposes.mcp.McpServerResource}), which has both carriers available.</p>
+     * io.ikanos.engine.exposes.mcp.RestletMcpServer}), which has both carriers available.</p>
      */
     @Nonnull
     public static Context extractContext(JsonNode request, @Nullable Request httpRequest) {
