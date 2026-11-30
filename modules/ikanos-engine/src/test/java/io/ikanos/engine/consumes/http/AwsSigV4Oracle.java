@@ -22,8 +22,6 @@ import java.nio.charset.StandardCharsets;
 import java.security.GeneralSecurityException;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
-import java.time.ZoneOffset;
-import java.time.format.DateTimeFormatter;
 import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.Arrays;
@@ -45,7 +43,7 @@ import org.restlet.util.Series;
 
 /**
  * An independent computation of an AWS Signature Version 4 signature, the oracle of the tests that
- * check what Restlet's signer ({@code org.restlet.ext.crypto.internal.HttpAwsSigV4Oracle}, which
+ * check what Restlet's signer ({@code org.restlet.ext.crypto.internal.HttpAwsSigV4Helper}, which
  * signs every consumed request since #959) sent: they recompute the signature of a request an
  * upstream received from its own copy of the algorithm, and compare. Restlet's own helpers for it
  * are package-private, and an oracle that was the code under test would prove nothing.
@@ -54,21 +52,6 @@ import org.restlet.util.Series;
  * ({@code restlet/restlet-framework-java#1663}, Apache 2.0), without the signing of a request.
  */
 final class AwsSigV4Oracle {
-
-    /** The name of the parameter giving the region. */
-    public static final String PARAM_REGION = "region";
-
-    /** The name of the parameter giving the service. */
-    public static final String PARAM_SERVICE = "service";
-
-    /** The name of the parameter giving the session token of temporary credentials. */
-    public static final String PARAM_SESSION_TOKEN = "sessionToken";
-
-    /** The name of the parameter asking not to hash the entity (S3 only). */
-    public static final String PARAM_UNSIGNED_PAYLOAD = "unsignedPayload";
-
-    /** The default service. */
-    public static final String DEFAULT_SERVICE = "s3";
 
     /** The payload hash sent instead of the entity's hash (S3 only). */
     public static final String UNSIGNED_PAYLOAD = "UNSIGNED-PAYLOAD";
@@ -79,15 +62,6 @@ final class AwsSigV4Oracle {
     /** The hex SHA-256 hash of an empty payload. */
     static final String EMPTY_PAYLOAD_HASH =
             "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855";
-
-    /** The header giving the signing date and time. */
-    static final String HEADER_AMZ_DATE = "X-Amz-Date";
-
-    /** The header giving the payload hash, required by S3. */
-    static final String HEADER_AMZ_CONTENT_SHA256 = "X-Amz-Content-Sha256";
-
-    /** The header giving the session token of temporary credentials. */
-    static final String HEADER_AMZ_SECURITY_TOKEN = "X-Amz-Security-Token";
 
     /** The headers never signed, in lower case. */
     private static final Set<String> UNSIGNED_HEADERS =
@@ -105,11 +79,6 @@ final class AwsSigV4Oracle {
                     "upgrade",
                     "user-agent",
                     "x-amzn-trace-id");
-
-    /** The format of the X-Amz-Date header. */
-    private static final DateTimeFormatter AMZ_DATE_FORMAT =
-            DateTimeFormatter.ofPattern("yyyyMMdd'T'HHmmss'Z'", Locale.ROOT)
-                    .withZone(ZoneOffset.UTC);
 
     private static final HexFormat HEX = HexFormat.of();
 

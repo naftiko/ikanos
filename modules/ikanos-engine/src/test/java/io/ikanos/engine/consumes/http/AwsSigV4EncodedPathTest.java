@@ -18,9 +18,9 @@ import org.junit.jupiter.api.Test;
 
 /**
  * #957 review, point 4: a path value with {@code ../} cannot leave the forwarded prefix of an S3
- * bucket. {@link PathSegmentEncoder} sends the value as one segment, {@code ..%2F}, and the
- * signature names the literal key S3 and MinIO read, with the {@code ..} kept: AWS keeps keys
- * literal and MinIO refuses {@code ..}, so neither resolves it to another object.
+ * bucket. {@link PathSegmentEncoder} sends the value as one segment, {@code ..%2F}. What the
+ * signature then names, the literal key S3 and MinIO read, with the {@code ..} kept, is checked
+ * through Restlet's real signer in {@link AwsSigV4IntegrationTest}.
  */
 class AwsSigV4EncodedPathTest {
 
@@ -36,23 +36,9 @@ class AwsSigV4EncodedPathTest {
                 sentPath("../private/payroll.csv"));
     }
 
-    @Test
-    void getCanonicalUriShouldSignTheLiteralKeyWhenTheServiceIsS3() {
-        assertEquals("/bucket/public/../private/payroll.csv",
-                AwsSigV4Oracle.getCanonicalUri(sentPath("../private/payroll.csv"), false));
-    }
-
-    @Test
-    void getCanonicalUriShouldSignTheEncodedSegmentWhenTheServiceIsNotS3() {
-        assertEquals("/bucket/public/..%252Fprivate%252Fpayroll.csv",
-                AwsSigV4Oracle.getCanonicalUri(sentPath("../private/payroll.csv"), true));
-    }
-
     /** An already-encoded slash in the value is encoded again, so it never becomes a separator. */
     @Test
     void encodeMarkedValuesShouldKeepAnEncodedSlashAsDataWhenInAValue() {
         assertEquals("/bucket/public/..%252Fprivate", sentPath("..%2Fprivate"));
-        assertEquals("/bucket/public/..%252Fprivate",
-                AwsSigV4Oracle.getCanonicalUri(sentPath("..%2Fprivate"), false));
     }
 }
