@@ -22,6 +22,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import org.junit.jupiter.api.Test;
+import io.ikanos.engine.exposes.CallerClaims;
 import tools.jackson.databind.ObjectMapper;
 import io.ikanos.spec.util.IkanosMappers;
 
@@ -306,8 +307,18 @@ class JsonBodyMarkersTest {
     }
 
     @Test
-    void appliesShouldFailTheCallWhenTheCallerClaimIsMissing() {
-        // As in a placeholder (#998): a missing claim fails, it does not leave the object out
+    void appliesShouldLeaveTheObjectOutWhenTheTokenLacksTheClaim() {
+        // As an absent value skips a step guard: the token is validated, it has no such claim
+        Map<String, Object> parameters = new HashMap<>();
+        parameters.put("auth", CallerClaims.of(Map.of("sub", "u1")));
+
+        assertFalse(JsonBodyMarkers.applies(Map.of("$onlyIf", "auth.claims.role"), parameters));
+        assertTrue(JsonBodyMarkers.applies(Map.of("$onlyIf", "auth.claims.sub"), parameters));
+    }
+
+    @Test
+    void appliesShouldFailTheCallWhenThereIsNoValidatedToken() {
+        // As in a step guard: without claims at all, nothing can be said about a claim
         assertThrows(CallerClaimMissingException.class, () -> JsonBodyMarkers.applies(
                 Map.of("$onlyIf", "auth.claims.sub"), new HashMap<>()));
     }

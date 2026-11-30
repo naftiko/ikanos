@@ -59,9 +59,10 @@ These rules are not covered there yet:
     kebab form fails when the capability loads, and so does a name that matches more than one
     input of a caller, such as `is_admin` when both `is_admin` and `is-admin` are declared.
     `$onlyIf` can also name a caller claim, `auth.claims.<name>`, namespaced claims included
-    (`auth.claims.https://example.com/role`). A missing claim fails the call instead of leaving
-    the object out, as does a claim read inside an object or a `$first` variant that is left
-    out, and an MCP resource whose body has such an `$onlyIf` cannot be `cacheScope: public`.
+    (`auth.claims.https://example.com/role`). A claim the validated token does not carry
+    leaves the object out, as an absent value skips a step guard, while a request with no
+    validated token fails the call. A claim read inside an object or a `$first` variant that is
+    left out fails the call when it is missing, and an MCP resource whose body has such an `$onlyIf` cannot be `cacheScope: public`.
     An `$onlyIf` on an input shapes the body but is no access control, since the caller decides
     whether the input is present: gate a part of the body on identity with a claim.
   - `{$first: [variants]}` as a value takes the first variant object whose `$onlyIf` holds, or

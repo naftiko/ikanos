@@ -156,7 +156,8 @@ public final class JsonBodyMarkers {
      * @param object an object of structured body data, as authored
      * @param parameters the request parameters, may be null
      * @return {@code true} when {@code object} has no {@code $onlyIf}, or when the input it names
-     *         is present and not {@code false}
+     *         is present and not {@code false}; {@code false} when it names a caller claim the
+     *         validated token does not carry
      * @throws IllegalArgumentException when {@code $onlyIf} does not name an input, names a
      *         dashed input with its dash, or matches more than one parameter; the load-time checks
      *         ({@link #findErrors}, and {@code BodyConditionValidator} where the caller's
@@ -172,8 +173,17 @@ public final class JsonBodyMarkers {
             throw new IllegalArgumentException("In structured JSON body data, " + error);
         }
         String text = (String) name;
-        // A caller claim is checked as in a placeholder: a missing claim fails the call (#998)
-        Resolver.requireCallerValues("{{" + text + "}}", parameters);
+        // A caller claim is checked as in a placeholder (#998), except that a claim the token
+        // lacks leaves the object out, as an absent value skips a step guard; a request with no
+        // validated token at all still fails the call, as there
+        try {
+            Resolver.requireCallerValues("{{" + text + "}}", parameters);
+        } catch (CallerClaimMissingException e) {
+            if (parameters != null && parameters.get(Resolver.CALLER_ROOT) instanceof CallerRoot) {
+                return false;
+            }
+            throw e;
+        }
         Object value = Resolver.lookupReference(declaredName(text, parameters), parameters);
         return value != null && !Boolean.FALSE.equals(value);
     }
