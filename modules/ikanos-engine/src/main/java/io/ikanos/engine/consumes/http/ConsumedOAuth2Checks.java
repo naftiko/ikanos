@@ -184,7 +184,7 @@ public final class ConsumedOAuth2Checks {
     }
 
     /** Whether {@code value} is exactly one {@code binds} reference, as {@code SecretString}. */
-    static boolean isBindsReference(String value) {
+    public static boolean isBindsReference(String value) {
         return value != null && value.matches("\\{\\{[A-Za-z0-9_.-]+\\}\\}");
     }
 

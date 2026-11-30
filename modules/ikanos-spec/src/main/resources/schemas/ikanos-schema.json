@@ -4573,7 +4573,7 @@
         },
         "refreshToken": {
           "$ref": "#/$defs/SecretString",
-          "description": "Refresh token the `refreshToken` grant starts from. Exactly one `binds` reference. When the authorization server rotates it, the new one is kept in memory only, and a warning names the bind to update."
+          "description": "Refresh token the `refreshToken` grant starts from. Exactly one `binds` reference. When the authorization server rotates it, the new one is kept in memory only, and a warning names the bind to update. A provider that rotates the refresh token on every use allows one engine per refresh token until rotated tokens are persisted: two replicas, or two capabilities binding the same refresh token, lock each other out at the first rotation, since the other keeps sending the spent token and gets `invalid_grant`."
         },
         "scopes": {
           "type": "array",
