@@ -696,9 +696,9 @@ rules:
       Temporary rule: the schema accepts consumed oauth2 options that this engine does
       not support yet, and refuses to load a capability that uses one. It lists them so
       that `ikanos validate` fails earlier, instead of the capability failing to start.
-      Each pull request of the consumed oauth2 stack (#1102 `privateKeyJwt`, #1219 the
-      `refreshToken` grant and `none`, #1220 a consumed MCP adapter without
-      `tokenEndpoint`) removes the option it adds, and the last one removes the rule.
+      Each pull request of the consumed oauth2 stack (#1219 the `refreshToken` grant and
+      `none`, #1220 a consumed MCP adapter without `tokenEndpoint`) removes the option it
+      adds, and the last one removes the rule.
     severity: error
     recommended: true
     given: "$"

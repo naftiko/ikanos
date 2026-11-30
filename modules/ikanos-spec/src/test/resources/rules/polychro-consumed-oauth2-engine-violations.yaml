@@ -3,9 +3,9 @@
 #     (`caller-claim`), an unbound clientSecret, an unbound variable in the token endpoint
 #     and in a token request parameter (`unbound-secret`), and a namespace no binding
 #     declares (`unknown-namespace`)
-#   - ikanos-consumed-oauth2-not-yet-supported, five times: the refreshToken grant
-#     (`refresh`), privateKeyJwt (`assertion`), the refreshToken grant and `none`
-#     (`public-client`), and an MCP adapter without tokenEndpoint (`discovered`)
+#   - ikanos-consumed-oauth2-not-yet-supported, four times: the refreshToken grant
+#     (`refresh`), the refreshToken grant and `none` (`public-client`), and an MCP adapter
+#     without tokenEndpoint (`discovered`)
 ikanos: "1.0.0-beta11"
 info:
   title: "Consumed oauth2 engine rules — violations"

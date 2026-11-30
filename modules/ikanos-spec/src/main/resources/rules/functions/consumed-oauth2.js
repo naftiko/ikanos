@@ -170,11 +170,7 @@ function checkNotYetSupported(adapterType, authentication, path) {
   if (authentication.grant === "refreshToken") {
     fail("The 'refreshToken' grant is not supported by this engine yet (#1219).", "grant");
   }
-  const method = authentication.clientAuthentication;
-  if (method === "privateKeyJwt" || (method === undefined && has(authentication, "privateKey"))) {
-    fail("'privateKeyJwt' client authentication is not supported by this engine yet (#1102).",
-      has(authentication, "clientAuthentication") ? "clientAuthentication" : "privateKey");
-  } else if (method === "none") {
+  if (authentication.clientAuthentication === "none") {
     fail("'clientAuthentication: none' needs the 'refreshToken' grant, which is not supported "
       + "by this engine yet (#1219).", "clientAuthentication");
   }
