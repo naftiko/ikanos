@@ -1948,6 +1948,58 @@ public class IkanosPolychroRulesetTest {
     }
 
     @Test
+    public void filePlacementRuleShouldFireOnAcceptOutsideAFileAndOnAConsumedFileInput() {
+        LintResult result = lintFixture(FILES_VIOLATIONS);
+        String output = result.output();
+        assertEquals(2, findings(result, "ikanos-file-input-placement"), output);
+        assertTrue(output.contains("Input 'label' of flow 'documents.mislabeled' declares accept"),
+            output);
+        assertTrue(output.contains("Input 'attachment' of a consumed operation declares"),
+            output);
+    }
+
+    @Test
+    public void hostedRulesShouldFireOnStdioAndOnAHeaderApiKey() {
+        LintResult result = lintFixture(FILES_VIOLATIONS);
+        String output = result.output();
+        assertEquals(1, findings(result, "ikanos-files-hosted-stdio"), output);
+        assertTrue(output.contains("MCP adapter 'stdio-hosted' hosts uploads"), output);
+        assertEquals(1, findings(result, "ikanos-files-hosted-credential"), output);
+        assertTrue(output.contains("MCP adapter 'key-hosted' hosts uploads"), output);
+        assertEquals(1, findings(result, "ikanos-files-credential-warns"), output);
+        assertTrue(output.lines().anyMatch(line -> line.contains("  warn  ")
+                && line.contains("ikanos-files-credential-warns")
+                && line.contains("'key-files'")), output);
+    }
+
+    @Test
+    public void uploadRulesShouldFireOnElicitNoFileAndMissingPeek() {
+        LintResult result = lintFixture(FILES_VIOLATIONS);
+        String output = result.output();
+        assertEquals(1, findings(result, "ikanos-files-upload-elicit"), output);
+        assertTrue(output.contains("MCP tool 'import-asking' takes files out of band and may ask"),
+            output);
+        assertEquals(1, findings(result, "ikanos-files-upload-takes-file"), output);
+        assertTrue(output.contains("Flow 'documents.no-file-upload' declares upload but takes"),
+            output);
+        assertEquals(1, findings(result, "ikanos-files-upload-accept-peek"), output);
+        assertTrue(output.contains("Flow 'documents.typed-scan' declares upload and a file input"),
+            output);
+    }
+
+    @Test
+    public void needsFilesRulesShouldFireOnAnAdapterWithoutAFilesBlock() {
+        LintResult result = lintFixture(FILES_VIOLATIONS);
+        String output = result.output();
+        assertEquals(1, findings(result, "ikanos-files-download-needs-files"), output);
+        assertTrue(output.contains("MCP tool 'get-file' declares download but adapter 'no-files'"),
+            output);
+        assertEquals(1, findings(result, "ikanos-files-input-needs-files"), output);
+        assertTrue(output.contains("MCP tool 'take-file' takes a file (type: file) but adapter"),
+            output);
+    }
+
+    @Test
     public void filesRulesShouldNotFireOnTheCompliantFixture() {
         LintResult result = lintFixtureAtSeverity("rules/polychro-mcp-files-compliant.yaml",
             "info");

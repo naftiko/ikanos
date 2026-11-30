@@ -6,7 +6,14 @@
 #   - ikanos-files-omit-allowlist on the adapter, which returns credentials: omit targets
 #     without files.allowedOrigins;
 #   - ikanos-files-non-idempotent-single-use on the upload of flow documents.import-scan (no
-#     semantics) and on the hosted tools attach-note and attach-set.
+#     semantics) and on the hosted tools attach-note and attach-set;
+#   - ikanos-file-input-placement on the string input with accept of flow documents.mislabeled
+#     and on the file input of the consumed operation records.import;
+#   - ikanos-files-hosted-stdio on adapter stdio-hosted, ikanos-files-hosted-credential on
+#     adapter key-hosted, ikanos-files-credential-warns on adapter key-files;
+#   - ikanos-files-upload-elicit on tool import-asking, ikanos-files-upload-takes-file on flow
+#     documents.no-file-upload, ikanos-files-upload-accept-peek on flow documents.typed-scan;
+#   - ikanos-files-download-needs-files and ikanos-files-input-needs-files on adapter no-files.
 ikanos: "1.0.0-beta11"
 info:
   display: "MCP files violations"
@@ -48,6 +55,10 @@ capability:
           operations:
             import:
               method: "POST"
+              inputParameters:
+                attachment:
+                  type: "file"
+                  description: "Declared on a consumed input, where the engine never checks it."
   aggregates:
     - namespace: "documents"
       flows:
@@ -75,6 +86,68 @@ capability:
           semantics:
             safe: true
           call: "exports.export-orders"
+        mislabeled:
+          description: "Declares accept on an input that is not a file."
+          inputParameters:
+            label:
+              type: "string"
+              accept: ["text/plain"]
+              description: "Not a file."
+          call: "records.import"
+        no-file-upload:
+          description: "Declares upload and takes no file."
+          upload:
+            presign:
+              call: "records.import"
+              expiresAt: "$.expiresAt"
+            verify:
+              call: "records.import"
+          call: "records.import"
+        typed-scan:
+          description: "Declares upload and accept, but no peek call."
+          semantics:
+            idempotent: true
+          inputParameters:
+            scan:
+              type: "file"
+              accept: ["application/pdf"]
+              maxSize: "5MiB"
+              required: true
+              description: "The scan to import."
+          upload:
+            presign:
+              call: "records.import"
+              expiresAt: "$.expiresAt"
+            verify:
+              call: "records.import"
+          call: "records.import"
+        import-asking:
+          description: "Takes a presigned upload and asks for confirmation."
+          semantics:
+            idempotent: true
+          inputParameters:
+            scan:
+              type: "file"
+              accept: ["application/pdf"]
+              maxSize: "5MiB"
+              required: true
+              description: "The scan to import."
+          upload:
+            presign:
+              call: "records.import"
+              expiresAt: "$.expiresAt"
+            verify:
+              call: "records.import"
+              peek:
+                call: "records.import"
+          steps:
+            confirm:
+              type: "elicit"
+              message: "Confirm the import?"
+              fields:
+                confirmed:
+                  type: "boolean"
+                  description: "Whether the import is confirmed"
   exposes:
     - type: "mcp"
       port: 3001
@@ -126,6 +199,79 @@ capability:
         export-report:
           description: "Export the orders as a report file."
           ref: "documents.export-report"
+          download:
+            url: "url"
+            size: "size"
+    - type: "mcp"
+      port: 3002
+      namespace: "asking-mcp"
+      description: "Takes a presigned upload and asks."
+      files:
+        allowedOrigins: ["https://storage.example.com"]
+      tools:
+        import-asking:
+          description: "Import a scan after a confirmation."
+          ref: "documents.import-asking"
+    - type: "mcp"
+      port: 3003
+      namespace: "stdio-hosted"
+      transport: "stdio"
+      description: "Hosts uploads on stdio."
+      files:
+        uploads:
+          hosted: true
+      tools:
+        ping:
+          description: "Check that the server answers."
+          call: "records.import"
+    - type: "mcp"
+      port: 3004
+      namespace: "key-hosted"
+      description: "Hosts uploads behind an apikey in a header."
+      authentication:
+        type: "apikey"
+        key: "X-Api-Key"
+        value: "{{key}}"
+        placement: "header"
+      files:
+        uploads:
+          hosted: true
+      tools:
+        ping:
+          description: "Check that the server answers."
+          call: "records.import"
+    - type: "mcp"
+      port: 3005
+      namespace: "key-files"
+      description: "Declares files behind an apikey in a header."
+      authentication:
+        type: "apikey"
+        key: "X-Api-Key"
+        value: "{{key}}"
+        placement: "header"
+      files: {}
+      tools:
+        ping:
+          description: "Check that the server answers."
+          call: "records.import"
+    - type: "mcp"
+      port: 3006
+      namespace: "no-files"
+      description: "Takes a file and a download without a files block."
+      tools:
+        take-file:
+          description: "Takes a file."
+          inputParameters:
+            doc:
+              type: "file"
+              maxSize: "1MiB"
+              accept: ["text/plain"]
+              required: true
+              description: "The document."
+          call: "records.import"
+        get-file:
+          description: "Downloads a file."
+          call: "records.import"
           download:
             url: "url"
             size: "size"
