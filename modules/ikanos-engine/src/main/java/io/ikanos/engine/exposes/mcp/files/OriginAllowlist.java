@@ -57,7 +57,8 @@ public final class OriginAllowlist {
             if (origin == null) {
                 throw new IllegalArgumentException("files.allowedOrigins of MCP namespace '"
                         + spec.getNamespace() + "' lists '" + entry
-                        + "', which is not an origin such as https://storage.example.com");
+                        + "', which is not an origin such as https://storage.example.com (an "
+                        + "internationalized host is written in punycode)");
             }
             origins.add(origin);
         }

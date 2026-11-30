@@ -243,6 +243,18 @@ class McpFilesSpecTest {
     }
 
     @Test
+    void schemaShouldAcceptAnIpv6LiteralAndAPunycodeHostInAllowedOrigins() throws Exception {
+        List<Error> errors = validate("""
+                files:
+                  allowedOrigins:
+                    - "https://[2001:db8::1]:9443"
+                    - "https://xn--bcher-kva.example"
+                    - "http://127.0.0.1:9000/"
+                """, "");
+        assertTrue(errors.isEmpty(), "Expected no errors, got: " + errors);
+    }
+
+    @Test
     void schemaShouldAcceptAllowedOrigins() throws Exception {
         List<Error> errors = validate("""
                 files:
@@ -256,7 +268,9 @@ class McpFilesSpecTest {
     @Test
     void schemaShouldRejectAnAllowedOriginWithAPathOrAnotherScheme() throws Exception {
         for (String origin : List.of("https://storage.example.com/bucket", "ftp://files.test",
-                "storage.example.com", "https://user@storage.example.com")) {
+                "storage.example.com", "https://user@storage.example.com",
+                "https://bücher.example", "https://my_bucket.example.com",
+                "https://storage.example.com:port", "https://-bad.example.com")) {
             assertFalse(validate("""
                     files:
                       allowedOrigins: ["%s"]

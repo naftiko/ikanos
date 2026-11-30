@@ -124,10 +124,13 @@ public final class FlowUpload {
      * Lets an operator allow the engine's own transfer of an inline file to the addresses of
      * {@code allowed}, such as the origins of {@code files.allowedOrigins}: those may be
      * {@code http} and need not be globally reachable. Every other target must be {@code https}
-     * and resolve only to globally reachable addresses.
+     * and resolve only to globally reachable addresses. Several adapters may call it for a flow
+     * they share: a target is allowed when any of them allows it.
      */
-    public void allowTransferTo(Predicate<URI> allowed) {
-        this.transferAllowed = allowed != null ? allowed : uri -> false;
+    public synchronized void allowTransferTo(Predicate<URI> allowed) {
+        if (allowed != null) {
+            this.transferAllowed = this.transferAllowed.or(allowed);
+        }
     }
 
     /**

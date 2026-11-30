@@ -22,7 +22,23 @@
  *                     `download`) but declares no `files.allowedOrigins`;
  *   - "single-use":   a flow with `upload` whose `semantics` say neither `safe` nor
  *                     `idempotent`, and a tool that takes hosted uploads
- *                     (`files.uploads.hosted: true`), get a single-use `requestState`.
+ *                     (`files.uploads.hosted: true`) whose resolved hints say neither
+ *                     `readOnly` nor `idempotent`, get a single-use `requestState`;
+ *   - "file-placement": `accept` or `maxSize` on an input that is not `type: file`,
+ *                     and `type: file`, `accept` or `maxSize` on an input of a consumed
+ *                     adapter, where the engine never checks them;
+ *   - "hosted-stdio": `files.uploads.hosted: true` on the `stdio` transport;
+ *   - "hosted-credential": `files.uploads.hosted: true` behind a header `apikey` or
+ *                     `digest`, which a client cannot resend to a hosted target;
+ *   - "files-credential": `files` behind a header `apikey` or `digest`: hosted
+ *                     download links are not issued, the results stay inline;
+ *   - "upload-elicit": a tool that takes files out of band (a `ref` to a flow with
+ *                     `upload`, or hosted uploads) and may ask for input (`elicit`);
+ *   - "download-needs-files": a tool with `download` on an adapter without `files`;
+ *   - "file-input-needs-files": a tool that takes a file on an adapter without `files`;
+ *   - "upload-takes-file": a flow with `upload` that takes no file;
+ *   - "upload-accept-peek": a flow with `upload` whose file input declares `accept` but
+ *                     whose `verify` has no `peek` call.
  *
  * Walks both `capability.*` and root-level sections (shared section documents).
  * Keyed maps and arrays are both accepted. Messages never quote a Mustache
@@ -51,6 +67,33 @@ export default function mcpFiles(targetVal, options) {
   }
   if (check === "single-use") {
     return checkSingleUse(model);
+  }
+  if (check === "file-placement") {
+    return checkFilePlacement(model, targetVal);
+  }
+  if (check === "hosted-stdio") {
+    return checkHostedStdio(model);
+  }
+  if (check === "hosted-credential") {
+    return checkCredential(model, true);
+  }
+  if (check === "files-credential") {
+    return checkCredential(model, false);
+  }
+  if (check === "upload-elicit") {
+    return checkUploadElicit(model);
+  }
+  if (check === "download-needs-files") {
+    return checkNeedsFiles(model, true);
+  }
+  if (check === "file-input-needs-files") {
+    return checkNeedsFiles(model, false);
+  }
+  if (check === "upload-takes-file") {
+    return checkUploadTakesFile(model);
+  }
+  if (check === "upload-accept-peek") {
+    return checkUploadAcceptPeek(model);
   }
   return;
 }
@@ -317,12 +360,279 @@ function checkSingleUse(model) {
       if (!takesFile(tool, adapter) && !(flow && takesFile(flow.flow, flow.owner))) {
         continue;
       }
+      if (resolvedHint(tool, flow, adapter, "readOnly", "safe") === true
+        || resolvedHint(tool, flow, adapter, "idempotent", "idempotent") === true) {
+        continue;
+      }
       results.push({
-        message: "MCP tool '" + toolKey + "' takes hosted uploads: the requestState of its"
-          + " upload_required result runs it once only, whatever its semantics, since the"
-          + " bytes are deleted once the call completes: a second retry with it is refused"
-          + " (-32602), and the client must call the tool again and upload again.",
+        message: "MCP tool '" + toolKey + "' takes hosted uploads and is not readOnly or"
+          + " idempotent: the requestState of its upload_required result runs it once only,"
+          + " and a second retry with it is refused (-32602), so a client that lost the"
+          + " answer must call the tool again and upload again. The bytes stay until the"
+          + " requestState expires. Declare hints.idempotent: true if running it twice is"
+          + " harmless.",
         path: [...path, "tools", toolKey],
+      });
+    }
+  }
+  return results;
+}
+
+/** A hint of a tool: its own, else its flow's semantics, else the adapter's hints. */
+function resolvedHint(tool, flow, adapter, hint, semantic) {
+  const own = tool.hints && typeof tool.hints === "object" ? tool.hints[hint] : undefined;
+  if (own !== undefined) {
+    return own;
+  }
+  const semantics = flow && flow.flow.semantics && typeof flow.flow.semantics === "object"
+    ? flow.flow.semantics[semantic] : undefined;
+  if (semantics !== undefined) {
+    return semantics;
+  }
+  return adapter.hints && typeof adapter.hints === "object" ? adapter.hints[hint] : undefined;
+}
+
+// ── placement and load-time refusals the schema cannot express ───────
+
+function checkFilePlacement(model, doc) {
+  const results = [];
+  const misplaced = (key, input, path, where) => {
+    if (!input || typeof input !== "object" || isFile(input)
+      || (!present(input.accept) && !present(input.maxSize))) {
+      return;
+    }
+    results.push({
+      message: "Input '" + (typeof input.name === "string" ? input.name : String(key)) + "' of "
+        + where + " declares accept or maxSize but is not type: file, so they are ignored."
+        + " Set type: file, or remove them.",
+      path: [...path, key],
+    });
+  };
+  for (const { owner, path } of model.aggregates) {
+    for (const [flowKey, flow] of entries(owner.flows)) {
+      for (const [name, input] of entries(flow && flow.inputParameters)) {
+        misplaced(name, input, [...path, "flows", flowKey, "inputParameters"],
+          "flow '" + owner.namespace + "." + flowKey + "'");
+      }
+    }
+    forEachSet(owner, path, (setKey, name, input, setPath) =>
+      misplaced(name, input, setPath, "input parameter set '" + setKey + "'"));
+  }
+  for (const { adapter, path } of model.adapters) {
+    for (const [toolKey, tool] of entries(adapter.tools)) {
+      for (const [name, input] of entries(tool && tool.inputParameters)) {
+        misplaced(name, input, [...path, "tools", toolKey, "inputParameters"],
+          "MCP tool '" + toolKey + "'");
+      }
+    }
+    forEachSet(adapter, path, (setKey, name, input, setPath) =>
+      misplaced(name, input, setPath, "input parameter set '" + setKey + "'"));
+  }
+  // Consumed adapters never take a file: the engine checks file inputs on exposed units only
+  const capability = doc.capability && typeof doc.capability === "object" ? doc.capability : {};
+  for (const [base, list] of [[["consumes"], doc.consumes],
+    [["capability", "consumes"], capability.consumes]]) {
+    for (const [key, consumed] of entries(list)) {
+      walkConsumedInputs(consumed, [...base, key], results);
+    }
+  }
+  return results;
+}
+
+function walkConsumedInputs(node, path, results) {
+  if (!node || typeof node !== "object") {
+    return;
+  }
+  for (const [key, value] of entries(node)) {
+    if (key === "inputParameters") {
+      for (const [name, input] of entries(value)) {
+        if (input && typeof input === "object"
+          && (isFile(input) || present(input.accept) || present(input.maxSize))) {
+          results.push({
+            message: "Input '" + (typeof input.name === "string" ? input.name : String(name))
+              + "' of a consumed operation declares type: file, accept or maxSize, which only"
+              + " exposed MCP tool and flow inputs support: the engine never checks them here."
+              + " Take the file on the exposed side and pass its bytes with a binary body or a"
+              + " multipart form.",
+            path: [...path, key, name],
+          });
+        }
+      }
+    } else if (value && typeof value === "object") {
+      walkConsumedInputs(value, [...path, key], results);
+    }
+  }
+}
+
+function forEachSet(owner, path, fn) {
+  const sets = owner.definitions && owner.definitions.inputParameterSets;
+  for (const [setKey, set] of entries(sets)) {
+    for (const [name, input] of entries(set)) {
+      fn(setKey, name, input, [...path, "definitions", "inputParameterSets", setKey]);
+    }
+  }
+}
+
+function checkHostedStdio(model) {
+  const results = [];
+  for (const { adapter, path } of model.adapters) {
+    if (adapter.files && adapter.files.uploads && adapter.files.uploads.hosted === true
+      && adapter.transport === "stdio") {
+      results.push({
+        message: "MCP adapter '" + adapter.namespace + "' hosts uploads (files.uploads.hosted)"
+          + " on the stdio transport, which has no HTTP address to host a target on. The"
+          + " adapter fails to load: use the http transport, or remove hosted.",
+        path: [...path, "files", "uploads", "hosted"],
+      });
+    }
+  }
+  return results;
+}
+
+/** Whether an authentication is one a client cannot resend to a hosted target. */
+function notResent(authentication) {
+  if (!authentication || typeof authentication !== "object") {
+    return false;
+  }
+  if (authentication.type === "digest") {
+    return true;
+  }
+  return authentication.type === "apikey"
+    && String(authentication.placement || "header").toLowerCase() !== "query";
+}
+
+function checkCredential(model, hosted) {
+  const results = [];
+  for (const { adapter, path } of model.adapters) {
+    const files = adapter.files;
+    if (!files || typeof files !== "object" || !notResent(adapter.authentication)) {
+      continue;
+    }
+    const hostsUploads = !!(files.uploads && files.uploads.hosted === true);
+    if (hosted !== hostsUploads) {
+      continue;
+    }
+    results.push({
+      message: hosted
+        ? "MCP adapter '" + adapter.namespace + "' hosts uploads (files.uploads.hosted) behind"
+          + " an apikey in a header or digest authentication, which a client cannot resend to"
+          + " a hosted target (it resends the Authorization header and the query string"
+          + " only). The adapter fails to load: use none, bearer, basic, oauth2 or an apikey"
+          + " in the query, or remove hosted."
+        : "MCP adapter '" + adapter.namespace + "' declares files behind an apikey in a header"
+          + " or digest authentication, which a client cannot resend to a hosted link: binary"
+          + " results stay inline (presigned URLs still become downloads).",
+      path: [...path, "authentication"],
+    });
+  }
+  return results;
+}
+
+/** Whether a node holds a step that asks the caller for input (`type: elicit`). */
+function hasElicit(node) {
+  if (!node || typeof node !== "object") {
+    return false;
+  }
+  if (node.type === "elicit") {
+    return true;
+  }
+  return entries(node).some(([, value]) => hasElicit(value));
+}
+
+function checkUploadElicit(model) {
+  const results = [];
+  for (const { adapter, path } of model.adapters) {
+    const hosted = !!(adapter.files && adapter.files.uploads
+      && adapter.files.uploads.hosted === true);
+    for (const [toolKey, tool] of entries(adapter.tools)) {
+      if (!tool) {
+        continue;
+      }
+      const flow = typeof tool.ref === "string" ? model.flows.get(tool.ref) : null;
+      const presigned = !!(flow && flow.flow.upload);
+      const takes = takesFile(tool, adapter) || (flow && takesFile(flow.flow, flow.owner));
+      if (!presigned && !(hosted && takes)) {
+        continue;
+      }
+      if (hasElicit(tool.steps) || (flow && hasElicit(flow.flow.steps))) {
+        results.push({
+          message: "MCP tool '" + toolKey + "' takes files out of band and may ask for input"
+            + " (elicit): the upload retry runs the tool directly and cannot also carry the"
+            + " answers to questions. The adapter fails to load: take the files inline, or"
+            + " do not ask.",
+          path: [...path, "tools", toolKey],
+        });
+      }
+    }
+  }
+  return results;
+}
+
+function checkNeedsFiles(model, download) {
+  const results = [];
+  for (const { adapter, path } of model.adapters) {
+    if (adapter.files && typeof adapter.files === "object") {
+      continue;
+    }
+    for (const [toolKey, tool] of entries(adapter.tools)) {
+      if (!tool) {
+        continue;
+      }
+      const flow = typeof tool.ref === "string" ? model.flows.get(tool.ref) : null;
+      if (download ? !!tool.download
+        : takesFile(tool, adapter) || (flow && takesFile(flow.flow, flow.owner))) {
+        results.push({
+          message: "MCP tool '" + toolKey + "' " + (download ? "declares download"
+            : "takes a file (type: file)") + " but adapter '" + adapter.namespace
+            + "' has no files block: the adapter fails to load. Add files: {} to the exposes"
+            + " block to opt into the experimental files extension.",
+          path: [...path, "tools", toolKey],
+        });
+      }
+    }
+  }
+  return results;
+}
+
+function checkUploadTakesFile(model) {
+  const results = [];
+  for (const { name, flow, path, owner } of model.flows.values()) {
+    if (flow.upload && typeof flow.upload === "object" && !takesFile(flow, owner)) {
+      results.push({
+        message: "Flow '" + name + "' declares upload but takes no file (type: file): the"
+          + " flow fails to load. Declare a file input, or remove upload.",
+        path: [...path, "upload"],
+      });
+    }
+  }
+  return results;
+}
+
+function checkUploadAcceptPeek(model) {
+  const results = [];
+  for (const { name, flow, path, owner } of model.flows.values()) {
+    const upload = flow.upload;
+    if (!upload || typeof upload !== "object") {
+      continue;
+    }
+    const verify = upload.verify && typeof upload.verify === "object" ? upload.verify : {};
+    if (verify.peek && typeof verify.peek === "object") {
+      continue;
+    }
+    const sets = owner && owner.definitions && owner.definitions.inputParameterSets;
+    const inputs = entries(flow.inputParameters).map(([, input]) => input);
+    for (const setName of asArray(flow.inputParameterSets)) {
+      if (typeof setName === "string" && sets && typeof sets === "object") {
+        inputs.push(...entries(sets[setName]).map(([, input]) => input));
+      }
+    }
+    if (inputs.some((input) => isFile(input) && present(input.accept))) {
+      results.push({
+        message: "Flow '" + name + "' declares upload and a file input with accept, but its"
+          + " upload.verify has no peek call: Ikanos cannot read the leading bytes of the"
+          + " stored object to check them against accept (a client labels its own file). The"
+          + " flow fails to load: add verify.peek, a ranged GET of the first bytes.",
+        path: [...path, "upload", "verify"],
       });
     }
   }
