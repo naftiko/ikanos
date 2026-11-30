@@ -16,6 +16,12 @@
  * - `unenforced`: an `oauth2` adapter lists `scopes` but declares no `authorization`. The scopes are
  *   only the ones it recognizes and are not required on any call, which an older capability may
  *   have relied on.
+ * - `resource-endpoint`: an MCP adapter's `authentication.resource` path is neither the adapter's
+ *   `path` nor a parent of it. Clients that follow MCP authorization, such as Claude with
+ *   enterprise-managed authorization, then bind their tokens to the endpoint URL and the adapter
+ *   refuses them as `Invalid audience`. Skipped without `path` or with `path: /` (mounted at the
+ *   root), with an explicit `audience`, and on the stdio transport. Twin of
+ *   `McpResourceIdentifier.warning` in the engine.
  *
  * Resources, operations and tools are read as maps keyed by name, or as lists of named entries.
  */
@@ -60,6 +66,10 @@ function checkAdapter(adapter, adapterPath, check) {
     return [];
   }
 
+  if (check === "resource-endpoint") {
+    return checkResourceEndpoint(adapter, adapterPath);
+  }
+
   const results = [];
   if (check === "oauth2") {
     const stdio = adapter.type === "mcp" && adapter.transport === "stdio";
@@ -93,6 +103,45 @@ function checkAdapter(adapter, adapterPath, check) {
     });
   }
   return results;
+}
+
+function checkResourceEndpoint(adapter, adapterPath) {
+  const authentication = adapter.authentication;
+  if (adapter.type !== "mcp" || adapter.transport === "stdio"
+      || !authentication || authentication.type !== "oauth2"
+      || typeof authentication.resource !== "string" || authentication.audience != null
+      || trimPath(adapter.path) === "") {
+    return [];
+  }
+  const match = /^[A-Za-z][A-Za-z0-9+.-]*:\/\/[^/?#]*([^?#]*)/.exec(authentication.resource);
+  if (!match) {
+    return [];
+  }
+  const ancestor = trimPath(match[1]);
+  const endpoint = trimPath(adapter.path);
+  if (ancestor === "" || endpoint === ancestor || endpoint.startsWith(ancestor + "/")) {
+    return [];
+  }
+  return [{
+    message: "'authentication.resource' must be the endpoint path '" + adapter.path
+      + "' or a parent of it: a client that follows MCP authorization, such as Claude with "
+      + "enterprise-managed authorization, otherwise binds its tokens to the endpoint URL and "
+      + "this adapter refuses them as 'Invalid audience'. Set resource to the endpoint's public "
+      + "URL or a parent of it, unless a gateway serves the endpoint under that path.",
+    path: [...adapterPath, "authentication", "resource"],
+  }];
+}
+
+/** The path with a leading `/` and no trailing `/`; the root is an empty string. */
+function trimPath(path) {
+  if (typeof path !== "string") {
+    return "";
+  }
+  let trimmed = path.startsWith("/") ? path : "/" + path;
+  while (trimmed.endsWith("/")) {
+    trimmed = trimmed.slice(0, -1);
+  }
+  return trimmed;
 }
 
 /** Every `authorization` of the adapter, with where it is declared and its document path. */

@@ -4613,7 +4613,7 @@
         "resource": {
           "type": "string",
           "format": "uri",
-          "description": "Canonical URI of this server (RFC 8707). Used for audience validation and Protected Resource Metadata."
+          "description": "Canonical URI of this server (RFC 8707). Used for audience validation and Protected Resource Metadata. For an MCP adapter with a `path`, its path must be the endpoint's `path` or a parent of it (a root URL such as `https://host` is a parent of every path): clients that follow MCP authorization, such as Claude with enterprise-managed authorization, bind their tokens to the endpoint URL otherwise, and the adapter refuses them as `Invalid audience`. The linter warns on a `resource` that does not meet this unless `audience` is set."
         },
         "scopes": {
           "type": "array",

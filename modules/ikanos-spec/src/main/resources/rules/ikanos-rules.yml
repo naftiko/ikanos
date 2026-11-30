@@ -502,6 +502,25 @@ rules:
       functionOptions:
         check: unenforced
 
+  ikanos-mcp-oauth2-resource-endpoint:
+    message: "{{error}}"
+    description: >
+      Clients that follow MCP authorization, such as Claude with
+      enterprise-managed authorization, ask for a token bound to the Protected
+      Resource Metadata `resource` only when it is the MCP endpoint's URL or a
+      parent of it, and to the endpoint's URL otherwise. The adapter checks the
+      token's audience against `resource` (unless `audience` is set), so a
+      `resource` path that is neither the endpoint's `path` nor a parent of it
+      refuses every such token. Not checked for an adapter without `path` or at
+      `path: /`, with an explicit `audience`, or on stdio.
+    severity: warn
+    recommended: true
+    given: "$"
+    then:
+      function: exposes-authorization
+      functionOptions:
+        check: resource-endpoint
+
   ikanos-exposes-mounts-distinct:
     message: >-
       {{error}}
