@@ -16,6 +16,7 @@ package io.ikanos.spec.util;
 import java.util.LinkedHashMap;
 import java.util.Map;
 import com.fasterxml.jackson.annotation.JsonIgnore;
+import com.fasterxml.jackson.annotation.JsonSetter;
 
 /**
  * An {@code elicit} step: asks the caller of the current invocation for input, through its
@@ -108,6 +109,42 @@ public class OperationStepElicitSpec extends OperationStepSpec {
 
     public void setUrl(String url) {
         this.url = url;
+    }
+
+    /**
+     * Reads the {@code url} of a loaded capability, refusing at load a template whose scheme or
+     * host holds a value, which {@code Elicitation.url} would otherwise refuse on every call.
+     */
+    @JsonSetter("url")
+    void readUrl(String url) {
+        requireLiteralOrigin(url);
+        this.url = url;
+    }
+
+    /**
+     * Refuses a URL template whose scheme or authority (host and port) holds a {@code {{value}}}:
+     * the text before the first value must hold {@code ://} and, after it, the {@code /},
+     * {@code ?} or {@code #} that ends the authority.
+     *
+     * @throws IllegalArgumentException when a value is read in the scheme or the authority
+     */
+    public static void requireLiteralOrigin(String template) {
+        int value = template == null ? -1 : template.indexOf("{{");
+        if (value < 0) {
+            return;
+        }
+        String literal = template.substring(0, value);
+        int authority = literal.indexOf("://");
+        if (authority >= 0) {
+            for (int i = authority + 3; i < literal.length(); i++) {
+                char c = literal.charAt(i);
+                if (c == '/' || c == '?' || c == '#') {
+                    return;
+                }
+            }
+        }
+        throw new IllegalArgumentException("The url of an elicit step must write its scheme and "
+                + "host in the template, not read them from a value: " + template);
     }
 
     /**

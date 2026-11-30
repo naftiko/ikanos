@@ -2,7 +2,7 @@ ikanos: 1.0.0-beta11
 info:
   display: URL mode question violations
   description: >-
-    Negative fixture: a URL mode elicit step over plain http, another whose URL
+    Negative fixture: a URL mode elicit step over plain http, one whose host is read from a value, another whose URL
     reads the caller's claims and a binding, and a form step that asks for an API key.
 capability:
   binds:
@@ -56,6 +56,23 @@ capability:
             outputParameters:
               paymentMethodId:
                 type: string
+      tenant-page:
+        description: Send the customer to a page whose host is read from a value
+        steps:
+          payment:
+            type: elicit
+            mode: url
+            message: Add a payment method.
+            url: "https://{{tenant_host}}/setup?ref={{elicitation.id}}"
+            check:
+              type: call
+              call: payments.get-setup-status
+              with:
+                ref: "{{elicitation.id}}"
+                user: "{{auth.claims.sub}}"
+            outputParameters:
+              paymentMethodId:
+                type: string
       key-in-form:
         description: Ask the customer for an API key in a form
         steps:
@@ -78,6 +95,9 @@ capability:
       leaky-page:
         description: Send the customer to a page whose URL carries their email and a token
         ref: billing.leaky-page
+      tenant-page:
+        description: Send the customer to a page whose host is read from a value
+        ref: billing.tenant-page
       key-in-form:
         description: Ask the customer for an API key in a form
         ref: billing.key-in-form

@@ -1186,6 +1186,24 @@ rules:
       functionOptions:
         check: https
 
+  ikanos-elicit-url-literal-origin:
+    message: "{{error}}"
+    description: >
+      The scheme and the host (with its port) of a URL mode `elicit` step's `url`
+      must be written in the template: a value there, such as
+      `https://{{tenant_host}}/setup`, could send the user to a page of an
+      attacker's choice, since tool arguments may be steered by prompt injection
+      and step outputs come from upstreams. The engine refuses the capability at
+      load for the same reason. Values are accepted after the host, in the path
+      and the query, where they are percent-encoded.
+    severity: error
+    recommended: true
+    given: "$"
+    then:
+      function: elicit-url
+      functionOptions:
+        check: literal-origin
+
   ikanos-elicit-url-no-sensitive:
     message: "{{error}}"
     description: >
@@ -1213,6 +1231,14 @@ rules:
       `user: "{{auth.claims.sub}}"`, and the upstream should return nothing when
       another user completed the interaction: otherwise a caller who forwards the
       URL gets the result of whoever completed it, such as their payment method.
+      `auth.claims` exists only on an adapter declared with
+      `authentication: oauth2`, so the binding needs it on every adapter that
+      exposes the flow; without it the check fails closed, every call failing with
+      a missing claim. On an adapter with another authentication (`bearer`, `basic`,
+      `apikey`) or none, bind the interaction to the user some other way, since the
+      id alone does not: the page must sign the user in and the upstream must
+      return the result only to the user who completed it. The MCP specification
+      requires the server to bind the interaction to the user identity.
     severity: warn
     recommended: true
     given: "$"

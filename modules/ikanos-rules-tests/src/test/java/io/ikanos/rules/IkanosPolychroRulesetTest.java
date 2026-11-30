@@ -1418,6 +1418,13 @@ public class IkanosPolychroRulesetTest {
     }
 
     @Test
+    public void elicitUrlLiteralOriginRuleShouldFireOnAHostReadFromAValue() {
+        LintResult result = lintFixture("rules/polychro-elicit-url-violations.yaml");
+        assertEquals(1, findings(result, "ikanos-elicit-url-literal-origin"),
+            "Expected one finding, on the templated host.\n" + result.output());
+    }
+
+    @Test
     public void elicitUrlSensitiveRuleShouldFireOnAUrlThatReadsClaimsOrBindings() {
         LintResult result = lintFixture("rules/polychro-elicit-url-violations.yaml");
         assertEquals(2, findings(result, "ikanos-elicit-url-no-sensitive"),
