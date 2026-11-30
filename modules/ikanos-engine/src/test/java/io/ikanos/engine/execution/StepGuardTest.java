@@ -250,6 +250,42 @@ public class StepGuardTest {
                 error.getMessage());
     }
 
+    /** An upstream's 5 MB string, and a thousand items whose titles a guard may read it with. */
+    private static Map<String, Object> longNotes() {
+        List<Map<String, Object>> prs = new java.util.ArrayList<>();
+        for (int i = 0; i < 1_000; i++) {
+            prs.add(Map.of("title", "pr " + i));
+        }
+        return Map.of("notes", "x".repeat(5_000_000), "prs", prs);
+    }
+
+    @Test
+    public void holdsShouldCountTheLengthOfAStringReadInsideAMacro() {
+        Map<String, Object> run = longNotes();
+        for (String guard : List.of("prs.exists(p, notes.contains(p.title))",
+                "prs.exists(p, notes.startsWith(p.title))",
+                "prs.exists(p, notes.endsWith(p.title))",
+                "prs.exists(p, size(notes + p.title) == 0)",
+                "prs.exists(p, notes.matches(p.title))",
+                "prs.exists(p, matches(notes, p.title))")) {
+            long started = System.nanoTime();
+            IllegalArgumentException error = assertThrows(IllegalArgumentException.class,
+                    () -> StepGuard.holds("publish", guard, run), guard);
+
+            assertTrue(error.getMessage().contains("management.guards.evaluationLimit"),
+                    guard + ": " + error.getMessage());
+            assertTrue((System.nanoTime() - started) < 5_000_000_000L, guard + " took too long");
+        }
+    }
+
+    @Test
+    public void holdsShouldAllowReadingALongStringOnce() {
+        Map<String, Object> run = longNotes();
+
+        assertTrue(StepGuard.holds("publish", "notes.contains('x') && notes.startsWith('xx')", run));
+        assertTrue(StepGuard.holds("publish", "prs.exists(p, p.title.contains('pr 99'))", run));
+    }
+
     @Test
     public void holdsShouldFilterThousandsOfObjectsWithinTheDefaultLimit() {
         Map<String, Object> ship = new HashMap<>();
