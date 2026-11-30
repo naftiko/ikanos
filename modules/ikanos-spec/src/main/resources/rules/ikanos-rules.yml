@@ -438,6 +438,36 @@ rules:
       functionOptions:
         check: distributed-sealing-key
 
+  ikanos-durability-store-type-matches-mode:
+    message: "{{error}}"
+    description: >
+      Each durability mode has its own store: `memory` keeps executions in
+      `memory`, `local` in an embedded `h2` file, `distributed` in a `postgres`
+      database. A `durability.store.type` naming another store cannot serve the
+      mode; leave it out to use the mode's own.
+    severity: error
+    recommended: true
+    given: "$"
+    then:
+      function: durability
+      functionOptions:
+        check: mode-store-type
+
+  ikanos-distributed-requires-store-url:
+    message: "{{error}}"
+    description: >
+      Under the `distributed` durability mode, replicas keep their executions in
+      one PostgreSQL database. Declare `durability.store` with the `url` of that
+      database (`jdbc:postgresql://host:5432/database`), referenced from
+      `capability.binds`.
+    severity: error
+    recommended: true
+    given: "$"
+    then:
+      function: durability
+      functionOptions:
+        check: distributed-store
+
   ikanos-mcp-auth-stdio-conflict:
     message: "MCP `authentication` should not be set when `transport` is `stdio`."
     description: >
