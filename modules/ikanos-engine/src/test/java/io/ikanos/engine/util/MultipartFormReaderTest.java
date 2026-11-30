@@ -103,8 +103,7 @@ class MultipartFormReaderTest {
     @Test
     void readShouldRefuseAnOverLongBoundaryBeforeReadingTheBody() {
         String longBoundary = "-".repeat(MultipartFormReader.MAX_BOUNDARY_LENGTH + 1);
-        byte[] body = ("--" + longBoundary + "--
-").getBytes(StandardCharsets.UTF_8);
+        byte[] body = ("--" + longBoundary + "--\r\n").getBytes(StandardCharsets.UTF_8);
 
         IllegalArgumentException refused = assertThrows(IllegalArgumentException.class,
                 () -> MultipartFormReader.read(entity(body, longBoundary), 1024));
@@ -115,8 +114,7 @@ class MultipartFormReaderTest {
     @Test
     void readShouldAcceptABoundaryOfExactlyTheLongestLength() {
         String longest = "-".repeat(MultipartFormReader.MAX_BOUNDARY_LENGTH);
-        byte[] body = ("--" + longest + "--
-").getBytes(StandardCharsets.UTF_8);
+        byte[] body = ("--" + longest + "--\r\n").getBytes(StandardCharsets.UTF_8);
 
         assertTrue(MultipartFormReader.read(entity(body, longest), 1024).isEmpty());
     }
