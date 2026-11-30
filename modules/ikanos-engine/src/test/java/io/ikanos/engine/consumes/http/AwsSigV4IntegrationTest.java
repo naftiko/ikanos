@@ -24,6 +24,11 @@ import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
 import java.nio.charset.StandardCharsets;
+import org.junit.jupiter.params.provider.CsvSource;
+import java.util.stream.Collectors;
+import java.util.Arrays;
+import java.net.URLEncoder;
+import java.net.URLDecoder;
 import java.security.MessageDigest;
 import java.util.HashMap;
 import java.util.HexFormat;
@@ -305,6 +310,79 @@ public class AwsSigV4IntegrationTest {
         assertEquals(AwsSigV4Oracle.EMPTY_PAYLOAD_HASH,
                 received.get().getHeaders().getFirstValue("x-amz-content-sha256", true));
         assertSignatureMatches("s3", false);
+    }
+
+    /**
+     * A key with {@code ../} is sent as one segment and signed as the literal key S3 and MinIO
+     * read, whichever the service (#957 review, point 4): Restlet's signer, not the oracle, signs
+     * it, and the upstream recomputes the signature from the path it received.
+     */
+    @ParameterizedTest
+    @CsvSource({"s3,false", "execute-api,true"})
+    void invokeShouldSignAKeyWithADotDotSlashAsOneSegment(String service, boolean doubleEncode)
+            throws Exception {
+        start(auth(service));
+
+        ConsumedResult result = call("get-object", Map.of("key", "../private/payroll.csv"));
+
+        assertTrue(result.isSuccessful(), "status " + result.status());
+        assertEquals("/documents/..%2Fprivate%2Fpayroll.csv",
+                received.get().getResourceRef().getPath(),
+                "The value is one segment: it cannot leave the prefix");
+        assertSignatureMatches(service, doubleEncode);
+    }
+
+    /** An encoded slash in a key is data: it is encoded again, never a separator. */
+    @Test
+    void invokeShouldSignAnEncodedSlashInAKeyAsData() throws Exception {
+        start(auth("s3"));
+
+        ConsumedResult result = call("get-object", Map.of("key", "..%2Fprivate"));
+
+        assertTrue(result.isSuccessful(), "status " + result.status());
+        assertEquals("/documents/..%252Fprivate", received.get().getResourceRef().getPath());
+        assertSignatureMatches("s3", false);
+    }
+
+    /**
+     * The query Ikanos sends is signed as a server that form-decodes it canonicalizes it, as MinIO
+     * does: a space sent as {@code %20} and a literal plus sent as {@code %2B} sign the same on
+     * both sides (#954). The server side is computed here without Restlet's signer, and the
+     * oracle is held to it.
+     */
+    @Test
+    void invokeShouldSignTheQueryAsAFormDecodingServerCanonicalizesIt() throws Exception {
+        start(auth("s3"));
+
+        ConsumedResult result = call("get-object", Map.of("key", "k", "prefix", "a/b c+x~*"));
+
+        assertTrue(result.isSuccessful(), "status " + result.status());
+        String sentQuery = received.get().getResourceRef().getQuery();
+        assertEquals(serverCanonicalQuery(sentQuery), AwsSigV4Oracle.getCanonicalQuery(sentQuery));
+        assertEquals("prefix=a%2Fb%20c%2Bx~%2A", AwsSigV4Oracle.getCanonicalQuery(sentQuery));
+        assertSignatureMatches("s3", false);
+    }
+
+    /**
+     * Canonicalizes a query as a server that form-decodes it does (MinIO, through Go's {@code
+     * url.ParseQuery}): {@code +} is a space, then each name and value is encoded as RFC 3986
+     * unreserved characters only, and the pairs are sorted.
+     */
+    private static String serverCanonicalQuery(String query) {
+        return Arrays.stream(query.split("&"))
+                .map(param -> param.split("=", 2))
+                .map(pair -> rfc3986(URLDecoder.decode(pair[0], StandardCharsets.UTF_8))
+                        + "="
+                        + rfc3986(URLDecoder.decode(pair[1], StandardCharsets.UTF_8)))
+                .sorted()
+                .collect(Collectors.joining("&"));
+    }
+
+    private static String rfc3986(String value) {
+        return URLEncoder.encode(value, StandardCharsets.UTF_8)
+                .replace("+", "%20")
+                .replace("*", "%2A")
+                .replace("%7E", "~");
     }
 
     @Test
