@@ -78,7 +78,9 @@ These rules are not covered there yet:
   `$first` or `$keep` also fails when the capability loads.
 
   `ikanos validate` warns about an `$onlyIf` that names no input of a tool, REST operation or flow
-  that calls the operation, and fails on one that matches more than one of its inputs.
+  that calls the operation, and fails on one that matches more than one of its inputs. For a
+  caller with `steps` or `ref`, whose inputs are only known at run time, an ambiguous name fails
+  the call instead.
 - In a `multipartForm` part whose `contentType` is `application/json` or a `+json` type,
   substituted values are JSON-encoded and the rendered `value` must be a single JSON document
   with no repeated member key, as for a `json` body.
