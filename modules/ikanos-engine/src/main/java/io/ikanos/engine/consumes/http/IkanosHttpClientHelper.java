@@ -70,7 +70,7 @@ public class IkanosHttpClientHelper extends org.restlet.engine.connector.HttpCli
      * it. It is appended after the default helpers, so a client that names no helper class still
      * gets the default one.
      */
-    static void ensureRegistered() {
+    public static void ensureRegistered() {
         ensureRegistered(IkanosHttpClientHelper.class, IkanosHttpClientHelper::new);
     }
 

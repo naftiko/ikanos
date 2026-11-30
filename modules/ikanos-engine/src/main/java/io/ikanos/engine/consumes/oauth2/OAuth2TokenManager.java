@@ -20,7 +20,6 @@ import java.nio.charset.StandardCharsets;
 import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
-import java.util.List;
 import java.util.Map;
 import java.util.concurrent.locks.ReentrantLock;
 import java.util.logging.Level;
@@ -38,6 +37,7 @@ import org.restlet.data.Method;
 import org.restlet.data.Preference;
 import org.restlet.representation.Representation;
 import io.ikanos.engine.consumes.http.ConsumedAuthentication;
+import io.ikanos.engine.consumes.http.IkanosHttpClientHelper;
 import io.ikanos.engine.observability.TelemetryBootstrap;
 import io.ikanos.engine.util.BoundedReader;
 import io.ikanos.spec.consumes.http.ConsumedOAuth2AuthenticationSpec;
@@ -200,11 +200,12 @@ public final class OAuth2TokenManager {
      */
     private String fetch(Instant now) {
         if (now.isBefore(retryAt)) {
-            TelemetryBootstrap.get().getMetrics().recordOAuth2TokenRequest(namespace,
-                    spec.getGrant(), "backoff");
             if (stillValid(now)) {
                 return current.value();
             }
+            // Counted only when the call fails: a call served the valid token made no request
+            TelemetryBootstrap.get().getMetrics().recordOAuth2TokenRequest(namespace,
+                    spec.getGrant(), "backoff");
             throw new TokenUnavailableException(namespace, secondsUntil(now, retryAt));
         }
         try {
@@ -299,6 +300,9 @@ public final class OAuth2TokenManager {
         }
 
         Request request = new Request(Method.POST, endpoint);
+        // Never followed: a 307 or 308 would repeat the form, with the client secret, at whatever
+        // Location the endpoint names, and a 3xx fails the token request instead
+        request.getAttributes().put(IkanosHttpClientHelper.NO_REDIRECTS, Boolean.TRUE);
         if (ConsumedOAuth2AuthenticationSpec.CLIENT_SECRET_POST.equals(method)) {
             form.add("client_id", clientId);
             form.add("client_secret", render(spec.getClientSecret(), "client secret"));
@@ -447,11 +451,5 @@ public final class OAuth2TokenManager {
             super(message, null, false, false);
             this.level = level;
         }
-    }
-
-    /** @return the token request fields this manager never lets a parameter override */
-    static List<String> reservedParameters() {
-        return List.of("grant_type", "client_id", "client_secret", "client_assertion",
-                "client_assertion_type", "scope", "refresh_token");
     }
 }

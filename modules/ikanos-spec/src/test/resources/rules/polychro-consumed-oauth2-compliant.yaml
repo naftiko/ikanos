@@ -5,11 +5,34 @@
 #   - ikanos-consumed-oauth2-client-authentication-fields, -reserved-parameters and
 #     -token-endpoint-required-for-http: each client authentication method with its
 #     fields, a public client (`none`), extra token request parameters, `resource` on MCP
+#   - ikanos-consumed-oauth2-binds-reference: every variable is a key of capability.binds,
+#     bare or with its namespace
 ikanos: "1.0.0-beta11"
 info:
   title: "Consumed oauth2 rules — compliant"
   description: "Fixture where every consumed oauth2 token endpoint is acceptable."
 capability:
+  binds:
+    - namespace: "secrets"
+      description: "Every oauth2 credential of this capability."
+      location: "file:///./secrets.yaml"
+      keys:
+        TENANT_ID: "tenant-id"
+        ENTRA_CLIENT_ID: "entra-client-id"
+        ENTRA_CLIENT_SECRET: "entra-client-secret"
+        NS_ACCOUNT: "ns-account"
+        NS_CLIENT_ID: "ns-client-id"
+        NS_CLIENT_SECRET: "ns-client-secret"
+        NS_REFRESH_TOKEN: "ns-refresh-token"
+        KEYCLOAK_CLIENT_SECRET: "keycloak-client-secret"
+        ERP_TOKEN_ENDPOINT: "erp-token-endpoint"
+        ERP_CLIENT_ID: "erp-client-id"
+        ERP_CLIENT_SECRET: "erp-client-secret"
+        BILLING_CLIENT_ID: "billing-client-id"
+        BILLING_KEY_PEM: "billing-key-pem"
+        PUBLIC_REFRESH_TOKEN: "public-refresh-token"
+        ORDERS_CLIENT_ID: "orders-client-id"
+        ORDERS_CLIENT_SECRET: "orders-client-secret"
   consumes:
     - type: http
       namespace: dataverse

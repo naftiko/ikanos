@@ -853,6 +853,23 @@ public class IkanosPolychroRulesetTest {
     }
 
     @Test
+    public void consumedOAuth2EngineRulesShouldFireOnEachViolation() {
+        String fixture = "rules/polychro-consumed-oauth2-engine-violations.yaml";
+        assertEquals(5, countFindings(fixture, "ikanos-consumed-oauth2-binds-reference"));
+        assertEquals(5, countFindings(fixture, "ikanos-consumed-oauth2-not-yet-supported"));
+    }
+
+    @Test
+    public void consumedOAuth2EngineRulesShouldNotFireOnBoundVariablesOfSupportedOptions() {
+        LintResult result = lintFixtureAtSeverity("rules/polychro-consumed-oauth2-compliant.yaml",
+            "info");
+        assertFalse(result.output().contains("ikanos-consumed-oauth2-binds-reference"),
+            result.output());
+        assertFalse(result.output().contains("ikanos-consumed-oauth2-client-authentication-fields"),
+            result.output());
+    }
+
+    @Test
     public void consumedOAuth2FieldRulesShouldNotFireOnCompliantAdapters() {
         LintResult result = lintFixtureAtSeverity("rules/polychro-consumed-oauth2-compliant.yaml",
             "info");
