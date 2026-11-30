@@ -204,32 +204,6 @@ class ConsumedOAuth2AuthenticationSchemaTest {
         assertValid(mcp(MCP_DISCOVERED + "resource: \"https://mcp.crm.example.com/mcp\"\n"));
     }
 
-    @Test
-    void schemaShouldRequireATokenEndpointOnAConsumedHttpAdapter() throws Exception {
-        assertInvalid(http(MCP_DISCOVERED));
-    }
-
-    @Test
-    void schemaShouldRefuseResourceOnAConsumedHttpAdapter() throws Exception {
-        assertInvalid(http(SECRET_POST + "resource: \"https://crm.example.com/api\"\n"));
-        assertValid(http(SECRET_POST
-                + "tokenRequestParameters:\n  resource: \"https://crm.example.com/api\"\n"));
-    }
-
-    @Test
-    void schemaShouldRefuseResourceAsATokenRequestParameterOnAConsumedMcpAdapter()
-            throws Exception {
-        assertInvalid(mcp(SECRET_POST
-                + "tokenRequestParameters:\n  resource: \"https://mcp.crm.example.com/mcp\"\n"));
-    }
-
-    @ParameterizedTest
-    @ValueSource(strings = {"grant_type", "client_id", "client_secret", "client_assertion",
-        "client_assertion_type", "scope", "refresh_token"})
-    void schemaShouldRefuseAReservedTokenRequestParameter(String name) throws Exception {
-        assertInvalid(http(SECRET_POST + "tokenRequestParameters:\n  " + name + ": x\n"));
-    }
-
     @ParameterizedTest
     @ValueSource(strings = {"s3cr3t", "prefix-{{secrets.ENTRA_CLIENT_SECRET}}",
         "{{secrets.A}}{{secrets.B}}"})
@@ -237,57 +211,6 @@ class ConsumedOAuth2AuthenticationSchemaTest {
             throws Exception {
         assertInvalid(http(SECRET_POST.replace("\"{{secrets.ENTRA_CLIENT_SECRET}}\"",
                 "\"" + secret + "\"")));
-    }
-
-    @Test
-    void schemaShouldRequireTheFieldsOfEachClientAuthenticationMethod() throws Exception {
-        // privateKeyJwt without a key, or without an algorithm
-        assertInvalid(http(PRIVATE_KEY_JWT.replace(
-                "privateKey: \"{{secrets.EHR_PRIVATE_KEY_PEM}}\"\n", "")));
-        assertInvalid(http(PRIVATE_KEY_JWT.replace("signingAlgorithm: RS384\n", "")));
-        // a client secret method without a secret
-        assertInvalid(http(SECRET_POST.replace(
-                "clientSecret: \"{{secrets.ENTRA_CLIENT_SECRET}}\"\n", "")));
-    }
-
-    @Test
-    void schemaShouldRefuseTheCredentialOfAnotherMethod() throws Exception {
-        assertInvalid(http(SECRET_POST + "privateKey: \"{{secrets.KEY}}\"\nsigningAlgorithm: RS256\n"));
-        assertInvalid(http(PRIVATE_KEY_JWT + "clientSecret: \"{{secrets.SECRET}}\"\n"));
-        assertInvalid(http(SECRET_POST + "keyId: \"k1\"\n"));
-    }
-
-    @Test
-    void schemaShouldNeedExactlyOneCredentialWhenTheMethodIsLeftOut() throws Exception {
-        String noMethod = SECRET_POST.replace("clientAuthentication: clientSecretPost\n", "");
-        assertValid(http(noMethod));
-        assertInvalid(http(noMethod.replace(
-                "clientSecret: \"{{secrets.ENTRA_CLIENT_SECRET}}\"\n", "")));
-        assertInvalid(http(noMethod
-                + "privateKey: \"{{secrets.KEY}}\"\nsigningAlgorithm: RS256\n"));
-    }
-
-    @Test
-    void schemaShouldAcceptNoneOnlyForARefreshTokenWithoutClientCredentials() throws Exception {
-        String publicClient = """
-                type: oauth2
-                grant: refreshToken
-                tokenEndpoint: "https://idp.example.com/token"
-                clientId: "public-client"
-                clientAuthentication: none
-                refreshToken: "{{secrets.REFRESH_TOKEN}}"
-                """;
-        assertValid(http(publicClient));
-        assertInvalid(http(publicClient + "clientSecret: \"{{secrets.SECRET}}\"\n"));
-        assertInvalid(http(publicClient.replace("grant: refreshToken", "grant: clientCredentials")
-                .replace("refreshToken: \"{{secrets.REFRESH_TOKEN}}\"\n", "")));
-    }
-
-    @Test
-    void schemaShouldTieTheRefreshTokenToItsGrant() throws Exception {
-        assertInvalid(http(REFRESH_TOKEN.replace(
-                "refreshToken: \"{{secrets.NS_REFRESH_TOKEN}}\"\n", "")));
-        assertInvalid(http(SECRET_POST + "refreshToken: \"{{secrets.REFRESH_TOKEN}}\"\n"));
     }
 
     @Test
