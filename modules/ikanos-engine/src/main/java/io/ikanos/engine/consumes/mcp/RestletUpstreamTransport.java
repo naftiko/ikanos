@@ -67,7 +67,7 @@ public final class RestletUpstreamTransport implements UpstreamTransport {
     private final Client client;
     private final String endpoint;
     private final AuthenticationSpec authentication;
-    private final OAuth2TokenManager tokens;
+    private final Map<String, Object> startTemplates;
     private final Duration timeout;
     private org.restlet.ext.mcp.McpClientAdapter restlet;
     private McpAsyncClient modern;
@@ -76,15 +76,18 @@ public final class RestletUpstreamTransport implements UpstreamTransport {
      * @param client the Restlet connector, started by the adapter, not following redirects
      * @param endpoint the upstream's MCP endpoint
      * @param authentication the consumed authentication, or {@code null}
-     * @param tokens the token manager of an {@code oauth2} adapter, or {@code null}
+     * @param startTemplates what the credential's templates can read with no call: the bindings.
+     *        Restlet probes {@code server/discover} when it starts, outside any call, and that
+     *        request carries the credential only if these alone render it
      * @param timeout the time limit of a request
      */
     public RestletUpstreamTransport(Client client, String endpoint,
-            AuthenticationSpec authentication, OAuth2TokenManager tokens, Duration timeout) {
+            AuthenticationSpec authentication, Map<String, Object> startTemplates,
+            Duration timeout) {
         this.client = client;
         this.endpoint = endpoint;
         this.authentication = authentication;
-        this.tokens = tokens;
+        this.startTemplates = startTemplates;
         this.timeout = timeout;
     }
 
@@ -102,14 +105,22 @@ public final class RestletUpstreamTransport implements UpstreamTransport {
                 new org.restlet.ext.mcp.McpClientAdapter(client, endpoint);
         adapter.setProtocolVersion(org.restlet.ext.mcp.McpProtocol.MODERN_VERSION);
         adapter.setRequestTimeout(timeout);
-        adapter.setCallCustomizer((request, context) -> context.<CallState>getOrEmpty(CALL_STATE)
-                .ifPresent(state -> {
-                    ConsumedAuthentication.apply(state.withCredential() ? authentication : null,
-                            tokens, null, request, endpoint, state.templates());
-                    try (Scope ignored = state.telemetry().makeCurrent()) {
-                        OtelRestletBridge.injectContext(request);
-                    }
-                }));
+        adapter.setCallCustomizer((request, context) -> {
+            CallState state = context.<CallState>getOrDefault(CALL_STATE, null);
+            if (state == null) {
+                // The probe of the start, which belongs to no call: only what the bindings fill
+                if (ConsumedAuthentication.canRender(authentication, startTemplates)) {
+                    ConsumedAuthentication.apply(authentication, null, request, endpoint,
+                            startTemplates);
+                }
+                return;
+            }
+            ConsumedAuthentication.apply(state.withCredential() ? authentication : null,
+                    null, request, endpoint, state.templates());
+            try (Scope ignored = state.telemetry().makeCurrent()) {
+                OtelRestletBridge.injectContext(request);
+            }
+        });
         adapter.start();
         restlet = adapter;
         modern = adapter.getModernClient();

@@ -185,7 +185,10 @@ public class McpClientAdapter extends ClientAdapter {
         }
         if (restletClient()) {
             this.restletTransport = new RestletUpstreamTransport(client, endpoint,
-                    spec.getAuthentication(), tokens, RESTLET_REQUEST_TIMEOUT);
+                    spec.getAuthentication(),
+                    ConsumedAuthentication.withBindings(null,
+                            capability != null ? capability.getBindings() : null),
+                    RESTLET_REQUEST_TIMEOUT);
             this.transport = restletTransport;
         } else {
             this.restletTransport = null;
