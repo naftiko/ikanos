@@ -77,12 +77,20 @@ public final class OAuth2Retry {
         if (!replayable || !isRejected(response)) {
             return response;
         }
-        // Released first, so the connection returns to the pool even if renewal fails
-        if (response.getEntity() != null) {
-            response.getEntity().release();
-        }
         String failed = request.getChallengeResponse().getRawValue();
-        String renewed = tokens.renew(CallerKey.SERVICE, failed);
+        String renewed;
+        try {
+            renewed = tokens.renew(CallerKey.SERVICE, failed);
+        } catch (RuntimeException e) {
+            // Released, so the connection returns to the pool even if renewal fails
+            release(response);
+            throw e;
+        }
+        if (renewed == null) {
+            // A refusal renewed the token a moment ago: this one is the caller's to answer
+            return response;
+        }
+        release(response);
         TelemetryBootstrap.get().getMetrics().recordOAuth2RetryOn401(tokens.getNamespace());
         attach(request, renewed);
         if (body != null) {
@@ -91,6 +99,12 @@ public final class OAuth2Retry {
         Response retry = new Response(request);
         client.handle(request, retry);
         return retry;
+    }
+
+    private static void release(Response response) {
+        if (response.getEntity() != null) {
+            response.getEntity().release();
+        }
     }
 
     /** The bytes of a body that can be read again, or {@code null} for none or unreadable. */

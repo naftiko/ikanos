@@ -88,6 +88,9 @@ import tools.jackson.databind.JsonNode;
  */
 public final class OAuth2TokenManager {
 
+    /** Shortest time between two renewals made after the API refused a token. */
+    static final Duration MIN_RENEWAL_INTERVAL = Duration.ofSeconds(5);
+
     /** Longest wait between two token requests after failures. */
     static final Duration MAX_BACKOFF = Duration.ofSeconds(30);
 
@@ -115,6 +118,8 @@ public final class OAuth2TokenManager {
     private volatile Token current;
     /** Guarded by {@link #lock}: no token request before this instant after a failure. */
     private Instant retryAt = Instant.MIN;
+    /** Guarded by {@link #lock}: when a refusal last made {@link #renew} ask for a token. */
+    private Instant lastRenewal = Instant.MIN;
     /** Guarded by {@link #lock}: failures since the last token obtained. */
     private int failures;
     /** Guarded by {@link #lock}: the parsed key of {@code privateKeyJwt}; the PEM is not kept. */
@@ -189,9 +194,16 @@ public final class OAuth2TokenManager {
      * Renews the token after the API refused {@code failedToken}, unless another call already
      * renewed it, and returns the token to retry with.
      *
+     * <p>A renewal driven by a refusal is made at most once every {@link #MIN_RENEWAL_INTERVAL}:
+     * an upstream that refuses every token (a revoked client, a wrong audience or scope) would
+     * otherwise cost one token request per call, each rotating a rotating refresh token. Within
+     * the interval, nothing is renewed and the result is {@code null}: the refusal is the
+     * caller's to answer.</p>
+     *
      * @param key         whose token; only {@link CallerKey#SERVICE} today
      * @param failedToken the token the API refused
-     * @return the token to retry with, never {@code null}
+     * @return the token to retry with, or {@code null} when a refusal renewed the token less than
+     *         {@link #MIN_RENEWAL_INTERVAL} ago, so no retry should be made
      * @throws TokenUnavailableException when no token can be obtained now
      */
     public String renew(CallerKey key, String failedToken) {
@@ -201,8 +213,13 @@ public final class OAuth2TokenManager {
             if (current != null && !current.value().equals(failedToken)) {
                 return current.value();
             }
+            Instant now = clock.instant();
+            if (now.isBefore(lastRenewal.plus(MIN_RENEWAL_INTERVAL))) {
+                return null;
+            }
+            lastRenewal = now;
             current = null;
-            return fetch(clock.instant());
+            return fetch(now);
         } finally {
             lock.unlock();
         }
