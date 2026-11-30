@@ -308,6 +308,8 @@ public final class ConsumedAuthentication {
             putIfSet(credentials, where + " client ID", oauth2.getClientId());
             putIfSet(credentials, where + " client secret", oauth2.getClientSecret());
             putIfSet(credentials, where + " private key", oauth2.getPrivateKey());
+            putIfSet(credentials, where + " key ID", oauth2.getKeyId());
+            putIfSet(credentials, where + " assertion audience", oauth2.getAssertionAudience());
             putIfSet(credentials, where + " refresh token", oauth2.getRefreshToken());
             if (oauth2.getTokenRequestParameters() != null) {
                 oauth2.getTokenRequestParameters().forEach((name, value) -> putIfSet(credentials,
