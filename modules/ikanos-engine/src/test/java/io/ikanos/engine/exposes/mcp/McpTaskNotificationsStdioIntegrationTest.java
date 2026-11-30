@@ -157,6 +157,12 @@ class McpTaskNotificationsStdioIntegrationTest {
         }
         assertEquals(listenId, completed.path("params").path("_meta").path(KEY).asInt());
         assertTrue(end.has("result"), "Every task ended: the request is answered");
+        assertEquals("complete", end.path("result").path("resultType").asString());
+        // The server also names the listen request in a notifications/cancelled, since stdio has
+        // no stream to close.
+        JsonNode cancelled = take(message -> message.path("method").asString("")
+                .equals("notifications/cancelled"));
+        assertEquals(listenId, cancelled.path("params").path("requestId").asInt());
     }
 
     @Test
@@ -174,7 +180,8 @@ class McpTaskNotificationsStdioIntegrationTest {
         take(message -> message.path("id").asInt(-1) == updateId);
 
         JsonNode late = out.poll(500, TimeUnit.MILLISECONDS);
-        assertTrue(late == null || !late.path("params").path("_meta").has(KEY),
+        assertTrue(late == null || (!late.path("params").path("_meta").has(KEY)
+                && !late.path("method").asString("").equals("notifications/cancelled")),
                 "No notification after the client cancelled: " + late);
     }
 

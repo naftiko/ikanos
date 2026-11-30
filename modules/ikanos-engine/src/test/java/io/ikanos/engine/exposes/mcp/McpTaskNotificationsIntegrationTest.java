@@ -149,6 +149,7 @@ class McpTaskNotificationsIntegrationTest {
                 "The stream ends with the request's response");
         assertEquals(listenId, end.path("result").path("_meta")
                 .path(McpSubscription.SUBSCRIPTION_ID).asInt());
+        assertEquals("complete", end.path("result").path("resultType").asString());
     }
 
     @Test
@@ -196,6 +197,8 @@ class McpTaskNotificationsIntegrationTest {
         assertEquals(200, response.statusCode());
         assertTrue(response.headers().firstValue("Content-Type").orElse("")
                 .startsWith("text/event-stream"));
+        assertEquals("no", response.headers().firstValue("X-Accel-Buffering").orElse(""),
+                "A proxy must not buffer the stream");
         BlockingQueue<JsonNode> events = new LinkedBlockingQueue<>();
         Thread.ofVirtual().start(() -> response.body()
                 .filter(line -> line.startsWith("data:"))

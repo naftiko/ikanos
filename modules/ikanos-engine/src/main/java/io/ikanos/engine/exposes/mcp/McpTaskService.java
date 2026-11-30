@@ -234,7 +234,8 @@ public final class McpTaskService {
             try {
                 listener.accept(taskId);
             } catch (RuntimeException e) {
-                // A listener never fails the task it hears about.
+                // A listener never fails the task it hears about, but its failure is not silent.
+                LOGGER.log(Level.WARNING, "A task change listener failed on task " + taskId, e);
             }
         }
     }

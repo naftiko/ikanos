@@ -173,6 +173,9 @@ public class McpServerResource extends ServerResource {
         try {
             secure(dispatcher, subscription, getRequest());
             ObjectMapper mapper = dispatcher.getMapper();
+            // Asked of every SSE stream by the Streamable HTTP transport: a proxy such as nginx
+            // would otherwise buffer it, and the notifications would arrive late.
+            getResponse().getHeaders().set("X-Accel-Buffering", "no");
             return new EventStreamRepresentation(sink -> subscription.run(message -> sink.send(
                     ServerSentEvent.builder().data(mapper.writeValueAsString(message)).build())),
                     HEARTBEAT_INTERVAL);
