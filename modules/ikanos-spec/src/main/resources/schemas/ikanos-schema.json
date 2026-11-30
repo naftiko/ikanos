@@ -4905,7 +4905,7 @@
           "type": "string",
           "enum": ["none", "memory", "local", "distributed"],
           "default": "none",
-          "description": "Durability mode. `local` keeps executions in an embedded H2 file, so they survive a restart, on a single replica; it needs `store.path`, the file to keep them in. `distributed` keeps them in a PostgreSQL database that several replicas share, so any replica answers for a task and takes over the tasks of a replica that stopped; it needs `store.url` and a `sealingKey` the replicas share."
+          "description": "Durability mode. `local` keeps executions in an embedded H2 file, so they survive a restart, on a single replica; it needs `store.path`, the file to keep them in. `distributed` keeps them in a PostgreSQL database that several replicas share, so any replica answers for a task and takes over the tasks of a replica that stopped; it needs `store.url` and a `sealingKey` the replicas share, and the replicas' clocks no longer matter (leases use the database's time). Each replica opens a pool of `store.poolSize` connections (10 by default): keep replicas times `poolSize` under the database's `max_connections`. The store's type must be the mode's own (`memory`, `h2`, `postgres`), and `distributed` without `store.url` or `sealingKey` is refused when the capability loads; the linter reports it too."
         },
         "store": {
           "$ref": "#/$defs/DurabilityStore"
@@ -4920,23 +4920,6 @@
           "description": "Key sealing the state handed to clients, such as an MCP `requestState`: a base64-encoded AES key of 128, 192 or 256 bits. Reference a `binds` variable (for example `{{IKANOS_SEALING_KEY}}`) rather than writing the key here. Replicas serving the same clients need the same key. Absent, each process draws a random key, so state does not survive a restart."
         }
       },
-      "allOf": [
-        {
-          "if": { "properties": { "mode": { "const": "memory" } }, "required": ["mode"] },
-          "then": { "properties": { "store": { "properties": { "type": { "const": "memory" } } } } }
-        },
-        {
-          "if": { "properties": { "mode": { "const": "local" } }, "required": ["mode"] },
-          "then": { "properties": { "store": { "properties": { "type": { "const": "h2" } } } } }
-        },
-        {
-          "if": { "properties": { "mode": { "const": "distributed" } }, "required": ["mode"] },
-          "then": {
-            "required": ["store", "sealingKey"],
-            "properties": { "store": { "required": ["url"], "properties": { "type": { "const": "postgres" } } } }
-          }
-        }
-      ],
       "additionalProperties": false
     },
     "DurabilityStore": {
@@ -4954,7 +4937,7 @@
         },
         "url": {
           "type": "string",
-          "description": "JDBC URL of a shared store, such as the PostgreSQL database of `distributed` (`jdbc:postgresql://host:5432/database`). Reference a `binds` variable (for example `{{DURABLE_DB_URL}}`)."
+          "description": "JDBC URL of a shared store, such as the PostgreSQL database of `distributed` (`jdbc:postgresql://host:5432/database`). Reference a `binds` variable (for example `{{DURABLE_DB_URL}}`). Write no credentials in it (`user:password@host` is refused): they go in `user` and `password`."
         },
         "user": {
           "type": "string",
@@ -4963,6 +4946,13 @@
         "password": {
           "type": "string",
           "description": "Database password of a shared store. Reference a `binds` variable (for example `{{DURABLE_DB_PASSWORD}}`) rather than writing the password here."
+        },
+        "poolSize": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 200,
+          "default": 10,
+          "description": "Most connections one replica opens to a shared store (`distributed`). Replicas times `poolSize` must stay under the database's `max_connections`, or lease renewals time out."
         }
       },
       "additionalProperties": false

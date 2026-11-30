@@ -22,8 +22,14 @@
  *   - "store-password-binds": the same, for `durability.store.password`;
  *   - "distributed-sealing-key": the `distributed` mode declares no
  *                       `sealingKey`, so each replica would draw its own key and
- *                       could not open the state another replica sealed.
+ *                       could not open the state another replica sealed;
+ *   - "mode-store-type": `durability.store.type` is declared and is not the
+ *                       store of the mode (`memory` for `memory`, `h2` for
+ *                       `local`, `postgres` for `distributed`);
+ *   - "distributed-store": the `distributed` mode declares no `store`, or a
+ *                       `store` without `url`.
  */
+const MODE_STORE = { memory: "memory", local: "h2", distributed: "postgres" };
 const SAFE_METHODS = new Set(["GET", "HEAD", "OPTIONS"]);
 const MUSTACHE_PATTERN = /^\{\{\s*(?:([A-Za-z0-9_-]+)\.)?([A-Za-z0-9_-]+)\s*\}\}$/;
 
@@ -63,7 +69,50 @@ export default function durability(targetVal, options) {
   if (check === "distributed-sealing-key") {
     return checkDistributedSealingKey(control);
   }
+  if (check === "mode-store-type") {
+    return checkModeStoreType(control);
+  }
+  if (check === "distributed-store") {
+    return checkDistributedStore(control);
+  }
   return;
+}
+
+function checkModeStoreType(control) {
+  const expected = MODE_STORE[control.mode];
+  const store = control.adapter && control.adapter.durability && control.adapter.durability.store;
+  const type = store && store.type;
+  if (!expected || typeof type !== "string" || type === expected) {
+    return [];
+  }
+  return [{
+    message: "The " + control.mode + " durability mode keeps executions in a '" + expected
+      + "' store; store type '" + type + "' cannot serve it.",
+    path: control.path.concat("durability", "store", "type"),
+  }];
+}
+
+function checkDistributedStore(control) {
+  if (control.mode !== "distributed") {
+    return [];
+  }
+  const durability = control.adapter.durability;
+  const store = durability.store;
+  if (!store || typeof store !== "object") {
+    return [{
+      message: "The distributed durability mode needs durability.store with a url: the JDBC "
+        + "URL of the database its replicas share.",
+      path: control.path.concat("durability"),
+    }];
+  }
+  if (typeof store.url !== "string" || store.url.trim() === "") {
+    return [{
+      message: "The distributed durability mode needs durability.store.url: the JDBC URL of "
+        + "the database its replicas share.",
+      path: control.path.concat("durability", "store"),
+    }];
+  }
+  return [];
 }
 
 function checkDistributedSealingKey(control) {

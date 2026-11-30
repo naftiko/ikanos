@@ -26,6 +26,7 @@ public class DurabilityStoreSpec {
     private String url;
     private String user;
     private String password;
+    private Integer poolSize;
 
     public DurabilityStoreSpec() {}
 
@@ -57,6 +58,15 @@ public class DurabilityStoreSpec {
 
     public void setPassword(String password) {
         this.password = password;
+    }
+
+    /** The most connections one replica opens to a shared store, or {@code null} for the default. */
+    public Integer getPoolSize() {
+        return poolSize;
+    }
+
+    public void setPoolSize(Integer poolSize) {
+        this.poolSize = poolSize;
     }
 
     public DurabilityStoreSpec(String type) {

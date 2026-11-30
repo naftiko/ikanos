@@ -171,6 +171,9 @@ public final class Durability implements AutoCloseable {
         if (password != null) {
             settings.put("password", password);
         }
+        if (store.getPoolSize() != null) {
+            settings.put("poolSize", store.getPoolSize().toString());
+        }
         Durability durability = open(DurabilitySpec.MODE_DISTRIBUTED, type,
                 POSTGRES.equals(type) ? JDBC_MODULE : "the module of store type '" + type + "'",
                 settings, retentionMs(spec.getRetention()), specDigest);

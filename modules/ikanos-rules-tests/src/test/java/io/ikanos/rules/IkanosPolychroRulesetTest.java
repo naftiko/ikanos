@@ -1592,6 +1592,33 @@ public class IkanosPolychroRulesetTest {
     }
 
     @Test
+    public void distributedRuleShouldFireWithoutAStore() {
+        assertRuleFires("rules/polychro-durability-distributed-no-store.yaml",
+            "ikanos-distributed-requires-store-url");
+    }
+
+    @Test
+    public void distributedRuleShouldFireWithAStoreWithoutAUrl() {
+        assertRuleFires("rules/polychro-durability-distributed-no-url.yaml",
+            "ikanos-distributed-requires-store-url");
+    }
+
+    @Test
+    public void storeTypeRuleShouldFireWhenTheTypeIsNotTheModes() {
+        assertRuleFires("rules/polychro-durability-store-type-mismatch.yaml",
+            "ikanos-durability-store-type-matches-mode");
+    }
+
+    @Test
+    public void storeRulesShouldNotFireOnTheModesOwnStore() {
+        String output = lintFixture("rules/polychro-durability-distributed.yaml").output()
+            + lintFixture("rules/polychro-durability-local.yaml").output();
+        assertTrue(!output.contains("ikanos-distributed-requires-store-url")
+                && !output.contains("ikanos-durability-store-type-matches-mode"),
+            "Expected no store finding on the modes' own stores.\n" + output);
+    }
+
+    @Test
     public void storePasswordRuleShouldWarnOnAPasswordWrittenIntoTheCapability() {
         assertWarnsOn("rules/polychro-durability-distributed-violations.yaml",
             "ikanos-store-password-must-bind", "written into the capability");
