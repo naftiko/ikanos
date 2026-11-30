@@ -60,13 +60,16 @@ import tools.jackson.databind.node.ObjectNode;
  * <p>A hosted upload differs in three ways: its targets are {@code path} targets with
  * {@code credentials: include}, issued only when the adapter's quota has room for the files;
  * {@link #confirm} reads the bytes, so the tool sees each file as if it had been sent inline;
- * and its {@code requestState} is always single use, since the bytes are deleted once the call
- * completes ({@link #release}).</p>
+ * and its bytes stay until its {@code requestState} expires, so the state is single use only
+ * for a tool that is unsafe to run twice, as for a presigned upload.</p>
  */
 public final class McpFileUploads {
 
     private static final ObjectMapper MAPPER = IkanosMappers.json();
     private static final SecureRandom RANDOM = new SecureRandom();
+
+    /** The time a retry needs once a hosted target has closed, added to the target's ttl. */
+    static final java.time.Duration HOSTED_RETRY_MARGIN = java.time.Duration.ofMinutes(5);
 
     /** Member of a file of the upload record: the token of its hosted target. */
     private static final String HOSTED_TOKEN = "h";
@@ -79,6 +82,9 @@ public final class McpFileUploads {
 
     /** The hosted uploads of the adapter, or {@code null} when no tool takes them. */
     private final HostedUploads hosted;
+
+    /** The hosted tools that are safe to run twice: their state may answer several retries. */
+    private volatile Set<String> reusableHosted = Set.of();
     private final McpRequestState requestState;
     private final UploadClaims claims;
     private final long maxInlineBytes;
@@ -134,10 +140,24 @@ public final class McpFileUploads {
                 }
             }
         }
-        return flows.isEmpty() && hostedInputs.isEmpty() ? null
-                : new McpFileUploads(flows, hostedInputs,
-                        hostedInputs.isEmpty() ? null : hosted, requestState,
-                        new UploadClaims(Clock.systemUTC()), maxInlineBytes);
+        if (flows.isEmpty() && hostedInputs.isEmpty()) {
+            return null;
+        }
+        McpFileUploads uploads = new McpFileUploads(flows, hostedInputs,
+                hostedInputs.isEmpty() ? null : hosted, requestState,
+                new UploadClaims(Clock.systemUTC()), maxInlineBytes);
+        Set<String> reusable = new java.util.HashSet<>();
+        for (McpServerToolSpec tool : serverSpec.getTools().values()) {
+            if (tool != null && hostedInputs.containsKey(tool.getName())) {
+                var hints = serverSpec.resolveToolHints(tool);
+                if (hints != null && (Boolean.TRUE.equals(hints.getReadOnly())
+                        || Boolean.TRUE.equals(hints.getIdempotent()))) {
+                    reusable.add(tool.getName());
+                }
+            }
+        }
+        uploads.reusableHosted = Set.copyOf(reusable);
+        return uploads;
     }
 
     /** Whether the tool takes files out of band. */
@@ -179,12 +199,15 @@ public final class McpFileUploads {
 
     /**
      * Whether a {@code requestState} that answers an upload request of the tool may run it only
-     * once: see {@link FlowUpload#singleUse()}. A hosted upload always is: its bytes are deleted
-     * once the call completes.
+     * once: see {@link FlowUpload#singleUse()}. A hosted upload is single use unless the tool's
+     * resolved hints say it is {@code readOnly} or {@code idempotent}: its bytes stay until the
+     * state expires, so a safe tool may run again on them.
      */
     public boolean singleUse(String toolName) {
-        return hostedInputs.containsKey(toolName)
-                || flows.get(toolName).getUpload().singleUse();
+        if (hostedInputs.containsKey(toolName)) {
+            return !reusableHosted.contains(toolName);
+        }
+        return flows.get(toolName).getUpload().singleUse();
     }
 
     /**
@@ -214,7 +237,14 @@ public final class McpFileUploads {
     public ObjectNode uploadRequired(String toolName, Map<String, Object> arguments,
             List<FileInputs.PendingFile> pending, String principal, String digest)
             throws Exception {
-        Instant stateExpiresAt = requestState.now().plus(requestState.ttl())
+        // A hosted target stays writable for its ttl: the state outlives that by the time the
+        // retry needs, so a long ttl never leaves the transfer without its retry
+        java.time.Duration lifetime = requestState.ttl();
+        if (hostedInputs.containsKey(toolName)
+                && hosted.ttl().plus(HOSTED_RETRY_MARGIN).compareTo(lifetime) > 0) {
+            lifetime = hosted.ttl().plus(HOSTED_RETRY_MARGIN);
+        }
+        Instant stateExpiresAt = requestState.now().plus(lifetime)
                 .truncatedTo(ChronoUnit.SECONDS);
         ArrayNode targets = MAPPER.createArrayNode();
         ObjectNode record = MAPPER.createObjectNode();
@@ -327,25 +357,6 @@ public final class McpFileUploads {
                     file.path("s").asLong(-1)));
         }
         return confirmed;
-    }
-
-    /**
-     * Deletes the hosted bytes of an upload request, once the retry that presented its
-     * {@code requestState} completed or was refused: a hosted upload runs a tool once only.
-     * Nothing to do for presigned uploads, which the upstream's storage keeps.
-     */
-    public void release(String toolName, JsonNode uploads) {
-        if (hosted == null || !hostedInputs.containsKey(toolName)) {
-            return;
-        }
-        List<String> tokens = new java.util.ArrayList<>();
-        for (JsonNode file : uploads.path("f")) {
-            String token = file.path(HOSTED_TOKEN).asString("");
-            if (!token.isEmpty()) {
-                tokens.add(token);
-            }
-        }
-        hosted.release(tokens);
     }
 
     /** Starts purging the expired hosted uploads on a schedule, when the adapter hosts any. */

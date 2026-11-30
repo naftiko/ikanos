@@ -57,10 +57,10 @@ import tools.jackson.databind.node.ObjectNode;
  * {@code Content-Length} of exactly the declared size. The body is read up to that size and no
  * further.</li>
  * <li>{@link #confirm}: on the retry, the bytes are there, of the declared size, look like the
- * declared type when the input restricts it, and match the {@code digest} when one is given.</li>
- * <li>{@link #release}: the bytes are deleted once the call completes; a schedule purges the
- * slots whose {@code requestState} has expired, and those never written once their target has.
- * </li>
+ * type its {@code accept} allows (whatever the client declared), and match the {@code digest} when one is given.</li>
+ * <li>the bytes stay until the {@code requestState} expires, as the draft asks: a schedule
+ * purges the slots whose state has expired, and those never written once their target has.
+ * {@link #release} frees slots early, for the tests and for a call that can no longer run.</li>
  * </ul>
  */
 public final class HostedUploads {
@@ -114,6 +114,11 @@ public final class HostedUploads {
     private final Clock clock;
     private final String namespace;
     private ScheduledExecutorService purger;
+
+    /** @return how long a target accepts its {@code PUT} */
+    public Duration ttl() {
+        return ttl;
+    }
 
     HostedUploads(UploadStore store, Duration ttl, Clock clock, String namespace) {
         this.store = store;
@@ -268,7 +273,7 @@ public final class HostedUploads {
     /**
      * Confirms the hosted bytes of one file on the retry, before the tool runs: they arrived, for
      * this principal and this {@code requestState}, are of the declared size, look like the
-     * declared type when the input restricts it, and match the {@code digest} when the argument
+     * type its {@code accept} allows (whatever the client declared), and match the {@code digest} when the argument
      * gives one.
      *
      * @param argument the file argument of the retry
@@ -286,9 +291,11 @@ public final class HostedUploads {
         if (bytes.length != size) {
             throw refused(input, "was uploaded with another size than its 'size'");
         }
-        if (!input.getAccept().isEmpty() && FileSignatures.check(stored.get().slot().mimeType(),
-                bytes) == FileSignatures.Verdict.MISMATCH) {
-            throw refused(input, "does not look like its declared 'mimeType'");
+        // The bytes must fit what accept allows, not the type the client declared: accept may
+        // list an extension only, which the client's own label says nothing about
+        if (!input.getAccept().isEmpty() && FileSignatures.checkAccepted(input.getAccept(),
+                stored.get().slot().mimeType(), bytes) == FileSignatures.Verdict.MISMATCH) {
+            throw refused(input, "does not look like a type it accepts");
         }
         FileInputs.checkDigest(input, argument.get("digest"), bytes);
         return FileInputs.Uploaded.hosted(bytes);
