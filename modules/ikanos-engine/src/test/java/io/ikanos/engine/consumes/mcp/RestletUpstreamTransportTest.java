@@ -76,6 +76,13 @@ class RestletUpstreamTransportTest {
     /** The {@code params} of the last {@code tools/call} the upstream received. */
     private volatile JsonNode lastCall;
 
+    /** The {@code params} of the last {@code tasks/*} request the upstream received. */
+    private volatile JsonNode lastTaskRequest;
+
+    private static final String TASK = """
+            "taskId":"t1","status":"working","createdAt":"2026-01-01T00:00:00Z",\
+            "lastUpdatedAt":"2026-01-01T00:00:00Z","ttlMs":60000,"pollIntervalMs":250""";
+
     /** How the upstream answers {@code tools/call}: a {@code result} or an {@code error}. */
     private volatile String callAnswer = """
             "result":{"content":[],"structuredContent":{"total":42},"resultType":"complete"}""";
@@ -108,6 +115,8 @@ class RestletUpstreamTransportTest {
                     }
                     if ("tools/call".equals(method)) {
                         lastCall = rpc.path("params");
+                    } else if (method.startsWith("tasks/")) {
+                        lastTaskRequest = rpc.path("params");
                     }
                     CountDownLatch waiting = rendezvous;
                     if (waiting != null && "tools/call".equals(method)) {
@@ -124,6 +133,13 @@ class RestletUpstreamTransportTest {
                                 {"type":"object","properties":{"invoice-id":{"type":"string"}},\
                                 "required":["invoice-id"]}}],"resultType":"complete","ttlMs":0,\
                                 "cacheScope":"private"}""";
+                        case "tasks/get" -> """
+                                "result":{"taskId":"t1","status":"completed","createdAt":\
+                                "2026-01-01T00:00:00Z","lastUpdatedAt":"2026-01-01T00:00:01Z",\
+                                "ttlMs":60000,"result":{"content":[],"structuredContent":\
+                                {"total":42},"resultType":"complete"},"resultType":"complete"}""";
+                        case "tasks/update", "tasks/cancel" -> """
+                                "result":{"resultType":"complete"}""";
                         default -> callAnswer;
                     };
                     String message = "{\"jsonrpc\":\"2.0\",\"id\":" + rpc.path("id") + ","
@@ -270,7 +286,7 @@ class RestletUpstreamTransportTest {
         RestletUpstreamTransport transport = (RestletUpstreamTransport) adapter.transport();
 
         McpClientException error = assertThrows(McpClientException.class,
-                () -> transport.call("tasks/get", "t1", IkanosMappers.json().createObjectNode(),
+                () -> transport.call("resources/read", "r1", IkanosMappers.json().createObjectNode(),
                         Map.of()));
 
         assertTrue(error.getMessage().contains("not supported by the Restlet MCP client"),
@@ -319,6 +335,76 @@ class RestletUpstreamTransportTest {
         assertTrue(!lastCall.path("_meta")
                 .path(McpStreamableHttpTransport.META_CLIENT_CAPABILITIES).has("elicitation"),
                 lastCall.toString());
+    }
+
+    /** A journaled call declares the tasks extension and gets the task back for Ikanos to poll. */
+    @Test
+    void callShouldReturnTheTaskTheUpstreamStartsWhenItDeclaresTheTasksExtension() {
+        callAnswer = "\"result\":{\"resultType\":\"task\"," + TASK + "}";
+        RestletUpstreamTransport transport = (RestletUpstreamTransport) adapter.transport();
+        tools.jackson.databind.node.ObjectNode params = IkanosMappers.json().createObjectNode();
+        params.put("name", "get-invoice");
+        params.putObject("_meta").putObject(McpStreamableHttpTransport.META_CLIENT_CAPABILITIES)
+                .putObject("extensions").putObject("io.modelcontextprotocol/tasks");
+
+        JsonNode result =
+                transport.call("tools/call", "get-invoice", params, Map.of("token", "t"));
+
+        assertEquals("task", result.path("resultType").asString());
+        assertEquals("t1", result.path("taskId").asString());
+        assertEquals("working", result.path("status").asString());
+        assertEquals(250, result.path("pollIntervalMs").asInt());
+        JsonNode capabilities =
+                lastCall.path("_meta").path(McpStreamableHttpTransport.META_CLIENT_CAPABILITIES);
+        assertTrue(capabilities.path("extensions").has("io.modelcontextprotocol/tasks"),
+                lastCall.toString());
+        assertTrue(!capabilities.has("elicitation"), "no question was declared");
+    }
+
+    /** A journaled call that may ask declares the questions as well, and the upstream gets both. */
+    @Test
+    void callShouldDeclareBothWhenAJournaledToolMayAsk() {
+        callAnswer = "\"result\":{\"resultType\":\"task\"," + TASK + "}";
+        RestletUpstreamTransport transport = (RestletUpstreamTransport) adapter.transport();
+        tools.jackson.databind.node.ObjectNode params = IkanosMappers.json().createObjectNode();
+        params.put("name", "get-invoice");
+        tools.jackson.databind.node.ObjectNode capabilities = params.putObject("_meta")
+                .putObject(McpStreamableHttpTransport.META_CLIENT_CAPABILITIES);
+        capabilities.putObject("elicitation");
+        capabilities.putObject("extensions").putObject("io.modelcontextprotocol/tasks");
+
+        transport.call("tools/call", "get-invoice", params, Map.of("token", "t"));
+
+        JsonNode declared =
+                lastCall.path("_meta").path(McpStreamableHttpTransport.META_CLIENT_CAPABILITIES);
+        assertTrue(declared.has("elicitation"), lastCall.toString());
+        assertTrue(declared.path("extensions").has("io.modelcontextprotocol/tasks"),
+                lastCall.toString());
+    }
+
+    /** The state of a task is read, answered and cancelled with the credential of each call. */
+    @Test
+    void callShouldPollUpdateAndCancelAnUpstreamTaskWithItsOwnCredential() {
+        RestletUpstreamTransport transport = (RestletUpstreamTransport) adapter.transport();
+        tools.jackson.databind.node.ObjectNode params = IkanosMappers.json().createObjectNode();
+        params.put("taskId", "t1");
+
+        JsonNode state = transport.call("tasks/get", "t1", params, Map.of("token", "alice"));
+
+        assertEquals("completed", state.path("status").asString());
+        assertEquals(42, state.path("result").path("structuredContent").path("total").asInt());
+        assertEquals("t1", lastTaskRequest.path("taskId").asString());
+
+        params.putObject("inputResponses").putObject("q1").put("action", "accept");
+        transport.call("tasks/update", "t1", params, Map.of("token", "bob"));
+        assertEquals("accept",
+                lastTaskRequest.path("inputResponses").path("q1").path("action").asString());
+
+        transport.call("tasks/cancel", "t1", params, Map.of("token", "carol"));
+
+        assertTrue(seen.contains("tasks/get Bearer alice"), seen.toString());
+        assertTrue(seen.contains("tasks/update Bearer bob"), seen.toString());
+        assertTrue(seen.contains("tasks/cancel Bearer carol"), seen.toString());
     }
 
     /** Calls in flight together each keep the credential of their own parameters. */

@@ -15,11 +15,18 @@ package io.ikanos.engine.consumes.mcp;
 
 import java.io.IOException;
 import java.time.Duration;
+import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.Map;
+import java.util.Optional;
+import java.util.Set;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionException;
+import java.util.concurrent.ConcurrentHashMap;
 import org.restlet.Client;
+import org.restlet.ext.mcp.McpTask;
+import org.restlet.ext.mcp.McpTasksClient;
+import io.modelcontextprotocol.modern.McpSchema;
 import io.ikanos.engine.consumes.http.ConsumedAuthentication;
 import io.ikanos.engine.observability.OtelRestletBridge;
 import io.ikanos.engine.observability.TelemetryBootstrap;
@@ -50,10 +57,16 @@ import tools.jackson.databind.node.ObjectNode;
  * <ul>
  *   <li>A question of the upstream ({@code mayElicit}) is served: a call that declares
  *       {@code elicitation} declares it to the upstream, and each round, with the upstream's
- *       {@code requestState} and the answers, is one request. Upstream tasks are not served yet:
- *       the {@code tasks} extension that a journaled call declares is withheld, so a compliant
- *       upstream never starts a task for this client, and a task result that comes anyway fails
- *       the {@code tools/call} itself, as an unaccepted {@code resultType}.</li>
+ *       {@code requestState} and the answers, is one request.</li>
+ *   <li>Upstream tasks are served through Restlet's {@code McpTasksClient}: a journaled call
+ *       declares the {@code tasks} extension, the task it gets back is polled, answered and
+ *       cancelled by Ikanos itself with {@code tasks/get}, {@code tasks/update} and
+ *       {@code tasks/cancel}, each with the credential of its own call. The tasks client declares
+ *       {@code elicitation} for every request it sends when it has a handler, so a tool that may
+ *       ask goes through a second Restlet client, started on first use, whose handler never
+ *       answers.</li>
+ *   <li>The Restlet client is strict about a task: it needs its {@code status},
+ *       {@code createdAt} and {@code lastUpdatedAt}, as the extension has them.</li>
  *   <li>Restlet words its own failures, and does not follow redirects.</li>
  * </ul>
  */
@@ -83,6 +96,7 @@ public final class RestletUpstreamTransport implements UpstreamTransport {
     private final Duration timeout;
     private org.restlet.ext.mcp.McpClientAdapter restlet;
     private McpAsyncClient modern;
+    private McpTasksClient tasks;
     /**
      * The start in flight, which the calls that come during it join, or {@code null}: they share
      * its outcome rather than each running a start of their own after it.
@@ -90,6 +104,24 @@ public final class RestletUpstreamTransport implements UpstreamTransport {
     private CompletableFuture<McpAsyncClient> starting;
     /** Between {@link #open()} or {@link #start()} and {@link #stop()}: calls may connect. */
     private boolean open;
+    /** The adapter whose tasks client declares {@code elicitation}, started on first use. */
+    private volatile org.restlet.ext.mcp.McpClientAdapter askingRestlet;
+    private volatile McpTasksClient askingTasks;
+    /** Guards the start and the stop of the second adapter, apart from the transport's monitor. */
+    private final Object askingLock = new Object();
+    /**
+     * Whether the transport is stopped, as {@link #stop()} left it: read under {@link #askingLock},
+     * so a call that checked the transport was started, then raced a stop, starts no client that
+     * nothing would stop.
+     */
+    private boolean stopped = true;
+    /**
+     * The definitions of the upstream's tools, read when a task call needs one, and kept for the
+     * life of the transport: what a task call takes from one, the arguments a tool mirrors in
+     * headers, is the tool's shape, as the {@code outputSchema} that discovery caches at start. A
+     * tool the upstream does not list is kept as absent.
+     */
+    private final Map<String, Optional<McpSchema.Tool>> definitions = new ConcurrentHashMap<>();
 
     /**
      * @param client the Restlet connector, started by the adapter, not following redirects
@@ -122,6 +154,9 @@ public final class RestletUpstreamTransport implements UpstreamTransport {
      */
     public synchronized void open() {
         open = true;
+        synchronized (askingLock) {
+            stopped = false;
+        }
     }
 
     /**
@@ -131,9 +166,7 @@ public final class RestletUpstreamTransport implements UpstreamTransport {
      * @throws McpClientException when the upstream cannot be reached
      */
     public void start() {
-        synchronized (this) {
-            open = true;
-        }
+        open();
         connected();
     }
 
@@ -163,7 +196,7 @@ public final class RestletUpstreamTransport implements UpstreamTransport {
         }
         if (mine) {
             try {
-                attempt.complete(started(newAdapter(), attempt));
+                attempt.complete(started(newAdapter(false), attempt));
             } catch (RuntimeException | Error e) {
                 // Whatever ends the start ends the calls that joined it, never leaves them waiting
                 synchronized (this) {
@@ -194,6 +227,7 @@ public final class RestletUpstreamTransport implements UpstreamTransport {
                 starting = null;
                 restlet = adapter;
                 modern = adapter.getModernClient();
+                tasks = adapter.getTasksClient();
                 return modern;
             }
         }
@@ -202,14 +236,22 @@ public final class RestletUpstreamTransport implements UpstreamTransport {
                 + " was stopped while it started");
     }
 
-    /** A started Restlet client. */
-    private org.restlet.ext.mcp.McpClientAdapter newAdapter() {
+    /**
+     * A started Restlet client. Its tasks client declares {@code elicitation} when it has an
+     * elicitation handler, for every request it sends, so a call that may not ask goes through the
+     * one without: the handler of the other never answers, as Ikanos passes the questions on
+     * itself, and a result it leaves unanswered goes back as it is.
+     */
+    private org.restlet.ext.mcp.McpClientAdapter newAdapter(boolean asking) {
         org.restlet.ext.mcp.McpClientAdapter adapter =
                 new org.restlet.ext.mcp.McpClientAdapter(client, endpoint);
         adapter.setProtocolVersion(org.restlet.ext.mcp.McpProtocol.MODERN_VERSION);
         adapter.setRequestTimeout(timeout);
         // The engine's cap on a message, as the default transport's, not Restlet's 1 MiB
         adapter.setMaxMessageBytes(MAX_MESSAGE_BYTES);
+        if (asking) {
+            adapter.setFormElicitation(request -> Mono.empty());
+        }
         adapter.setCallCustomizer((request, context) -> {
             repeatable(request);
             CallState state = context.<CallState>getOrDefault(CALL_STATE, null);
@@ -243,6 +285,27 @@ public final class RestletUpstreamTransport implements UpstreamTransport {
     }
 
     /**
+     * The tasks client that declares {@code elicitation}, from a second Restlet client started on
+     * first use. Its start sends a request, so it runs under its own lock, not the transport's:
+     * the other calls of the upstream do not wait for it. A stopped transport starts none.
+     */
+    private McpTasksClient askingTasks() {
+        tasksStarted();
+        synchronized (askingLock) {
+            if (stopped) {
+                throw new McpClientException("The Restlet MCP client for " + endpoint
+                        + " is not started");
+            }
+            if (askingTasks == null) {
+                org.restlet.ext.mcp.McpClientAdapter adapter = newAdapter(true);
+                askingRestlet = adapter;
+                askingTasks = adapter.getTasksClient();
+            }
+            return askingTasks;
+        }
+    }
+
+    /**
      * Makes the entity of a request one that can be read again, before the credential is applied:
      * the signer of AWS Signature Version 4 hashes the body, and refuses a service other than S3,
      * or leaves an S3 body unsigned, when it is transient, as the one the Restlet MCP client sends.
@@ -269,10 +332,35 @@ public final class RestletUpstreamTransport implements UpstreamTransport {
         open = false;
         // A start in flight stops the adapter it started, as none is kept
         starting = null;
+        synchronized (askingLock) {
+            stopped = true;
+            if (askingRestlet != null) {
+                askingRestlet.stop();
+                askingRestlet = null;
+                askingTasks = null;
+            }
+        }
         if (restlet != null) {
             restlet.stop();
             restlet = null;
             modern = null;
+            tasks = null;
+        }
+        definitions.clear();
+    }
+
+    /**
+     * The tasks client of the started client, started now when no call started it yet: the start
+     * runs outside the transport's monitor, which the start takes to keep its client.
+     */
+    private McpTasksClient tasksStarted() {
+        connected();
+        synchronized (this) {
+            if (tasks == null) {
+                throw new McpClientException("The Restlet MCP client for " + endpoint
+                        + " is not started");
+            }
+            return tasks;
         }
     }
 
@@ -286,6 +374,7 @@ public final class RestletUpstreamTransport implements UpstreamTransport {
             return switch (method) {
                 case "tools/list" -> list(params, context);
                 case "tools/call" -> callTool(params, context);
+                case "tasks/get", "tasks/update", "tasks/cancel" -> task(method, params, context);
                 default -> throw new McpClientException("Upstream MCP " + method
                         + " is not supported by the Restlet MCP client yet (#1256)");
             };
@@ -315,6 +404,9 @@ public final class RestletUpstreamTransport implements UpstreamTransport {
         JsonNode capabilities = params.path("_meta")
                 .path(McpStreamableHttpTransport.META_CLIENT_CAPABILITIES);
         Map<String, Object> arguments = JSON.convertValue(params.path("arguments"), MAP);
+        if (capabilities.path("extensions").has(McpTask.EXTENSION_ID)) {
+            return callToolAsTask(params, arguments, capabilities.has("elicitation"), context);
+        }
         McpAsyncClient.ToolSpec call = connected().tool(params.path("name").asString())
                 .arguments(arguments == null ? Map.of() : arguments).meta(trace());
         JsonNode requestState = params.get("requestState");
@@ -332,6 +424,73 @@ public final class RestletUpstreamTransport implements UpstreamTransport {
                     "Ikanos answers the questions of an upstream itself, not the Restlet client")));
         }
         return result(call.callOnce().contextWrite(context).block(timeout));
+    }
+
+    /**
+     * One round of a {@code tools/call} the upstream may run as a task: the result is the tool's,
+     * a question left unanswered, or a task, which Ikanos polls itself.
+     */
+    private JsonNode callToolAsTask(ObjectNode params, Map<String, Object> arguments,
+            boolean asks, Context context) {
+        String name = params.path("name").asString();
+        JsonNode requestState = params.get("requestState");
+        JsonNode responses = params.get("inputResponses");
+        McpSchema.CallToolRequest request = new McpSchema.CallToolRequest(name,
+                arguments == null ? Map.of() : arguments,
+                responses != null && responses.isObject() ? JSON.convertValue(responses, MAP)
+                        : null,
+                requestState != null && requestState.isString() ? requestState.asString() : null,
+                trace());
+        McpTasksClient tasksClient = asks ? askingTasks() : tasksStarted();
+        return result(tasksClient.callTool(request, definition(name, context))
+                .contextWrite(context).block(timeout));
+    }
+
+    /** {@code tasks/get}, {@code tasks/update} and {@code tasks/cancel} of an upstream task. */
+    private JsonNode task(String method, ObjectNode params, Context context) {
+        String taskId = params.path("taskId").asString();
+        McpTasksClient tasksClient = tasksStarted();
+        return switch (method) {
+            case "tasks/get" -> result(tasksClient.getTask(taskId).contextWrite(context)
+                    .block(timeout).toFields());
+            case "tasks/update" -> {
+                Map<String, Object> responses =
+                        JSON.convertValue(params.path("inputResponses"), MAP);
+                tasksClient.updateTask(taskId, responses == null ? Map.of() : responses)
+                        .contextWrite(context).block(timeout);
+                yield JSON.createObjectNode();
+            }
+            default -> {
+                tasksClient.cancelTask(taskId).contextWrite(context).block(timeout);
+                yield JSON.createObjectNode();
+            }
+        };
+    }
+
+    /**
+     * The definition of a tool, which the tasks client reads the {@code x-mcp-header} arguments
+     * from: listed once, then kept. A tool the upstream does not list has none.
+     */
+    private McpSchema.Tool definition(String name, Context context) {
+        Optional<McpSchema.Tool> known = definitions.get(name);
+        if (known != null) {
+            return known.orElse(null);
+        }
+        String cursor = null;
+        Set<String> seen = new HashSet<>();
+        for (int page = 0; page < McpClientAdapter.MAX_LIST_PAGES; page++) {
+            McpSchema.ListToolsResult listed = connected().tools().cursor(cursor).meta(trace())
+                    .list().contextWrite(context).block(timeout);
+            if (listed == null || listed.tools() == null) {
+                return null;
+            }
+            listed.tools().forEach(tool -> definitions.put(tool.name(), Optional.of(tool)));
+            cursor = listed.nextCursor();
+            if (definitions.containsKey(name) || cursor == null || !seen.add(cursor)) {
+                break;
+            }
+        }
+        return definitions.computeIfAbsent(name, ignored -> Optional.empty()).orElse(null);
     }
 
     /** The W3C trace context of the current span, as the {@code _meta} of the request. */
