@@ -100,7 +100,10 @@ public class ScriptStepExecutor {
     private static final boolean SCRIPTING_PERMITTED =
             !"false".equalsIgnoreCase(System.getenv("IKANOS_SCRIPTING"));
 
-    private final ObjectMapper mapper = IkanosMappers.json();
+    /** Shared by the instances and by {@link #putStepOutputs}: a mapper is costly to build. */
+    private static final ObjectMapper MAPPER = IkanosMappers.json();
+
+    private final ObjectMapper mapper = MAPPER;
     private final java.util.concurrent.atomic.AtomicReference<ScriptingManagementSpec> scriptingSpec =
             new java.util.concurrent.atomic.AtomicReference<>();
 
@@ -513,9 +516,8 @@ public class ScriptStepExecutor {
         if (stepContext == null) {
             return;
         }
-        ObjectMapper json = IkanosMappers.json();
         for (Map.Entry<String, JsonNode> entry : stepContext.getAllStepOutputs().entrySet()) {
-            bindings.put(entry.getKey(), json.convertValue(entry.getValue(), Object.class));
+            bindings.put(entry.getKey(), MAPPER.convertValue(entry.getValue(), Object.class));
         }
     }
 
