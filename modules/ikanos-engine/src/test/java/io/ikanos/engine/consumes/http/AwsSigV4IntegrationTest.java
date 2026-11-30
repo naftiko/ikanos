@@ -274,7 +274,7 @@ public class AwsSigV4IntegrationTest {
                 signedSeen.add(header);
             }
         }
-        Map<String, String> canonicalHeaders = AwsSigV4Helper.getCanonicalHeaders(signedSeen);
+        Map<String, String> canonicalHeaders = AwsSigV4Oracle.getCanonicalHeaders(signedSeen);
         assertEquals(signedHeaders, String.join(";", canonicalHeaders.keySet()),
                 "Every signed header should have been received");
 
@@ -284,13 +284,13 @@ public class AwsSigV4IntegrationTest {
         }
         String amzDate = headers.getFirstValue("x-amz-date", true);
         String scope = amzDate.substring(0, 8) + "/us-east-1/" + service + "/aws4_request";
-        String canonicalRequest = AwsSigV4Helper.getCanonicalRequest(seen.getMethod().getName(),
+        String canonicalRequest = AwsSigV4Oracle.getCanonicalRequest(seen.getMethod().getName(),
                 seen.getResourceRef(), doubleEncode, canonicalHeaders, signedHeaders,
                 payloadHash);
         assertEquals(signature,
-                AwsSigV4Helper.getSignature(SECRET.toCharArray(), amzDate.substring(0, 8),
+                AwsSigV4Oracle.getSignature(SECRET.toCharArray(), amzDate.substring(0, 8),
                         "us-east-1", service,
-                        AwsSigV4Helper.getStringToSign(amzDate, scope, canonicalRequest)),
+                        AwsSigV4Oracle.getStringToSign(amzDate, scope, canonicalRequest)),
                 "The signature should match the request the upstream received");
     }
 
@@ -302,7 +302,7 @@ public class AwsSigV4IntegrationTest {
                 call("get-object", Map.of("key", "2026 Q3.pdf", "prefix", "a/b c"));
 
         assertTrue(result.isSuccessful(), "status " + result.status());
-        assertEquals(AwsSigV4Helper.EMPTY_PAYLOAD_HASH,
+        assertEquals(AwsSigV4Oracle.EMPTY_PAYLOAD_HASH,
                 received.get().getHeaders().getFirstValue("x-amz-content-sha256", true));
         assertSignatureMatches("s3", false);
     }
@@ -357,7 +357,7 @@ public class AwsSigV4IntegrationTest {
         assertEquals(null,
                 received.get().getHeaders().getFirstValue("Transfer-Encoding", true));
         assertEquals("/documents/uploads/report.txt", received.get().getResourceRef().getPath());
-        assertEquals(AwsSigV4Helper.UNSIGNED_PAYLOAD,
+        assertEquals(AwsSigV4Oracle.UNSIGNED_PAYLOAD,
                 received.get().getHeaders().getFirstValue("x-amz-content-sha256", true));
         assertSignatureMatches("s3", false);
     }

@@ -39,13 +39,13 @@ class AwsSigV4EncodedPathTest {
     @Test
     void getCanonicalUriShouldSignTheLiteralKeyWhenTheServiceIsS3() {
         assertEquals("/bucket/public/../private/payroll.csv",
-                AwsSigV4Helper.getCanonicalUri(sentPath("../private/payroll.csv"), false));
+                AwsSigV4Oracle.getCanonicalUri(sentPath("../private/payroll.csv"), false));
     }
 
     @Test
     void getCanonicalUriShouldSignTheEncodedSegmentWhenTheServiceIsNotS3() {
         assertEquals("/bucket/public/..%252Fprivate%252Fpayroll.csv",
-                AwsSigV4Helper.getCanonicalUri(sentPath("../private/payroll.csv"), true));
+                AwsSigV4Oracle.getCanonicalUri(sentPath("../private/payroll.csv"), true));
     }
 
     /** An already-encoded slash in the value is encoded again, so it never becomes a separator. */
@@ -53,6 +53,6 @@ class AwsSigV4EncodedPathTest {
     void encodeMarkedValuesShouldKeepAnEncodedSlashAsDataWhenInAValue() {
         assertEquals("/bucket/public/..%252Fprivate", sentPath("..%2Fprivate"));
         assertEquals("/bucket/public/..%252Fprivate",
-                AwsSigV4Helper.getCanonicalUri(sentPath("..%2Fprivate"), false));
+                AwsSigV4Oracle.getCanonicalUri(sentPath("..%2Fprivate"), false));
     }
 }

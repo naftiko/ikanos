@@ -11,14 +11,6 @@
  * or implied. See the License for the specific language governing permissions and limitations under
  * the License.
  */
-/**
- * Copyright 2005-2026 Qlik
- *<p>
- * The content of this file is subject to the terms of the Apache 2.0 open
- * source license available at https://www.opensource.org/licenses/apache-2.0
- *<p>
- * Restlet is a registered trademark of QlikTech International AB.
- */
 package io.ikanos.engine.consumes.http;
 
 import java.io.ByteArrayOutputStream;
@@ -30,7 +22,6 @@ import java.nio.charset.StandardCharsets;
 import java.security.GeneralSecurityException;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
-import java.time.Clock;
 import java.time.ZoneOffset;
 import java.time.format.DateTimeFormatter;
 import java.util.ArrayDeque;
@@ -46,76 +37,23 @@ import java.util.TreeMap;
 import javax.crypto.Mac;
 import javax.crypto.spec.SecretKeySpec;
 import org.restlet.Request;
-import org.restlet.data.ChallengeResponse;
-import org.restlet.data.ChallengeScheme;
 import org.restlet.data.Header;
 import org.restlet.data.Protocol;
 import org.restlet.data.Reference;
-import org.restlet.engine.Engine;
-import org.restlet.engine.header.ChallengeWriter;
-import org.restlet.engine.header.HeaderConstants;
-import org.restlet.engine.security.AuthenticatorHelper;
 import org.restlet.representation.Representation;
 import org.restlet.util.Series;
 
 /**
- * Implements the client side of the AWS Signature Version 4 HTTP authentication ({@link #SCHEME}), used by Amazon S3, the other AWS services and the S3-compatible
- * object stores.
+ * An independent computation of an AWS Signature Version 4 signature, the oracle of the tests that
+ * check what Restlet's signer ({@code org.restlet.ext.crypto.internal.HttpAwsSigV4Oracle}, which
+ * signs every consumed request since #959) sent: they recompute the signature of a request an
+ * upstream received from its own copy of the algorithm, and compare. Restlet's own helpers for it
+ * are package-private, and an oracle that was the code under test would prove nothing.
  *
- * <p>The identifier of the {@link ChallengeResponse} is the access key ID and its secret is the
- * secret access key. Its parameters give:
- *
- * <ul>
- *   <li>{@value #PARAM_REGION} (required): the region, e.g. {@code us-east-1}.
- *   <li>{@value #PARAM_SERVICE}: the service name, {@value #DEFAULT_SERVICE} by default.
- *   <li>{@value #PARAM_SESSION_TOKEN}: the session token of temporary credentials, sent in the
- *       {@code X-Amz-Security-Token} header.
- *   <li>{@value #PARAM_UNSIGNED_PAYLOAD}: {@code true} to send {@value #UNSIGNED_PAYLOAD} instead
- *       of hashing the entity (S3 only).
- * </ul>
- *
- * <p>The helper adds the {@code X-Amz-Date} header, unless the request already has one, and for S3
- * the {@code X-Amz-Content-Sha256} header. A request entity is hashed when it can be read again
- * ({@link Representation#isTransient()} is {@code false}). A transient entity is sent as {@value
- * #UNSIGNED_PAYLOAD} to S3 and is refused for the other services, which require the hash.
- *
- * <p>Every request header present when the {@code Authorization} header is written is signed,
- * except the hop-by-hop headers, {@code Content-Length} and {@code User-Agent}, which a transport
- * or a proxy may change. A header replaced after the {@code Authorization} header is written
- * invalidates the signature.
- *
- * <p>The signed path and query are those the client connector sends: a relative reference is
- * resolved against its base. S3 signs the path as is, decoded (an encoded slash included) then
- * each segment URI-encoded once.
- * The other services sign it normalized (empty and dot segments removed) and URI-encoded once more
- * as sent, so an escape in the path is encoded again. Query parameters are signed sorted and
- * URI-encoded: a {@code +} in the query is a literal plus sign, so encode spaces as {@code %20}.
- *
- * <p><b>Origin.</b> A copy of Restlet's {@code org.restlet.ext.crypto.internal.HttpAwsSigV4Helper}
- * (restlet/restlet-framework-java#1663, Apache 2.0), identical to the one in Restlet 3.0,
- * including its S3 fix (restlet/restlet-framework-java@f0663336): the whole path is decoded
- * before it is split into segments, so an encoded slash is signed as a separator. Restlet ships it
- * in {@code org.restlet.ext.crypto} from 3.0.0-m2, the Restlet this engine runs on, but the copy
- * stays until #959: Ikanos' encoded-path security test can't reach the method of Restlet's signer
- * it needs. Then delete this class and use {@code org.restlet.ext.crypto} with {@code
- * ChallengeScheme.HTTP_AWS_SIGV4} instead (#954). Until then it is registered with the Restlet
- * {@link Engine} by {@link #ensureRegistered()}, like {@link
- * ApiKeyAuthorizationHeaderHelper}, under a scheme of the same name and technical name.
- *
- * @see <a
- *     href="https://docs.aws.amazon.com/IAM/latest/UserGuide/reference_sigv-create-signed-request.html">Create
- *     a signed AWS API request</a>
+ * <p>These are the functions of the signer that Ikanos used to ship, copied from Restlet's
+ * ({@code restlet/restlet-framework-java#1663}, Apache 2.0), without the signing of a request.
  */
-class AwsSigV4Helper extends AuthenticatorHelper {
-
-    /**
-     * The AWS Signature Version 4 scheme. Same name and technical name as Restlet's {@code
-     * ChallengeScheme.HTTP_AWS_SIGV4}, which Restlet 3.0.0-m1 doesn't have.
-     */
-    static final ChallengeScheme SCHEME =
-            new ChallengeScheme(
-                    "HTTP_AWS_SIGV4", "AWS4-HMAC-SHA256", "AWS Signature Version 4 authentication");
-
+final class AwsSigV4Oracle {
 
     /** The name of the parameter giving the region. */
     public static final String PARAM_REGION = "region";
@@ -177,146 +115,7 @@ class AwsSigV4Helper extends AuthenticatorHelper {
 
     private static final HexFormat HEX_UPPER = HexFormat.of().withUpperCase();
 
-    /** The clock giving the signing time. */
-    private final Clock clock;
-
-    /**
-     * Registers this helper with the Restlet {@link Engine} singleton, once per JVM. {@link
-     * Engine#findHelper} is the idempotency check, as in {@link
-     * ApiKeyAuthorizationHeaderHelper#ensureRegistered()}. Synchronized like {@link
-     * IkanosHttpClientHelper#ensureRegistered()}, so that two first calls on different threads
-     * can't both see it missing and register it twice.
-     */
-    static synchronized void ensureRegistered() {
-        Engine engine = Engine.getInstance();
-        if (engine.findHelper(SCHEME, true, false) == null) {
-            engine.getRegisteredAuthenticators().add(new AwsSigV4Helper());
-        }
-    }
-
-    /** Constructor. */
-    public AwsSigV4Helper() {
-        this(Clock.systemUTC());
-    }
-
-    /**
-     * Constructor.
-     *
-     * @param clock The clock giving the signing time.
-     */
-    AwsSigV4Helper(Clock clock) {
-        super(SCHEME, true, false);
-        this.clock = clock;
-    }
-
-    @Override
-    public void formatResponse(
-            ChallengeWriter cw,
-            ChallengeResponse challenge,
-            Request request,
-            Series<Header> httpHeaders) {
-        if (httpHeaders == null) {
-            throw new IllegalArgumentException("AWS SigV4 signing needs the request headers");
-        }
-
-        String accessKeyId = challenge.getIdentifier();
-        char[] secret = challenge.getSecret();
-        if (accessKeyId == null || accessKeyId.isEmpty() || secret == null || secret.length == 0) {
-            throw new IllegalArgumentException(
-                    "AWS SigV4 signing needs an access key ID and a secret access key");
-        }
-
-        Series<org.restlet.data.Parameter> params = challenge.getParameters();
-        String region = params.getFirstValue(PARAM_REGION);
-        if (region == null || region.isBlank()) {
-            throw new IllegalArgumentException(
-                    "AWS SigV4 signing needs the '" + PARAM_REGION + "' parameter");
-        }
-        String service = params.getFirstValue(PARAM_SERVICE);
-        if (service == null || service.isBlank()) {
-            service = DEFAULT_SERVICE;
-        }
-        boolean s3 = DEFAULT_SERVICE.equals(service);
-
-        // Signing date and time
-        String amzDate = httpHeaders.getFirstValue(HEADER_AMZ_DATE, true);
-        if (amzDate == null || amzDate.isBlank()) {
-            amzDate = AMZ_DATE_FORMAT.format(clock.instant());
-            httpHeaders.set(HEADER_AMZ_DATE, amzDate, true);
-        } else if (amzDate.length() < 8) {
-            throw new IllegalArgumentException("Invalid " + HEADER_AMZ_DATE + " header");
-        }
-
-        // Temporary credentials
-        String sessionToken = params.getFirstValue(PARAM_SESSION_TOKEN);
-        String tokenHeader = httpHeaders.getFirstValue(HEADER_AMZ_SECURITY_TOKEN, true);
-        if (sessionToken != null
-                && !sessionToken.isBlank()
-                && (tokenHeader == null || tokenHeader.isBlank())) {
-            httpHeaders.set(HEADER_AMZ_SECURITY_TOKEN, sessionToken, true);
-        }
-
-        // Payload hash
-        String payloadHash = httpHeaders.getFirstValue(HEADER_AMZ_CONTENT_SHA256, true);
-        if (payloadHash == null || payloadHash.isBlank()) {
-            if (s3 && Boolean.parseBoolean(params.getFirstValue(PARAM_UNSIGNED_PAYLOAD))) {
-                payloadHash = UNSIGNED_PAYLOAD;
-            } else {
-                payloadHash = getPayloadHash(request.getEntity());
-                if (payloadHash == null) {
-                    if (!s3) {
-                        throw new IllegalArgumentException(
-                                "AWS SigV4 signing for the '"
-                                        + service
-                                        + "' service needs an entity that can be read again");
-                    }
-                    payloadHash = UNSIGNED_PAYLOAD;
-                }
-            }
-            if (s3) {
-                httpHeaders.set(HEADER_AMZ_CONTENT_SHA256, payloadHash, true);
-            }
-        }
-
-        // Host, normally added before the authorization header
-        if (httpHeaders.getFirstValue(HeaderConstants.HEADER_HOST, true) == null) {
-            String host = getHost(request);
-            if (host != null) {
-                httpHeaders.add(HeaderConstants.HEADER_HOST, host);
-            }
-        }
-
-        // Sign the reference the client connector sends: a relative one is resolved against its
-        // base, as ReferenceUtils.update does, and an absolute one is kept as is.
-        Reference resourceRef = request.getResourceRef();
-        if (!resourceRef.isAbsolute()) {
-            resourceRef = resourceRef.getTargetRef();
-        }
-
-        Map<String, String> canonicalHeaders = getCanonicalHeaders(httpHeaders);
-        String signedHeaders = String.join(";", canonicalHeaders.keySet());
-        String canonicalRequest =
-                getCanonicalRequest(
-                        request.getMethod().getName(),
-                        resourceRef,
-                        !s3,
-                        canonicalHeaders,
-                        signedHeaders,
-                        payloadHash);
-        String scope = amzDate.substring(0, 8) + "/" + region + "/" + service + "/aws4_request";
-        String stringToSign = getStringToSign(amzDate, scope, canonicalRequest);
-        String signature =
-                getSignature(secret, amzDate.substring(0, 8), region, service, stringToSign);
-
-        cw.append("Credential=")
-                .append(accessKeyId)
-                .append('/')
-                .append(scope)
-                .append(", SignedHeaders=")
-                .append(signedHeaders)
-                .append(", Signature=")
-                .append(signature);
-    }
+    private AwsSigV4Oracle() {}
 
     /**
      * Returns the canonical headers to sign, by lower-case name, sorted. The values of a repeated

@@ -49,6 +49,11 @@
             <groupId>io.netty</groupId>
             <artifactId>netty-buffer</artifactId>
         </dependency>
+        <!-- AWS Signature Version 4 (HttpAwsSigV4Helper), registered by ServiceLoader (#959) -->
+        <dependency>
+            <groupId>org.restlet</groupId>
+            <artifactId>org.restlet.ext.crypto</artifactId>
+        </dependency>
         <dependency>
             <groupId>org.restlet</groupId>
             <artifactId>org.restlet.ext.jackson</artifactId>
