@@ -124,6 +124,18 @@ public class Capability {
      * @throws Exception if bindings cannot be resolved
      */
     public Capability(IkanosSpec spec, String capabilityDir) throws Exception {
+        this(spec, capabilityDir, System::getenv);
+    }
+
+    /**
+     * Creates a capability reading the operator's placement variables
+     * ({@code IKANOS_DURABILITY_STORE}, {@code IKANOS_REPLICAS}) from {@code environment}, which
+     * the tests replace.
+     *
+     * @param environment the value of an environment variable by name, or {@code null}
+     */
+    Capability(IkanosSpec spec, String capabilityDir,
+            java.util.function.Function<String, String> environment) throws Exception {
         this.spec.set(spec);
         this.capabilityDir.set(capabilityDir != null && !capabilityDir.isEmpty()
                 ? Path.of(capabilityDir) : null);
@@ -212,7 +224,7 @@ public class Capability {
         // Fails fast, before any store opens, when the operator runs the capability with other
         // replicas or another store than its durability needs (#1205).
         Durability.checkPlacement(durabilitySpec,
-                Durability.Placement.fromEnvironment(System::getenv));
+                Durability.Placement.fromEnvironment(environment));
 
         // Build runtime aggregates (must happen after imports are resolved). The executor is
         // shared: each flow passes its own namespace when it calls it.

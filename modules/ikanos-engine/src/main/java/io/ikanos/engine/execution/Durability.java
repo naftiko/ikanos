@@ -305,13 +305,16 @@ public final class Durability implements AutoCloseable {
         if (store == null && placement.store() != null) {
             throw new IllegalArgumentException("Durability mode '" + mode + "' uses no store, "
                     + "but the operator runs this capability with store '" + placement.store()
-                    + "' (" + STORE_VARIABLE + "). Declare durability mode '"
-                    + modeOf(placement.store()) + "' with store type '" + placement.store()
-                    + "' on the control port, or remove spec.durability.store.");
+                    + "' (" + STORE_VARIABLE + "). "
+                    + (declarable(placement.store())
+                            ? "Declare durability mode '" + modeOf(placement.store())
+                                    + "' with store type '" + placement.store()
+                                    + "' on the control port, or remove spec.durability.store."
+                            : "Remove spec.durability.store."));
         }
         if (store != null && !store.equals(placement.store())) {
             String fix = "Set spec.durability.store to '" + store + "'";
-            if (placement.store() != null) {
+            if (placement.store() != null && declarable(placement.store())) {
                 fix += ", or declare durability mode '" + modeOf(placement.store())
                         + "' with store type '" + placement.store() + "' on the control port";
             }
@@ -321,6 +324,15 @@ public final class Durability implements AutoCloseable {
                             : "with store '" + placement.store() + "'")
                     + " (" + STORE_VARIABLE + "). " + fix + ".");
         }
+    }
+
+    /**
+     * Whether a capability can declare the store type: one the schema allows and a provider
+     * serves. Another, such as {@code temporal}, is only the operator's to set until its provider
+     * exists, so the messages offer no capability-side fix for it.
+     */
+    private static boolean declarable(String store) {
+        return H2.equals(store) || POSTGRES.equals(store);
     }
 
     /** The durability mode a store type an operator declares serves. */
