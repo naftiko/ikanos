@@ -232,8 +232,12 @@ class ConsumedOAuth2JournalIntegrationTest {
         capability.getDurability().close();
 
         StringBuilder journal = new StringBuilder();
-        try (Stream<Path> files = Files.walk(store)) {
-            for (Path file : files.filter(Files::isRegularFile).toList()) {
+        // The store path may name a directory or the prefix of its files: read every file the
+        // run left beside it, bar the secrets file the binds read
+        try (Stream<Path> files = Files.walk(directory)) {
+            for (Path file : files.filter(Files::isRegularFile)
+                    .filter(file -> !file.getFileName().toString().equals("secrets.yaml"))
+                    .toList()) {
                 journal.append(new String(Files.readAllBytes(file), StandardCharsets.ISO_8859_1));
             }
         }
