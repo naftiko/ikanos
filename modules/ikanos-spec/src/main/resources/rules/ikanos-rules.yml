@@ -53,6 +53,8 @@ functions:
   - mcp-tool-description
   - sql-procedures
   - elicit-url
+  - consumed-oauth2
+  - secure-uri
 
 rules:
 
@@ -591,7 +593,7 @@ rules:
       function: mcp-tool-input-examples
 
   ikanos-mcp-consumes-endpoint-https:
-    message: "A consumed MCP `endpoint` must use `https://` unless it targets localhost."
+    message: "{{error}}"
     description: >
       Consumed MCP servers receive tool arguments and an upstream credential on every
       call. Plain HTTP is only acceptable for a local upstream (development, sidecar).
@@ -599,31 +601,76 @@ rules:
       when the capability loads, since its value is not known at lint time.
     severity: error
     recommended: true
-    given:
-      - "$.consumes[?(@.type == 'mcp')].endpoint"
-      - "$.capability.consumes[?(@.type == 'mcp')].endpoint"
+    given: "$"
     then:
-      function: pattern
+      function: secure-uri
       functionOptions:
-        match: "^(https://|http://(localhost|127\\.0\\.0\\.1|\\[::1\\])(:[0-9]+)?(/|$)|\\{\\{[A-Za-z0-9_.-]+\\}\\}$)"
+        check: mcp-endpoint
 
   ikanos-consumed-oauth2-token-endpoint-https:
-    message: "A consumed oauth2 `tokenEndpoint` must use `https://` unless it targets localhost."
+    message: "{{error}}"
     description: >
       The token request carries the client secret, the signed client assertion or the
       refresh token, and its response the access token. Plain HTTP is only acceptable
       for a local authorization server (tests, a sidecar). A token endpoint taken whole
-      from a binding (`{{TOKEN_ENDPOINT}}`) will be checked by the engine once it
-      supports a consumed oauth2 (#260), since its value is not known at lint time.
+      from a binding (`{{TOKEN_ENDPOINT}}`) is checked by the engine when the capability
+      loads, since its value is not known at lint time. The check is shared with
+      `ikanos-mcp-consumes-endpoint-https` (function `secure-uri`).
     severity: error
     recommended: true
-    given:
-      - "$.consumes[*].authentication[?(@.type == 'oauth2')].tokenEndpoint"
-      - "$.capability.consumes[*].authentication[?(@.type == 'oauth2')].tokenEndpoint"
+    given: "$"
     then:
-      function: pattern
+      function: secure-uri
       functionOptions:
-        match: "^(https://|http://(localhost|127\\.0\\.0\\.1|\\[::1\\])(:[0-9]+)?(/|$)|\\{\\{[A-Za-z0-9_.-]+\\}\\}$)"
+        check: oauth2-token-endpoint
+
+  ikanos-consumed-oauth2-client-authentication-fields:
+    message: "{{error}}"
+    description: >
+      The fields a consumed oauth2 needs depend on how the client proves its identity.
+      `clientSecretBasic` and `clientSecretPost` need `clientSecret` and take no
+      `privateKey`; `privateKeyJwt` needs `privateKey` (with `signingAlgorithm`) and takes
+      no `clientSecret`; `none` is for the `refreshToken` grant and takes neither. With
+      `clientAuthentication` left out, give exactly one of `clientSecret` and
+      `privateKey`. `refreshToken` goes with `grant: refreshToken`, and only with it.
+    severity: error
+    recommended: true
+    given: "$"
+    then:
+      function: consumed-oauth2
+      functionOptions:
+        check: client-authentication
+
+  ikanos-consumed-oauth2-reserved-parameters:
+    message: "{{error}}"
+    description: >
+      `tokenRequestParameters` adds form fields to the token request. It cannot name a
+      field the grant or the client authentication sends itself (`grant_type`,
+      `client_id`, `client_secret`, `client_assertion`, `client_assertion_type`, `scope`,
+      `refresh_token`), nor `resource` on a consumed MCP adapter, which has its own
+      `resource` field.
+    severity: error
+    recommended: true
+    given: "$"
+    then:
+      function: consumed-oauth2
+      functionOptions:
+        check: reserved-parameters
+
+  ikanos-consumed-oauth2-token-endpoint-required-for-http:
+    message: "{{error}}"
+    description: >
+      A consumed HTTP adapter needs a `tokenEndpoint`, since it has no Protected Resource
+      Metadata to discover it from, and takes no `resource` field (send `resource` or
+      `audience` through `tokenRequestParameters`). Only a consumed MCP adapter can leave
+      `tokenEndpoint` out.
+    severity: error
+    recommended: true
+    given: "$"
+    then:
+      function: consumed-oauth2
+      functionOptions:
+        check: token-endpoint
 
   ikanos-mcp-consumed-tool-hints:
     message: "Each consumed MCP tool should declare `hints`."

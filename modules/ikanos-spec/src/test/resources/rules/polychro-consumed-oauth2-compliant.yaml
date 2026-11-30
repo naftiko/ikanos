@@ -2,6 +2,9 @@
 #   - ikanos-consumed-oauth2-token-endpoint-https: HTTPS (with a placeholder in the
 #     host or the path), loopback HTTP for tests, a whole binds placeholder (checked
 #     by the engine at load), and an MCP adapter that discovers its token endpoint
+#   - ikanos-consumed-oauth2-client-authentication-fields, -reserved-parameters and
+#     -token-endpoint-required-for-http: each client authentication method with its
+#     fields, a public client (`none`), extra token request parameters, `resource` on MCP
 ikanos: "1.0.0-beta11"
 info:
   display: "Consumed oauth2 rules — compliant"
@@ -88,6 +91,42 @@ capability:
       tools:
         get-invoice:
           description: Retrieve one invoice
+          hints: { readOnly: true }
+    - type: http
+      namespace: public-client
+      description: "A public client: only the client_id, with a refresh token."
+      baseUri: "https://app.example.com/api"
+      authentication:
+        type: oauth2
+        grant: refreshToken
+        tokenEndpoint: "https://idp.example.com/token"
+        clientId: "public-client"
+        clientAuthentication: none
+        refreshToken: "{{PUBLIC_REFRESH_TOKEN}}"
+        tokenRequestParameters:
+          audience: "https://app.example.com/api"
+          resource: "https://app.example.com/api"
+      resources:
+        apps:
+          path: "/apps"
+          operations:
+            list-apps:
+              method: GET
+    - type: mcp
+      namespace: orders
+      description: "An explicit resource and a client secret."
+      endpoint: "https://orders.example.com/mcp"
+      authentication:
+        type: oauth2
+        grant: clientCredentials
+        clientId: "{{ORDERS_CLIENT_ID}}"
+        clientSecret: "{{ORDERS_CLIENT_SECRET}}"
+        resource: "https://orders.example.com/mcp"
+        tokenRequestParameters:
+          audience: "orders"
+      tools:
+        get-order:
+          description: Retrieve one order
           hints: { readOnly: true }
   exposes:
     - type: mcp

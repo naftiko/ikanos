@@ -842,6 +842,28 @@ public class IkanosPolychroRulesetTest {
                 + result.output());
     }
 
+    @Test
+    public void consumedOAuth2FieldRulesShouldFireOnEachViolation() {
+        String fixture = "rules/polychro-consumed-oauth2-fields-violations.yaml";
+        assertEquals(10, countFindings(fixture,
+            "ikanos-consumed-oauth2-client-authentication-fields"));
+        assertEquals(3, countFindings(fixture, "ikanos-consumed-oauth2-reserved-parameters"));
+        assertEquals(2, countFindings(fixture,
+            "ikanos-consumed-oauth2-token-endpoint-required-for-http"));
+    }
+
+    @Test
+    public void consumedOAuth2FieldRulesShouldNotFireOnCompliantAdapters() {
+        LintResult result = lintFixtureAtSeverity("rules/polychro-consumed-oauth2-compliant.yaml",
+            "info");
+        assertFalse(result.output().contains("ikanos-consumed-oauth2-client-authentication-fields"),
+            result.output());
+        assertFalse(result.output().contains("ikanos-consumed-oauth2-reserved-parameters"),
+            result.output());
+        assertFalse(result.output().contains(
+            "ikanos-consumed-oauth2-token-endpoint-required-for-http"), result.output());
+    }
+
     // ────────────────────────────────────────────────────────────────
     // Cache hint rules (#1022)
     // ────────────────────────────────────────────────────────────────

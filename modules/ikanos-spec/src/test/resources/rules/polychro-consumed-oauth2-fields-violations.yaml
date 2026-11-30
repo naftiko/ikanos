@@ -1,0 +1,259 @@
+# Polychro fixture — consumed oauth2 cross-field rules MUST FIRE:
+#   - ikanos-consumed-oauth2-client-authentication-fields, ten times (one per adapter
+#     from post-no-secret to token-without-grant)
+#   - ikanos-consumed-oauth2-reserved-parameters, three times (two reserved names on
+#     `reserved`, `resource` on the MCP adapter)
+#   - ikanos-consumed-oauth2-token-endpoint-required-for-http, twice (`no-endpoint`,
+#     `http-resource`)
+ikanos: "1.0.0-beta11"
+info:
+  display: "Consumed oauth2 cross-field rules — violations"
+  description: "Fixture that violates each cross-field consumed oauth2 Polychro rule."
+capability:
+  consumes:
+    - type: http
+      namespace: post-no-secret
+      description: "clientSecretPost without a clientSecret."
+      baseUri: "https://crm.example.com/api"
+      authentication:
+        type: oauth2
+        tokenEndpoint: "https://idp.example.com/token"
+        clientId: "{{CLIENT_ID}}"
+        grant: clientCredentials
+        clientAuthentication: clientSecretPost
+      resources:
+        items:
+          path: "/items"
+          operations:
+            list-items:
+              method: GET
+    - type: http
+      namespace: basic-with-key
+      description: "clientSecretBasic with a privateKey."
+      baseUri: "https://crm.example.com/api"
+      authentication:
+        type: oauth2
+        tokenEndpoint: "https://idp.example.com/token"
+        clientId: "{{CLIENT_ID}}"
+        grant: clientCredentials
+        clientAuthentication: clientSecretBasic
+        clientSecret: "{{CLIENT_SECRET}}"
+        privateKey: "{{CLIENT_KEY}}"
+        signingAlgorithm: ES256
+      resources:
+        items:
+          path: "/items"
+          operations:
+            list-items:
+              method: GET
+    - type: http
+      namespace: jwt-no-key
+      description: "privateKeyJwt without a privateKey."
+      baseUri: "https://crm.example.com/api"
+      authentication:
+        type: oauth2
+        tokenEndpoint: "https://idp.example.com/token"
+        clientId: "{{CLIENT_ID}}"
+        grant: clientCredentials
+        clientAuthentication: privateKeyJwt
+      resources:
+        items:
+          path: "/items"
+          operations:
+            list-items:
+              method: GET
+    - type: http
+      namespace: jwt-with-secret
+      description: "privateKeyJwt with a clientSecret."
+      baseUri: "https://crm.example.com/api"
+      authentication:
+        type: oauth2
+        tokenEndpoint: "https://idp.example.com/token"
+        clientId: "{{CLIENT_ID}}"
+        grant: clientCredentials
+        clientAuthentication: privateKeyJwt
+        privateKey: "{{CLIENT_KEY}}"
+        signingAlgorithm: ES256
+        clientSecret: "{{CLIENT_SECRET}}"
+      resources:
+        items:
+          path: "/items"
+          operations:
+            list-items:
+              method: GET
+    - type: http
+      namespace: none-client-credentials
+      description: "none with the clientCredentials grant."
+      baseUri: "https://crm.example.com/api"
+      authentication:
+        type: oauth2
+        tokenEndpoint: "https://idp.example.com/token"
+        clientId: "{{CLIENT_ID}}"
+        grant: clientCredentials
+        clientAuthentication: none
+      resources:
+        items:
+          path: "/items"
+          operations:
+            list-items:
+              method: GET
+    - type: http
+      namespace: none-with-secret
+      description: "none with a clientSecret."
+      baseUri: "https://crm.example.com/api"
+      authentication:
+        type: oauth2
+        tokenEndpoint: "https://idp.example.com/token"
+        clientId: "{{CLIENT_ID}}"
+        grant: refreshToken
+        clientAuthentication: none
+        refreshToken: "{{REFRESH_TOKEN}}"
+        clientSecret: "{{CLIENT_SECRET}}"
+      resources:
+        items:
+          path: "/items"
+          operations:
+            list-items:
+              method: GET
+    - type: http
+      namespace: both-credentials
+      description: "Method left out, a secret and a key."
+      baseUri: "https://crm.example.com/api"
+      authentication:
+        type: oauth2
+        tokenEndpoint: "https://idp.example.com/token"
+        clientId: "{{CLIENT_ID}}"
+        grant: clientCredentials
+        clientSecret: "{{CLIENT_SECRET}}"
+        privateKey: "{{CLIENT_KEY}}"
+        signingAlgorithm: ES256
+      resources:
+        items:
+          path: "/items"
+          operations:
+            list-items:
+              method: GET
+    - type: http
+      namespace: no-credential
+      description: "Method left out, no secret and no key."
+      baseUri: "https://crm.example.com/api"
+      authentication:
+        type: oauth2
+        tokenEndpoint: "https://idp.example.com/token"
+        clientId: "{{CLIENT_ID}}"
+        grant: clientCredentials
+      resources:
+        items:
+          path: "/items"
+          operations:
+            list-items:
+              method: GET
+    - type: http
+      namespace: refresh-no-token
+      description: "refreshToken grant without a refreshToken."
+      baseUri: "https://crm.example.com/api"
+      authentication:
+        type: oauth2
+        tokenEndpoint: "https://idp.example.com/token"
+        clientId: "{{CLIENT_ID}}"
+        grant: refreshToken
+        clientSecret: "{{CLIENT_SECRET}}"
+      resources:
+        items:
+          path: "/items"
+          operations:
+            list-items:
+              method: GET
+    - type: http
+      namespace: token-without-grant
+      description: "refreshToken with the clientCredentials grant."
+      baseUri: "https://crm.example.com/api"
+      authentication:
+        type: oauth2
+        tokenEndpoint: "https://idp.example.com/token"
+        clientId: "{{CLIENT_ID}}"
+        grant: clientCredentials
+        clientSecret: "{{CLIENT_SECRET}}"
+        refreshToken: "{{REFRESH_TOKEN}}"
+      resources:
+        items:
+          path: "/items"
+          operations:
+            list-items:
+              method: GET
+    - type: http
+      namespace: reserved
+      description: "Reserved token request parameters."
+      baseUri: "https://crm.example.com/api"
+      authentication:
+        type: oauth2
+        tokenEndpoint: "https://idp.example.com/token"
+        clientId: "{{CLIENT_ID}}"
+        grant: clientCredentials
+        clientSecret: "{{CLIENT_SECRET}}"
+        tokenRequestParameters:
+          grant_type: x
+          refresh_token: y
+      resources:
+        items:
+          path: "/items"
+          operations:
+            list-items:
+              method: GET
+    - type: mcp
+      namespace: mcp-resource-parameter
+      description: "resource as a token request parameter on MCP."
+      endpoint: "https://mcp.example.com/mcp"
+      authentication:
+        type: oauth2
+        tokenEndpoint: "https://idp.example.com/token"
+        clientId: "{{CLIENT_ID}}"
+        grant: clientCredentials
+        clientSecret: "{{CLIENT_SECRET}}"
+        tokenRequestParameters:
+          resource: "https://mcp.example.com/mcp"
+      tools:
+        get-item:
+          description: Retrieve one item
+          hints: { readOnly: true }
+    - type: http
+      namespace: no-endpoint
+      description: "HTTP without a tokenEndpoint."
+      baseUri: "https://crm.example.com/api"
+      authentication:
+        type: oauth2
+        grant: clientCredentials
+        clientId: "{{CLIENT_ID}}"
+        clientSecret: "{{CLIENT_SECRET}}"
+      resources:
+        items:
+          path: "/items"
+          operations:
+            list-items:
+              method: GET
+    - type: http
+      namespace: http-resource
+      description: "HTTP with a resource."
+      baseUri: "https://crm.example.com/api"
+      authentication:
+        type: oauth2
+        tokenEndpoint: "https://idp.example.com/token"
+        clientId: "{{CLIENT_ID}}"
+        grant: clientCredentials
+        clientSecret: "{{CLIENT_SECRET}}"
+        resource: "https://crm.example.com/api"
+      resources:
+        items:
+          path: "/items"
+          operations:
+            list-items:
+              method: GET
+  exposes:
+    - type: mcp
+      namespace: assistant
+      port: 3001
+      tools:
+        get-item:
+          description: Retrieve one item
+          hints: { readOnly: true }
+          call: mcp-resource-parameter.get-item
