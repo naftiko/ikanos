@@ -63,7 +63,7 @@ public class HttpClientAdapter extends ClientAdapter {
      * Fully-qualified class name of the {@link IkanosHttpClientHelper} that Restlet instantiates
      * reflectively for every adapter that does not route through a tunnel (#925).
      */
-    static final String HTTP_CLIENT_HELPER_CLASS_NAME =
+    public static final String HTTP_CLIENT_HELPER_CLASS_NAME =
             "io.ikanos.engine.consumes.http.IkanosHttpClientHelper";
 
     private final Client httpClient;
