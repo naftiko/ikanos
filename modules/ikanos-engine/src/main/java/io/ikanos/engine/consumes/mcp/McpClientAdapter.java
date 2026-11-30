@@ -97,14 +97,34 @@ public class McpClientAdapter extends ClientAdapter {
             SpecificationVersion.DRAFT_2020_12,
             builder -> builder.schemaLoader(loader -> loader.block(iri -> true)));
 
+    /** The time limit of a request of the Restlet client. */
+    private static final java.time.Duration RESTLET_REQUEST_TIMEOUT =
+            java.time.Duration.ofSeconds(30);
+
     /** Upper bound on {@code tools/list} pages, so a misbehaving upstream cannot stall start-up. */
     static final int MAX_LIST_PAGES = 100;
 
     private final Client client;
     /** {@code endpoint} after binding resolution; never resolved from call parameters. */
     private final String endpoint;
-    private final McpStreamableHttpTransport transport;
+    private final UpstreamTransport transport;
+    /** The Restlet transport, when the flag selects it: started and stopped with the adapter. */
+    private final RestletUpstreamTransport restletTransport;
     private final Map<String, Schema> outputSchemas = new ConcurrentHashMap<>();
+
+    /**
+     * The system property that selects the client of consumed MCP servers: {@value #RESTLET_CLIENT}
+     * runs it on Restlet's {@code org.restlet.ext.mcp} ({@link RestletUpstreamTransport},
+     * experimental and partial, #1256); any other value, or none, the default one.
+     */
+    public static final String CLIENT_PROPERTY = "ikanos.mcp.client";
+
+    /** The {@link #CLIENT_PROPERTY} value that selects the Restlet MCP client. */
+    public static final String RESTLET_CLIENT = "restlet";
+
+    private static boolean restletClient() {
+        return RESTLET_CLIENT.equals(System.getProperty(CLIENT_PROPERTY));
+    }
 
     public McpClientAdapter(Capability capability, McpClientSpec spec) {
         this(capability, spec, newClient(spec));
@@ -118,8 +138,13 @@ public class McpClientAdapter extends ClientAdapter {
      */
     static Client newClient(McpClientSpec spec) {
         IkanosHttpClientHelper.ensureRegistered();
-        return new Client(ConsumedAuthentication.clientContext(spec.getAuthentication()),
-                List.of(HTTP, HTTPS), HttpClientAdapter.HTTP_CLIENT_HELPER_CLASS_NAME);
+        Context context = ConsumedAuthentication.clientContext(spec.getAuthentication());
+        if (restletClient()) {
+            // Restlet's MCP client takes a connector that does not follow redirects
+            context.getParameters().set("followRedirects", "false");
+        }
+        return new Client(context, List.of(HTTP, HTTPS),
+                HttpClientAdapter.HTTP_CLIENT_HELPER_CLASS_NAME);
     }
 
     /**
@@ -158,8 +183,15 @@ public class McpClientAdapter extends ClientAdapter {
                     capability != null ? capability.getBindings() : null, resource, client,
                     discovery);
         }
-        this.transport = new McpStreamableHttpTransport(client, endpoint,
-                spec.getAuthentication(), tokens);
+        if (restletClient()) {
+            this.restletTransport = new RestletUpstreamTransport(client, endpoint,
+                    spec.getAuthentication(), tokens, RESTLET_REQUEST_TIMEOUT);
+            this.transport = restletTransport;
+        } else {
+            this.restletTransport = null;
+            this.transport = new McpStreamableHttpTransport(client, endpoint,
+                    spec.getAuthentication(), tokens);
+        }
     }
 
     /**
@@ -217,6 +249,11 @@ public class McpClientAdapter extends ClientAdapter {
 
     private static boolean isHttpsOrLoopback(String uri) {
         return SecureUris.isHttpsOrLoopback(uri);
+    }
+
+    /** The transport to the upstream, for the tests: which client the flag selected. */
+    UpstreamTransport transport() {
+        return transport;
     }
 
     public McpClientSpec getMcpClientSpec() {
@@ -452,6 +489,9 @@ public class McpClientAdapter extends ClientAdapter {
     @Override
     public void start() throws Exception {
         client.start();
+        if (restletTransport != null) {
+            restletTransport.start();
+        }
         if (getMcpClientSpec().isDiscoveryVerify()) {
             verify(listTools());
         }
@@ -459,6 +499,9 @@ public class McpClientAdapter extends ClientAdapter {
 
     @Override
     public void stop() throws Exception {
+        if (restletTransport != null) {
+            restletTransport.stop();
+        }
         client.stop();
     }
 

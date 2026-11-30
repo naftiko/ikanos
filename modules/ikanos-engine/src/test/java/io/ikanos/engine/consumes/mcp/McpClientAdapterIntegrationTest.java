@@ -460,7 +460,12 @@ class McpClientAdapterIntegrationTest {
                                 """.formatted(id), MediaType.APPLICATION_JSON));
                         return;
                     }
-                    String result = "tools/list".equals(rpc.path("method").asString())
+                    String method = rpc.path("method").asString();
+                    String result = "server/discover".equals(method)
+                            // The Restlet client probes it at start, as the specification has it
+                            ? """
+                              {"supportedVersions":["2026-07-28"],"capabilities":{"tools":{}},                              "serverInfo":{"name":"strict","version":"1"},                              "resultType":"complete","ttlMs":0,"cacheScope":"private"}"""
+                            : "tools/list".equals(method)
                             ? """
                               {"tools":[{"name":"echo","inputSchema":{"type":"object",\
                               "properties":{"text":{"type":"string"}},"required":["text"]}}],\
