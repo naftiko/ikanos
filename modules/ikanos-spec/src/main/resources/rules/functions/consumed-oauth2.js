@@ -22,8 +22,7 @@
  * - `binds-reference`: every variable of the `oauth2` fields must be a key of `capability.binds`,
  *   written bare or with its namespace. The token is shared by every caller of the adapter, so
  *   the fields render from the bindings only, never from a call parameter or a caller's claim
- *   (`auth.claims.sub`); the engine refuses to load a capability otherwise. A variable inside a
- *   section is not a key and is left alone.
+ *   (`auth.claims.sub`); the engine refuses to load a capability otherwise.
  */
 const RESERVED_PARAMETERS = [
   "grant_type", "client_id", "client_secret", "client_assertion", "client_assertion_type",
@@ -175,7 +174,7 @@ function checkTokenEndpoint(adapterType, authentication, path) {
 
 const VARIABLE = /\{\{\s*([A-Za-z0-9_][A-Za-z0-9_.-]*)\s*\}\}/g;
 const BINDS_FIELDS = [
-  "tokenEndpoint", "clientId", "clientSecret", "privateKey", "refreshToken", "keyId",
+  "tokenEndpoint", "issuer", "clientId", "clientSecret", "privateKey", "refreshToken", "keyId",
   "assertionAudience",
 ];
 

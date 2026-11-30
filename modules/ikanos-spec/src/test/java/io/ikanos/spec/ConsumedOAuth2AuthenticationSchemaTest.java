@@ -109,6 +109,7 @@ class ConsumedOAuth2AuthenticationSchemaTest {
     private static final String MCP_DISCOVERED = """
             type: oauth2
             grant: clientCredentials
+            issuer: "https://idp.example.com"
             clientId: "{{secrets.CRM_MCP_CLIENT_ID}}"
             privateKey: "{{secrets.CRM_MCP_KEY_PEM}}"
             signingAlgorithm: ES256

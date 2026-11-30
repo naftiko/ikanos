@@ -1,5 +1,5 @@
 # Polychro fixture — consumed oauth2 binds-reference rule MUST FIRE:
-#   - ikanos-consumed-oauth2-binds-reference, five times: a caller claim in clientId
+#   - ikanos-consumed-oauth2-binds-reference, six times (an unbound `issuer` on `unbound-issuer`): a caller claim in clientId
 #     (`caller-claim`), an unbound clientSecret, an unbound variable in the token endpoint
 #     and in a token request parameter (`unbound-secret`), and a namespace no binding
 #     declares (`unknown-namespace`)
@@ -120,6 +120,20 @@ capability:
           operations:
             list-items:
               method: GET
+    - type: mcp
+      namespace: unbound-issuer
+      description: "An issuer no binding gives."
+      endpoint: "https://mcp.example.com/mcp"
+      authentication:
+        type: oauth2
+        grant: clientCredentials
+        issuer: "{{ISSUER}}"
+        clientId: "{{CLIENT_ID}}"
+        clientSecret: "{{CLIENT_SECRET}}"
+      tools:
+        get-item:
+          description: Retrieve one item
+          hints: { readOnly: true }
   exposes:
     - type: mcp
       namespace: assistant
