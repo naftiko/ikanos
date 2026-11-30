@@ -83,13 +83,17 @@ capability:
         operations:
           get-userinfo:
             method: GET
-  # An MCP server behind Protected Resource Metadata: no tokenEndpoint, found by discovery
+  # An MCP server whose tokens are audienced for it (RFC 8707 resource, taken from the endpoint).
+  # The authorization server is on a loopback address, so tokenEndpoint is declared: authorization
+  # server discovery only follows https:// URLs, which the upstream chooses, and is covered by the
+  # engine's tests, where the metadata is served over https.
   - namespace: upstream-mcp
     type: mcp
     endpoint: "http://localhost:3004"
     authentication:
       type: oauth2
       grant: clientCredentials
+      tokenEndpoint: "http://localhost:8180/realms/e2e-test/protocol/openid-connect/token"
       clientId: "ikanos-e2e-mcp"
       clientSecret: "{{KC_SECRET}}"
     tools:
