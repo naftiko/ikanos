@@ -54,7 +54,8 @@ import io.ikanos.spec.exposes.rest.RestServerSpec;
  * or {@code ref}. Their inputs are their declared input parameters, the keys of their
  * {@code with} mappings, and the input parameters of the consumed adapter, resource and
  * operation. A dotted name, such as a step output, a binding or a caller claim, is not checked.
- * The findings are warnings: a name can still come from a source this check does not see.</p>
+ * A name that matches no input is only a warning: it can still come from a source this check
+ * does not see.</p>
  */
 public final class BodyConditionValidator {
 
