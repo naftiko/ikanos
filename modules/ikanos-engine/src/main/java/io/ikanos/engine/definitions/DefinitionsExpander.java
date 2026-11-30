@@ -14,6 +14,7 @@
 package io.ikanos.engine.definitions;
 
 import java.util.ArrayList;
+import java.util.Collection;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.IdentityHashMap;
@@ -126,6 +127,72 @@ public final class DefinitionsExpander {
      * that use each other from overflowing the stack of the recursive expansion.
      */
     public static final int MAX_EXPANDED_DEPTH = 64;
+
+    /** Most entries an error quotes from a list of paths; the others are counted. */
+    static final int MAX_QUOTED_ENTRIES = 10;
+
+    /** Longest path an error quotes whole; a longer one is cut. */
+    static final int MAX_QUOTED_LENGTH = 100;
+
+    /**
+     * A list of paths quoted in an error, bounded in both ways: at most
+     * {@link #MAX_QUOTED_ENTRIES} entries, each cut at {@link #MAX_QUOTED_LENGTH} characters,
+     * then "and N more". A path may be 50,000 characters long and a definition may be used by
+     * thousands of outputs, so what an error quotes from them is bounded as the text is built,
+     * never after it. {@link #toString()} reads as a list: {@code [a, b and 3 more]}.
+     */
+    static final class Quoted {
+
+        private final StringBuilder text = new StringBuilder();
+        private int count;
+
+        /** The bounded text of {@code paths}, as a list. */
+        static String of(Collection<String> paths) {
+            Quoted quoted = new Quoted();
+            for (String path : paths) {
+                quoted.add(path, null);
+            }
+            return quoted.toString();
+        }
+
+        /** The bounded text of {@code paths}, without the brackets. */
+        static String joined(Collection<String> paths) {
+            String text = of(paths);
+            return text.substring(1, text.length() - 1);
+        }
+
+        /** Add a path, named after the mapping set it comes from when there is one. */
+        void add(String path, String set) {
+            if (count < MAX_QUOTED_ENTRIES) {
+                if (count > 0) {
+                    text.append(", ");
+                }
+                text.append(cut(path));
+                if (set != null) {
+                    text.append(" (mapping set '").append(cut(set)).append("')");
+                }
+            }
+            count++;
+        }
+
+        boolean isEmpty() {
+            return count == 0;
+        }
+
+        static String cut(String path) {
+            return path.length() <= MAX_QUOTED_LENGTH ? path
+                    : path.substring(0, MAX_QUOTED_LENGTH) + "...";
+        }
+
+        @Override
+        public String toString() {
+            StringBuilder out = new StringBuilder("[").append(text);
+            if (count > MAX_QUOTED_ENTRIES) {
+                out.append(" and ").append(count - MAX_QUOTED_ENTRIES).append(" more");
+            }
+            return out.append(']').toString();
+        }
+    }
 
     /** A bare definition name: no qualifier, no pointer. */
     private static final Pattern BARE_NAME = Pattern.compile("[a-zA-Z0-9-]+");
@@ -1040,41 +1107,42 @@ public final class DefinitionsExpander {
                 String prefix = location + ": 'schema: " + schema + "' ";
                 if (!unaddressable.isEmpty()) {
                     errors.add(prefix + "has properties that a path cannot address, as their"
-                            + " name contains '.', '[' or ']': " + unaddressable + ". Declare"
-                            + " the output inline.");
+                            + " name contains '.', '[' or ']': " + Quoted.of(unaddressable)
+                            + ". Declare the output inline.");
                 }
                 if (!unbound.isEmpty() && !unresolved) {
                     // A set that does not resolve is already reported: what it binds is unknown
-                    errors.add(prefix + "leaves paths unbound: " + unbound + ". Give each"
+                    errors.add(prefix + "leaves paths unbound: " + Quoted.of(unbound)
+                            + ". Give each"
                             + " scalar, array and object without properties a mapping in"
                             + " 'mappings' or 'mappingSets'.");
                 }
                 if (!ineffective.isEmpty()) {
-                    List<String> named = new ArrayList<>();
+                    Quoted named = new Quoted();
                     for (String path : ineffective) {
-                        String set = origins.get(path);
-                        named.add(set == null ? path : path + " (mapping set '" + set + "')");
+                        named.add(path, origins.get(path));
                     }
                     errors.add(prefix + "binds " + named + ", which the runtime never reads:"
                             + " object items are read from each element, and the items of nested"
                             + " arrays are passed through as they are. Remove them, or bind this"
                             + " schema with other mappings.");
                 }
-                List<String> unknown = new ArrayList<>();
-                List<String> notPaths = new ArrayList<>();
+                // The text quoted from a mapping set is bounded as it is built: a path may be
+                // 50,000 characters long and a set may be listed by thousands of outputs
+                Quoted unknown = new Quoted();
+                Quoted notPaths = new Quoted();
                 for (Map.Entry<String, String> entry : mappings.entrySet()) {
                     String set = origins.get(entry.getKey());
                     if (!used.contains(entry.getKey())) {
-                        unknown.add(set == null ? entry.getKey()
-                                : entry.getKey() + " (mapping set '" + set + "')");
+                        unknown.add(entry.getKey(), set);
                     } else if (set == null && !entry.getValue().trim().startsWith("$")) {
                         // A set's values are checked once, where it is declared
-                        notPaths.add(entry.getKey());
+                        notPaths.add(entry.getKey(), null);
                     }
                 }
                 if (!unknown.isEmpty()) {
                     errors.add(prefix + "has no path " + unknown + ". Its paths are "
-                            + (paths.isEmpty() ? "none" : String.join(", ", paths)) + ".");
+                            + (paths.isEmpty() ? "none" : Quoted.joined(paths)) + ".");
                 }
                 if (!notPaths.isEmpty()) {
                     errors.add(prefix + "binds " + notPaths + " to a value that is not a"
