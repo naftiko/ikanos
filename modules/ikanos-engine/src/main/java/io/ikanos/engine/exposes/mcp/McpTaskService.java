@@ -42,6 +42,8 @@ import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.BiFunction;
 import java.util.function.Consumer;
+import java.util.logging.Level;
+import java.util.logging.Logger;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
 import tools.jackson.databind.node.ObjectNode;
@@ -143,6 +145,7 @@ public final class McpTaskService {
      */
     static final int LAST_UPDATED_LIMIT = 10_000;
 
+    private static final Logger LOGGER = Logger.getLogger(McpTaskService.class.getName());
     private static final SecureRandom RANDOM = new SecureRandom();
     private static final ObjectMapper MAPPER = IkanosMappers.json();
 
@@ -157,6 +160,7 @@ public final class McpTaskService {
                     return size() > LAST_UPDATED_LIMIT;
                 }
             });
+    private volatile boolean sweepFailing;
     private final ExecutorService workers;
     private final AtomicBoolean draining = new AtomicBoolean();
     /** Takes the tasks of stopped replicas over, on a shared store; started by the adapter. */
@@ -300,8 +304,15 @@ public final class McpTaskService {
         takeovers.scheduleWithFixedDelay(() -> {
             try {
                 takeOver(workFor);
+                sweepFailing = false;
             } catch (RuntimeException e) {
-                // The store is unreachable for now: the next sweep tries again.
+                // The store is unreachable for now, or the sweep has a bug: the next sweep tries
+                // again. Logged once per streak, so a sweep that fails forever leaves a trace.
+                if (!sweepFailing) {
+                    sweepFailing = true;
+                    LOGGER.log(Level.WARNING, "The takeover sweep of unfinished tasks failed: "
+                            + e + ". Retrying every " + period + " ms", e);
+                }
             }
         }, period, period, TimeUnit.MILLISECONDS);
     }
@@ -660,13 +671,23 @@ public final class McpTaskService {
         return node;
     }
 
+    /**
+     * The time of the task's last update: the store's record of its last status change, the same
+     * on every replica. A store of one process also takes this process's last touch of the task,
+     * when later; a shared store never reads a replica's clock.
+     */
+    private Instant lastUpdatedAt(ExecutionRecord record) {
+        Instant stored = runner.updatedAt(record.executionId()).orElse(record.createdAt());
+        Instant local = runner.isShared() ? null : lastUpdated.get(record.executionId());
+        return local != null && local.isAfter(stored) ? local : stored;
+    }
+
     private ObjectNode describe(String taskId, ExecutionRecord record, String status) {
         ObjectNode node = MAPPER.createObjectNode();
         node.put("taskId", taskId);
         node.put("status", status);
         node.put("createdAt", record.createdAt().toString());
-        node.put("lastUpdatedAt",
-                lastUpdated.getOrDefault(record.executionId(), record.createdAt()).toString());
+        node.put("lastUpdatedAt", lastUpdatedAt(record).toString());
         if (ttlMs != null) {
             node.put("ttlMs", ttlMs);
         } else {
