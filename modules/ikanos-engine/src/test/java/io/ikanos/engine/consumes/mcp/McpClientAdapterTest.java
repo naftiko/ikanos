@@ -1,11 +1,11 @@
 /**
  * Copyright 2025-2026 Naftiko
- * 
+ *
  * Licensed under the Apache License, Version 2.0 (the "License"); you may not use this file except
  * in compliance with the License. You may obtain a copy of the License at
- * 
+ *
  * http://www.apache.org/licenses/LICENSE-2.0
- * 
+ *
  * Unless required by applicable law or agreed to in writing, software distributed under the License
  * is distributed on an "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express
  * or implied. See the License for the specific language governing permissions and limitations under
@@ -27,15 +27,21 @@ import java.time.Clock;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.Function;
+import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
-import org.restlet.Client;
+import org.restlet.Component;
 import org.restlet.Request;
 import org.restlet.Response;
 import org.restlet.data.Form;
+import org.restlet.Restlet;
 import org.restlet.data.MediaType;
 import org.restlet.data.Protocol;
 import org.restlet.data.Status;
+import org.restlet.representation.StringRepresentation;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
 import tools.jackson.databind.node.ObjectNode;
@@ -55,70 +61,121 @@ import io.ikanos.spec.consumes.ClientSpec;
 import io.ikanos.spec.consumes.mcp.McpClientSpec;
 import io.ikanos.spec.util.IkanosMappers;
 import io.ikanos.spec.util.VersionHelper;
+import io.ikanos.utils.TestUtils;
 
 /**
- * Unit tests for {@link McpClientAdapter}: request shape on the wire, response body selection,
- * error mapping, SSE handling, discovery and output validation. No network: the Restlet
- * {@link Client} is replaced by a capturing stub.
+ * Unit tests for {@link McpClientAdapter}: request arguments, response body selection, error
+ * mapping, discovery and output validation, on Restlet's MCP client against an in-process scripted
+ * upstream. The wire of the transport itself is checked in {@link RestletUpstreamTransportTest}.
  */
 class McpClientAdapterTest {
 
     private static final ObjectMapper JSON = IkanosMappers.json();
     private static final ObjectMapper YAML = IkanosMappers.yaml();
+    private static final String LITERAL_ENDPOINT = "https://billing.example.com/mcp";
+    private static final String COMPLETE = "\"resultType\":\"complete\"";
 
-    /** Restlet client stub: records requests, answers with a scripted response. */
-    static final class StubClient extends Client {
-        final List<Request> requests = new ArrayList<>();
-        final List<String> bodies = new ArrayList<>();
-        Function<JsonNode, Response> answer;
+    /** One request the upstream received. */
+    record Seen(String method, String authorization, JsonNode params) {
+    }
 
-        StubClient() {
-            super(Protocol.HTTP);
-        }
+    private final List<Seen> seen = new CopyOnWriteArrayList<>();
+    private final List<McpClientAdapter> started = new ArrayList<>();
+    private Component upstream;
+    private int port;
+    /** The {@code result} JSON of a {@code tools/call}, from its params. */
+    private volatile Function<JsonNode, String> toolsCall;
+    /** The {@code result} JSON of a {@code tools/list}: the tools a call is made to must be listed. */
+    private volatile Function<JsonNode, String> toolsList = params -> "{\"tools\":["
+            + "{\"name\":\"get-invoice\",\"inputSchema\":{\"type\":\"object\"}},"
+            + "{\"name\":\"list-invoices\",\"inputSchema\":{\"type\":\"object\"}}],"
+            + COMPLETE + ",\"ttlMs\":0,\"cacheScope\":\"private\"}";
+    /** When set, a {@code tools/call} gets this HTTP status and no body. */
+    private volatile Integer callStatus;
 
-        @Override
-        public void handle(Request request, Response response) {
-            requests.add(request);
-            try {
-                String body = request.getEntity().getText();
-                bodies.add(body);
-                Response scripted = answer.apply(JSON.readTree(body));
-                response.setStatus(scripted.getStatus());
-                response.setEntity(scripted.getEntity());
-            } catch (Exception e) {
-                throw new IllegalStateException(e);
+    @BeforeEach
+    void startUpstream() throws Exception {
+        port = TestUtils.freePorts(1)[0];
+        upstream = new Component();
+        upstream.getServers().add(Protocol.HTTP, port);
+        upstream.getDefaultHost().attachDefault(new Restlet() {
+            @Override
+            public void handle(Request request, Response response) {
+                try {
+                    JsonNode rpc = JSON.readTree(request.getEntity().getText());
+                    String method = rpc.path("method").asString();
+                    seen.add(new Seen(method, request.getHeaders().getFirstValue("Authorization"),
+                            rpc.path("params")));
+                    if ("tools/call".equals(method) && callStatus != null) {
+                        response.setStatus(Status.valueOf(callStatus));
+                        return;
+                    }
+                    String result = switch (method) {
+                        case "server/discover" -> "{\"supportedVersions\":[\"2026-07-28\"],"
+                                + "\"capabilities\":{\"tools\":{}},\"serverInfo\":{\"name\":\"up\","
+                                + "\"version\":\"1\"}," + COMPLETE
+                                + ",\"ttlMs\":0,\"cacheScope\":\"private\"}";
+                        case "tools/list" -> toolsList.apply(rpc.path("params"));
+                        case "tools/call" -> toolsCall.apply(rpc.path("params"));
+                        default -> "{" + COMPLETE + "}";
+                    };
+                    response.setEntity(new StringRepresentation("{\"jsonrpc\":\"2.0\",\"id\":"
+                            + rpc.path("id") + ",\"result\":" + result + "}",
+                            MediaType.APPLICATION_JSON));
+                } catch (Exception e) {
+                    response.setStatus(Status.SERVER_ERROR_INTERNAL, e);
+                }
             }
-        }
-
-        @Override
-        public synchronized void start() {
-            // no connector
-        }
-
-        @Override
-        public synchronized void stop() {
-            // no connector
-        }
+        });
+        upstream.start();
     }
 
-    private static Response json(int status, String body) {
-        Response r = new Response(new Request());
-        r.setStatus(Status.valueOf(status));
-        r.setEntity(body, MediaType.APPLICATION_JSON);
-        return r;
+    @AfterEach
+    void stopUpstream() throws Exception {
+        for (McpClientAdapter adapter : started) {
+            adapter.stop();
+        }
+        upstream.stop();
     }
 
-    private static String rpcResult(JsonNode request, String resultJson) {
-        return "{\"jsonrpc\":\"2.0\",\"id\":" + request.path("id").asLong() + ",\"result\":"
-                + resultJson + "}";
+    private String endpoint() {
+        return "http://localhost:" + port + "/mcp";
     }
 
-    private static McpClientSpec spec(String extra) throws Exception {
+    /** What the upstream received of one method. */
+    private List<Seen> received(String method) {
+        return seen.stream().filter(request -> method.equals(request.method())).toList();
+    }
+
+    private McpClientAdapter start(McpClientAdapter adapter) throws Exception {
+        adapter.start();
+        started.add(adapter);
+        return adapter;
+    }
+
+    /** A {@code tools/call} result that completes with {@code structuredContent}. */
+    private static String complete(String structured) {
+        return "{\"content\":[],\"structuredContent\":" + structured + "," + COMPLETE + "}";
+    }
+
+    /** A {@code tools/list} result with no tools, and a next page when given a cursor. */
+    private static String listPage(String nextCursor) {
+        String next = nextCursor == null ? "" : ",\"nextCursor\":\"" + nextCursor + "\"";
+        return "{\"tools\":[]" + next + "," + COMPLETE + ",\"ttlMs\":0,\"cacheScope\":\"private\"}";
+    }
+
+    /** The literal endpoint of a spec text is the upstream's, as the capability would bind it. */
+    private McpClientSpec readSpec(String yaml) throws Exception {
+        return (McpClientSpec) YAML.readValue(yaml.replace(LITERAL_ENDPOINT, endpoint()),
+                ClientSpec.class);
+    }
+
+    private McpClientSpec spec(String extra) throws Exception {
         return spec("{{token}}", extra);
     }
 
-    private static McpClientSpec spec(String token, String extra) throws Exception {
-        return (McpClientSpec) YAML.readValue("""
+    private McpClientSpec spec(String token, String extra) throws Exception {
+        return readSpec("""
                 type: mcp
                 namespace: billing
                 endpoint: https://billing.example.com/mcp
@@ -136,56 +193,59 @@ class McpClientAdapterTest {
                     outputParameters:
                       total: { type: number, value: $.amount.total }
                 %s
-                """.formatted(token, extra), ClientSpec.class);
+                """.formatted(token, extra));
     }
 
-    private static McpClientAdapter adapter(StubClient client, String extra) throws Exception {
-        return new McpClientAdapter(null, spec(extra), client);
+    private McpClientAdapter adapter(String extra) throws Exception {
+        return new McpClientAdapter(null, spec(extra));
+    }
+
+    private McpClientAdapter startedAdapter(String extra) throws Exception {
+        return start(adapter(extra));
     }
 
     /** tools/list has no call parameters, so its credential can only come from the spec. */
-    private static McpClientAdapter adapterWithStaticToken(StubClient client) throws Exception {
-        return new McpClientAdapter(null, spec("s3cret", ""), client);
+    private McpClientAdapter adapterWithStaticToken() throws Exception {
+        return start(new McpClientAdapter(null, spec("s3cret", "")));
+    }
+
+    private static ConsumedResult invoke(McpClientAdapter adapter) throws Exception {
+        return adapter.prepare("get-invoice", Map.of("invoice-id", "1", "token", "s3cret"))
+                .invoke();
     }
 
     @Test
     void listToolsShouldGoWithoutACredentialThatOnlyACallFills() throws Exception {
-        StubClient client = new StubClient();
-        client.answer = req -> listPage(req, null);
+        startedAdapter("").listTools();
 
-        adapter(client, "").listTools();
-
-        assertNull(client.requests.get(0).getChallengeResponse(),
+        assertNull(received("tools/list").get(0).authorization(),
                 "#843: no half-rendered credential on tools/list");
     }
 
     @Test
     void listToolsShouldSendAStaticCredential() throws Exception {
-        StubClient client = new StubClient();
-        client.answer = req -> listPage(req, null);
+        adapterWithStaticToken().listTools();
 
-        adapterWithStaticToken(client).listTools();
-
-        assertEquals("s3cret", client.requests.get(0).getChallengeResponse().getRawValue());
+        assertEquals("Bearer s3cret", received("tools/list").get(0).authorization());
     }
 
     @Test
     void toolsCallShouldNotSendACredentialWhoseVariableHasNoValue() throws Exception {
-        StubClient client = new StubClient();
+        McpClientAdapter adapter = startedAdapter("");
 
-        IllegalArgumentException error = assertThrows(IllegalArgumentException.class,
-                () -> adapter(client, "").prepare("get-invoice", Map.of("invoice-id", "1"))
-                        .invoke());
+        // Restlet's call customizer fails inside the request, so the transport wraps the refusal
+        McpClientException error = assertThrows(McpClientException.class,
+                () -> adapter.prepare("get-invoice", Map.of("invoice-id", "1")).invoke());
 
         assertTrue(error.getMessage().contains("[token]"), error.getMessage());
-        assertEquals(0, client.requests.size(), "nothing was sent upstream (#843)");
+        assertEquals(0, received("tools/call").size(), "nothing was sent upstream (#843)");
     }
 
     @Test
     void specShouldDeserializeAsMcpClientSpecWithToolKeyedByUpstreamName() throws Exception {
         McpClientSpec spec = spec("");
 
-        assertEquals("https://billing.example.com/mcp", spec.getEndpoint());
+        assertEquals(endpoint(), spec.getEndpoint());
         assertFalse(spec.isDiscoveryVerify());
         assertEquals("get-invoice", spec.getTools().get("get-invoice").getName());
         assertEquals(2, spec.getTools().get("get-invoice").getInputParameters().size());
@@ -193,13 +253,13 @@ class McpClientAdapterTest {
 
     @Test
     void prepareShouldReturnNullForUndeclaredTool() throws Exception {
-        assertNull(adapter(new StubClient(), "").prepare("other", Map.of()));
+        assertNull(adapter("").prepare("other", Map.of()));
     }
 
     @Test
     void prepareShouldFailWhenRequiredArgumentIsMissing() throws Exception {
         IllegalArgumentException error = assertThrows(IllegalArgumentException.class,
-                () -> adapter(new StubClient(), "").prepare("get-invoice", Map.of()));
+                () -> adapter("").prepare("get-invoice", Map.of()));
 
         assertTrue(error.getMessage().contains("'invoice-id'"), error.getMessage());
     }
@@ -207,42 +267,13 @@ class McpClientAdapterTest {
     @Test
     void prepareShouldLeaveOutMissingArgumentWhenRequiredIsNotDeclared() throws Exception {
         // `locale` does not declare `required`: an MCP tool input is optional by default (#977).
-        assertNotNull(adapter(new StubClient(), "").prepare("get-invoice",
-                Map.of("invoice-id", "1")));
-    }
-
-    @Test
-    void toolsCallShouldCarryStatelessEnvelopeHeadersMetaAuthAndDeclaredArgumentsOnly()
-            throws Exception {
-        StubClient client = new StubClient();
-        client.answer = req -> json(200, rpcResult(req,
-                "{\"content\":[],\"structuredContent\":{\"amount\":{\"total\":3}},"
-                        + "\"resultType\":\"complete\"}"));
-
-        adapter(client, "").prepare("get-invoice",
-                Map.of("invoice-id", "INV-1", "token", "s3cret", "undeclared", "x")).invoke();
-
-        Request request = client.requests.get(0);
-        JsonNode body = JSON.readTree(client.bodies.get(0));
-        assertEquals("tools/call", body.path("method").asString());
-        assertEquals("get-invoice", body.path("params").path("name").asString());
-        assertEquals("INV-1", body.path("params").path("arguments").path("invoice-id").asString());
-        assertFalse(body.path("params").path("arguments").has("undeclared"));
-        assertFalse(body.path("params").path("arguments").has("locale"));
-        assertEquals(McpStreamableHttpTransport.PROTOCOL_VERSION, body.path("params")
-                .path("_meta").path(McpStreamableHttpTransport.META_PROTOCOL_VERSION).asString());
-        assertEquals("tools/call", request.getHeaders().getFirstValue("Mcp-Method", true));
-        assertEquals("get-invoice", request.getHeaders().getFirstValue("Mcp-Name", true));
-        assertEquals(McpStreamableHttpTransport.PROTOCOL_VERSION,
-                request.getHeaders().getFirstValue("MCP-Protocol-Version", true));
-        assertEquals("s3cret", request.getChallengeResponse().getRawValue());
-        assertNull(request.getHeaders().getFirstValue("Mcp-Session-Id", true));
+        assertNotNull(adapter("").prepare("get-invoice", Map.of("invoice-id", "1")));
     }
 
     /** #979: a consumed tool's input default is sent when the calling step leaves it out. */
     @Test
     void toolsCallShouldSendInputDefaultWhenArgumentIsAbsent() throws Exception {
-        McpClientSpec spec = (McpClientSpec) YAML.readValue("""
+        McpClientSpec spec = readSpec("""
                 type: mcp
                 namespace: billing
                 endpoint: https://billing.example.com/mcp
@@ -254,22 +285,20 @@ class McpClientAdapterTest {
                     inputParameters:
                       size: { type: integer, description: Page size, required: false, default: 50 }
                       status: { type: string, description: Status, required: false, default: open }
-                """, ClientSpec.class);
-        StubClient client = new StubClient();
-        client.answer = req -> json(200, rpcResult(req,
-                "{\"content\":[],\"structuredContent\":{},\"resultType\":\"complete\"}"));
+                """);
+        toolsCall = params -> complete("{}");
 
-        new McpClientAdapter(null, spec, client)
+        start(new McpClientAdapter(null, spec))
                 .prepare("list-invoices", Map.of("status", "paid")).invoke();
 
-        JsonNode arguments = JSON.readTree(client.bodies.get(0)).path("params").path("arguments");
+        JsonNode arguments = received("tools/call").get(0).params().path("arguments");
         assertEquals(JSON.readTree("{\"size\":50,\"status\":\"paid\"}"), arguments);
     }
 
     /** #979: a credential template reads the same defaulted value as the arguments. */
     @Test
     void toolsCallShouldRenderCredentialFromInputDefault() throws Exception {
-        McpClientSpec spec = (McpClientSpec) YAML.readValue("""
+        McpClientSpec spec = readSpec("""
                 type: mcp
                 namespace: billing
                 endpoint: https://billing.example.com/mcp
@@ -283,22 +312,20 @@ class McpClientAdapterTest {
                     hints: { readOnly: true }
                     inputParameters:
                       tenant: { type: string, description: Tenant, required: false, default: guest }
-                """, ClientSpec.class);
-        StubClient client = new StubClient();
-        client.answer = req -> json(200, rpcResult(req,
-                "{\"content\":[],\"structuredContent\":{},\"resultType\":\"complete\"}"));
+                """);
+        toolsCall = params -> complete("{}");
 
-        new McpClientAdapter(null, spec, client).prepare("list-invoices", Map.of()).invoke();
+        start(new McpClientAdapter(null, spec)).prepare("list-invoices", Map.of()).invoke();
 
-        assertEquals("guest", client.requests.get(0).getChallengeResponse().getRawValue());
-        assertEquals("guest", JSON.readTree(client.bodies.get(0)).path("params")
-                .path("arguments").path("tenant").asString());
+        Seen call = received("tools/call").get(0);
+        assertEquals("Bearer guest", call.authorization());
+        assertEquals("guest", call.params().path("arguments").path("tenant").asString());
     }
 
     /** #998: an argument named like the caller root never gets the root, with every claim. */
     @Test
     void toolsCallShouldNotSendTheCallerRootAsAnArgumentOfTheSameName() throws Exception {
-        McpClientSpec spec = (McpClientSpec) YAML.readValue("""
+        McpClientSpec spec = readSpec("""
                 type: mcp
                 namespace: billing
                 endpoint: https://billing.example.com/mcp
@@ -310,18 +337,16 @@ class McpClientAdapterTest {
                     inputParameters:
                       auth: { type: string, description: Anything, required: false }
                       status: { type: string, description: Status, required: false }
-                """, ClientSpec.class);
-        StubClient client = new StubClient();
-        client.answer = req -> json(200, rpcResult(req,
-                "{\"content\":[],\"structuredContent\":{},\"resultType\":\"complete\"}"));
+                """);
+        toolsCall = params -> complete("{}");
         Map<String, Object> parameters = new java.util.HashMap<>();
         parameters.put("status", "paid");
         parameters.put(Resolver.CALLER_ROOT, new CallerRoot(
                 Map.of("claims", Map.of("sub", "alice", "email", "alice@example.com"))));
 
-        new McpClientAdapter(null, spec, client).prepare("list-invoices", parameters).invoke();
+        start(new McpClientAdapter(null, spec)).prepare("list-invoices", parameters).invoke();
 
-        JsonNode arguments = JSON.readTree(client.bodies.get(0)).path("params").path("arguments");
+        JsonNode arguments = received("tools/call").get(0).params().path("arguments");
         assertEquals(JSON.readTree("{\"status\":\"paid\"}"), arguments);
     }
 
@@ -329,7 +354,7 @@ class McpClientAdapterTest {
     @Test
     void prepareShouldFailWhenARequiredArgumentNamedLikeTheCallerRootHasOnlyTheRoot()
             throws Exception {
-        McpClientSpec spec = (McpClientSpec) YAML.readValue("""
+        McpClientSpec spec = readSpec("""
                 type: mcp
                 namespace: billing
                 endpoint: https://billing.example.com/mcp
@@ -339,69 +364,23 @@ class McpClientAdapterTest {
                     description: List invoices
                     inputParameters:
                       auth: { type: string, description: Anything, required: true }
-                """, ClientSpec.class);
+                """);
         Map<String, Object> parameters = Map.of(Resolver.CALLER_ROOT,
                 new CallerRoot(Map.of("claims", Map.of("sub", "alice"))));
 
         IllegalArgumentException error = assertThrows(IllegalArgumentException.class,
-                () -> new McpClientAdapter(null, spec, new StubClient())
-                        .prepare("list-invoices", parameters));
+                () -> new McpClientAdapter(null, spec).prepare("list-invoices", parameters));
 
         assertTrue(error.getMessage().contains("'auth'"), error.getMessage());
         assertFalse(error.getMessage().contains("alice"), error.getMessage());
     }
 
     @Test
-    void toolsCallShouldDeclareEmptyClientCapabilitiesInMeta() throws Exception {
-        StubClient client = new StubClient();
-        client.answer = req -> json(200, rpcResult(req,
-                "{\"content\":[],\"structuredContent\":{\"amount\":{\"total\":3}},"
-                        + "\"resultType\":\"complete\"}"));
-
-        adapter(client, "").prepare("get-invoice",
-                Map.of("invoice-id", "INV-1", "token", "s3cret")).invoke();
-
-        JsonNode capabilities = JSON.readTree(client.bodies.get(0)).path("params").path("_meta")
-                .path(McpStreamableHttpTransport.META_CLIENT_CAPABILITIES);
-        assertTrue(capabilities.isObject(), "#949: MCP 2026-07-28 requires every request to"
-                + " declare its client capabilities in _meta, but none were sent");
-        assertTrue(capabilities.isEmpty(), "#949: the client handles no input_required result,"
-                + " so it must declare no capability, but got " + capabilities);
-    }
-
-    /**
-     * {@code tasks/get}, {@code tasks/update} and {@code tasks/cancel} declare the tasks extension:
-     * an upstream refuses them with {@code -32021} otherwise (ext-tasks, Protocol Errors).
-     */
-    @Test
-    void taskMethodsShouldDeclareTheTasksExtensionInMeta() throws Exception {
-        StubClient client = new StubClient();
-        client.answer = req -> json(200, rpcResult(req, "{\"resultType\":\"complete\"}"));
-        UpstreamTransport transport = adapter(client, "").transport();
-
-        for (String method : new String[] {"tasks/get", "tasks/update", "tasks/cancel"}) {
-            transport.call(method, "t1", JSON.createObjectNode().put("taskId", "t1"), Map.of(),
-                    false);
-        }
-
-        for (String body : client.bodies) {
-            JsonNode capabilities = JSON.readTree(body).path("params").path("_meta")
-                    .path(McpStreamableHttpTransport.META_CLIENT_CAPABILITIES);
-            assertTrue(capabilities.path("extensions").has("io.modelcontextprotocol/tasks"),
-                    body);
-        }
-        assertEquals(3, client.bodies.size());
-    }
-
-    @Test
     void structuredContentShouldBeTheResponseDocument() throws Exception {
-        StubClient client = new StubClient();
-        client.answer = req -> json(200, rpcResult(req,
-                "{\"content\":[{\"type\":\"text\",\"text\":\"ignored\"}],"
-                        + "\"structuredContent\":{\"amount\":{\"total\":7}}}"));
+        toolsCall = params -> "{\"content\":[{\"type\":\"text\",\"text\":\"ignored\"}],"
+                + "\"structuredContent\":{\"amount\":{\"total\":7}}," + COMPLETE + "}";
 
-        ConsumedResult result = adapter(client, "")
-                .prepare("get-invoice", Map.of("invoice-id", "1", "token", "s3cret")).invoke();
+        ConsumedResult result = invoke(startedAdapter(""));
 
         assertEquals(7, result.document().path("amount").path("total").asInt());
         assertEquals(200, result.status());
@@ -455,167 +434,37 @@ class McpClientAdapterTest {
 
     @Test
     void isErrorResultShouldFailWithUpstreamText() throws Exception {
-        StubClient client = new StubClient();
-        client.answer = req -> json(200, rpcResult(req,
-                "{\"isError\":true,\"content\":[{\"type\":\"text\",\"text\":\"boom\"}],"
-                        + "\"structuredContent\":{\"x\":1}}"));
+        toolsCall = params -> "{\"isError\":true,\"content\":[{\"type\":\"text\","
+                + "\"text\":\"boom\"}],\"structuredContent\":{\"x\":1}," + COMPLETE + "}";
+        McpClientAdapter adapter = startedAdapter("");
 
-        McpClientException error = assertThrows(McpClientException.class, () -> adapter(client,
-                "").prepare("get-invoice", Map.of("invoice-id", "1", "token", "s3cret")).invoke());
+        McpClientException error =
+                assertThrows(McpClientException.class, () -> invoke(adapter));
 
-        assertTrue(error.getMessage().contains("boom"));
+        assertTrue(error.getMessage().contains("boom"), error.getMessage());
     }
 
     @Test
     void inputRequiredFromAToolThatMayNotAskShouldFailNamingTheDeclaration() throws Exception {
-        StubClient client = new StubClient();
-        client.answer = req -> json(200, rpcResult(req,
-                "{\"resultType\":\"input_required\",\"content\":[]}"));
+        toolsCall = params -> "{\"resultType\":\"input_required\",\"requestState\":\"r1\"}";
+        McpClientAdapter adapter = startedAdapter("");
 
-        McpClientException error = assertThrows(McpClientException.class, () -> adapter(client,
-                "").prepare("get-invoice", Map.of("invoice-id", "1", "token", "s3cret")).invoke());
+        McpClientException error =
+                assertThrows(McpClientException.class, () -> invoke(adapter));
 
         assertTrue(error.getMessage().contains("mayElicit: true"), error.getMessage());
     }
 
+    /** An HTTP failure of the upstream fails the call with the adapter's own exception. */
     @Test
-    void unsupportedProtocolVersionShouldFailWithDedicatedMessage() throws Exception {
-        StubClient client = new StubClient();
-        client.answer = req -> json(400, "{\"jsonrpc\":\"2.0\",\"id\":" + req.path("id")
-                + ",\"error\":{\"code\":-32022,\"message\":\"Unsupported protocol version\"}}");
+    void httpErrorOfTheUpstreamShouldFailTheCallWithAnMcpClientException() throws Exception {
+        callStatus = 503;
+        McpClientAdapter adapter = startedAdapter("");
 
-        McpClientException error = assertThrows(McpClientException.class, () -> adapter(client,
-                "").prepare("get-invoice", Map.of("invoice-id", "1", "token", "s3cret")).invoke());
+        McpClientException error =
+                assertThrows(McpClientException.class, () -> invoke(adapter));
 
-        assertTrue(error.getMessage().contains("Only stateless upstreams are supported"),
-                error.getMessage());
-    }
-
-    @Test
-    void httpErrorWithoutJsonRpcBodyShouldReportHttpStatus() throws Exception {
-        StubClient client = new StubClient();
-        client.answer = req -> json(503, "");
-
-        McpClientException error = assertThrows(McpClientException.class, () -> adapter(client,
-                "").prepare("get-invoice", Map.of("invoice-id", "1", "token", "s3cret")).invoke());
-
-        assertTrue(error.getMessage().contains("HTTP 503"), error.getMessage());
-    }
-
-    @Test
-    void httpErrorWithHtmlBodyShouldReportHttpStatusNotJsonFailure() throws Exception {
-        StubClient client = new StubClient();
-        client.answer = req -> {
-            Response r = new Response(new Request());
-            r.setStatus(Status.CLIENT_ERROR_UNAUTHORIZED);
-            r.setEntity("<html><body><h1>401 Authorization Required</h1>"
-                    + "x".repeat(500) + "</body></html>", MediaType.TEXT_HTML);
-            return r;
-        };
-
-        McpClientException error = assertThrows(McpClientException.class, () -> adapter(client,
-                "").prepare("get-invoice", Map.of("invoice-id", "1", "token", "s3cret")).invoke());
-
-        assertTrue(error.getMessage().contains("HTTP 401"), error.getMessage());
-        assertTrue(error.getMessage().contains("401 Authorization Required"), error.getMessage());
-        assertFalse(error.getMessage().contains("not JSON"), error.getMessage());
-        assertTrue(error.getMessage().length() < 400, "excerpt must be bounded");
-    }
-
-    @Test
-    void httpErrorWithNonJsonRpcJsonBodyShouldReportHttpStatus() throws Exception {
-        for (String body : List.of("{\"error\":\"invalid_token\"}",
-                "{\"error\":\"unauthorized\",\"error_description\":\"Token expired\"}")) {
-            StubClient client = new StubClient();
-            client.answer = req -> json(401, body);
-
-            McpClientException error = assertThrows(McpClientException.class,
-                    () -> adapter(client, "").prepare("get-invoice", Map.of("invoice-id", "1", "token", "s3cret"))
-                            .invoke());
-
-            assertTrue(error.getMessage().contains("HTTP 401"), error.getMessage());
-            assertTrue(error.getMessage().contains(body), error.getMessage());
-            assertFalse(error.getMessage().contains("failed: 0"), error.getMessage());
-        }
-    }
-
-    @Test
-    void eventStreamShouldYieldTheResponseMatchingTheRequestId() {
-        String sse = """
-                event: message
-                data: {"jsonrpc":"2.0","method":"notifications/progress","params":{}}
-
-                event: message
-                data: {"jsonrpc":"2.0","id":9,"result":{"ok":true}}
-
-                """;
-
-        JsonNode message = McpStreamableHttpTransport.fromEventStream(sse, 9);
-
-        assertTrue(message.path("result").path("ok").asBoolean());
-    }
-
-    @Test
-    void eventStreamResponseShouldBeUnwrapped() throws Exception {
-        StubClient client = new StubClient();
-        client.answer = req -> {
-            Response r = new Response(new Request());
-            r.setStatus(Status.SUCCESS_OK);
-            r.setEntity("data: " + rpcResult(req, "{\"structuredContent\":{\"amount\":"
-                    + "{\"total\":5}}}") + "\n\n", MediaType.valueOf("text/event-stream"));
-            return r;
-        };
-
-        ConsumedResult result = adapter(client, "")
-                .prepare("get-invoice", Map.of("invoice-id", "1", "token", "s3cret")).invoke();
-
-        assertEquals(5, result.document().path("amount").path("total").asInt());
-    }
-
-    /** Serves {@code content} once, then fails the test if anything reads past it. */
-    private static Reader openStream(String content) {
-        return new Reader() {
-            private boolean served;
-
-            @Override
-            public int read(char[] buffer, int offset, int length) throws IOException {
-                if (served) {
-                    throw new AssertionError("read past the matching event: stream kept open");
-                }
-                served = true;
-                int n = Math.min(length, content.length());
-                content.getChars(0, n, buffer, offset);
-                return n;
-            }
-
-            @Override
-            public void close() {
-                // nothing to release
-            }
-        };
-    }
-
-    @Test
-    void eventStreamShouldStopReadingAtTheMatchingResponse() {
-        String sse = "data: {\"jsonrpc\":\"2.0\",\"method\":\"notifications/progress\"}\n\n"
-                + "data: {\"jsonrpc\":\"2.0\",\"id\":4,\"result\":{\"ok\":true}}\n\n";
-
-        JsonNode message = McpStreamableHttpTransport.fromEventStream(openStream(sse), 4,
-                McpStreamableHttpTransport.MAX_RESPONSE_CHARS);
-
-        assertTrue(message.path("result").path("ok").asBoolean());
-    }
-
-    @Test
-    void eventStreamShouldFailPastTheSizeCap() {
-        String sse = "data: {\"jsonrpc\":\"2.0\",\"method\":\"notifications/progress\"}\n\n"
-                .repeat(10);
-
-        McpClientException error = assertThrows(McpClientException.class,
-                () -> McpStreamableHttpTransport.fromEventStream(new StringReader(sse), 4,
-                        100));
-
-        assertTrue(error.getMessage().contains("exceeds 100 characters"), error.getMessage());
+        assertTrue(error.getMessage().contains("tools/call failed"), error.getMessage());
     }
 
     private static JsonNode upstreamTool(String json) throws Exception {
@@ -625,7 +474,7 @@ class McpClientAdapterTest {
     @Test
     void verifyShouldReportMissingToolUnknownArgumentAndUndeclaredRequiredArgument()
             throws Exception {
-        McpClientAdapter adapter = adapter(new StubClient(), "");
+        McpClientAdapter adapter = adapter("");
 
         IllegalStateException error = assertThrows(IllegalStateException.class,
                 () -> adapter.verify(List.of(upstreamTool("""
@@ -641,7 +490,7 @@ class McpClientAdapterTest {
 
     @Test
     void verifyShouldFailWhenToolIsAbsentUpstream() throws Exception {
-        McpClientAdapter adapter = adapter(new StubClient(), "");
+        McpClientAdapter adapter = adapter("");
 
         IllegalStateException error = assertThrows(IllegalStateException.class,
                 () -> adapter.verify(List.of()));
@@ -651,14 +500,14 @@ class McpClientAdapterTest {
 
     @Test
     void verifyShouldRefuseRemoteRefInUpstreamOutputSchema() throws Exception {
-        McpClientAdapter adapter = new McpClientAdapter(null, (McpClientSpec) YAML.readValue("""
+        McpClientAdapter adapter = new McpClientAdapter(null, readSpec("""
                 type: mcp
                 namespace: billing
                 endpoint: https://billing.example.com/mcp
                 tools:
                   get-invoice:
                     description: Retrieve one invoice
-                """, ClientSpec.class), new StubClient());
+                """));
 
         IllegalStateException error = assertThrows(IllegalStateException.class,
                 () -> adapter.verify(List.of(upstreamTool("""
@@ -674,14 +523,14 @@ class McpClientAdapterTest {
 
     @Test
     void verifyShouldResolveLocalRefInUpstreamOutputSchema() throws Exception {
-        McpClientAdapter adapter = new McpClientAdapter(null, (McpClientSpec) YAML.readValue("""
+        McpClientAdapter adapter = new McpClientAdapter(null, readSpec("""
                 type: mcp
                 namespace: billing
                 endpoint: https://billing.example.com/mcp
                 tools:
                   get-invoice:
                     description: Retrieve one invoice
-                """, ClientSpec.class), new StubClient());
+                """));
 
         adapter.verify(List.of(upstreamTool("""
                 {"name":"get-invoice","inputSchema":{"type":"object"},
@@ -692,49 +541,45 @@ class McpClientAdapterTest {
                 JSON.createObjectNode().put("total", "not-a-number")));
     }
 
-    private static Response listPage(JsonNode request, String nextCursor) {
-        String next = nextCursor == null ? "" : ",\"nextCursor\":\"" + nextCursor + "\"";
-        return json(200, rpcResult(request, "{\"tools\":[]" + next + "}"));
-    }
-
     @Test
     void listToolsShouldFailWhenCursorRepeats() throws Exception {
-        StubClient client = new StubClient();
-        client.answer = req -> listPage(req, "same");
+        toolsList = params -> listPage("same");
+        McpClientAdapter adapter = adapterWithStaticToken();
 
-        McpClientException error = assertThrows(McpClientException.class,
-                () -> adapterWithStaticToken(client).listTools());
+        McpClientException error = assertThrows(McpClientException.class, adapter::listTools);
 
         assertTrue(error.getMessage().contains("repeated tools/list cursor 'same'"),
                 error.getMessage());
-        assertEquals(2, client.requests.size());
+        assertEquals(2, received("tools/list").size());
     }
 
     @Test
     void listToolsShouldFailPastThePageCap() throws Exception {
-        StubClient client = new StubClient();
-        client.answer = req -> listPage(req, "c" + req.path("id").asLong());
+        AtomicInteger page = new AtomicInteger();
+        toolsList = params -> listPage("c" + page.incrementAndGet());
+        McpClientAdapter adapter = adapterWithStaticToken();
 
-        McpClientException error = assertThrows(McpClientException.class,
-                () -> adapterWithStaticToken(client).listTools());
+        McpClientException error = assertThrows(McpClientException.class, adapter::listTools);
 
         assertTrue(error.getMessage().contains("more than " + McpClientAdapter.MAX_LIST_PAGES),
                 error.getMessage());
-        assertEquals(McpClientAdapter.MAX_LIST_PAGES, client.requests.size());
+        assertEquals(McpClientAdapter.MAX_LIST_PAGES, received("tools/list").size());
     }
 
     @Test
     void listToolsShouldFollowDistinctCursorsToTheEnd() throws Exception {
-        StubClient client = new StubClient();
-        client.answer = req -> listPage(req, req.path("id").asLong() < 3 ? "c"
-                + req.path("id").asLong() : null);
+        AtomicInteger page = new AtomicInteger();
+        toolsList = params -> {
+            int number = page.incrementAndGet();
+            return listPage(number < 3 ? "c" + number : null);
+        };
 
-        adapterWithStaticToken(client).listTools();
+        adapterWithStaticToken().listTools();
 
-        assertEquals(3, client.requests.size());
+        assertEquals(3, received("tools/list").size());
     }
 
-    private static McpClientAdapter adapterWithSchema(String validateOutput) throws Exception {
+    private McpClientAdapter adapterWithSchema(String validateOutput) throws Exception {
         String yaml = """
                 type: mcp
                 namespace: billing
@@ -746,8 +591,7 @@ class McpClientAdapterTest {
         if (validateOutput != null) {
             yaml += "    validateOutput: " + validateOutput + "\n";
         }
-        McpClientAdapter adapter = new McpClientAdapter(null,
-                (McpClientSpec) YAML.readValue(yaml, ClientSpec.class), new StubClient());
+        McpClientAdapter adapter = new McpClientAdapter(null, readSpec(yaml));
         adapter.verify(List.of(upstreamTool("""
                 {"name":"get-invoice","inputSchema":{"type":"object"},
                  "outputSchema":{"type":"object","properties":{"total":{"type":"number"}},
@@ -784,8 +628,7 @@ class McpClientAdapterTest {
     void missingEndpointShouldBeRejected() {
         McpClientSpec spec = new McpClientSpec("billing", null);
 
-        assertThrows(IllegalArgumentException.class,
-                () -> new McpClientAdapter(null, spec, new StubClient()));
+        assertThrows(IllegalArgumentException.class, () -> new McpClientAdapter(null, spec));
     }
 
     @Test
@@ -840,6 +683,7 @@ class McpClientAdapterTest {
         assertTrue(error.getMessage().contains("endpoint"), error.getMessage());
         assertTrue(error.getMessage().contains("HOST"), error.getMessage());
     }
+
     private static Capability capabilityWithBearerToken() throws Exception {
         return new Capability(IkanosMappers.lenientYaml().readValue("""
                 ikanos: "%s"
@@ -866,58 +710,51 @@ class McpClientAdapterTest {
     @Test
     void aCancelWithNoWorkerLeftShouldAuthenticateWithTheTokenOfTheInvocation()
             throws Exception {
-        StubClient client = new StubClient();
-        client.answer = req -> json(200, rpcResult(req, "{}"));
         McpClientAdapter adapter =
-                new McpClientAdapter(capabilityWithBearerToken(), spec(""), client);
+                start(new McpClientAdapter(capabilityWithBearerToken(), spec("")));
 
         String sealed = adapter.sealCredentials(
                 Map.of("token", "t-123", "invoice-id", "INV-1"));
         assertFalse(sealed.contains("t-123"), "The journal never holds the token in clear");
         adapter.cancelTask("task-1", sealed);
 
-        assertEquals("tasks/cancel", JSON.readTree(client.bodies.get(0)).path("method")
-                .asString());
-        assertEquals("t-123", client.requests.get(0).getChallengeResponse().getRawValue());
+        assertEquals(1, received("tasks/cancel").size());
+        assertEquals("Bearer t-123", received("tasks/cancel").get(0).authorization());
     }
 
     @Test
     void aCancelShouldAuthenticateWithTheCallerClaimsOfTheInvocation() throws Exception {
         // #998 after #958: the sealed caller root opens as a plain map, which a claim read
         // refuses; the sealed mark makes it the caller root again
-        StubClient client = new StubClient();
-        client.answer = req -> json(200, rpcResult(req, "{}"));
-        McpClientAdapter adapter = new McpClientAdapter(capabilityWithBearerToken(),
-                spec("{{auth.claims.sub}}", ""), client);
+        McpClientAdapter adapter = start(new McpClientAdapter(capabilityWithBearerToken(),
+                spec("{{auth.claims.sub}}", "")));
 
         String sealed = adapter.sealCredentials(Map.of("auth",
                 new io.ikanos.engine.util.CallerRoot(Map.of("claims", Map.of("sub", "alice"))),
                 "invoice-id", "INV-1"));
         adapter.cancelTask("task-1", sealed);
 
-        assertEquals(1, client.requests.size(), "The cancel reaches the upstream");
-        assertEquals("alice", client.requests.get(0).getChallengeResponse().getRawValue());
+        assertEquals(1, received("tasks/cancel").size(), "The cancel reaches the upstream");
+        assertEquals("Bearer alice", received("tasks/cancel").get(0).authorization());
     }
 
     @Test
     void aCancelShouldNotReadClaimsFromAnInputNamedAuth() throws Exception {
-        StubClient client = new StubClient();
-        client.answer = req -> json(200, rpcResult(req, "{}"));
-        McpClientAdapter adapter = new McpClientAdapter(capabilityWithBearerToken(),
-                spec("{{auth.claims.sub}}", ""), client);
+        McpClientAdapter adapter = start(new McpClientAdapter(capabilityWithBearerToken(),
+                spec("{{auth.claims.sub}}", "")));
 
         String sealed = adapter.sealCredentials(
                 Map.of("auth", Map.of("claims", Map.of("sub", "mallory"))));
         adapter.cancelTask("task-1", sealed);
 
-        assertTrue(client.requests.isEmpty(),
+        assertTrue(received("tasks/cancel").isEmpty(),
                 "Only the engine's caller root is read as claims, never an input named auth");
     }
 
     @Test
     void onlyTheParametersTheCredentialsUseShouldBeSealed() throws Exception {
         Capability capability = capabilityWithBearerToken();
-        McpClientAdapter adapter = new McpClientAdapter(capability, spec(""), new StubClient());
+        McpClientAdapter adapter = new McpClientAdapter(capability, spec(""));
 
         String sealed = adapter.sealCredentials(Map.of("token", "t-123", "invoice-id", "INV-1"));
 
@@ -931,7 +768,7 @@ class McpClientAdapterTest {
     void aParameterReadInsideASectionOfTheCredentialsShouldBeSealed() throws Exception {
         Capability capability = capabilityWithBearerToken();
         McpClientAdapter adapter = new McpClientAdapter(capability,
-                spec("{{#auth}}{{token}}{{/auth}}", ""), new StubClient());
+                spec("{{#auth}}{{token}}{{/auth}}", ""));
 
         String sealed = adapter.sealCredentials(
                 Map.of("auth", Map.of("token", "t-123"), "invoice-id", "INV-1"));
