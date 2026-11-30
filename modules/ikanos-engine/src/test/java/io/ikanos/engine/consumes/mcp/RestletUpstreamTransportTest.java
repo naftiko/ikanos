@@ -14,6 +14,7 @@
 package io.ikanos.engine.consumes.mcp;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -79,6 +80,9 @@ class RestletUpstreamTransportTest {
     /** The {@code params} of the last {@code tasks/*} request the upstream received. */
     private volatile JsonNode lastTaskRequest;
 
+    /** When set, how the upstream answers {@code tasks/get}, instead of a completed task. */
+    private volatile String taskAnswer;
+
     private static final String TASK = """
             "taskId":"t1","status":"working","createdAt":"2026-01-01T00:00:00Z",\
             "lastUpdatedAt":"2026-01-01T00:00:00Z","ttlMs":60000,"pollIntervalMs":250""";
@@ -133,7 +137,7 @@ class RestletUpstreamTransportTest {
                                 {"type":"object","properties":{"invoice-id":{"type":"string"}},\
                                 "required":["invoice-id"]}}],"resultType":"complete","ttlMs":0,\
                                 "cacheScope":"private"}""";
-                        case "tasks/get" -> """
+                        case "tasks/get" -> taskAnswer != null ? taskAnswer : """
                                 "result":{"taskId":"t1","status":"completed","createdAt":\
                                 "2026-01-01T00:00:00Z","lastUpdatedAt":"2026-01-01T00:00:01Z",\
                                 "ttlMs":60000,"result":{"content":[],"structuredContent":\
@@ -332,7 +336,7 @@ class RestletUpstreamTransportTest {
     void callShouldNotDeclareElicitationWhenTheToolMayNotAsk() throws Exception {
         adapter.prepare("get-invoice", Map.of("invoice-id", "1", "token", "t")).invoke();
 
-        assertTrue(!lastCall.path("_meta")
+        assertFalse(lastCall.path("_meta")
                 .path(McpStreamableHttpTransport.META_CLIENT_CAPABILITIES).has("elicitation"),
                 lastCall.toString());
     }
@@ -358,7 +362,7 @@ class RestletUpstreamTransportTest {
                 lastCall.path("_meta").path(McpStreamableHttpTransport.META_CLIENT_CAPABILITIES);
         assertTrue(capabilities.path("extensions").has("io.modelcontextprotocol/tasks"),
                 lastCall.toString());
-        assertTrue(!capabilities.has("elicitation"), "no question was declared");
+        assertFalse(capabilities.has("elicitation"), "no question was declared");
     }
 
     /** A journaled call that may ask declares the questions as well, and the upstream gets both. */
@@ -405,6 +409,64 @@ class RestletUpstreamTransportTest {
         assertTrue(seen.contains("tasks/get Bearer alice"), seen.toString());
         assertTrue(seen.contains("tasks/update Bearer bob"), seen.toString());
         assertTrue(seen.contains("tasks/cancel Bearer carol"), seen.toString());
+    }
+
+    /** A failed task is read with its error, for Ikanos to fail the call with it. */
+    @Test
+    void callShouldReadAFailedTaskWithItsError() {
+        taskAnswer = """
+                "result":{"taskId":"t1","status":"failed","createdAt":"2026-01-01T00:00:00Z",\
+                "lastUpdatedAt":"2026-01-01T00:00:01Z","ttlMs":60000,"error":{"code":-32603,\
+                "message":"boom"},"resultType":"complete"}""";
+        RestletUpstreamTransport transport = (RestletUpstreamTransport) adapter.transport();
+        tools.jackson.databind.node.ObjectNode params = IkanosMappers.json().createObjectNode();
+        params.put("taskId", "t1");
+
+        JsonNode state = transport.call("tasks/get", "t1", params, Map.of("token", "t"));
+
+        assertEquals("failed", state.path("status").asString());
+        assertEquals("boom", state.path("error").path("message").asString());
+    }
+
+    /** A task without a field the extension defines is refused, as documented. */
+    @Test
+    void callShouldFailWhenTheTaskLacksAFieldTheExtensionDefines() {
+        taskAnswer = """
+                "result":{"taskId":"t1","status":"working","resultType":"complete"}""";
+        RestletUpstreamTransport transport = (RestletUpstreamTransport) adapter.transport();
+        tools.jackson.databind.node.ObjectNode params = IkanosMappers.json().createObjectNode();
+        params.put("taskId", "t1");
+
+        McpClientException error = assertThrows(McpClientException.class,
+                () -> transport.call("tasks/get", "t1", params, Map.of("token", "t")));
+
+        assertTrue(error.getMessage().contains("tasks/get failed"), error.getMessage());
+    }
+
+    /** The second client, started for a tool that may ask, stops with the transport. */
+    @Test
+    void stopShouldStopTheSecondClientAndRefuseToStartAnother() {
+        callAnswer = "\"result\":{\"resultType\":\"task\"," + TASK + "}";
+        RestletUpstreamTransport transport = (RestletUpstreamTransport) adapter.transport();
+        tools.jackson.databind.node.ObjectNode params = IkanosMappers.json().createObjectNode();
+        params.put("name", "get-invoice");
+        tools.jackson.databind.node.ObjectNode capabilities = params.putObject("_meta")
+                .putObject(McpStreamableHttpTransport.META_CLIENT_CAPABILITIES);
+        capabilities.putObject("elicitation");
+        capabilities.putObject("extensions").putObject("io.modelcontextprotocol/tasks");
+        transport.call("tools/call", "get-invoice", params, Map.of("token", "t"));
+        int discoveries = (int) seen.stream().filter(line -> line.startsWith("server/discover"))
+                .count();
+        assertEquals(2, discoveries, "the first client and the second were each started");
+
+        transport.stop();
+
+        McpClientException error = assertThrows(McpClientException.class,
+                () -> transport.call("tools/call", "get-invoice", params, Map.of("token", "t")));
+        assertTrue(error.getMessage().contains("not started"), error.getMessage());
+        assertEquals(discoveries, seen.stream()
+                .filter(line -> line.startsWith("server/discover")).count(),
+                "no client was started again");
     }
 
     /** Calls in flight together each keep the credential of their own parameters. */
