@@ -18,6 +18,14 @@
  * - `token-endpoint`: `tokenEndpoint` is required on a consumed HTTP adapter, which has no
  *   Protected Resource Metadata to discover it from, and `resource` is for a consumed MCP adapter
  *   only.
+ * - `not-yet-supported`: the options the schema accepts and the engine still refuses when the
+ *   capability loads. Temporary: each pull request of the consumed `oauth2` stack removes the
+ *   option it adds, and the check goes with the last one.
+ * - `binds-reference`: every variable of the `oauth2` fields must be a key of `capability.binds`,
+ *   written bare or with its namespace. The token is shared by every caller of the adapter, so
+ *   the fields render from the bindings only, never from a call parameter or a caller's claim
+ *   (`auth.claims.sub`); the engine refuses to load a capability otherwise. A variable inside a
+ *   section is not a key and is left alone.
  */
 const RESERVED_PARAMETERS = [
   "grant_type", "client_id", "client_secret", "client_assertion", "client_assertion_type",
@@ -29,6 +37,7 @@ export default function consumedOAuth2(document, options) {
     return;
   }
   const check = options && options.check;
+  const bindings = collectBindings(document);
   const results = [];
   const scan = (consumes, basePath) => {
     if (!Array.isArray(consumes)) {
@@ -41,7 +50,7 @@ export default function consumedOAuth2(document, options) {
       const authentication = entry.authentication;
       if (authentication && typeof authentication === "object" && authentication.type === "oauth2") {
         results.push(...checkAdapter(entry.type, authentication,
-          [...basePath, index, "authentication"], check));
+          [...basePath, index, "authentication"], check, bindings));
       }
     });
   };
@@ -54,7 +63,7 @@ function has(authentication, field) {
   return authentication[field] !== undefined && authentication[field] !== null;
 }
 
-function checkAdapter(adapterType, authentication, path, check) {
+function checkAdapter(adapterType, authentication, path, check, bindings) {
   switch (check) {
     case "client-authentication":
       return checkClientAuthentication(authentication, path);
@@ -62,6 +71,10 @@ function checkAdapter(adapterType, authentication, path, check) {
       return checkReservedParameters(adapterType, authentication, path);
     case "token-endpoint":
       return checkTokenEndpoint(adapterType, authentication, path);
+    case "not-yet-supported":
+      return checkNotYetSupported(adapterType, authentication, path);
+    case "binds-reference":
+      return checkBindsReference(authentication, path, bindings);
     default:
       return [];
   }
@@ -149,4 +162,98 @@ function checkTokenEndpoint(adapterType, authentication, path) {
     return results;
   }
   return [];
+}
+
+function checkNotYetSupported(adapterType, authentication, path) {
+  const results = [];
+  const fail = (message, field) => results.push({ message, path: [...path, field] });
+  if (authentication.grant === "refreshToken") {
+    fail("The 'refreshToken' grant is not supported by this engine yet (#1219).", "grant");
+  }
+  const method = authentication.clientAuthentication;
+  if (method === "privateKeyJwt" || (method === undefined && has(authentication, "privateKey"))) {
+    fail("'privateKeyJwt' client authentication is not supported by this engine yet (#1102).",
+      has(authentication, "clientAuthentication") ? "clientAuthentication" : "privateKey");
+  } else if (method === "none") {
+    fail("'clientAuthentication: none' needs the 'refreshToken' grant, which is not supported "
+      + "by this engine yet (#1219).", "clientAuthentication");
+  }
+  if (adapterType === "mcp" && !has(authentication, "tokenEndpoint")) {
+    fail("Finding the token endpoint through the MCP server's metadata is not supported by this "
+      + "engine yet (#1220): set 'tokenEndpoint'.", "tokenEndpoint");
+  }
+  return results;
+}
+
+const VARIABLE = /\{\{\s*([A-Za-z0-9_][A-Za-z0-9_.-]*)\s*\}\}/g;
+const BINDS_FIELDS = [
+  "tokenEndpoint", "clientId", "clientSecret", "privateKey", "refreshToken", "keyId",
+  "assertionAudience",
+];
+
+function checkBindsReference(authentication, path, bindings) {
+  const results = [];
+  const check = (value, field) => {
+    if (typeof value !== "string") {
+      return;
+    }
+    for (const match of value.matchAll(VARIABLE)) {
+      const reference = match[1];
+      if (!isBound(reference, bindings)) {
+        results.push({
+          message: "'" + field + "' uses the variable '" + reference + "', which no key of "
+            + "'capability.binds' gives: an oauth2 credential renders from bindings only, never "
+            + "from a call parameter or a caller's claim.",
+          path: [...path, ...fieldPath(field)],
+        });
+      }
+    }
+  };
+  BINDS_FIELDS.forEach((field) => check(authentication[field], field));
+  const parameters = authentication.tokenRequestParameters;
+  if (parameters && typeof parameters === "object" && !Array.isArray(parameters)) {
+    Object.keys(parameters).forEach((name) => check(parameters[name],
+      "tokenRequestParameters." + name));
+  }
+  return results;
+}
+
+function fieldPath(field) {
+  return field.split(".");
+}
+
+function isBound(reference, bindings) {
+  const dot = reference.indexOf(".");
+  if (dot < 0) {
+    return bindings.allKeys.has(reference);
+  }
+  const keys = bindings.byNamespace.get(reference.substring(0, dot));
+  return keys !== undefined && keys.has(reference.substring(dot + 1));
+}
+
+function collectBindings(document) {
+  const bindings = { byNamespace: new Map(), allKeys: new Set() };
+  const add = (binds) => {
+    if (!Array.isArray(binds)) {
+      return;
+    }
+    for (const bind of binds) {
+      if (!bind || typeof bind !== "object" || typeof bind.namespace !== "string") {
+        continue;
+      }
+      const keys = bindings.byNamespace.get(bind.namespace) || new Set();
+      if (bind.keys && typeof bind.keys === "object") {
+        for (const key of Object.keys(bind.keys)) {
+          keys.add(key);
+          bindings.allKeys.add(key);
+        }
+      }
+      bindings.byNamespace.set(bind.namespace, keys);
+    }
+  };
+  add(document.binds);
+  if (document.capability && typeof document.capability === "object") {
+    add(document.capability.binds);
+  }
+  return bindings;
 }

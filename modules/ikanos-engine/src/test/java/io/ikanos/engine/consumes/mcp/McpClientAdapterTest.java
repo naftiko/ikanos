@@ -940,6 +940,15 @@ class McpClientAdapterTest {
                 McpClientAdapter.canonicalResource("https://mcp.example.com/"));
     }
 
+    @Test
+    void canonicalResourceShouldDropTheQuery() {
+        // RFC 8707 §2: a resource indicator SHOULD NOT include a query component
+        assertEquals("https://mcp.example.com/mcp",
+                McpClientAdapter.canonicalResource("https://mcp.example.com/mcp?toolSearch=deferred"));
+        assertEquals("https://mcp.example.com/mcp",
+                McpClientAdapter.canonicalResource("https://mcp.example.com/mcp/?a=1&b=2#top"));
+    }
+
     /** An MCP server behind an oauth2 token endpoint, both answered in process (#260). */
     static final class OAuth2StubClient extends Client {
         final List<Request> requests = new ArrayList<>();

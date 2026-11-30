@@ -672,6 +672,41 @@ rules:
       functionOptions:
         check: token-endpoint
 
+  ikanos-consumed-oauth2-binds-reference:
+    message: "{{error}}"
+    description: >
+      The access token of a consumed oauth2 is shared by every caller of the adapter, so
+      its fields (`tokenEndpoint`, `clientId`, `clientSecret`, `privateKey`,
+      `refreshToken`, `keyId`, `assertionAudience` and the values of
+      `tokenRequestParameters`) render from `capability.binds` only: never from a call
+      parameter or a caller claim such as `auth.claims.sub`. Every variable must be a
+      key of a binding, written bare or with its namespace. The engine refuses to load a
+      capability that uses another.
+    severity: error
+    recommended: true
+    given: "$"
+    then:
+      function: consumed-oauth2
+      functionOptions:
+        check: binds-reference
+
+  ikanos-consumed-oauth2-not-yet-supported:
+    message: "{{error}}"
+    description: >
+      Temporary rule: the schema accepts consumed oauth2 options that this engine does
+      not support yet, and refuses to load a capability that uses one. It lists them so
+      that `ikanos validate` fails earlier, instead of the capability failing to start.
+      Each pull request of the consumed oauth2 stack (#1102 `privateKeyJwt`, #1219 the
+      `refreshToken` grant and `none`, #1220 a consumed MCP adapter without
+      `tokenEndpoint`) removes the option it adds, and the last one removes the rule.
+    severity: error
+    recommended: true
+    given: "$"
+    then:
+      function: consumed-oauth2
+      functionOptions:
+        check: not-yet-supported
+
   ikanos-mcp-consumed-tool-hints:
     message: "Each consumed MCP tool should declare `hints`."
     description: >

@@ -45,6 +45,8 @@ import io.ikanos.engine.consumes.ConsumedInvocation;
 import io.ikanos.engine.consumes.ConsumedOperationView;
 import io.ikanos.engine.consumes.ConsumedResult;
 import io.ikanos.engine.consumes.http.ConsumedAuthentication;
+import io.ikanos.engine.consumes.http.HttpClientAdapter;
+import io.ikanos.engine.consumes.http.IkanosHttpClientHelper;
 import io.ikanos.engine.consumes.oauth2.OAuth2TokenManager;
 import io.ikanos.engine.util.SecureUris;
 import io.ikanos.engine.util.InputDefaults;
@@ -104,9 +106,18 @@ public class McpClientAdapter extends ClientAdapter {
     private final Map<String, Schema> outputSchemas = new ConcurrentHashMap<>();
 
     public McpClientAdapter(Capability capability, McpClientSpec spec) {
-        this(capability, spec, new Client(
-                ConsumedAuthentication.clientContext(spec.getAuthentication()),
-                List.of(HTTP, HTTPS)));
+        this(capability, spec, newClient(spec));
+    }
+
+    /**
+     * The client of an adapter. It runs on {@link IkanosHttpClientHelper}, which honors
+     * {@link IkanosHttpClientHelper#NO_REDIRECTS}: a token request must not follow a redirect to
+     * another origin with its credentials (#260).
+     */
+    static Client newClient(McpClientSpec spec) {
+        IkanosHttpClientHelper.ensureRegistered();
+        return new Client(ConsumedAuthentication.clientContext(spec.getAuthentication()),
+                List.of(HTTP, HTTPS), HttpClientAdapter.HTTP_CLIENT_HELPER_CLASS_NAME);
     }
 
     /** Constructor with an injectable Restlet client, for tests. */
@@ -134,7 +145,8 @@ public class McpClientAdapter extends ClientAdapter {
     /**
      * The MCP server's canonical URI, sent as the RFC 8707 {@code resource} of every token
      * request when {@code resource} is left out (#260): the endpoint with a lowercase scheme and
-     * host, no fragment and no trailing slash, as the MCP authorization spec defines it.
+     * host, no query, no fragment and no trailing slash, as the MCP authorization spec defines it
+     * (RFC 8707 §2: a resource indicator "SHOULD NOT include a query component").
      *
      * @param endpoint the resolved endpoint
      * @return the canonical URI, or the endpoint unchanged when it does not parse
@@ -160,9 +172,6 @@ public class McpClientAdapter extends ClientAdapter {
             path = path.substring(0, path.length() - 1);
         }
         canonical.append(path);
-        if (uri.getRawQuery() != null) {
-            canonical.append('?').append(uri.getRawQuery());
-        }
         return canonical.toString();
     }
 
