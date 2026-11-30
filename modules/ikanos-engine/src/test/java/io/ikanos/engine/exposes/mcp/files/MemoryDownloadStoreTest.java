@@ -97,6 +97,38 @@ class MemoryDownloadStoreTest {
     }
 
     @Test
+    void putShouldRefuseACallerBeyondItsFileShareWhateverItsBytes() {
+        MemoryDownloadStore store = new MemoryDownloadStore(8, 1000, 1000, 2);
+        assertTrue(store.put("a", file("alice", 1, NOW.plusSeconds(60)), NOW));
+        assertTrue(store.put("b", file("alice", 1, NOW.plusSeconds(60)), NOW));
+
+        assertFalse(store.put("c", file("alice", 1, NOW.plusSeconds(60)), NOW));
+        assertTrue(store.callerShareFull("alice", 1));
+        assertTrue(store.put("d", file("bob", 1, NOW.plusSeconds(60)), NOW),
+                "Another caller still has room");
+        assertFalse(store.callerShareFull("bob", 1));
+    }
+
+    @Test
+    void takeShouldGiveTheCallerItsFileShareBack() {
+        MemoryDownloadStore store = new MemoryDownloadStore(8, 1000, 1000, 1);
+        store.put("a", file("alice", 1, NOW.plusSeconds(60)), NOW);
+        store.take("a", "alice", NOW);
+
+        assertTrue(store.put("b", file("alice", 1, NOW.plusSeconds(60)), NOW));
+    }
+
+    @Test
+    void callerShareFullShouldTellAFullShareFromAFullStore() {
+        MemoryDownloadStore store = new MemoryDownloadStore(1, 100, 50);
+        store.put("a", file("alice", 10, NOW.plusSeconds(60)), NOW);
+
+        assertFalse(store.put("b", file("bob", 10, NOW.plusSeconds(60)), NOW));
+        assertFalse(store.callerShareFull("bob", 10), "The store is full, not bob's share");
+        assertTrue(store.callerShareFull("bob", 51), "A file above the share never fits");
+    }
+
+    @Test
     void sweepShouldDropExpiredFilesWithoutAPutOrTake() {
         MemoryDownloadStore store = new MemoryDownloadStore(10, 100, 100);
         store.put("a", file(10, NOW.plusSeconds(1)), NOW);

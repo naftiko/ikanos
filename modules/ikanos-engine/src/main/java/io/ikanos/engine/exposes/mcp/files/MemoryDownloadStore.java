@@ -23,14 +23,16 @@ import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.TimeUnit;
 
 /**
- * A {@link DownloadStore} in process memory, bounded in files, in bytes, and in bytes per caller.
+ * A {@link DownloadStore} in process memory, bounded in files and bytes, and in both per caller.
  * A replica serves only the links it issued.
  *
  * <p>Every adapter of the process shares {@link #shared()}, so the bound holds for the whole
  * process: at most {@value #MAX_BYTES_UPPER_LIMIT} bytes, and never more than
  * 1/{@value #HEAP_FRACTION} of the maximum heap, since a container image may leave the heap at
- * its default size. One caller may hold at most 1/{@value #CALLER_FRACTION} of it, so a caller
- * that never fetches its links cannot keep the others' results inline. Expired files are dropped
+ * its default size. One caller may hold at most 1/{@value #CALLER_FRACTION} of its bytes and of
+ * its files, so a caller that never fetches its links cannot keep the others' results inline.
+ * A caller is the principal the tool call ran for: an {@code oauth2} subject or a forwarded
+ * identity; where the adapter has no such identity, all its callers are one. Expired files are dropped
  * on every put and take, and every {@value #SWEEP_SECONDS} seconds, so an idle adapter does not
  * keep them either.</p>
  */
@@ -56,14 +58,22 @@ public final class MemoryDownloadStore implements DownloadStore {
     private final int maxFiles;
     private final long maxBytes;
     private final long maxBytesPerCaller;
+    private final int maxFilesPerCaller;
     private final Map<String, StoredDownload> files = new HashMap<>();
     private final Map<String, Long> bytesByCaller = new HashMap<>();
+    private final Map<String, Integer> filesByCaller = new HashMap<>();
     private long bytes;
 
     public MemoryDownloadStore(int maxFiles, long maxBytes, long maxBytesPerCaller) {
+        this(maxFiles, maxBytes, maxBytesPerCaller, maxFiles);
+    }
+
+    public MemoryDownloadStore(int maxFiles, long maxBytes, long maxBytesPerCaller,
+            int maxFilesPerCaller) {
         this.maxFiles = maxFiles;
         this.maxBytes = maxBytes;
         this.maxBytesPerCaller = maxBytesPerCaller;
+        this.maxFilesPerCaller = maxFilesPerCaller;
     }
 
     /**
@@ -79,7 +89,7 @@ public final class MemoryDownloadStore implements DownloadStore {
                 if (store == null) {
                     long maxBytes = maxBytesFor(Runtime.getRuntime().maxMemory());
                     store = new MemoryDownloadStore(DEFAULT_MAX_FILES, maxBytes,
-                            maxBytes / CALLER_FRACTION);
+                            maxBytes / CALLER_FRACTION, DEFAULT_MAX_FILES / CALLER_FRACTION);
                     store.sweepEvery(SWEEP_SECONDS, Clock.systemUTC());
                     shared = store;
                 }
@@ -100,15 +110,21 @@ public final class MemoryDownloadStore implements DownloadStore {
     public synchronized boolean put(String token, StoredDownload download, Instant now) {
         dropExpired(now);
         long size = download.bytes().length;
-        long callerBytes = bytesByCaller.getOrDefault(download.principal(), 0L);
         if (files.size() >= maxFiles || bytes + size > maxBytes
-                || callerBytes + size > maxBytesPerCaller) {
+                || callerShareFull(download.principal(), size)) {
             return false;
         }
         files.put(token, download);
         bytes += size;
         bytesByCaller.merge(download.principal(), size, Long::sum);
+        filesByCaller.merge(download.principal(), 1, Integer::sum);
         return true;
+    }
+
+    @Override
+    public synchronized boolean callerShareFull(String principal, long size) {
+        return bytesByCaller.getOrDefault(principal, 0L) + size > maxBytesPerCaller
+                || filesByCaller.getOrDefault(principal, 0) >= maxFilesPerCaller;
     }
 
     @Override
@@ -168,5 +184,7 @@ public final class MemoryDownloadStore implements DownloadStore {
         bytes -= size;
         bytesByCaller.computeIfPresent(download.principal(),
                 (caller, held) -> held - size > 0 ? held - size : null);
+        filesByCaller.computeIfPresent(download.principal(),
+                (caller, held) -> held > 1 ? held - 1 : null);
     }
 }
