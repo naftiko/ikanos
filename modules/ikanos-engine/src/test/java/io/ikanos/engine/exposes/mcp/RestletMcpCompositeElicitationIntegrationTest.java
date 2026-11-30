@@ -15,8 +15,6 @@ package io.ikanos.engine.exposes.mcp;
 
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
-import org.junit.jupiter.api.Disabled;
-import org.junit.jupiter.api.Test;
 import io.ikanos.engine.consumes.mcp.McpClientAdapter;
 
 /**
@@ -32,14 +30,6 @@ class RestletMcpCompositeElicitationIntegrationTest extends McpCompositeElicitat
     void selectTheRestletClient() {
         previous = System.getProperty(McpClientAdapter.CLIENT_PROPERTY);
         System.setProperty(McpClientAdapter.CLIENT_PROPERTY, McpClientAdapter.RESTLET_CLIENT);
-    }
-
-    /** Waiting on an upstream task is not served by the Restlet client yet: slice 3 of #1256. */
-    @Override
-    @Test
-    @Disabled("Upstream tasks are not served by the Restlet MCP client yet (#1256, slice 3)")
-    void cancellingATaskWaitingOnAnUpstreamQuestionShouldCancelTheUpstreamTask() {
-        // Disabled, see above
     }
 
     @AfterEach
