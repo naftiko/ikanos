@@ -640,4 +640,89 @@ class FlowCompositionTest {
 
         assertEquals("Aggregate namespace 'stripe' has no flow 'refund'", error.getMessage());
     }
+
+    /**
+     * An MCP tool with a required argument, a flow calling it without that argument, a flow
+     * calling that flow from a step, and an MCP tool exposing each flow (#829).
+     */
+    private static String missingArgumentCapability() {
+        return """
+                  consumes:
+                    - type: mcp
+                      namespace: fs
+                      description: File server
+                      endpoint: https://files.example.com/mcp
+                      discovery: "off"
+                      tools:
+                        files.read:
+                          description: Read a file
+                          inputParameters:
+                            path:
+                              type: string
+                              required: true
+                              description: File path
+                  aggregates:
+                    - namespace: files
+                      flows:
+                        read:
+                          description: Calls the tool without its required argument
+                          call: fs.files.read
+                    - namespace: alias
+                      flows:
+                        read:
+                          description: Calls the inner flow with a flow-level call
+                          call: files.read
+                    - namespace: reports
+                      flows:
+                        daily:
+                          description: Calls the inner flow from a step
+                          steps:
+                            read:
+                              type: call
+                              call: files.read
+                  exposes:
+                    - type: mcp
+                      address: localhost
+                      port: 0
+                      namespace: reports-mcp
+                      tools:
+                        daily:
+                          description: Calls the inner flow from a step
+                          ref: reports.daily
+                        read:
+                          description: Calls the tool without its required argument
+                          ref: files.read
+                """;
+    }
+
+    @Test
+    void missingArgumentInsideACalledFlowShouldStayABadRequest() throws Exception {
+        Capability capability = capability(missingArgumentCapability());
+
+        IllegalArgumentException direct = assertThrows(IllegalArgumentException.class,
+                () -> capability.lookupFlow("files.read").execute(Map.of()));
+        IllegalArgumentException nested = assertThrows(IllegalArgumentException.class,
+                () -> capability.lookupFlow("reports.daily").execute(Map.of()));
+
+        IllegalArgumentException aliased = assertThrows(IllegalArgumentException.class,
+                () -> capability.lookupFlow("alias.read").execute(Map.of()));
+
+        assertTrue(aliased.getMessage().contains("Missing required argument 'path'"),
+                aliased.getMessage());
+        assertTrue(direct.getMessage().contains("Missing required argument 'path'"),
+                direct.getMessage());
+        assertTrue(nested.getMessage().contains("Missing required argument 'path'"),
+                nested.getMessage());
+    }
+
+    @Test
+    void missingArgumentInsideACalledFlowShouldBeInvalidParamsOverMcp() throws Exception {
+        Capability capability = capability(missingArgumentCapability());
+        McpServerAdapter mcp = (McpServerAdapter) capability.getServerAdapters().get(0);
+
+        assertThrows(IllegalArgumentException.class,
+                () -> mcp.getToolHandler().handleToolCall("read", Map.of()));
+        assertThrows(IllegalArgumentException.class,
+                () -> mcp.getToolHandler().handleToolCall("daily", Map.of()));
+    }
 }

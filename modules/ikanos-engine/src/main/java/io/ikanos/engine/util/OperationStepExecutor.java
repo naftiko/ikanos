@@ -349,6 +349,16 @@ public class OperationStepExecutor {
                     } catch (StandardRequestHeaders.InvalidPreconditionException e) {
                         // Bad input raised inside a called flow stays bad input (#1001)
                         throw e;
+                    } catch (IllegalArgumentException e) {
+                        // A called flow prepares its own calls inside invoke(), so a missing or
+                        // invalid argument there is the caller's bad input, as it is when this
+                        // step calls the operation directly (#829). A consumed operation was
+                        // prepared before invoke(): what it raises stays a server error.
+                        if (invocation instanceof FlowInvocation) {
+                            throw e;
+                        }
+                        throw new IllegalStateException(
+                                "Error while handling a consumed call", e);
                     } catch (Exception e) {
                         throw new IllegalStateException(
                                 "Error while handling a consumed call", e);
