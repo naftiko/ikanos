@@ -14,6 +14,7 @@
 package io.ikanos.engine.consumes.sql;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -79,6 +80,6 @@ class SqlConversionTest {
 
         assertEquals(1, parsed.get("a").asInt());
         assertTrue(e.getMessage().contains("column 'payload' is not valid JSON"), e.getMessage());
-        assertTrue(!e.getMessage().contains("secret"), e.getMessage());
+        assertFalse(e.getMessage().contains("secret"), e.getMessage());
     }
 }
