@@ -37,7 +37,7 @@ public interface RestletBackedResult {
     /**
      * The body as a representation that streams it from the upstream as it is sent, without
      * buffering it (#1206), or {@code null} when it cannot: the body is absent, or was already read
-     * (by a step, a mapping or the journal). Reading past {@code maxBytes} fails with a
+     * (by a step or a mapping). Reading past {@code maxBytes} fails with a
      * {@link io.ikanos.engine.util.OperationStepExecutor.BinarySizeExceededException}, which
      * aborts the answer once it is under way. Once streamed, the body cannot be read again.
      *
