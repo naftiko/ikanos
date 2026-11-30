@@ -42,7 +42,6 @@ import org.restlet.representation.StringRepresentation;
 import io.ikanos.engine.observability.OtelTestFixtures;
 import io.ikanos.engine.observability.TelemetryBootstrap;
 import io.ikanos.spec.consumes.http.ConsumedOAuth2AuthenticationSpec;
-import io.opentelemetry.api.common.AttributeKey;
 import io.opentelemetry.sdk.OpenTelemetrySdk;
 import io.opentelemetry.sdk.metrics.data.LongPointData;
 import io.opentelemetry.sdk.metrics.data.MetricData;
@@ -92,7 +91,7 @@ class OAuth2RetryTest {
         for (MetricData metric : metrics.collectAllMetrics()) {
             if (metric.getName().equals("ikanos.oauth2.token.retries_on_401")) {
                 for (LongPointData point : metric.getLongSumData().getPoints()) {
-                    if ("crm".equals(point.getAttributes().get(AttributeKey.stringKey("namespace")))) {
+                    if ("crm".equals(point.getAttributes().get(TelemetryBootstrap.ATTR_NAMESPACE))) {
                         return point.getValue();
                     }
                 }
