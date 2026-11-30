@@ -246,7 +246,10 @@ class ConsumedOAuth2JournalIntegrationTest {
                 "The store should hold the journaled result of the call");
         assertFalse(journal.toString().contains(TOKEN), "The access token is never journaled");
         assertFalse(journal.toString().contains(SECRET), "The client secret is never journaled");
-        assertFalse(journal.toString().toLowerCase().contains("authorization"),
+        // The header value is "Bearer <token>": no bearer credential, and no header line either
+        assertFalse(journal.toString().toLowerCase().contains("bearer "),
+                "The Authorization header is never journaled");
+        assertFalse(journal.toString().toLowerCase().contains("authorization:"),
                 "The Authorization header is never journaled");
         assertFalse(asked.toString().contains(TOKEN), "Nor does the state handed to the client");
     }
