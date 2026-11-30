@@ -196,6 +196,24 @@ class RestBinaryStreamingIntegrationTest {
                           get:
                             method: GET
                             ref: files.get-chunked
+                      steps-big:
+                        path: "/steps-big"
+                        operations:
+                          get:
+                            method: GET
+                            steps:
+                              fetch:
+                                type: call
+                                call: storage.get-big
+                      steps-chunked:
+                        path: "/steps-chunked"
+                        operations:
+                          get:
+                            method: GET
+                            steps:
+                              fetch:
+                                type: call
+                                call: storage.get-chunked
                 """.formatted(IKANOS, upstreamPort, port);
         IkanosSpec spec = IkanosMappers.lenientYaml().readValue(yaml, IkanosSpec.class);
         capability = new Capability(spec);
@@ -265,6 +283,22 @@ class RestBinaryStreamingIntegrationTest {
     void chunkedBodyThroughAFlowShouldStreamAndAbortPastTheCap() {
         // Only a streamed body can abort: one the flow path buffered would be a 500
         assertThatThrownBy(() -> get("/chunked-ref")).isInstanceOf(IOException.class);
+    }
+
+    @Test
+    void bigBodyOfAStepsOperationShouldArriveIntactWithItsLength() throws Exception {
+        // The last step's body, read by no mapping, is streamed on like a call operation's
+        HttpResponse<byte[]> response = get("/steps-big");
+
+        assertThat(response.statusCode()).isEqualTo(200);
+        assertThat(response.headers().firstValueAsLong("Content-Length")).hasValue(BIG.length);
+        assertThat(Arrays.equals(response.body(), BIG)).isTrue();
+    }
+
+    @Test
+    void chunkedBodyOfAStepsOperationShouldAbortTheTransferPastTheCap() {
+        // Only a streamed body can abort: one the steps path buffered would be a 500
+        assertThatThrownBy(() -> get("/steps-chunked")).isInstanceOf(IOException.class);
     }
 
     private static byte[] pattern(int size) {

@@ -771,8 +771,8 @@ public class ResourceRestlet extends Restlet {
      * Return the binary entity of a REST operation whose consumed operation declares
      * {@code outputRawFormat: binary} (§7.5). An upstream body that nothing read yet is streamed
      * on as it arrives (#1206, {@link RestletBackedResult#restletStream}), including the result a
-     * {@code ref} flow passes on. A body that a step, a mapping or the journal already read is
-     * buffered, and so is any answer in a round of input requests.
+     * {@code ref} flow passes on. A body that a step or a mapping already read is buffered, and so
+     * is any answer in a round of input requests; a durable task refuses a binary call step.
      *
      * <p>The size cap is the per-operation {@code maxBinarySize} when declared, otherwise the REST
      * adapter-level {@code maxBinarySize} ({@code exposes.<name>.maxBinarySize}), otherwise the
