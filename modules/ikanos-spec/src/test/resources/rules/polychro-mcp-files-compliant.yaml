@@ -87,6 +87,10 @@ capability:
               call: "local-storage.head-object"
               with:
                 key: "{{scan.uploadId}}"
+              peek:
+                call: "local-storage.head-object"
+                with:
+                  key: "{{scan.uploadId}}"
           call: "records.import"
           with:
             key: "{{scan.uploadId}}"
