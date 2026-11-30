@@ -20,6 +20,11 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
+import java.util.concurrent.TimeUnit;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -52,9 +57,16 @@ class RestletUpstreamTransportTest {
     private final List<String> seen = new CopyOnWriteArrayList<>();
 
     private Component upstream;
+    private int port;
     private McpClientAdapter adapter;
     private String previous;
     /** How the upstream answers {@code tools/call}: a {@code result} or an {@code error}. */
+    /** When set, every request must carry this {@code Authorization}, or it gets a 401. */
+    private volatile String requiredAuthorization;
+
+    /** When set, a {@code tools/call} waits here until the others have arrived. */
+    private volatile CountDownLatch rendezvous;
+
     private volatile String callAnswer = """
             "result":{"content":[],"structuredContent":{"total":42},"resultType":"complete"}""";
 
@@ -62,7 +74,7 @@ class RestletUpstreamTransportTest {
     void startUpstream() throws Exception {
         previous = System.getProperty(McpClientAdapter.CLIENT_PROPERTY);
         System.setProperty(McpClientAdapter.CLIENT_PROPERTY, McpClientAdapter.RESTLET_CLIENT);
-        int port = TestUtils.freePorts(1)[0];
+        port = TestUtils.freePorts(1)[0];
         upstream = new Component();
         upstream.getServers().add(Protocol.HTTP, port);
         upstream.getDefaultHost().attachDefault(new Restlet() {
@@ -73,6 +85,16 @@ class RestletUpstreamTransportTest {
                     String method = rpc.path("method").asString();
                     String authorization = request.getHeaders().getFirstValue("Authorization");
                     seen.add(method + " " + (authorization == null ? "-" : authorization));
+                    if (requiredAuthorization != null
+                            && !requiredAuthorization.equals(authorization)) {
+                        response.setStatus(Status.CLIENT_ERROR_UNAUTHORIZED);
+                        return;
+                    }
+                    CountDownLatch waiting = rendezvous;
+                    if (waiting != null && "tools/call".equals(method)) {
+                        waiting.countDown();
+                        waiting.await(5, TimeUnit.SECONDS);
+                    }
                     String body = switch (method) {
                         case "server/discover" -> """
                                 "result":{"supportedVersions":["2026-07-28"],"capabilities":\
@@ -109,13 +131,17 @@ class RestletUpstreamTransportTest {
     }
 
     private static McpClientSpec spec(int port) throws Exception {
+        return spec(port, "{{token}}");
+    }
+
+    private static McpClientSpec spec(int port, String token) throws Exception {
         return (McpClientSpec) YAML.readValue("""
                 type: mcp
                 namespace: billing
                 endpoint: http://localhost:%d/mcp
                 authentication:
                   type: bearer
-                  token: "{{token}}"
+                  token: "%s"
                 discovery: off
                 tools:
                   get-invoice:
@@ -126,7 +152,11 @@ class RestletUpstreamTransportTest {
                       token: { type: string, description: Token }
                     outputParameters:
                       total: { type: number, value: $.total }
-                """.formatted(port), ClientSpec.class);
+                """.formatted(port, token), ClientSpec.class);
+    }
+
+    private int portOf() {
+        return port;
     }
 
     private List<String> calls() {
@@ -135,7 +165,7 @@ class RestletUpstreamTransportTest {
 
     /** Each call carries the credential rendered from its own parameters, whichever thread sends. */
     @Test
-    void aCallCarriesTheCredentialRenderedFromItsOwnParameters() throws Exception {
+    void callShouldCarryTheCredentialRenderedFromItsOwnParameters() throws Exception {
         adapter.prepare("get-invoice", Map.of("invoice-id", "1", "token", "alice")).invoke();
         adapter.prepare("get-invoice", Map.of("invoice-id", "2", "token", "bob")).invoke();
 
@@ -144,7 +174,7 @@ class RestletUpstreamTransportTest {
 
     /** {@code tools/list} has no call parameters: a credential only a call fills is left out. */
     @Test
-    void listingGoesWithoutACredentialThatOnlyACallFills() throws Exception {
+    void listToolsShouldGoWithoutACredentialThatOnlyACallFills() throws Exception {
         List<JsonNode> tools = adapter.listTools();
 
         assertEquals(1, tools.size());
@@ -154,7 +184,7 @@ class RestletUpstreamTransportTest {
 
     /** A JSON-RPC error of the upstream fails the call with the adapter's own exception. */
     @Test
-    void anUpstreamErrorFailsTheCall() throws Exception {
+    void callShouldFailWhenTheUpstreamAnswersWithAnError() throws Exception {
         callAnswer = """
                 "error":{"code":-32602,"message":"Invalid params: nope"}""";
 
@@ -167,7 +197,7 @@ class RestletUpstreamTransportTest {
 
     /** What the Restlet client does not serve yet fails at once, naming the limit. */
     @Test
-    void anUnsupportedMethodFailsNamingTheLimit() {
+    void callShouldFailNamingTheLimitWhenTheMethodIsNotSupportedYet() {
         RestletUpstreamTransport transport = (RestletUpstreamTransport) adapter.transport();
 
         McpClientException error = assertThrows(McpClientException.class,
@@ -181,7 +211,7 @@ class RestletUpstreamTransportTest {
 
     /** A tool that may ask questions is refused before anything is sent: not served yet. */
     @Test
-    void aToolThatMayElicitFailsBeforeAnythingIsSent() {
+    void callShouldFailBeforeSendingWhenTheToolMayElicit() {
         RestletUpstreamTransport transport = (RestletUpstreamTransport) adapter.transport();
         tools.jackson.databind.node.ObjectNode params = IkanosMappers.json().createObjectNode();
         params.put("name", "get-invoice");
@@ -192,6 +222,66 @@ class RestletUpstreamTransportTest {
                 () -> transport.call("tools/call", "get-invoice", params, Map.of()));
 
         assertTrue(error.getMessage().contains("mayElicit"), error.getMessage());
+        assertEquals(0, calls().size());
+    }
+
+    /** Calls in flight together each keep the credential of their own parameters. */
+    @Test
+    void callsShouldKeepTheirOwnCredentialWhenTheyRunTogether() throws Exception {
+        rendezvous = new CountDownLatch(2);
+        ExecutorService pool = Executors.newFixedThreadPool(2);
+        try {
+            Future<?> alice = pool.submit(() -> adapter
+                    .prepare("get-invoice", Map.of("invoice-id", "1", "token", "alice")).invoke());
+            Future<?> bob = pool.submit(() -> adapter
+                    .prepare("get-invoice", Map.of("invoice-id", "2", "token", "bob")).invoke());
+            alice.get(10, TimeUnit.SECONDS);
+            bob.get(10, TimeUnit.SECONDS);
+        } finally {
+            pool.shutdownNow();
+        }
+
+        assertEquals(List.of("tools/call Bearer alice", "tools/call Bearer bob"),
+                calls().stream().sorted().toList());
+        assertEquals(0, rendezvous.getCount(), "both calls were in flight at once");
+    }
+
+    /** The probe of the start carries a credential the bindings alone can render. */
+    @Test
+    void startShouldSendAStaticCredentialToTheDiscoveryProbe() throws Exception {
+        requiredAuthorization = "Bearer s3cret";
+        seen.clear();
+        McpClientAdapter authenticated = new McpClientAdapter(null, spec(portOf(), "s3cret"));
+
+        authenticated.start();
+        try {
+            assertTrue(seen.contains("server/discover Bearer s3cret"), seen.toString());
+        } finally {
+            authenticated.stop();
+        }
+    }
+
+    /** A credential only a call fills is not sent to the probe, and the refusal fails the start. */
+    @Test
+    void startShouldFailWhenTheUpstreamRequiresACredentialOnlyACallFills() throws Exception {
+        requiredAuthorization = "Bearer s3cret";
+        McpClientAdapter unauthenticated = new McpClientAdapter(null, spec(portOf()));
+
+        assertThrows(RuntimeException.class, unauthenticated::start);
+        assertTrue(seen.contains("server/discover -"), seen.toString());
+        unauthenticated.stop();
+    }
+
+    /** A stopped client refuses calls instead of sending them. */
+    @Test
+    void callShouldFailWhenTheAdapterIsStopped() throws Exception {
+        adapter.stop();
+
+        McpClientException error = assertThrows(McpClientException.class,
+                () -> adapter.prepare("get-invoice", Map.of("invoice-id", "1", "token", "t"))
+                        .invoke());
+
+        assertTrue(error.getMessage().contains("not started"), error.getMessage());
         assertEquals(0, calls().size());
     }
 }
