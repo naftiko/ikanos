@@ -35,6 +35,8 @@ final class JdbcExecutionIndex implements ExecutionIndex {
     private static final String COLUMNS =
             "execution_id, spec_digest, entry, status, created_at, deadline";
 
+    private static final String INSERT_COLUMNS = COLUMNS + ", updated_at";
+
     private final JdbcDatabase database;
 
     JdbcExecutionIndex(JdbcDatabase database) {
@@ -51,8 +53,9 @@ final class JdbcExecutionIndex implements ExecutionIndex {
             }
             String insert = dialect.isShared()
                     ? dialect.insertIfAbsent("executions", List.of("execution_id"),
-                            COLUMNS.split(", "))
-                    : "INSERT INTO executions (" + COLUMNS + ") VALUES (?, ?, ?, ?, ?, ?)";
+                            INSERT_COLUMNS.split(", "))
+                    : "INSERT INTO executions (" + INSERT_COLUMNS
+                            + ") VALUES (?, ?, ?, ?, ?, ?, ?)";
             try (PreparedStatement s = c.prepareStatement(insert)) {
                 s.setString(1, record.executionId().value());
                 s.setString(2, record.specDigest());
@@ -60,6 +63,7 @@ final class JdbcExecutionIndex implements ExecutionIndex {
                 s.setString(4, record.status().name());
                 JdbcDatabase.setInstant(s, 5, record.createdAt());
                 JdbcDatabase.setInstant(s, 6, record.deadline());
+                JdbcDatabase.setInstant(s, 7, record.createdAt());
                 if (s.executeUpdate() == 0) {
                     return false;
                 }
@@ -99,10 +103,29 @@ final class JdbcExecutionIndex implements ExecutionIndex {
     }
 
     @Override
+    public Optional<Instant> updatedAt(ExecutionId executionId) {
+        return database.call(c -> {
+            try (PreparedStatement s = c.prepareStatement(
+                    "SELECT created_at, updated_at FROM executions WHERE execution_id = ?")) {
+                s.setString(1, executionId.value());
+                try (ResultSet rs = s.executeQuery()) {
+                    if (!rs.next()) {
+                        return Optional.<Instant>empty();
+                    }
+                    Instant updated = JdbcDatabase.getInstant(rs, "updated_at");
+                    return Optional.of(updated != null ? updated
+                            : JdbcDatabase.getInstant(rs, "created_at"));
+                }
+            }
+        });
+    }
+
+    @Override
     public void updateStatus(ExecutionId executionId, ExecutionStatus status) {
         database.call(c -> {
             try (PreparedStatement s = c.prepareStatement(
-                    "UPDATE executions SET status = ? WHERE execution_id = ?")) {
+                    "UPDATE executions SET status = ?, updated_at = CURRENT_TIMESTAMP "
+                            + "WHERE execution_id = ?")) {
                 s.setString(1, status.name());
                 s.setString(2, executionId.value());
                 s.executeUpdate();
@@ -116,7 +139,8 @@ final class JdbcExecutionIndex implements ExecutionIndex {
             ExecutionStatus status) {
         return database.call(c -> {
             try (PreparedStatement s = c.prepareStatement(
-                    "UPDATE executions SET status = ? WHERE execution_id = ? AND status = ?")) {
+                    "UPDATE executions SET status = ?, updated_at = CURRENT_TIMESTAMP "
+                            + "WHERE execution_id = ? AND status = ?")) {
                 s.setString(1, status.name());
                 s.setString(2, executionId.value());
                 s.setString(3, expected.name());

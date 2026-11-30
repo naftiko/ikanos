@@ -13,11 +13,20 @@
  */
 package io.ikanos.durable.store.jdbc;
 
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+
 import java.nio.file.Path;
 import java.time.Clock;
+import java.time.Duration;
+import java.util.List;
 
+import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
+import io.ikanos.durable.store.ConcurrentAppendException;
+import io.ikanos.durable.store.Lease;
 import io.ikanos.durable.store.StoreConformanceTest;
 import io.ikanos.durable.store.Stores;
 
@@ -40,5 +49,42 @@ class H2StoresTest extends StoreConformanceTest {
     protected Stores reopen(Stores stores, Clock clock) {
         stores.close();
         return H2StoreProvider.openStores(file(), clock);
+    }
+
+    @Test
+    void appendShouldRefuseThePreviousOwnerOnceAnotherTookTheLeaseEvenBeforeItAppended()
+            throws ConcurrentAppendException {
+        Lease first = stores.queue().acquire(ID, "pod-a", Duration.ofSeconds(30)).orElseThrow();
+        stores.journal().append(ID, 0, first.fencingToken(), List.of(entry(1)));
+        clock.advance(Duration.ofSeconds(31));
+        Lease second = stores.queue().acquire(ID, "pod-b", Duration.ofSeconds(30)).orElseThrow();
+
+        // The stalled owner returns first: the new owner has not appended yet.
+        assertThrows(ConcurrentAppendException.class,
+                () -> stores.journal().append(ID, 1, first.fencingToken(), List.of(entry(2))));
+
+        stores.journal().append(ID, 1, second.fencingToken(), List.of(entry(2)));
+        assertEquals(List.of(entry(1), entry(2)), stores.journal().read(ID));
+    }
+
+    @Test
+    void appendShouldRefuseThePreviousOwnerOfAnExecutionThatHasNoJournalYet() {
+        Lease first = stores.queue().acquire(ID, "pod-a", Duration.ofSeconds(30)).orElseThrow();
+        clock.advance(Duration.ofSeconds(31));
+        stores.queue().acquire(ID, "pod-b", Duration.ofSeconds(30)).orElseThrow();
+
+        assertThrows(ConcurrentAppendException.class,
+                () -> stores.journal().append(ID, 0, first.fencingToken(), List.of(entry(1))));
+    }
+
+    @Test
+    void updatedAtShouldFollowTheLastStatusChange() {
+        stores.index().create(record(ID, NOW));
+        assertEquals(NOW, stores.index().updatedAt(ID).orElseThrow());
+
+        stores.index().updateStatus(ID, io.ikanos.durable.store.ExecutionStatus.COMPLETED);
+
+        assertTrue(stores.index().updatedAt(ID).orElseThrow().isAfter(NOW));
+        assertTrue(stores.index().updatedAt(OTHER).isEmpty());
     }
 }

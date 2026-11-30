@@ -30,6 +30,15 @@ public interface ExecutionIndex {
     /** Finds an execution by ID. */
     Optional<ExecutionRecord> find(ExecutionId executionId);
 
+    /**
+     * The time of the last status change of an execution, read from the store's own clock when it
+     * keeps one, so every replica sharing the store reports the same time. Empty when the store
+     * does not keep it (callers fall back to the creation time).
+     */
+    default Optional<Instant> updatedAt(ExecutionId executionId) {
+        return Optional.empty();
+    }
+
     /** Sets the status of an execution. */
     void updateStatus(ExecutionId executionId, ExecutionStatus status);
 

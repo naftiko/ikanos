@@ -14,6 +14,7 @@
 package io.ikanos.durable.store.jdbc;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.io.IOException;
@@ -278,5 +279,88 @@ class PostgresStoresTest extends StoreConformanceTest {
                 "Cannot open the PostgreSQL store at jdbc:postgresql://127.0.0.1:1/none:"),
                 e.getMessage());
         assertTrue(!e.getMessage().contains("secret"), e.getMessage());
+    }
+
+    @Test
+    void appendShouldRefuseThePreviousOwnerOnceAnotherTookTheLeaseEvenBeforeItAppended()
+            throws ConcurrentAppendException {
+        Lease first = stores.queue().acquire(ID, "pod-a", Duration.ofSeconds(30)).orElseThrow();
+        stores.journal().append(ID, 0, first.fencingToken(), List.of(entry(1)));
+        clock.advance(Duration.ofSeconds(31));
+        Lease second = stores.queue().acquire(ID, "pod-b", Duration.ofSeconds(30)).orElseThrow();
+
+        // The stalled owner returns first: the new owner has not appended yet.
+        assertThrows(ConcurrentAppendException.class,
+                () -> stores.journal().append(ID, 1, first.fencingToken(), List.of(entry(2))));
+
+        stores.journal().append(ID, 1, second.fencingToken(), List.of(entry(2)));
+        assertEquals(List.of(entry(1), entry(2)), stores.journal().read(ID));
+    }
+
+    @Test
+    void appendShouldRefuseThePreviousOwnerOfAnExecutionThatHasNoJournalYet() {
+        Lease first = stores.queue().acquire(ID, "pod-a", Duration.ofSeconds(30)).orElseThrow();
+        clock.advance(Duration.ofSeconds(31));
+        stores.queue().acquire(ID, "pod-b", Duration.ofSeconds(30)).orElseThrow();
+
+        assertThrows(ConcurrentAppendException.class,
+                () -> stores.journal().append(ID, 0, first.fencingToken(), List.of(entry(1))));
+    }
+
+    @Test
+    void updatedAtShouldFollowTheLastStatusChange() {
+        stores.index().create(record(ID, NOW));
+        assertEquals(NOW, stores.index().updatedAt(ID).orElseThrow());
+
+        stores.index().updateStatus(ID, io.ikanos.durable.store.ExecutionStatus.COMPLETED);
+
+        assertTrue(stores.index().updatedAt(ID).orElseThrow().isAfter(NOW));
+        assertTrue(stores.index().updatedAt(OTHER).isEmpty());
+    }
+
+    @Test
+    void openShouldRefuseCredentialsInTheUrl() {
+        IllegalArgumentException e = assertThrows(IllegalArgumentException.class,
+                () -> PostgresStoreProvider.openStores(
+                        "jdbc:postgresql://alice:s3cretA@127.0.0.1:1/db", null, null, clock));
+
+        assertTrue(!e.getMessage().contains("s3cretA"), e.getMessage());
+    }
+
+    @Test
+    void openShouldNotRepeatAPasswordOfTheQueryOrTheHostInItsFailure() {
+        IllegalStateException e = assertThrows(IllegalStateException.class,
+                () -> PostgresStoreProvider.openStores(
+                        "jdbc:postgresql://127.0.0.1:1/none?password=s3cretB", null, null, clock));
+
+        assertTrue(!e.getMessage().contains("s3cretB"), e.getMessage());
+        assertTrue(e.getCause() == null, "the pool failure is not chained");
+    }
+
+    @Test
+    void userInfoShouldBeRecognisedInTheAuthorityOnly() {
+        assertTrue(JdbcDatabase.hasUserInfo("jdbc:postgresql://u:p@host/db"));
+        assertTrue(JdbcDatabase.hasUserInfo("jdbc:postgresql://u@host:5432/db?x=1"));
+        assertTrue(!JdbcDatabase.hasUserInfo("jdbc:postgresql://host/db?user=u@x"));
+        assertTrue(!JdbcDatabase.hasUserInfo("jdbc:postgresql://host:5432/db"));
+        assertTrue(!JdbcDatabase.hasUserInfo("jdbc:postgresql:db"));
+    }
+
+    @Test
+    void leasesShouldBeJudgedByTheDatabaseClockWhenNoClockIsGiven() throws Exception {
+        Stores a = replicaOnDatabaseTime();
+        Stores b = replicaOnDatabaseTime();
+
+        Lease lease = a.queue().acquire(ID, "pod-a", Duration.ofSeconds(30)).orElseThrow();
+
+        assertTrue(lease.expiresAt().isAfter(java.time.Instant.now().plusSeconds(20)));
+        assertTrue(b.queue().acquire(ID, "pod-b", Duration.ofSeconds(30)).isEmpty());
+    }
+
+    private Stores replicaOnDatabaseTime() {
+        Stores replica = new PostgresStoreProvider().open(java.util.Map.of("url", url,
+                "poolSize", "3"));
+        replicas.add(replica);
+        return replica;
     }
 }

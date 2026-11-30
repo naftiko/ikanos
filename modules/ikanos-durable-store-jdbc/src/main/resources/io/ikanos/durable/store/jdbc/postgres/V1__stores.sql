@@ -8,7 +8,11 @@ CREATE TABLE IF NOT EXISTS executions (
     entry VARCHAR(1024),
     status VARCHAR(16) NOT NULL,
     created_at TIMESTAMPTZ NOT NULL,
-    deadline TIMESTAMPTZ
+    deadline TIMESTAMPTZ,
+    -- The database's time of the last status change, for tasks/get on any replica.
+    updated_at TIMESTAMPTZ NOT NULL,
+    -- One shard until the sharded milestone: lets the stores be split by shard without a migration.
+    shard INTEGER NOT NULL DEFAULT 0
 );
 CREATE INDEX IF NOT EXISTS executions_by_status ON executions (status, created_at);
 
@@ -23,7 +27,8 @@ CREATE INDEX IF NOT EXISTS execution_labels_by_value ON execution_labels (label_
 CREATE TABLE IF NOT EXISTS journal_heads (
     execution_id VARCHAR(255) PRIMARY KEY,
     last_sequence BIGINT NOT NULL,
-    fencing_token BIGINT NOT NULL
+    fencing_token BIGINT NOT NULL,
+    shard INTEGER NOT NULL DEFAULT 0
 );
 
 CREATE TABLE IF NOT EXISTS journal (
@@ -37,7 +42,8 @@ CREATE TABLE IF NOT EXISTS journal (
 
 CREATE TABLE IF NOT EXISTS work_queue (
     execution_id VARCHAR(255) PRIMARY KEY,
-    due_at TIMESTAMPTZ NOT NULL
+    due_at TIMESTAMPTZ NOT NULL,
+    shard INTEGER NOT NULL DEFAULT 0
 );
 CREATE INDEX IF NOT EXISTS work_queue_by_due ON work_queue (due_at);
 
@@ -45,7 +51,8 @@ CREATE TABLE IF NOT EXISTS leases (
     execution_id VARCHAR(255) PRIMARY KEY,
     owner VARCHAR(255) NOT NULL,
     fencing_token BIGINT NOT NULL,
-    expires_at TIMESTAMPTZ NOT NULL
+    expires_at TIMESTAMPTZ NOT NULL,
+    shard INTEGER NOT NULL DEFAULT 0
 );
 CREATE SEQUENCE IF NOT EXISTS fencing_tokens START WITH 1;
 
@@ -55,6 +62,7 @@ CREATE TABLE IF NOT EXISTS inbox (
     delivered BIGINT NOT NULL,
     payload BYTEA NOT NULL,
     acknowledged BOOLEAN NOT NULL,
+    shard INTEGER NOT NULL DEFAULT 0,
     PRIMARY KEY (execution_id, path)
 );
 CREATE SEQUENCE IF NOT EXISTS inbox_order START WITH 1;
