@@ -252,8 +252,9 @@ public final class McpFileDownloads {
         if (output == null || !output.isObject()) {
             return accepted ? unusable(tool, "it is not a JSON object") : null;
         }
-        String url = text(output, download.getUrl());
-        if (url != null && allowedOrigins != null && !allowedOrigins.allows(url)) {
+        DownloadUrl found = DownloadUrl.of(output, download.getUrl(), allowedOrigins);
+        String url = found.url();
+        if (found.refused()) {
             Context.getCurrentLogger().log(Level.WARNING, "MCP tool '" + tool.getName()
                     + "' returned a download URL outside files.allowedOrigins: refusing it");
             return new McpSchema.CallToolResult(List.of(McpSchema.TextContent.builder(
@@ -264,7 +265,7 @@ public final class McpFileDownloads {
         if (!accepted) {
             return null;
         }
-        if (url == null || !isHttps(url)) {
+        if (!found.https()) {
             return unusable(tool, "property '" + download.getUrl()
                     + "' is not an absolute https URL");
         }

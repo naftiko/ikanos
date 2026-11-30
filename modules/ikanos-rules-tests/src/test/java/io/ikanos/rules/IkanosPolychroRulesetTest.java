@@ -1913,7 +1913,7 @@ public class IkanosPolychroRulesetTest {
     public void filesTargetHttpsRuleShouldFireOnPlainHttpPresignVerifyAndDownloadCalls() {
         LintResult result = lintFixture(FILES_VIOLATIONS);
         String output = result.output();
-        assertEquals(5, findings(result, "ikanos-files-target-https"), output);
+        assertEquals(7, findings(result, "ikanos-files-target-https"), output);
         assertTrue(output.contains("upload.presign of flow 'documents.import-scan' calls"
             + " 'storage.create-upload-url'"), output);
         assertTrue(output.contains("upload.verify of flow 'documents.import-scan' calls"
@@ -1924,6 +1924,10 @@ public class IkanosPolychroRulesetTest {
             + " flow 'documents.export-report', calls 'exports.export-orders'"), output);
         assertTrue(output.contains("REST operation 'export-orders', which declares download,"
             + " calls 'exports.export-orders'"), output);
+        assertTrue(output.contains("REST operation 'export-via-flow', which declares download,"
+            + " through flow 'documents.export-report', calls 'exports.export-orders'"), output);
+        assertTrue(output.contains("REST operation 'export-via-steps', which declares download,"
+            + " through flow 'documents.export-steps', calls 'exports.export-orders'"), output);
     }
 
     @Test
@@ -1934,7 +1938,8 @@ public class IkanosPolychroRulesetTest {
         assertTrue(output.contains("from tools 'import-scan', 'export-orders', 'export-report')"),
             output);
         assertTrue(output.contains("REST adapter 'documents-api' redirects callers to download"
-            + " URLs (from operation 'export-orders')"), output);
+            + " URLs (from operations 'export-orders', 'export-via-flow', 'export-via-steps')"),
+            output);
     }
 
     @Test

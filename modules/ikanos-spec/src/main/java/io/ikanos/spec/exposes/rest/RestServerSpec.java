@@ -13,6 +13,7 @@
  */
 package io.ikanos.spec.exposes.rest;
 
+import io.ikanos.spec.exposes.FilesSpec;
 import java.util.Collections;
 import java.util.LinkedHashMap;
 import java.util.Map;
@@ -45,7 +46,7 @@ public class RestServerSpec extends ServerSpec {
 
     /** File settings (experimental): where download URLs may point. */
     @JsonInclude(JsonInclude.Include.NON_NULL)
-    private volatile RestFilesSpec files;
+    private volatile FilesSpec files;
 
     @JsonInclude(JsonInclude.Include.NON_EMPTY)
     @JsonDeserialize(using = RestServerResourceMapDeserializer.class)
@@ -92,8 +93,8 @@ public class RestServerSpec extends ServerSpec {
     public void setCacheScope(String cacheScope) { this.cacheScope = cacheScope; }
 
     /** @return the file settings of the adapter, or {@code null} when it declares none */
-    public RestFilesSpec getFiles() { return files; }
-    public void setFiles(RestFilesSpec files) { this.files = files; }
+    public FilesSpec getFiles() { return files; }
+    public void setFiles(FilesSpec files) { this.files = files; }
 
     public Map<String, RestServerResourceSpec> getResources() { return resources; }
 
