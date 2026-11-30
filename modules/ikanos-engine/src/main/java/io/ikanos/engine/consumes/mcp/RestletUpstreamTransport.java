@@ -13,6 +13,7 @@
  */
 package io.ikanos.engine.consumes.mcp;
 
+import java.io.IOException;
 import java.time.Duration;
 import java.util.LinkedHashMap;
 import java.util.Map;
@@ -24,10 +25,12 @@ import io.ikanos.engine.observability.OtelRestletBridge;
 import io.ikanos.engine.observability.TelemetryBootstrap;
 import io.ikanos.spec.consumes.http.AuthenticationSpec;
 import io.ikanos.spec.util.IkanosMappers;
+import io.modelcontextprotocol.json.McpJsonDefaults;
 import io.modelcontextprotocol.modern.client.McpAsyncClient;
 import io.opentelemetry.context.Scope;
 import io.opentelemetry.context.propagation.TextMapSetter;
 import reactor.core.Exceptions;
+import reactor.core.publisher.Mono;
 import reactor.util.context.Context;
 import tools.jackson.core.JacksonException;
 import tools.jackson.core.type.TypeReference;
@@ -45,8 +48,10 @@ import tools.jackson.databind.node.ObjectNode;
  * ({@code contextWrite}), which Restlet hands to {@code setCallCustomizer} on the worker that sends
  * the request. Differences from the default transport:</p>
  * <ul>
- *   <li>Upstream tasks and questions passed through ({@code mayElicit}) are not served yet: a call
- *       that declares {@code elicitation} fails at once, and a task result fails the call.</li>
+ *   <li>A question of the upstream ({@code mayElicit}) is served: a call that declares
+ *       {@code elicitation} declares it to the upstream, and each round, with the upstream's
+ *       {@code requestState} and the answers, is one request. Upstream tasks are not served yet: a
+ *       task result fails the call at its first poll.</li>
  *   <li>Restlet words its own failures, and does not follow redirects.</li>
  * </ul>
  */
@@ -298,17 +303,33 @@ public final class RestletUpstreamTransport implements UpstreamTransport {
                 .meta(trace()).list().contextWrite(context).block(timeout));
     }
 
+    /**
+     * One round of {@code tools/call}: Ikanos drives the rounds itself, journaling each question
+     * and passing it to its own caller, so the answers and the upstream's {@code requestState} come
+     * in the params and an {@code input_required} result goes back as it is, not answered by a
+     * handler of the Restlet client ({@code callOnce}).
+     */
     private JsonNode callTool(ObjectNode params, Context context) {
         JsonNode capabilities = params.path("_meta")
                 .path(McpStreamableHttpTransport.META_CLIENT_CAPABILITIES);
-        if (capabilities.has("elicitation")) {
-            throw new McpClientException("An upstream tool that may ask questions (mayElicit)"
-                    + " is not supported by the Restlet MCP client yet (#1256)");
-        }
         Map<String, Object> arguments = JSON.convertValue(params.path("arguments"), MAP);
-        return result(connected().tool(params.path("name").asString())
-                .arguments(arguments == null ? Map.of() : arguments)
-                .meta(trace()).call().contextWrite(context).block(timeout));
+        McpAsyncClient.ToolSpec call = connected().tool(params.path("name").asString())
+                .arguments(arguments == null ? Map.of() : arguments).meta(trace());
+        JsonNode requestState = params.get("requestState");
+        if (requestState != null && requestState.isString()) {
+            call = call.requestState(requestState.asString());
+        }
+        JsonNode responses = params.get("inputResponses");
+        if (responses != null && responses.isObject()) {
+            call = call.inputResponses(JSON.convertValue(responses, MAP));
+        }
+        if (capabilities.has("elicitation")) {
+            // Declares the capability to the upstream, for this call only; a round is never
+            // answered here, so the handler is never run
+            call = call.formElicitation(request -> Mono.error(new IllegalStateException(
+                    "Ikanos answers the questions of an upstream itself, not the Restlet client")));
+        }
+        return result(call.callOnce().contextWrite(context).block(timeout));
     }
 
     /** The W3C trace context of the current span, as the {@code _meta} of the request. */
@@ -321,13 +342,14 @@ public final class RestletUpstreamTransport implements UpstreamTransport {
         return carried;
     }
 
+    /** The result as it is on the wire: written by the SDK's own mapper, read by Ikanos's. */
     private static JsonNode result(Object value) {
         if (value == null) {
             throw new McpClientException("Upstream MCP returned no result");
         }
         try {
-            return JSON.valueToTree(value);
-        } catch (IllegalArgumentException | JacksonException e) {
+            return JSON.readTree(McpJsonDefaults.getMapper().writeValueAsString(value));
+        } catch (IOException | IllegalArgumentException | JacksonException e) {
             throw new McpClientException("Cannot read the upstream MCP result", e);
         }
     }

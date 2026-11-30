@@ -82,6 +82,27 @@ public class McpUpstreamRoundsIntegrationTest {
                     ObjectNode reply = json.createObjectNode();
                     reply.put("jsonrpc", "2.0");
                     reply.set("id", call.get("id"));
+                    String method = call.path("method").asString();
+                    String listing = switch (method) {
+                        // The Restlet client probes it at start; the answers below are for calls
+                        case "server/discover" -> "{\"supportedVersions\":[\"2026-07-28\"],"
+                                + "\"capabilities\":{\"tools\":{}},\"serverInfo\":"
+                                + "{\"name\":\"rounds\",\"version\":\"1\"},"
+                                + "\"resultType\":\"complete\",\"ttlMs\":0,"
+                                + "\"cacheScope\":\"private\"}";
+                        // ... and lists the tool before it calls it
+                        case "tools/list" -> "{\"tools\":[{\"name\":\"confirm\","
+                                + "\"inputSchema\":{\"type\":\"object\"}}],"
+                                + "\"resultType\":\"complete\",\"ttlMs\":0,"
+                                + "\"cacheScope\":\"private\"}";
+                        default -> null;
+                    };
+                    if (listing != null) {
+                        reply.set("result", json.readTree(listing));
+                        response.setStatus(Status.SUCCESS_OK);
+                        response.setEntity(reply.toString(), MediaType.APPLICATION_JSON);
+                        return;
+                    }
                     reply.set("result", taskAsks != null
                             ? taskAnswer(call.path("method").asString())
                             : answer(call.path("params")));

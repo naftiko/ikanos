@@ -73,6 +73,9 @@ class RestletUpstreamTransportTest {
     /** When set, a {@code tools/call} waits here until the others have arrived. */
     private volatile CountDownLatch rendezvous;
 
+    /** The {@code params} of the last {@code tools/call} the upstream received. */
+    private volatile JsonNode lastCall;
+
     /** How the upstream answers {@code tools/call}: a {@code result} or an {@code error}. */
     private volatile String callAnswer = """
             "result":{"content":[],"structuredContent":{"total":42},"resultType":"complete"}""";
@@ -102,6 +105,9 @@ class RestletUpstreamTransportTest {
                             && !requiredAuthorization.equals(authorization)) {
                         response.setStatus(Status.CLIENT_ERROR_UNAUTHORIZED);
                         return;
+                    }
+                    if ("tools/call".equals(method)) {
+                        lastCall = rpc.path("params");
                     }
                     CountDownLatch waiting = rendezvous;
                     if (waiting != null && "tools/call".equals(method)) {
@@ -272,20 +278,47 @@ class RestletUpstreamTransportTest {
         assertEquals(0, calls().size());
     }
 
-    /** A tool that may ask questions is refused before anything is sent: not served yet. */
+    /**
+     * A round of a tool that may ask questions declares the {@code elicitation} capability, carries
+     * the upstream's {@code requestState} and the answers, and gets the next question back as it
+     * is: Ikanos drives the rounds.
+     */
     @Test
-    void callShouldFailBeforeSendingWhenTheToolMayElicit() {
+    void callShouldDeclareElicitationAndCarryTheStateAndAnswersOfARound() {
+        callAnswer = """
+                "result":{"resultType":"input_required","requestState":"r2","inputRequests":                {"confirm":{"method":"elicitation/create","params":{"message":"Sure?",                "requestedSchema":{"type":"object","properties":{}}}}}}""";
         RestletUpstreamTransport transport = (RestletUpstreamTransport) adapter.transport();
         tools.jackson.databind.node.ObjectNode params = IkanosMappers.json().createObjectNode();
         params.put("name", "get-invoice");
         params.putObject("_meta").putObject(McpStreamableHttpTransport.META_CLIENT_CAPABILITIES)
                 .putObject("elicitation");
+        params.put("requestState", "r1");
+        params.putObject("inputResponses").putObject("first").put("action", "accept")
+                .putObject("content");
 
-        McpClientException error = assertThrows(McpClientException.class,
-                () -> transport.call("tools/call", "get-invoice", params, Map.of()));
+        JsonNode result =
+                transport.call("tools/call", "get-invoice", params, Map.of("token", "t"));
 
-        assertTrue(error.getMessage().contains("mayElicit"), error.getMessage());
-        assertEquals(0, calls().size());
+        assertEquals("input_required", result.path("resultType").asString());
+        assertEquals("r2", result.path("requestState").asString());
+        assertEquals("elicitation/create",
+                result.path("inputRequests").path("confirm").path("method").asString());
+        assertEquals("r1", lastCall.path("requestState").asString());
+        assertEquals("accept",
+                lastCall.path("inputResponses").path("first").path("action").asString());
+        assertTrue(lastCall.path("_meta")
+                .path(McpStreamableHttpTransport.META_CLIENT_CAPABILITIES).has("elicitation"),
+                lastCall.toString());
+    }
+
+    /** A tool that may not ask does not declare the capability to the upstream. */
+    @Test
+    void callShouldNotDeclareElicitationWhenTheToolMayNotAsk() throws Exception {
+        adapter.prepare("get-invoice", Map.of("invoice-id", "1", "token", "t")).invoke();
+
+        assertTrue(!lastCall.path("_meta")
+                .path(McpStreamableHttpTransport.META_CLIENT_CAPABILITIES).has("elicitation"),
+                lastCall.toString());
     }
 
     /** Calls in flight together each keep the credential of their own parameters. */
