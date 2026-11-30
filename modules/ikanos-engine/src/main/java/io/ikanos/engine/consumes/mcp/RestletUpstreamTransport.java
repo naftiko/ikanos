@@ -50,8 +50,10 @@ import tools.jackson.databind.node.ObjectNode;
  * <ul>
  *   <li>A question of the upstream ({@code mayElicit}) is served: a call that declares
  *       {@code elicitation} declares it to the upstream, and each round, with the upstream's
- *       {@code requestState} and the answers, is one request. Upstream tasks are not served yet: a
- *       task result fails the call at its first poll.</li>
+ *       {@code requestState} and the answers, is one request. Upstream tasks are not served yet:
+ *       the {@code tasks} extension that a journaled call declares is withheld, so a compliant
+ *       upstream never starts a task for this client, and a task result that comes anyway fails
+ *       the {@code tools/call} itself, as an unaccepted {@code resultType}.</li>
  *   <li>Restlet words its own failures, and does not follow redirects.</li>
  * </ul>
  */
