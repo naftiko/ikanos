@@ -52,7 +52,7 @@ public final class ToolApprovalMessages {
      * @return the message naming those tools and the MCP rule that gates them
      */
     public static String missingHandler(Collection<String> toolNames) {
-        return "No ToolApprovalHandler for tools that may be destructive: " + List.copyOf(toolNames)
+        return "No tool approval handler for tools that may be destructive: " + List.copyOf(toolNames)
                 + ". MCP treats a tool as destructive unless it is annotated readOnlyHint=true or "
                 + "destructiveHint=false.";
     }

@@ -48,7 +48,7 @@ class ToolApprovalMessagesTest {
 
     @Test
     void missingHandlerShouldNameTheGatedToolsAndTheMcpRule() {
-        assertEquals("No ToolApprovalHandler for tools that may be destructive: [delete-ship, "
+        assertEquals("No tool approval handler for tools that may be destructive: [delete-ship, "
                 + "dock-ship]. MCP treats a tool as destructive unless it is annotated "
                 + "readOnlyHint=true or destructiveHint=false.",
                 ToolApprovalMessages.missingHandler(List.of("delete-ship", "dock-ship")));
