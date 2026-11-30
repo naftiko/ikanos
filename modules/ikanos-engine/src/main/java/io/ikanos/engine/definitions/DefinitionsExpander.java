@@ -209,6 +209,23 @@ public final class DefinitionsExpander {
      */
     private static final Pattern STEP_ROOT = Pattern.compile("\\$\\.[^.\\[\\]\\s]+");
 
+    /**
+     * The nesting levels of a mapping path: its property names, plus one for each {@code []}
+     * step into an array's items. Counted without splitting the path, which may be long.
+     */
+    static int levels(String path) {
+        int levels = 1;
+        for (int i = 0; i < path.length(); i++) {
+            char c = path.charAt(i);
+            if (c == '.') {
+                levels++;
+            } else if (c == '[' && i + 1 < path.length() && path.charAt(i + 1) == ']') {
+                levels++;
+            }
+        }
+        return levels;
+    }
+
     /** A bare definition name: no qualifier, no pointer. */
     private static final Pattern BARE_NAME = Pattern.compile("[a-zA-Z0-9-]+");
 
@@ -331,6 +348,8 @@ public final class DefinitionsExpander {
         private final Set<String> usedSets = new HashSet<>();
         private final Set<String> usedSchemas = new HashSet<>();
         private final Set<String> usedMappingSets = new HashSet<>();
+        /** The mapping sets that declare a path nested deeper than a schema may be. */
+        private final Set<String> deepMappingSets = new LinkedHashSet<>();
         private final Set<String> cyclic = new HashSet<>();
         private final Set<String> tooDeep = new HashSet<>();
         private final Set<String> checkedSchemas = new HashSet<>();
@@ -361,6 +380,14 @@ public final class DefinitionsExpander {
                     ? definitions.getSchemas() : Map.of();
             this.mappingSets = definitions != null && definitions.getMappingSets() != null
                     ? definitions.getMappingSets() : Map.of();
+            for (Map.Entry<String, Map<String, String>> set : this.mappingSets.entrySet()) {
+                for (String path : set.getValue().keySet()) {
+                    if (levels(path) > MAX_EXPANDED_DEPTH) {
+                        deepMappingSets.add(set.getKey());
+                        break;
+                    }
+                }
+            }
             this.errors = errors;
             this.warnings = warnings;
             findCycles();
@@ -509,6 +536,18 @@ public final class DefinitionsExpander {
          */
         private void checkMappingSets() {
             for (Map.Entry<String, Map<String, String>> set : mappingSets.entrySet()) {
+                if (deepMappingSets.contains(set.getKey())) {
+                    Quoted deep = new Quoted();
+                    for (String path : set.getValue().keySet()) {
+                        if (levels(path) > MAX_EXPANDED_DEPTH) {
+                            deep.add(path, null);
+                        }
+                    }
+                    errors.add(owner + ", mapping set '" + set.getKey() + "' binds the path "
+                            + deep + ", nested deeper than " + MAX_EXPANDED_DEPTH + " levels, the"
+                            + " most a schema may nest. The set is not used.");
+                    continue;
+                }
                 if (set.getValue().isEmpty()) {
                     errors.add(owner + ", mapping set '" + set.getKey() + "' declares no"
                             + " mapping. Declare it as a map of paths to JSONPaths.");
@@ -923,10 +962,20 @@ public final class DefinitionsExpander {
                 return;
             }
             Set<String> explicit = new HashSet<>();
+            boolean tooDeep = false;
             for (StepOutputMappingSpec mapping : mappings) {
-                if (mapping.getMappingSets().isEmpty() && mapping.getTarget() != null) {
-                    explicit.add(mapping.getTarget());
+                String target = mapping.getTarget();
+                if (target != null && levels(target) > MAX_EXPANDED_DEPTH) {
+                    // Its ancestors would cost the square of its depth
+                    errors.add(location + ", mapping '" + Quoted.cut(target) + "': a target nests"
+                            + " at most " + MAX_EXPANDED_DEPTH + " levels.");
+                    tooDeep = true;
+                } else if (mapping.getMappingSets().isEmpty() && target != null) {
+                    explicit.add(target);
                 }
+            }
+            if (tooDeep) {
+                return;
             }
             Set<String> explicitAncestors = ancestors(explicit);
             List<StepOutputMappingSpec> expanded = new ArrayList<>();
@@ -979,10 +1028,10 @@ public final class DefinitionsExpander {
                     origins.put(entry.getKey(), set.getKey());
                 }
             }
-            List<String> items = new ArrayList<>();
+            Quoted items = new Quoted();
             for (String path : values.keySet()) {
                 if (path.contains("[]")) {
-                    items.add(path + " (mapping set '" + origins.get(path) + "')");
+                    items.add(path, origins.get(path));
                 }
             }
             if (!items.isEmpty()) {
@@ -997,7 +1046,7 @@ public final class DefinitionsExpander {
                 root = root.substring(0, root.length() - 1);
             }
             List<StepOutputMappingSpec> entries = new ArrayList<>();
-            List<String> missing = new ArrayList<>();
+            Quoted missing = new Quoted();
             OutputParameterSpec output = outputNamed(outputs, mapping.getTarget());
             Set<String> ancestors = ancestors(values.keySet());
             for (String path : values.keySet()) {
@@ -1016,7 +1065,7 @@ public final class DefinitionsExpander {
                     }
                 }
                 if (output != null && !hasPath(output, segments)) {
-                    missing.add(path + " (mapping set '" + origins.get(path) + "')");
+                    missing.add(path, origins.get(path));
                 }
                 entries.add(new StepOutputMappingSpec(mapping.getTarget() + "." + path,
                         value.toString()));
@@ -1249,7 +1298,8 @@ public final class DefinitionsExpander {
                 return null;
             }
             usedMappingSets.add(name);
-            return set;
+            // Reported where it is declared: expanding it would cost the square of its depth
+            return deepMappingSets.contains(name) ? null : set;
         }
 
         /**

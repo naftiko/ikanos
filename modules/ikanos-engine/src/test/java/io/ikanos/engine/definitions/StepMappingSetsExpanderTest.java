@@ -654,6 +654,71 @@ class StepMappingSetsExpanderTest {
                 + " multiply itself without limit.")).count(), "" + errors.size());
     }
 
+    @Test
+    void expandAllShouldRefuseAMappingSetPathNestedDeeperThanASchemaAndNotExpandIt()
+            throws Exception {
+        // One path of 25,000 segments (50,000 characters), listed by a steps-mode entry: it would
+        // cost the square of its depth, so the set is reported where it is declared and not used
+        String deep = "a.".repeat(24_999) + "a";
+        IkanosSpec spec = mcp("""
+                definitions:
+                  mappingSets:
+                    deep:
+                      ? %s
+                      : "$.x"
+                """.formatted(deep), """
+                get-fleet:
+                  description: "Get the fleet."
+                  steps:
+                    ships: { type: call, call: registry.list-ships }
+                  mappings:
+                    - target: flagship
+                      value: "$.ships.flagship"
+                      mappingSets: [deep]
+                  outputParameters:
+                    flagship:
+                      type: object
+                      properties:
+                        imo: { type: string }
+                """);
+
+        List<String> errors = DefinitionsExpander.expandAll(spec).errors();
+
+        assertEquals(1, errors.size(), errors.toString());
+        assertTrue(errors.get(0).contains("nested deeper than 64 levels"), errors.get(0));
+        assertTrue(errors.get(0).length() < 1_000, "" + errors.get(0).length());
+    }
+
+    @Test
+    void expandAllShouldRefuseAStepMappingTargetNestedDeeperThanASchema() throws Exception {
+        String target = "a.".repeat(24_999) + "a";
+        IkanosSpec spec = mcp(DEFINITIONS, """
+                get-fleet:
+                  description: "Get the fleet."
+                  steps:
+                    ships: { type: call, call: registry.list-ships }
+                  mappings:
+                    - target: "%s"
+                      value: "$.ships.flagship"
+                      mappingSets: [ship-from-registry]
+                  outputParameters:
+                    flagship: { schema: ship }
+                """.formatted(target));
+
+        List<String> errors = DefinitionsExpander.expandAll(spec).errors();
+
+        assertEquals(1, errors.size(), errors.toString());
+        assertTrue(errors.get(0).contains("a target nests at most 64 levels"), errors.get(0));
+        assertTrue(errors.get(0).length() < 1_000, "" + errors.get(0).length());
+    }
+
+    @Test
+    void levelsShouldCountPropertyNamesAndArrayItemSteps() {
+        assertEquals(1, DefinitionsExpander.levels("imo"));
+        assertEquals(3, DefinitionsExpander.levels("specs.engine.power"));
+        assertEquals(5, DefinitionsExpander.levels("crew[].contact.phones[]"));
+    }
+
     private static String mappings(IkanosSpec spec, String tool) throws Exception {
         McpServerToolSpec unit = ((McpServerSpec) spec.getCapability().getExposes().get(0))
                 .getTools().get(tool);

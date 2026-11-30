@@ -229,12 +229,36 @@ function dictionary(value) {
   return dict;
 }
 
+/**
+ * The nesting levels of a mapping path: its property names, plus one for each `[]` step into an
+ * array's items, as the engine counts them.
+ */
+function levels(path) {
+  let count = 1;
+  for (let i = 0; i < path.length; i++) {
+    const c = path.charAt(i);
+    if (c === "." || (c === "[" && path.charAt(i + 1) === "]")) {
+      count++;
+    }
+  }
+  return count;
+}
+
 function buildModel(owner) {
   const defs = isObject(owner.node.definitions) ? owner.node.definitions : {};
   const sets = dictionary(defs.inputParameterSets);
   const schemas = dictionary(defs.schemas);
   const mappingSets = dictionary(defs.mappingSets);
   const defsPath = owner.path.concat("definitions");
+  // As the engine: a mapping set with a path nested deeper than a schema may be is reported
+  // where it is declared and not used, as expanding it would cost the square of its depth
+  const deepSets = new Set();
+  for (const name of Object.keys(mappingSets)) {
+    if (isObject(mappingSets[name])
+        && Object.keys(mappingSets[name]).some((key) => levels(key) > MAX_BINDING_DEPTH)) {
+      deepSets.add(name);
+    }
+  }
 
   // References made by each set and each schema.
   const setRefs = new Map();
@@ -306,7 +330,7 @@ function buildModel(owner) {
     units.push({ name: u.key, unit, path: unitPath, refs, orchestrated, mapped });
   }
 
-  return { owner, sets, schemas, mappingSets, defsPath, setRefs, schemaRefs, units };
+  return { owner, sets, schemas, mappingSets, deepSets, defsPath, setRefs, schemaRefs, units };
 }
 
 function allReferences(model) {
@@ -641,6 +665,10 @@ function mergedMappings(model, node) {
       unresolved = true;
       continue;
     }
+    if (model.deepSets.has(name)) {
+      unresolved = true; // reported where it is declared
+      continue;
+    }
     // A declared set that is not a map holds no mapping, as in the engine
     const set = isObject(model.mappingSets[name]) ? model.mappingSets[name] : {};
     for (const key of Object.keys(set)) {
@@ -663,7 +691,7 @@ function mergedMappings(model, node) {
 function listedSetEntries(model, node, budget) {
   let entries = 0;
   for (const name of setNames(node)) {
-    if (typeof name !== "string" || !(name in model.mappingSets)) {
+    if (typeof name !== "string" || !(name in model.mappingSets) || model.deepSets.has(name)) {
       continue;
     }
     if (!budget.setSizes.has(name)) {
@@ -1165,8 +1193,16 @@ function checkStepMappingSets(model, unit, results, budget) {
     }
     const path = unit.path.concat("mappings", index);
     if (setNames(mapping).some((name) => typeof name !== "string"
-      || !(name in model.mappingSets))) {
-      return; // reported by the references check
+      || !(name in model.mappingSets) || model.deepSets.has(name))) {
+      return; // reported by the references check, or where the set is declared
+    }
+    if (typeof mapping.target === "string" && levels(mapping.target) > MAX_BINDING_DEPTH) {
+      results.push({
+        message: "Mapping '" + cutPath(mapping.target) + "': a target nests at most "
+          + MAX_BINDING_DEPTH + " levels.",
+        path: path.concat("target"),
+      });
+      return;
     }
     const root = typeof mapping.value === "string" ? mapping.value.trim() : "";
     // `$.` and a step name, as the runtime reads a step mapping's value
@@ -1186,11 +1222,11 @@ function checkStepMappingSets(model, unit, results, budget) {
     }
     const merged = mergedMappings(model, { mappingSets: mapping.mappingSets });
     const paths = Object.keys(merged.values);
-    const label = (key) => key + " (mapping set '" + merged.origins[key] + "')";
     const items = paths.filter((key) => key.includes("[]"));
     if (items.length > 0) {
       results.push({
-        message: "[" + items.map(label).join(", ") + "] bind array items, which a steps-mode"
+        message: "[" + quoted(items.map((key) => [key, merged.origins[key]]))
+          + "] bind array items, which a steps-mode"
           + " mapping cannot reach: it sets each target whole. Map the array whole, or bind its"
           + " items in a call-mode output.",
         path: path.concat("mappingSets"),
@@ -1216,8 +1252,8 @@ function checkStepMappingSets(model, unit, results, budget) {
       .filter((key) => !hasOutputPath(model, output, key.split(".")));
     if (missing.length > 0) {
       results.push({
-        message: "Output '" + mapping.target + "' has no path [" + missing.map(label).join(", ")
-          + "].",
+        message: "Output '" + cutPath(mapping.target) + "' has no path ["
+          + quoted(missing.map((key) => [key, merged.origins[key]])) + "].",
         path: path.concat("mappingSets"),
       });
     }
@@ -1231,6 +1267,16 @@ function checkMappings(model, results) {
   // A mapping set's values are checked once, where it is declared; its paths at each use
   for (const name of Object.keys(model.mappingSets)) {
     const set = model.mappingSets[name];
+    if (model.deepSets.has(name)) {
+      const deep = Object.keys(set).filter((key) => levels(key) > MAX_BINDING_DEPTH);
+      results.push({
+        message: model.owner.label + ", mapping set '" + name + "' binds the path ["
+          + quoted(deep) + "], nested deeper than " + MAX_BINDING_DEPTH + " levels, the most a"
+          + " schema may nest. The set is not used.",
+        path: model.defsPath.concat("mappingSets", name, deep[0]),
+      });
+      continue;
+    }
     if (!isObject(set) || Object.keys(set).length === 0) {
       results.push({
         message: model.owner.label + ", mapping set '" + name + "' declares no mapping."
