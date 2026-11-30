@@ -154,6 +154,28 @@ class McpHostedUploadsIntegrationTest {
                             required: true
                             description: The report to store.
                         call: records.store
+                      import-by-extension:
+                        description: Store a report whose type is given by its extension only.
+                        inputParameters:
+                          report:
+                            type: file
+                            accept: [".pdf"]
+                            maxSize: 64KiB
+                            required: true
+                            description: The report to store.
+                        call: records.store
+                      refresh-report:
+                        description: Store a report again, safe to repeat.
+                        semantics:
+                          idempotent: true
+                        inputParameters:
+                          report:
+                            type: file
+                            accept: ["application/pdf"]
+                            maxSize: 64KiB
+                            required: true
+                            description: The report to store.
+                        call: records.store
                   consumes:
                   - namespace: records
                     type: http
@@ -187,6 +209,12 @@ class McpHostedUploadsIntegrationTest {
                       import-report:
                         description: Store a report.
                         ref: documents.import-report
+                      import-by-extension:
+                        description: Store a report by extension.
+                        ref: documents.import-by-extension
+                      refresh-report:
+                        description: Store a report again.
+                        ref: documents.refresh-report
                 """.formatted(VersionHelper.getSchemaVersion(), upstreamPort, mcpPort,
                 authorizationServerPort, mcpUrl, quota, ttl), IkanosSpec.class);
         capability = new Capability(spec);
@@ -319,7 +347,7 @@ class McpHostedUploadsIntegrationTest {
     }
 
     @Test
-    void quotaShouldBeFreedOnceTheCallCompletes() throws Exception {
+    void quotaShouldStayTakenUntilTheRequestStateExpires() throws Exception {
         start("5KiB", "PT5M");
         byte[] pdf = pdf(4096);
         JsonNode first = callTool(arguments(pdf), null, alice).path("result");
@@ -329,8 +357,76 @@ class McpHostedUploadsIntegrationTest {
         put(first.path("uploads").get(0), pdf, alice);
         callTool(arguments(pdf), first.path("requestState").asString(), alice);
 
-        assertEquals("upload_required", callTool(arguments(pdf), null, alice).path("result")
-                .path("resultType").asString());
+        // The draft: staged bytes are kept until the latest requestState bound to them expires
+        assertTrue(callTool(arguments(pdf), null, alice).path("result").path("isError")
+                .asBoolean(), "The bytes stay until the state expires, the purge frees them");
+    }
+
+    @Test
+    void bytesOfAnotherTypeThanAnExtensionOnlyAcceptShouldNotRunTheFlow() throws Exception {
+        start("16KiB", "PT5M");
+        byte[] png = new byte[2048];
+        new Random(7).nextBytes(png);
+        byte[] signature = {(byte) 0x89, 'P', 'N', 'G', '\r', '\n', 0x1A, '\n'};
+        System.arraycopy(signature, 0, png, 0, signature.length);
+        // Named .pdf, labelled octet-stream: neither says anything about the bytes
+        ObjectNode arguments = arguments(png);
+        ((ObjectNode) arguments.path("report")).put("mimeType", "application/octet-stream");
+
+        JsonNode first = callTool("import-by-extension", arguments, null, alice).path("result");
+        assertEquals(204, put(first.path("uploads").get(0), png, alice));
+        JsonNode result = callTool("import-by-extension", arguments,
+                first.path("requestState").asString(), alice).path("result");
+
+        assertTrue(result.path("isError").asBoolean(), result.toString());
+        assertTrue(received.isEmpty());
+    }
+
+    @Test
+    void retryOfAToolSafeToRunTwiceShouldRunAgainOnTheSameBytes() throws Exception {
+        start("16KiB", "PT5M");
+        byte[] pdf = pdf(2048);
+        JsonNode first = callTool("refresh-report", arguments(pdf), null, alice).path("result");
+        put(first.path("uploads").get(0), pdf, alice);
+        String state = first.path("requestState").asString();
+
+        JsonNode one = callTool("refresh-report", arguments(pdf), state, alice).path("result");
+        JsonNode two = callTool("refresh-report", arguments(pdf), state, alice).path("result");
+
+        assertFalse(one.path("isError").asBoolean(), one.toString());
+        assertFalse(two.path("isError").asBoolean(), two.toString());
+        assertEquals(2, received.size(), "The flow is safe to run twice");
+    }
+
+    @Test
+    void ttlLongerThanTheDefaultStateLifetimeShouldGetAStateThatOutlivesIt() throws Exception {
+        start("16KiB", "PT30M");
+        byte[] pdf = pdf(2048);
+
+        JsonNode first = callTool(arguments(pdf), null, alice).path("result");
+
+        java.time.Instant expiresAt = java.time.Instant.parse(
+                first.path("uploads").get(0).path("expiresAt").asString());
+        assertTrue(expiresAt.isAfter(java.time.Instant.now().plusSeconds(25 * 60)),
+                "The target is not cut to the 10 minutes of the default state: " + expiresAt);
+    }
+
+    @Test
+    void refusedRetryShouldKeepTheBytesForAnotherRetry() throws Exception {
+        start("16KiB", "PT5M");
+        byte[] pdf = pdf(2048);
+        JsonNode first = callTool(arguments(pdf), null, alice).path("result");
+        put(first.path("uploads").get(0), pdf, alice);
+        ObjectNode other = arguments(pdf);
+        ((ObjectNode) other.path("report")).put("name", "other.pdf");
+        String state = first.path("requestState").asString();
+        // A retry with other arguments does not match the state: it is refused outright
+        assertEquals(-32602, callTool(other, state, alice).path("error").path("code").asInt());
+
+        JsonNode result = callTool(arguments(pdf), state, alice).path("result");
+
+        assertFalse(result.path("isError").asBoolean(), result.toString());
+        assertEquals(1, received.size());
     }
 
     @Test
@@ -371,7 +467,7 @@ class McpHostedUploadsIntegrationTest {
     }
 
     @Test
-    void replayedRetryShouldBeRefusedAndTheBytesDeleted() throws Exception {
+    void replayedRetryOfAnUnsafeToolShouldBeRefused() throws Exception {
         start("16KiB", "PT5M");
         byte[] pdf = pdf(2048);
         JsonNode first = callTool(arguments(pdf), null, alice).path("result");
@@ -384,7 +480,6 @@ class McpHostedUploadsIntegrationTest {
 
         assertEquals(-32602, replay.path("error").path("code").asInt(), replay.toString());
         assertEquals(1, received.size(), "The flow must run once");
-        assertEquals(404, put(target, pdf, alice), "The bytes are deleted after the call");
     }
 
     // ── helpers ──────────────────────────────────────────────────────────────────────────────
@@ -424,13 +519,18 @@ class McpHostedUploadsIntegrationTest {
 
     private JsonNode callTool(ObjectNode arguments, String requestState, String token)
             throws Exception {
+        return callTool("import-report", arguments, requestState, token);
+    }
+
+    private JsonNode callTool(String tool, ObjectNode arguments, String requestState,
+            String token) throws Exception {
         ObjectNode params = JSON.createObjectNode();
-        params.put("name", "import-report");
+        params.put("name", tool);
         params.set("arguments", arguments.deepCopy());
         if (requestState != null) {
             params.put("requestState", requestState);
         }
-        return rpc("tools/call", "import-report", params, token);
+        return rpc("tools/call", tool, params, token);
     }
 
     /** The JSON-RPC response of a client that declares {@code upload}. */
