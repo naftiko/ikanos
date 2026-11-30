@@ -76,7 +76,7 @@ final class UpstreamCall {
     private static final ObjectMapper JSON = IkanosMappers.json();
 
     private final McpClientAdapter adapter;
-    private final McpStreamableHttpTransport transport;
+    private final UpstreamTransport transport;
     private final String toolName;
     private final ObjectNode arguments;
     private final Map<String, Object> templates;
@@ -87,7 +87,7 @@ final class UpstreamCall {
     private final Map<String, JsonNode> latest;
     private final int latestRound;
 
-    UpstreamCall(McpClientAdapter adapter, McpStreamableHttpTransport transport, String toolName,
+    UpstreamCall(McpClientAdapter adapter, UpstreamTransport transport, String toolName,
             ObjectNode arguments, Map<String, Object> templates, boolean mayElicit) {
         this.adapter = adapter;
         this.transport = transport;

@@ -53,7 +53,7 @@ import tools.jackson.core.JacksonException;
  * response matching the request id; the stream is then closed without waiting for the upstream
  * to end it. Every response body is capped at {@link #MAX_RESPONSE_CHARS} characters.</p>
  */
-public class McpStreamableHttpTransport {
+public class McpStreamableHttpTransport implements UpstreamTransport {
 
     /** MCP protocol revision spoken by this client. */
     public static final String PROTOCOL_VERSION = "2026-07-28";
@@ -115,6 +115,7 @@ public class McpStreamableHttpTransport {
         this.authorizing = tokens != null ? new McpAuthorizationFilter(client, tokens) : null;
     }
 
+    @Override
     public String getEndpoint() {
         return endpoint;
     }
@@ -139,6 +140,7 @@ public class McpStreamableHttpTransport {
      *
      * @param withCredential {@code false} to send the request with no authentication
      */
+    @Override
     public JsonNode call(String method, String name, ObjectNode params,
             Map<String, Object> templates, boolean withCredential) {
         long id = ids.incrementAndGet();
