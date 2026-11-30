@@ -92,7 +92,8 @@ import io.ikanos.spec.util.IkanosMappers;
  * the call with {@code timeoutMs} as its deadline, and prints the response message in the proto3
  * JSON mapping, fields without presence included, as the result document.</p>
  *
- * <p>Restlet 3.0.0-m2's gRPC client is plaintext only (HTTP/2 prior knowledge): an
+ * <p>This adapter runs Restlet's gRPC client in plaintext (HTTP/2 prior knowledge), as Restlet
+ * 3.0.0-m3's {@code setPlaintext(true)}; the client's TLS mode is not wired here yet: an
  * {@code https://} endpoint is refused, and so is a credential sent in clear to a host that is
  * neither a loopback address nor reached through a {@code tunnel}. A tunneled endpoint's host
  * name is never resolved: grpc-java is given a placeholder address, and each request is routed on
@@ -164,8 +165,7 @@ public class GrpcConsumedAdapter extends ContractClientAdapter {
         if (credential != null && !isLoopback(host) && tunnel() == null) {
             throw new IllegalArgumentException(where() + " sends " + credential
                     + " over plaintext HTTP/2 to '" + host + "': reach it on a loopback address"
-                    + " or through a tunnel, since Restlet 3.0.0-m2's gRPC client does not"
-                    + " support TLS");
+                    + " or through a tunnel, since this adapter does not support TLS yet");
         }
         if (spec.getAuthentication() != null) {
             credentialHeaders();
@@ -222,8 +222,8 @@ public class GrpcConsumedAdapter extends ContractClientAdapter {
             throw new IllegalArgumentException(where() + " endpoint is not a valid URI", e);
         }
         if ("https".equalsIgnoreCase(uri.getScheme())) {
-            throw new IllegalArgumentException(where() + " endpoint uses https, but Restlet"
-                    + " 3.0.0-m2's gRPC client is plaintext only (HTTP/2 prior knowledge): use"
+            throw new IllegalArgumentException(where() + " endpoint uses https, but this"
+                    + " adapter is plaintext only (HTTP/2 prior knowledge) for now: use"
                     + " http:// on a loopback address, inside a mesh, or through a tunnel");
         }
         if (!"http".equalsIgnoreCase(uri.getScheme()) || uri.getHost() == null
@@ -504,15 +504,12 @@ public class GrpcConsumedAdapter extends ContractClientAdapter {
     }
 
     /**
-     * A Restlet client that sends every gRPC metadata entry. Restlet 3.0.0-m2's
-     * {@code org.restlet.ext.grpc} copies the metadata into {@code Request.getHeaders()}, from
-     * which the client connector drops standard headers such as {@code Authorization}: the
-     * credential would never leave. This client moves them to
-     * {@link HeaderConstants#ATTRIBUTE_RAW_REQUEST_HEADERS}, which the connector writes as is.
-     *
-     * <p>ext.grpc also requests the address grpc-java resolved, not the host name. For a tunneled
-     * endpoint, this client puts the host name back, since the connector picks the tunnel by the
-     * request's host.</p>
+     * A Restlet client that routes a tunneled endpoint on its host name. Restlet 3.0.0-m3's
+     * {@code org.restlet.ext.grpc} sends every gRPC metadata entry, credentials included, as raw
+     * headers, and requests the address grpc-java resolved, not the host name, with that address
+     * as {@code Host} (sent as {@code :authority}). For a tunneled endpoint, this client puts the
+     * host name back in the request's host and in the raw {@code Host} header, since the connector
+     * picks the tunnel by the request's host.
      */
     static final class MetadataClient extends Client {
 
@@ -531,19 +528,21 @@ public class GrpcConsumedAdapter extends ContractClientAdapter {
         public void handle(Request request, Response response) {
             if (routeHost != null) {
                 request.getResourceRef().setHostDomain(routeHost);
-                // ext.grpc sets the base reference to grpc-java's authority (the placeholder
-                // address), and Restlet writes Host, sent as :authority, from it
                 org.restlet.data.Reference base = request.getResourceRef().getBaseRef();
                 if (base != null) {
                     base.setHostDomain(routeHost);
                 }
-            }
-            Series<Header> raw = new Series<>(Header.class);
-            for (Header header : request.getHeaders()) {
-                raw.add(header.getName(), header.getValue());
-            }
-            if (!raw.isEmpty()) {
-                request.getAttributes().put(HeaderConstants.ATTRIBUTE_RAW_REQUEST_HEADERS, raw);
+                Object raw = request.getAttributes()
+                        .get(HeaderConstants.ATTRIBUTE_RAW_REQUEST_HEADERS);
+                if (raw instanceof Series<?> series) {
+                    for (Object entry : series) {
+                        if (entry instanceof Header header
+                                && "host".equalsIgnoreCase(header.getName())) {
+                            header.setValue(header.getValue().replace(TUNNEL_PLACEHOLDER,
+                                    routeHost));
+                        }
+                    }
+                }
             }
             super.handle(request, response);
         }
