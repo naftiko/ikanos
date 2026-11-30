@@ -102,6 +102,8 @@ class McpSubscriptionTest {
         assertEquals(12, result.path("id").asInt(), "The stream ends with the request's response");
         assertEquals(12, result.path("result").path("_meta")
                 .path(McpSubscription.SUBSCRIPTION_ID).asInt());
+        assertEquals("complete", result.path("result").path("resultType").asString(),
+                "Every result carries its resultType");
         runner.join(5000);
         assertFalse(runner.isAlive(), "Once every task ended, the subscription ends");
     }

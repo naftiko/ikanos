@@ -23,6 +23,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.LinkedBlockingQueue;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
@@ -30,6 +31,7 @@ import java.util.function.Predicate;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
 import tools.jackson.databind.node.ObjectNode;
+import io.ikanos.engine.exposes.mcp.model.McpResultType;
 import io.ikanos.spec.util.IkanosMappers;
 
 /**
@@ -83,10 +85,14 @@ public final class McpSubscription {
     private final McpTaskService tasks;
     private final Clock clock;
     private final Set<String> watched = new LinkedHashSet<>();
-    private final LinkedBlockingQueue<String> changes = new LinkedBlockingQueue<>();
+    /** Tasks that may have changed: bounded by the tasks watched, whatever the events. */
+    private final Set<String> changed = ConcurrentHashMap.newKeySet();
+    /** Wakes {@link #run}: one pending signal at most, however many changes. */
+    private final LinkedBlockingQueue<Boolean> wake = new LinkedBlockingQueue<>(1);
     private final AtomicBoolean closed = new AtomicBoolean();
     private final AtomicBoolean cancelled = new AtomicBoolean();
     private final AtomicBoolean started = new AtomicBoolean();
+    private volatile boolean answered;
     private final Instant createdAt;
     private volatile Instant expiresAt;
     private Runnable unlisten = () -> {
@@ -123,7 +129,8 @@ public final class McpSubscription {
             Set<String> heard = Set.copyOf(watched);
             this.unlisten = tasks.onChange(taskId -> {
                 if (heard.contains(taskId)) {
-                    changes.offer(taskId);
+                    changed.add(taskId);
+                    wake.offer(Boolean.TRUE);
                 }
             });
         }
@@ -165,7 +172,7 @@ public final class McpSubscription {
     /** Ends the subscription gracefully: {@link #run} answers the request, then returns. */
     public void close() {
         closed.set(true);
-        changes.offer("");
+        wake.offer(Boolean.TRUE);
     }
 
     /** Ends the subscription at the client's request: {@link #run} returns without a result. */
@@ -200,34 +207,36 @@ public final class McpSubscription {
                     }
                     wait = Math.min(wait, left);
                 }
-                String taskId;
                 try {
-                    taskId = changes.poll(wait, TimeUnit.MILLISECONDS);
+                    wake.poll(wait, TimeUnit.MILLISECONDS);
                 } catch (InterruptedException e) {
                     Thread.currentThread().interrupt();
                     return;
                 }
-                Set<String> changed = new LinkedHashSet<>();
-                if (taskId != null) {
-                    changed.add(taskId);
-                }
                 // A burst of changes to one task sends its latest state once.
-                for (String next; (next = changes.poll()) != null;) {
-                    changed.add(next);
-                }
-                for (String task : changed) {
-                    if (!task.isEmpty() && isWatched(task)) {
+                for (String task : List.copyOf(changed)) {
+                    changed.remove(task);
+                    if (isWatched(task)) {
                         push(task, sink, sent);
                     }
                 }
             }
             if (!cancelled.get()) {
                 sink.send(result());
+                answered = true;
             }
         } finally {
             unlisten.run();
             onEnd.run();
         }
+    }
+
+    /**
+     * Whether the server ended the subscription by answering the request: on stdio, a transport
+     * with no stream to close, it then also sends {@code notifications/cancelled}.
+     */
+    boolean endedByServer() {
+        return answered;
     }
 
     /** Runs {@code hook} once {@link #run} returns, however it ends. */
@@ -319,7 +328,9 @@ public final class McpSubscription {
         ObjectNode message = MAPPER.createObjectNode();
         message.put("jsonrpc", ProtocolDispatcher.JSONRPC_VERSION);
         message.set("id", id);
-        message.putObject("result").set("_meta", meta());
+        ObjectNode result = message.putObject("result");
+        result.put(McpResultType.FIELD, McpResultType.COMPLETE.wireValue());
+        result.set("_meta", meta());
         return message;
     }
 

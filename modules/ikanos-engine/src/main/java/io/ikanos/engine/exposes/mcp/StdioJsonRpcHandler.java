@@ -157,6 +157,15 @@ public class StdioJsonRpcHandler implements Runnable {
             try {
                 subscription.run(message -> writeLine(
                         dispatcher.getMapper().writeValueAsString(message)));
+                if (subscription.endedByServer()) {
+                    // Stdio has no stream to close: the server names the listen request in a
+                    // notifications/cancelled, as the cancellation page requires.
+                    ObjectNode cancelled = dispatcher.getMapper().createObjectNode();
+                    cancelled.put("jsonrpc", ProtocolDispatcher.JSONRPC_VERSION);
+                    cancelled.put("method", CANCELLED);
+                    cancelled.putObject("params").set("requestId", subscription.id());
+                    writeLine(dispatcher.getMapper().writeValueAsString(cancelled));
+                }
             } catch (IOException | RuntimeException e) {
                 Context.getCurrentLogger().log(Level.WARNING, "MCP stdio subscription ended", e);
             } finally {
