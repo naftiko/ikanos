@@ -28,6 +28,7 @@ import io.ikanos.spec.IconSpec;
 import io.ikanos.spec.InfoSpec;
 import io.ikanos.spec.consumes.http.ApiKeyAuthenticationSpec;
 import io.ikanos.spec.consumes.http.AuthenticationSpec;
+import io.ikanos.spec.consumes.http.OAuth2AuthenticationSpec;
 import io.ikanos.spec.exposes.mcp.McpServerCardSpec;
 import io.ikanos.spec.exposes.mcp.McpServerSpec;
 import io.ikanos.spec.exposes.mcp.McpTrustSpec;
@@ -156,8 +157,7 @@ public final class ServerCardBuilder {
                     + " 'authentication' or 'trust: forwarded'; the card stays public.");
         }
 
-        String fixedUrl = card.getUrl() != null ? checkHttpUrl(server, "url", card.getUrl())
-                : null;
+        String fixedUrl = resolveFixedUrl(server, card);
         String path = server.getPath() == null || "/".equals(server.getPath()) ? ""
                 : server.getPath();
         return new Template(json, fixedUrl, path, server.getAuthentication(),
@@ -165,8 +165,27 @@ public final class ServerCardBuilder {
     }
 
     /**
-     * A resolved and checked card, short of its remote URL. A card with {@code card.url} is
-     * rendered once; any other is rendered for the origin of each request.
+     * The remote URL the same for every request: {@code card.url}, else, under
+     * {@code authentication: oauth2}, the canonical {@code resource} the Protected Resource
+     * Metadata publishes and the audience check validates, so the card cannot contradict the
+     * server's runtime identity behind a proxy that rewrites {@code Host} or terminates TLS;
+     * {@code null} otherwise, the URL then following each request.
+     */
+    static String resolveFixedUrl(McpServerSpec server, McpServerCardSpec card) {
+        if (card.getUrl() != null) {
+            return checkHttpUrl(server, "url", card.getUrl());
+        }
+        if (server.getAuthentication() instanceof OAuth2AuthenticationSpec oauth2
+                && oauth2.getResource() != null) {
+            return checkHttpUrl(server, "authentication.resource", oauth2.getResource());
+        }
+        return null;
+    }
+
+    /**
+     * A resolved and checked card, short of its remote URL. A card with a fixed URL
+     * ({@link #resolveFixedUrl}) is rendered once; any other is rendered for the origin of each
+     * request.
      */
     public static final class Template {
 
@@ -185,14 +204,14 @@ public final class ServerCardBuilder {
             this.fixed = fixedUrl != null ? renderUrl(fixedUrl) : null;
         }
 
-        /** Whether the remote URL is {@code card.url}, the same for every request. */
+        /** Whether the remote URL is the same for every request ({@link #resolveFixedUrl}). */
         public boolean isFixed() {
             return fixed != null;
         }
 
         /**
-         * The card for a client that fetched it from {@code origin}: {@code card.url} when set,
-         * else {@code <origin><path>}.
+         * The card for a client that fetched it from {@code origin}: the fixed URL when there is
+         * one, else {@code <origin><path>}.
          *
          * @param origin {@code <scheme>://<host>[:<port>]}, as the client addressed the server;
          *        ignored, and may be {@code null}, when the template {@link #isFixed()}

@@ -554,6 +554,25 @@ rules:
       functionOptions:
         check: authenticated
 
+  ikanos-mcp-card-url:
+    message: "{{error}}"
+    description: >
+      Without `card.url`, a server card's remote URL repeats the scheme and `Host`
+      the engine receives. On an adapter that listens beyond loopback, that is
+      usually a proxy in front, which may rewrite `Host` (nginx's default
+      `proxy_set_header Host $proxy_host` gives `http://127.0.0.1:3001/mcp`, internal
+      topology that SEP-2127 forbids in a public card) or terminate TLS (the card
+      then advertises `http://`). Set `card.url`, or `trust: forwarded` so the
+      gateway's `X-Forwarded-Proto` and `X-Forwarded-Host` are used, or
+      `authentication: oauth2`, whose `resource` is then the URL.
+    severity: warn
+    recommended: true
+    given: "$"
+    then:
+      function: mcp-server-card
+      functionOptions:
+        check: url
+
   ikanos-mcp-card-repository:
     message: "{{error}}"
     description: >

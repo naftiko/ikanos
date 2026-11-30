@@ -392,6 +392,28 @@ class ServerCardBuilderTest {
     }
 
     @Test
+    void buildShouldPublishTheOAuth2ResourceAsTheRemoteUrl() {
+        OAuth2AuthenticationSpec oauth2 = new OAuth2AuthenticationSpec();
+        oauth2.setAuthorizationServerUri("https://auth.example.com");
+        oauth2.setResource("https://fleet.example.com/mcp");
+        server.setAuthentication(oauth2);
+        // ORIGIN, the origin the request used, is not the resource, which wins
+        assertEquals("https://fleet.example.com/mcp",
+                render().path("remotes").path(0).path("url").asString());
+    }
+
+    @Test
+    void buildShouldPreferCardUrlOverTheOAuth2Resource() {
+        OAuth2AuthenticationSpec oauth2 = new OAuth2AuthenticationSpec();
+        oauth2.setAuthorizationServerUri("https://auth.example.com");
+        oauth2.setResource("https://fleet.example.com/mcp");
+        server.setAuthentication(oauth2);
+        server.getCard().setUrl("https://public.example.com/mcp");
+        assertEquals("https://public.example.com/mcp",
+                render().path("remotes").path(0).path("url").asString());
+    }
+
+    @Test
     void buildShouldDeclareNoHeaderForAnOpenServer() {
         assertFalse(render().path("remotes").path(0).has("headers"));
     }

@@ -738,7 +738,7 @@ public class IkanosPolychroRulesetTest {
     @ParameterizedTest
     @ValueSource(strings = {"ikanos-mcp-card-name", "ikanos-mcp-card-version",
         "ikanos-mcp-card-description", "ikanos-mcp-card-title", "ikanos-mcp-card-authenticated",
-        "ikanos-mcp-card-repository"})
+        "ikanos-mcp-card-repository", "ikanos-mcp-card-url"})
     public void mcpCardRuleShouldFireOnItsViolation(String ruleId) {
         LintResult result =
             lintFixtureAtSeverity("rules/polychro-mcp-card-violations.yaml", "info");

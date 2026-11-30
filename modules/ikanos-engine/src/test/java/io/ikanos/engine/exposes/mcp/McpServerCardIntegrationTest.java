@@ -251,7 +251,7 @@ class McpServerCardIntegrationTest {
             assertEquals(200, response.statusCode());
             assertEquals("https://fleet.example.com/mcp", JSON.readTree(response.body())
                     .path("remotes").path(0).path("url").asString());
-            assertEquals("*", response.headers().firstValue("Vary").orElse(null),
+            assertFalse(response.headers().firstValue("Vary").isPresent(),
                     response.headers().toString());
         } finally {
             adapter.getCapability().stop();
@@ -398,6 +398,28 @@ class McpServerCardIntegrationTest {
             assertEquals(401, response.statusCode());
             assertTrue(response.headers().firstValue("WWW-Authenticate").orElse("")
                     .contains("resource_metadata="), response.headers().toString());
+        } finally {
+            adapter.getCapability().stop();
+        }
+    }
+
+    @Test
+    void oauth2CardShouldPublishTheResourceWhateverHostTheRequestCarries() throws Exception {
+        int port = findFreePort();
+        String oauth2 = """
+                  authentication:
+                    type: "oauth2"
+                    authorizationServerUri: "http://127.0.0.1:%d"
+                    resource: "https://mcp.example.com/mcp"
+                """.formatted(authServerPort).indent(4);
+        McpServerAdapter adapter = start(capability(port, oauth2, "      card: {}"));
+        try {
+            // The card is public unless card.authenticated is set, and its URL is the resource,
+            // not the 127.0.0.1 origin the request used.
+            HttpResponse<String> response = get(cardUrl(adapter));
+            assertEquals(200, response.statusCode(), response.body());
+            assertEquals("https://mcp.example.com/mcp", JSON.readTree(response.body())
+                    .path("remotes").path(0).path("url").asString());
         } finally {
             adapter.getCapability().stop();
         }

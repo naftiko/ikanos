@@ -44,9 +44,10 @@ capability:
     description: "Shipyard MCP tools for fleet management"
     # MCP Server Card (SEP-2127): a public JSON description of this server at
     # GET /mcp/server-card, readable before a client connects. It names the bearer header
-    # clients must send, never the token, and advertises the URL the client fetched it from
-    # (set card.url for a fixed one).
-    card: {}
+    # clients must send, never the token. Its URL is the one given here: without card.url the
+    # card repeats the Host and scheme the engine receives, which a proxy in front may rewrite.
+    card:
+      url: "http://localhost:3001/mcp"
     # Shared by the tools of this adapter only: expanded at load time, so tools/list is the
     # same as if each tool declared them inline.
     definitions:

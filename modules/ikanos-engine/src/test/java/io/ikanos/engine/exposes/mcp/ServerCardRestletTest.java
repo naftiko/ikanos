@@ -29,7 +29,6 @@ import org.restlet.Request;
 import org.restlet.Response;
 import org.restlet.Restlet;
 import org.restlet.data.CacheDirective;
-import org.restlet.data.Dimension;
 import org.restlet.data.Method;
 import org.restlet.data.Status;
 import org.restlet.data.Tag;
@@ -163,14 +162,14 @@ class ServerCardRestletTest {
     }
 
     @Test
-    void getShouldTakeForwardedHeadersFromATrustedPeerAndVaryOnEverything() throws Exception {
+    void getShouldTakeForwardedHeadersFromATrustedPeerWithoutAnyVary() throws Exception {
         ServerCardRestlet restlet =
                 new ServerCardRestlet(new Context(), TEMPLATE, false, null, TRUSTED);
         Response response = send(restlet, request(Method.GET, "ikanos.internal:3001",
                 "X-Forwarded-Host", "public.example.com, ikanos.internal",
                 "X-Forwarded-Proto", "HTTPS"));
         assertEquals("https://public.example.com/mcp", remoteUrl(response));
-        assertTrue(response.getDimensions().contains(Dimension.UNSPECIFIED));
+        assertTrue(response.getDimensions().isEmpty(), response.getDimensions().toString());
     }
 
     @Test

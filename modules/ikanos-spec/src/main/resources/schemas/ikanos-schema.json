@@ -1057,7 +1057,7 @@
           "type": "string",
           "format": "uri",
           "pattern": "^https?://",
-          "description": "Fixed public URL of the MCP endpoint, the same for every client, such as a canonical URL behind several gateways. Default: the origin each client fetched the card from (the request's scheme and `Host`, or `X-Forwarded-Proto` and `X-Forwarded-Host` from a peer that `trust: forwarded` trusts), followed by `path`. The bind address is never published."
+          "description": "Fixed public URL of the MCP endpoint, the same for every client, such as a canonical URL behind several gateways. Default: with `authentication: oauth2`, its `resource`, the canonical URI of the server that the Protected Resource Metadata publishes and the audience check validates; otherwise the origin each client fetched the card from, that is the scheme and `Host` the engine receives (or `X-Forwarded-Proto` and `X-Forwarded-Host` from a peer that `trust: forwarded` trusts), followed by `path`. Behind a proxy that rewrites `Host` (nginx's default `proxy_set_header Host $proxy_host` publishes the upstream address, such as `http://127.0.0.1:3001/mcp`) or that terminates TLS (the card then says `http://`), set `url`, or use `trust: forwarded` with the `X-Forwarded-*` headers of the gateway, or the card repeats an internal address."
         },
         "title": {
           "type": "string",
