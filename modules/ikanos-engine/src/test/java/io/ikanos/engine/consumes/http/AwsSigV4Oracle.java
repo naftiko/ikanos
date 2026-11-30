@@ -14,8 +14,6 @@
 package io.ikanos.engine.consumes.http;
 
 import java.io.ByteArrayOutputStream;
-import java.io.IOException;
-import java.io.InputStream;
 import java.nio.ByteBuffer;
 import java.nio.CharBuffer;
 import java.nio.charset.StandardCharsets;
@@ -36,7 +34,6 @@ import javax.crypto.Mac;
 import javax.crypto.spec.SecretKeySpec;
 import org.restlet.data.Header;
 import org.restlet.data.Reference;
-import org.restlet.representation.Representation;
 import org.restlet.util.Series;
 
 /**
@@ -227,34 +224,6 @@ final class AwsSigV4Oracle {
         boolean trailingSlash = last.isEmpty() || last.equals(".") || last.equals("..");
         String result = "/" + String.join("/", segments);
         return trailingSlash && !result.endsWith("/") ? result + "/" : result;
-    }
-
-    /**
-     * Returns the hex SHA-256 hash of an entity, or null when it can't be read again.
-     *
-     * @param entity The entity, or null.
-     * @return The hex SHA-256 hash, or null.
-     */
-    static String getPayloadHash(Representation entity) {
-        if (entity == null || !entity.isAvailable() || entity.getSize() == 0) {
-            return EMPTY_PAYLOAD_HASH;
-        }
-        if (entity.isTransient()) {
-            return null;
-        }
-        MessageDigest digest = sha256();
-        try (InputStream in = entity.getStream()) {
-            if (in != null) {
-                byte[] buffer = new byte[8192];
-                int read;
-                while ((read = in.read(buffer)) != -1) {
-                    digest.update(buffer, 0, read);
-                }
-            }
-        } catch (IOException e) {
-            throw new IllegalArgumentException("Unable to hash the request entity", e);
-        }
-        return HEX.formatHex(digest.digest());
     }
 
     /**
