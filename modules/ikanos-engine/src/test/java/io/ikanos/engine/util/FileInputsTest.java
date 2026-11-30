@@ -157,6 +157,16 @@ class FileInputsTest {
     }
 
     @Test
+    void checkShouldRefuseADataThatIsJsonNullAsUndecodable() {
+        Map<String, Object> value = file("f1", "empty.csv", "text/csv", new byte[0]);
+        value.put("data", null);
+
+        String message = refusal(fileInput("report", null), value, LIMIT);
+
+        assertTrue(message.contains("null"), message);
+    }
+
+    @Test
     void checkShouldRefuseAFileThatIsNotAnObject() {
         String message = refusal(fileInput("report", null), "aWQsbmFtZQ==", LIMIT);
 

@@ -42,6 +42,9 @@ public final class MultipartFormReader {
     /** Room for the headers and text parts of a form, beyond its files. */
     static final long FORM_OVERHEAD_BYTES = 64L * 1024;
 
+    /** The longest boundary RFC 2046 section 5.1.1 allows. */
+    static final int MAX_BOUNDARY_LENGTH = 70;
+
     private MultipartFormReader() {
     }
 
@@ -68,6 +71,10 @@ public final class MultipartFormReader {
         if (boundary == null || boundary.isEmpty()) {
             throw new IllegalArgumentException("The multipart/form-data body has no boundary");
         }
+        if (!isValidBoundary(boundary)) {
+            throw new IllegalArgumentException("The multipart/form-data boundary is not 1 to "
+                    + MAX_BOUNDARY_LENGTH + " characters of the RFC 2046 boundary set");
+        }
         long limit = maxFileBytes + FORM_OVERHEAD_BYTES;
         byte[] body;
         try (InputStream in = entity.getStream()) {
@@ -81,6 +88,27 @@ public final class MultipartFormReader {
                     "The multipart/form-data body is larger than the " + limit + " bytes allowed");
         }
         return parse(body, boundary);
+    }
+
+    /**
+     * Whether {@code boundary} is 1 to 70 characters of RFC 2046 section 5.1.1 {@code bchars}
+     * (letters, digits and {@code '()+_,-./:=?}, and spaces but not last). A caller-chosen
+     * boundary is searched for in the whole body, so one that is longer costs the server more.
+     */
+    static boolean isValidBoundary(String boundary) {
+        int length = boundary.length();
+        if (length < 1 || length > MAX_BOUNDARY_LENGTH || boundary.charAt(length - 1) == ' ') {
+            return false;
+        }
+        for (int i = 0; i < length; i++) {
+            char c = boundary.charAt(i);
+            boolean allowed = c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z'
+                    || c >= '0' && c <= '9' || "'()+_,-./:=? ".indexOf(c) >= 0;
+            if (!allowed) {
+                return false;
+            }
+        }
+        return true;
     }
 
     /** Parse the parts of a body delimited by {@code boundary}. */
