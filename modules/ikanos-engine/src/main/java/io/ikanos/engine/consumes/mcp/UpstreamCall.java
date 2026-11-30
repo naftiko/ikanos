@@ -76,7 +76,7 @@ final class UpstreamCall {
     private static final ObjectMapper JSON = IkanosMappers.json();
 
     private final McpClientAdapter adapter;
-    private final UpstreamTransport transport;
+    private final RestletUpstreamTransport transport;
     private final String toolName;
     private final ObjectNode arguments;
     private final Map<String, Object> templates;
@@ -87,7 +87,7 @@ final class UpstreamCall {
     private final Map<String, JsonNode> latest;
     private final int latestRound;
 
-    UpstreamCall(McpClientAdapter adapter, UpstreamTransport transport, String toolName,
+    UpstreamCall(McpClientAdapter adapter, RestletUpstreamTransport transport, String toolName,
             ObjectNode arguments, Map<String, Object> templates, boolean mayElicit) {
         this.adapter = adapter;
         this.transport = transport;
@@ -302,7 +302,7 @@ final class UpstreamCall {
             params.set("inputResponses", responses != null ? responses : JSON.createObjectNode());
         }
         ObjectNode capabilities = params.putObject("_meta")
-                .putObject(McpStreamableHttpTransport.META_CLIENT_CAPABILITIES);
+                .putObject(RestletUpstreamTransport.META_CLIENT_CAPABILITIES);
         if (mayElicit) {
             capabilities.putObject("elicitation");
         }

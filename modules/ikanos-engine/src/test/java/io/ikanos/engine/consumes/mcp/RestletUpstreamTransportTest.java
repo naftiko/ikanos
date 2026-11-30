@@ -60,7 +60,6 @@ class RestletUpstreamTransportTest {
     private Component upstream;
     private int port;
     private McpClientAdapter adapter;
-    private String previous;
     /** When set, every request must carry this {@code Authorization}, or it gets a 401. */
     private volatile String requiredAuthorization;
 
@@ -102,8 +101,6 @@ class RestletUpstreamTransportTest {
 
     @BeforeEach
     void startUpstream() throws Exception {
-        previous = System.getProperty(McpClientAdapter.CLIENT_PROPERTY);
-        System.setProperty(McpClientAdapter.CLIENT_PROPERTY, McpClientAdapter.RESTLET_CLIENT);
         port = TestUtils.freePorts(1)[0];
         upstream = new Component();
         upstream.getServers().add(Protocol.HTTP, port);
@@ -187,11 +184,6 @@ class RestletUpstreamTransportTest {
     void stopUpstream() throws Exception {
         adapter.stop();
         upstream.stop();
-        if (previous == null) {
-            System.clearProperty(McpClientAdapter.CLIENT_PROPERTY);
-        } else {
-            System.setProperty(McpClientAdapter.CLIENT_PROPERTY, previous);
-        }
     }
 
     private static McpClientSpec spec(int port) throws Exception {
@@ -328,7 +320,7 @@ class RestletUpstreamTransportTest {
         RestletUpstreamTransport transport = (RestletUpstreamTransport) adapter.transport();
         tools.jackson.databind.node.ObjectNode params = IkanosMappers.json().createObjectNode();
         params.put("name", "get-invoice");
-        params.putObject("_meta").putObject(McpStreamableHttpTransport.META_CLIENT_CAPABILITIES)
+        params.putObject("_meta").putObject(RestletUpstreamTransport.META_CLIENT_CAPABILITIES)
                 .putObject("elicitation");
         params.put("requestState", "r1");
         params.putObject("inputResponses").putObject("first").put("action", "accept")
@@ -345,7 +337,7 @@ class RestletUpstreamTransportTest {
         assertEquals("accept",
                 lastCall.path("inputResponses").path("first").path("action").asString());
         assertTrue(lastCall.path("_meta")
-                .path(McpStreamableHttpTransport.META_CLIENT_CAPABILITIES).has("elicitation"),
+                .path(RestletUpstreamTransport.META_CLIENT_CAPABILITIES).has("elicitation"),
                 lastCall.toString());
     }
 
@@ -355,7 +347,7 @@ class RestletUpstreamTransportTest {
         adapter.prepare("get-invoice", Map.of("invoice-id", "1", "token", "t")).invoke();
 
         assertFalse(lastCall.path("_meta")
-                .path(McpStreamableHttpTransport.META_CLIENT_CAPABILITIES).has("elicitation"),
+                .path(RestletUpstreamTransport.META_CLIENT_CAPABILITIES).has("elicitation"),
                 lastCall.toString());
     }
 
@@ -366,7 +358,7 @@ class RestletUpstreamTransportTest {
         RestletUpstreamTransport transport = (RestletUpstreamTransport) adapter.transport();
         tools.jackson.databind.node.ObjectNode params = IkanosMappers.json().createObjectNode();
         params.put("name", "get-invoice");
-        params.putObject("_meta").putObject(McpStreamableHttpTransport.META_CLIENT_CAPABILITIES)
+        params.putObject("_meta").putObject(RestletUpstreamTransport.META_CLIENT_CAPABILITIES)
                 .putObject("extensions").putObject("io.modelcontextprotocol/tasks");
 
         JsonNode result =
@@ -377,7 +369,7 @@ class RestletUpstreamTransportTest {
         assertEquals("working", result.path("status").asString());
         assertEquals(250, result.path("pollIntervalMs").asInt());
         JsonNode capabilities =
-                lastCall.path("_meta").path(McpStreamableHttpTransport.META_CLIENT_CAPABILITIES);
+                lastCall.path("_meta").path(RestletUpstreamTransport.META_CLIENT_CAPABILITIES);
         assertTrue(capabilities.path("extensions").has("io.modelcontextprotocol/tasks"),
                 lastCall.toString());
         assertFalse(capabilities.has("elicitation"), "no question was declared");
@@ -391,14 +383,14 @@ class RestletUpstreamTransportTest {
         tools.jackson.databind.node.ObjectNode params = IkanosMappers.json().createObjectNode();
         params.put("name", "get-invoice");
         tools.jackson.databind.node.ObjectNode capabilities = params.putObject("_meta")
-                .putObject(McpStreamableHttpTransport.META_CLIENT_CAPABILITIES);
+                .putObject(RestletUpstreamTransport.META_CLIENT_CAPABILITIES);
         capabilities.putObject("elicitation");
         capabilities.putObject("extensions").putObject("io.modelcontextprotocol/tasks");
 
         transport.call("tools/call", "get-invoice", params, Map.of("token", "t"));
 
         JsonNode declared =
-                lastCall.path("_meta").path(McpStreamableHttpTransport.META_CLIENT_CAPABILITIES);
+                lastCall.path("_meta").path(RestletUpstreamTransport.META_CLIENT_CAPABILITIES);
         assertTrue(declared.has("elicitation"), lastCall.toString());
         assertTrue(declared.path("extensions").has("io.modelcontextprotocol/tasks"),
                 lastCall.toString());
@@ -416,7 +408,7 @@ class RestletUpstreamTransportTest {
         tools.jackson.databind.node.ObjectNode params = IkanosMappers.json().createObjectNode();
         params.put("name", "get-invoice");
         params.putObject("arguments").put("invoice-id", "inv-7");
-        params.putObject("_meta").putObject(McpStreamableHttpTransport.META_CLIENT_CAPABILITIES)
+        params.putObject("_meta").putObject(RestletUpstreamTransport.META_CLIENT_CAPABILITIES)
                 .putObject("extensions").putObject("io.modelcontextprotocol/tasks");
         transport.call("tools/call", "get-invoice", params, Map.of("token", "t"));
         listAnswer = """
@@ -444,7 +436,7 @@ class RestletUpstreamTransportTest {
         tools.jackson.databind.node.ObjectNode params = IkanosMappers.json().createObjectNode();
         params.put("name", "get-invoice");
         params.putObject("arguments").put("invoice-id", "inv-7");
-        params.putObject("_meta").putObject(McpStreamableHttpTransport.META_CLIENT_CAPABILITIES)
+        params.putObject("_meta").putObject(RestletUpstreamTransport.META_CLIENT_CAPABILITIES)
                 .putObject("extensions").putObject("io.modelcontextprotocol/tasks");
 
         McpClientException error = assertThrows(McpClientException.class,
@@ -519,7 +511,7 @@ class RestletUpstreamTransportTest {
         tools.jackson.databind.node.ObjectNode params = IkanosMappers.json().createObjectNode();
         params.put("name", "get-invoice");
         tools.jackson.databind.node.ObjectNode capabilities = params.putObject("_meta")
-                .putObject(McpStreamableHttpTransport.META_CLIENT_CAPABILITIES);
+                .putObject(RestletUpstreamTransport.META_CLIENT_CAPABILITIES);
         capabilities.putObject("elicitation");
         capabilities.putObject("extensions").putObject("io.modelcontextprotocol/tasks");
         transport.call("tools/call", "get-invoice", params, Map.of("token", "t"));
