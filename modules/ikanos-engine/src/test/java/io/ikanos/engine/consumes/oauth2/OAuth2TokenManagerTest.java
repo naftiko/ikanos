@@ -542,6 +542,33 @@ class OAuth2TokenManagerTest {
     }
 
     @Test
+    void privateKeyJwtShouldSignWithAnEs256Key() throws Exception {
+        KeyPair p256 = TestKeys.ec("secp256r1");
+
+        jwtManager(p256, "ES256", null).token(CallerKey.SERVICE);
+
+        SignedJWT jwt = assertionOf(0);
+        assertEquals(JWSAlgorithm.ES256, jwt.getHeader().getAlgorithm());
+        assertTrue(jwt.verify(new ECDSAVerifier((ECPublicKey) p256.getPublic())));
+    }
+
+    @Test
+    void privateKeyJwtShouldRenderTheKeyIdFromTheBindings() throws Exception {
+        ConsumedOAuth2AuthenticationSpec spec = spec("privateKeyJwt");
+        spec.setClientSecret(null);
+        spec.setPrivateKey("{{KEY}}");
+        spec.setSigningAlgorithm("RS256");
+        spec.setKeyId("key-{{TENANT}}");
+        Map<String, Object> bindings = new java.util.HashMap<>(BINDINGS);
+        bindings.put("KEY", TestKeys.pem(JWT_RSA.getPrivate()));
+
+        new OAuth2TokenManager("crm", spec, bindings, null, endpoint, clock)
+                .token(CallerKey.SERVICE);
+
+        assertEquals("key-contoso", assertionOf(0).getHeader().getKeyID());
+    }
+
+    @Test
     void privateKeyJwtWithAKeyOfTheWrongTypeShouldFailWithoutAnyRequest() {
         OAuth2TokenManager manager = jwtManager(TestKeys.ec("secp256r1"), "RS256", null);
 

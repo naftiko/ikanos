@@ -4564,12 +4564,12 @@
         "keyId": {
           "type": "string",
           "minLength": 1,
-          "description": "Key identifier sent as the `kid` header of the client assertion, when the authorization server holds several keys for the client."
+          "description": "Key identifier sent as the `kid` header of the client assertion, when the authorization server holds several keys for the client. May be a `binds` reference."
         },
         "assertionAudience": {
           "type": "string",
           "minLength": 1,
-          "description": "`aud` claim of the client assertion. Defaults to the token endpoint; some authorization servers expect their issuer URL instead."
+          "description": "`aud` claim of the client assertion. Defaults to the token endpoint; some authorization servers expect their issuer URL instead. May be a `binds` reference."
         },
         "refreshToken": {
           "$ref": "#/$defs/SecretString",

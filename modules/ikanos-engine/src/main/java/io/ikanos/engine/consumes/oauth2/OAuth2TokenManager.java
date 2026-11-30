@@ -359,7 +359,7 @@ public final class OAuth2TokenManager {
                 new JWSHeader.Builder(JWSAlgorithm.parse(spec.getSigningAlgorithm()))
                         .type(JOSEObjectType.JWT);
         if (spec.getKeyId() != null) {
-            header.keyID(spec.getKeyId());
+            header.keyID(render(spec.getKeyId(), "key ID"));
         }
         JWTClaimsSet claims = new JWTClaimsSet.Builder().issuer(clientId).subject(clientId)
                 .audience(audience).jwtID(UUID.randomUUID().toString())

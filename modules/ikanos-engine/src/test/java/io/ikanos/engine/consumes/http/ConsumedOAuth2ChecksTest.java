@@ -236,6 +236,25 @@ class ConsumedOAuth2ChecksTest {
             """;
 
     @Test
+    void findBindingErrorsShouldRefuseAnAssertionAudienceOrKeyIdThatNoBindingGives()
+            throws Exception {
+        String pem = TestKeys.pem(TestKeys.rsa(2048).getPrivate());
+
+        String extra = "assertionAudience: \"{{ISSUER}}\"\nkeyId: \"{{KID}}\"\n";
+
+        List<String> errors = ConsumedOAuth2Checks.findBindingErrors(spec(JWT_AUTH + extra),
+                Map.of("KEY", pem));
+
+        assertEquals(2, errors.size(), errors.toString());
+        assertTrue(errors.get(0).contains("assertion audience")
+                && errors.get(0).contains("ISSUER"), errors.get(0));
+        assertTrue(errors.get(1).contains("key ID") && errors.get(1).contains("KID"),
+                errors.get(1));
+        assertTrue(ConsumedOAuth2Checks.findBindingErrors(spec(JWT_AUTH + extra),
+                Map.of("KEY", pem, "ISSUER", "https://idp.example.com", "KID", "k1")).isEmpty());
+    }
+
+    @Test
     void findBindingErrorsShouldAcceptAMatchingPkcs8Key() throws Exception {
         String pem = TestKeys.pem(TestKeys.rsa(2048).getPrivate());
 
