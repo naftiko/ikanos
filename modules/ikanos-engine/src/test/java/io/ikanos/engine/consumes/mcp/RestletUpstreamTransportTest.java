@@ -60,13 +60,13 @@ class RestletUpstreamTransportTest {
     private int port;
     private McpClientAdapter adapter;
     private String previous;
-    /** How the upstream answers {@code tools/call}: a {@code result} or an {@code error}. */
     /** When set, every request must carry this {@code Authorization}, or it gets a 401. */
     private volatile String requiredAuthorization;
 
     /** When set, a {@code tools/call} waits here until the others have arrived. */
     private volatile CountDownLatch rendezvous;
 
+    /** How the upstream answers {@code tools/call}: a {@code result} or an {@code error}. */
     private volatile String callAnswer = """
             "result":{"content":[],"structuredContent":{"total":42},"resultType":"complete"}""";
 
@@ -153,10 +153,6 @@ class RestletUpstreamTransportTest {
                     outputParameters:
                       total: { type: number, value: $.total }
                 """.formatted(port, token), ClientSpec.class);
-    }
-
-    private int portOf() {
-        return port;
     }
 
     private List<String> calls() {
@@ -251,7 +247,7 @@ class RestletUpstreamTransportTest {
     void startShouldSendAStaticCredentialToTheDiscoveryProbe() throws Exception {
         requiredAuthorization = "Bearer s3cret";
         seen.clear();
-        McpClientAdapter authenticated = new McpClientAdapter(null, spec(portOf(), "s3cret"));
+        McpClientAdapter authenticated = new McpClientAdapter(null, spec(port, "s3cret"));
 
         authenticated.start();
         try {
@@ -265,7 +261,7 @@ class RestletUpstreamTransportTest {
     @Test
     void startShouldFailWhenTheUpstreamRequiresACredentialOnlyACallFills() throws Exception {
         requiredAuthorization = "Bearer s3cret";
-        McpClientAdapter unauthenticated = new McpClientAdapter(null, spec(portOf()));
+        McpClientAdapter unauthenticated = new McpClientAdapter(null, spec(port));
 
         assertThrows(RuntimeException.class, unauthenticated::start);
         assertTrue(seen.contains("server/discover -"), seen.toString());
@@ -283,5 +279,33 @@ class RestletUpstreamTransportTest {
 
         assertTrue(error.getMessage().contains("not started"), error.getMessage());
         assertEquals(0, calls().size());
+    }
+
+    /** A call the upstream never answers fails within the time limit of the transport. */
+    @Test
+    void callShouldFailWhenTheUpstreamAnswersAfterTheTimeLimit() throws Exception {
+        org.restlet.Context context = new org.restlet.Context();
+        context.getParameters().set("followRedirects", "false");
+        org.restlet.Client client = new org.restlet.Client(context, Protocol.HTTP);
+        client.start();
+        RestletUpstreamTransport transport = new RestletUpstreamTransport(client,
+                "http://localhost:" + port + "/mcp", null, Map.of(),
+                java.time.Duration.ofMillis(500));
+        transport.start();
+        rendezvous = new CountDownLatch(2); // never reached by one call: the handler holds it
+        try {
+            tools.jackson.databind.node.ObjectNode params = IkanosMappers.json().createObjectNode();
+            params.put("name", "get-invoice");
+
+            McpClientException error = assertThrows(McpClientException.class,
+                    () -> transport.call("tools/call", "get-invoice", params, Map.of()));
+
+            assertTrue(error.getMessage().contains("tools/call failed"), error.getMessage());
+        } finally {
+            rendezvous.countDown();
+            rendezvous.countDown();
+            transport.stop();
+            client.stop();
+        }
     }
 }
