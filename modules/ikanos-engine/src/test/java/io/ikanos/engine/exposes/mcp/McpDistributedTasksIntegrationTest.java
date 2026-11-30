@@ -285,10 +285,11 @@ public class McpDistributedTasksIntegrationTest {
         assertEquals("completed", done.path("status").asString(), done.toString());
         assertTrue(done.path("result").toString().contains("\"confirmed\":true"),
                 done.toString());
-        // Both replicas read the same task; lastUpdatedAt alone is kept per replica, in memory.
+        // Both replicas read the same task; both report the same lastUpdatedAt.
         JsonNode onA = awaitSettled(podA, taskId);
         assertEquals("completed", onA.path("status").asString(), onA.toString());
         assertEquals(done.path("result"), onA.path("result"));
+        assertEquals(done.path("lastUpdatedAt"), onA.path("lastUpdatedAt"));
         assertEquals(1, bookings.get(), "The slot booked before the question is booked once");
     }
 
@@ -332,6 +333,34 @@ public class McpDistributedTasksIntegrationTest {
         JsonNode waiting = awaitSettled(podB, "task-a");
         assertEquals("input_required", waiting.path("status").asString(), waiting.toString());
         assertEquals(1, bookings.get());
+    }
+
+    @Test
+    void aReplicaShouldResumeTheJournaledStepsOfAReplicaStoppedMidRun() throws Exception {
+        McpServerAdapter podA = mcp(replica());
+        Capability replicaB = replica();
+        McpServerAdapter podB = mcp(replicaB);
+        // Pod A really runs the task: it books the slot, journals the step and asks.
+        String taskId = dispatch(podA, "tools/call", CLEAR).path("result").path("taskId")
+                .asString();
+        awaitSettled(podA, taskId);
+        assertEquals(1, bookings.get());
+        ExecutionId id = replicaB.getDurability().runner().findByLabel(McpTaskService.TASK_ID,
+                taskId).get(0).executionId();
+        // Then it dies mid-run: the task is RUNNING under a lease that is left to expire.
+        try (Stores store = PostgresStoreProvider.openStores(url, null, null,
+                Clock.systemUTC())) {
+            store.index().compareAndSetStatus(id, ExecutionStatus.SUSPENDED,
+                    ExecutionStatus.RUNNING);
+            store.queue().acquire(id, "pod-a", Duration.ofMillis(500)).orElseThrow();
+            Thread.sleep(600);
+        }
+
+        podB.getTaskService().takeOver(podB.taskWork());
+
+        JsonNode resumed = awaitSettled(podB, taskId);
+        assertEquals("input_required", resumed.path("status").asString(), resumed.toString());
+        assertEquals(1, bookings.get(), "Pod B restores the booking pod A journaled");
     }
 
     @Test
