@@ -613,8 +613,8 @@ rules:
       The token request carries the client secret, the signed client assertion or the
       refresh token, and its response the access token. Plain HTTP is only acceptable
       for a local authorization server (tests, a sidecar). A token endpoint taken whole
-      from a binding (`{{TOKEN_ENDPOINT}}`) is checked by the engine when the capability
-      loads, since its value is not known at lint time.
+      from a binding (`{{TOKEN_ENDPOINT}}`) will be checked by the engine once it
+      supports a consumed oauth2 (#260), since its value is not known at lint time.
     severity: error
     recommended: true
     given:
