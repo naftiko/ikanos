@@ -117,7 +117,7 @@ class OAuth2TokenTelemetryTest {
                     if (outcome.equals(point.getAttributes()
                             .get(AttributeKey.stringKey("ikanos.oauth2.outcome")))) {
                         assertEquals("crm", point.getAttributes()
-                                .get(AttributeKey.stringKey("namespace")));
+                                .get(TelemetryBootstrap.ATTR_NAMESPACE));
                         assertEquals("clientCredentials", point.getAttributes()
                                 .get(AttributeKey.stringKey("ikanos.oauth2.grant")));
                         return point.getValue();
@@ -136,12 +136,10 @@ class OAuth2TokenTelemetryTest {
         assertEquals(1, finished.size());
         SpanData span = finished.getFirst();
         assertEquals("http.client.POST", span.getName());
-        assertEquals("crm", span.getAttributes().get(
-                AttributeKey.stringKey(TelemetryBootstrap.ATTR_NAMESPACE)));
+        assertEquals("crm", span.getAttributes().get(TelemetryBootstrap.ATTR_NAMESPACE));
         assertEquals("clientCredentials",
                 span.getAttributes().get(AttributeKey.stringKey("ikanos.oauth2.grant")));
-        assertEquals(200L, span.getAttributes()
-                .get(AttributeKey.longKey(TelemetryBootstrap.ATTR_HTTP_STATUS_CODE)));
+        assertEquals(200L, span.getAttributes().get(TelemetryBootstrap.ATTR_HTTP_STATUS_CODE));
         assertEquals(1, counter("ok"));
         assertFalse(span.toString().contains(TOKEN));
         assertFalse(span.toString().contains(SECRET));
