@@ -11,28 +11,29 @@
  * or implied. See the License for the specific language governing permissions and limitations under
  * the License.
  */
-package io.ikanos.spec.exposes.rest;
+package io.ikanos.spec.exposes;
 
 import java.util.List;
 import java.util.concurrent.CopyOnWriteArrayList;
 import com.fasterxml.jackson.annotation.JsonInclude;
 
 /**
- * REST Files Specification Element (experimental).
- *
- * <p>File settings of a REST adapter. {@code allowedOrigins} restricts where the URLs of the
- * operations that declare {@code download} may point.</p>
+ * Files Specification Element (experimental), common to the exposed adapters that opt into
+ * files: the MCP adapter ({@code McpFilesSpec}, which adds its own settings) and the REST adapter
+ * (this class as it is). {@code allowedOrigins} restricts where the URLs the adapter hands out
+ * with no credential may point: the {@code credentials: omit} targets of MCP, the
+ * {@code Location} of a REST {@code download} redirect.
  */
-public class RestFilesSpec {
+public class FilesSpec {
 
-    /** The origins that download URLs may point to; empty for any. */
+    /** The origins that such URLs may point to; empty for any. */
     @JsonInclude(JsonInclude.Include.NON_EMPTY)
     private final List<String> allowedOrigins = new CopyOnWriteArrayList<>();
 
-    public RestFilesSpec() {}
+    public FilesSpec() {}
 
     /**
-     * @return the origins that the download URLs of the adapter may point to, as written; empty
+     * @return the origins that the URLs the adapter hands out may point to, as written; empty
      *         when the block does not restrict them
      */
     public List<String> getAllowedOrigins() {

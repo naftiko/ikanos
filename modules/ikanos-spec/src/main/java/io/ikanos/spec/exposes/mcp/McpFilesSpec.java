@@ -13,10 +13,9 @@
  */
 package io.ikanos.spec.exposes.mcp;
 
-import java.util.List;
-import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.atomic.AtomicReference;
 import com.fasterxml.jackson.annotation.JsonInclude;
+import io.ikanos.spec.exposes.FilesSpec;
 
 /**
  * MCP Files Specification Element (experimental).
@@ -26,17 +25,13 @@ import com.fasterxml.jackson.annotation.JsonInclude;
  * that does not behaves as before. {@code allowedOrigins} restricts where the targets it returns
  * with {@code credentials: omit} may point.</p>
  */
-public class McpFilesSpec {
+public class McpFilesSpec extends FilesSpec {
 
     @JsonInclude(JsonInclude.Include.NON_NULL)
     private final AtomicReference<McpFileDownloadsSpec> downloads = new AtomicReference<>();
 
     @JsonInclude(JsonInclude.Include.NON_NULL)
     private final AtomicReference<McpFileUploadsSpec> uploads = new AtomicReference<>();
-
-    /** The origins that {@code credentials: omit} targets may point to; empty for any. */
-    @JsonInclude(JsonInclude.Include.NON_EMPTY)
-    private final List<String> allowedOrigins = new CopyOnWriteArrayList<>();
 
     public McpFilesSpec() {}
 
@@ -70,18 +65,4 @@ public class McpFilesSpec {
         return declared != null ? declared : new McpFileUploadsSpec();
     }
 
-    /**
-     * @return the origins that the {@code credentials: omit} targets of the adapter may point
-     *         to, as written; empty when the block does not restrict them
-     */
-    public List<String> getAllowedOrigins() {
-        return allowedOrigins;
-    }
-
-    public void setAllowedOrigins(List<String> allowedOrigins) {
-        this.allowedOrigins.clear();
-        if (allowedOrigins != null) {
-            this.allowedOrigins.addAll(allowedOrigins);
-        }
-    }
 }

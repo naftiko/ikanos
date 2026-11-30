@@ -22,6 +22,7 @@ import org.restlet.data.MediaType;
 import org.restlet.data.Status;
 import org.restlet.representation.Representation;
 import org.restlet.representation.StringRepresentation;
+import io.ikanos.engine.exposes.mcp.files.DownloadUrl;
 import io.ikanos.engine.exposes.mcp.files.McpFileDownloads;
 import io.ikanos.engine.exposes.mcp.files.OriginAllowlist;
 import io.ikanos.spec.exposes.rest.RestOperationDownloadSpec;
@@ -115,10 +116,9 @@ final class RestFileDownloads {
             warn(where, "it is not a JSON object");
             return Outcome.AS_IS;
         }
-        JsonNode value = output.get(download.getUrl());
-        String url = value != null && value.isString() && !value.asString().isBlank()
-                ? value.asString() : null;
-        if (url != null && allowedOrigins != null && !allowedOrigins.allows(url)) {
+        DownloadUrl found = DownloadUrl.of(output, download.getUrl(), allowedOrigins);
+        String url = found.url();
+        if (found.refused()) {
             Context.getCurrentLogger().log(Level.WARNING, "REST operation '" + where
                     + "' returned a download URL outside files.allowedOrigins: refusing it");
             return Outcome.REFUSED;
@@ -126,7 +126,7 @@ final class RestFileDownloads {
         if (!redirect) {
             return Outcome.AS_IS;
         }
-        if (url == null || !McpFileDownloads.isHttps(url)) {
+        if (!found.https()) {
             warn(where, "property '" + download.getUrl() + "' is not an absolute https URL");
             return Outcome.AS_IS;
         }
