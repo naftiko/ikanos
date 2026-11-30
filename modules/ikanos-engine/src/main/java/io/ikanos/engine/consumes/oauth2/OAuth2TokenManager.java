@@ -41,6 +41,7 @@ import org.restlet.data.Method;
 import org.restlet.data.Preference;
 import org.restlet.representation.Representation;
 import io.ikanos.engine.consumes.http.ConsumedAuthentication;
+import io.ikanos.engine.consumes.http.ConsumedOAuth2Checks;
 import io.ikanos.engine.consumes.http.IkanosHttpClientHelper;
 import io.ikanos.engine.observability.TelemetryBootstrap;
 import io.ikanos.engine.util.BoundedReader;
@@ -560,7 +561,7 @@ public final class OAuth2TokenManager {
      */
     private String refreshTokenBind() {
         String declared = spec.getRefreshToken();
-        return declared != null && declared.matches("\\{\\{[A-Za-z0-9_.-]+\\}\\}")
+        return ConsumedOAuth2Checks.isBindsReference(declared)
                 ? "the bind " + declared : "the refreshToken bind";
     }
 
