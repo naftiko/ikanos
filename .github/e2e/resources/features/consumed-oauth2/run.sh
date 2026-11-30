@@ -40,9 +40,9 @@ run_mcp_test "client-secret-post"  "whoami-post"    "$PORT" "{}" "unused" 'type 
 run_mcp_test "private-key-jwt"     "whoami-jwt"     "$PORT" "{}" "unused" 'type == "object"' '.sub | length > 0'
 run_mcp_test "refresh-token"       "whoami-refresh" "$PORT" "{}" "unused" 'type == "object"' '.sub | length > 0'
 
-# The upstream MCP server needs a token: the adapter declares no tokenEndpoint and finds it
-# through the server's Protected Resource Metadata
-run_mcp_test "mcp-behind-protected-resource-metadata" "list-ships-upstream" "$PORT" "{}" "unused" \
+# The upstream MCP server needs a token audienced for it: the adapter sends the canonical URI of
+# its endpoint as the RFC 8707 resource, and Keycloak puts it in the token's audience
+run_mcp_test "mcp-with-resource-indicator" "list-ships-upstream" "$PORT" "{}" "unused" \
   'type == "array"' 'length > 0'
 
 print_summary

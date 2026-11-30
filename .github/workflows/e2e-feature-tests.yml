@@ -150,7 +150,13 @@ jobs:
       # The directory contains:
       #   capability.yml  — Ikanos capability config
       #   run.sh          — tests only (start/stop is handled by this loop)
-      # The workflow starts ikanos, calls run.sh, then stops ikanos.
+      #   prepare.sh      — optional: runs before ikanos starts, with IKANOS_IMAGE,
+      #                     SECRETS_DIR and KC_CLIENT_SECRET set. It registers what the
+      #                     feature needs in Keycloak and writes the credentials the
+      #                     capability's binds read. A failure counts as a failed
+      #                     feature, and it cleans up any container it starts.
+      # The workflow runs prepare.sh when there is one, starts ikanos, calls run.sh,
+      # then stops ikanos.
       - name: Run E2E tests for each feature
         env:
           IKANOS_IMAGE: ikanos-e2e:${{ github.sha }}
