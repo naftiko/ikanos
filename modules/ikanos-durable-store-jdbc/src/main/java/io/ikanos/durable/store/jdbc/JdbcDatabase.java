@@ -80,7 +80,9 @@ final class JdbcDatabase implements AutoCloseable {
         }
         // DB_CLOSE_ON_EXIT=FALSE: H2's own shutdown hook would close the file while the engine
         // drains its tasks on SIGTERM (JVM hooks run concurrently); the owner closes it instead.
-        String url = "jdbc:h2:file:" + absolute + ";WRITE_DELAY=0;DB_CLOSE_ON_EXIT=FALSE";
+        // retry: an interrupt during file I/O closes a plain FileChannel, which H2 would treat as
+        // a closed database for the whole process; the retry file system reopens the channel.
+        String url = "jdbc:h2:retry:" + absolute + ";WRITE_DELAY=0;DB_CLOSE_ON_EXIT=FALSE";
         Connection connection;
         try {
             connection = new org.h2.Driver().connect(url, new Properties());
