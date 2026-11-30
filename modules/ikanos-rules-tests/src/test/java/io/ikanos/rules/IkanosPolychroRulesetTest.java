@@ -1005,7 +1005,7 @@ public class IkanosPolychroRulesetTest {
     @Test
     public void consumedOAuth2EngineRulesShouldFireOnEachViolation() {
         String fixture = "rules/polychro-consumed-oauth2-engine-violations.yaml";
-        assertEquals(5, countFindings(fixture, "ikanos-consumed-oauth2-binds-reference"));
+        assertEquals(6, countFindings(fixture, "ikanos-consumed-oauth2-binds-reference"));
     }
 
     @Test
