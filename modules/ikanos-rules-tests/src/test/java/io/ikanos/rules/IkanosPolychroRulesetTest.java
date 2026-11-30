@@ -480,6 +480,20 @@ public class IkanosPolychroRulesetTest {
     }
 
     @Test
+    public void mcpOAuth2ResourceEndpointRuleShouldWarnOnAResourceThatIsNotTheEndpointOrAParent() {
+        LintResult result = lintFixture("rules/polychro-mcp-resource-endpoint-violations.yaml");
+        assertTrue(result.output().contains("ikanos-mcp-oauth2-resource-endpoint"),
+            result.output());
+    }
+
+    @Test
+    public void mcpOAuth2ResourceEndpointRuleShouldNotFireOnAParentTheEndpointAnAudienceOrNoPath() {
+        LintResult result = lintFixture("rules/polychro-mcp-resource-endpoint-compliant.yaml");
+        assertFalse(result.output().contains("ikanos-mcp-oauth2-resource-endpoint"),
+            result.output());
+    }
+
+    @Test
     public void oauth2ScopesNotEnforcedRuleShouldWarnWhenNoAuthorizationIsDeclared() {
         LintResult result = lintFixture("rules/polychro-authorization-violations.yaml");
         assertTrue(result.output().contains("ikanos-oauth2-scopes-not-enforced"),

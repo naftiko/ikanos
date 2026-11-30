@@ -40,6 +40,7 @@ import java.util.concurrent.Callable;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.BiFunction;
 import java.util.logging.Level;
+import java.util.logging.Logger;
 import java.time.Clock;
 import io.ikanos.engine.execution.Durability;
 import io.ikanos.engine.exposes.CallerClaims;
@@ -93,6 +94,11 @@ public class McpServerAdapter extends ServerAdapter {
     private final SkillHandler skillHandler;
     private final McpTaskService taskService;
     private final McpRequestState requestState;
+
+    /** The warning logged when this adapter started, or {@code null}; for the tests. */
+    private volatile String startupWarning;
+
+    private static final Logger LOGGER = Logger.getLogger(McpServerAdapter.class.getName());
 
     public McpServerAdapter(Capability capability, McpServerSpec serverSpec) {
         super(capability, serverSpec);
@@ -188,13 +194,19 @@ public class McpServerAdapter extends ServerAdapter {
         initServer(address, serverSpec.getPort(), chain);
     }
 
+    /** The misbound-resource warning this adapter logged at startup, or {@code null}. */
+    String startupWarning() {
+        return startupWarning;
+    }
+
     @Override
     protected Restlet createOAuth2Restlet(OAuth2AuthenticationSpec oauth2, Restlet next) {
         McpOAuth2Restlet restlet = new McpOAuth2Restlet(oauth2, next);
         this.oauth2Restlet.set(restlet);
         String warning = McpResourceIdentifier.warning(getMcpServerSpec());
+        this.startupWarning = warning;
         if (warning != null) {
-            Context.getCurrentLogger().log(Level.WARNING, warning);
+            LOGGER.log(Level.WARNING, warning);
         }
         return restlet;
     }

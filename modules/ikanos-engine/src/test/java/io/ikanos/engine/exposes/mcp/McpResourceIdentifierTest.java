@@ -20,11 +20,13 @@ import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import java.util.List;
 import org.junit.jupiter.api.Test;
+import io.ikanos.Capability;
 import io.ikanos.spec.IkanosSpec;
 import io.ikanos.spec.consumes.http.OAuth2AuthenticationSpec;
 import io.ikanos.spec.exposes.mcp.McpServerSpec;
 import io.ikanos.spec.util.IkanosMappers;
 import io.ikanos.spec.util.VersionHelper;
+import io.ikanos.utils.TestUtils;
 
 /**
  * An MCP adapter's {@code authentication.resource} must be its endpoint or a parent of it, or
@@ -139,6 +141,55 @@ class McpResourceIdentifierTest {
 
         assertEquals(1, warnings.size(), warnings.toString());
         assertTrue(warnings.get(0).contains("'misbound'"), warnings.get(0));
+    }
+
+    @Test
+    void startingAnAdapterWithAMisboundResourceShouldLogTheWarning() throws Exception {
+        String warning = startupWarningOf("https://mcp.example.org/api");
+
+        assertNotNull(warning, "The adapter warns when it starts");
+        assertTrue(warning.contains("authentication.resource")
+                && warning.contains("Invalid audience"), warning);
+        assertNull(startupWarningOf("https://mcp.example.org"),
+                "A resource that is a parent of the endpoint is not warned about");
+    }
+
+    /** The warning the one MCP adapter of a capability logged while the capability loaded. */
+    private static String startupWarningOf(String resource) throws Exception {
+        for (io.ikanos.engine.exposes.ServerAdapter server
+                : new Capability(TestUtils.parseYaml(yamlWithResource(resource)))
+                        .getServerAdapters()) {
+            if (server instanceof McpServerAdapter mcp) {
+                return mcp.startupWarning();
+            }
+        }
+        throw new AssertionError("No MCP adapter");
+    }
+
+    private static String yamlWithResource(String resource) {
+        return """
+                ikanos: "%s"
+                info:
+                  display: Resource identifier
+                  description: One OAuth2 MCP adapter
+                capability:
+                  exposes:
+                  - type: mcp
+                    address: localhost
+                    port: 9203
+                    path: /mcp
+                    namespace: startup
+                    authentication:
+                      type: oauth2
+                      authorizationServerUri: https://idp.example.org
+                      resource: %s
+                    tools:
+                      ping:
+                        description: Ping.
+                        outputParameters:
+                        - type: string
+                          value: ok
+                """.formatted(VersionHelper.getSchemaVersion(), resource);
     }
 
     private static McpServerSpec adapter(String path, String resource) {
