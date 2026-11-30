@@ -23,6 +23,7 @@ import org.restlet.Context;
 import org.restlet.Request;
 import org.restlet.data.ChallengeResponse;
 import org.restlet.data.ChallengeScheme;
+import org.restlet.ext.crypto.internal.HttpAwsSigV4Helper;
 import io.ikanos.engine.util.Resolver;
 import io.ikanos.engine.util.Secrets;
 import io.ikanos.spec.IkanosSpec;
@@ -169,7 +170,9 @@ public final class ConsumedAuthentication {
 
     /**
      * The challenge response signing a request with AWS Signature Version 4 (#954). The signature
-     * itself is computed by {@link AwsSigV4Helper} when the client connector writes the
+     * itself is computed by Restlet's {@code HttpAwsSigV4Helper} ({@link
+     * ChallengeScheme#HTTP_AWS_SIGV4}, from {@code org.restlet.ext.crypto}) when the client
+     * connector writes the
      * {@code Authorization} header, after every other header, from the final request.
      */
     static ChallengeResponse awsSigV4(AwsSigV4AuthenticationSpec sigV4,
@@ -183,20 +186,19 @@ public final class ConsumedAuthentication {
                     + "secretAccessKey and a region. The request is not sent.");
         }
 
-        AwsSigV4Helper.ensureRegistered();
         ChallengeResponse challengeResponse =
-                new ChallengeResponse(AwsSigV4Helper.SCHEME, accessKeyId, secret);
-        challengeResponse.getParameters().add(AwsSigV4Helper.PARAM_REGION, region);
+                new ChallengeResponse(ChallengeScheme.HTTP_AWS_SIGV4, accessKeyId, secret);
+        challengeResponse.getParameters().add(HttpAwsSigV4Helper.PARAM_REGION, region);
         if (sigV4.getService() != null) {
-            challengeResponse.getParameters().add(AwsSigV4Helper.PARAM_SERVICE,
+            challengeResponse.getParameters().add(HttpAwsSigV4Helper.PARAM_SERVICE,
                     render(sigV4.getService(), parameters, "awsSigV4 service"));
         }
         if (sigV4.getSessionToken() != null) {
-            challengeResponse.getParameters().add(AwsSigV4Helper.PARAM_SESSION_TOKEN,
+            challengeResponse.getParameters().add(HttpAwsSigV4Helper.PARAM_SESSION_TOKEN,
                     render(sigV4.getSessionToken(), parameters, "awsSigV4 session token"));
         }
         if (Boolean.TRUE.equals(sigV4.getUnsignedPayload())) {
-            challengeResponse.getParameters().add(AwsSigV4Helper.PARAM_UNSIGNED_PAYLOAD, "true");
+            challengeResponse.getParameters().add(HttpAwsSigV4Helper.PARAM_UNSIGNED_PAYLOAD, "true");
         }
         return challengeResponse;
     }

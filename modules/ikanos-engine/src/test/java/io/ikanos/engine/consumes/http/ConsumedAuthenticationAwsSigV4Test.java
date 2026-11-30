@@ -20,21 +20,16 @@ import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
-import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
-import java.util.concurrent.CountDownLatch;
-import java.util.concurrent.ExecutorService;
-import java.util.concurrent.Executors;
-import java.util.concurrent.Future;
-import java.util.concurrent.TimeUnit;
 import org.restlet.engine.Engine;
-import org.restlet.engine.security.AuthenticatorHelper;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
 import org.restlet.Request;
 import org.restlet.data.ChallengeResponse;
+import org.restlet.data.ChallengeScheme;
+import org.restlet.ext.crypto.internal.HttpAwsSigV4Helper;
 import org.restlet.data.Method;
 import io.ikanos.spec.IkanosSpec;
 import io.ikanos.spec.consumes.http.AwsSigV4AuthenticationSpec;
@@ -42,7 +37,7 @@ import io.ikanos.spec.consumes.http.HttpClientSpec;
 
 /**
  * How {@link ConsumedAuthentication} turns an {@code awsSigV4} authentication into the challenge
- * response {@link AwsSigV4Helper} signs with (#954).
+ * response Restlet's {@code HttpAwsSigV4Helper} signs with (#954, #959).
  */
 class ConsumedAuthenticationAwsSigV4Test {
 
@@ -78,19 +73,19 @@ class ConsumedAuthenticationAwsSigV4Test {
         ConsumedAuthentication.apply(spec, null, request, TARGET, BOUND);
 
         ChallengeResponse challenge = request.getChallengeResponse();
-        assertSame(AwsSigV4Helper.SCHEME, challenge.getScheme());
+        assertSame(ChallengeScheme.HTTP_AWS_SIGV4, challenge.getScheme());
         assertEquals("AKID", challenge.getIdentifier());
         assertArrayEquals("s3cr3t".toCharArray(), challenge.getSecret());
         assertEquals("us-east-1",
-                challenge.getParameters().getFirstValue(AwsSigV4Helper.PARAM_REGION));
-        assertEquals("s3", challenge.getParameters().getFirstValue(AwsSigV4Helper.PARAM_SERVICE));
+                challenge.getParameters().getFirstValue(HttpAwsSigV4Helper.PARAM_REGION));
+        assertEquals("s3", challenge.getParameters().getFirstValue(HttpAwsSigV4Helper.PARAM_SERVICE));
         assertEquals("tok",
-                challenge.getParameters().getFirstValue(AwsSigV4Helper.PARAM_SESSION_TOKEN));
+                challenge.getParameters().getFirstValue(HttpAwsSigV4Helper.PARAM_SESSION_TOKEN));
         assertEquals("true",
-                challenge.getParameters().getFirstValue(AwsSigV4Helper.PARAM_UNSIGNED_PAYLOAD));
+                challenge.getParameters().getFirstValue(HttpAwsSigV4Helper.PARAM_UNSIGNED_PAYLOAD));
         assertTrue(org.restlet.engine.Engine.getInstance()
-                .findHelper(AwsSigV4Helper.SCHEME, true, false) instanceof AwsSigV4Helper,
-                "The helper should be registered before the request is sent");
+                .findHelper(ChallengeScheme.HTTP_AWS_SIGV4, true, false) instanceof HttpAwsSigV4Helper,
+                "Restlet registers its helper, so the request can be signed");
     }
 
     @Test
@@ -100,9 +95,9 @@ class ConsumedAuthenticationAwsSigV4Test {
         ConsumedAuthentication.apply(spec("eu-west-3"), null, request, TARGET, BOUND);
 
         ChallengeResponse challenge = request.getChallengeResponse();
-        assertNull(challenge.getParameters().getFirstValue(AwsSigV4Helper.PARAM_SERVICE));
-        assertNull(challenge.getParameters().getFirstValue(AwsSigV4Helper.PARAM_SESSION_TOKEN));
-        assertNull(challenge.getParameters().getFirstValue(AwsSigV4Helper.PARAM_UNSIGNED_PAYLOAD));
+        assertNull(challenge.getParameters().getFirstValue(HttpAwsSigV4Helper.PARAM_SERVICE));
+        assertNull(challenge.getParameters().getFirstValue(HttpAwsSigV4Helper.PARAM_SESSION_TOKEN));
+        assertNull(challenge.getParameters().getFirstValue(HttpAwsSigV4Helper.PARAM_UNSIGNED_PAYLOAD));
     }
 
     @Test
@@ -178,40 +173,5 @@ class ConsumedAuthenticationAwsSigV4Test {
         assertTrue(errors.get(0).startsWith("consumes 'store': an awsSigV4 credential"),
                 errors.get(0));
         assertTrue(errors.get(0).endsWith("this one has " + lacks), errors.get(0));
-    }
-
-    /**
-     * Copilot on #957: two first calls on different threads must not both register the helper.
-     * Each round removes it, then releases the threads together.
-     */
-    @Test
-    void ensureRegisteredShouldRegisterTheHelperOnceWhenCalledConcurrently() throws Exception {
-        List<AuthenticatorHelper> registered = Engine.getInstance().getRegisteredAuthenticators();
-        int threads = 16;
-        ExecutorService pool = Executors.newFixedThreadPool(threads);
-        try {
-            for (int round = 0; round < 50; round++) {
-                registered.removeIf(AwsSigV4Helper.class::isInstance);
-                CountDownLatch start = new CountDownLatch(1);
-                List<Future<?>> calls = new ArrayList<>();
-                for (int t = 0; t < threads; t++) {
-                    calls.add(pool.submit(() -> {
-                        start.await();
-                        AwsSigV4Helper.ensureRegistered();
-                        return null;
-                    }));
-                }
-                start.countDown();
-                for (Future<?> call : calls) {
-                    call.get(10, TimeUnit.SECONDS);
-                }
-                assertEquals(1, registered.stream().filter(AwsSigV4Helper.class::isInstance)
-                        .count(), "round " + round);
-            }
-        } finally {
-            pool.shutdownNow();
-            registered.removeIf(AwsSigV4Helper.class::isInstance);
-            AwsSigV4Helper.ensureRegistered();
-        }
     }
 }
