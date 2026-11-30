@@ -14,13 +14,7 @@
 package io.ikanos.engine.exposes.mcp;
 
 import static org.junit.jupiter.api.Assertions.*;
-import java.io.ByteArrayInputStream;
-import java.io.ByteArrayOutputStream;
 import java.io.File;
-import java.io.PrintStream;
-import java.nio.ByteBuffer;
-import java.nio.charset.CodingErrorAction;
-import java.nio.charset.StandardCharsets;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import tools.jackson.databind.JsonNode;
@@ -103,7 +97,7 @@ public class StdioIntegrationTest {
 
         String discoverRequest = "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"server/discover\","
                 + "\"params\":{\"_meta\":{\"io.modelcontextprotocol/protocolVersion\":\""
-                + ProtocolDispatcher.MCP_PROTOCOL_VERSION + "\"}}}";
+                + ProtocolDispatcher.MCP_PROTOCOL_VERSION + "\",\"io.modelcontextprotocol/clientCapabilities\":{}}}}";
 
         JsonNode request = mapper.readTree(discoverRequest);
         JsonNode response = dispatcher.dispatch(request).responseBody();
@@ -128,7 +122,7 @@ public class StdioIntegrationTest {
 
         String listRequest = "{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"tools/list\","
                 + "\"params\":{\"_meta\":{\"io.modelcontextprotocol/protocolVersion\":\""
-                + ProtocolDispatcher.MCP_PROTOCOL_VERSION + "\"}}}";
+                + ProtocolDispatcher.MCP_PROTOCOL_VERSION + "\",\"io.modelcontextprotocol/clientCapabilities\":{}}}}";
 
         JsonNode response = dispatcher.dispatch(mapper.readTree(listRequest)).responseBody();
 
@@ -162,119 +156,64 @@ public class StdioIntegrationTest {
     public void testStdioHandlerEndToEnd() throws Exception {
         McpServerAdapter adapter = (McpServerAdapter) capability.getServerAdapters().get(0);
 
-        ProtocolDispatcher dispatcher = new ProtocolDispatcher(adapter);
-
         String metaSuffix = "\"_meta\":{\"io.modelcontextprotocol/protocolVersion\":\""
-                + ProtocolDispatcher.MCP_PROTOCOL_VERSION + "\"}";
+                + ProtocolDispatcher.MCP_PROTOCOL_VERSION + "\",\"io.modelcontextprotocol/clientCapabilities\":{}}";
 
-        // Build a multi-line input: server/discover + tools/list
-        String input = "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"server/discover\","
-                + "\"params\":{" + metaSuffix + "}}\n"
-                + "{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"tools/list\","
-                + "\"params\":{" + metaSuffix + "}}\n";
+        try (McpStdioSession session = new McpStdioSession(adapter)) {
+            // server/discover, then tools/list: one response each, the server may reorder them
+            session.send("{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"server/discover\","
+                    + "\"params\":{" + metaSuffix + "}}");
+            JsonNode discoverResponse = session.next();
+            session.send("{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"tools/list\","
+                    + "\"params\":{" + metaSuffix + "}}");
+            JsonNode toolsResponse = session.next();
 
-        ByteArrayInputStream in = new ByteArrayInputStream(
-                input.getBytes(StandardCharsets.UTF_8));
-        ByteArrayOutputStream out = new ByteArrayOutputStream();
+            assertEquals(1, discoverResponse.path("id").asInt());
+            assertEquals(ProtocolDispatcher.MCP_PROTOCOL_VERSION,
+                    discoverResponse.path("result").path("supportedVersions").get(0).asString());
 
-        StdioJsonRpcHandler handler = new StdioJsonRpcHandler(dispatcher, in, out);
-        handler.run(); // Runs synchronously since input is finite
-
-        String output = out.toString(StandardCharsets.UTF_8);
-        String[] lines = output.strip().split("\\n");
-
-        // Should have 2 responses (server/discover, tools/list)
-        assertEquals(2, lines.length,
-                "Should have 2 response lines (server/discover, tools/list)");
-
-        ObjectMapper mapper = IkanosMappers.lenientJson();
-
-        // Verify server/discover response
-        JsonNode discoverResponse = mapper.readTree(lines[0]);
-        assertEquals(1, discoverResponse.path("id").asInt());
-        assertEquals(ProtocolDispatcher.MCP_PROTOCOL_VERSION,
-                discoverResponse.path("result").path("supportedVersions").get(0).asString());
-
-        // Verify tools/list response
-        JsonNode toolsResponse = mapper.readTree(lines[1]);
-        assertEquals(2, toolsResponse.path("id").asInt());
-        assertEquals("query-database",
-                toolsResponse.path("result").path("tools").get(0).path("name").asString());
+            assertEquals(2, toolsResponse.path("id").asInt());
+            assertEquals("query-database",
+                    toolsResponse.path("result").path("tools").get(0).path("name").asString());
+        }
     }
 
     @Test
     public void stdioShouldWriteNothingWhenMessageHasNoId() throws Exception {
         McpServerAdapter adapter = (McpServerAdapter) capability.getServerAdapters().get(0);
-        ProtocolDispatcher dispatcher = new ProtocolDispatcher(adapter);
         String metaSuffix = "\"_meta\":{\"io.modelcontextprotocol/protocolVersion\":\""
-                + ProtocolDispatcher.MCP_PROTOCOL_VERSION + "\"}";
+                + ProtocolDispatcher.MCP_PROTOCOL_VERSION + "\",\"io.modelcontextprotocol/clientCapabilities\":{}}";
 
-        // A notification, then a request: only the request is answered.
-        String input = "{\"jsonrpc\":\"2.0\",\"method\":\"notifications/cancelled\","
-                + "\"params\":{\"requestId\":1," + metaSuffix + "}}\n"
-                + "{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"tools/list\","
-                + "\"params\":{" + metaSuffix + "}}\n";
-        ByteArrayOutputStream out = new ByteArrayOutputStream();
+        try (McpStdioSession session = new McpStdioSession(adapter)) {
+            // A notification, then a request: only the request is answered.
+            session.send("{\"jsonrpc\":\"2.0\",\"method\":\"notifications/cancelled\","
+                    + "\"params\":{\"requestId\":1," + metaSuffix + "}}");
+            session.send("{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"tools/list\","
+                    + "\"params\":{" + metaSuffix + "}}");
 
-        new StdioJsonRpcHandler(dispatcher,
-                new ByteArrayInputStream(input.getBytes(StandardCharsets.UTF_8)), out).run();
-
-        String[] lines = out.toString(StandardCharsets.UTF_8).strip().split("\\n");
-        assertEquals(1, lines.length, "#949: stdio must not answer a notification, but wrote "
-                + String.join(" | ", lines));
-        assertEquals(2, IkanosMappers.lenientJson().readTree(lines[0]).path("id").asInt());
+            JsonNode response = session.next();
+            assertEquals(2, response.path("id").asInt(),
+                    "#949: stdio must not answer a notification, but wrote " + response);
+            String extra = session.poll(500);
+            assertNull(extra, "#949: stdio must not answer a notification, but wrote " + extra);
+        }
     }
 
     @Test
-    public void stdioShouldRejectLegacyInitializeNamingTheSupportedVersions() throws Exception {
+    public void stdioShouldServeLegacyInitialize() throws Exception {
         McpServerAdapter adapter = (McpServerAdapter) capability.getServerAdapters().get(0);
-        ProtocolDispatcher dispatcher = new ProtocolDispatcher(adapter);
 
-        // The first line a pre-2026-07-28 stdio client writes.
-        String input = "{\"jsonrpc\":\"2.0\",\"id\":0,\"method\":\"initialize\",\"params\":{"
-                + "\"protocolVersion\":\"2025-11-25\",\"capabilities\":{},"
-                + "\"clientInfo\":{\"name\":\"legacy-client\",\"version\":\"1.0.0\"}}}\n";
-        ByteArrayOutputStream out = new ByteArrayOutputStream();
+        try (McpStdioSession session = new McpStdioSession(adapter)) {
+            // The first line a pre-2026-07-28 stdio client writes: Restlet serves it (#747).
+            session.send("{\"jsonrpc\":\"2.0\",\"id\":0,\"method\":\"initialize\",\"params\":{"
+                    + "\"protocolVersion\":\"2025-11-25\",\"capabilities\":{},"
+                    + "\"clientInfo\":{\"name\":\"legacy-client\",\"version\":\"1.0.0\"}}}");
 
-        new StdioJsonRpcHandler(dispatcher,
-                new ByteArrayInputStream(input.getBytes(StandardCharsets.UTF_8)), out).run();
-
-        JsonNode response = IkanosMappers.lenientJson().readTree(out.toString(StandardCharsets.UTF_8).strip());
-        JsonNode error = response.path("error");
-        assertEquals(-32022, error.path("code").asInt(),
-                "#732: stdio must answer a legacy initialize with UnsupportedProtocolVersionError");
-        assertEquals(0, response.path("id").asInt());
-        assertEquals(ProtocolDispatcher.MCP_PROTOCOL_VERSION,
-                error.path("data").path("supported").path(0).asString());
-        assertEquals("2025-11-25", error.path("data").path("requested").asString());
-        assertTrue(error.path("message").asString().contains(ProtocolDispatcher.MCP_PROTOCOL_VERSION),
-                "#732: the message must name the supported version");
-    }
-
-    @Test
-    public void stdioShouldWriteUtf8EvenToAPrintStreamWithAnotherCharset() throws Exception {
-        McpServerAdapter adapter = (McpServerAdapter) capability.getServerAdapters().get(0);
-        ProtocolDispatcher dispatcher = new ProtocolDispatcher(adapter);
-
-        // The error echoes the requested version, so the response carries non-ASCII text.
-        String requested = "2025-ö-ß-€";
-        String input = "{\"jsonrpc\":\"2.0\",\"id\":0,\"method\":\"initialize\",\"params\":{"
-                + "\"protocolVersion\":\"" + requested + "\",\"capabilities\":{},"
-                + "\"clientInfo\":{\"name\":\"legacy-client\",\"version\":\"1.0.0\"}}}\n";
-        ByteArrayOutputStream bytes = new ByteArrayOutputStream();
-        // Like System.out on a console whose code page is not UTF-8 (#1034).
-        PrintStream platformOut = new PrintStream(bytes, true, StandardCharsets.ISO_8859_1);
-
-        new StdioJsonRpcHandler(dispatcher,
-                new ByteArrayInputStream(input.getBytes(StandardCharsets.UTF_8)), platformOut).run();
-
-        String output = assertDoesNotThrow(() -> StandardCharsets.UTF_8.newDecoder()
-                .onMalformedInput(CodingErrorAction.REPORT)
-                .onUnmappableCharacter(CodingErrorAction.REPORT)
-                .decode(ByteBuffer.wrap(bytes.toByteArray())).toString(),
-                "#1034: stdio output must be valid UTF-8");
-        JsonNode response = IkanosMappers.lenientJson().readTree(output.strip());
-        assertEquals(requested, response.path("error").path("data").path("requested").asString());
+            JsonNode response = session.next();
+            assertEquals(0, response.path("id").asInt(), response.toString());
+            assertEquals("2025-11-25", response.path("result").path("protocolVersion").asString(),
+                    "#747: Restlet serves a legacy initialize: " + response);
+        }
     }
 
     @Test

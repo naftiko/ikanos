@@ -53,15 +53,6 @@ final class McpTestServer implements AutoCloseable {
     }
 
     static McpTestServer start(IkanosSpec spec) throws Exception {
-        return start(spec, false);
-    }
-
-    /** As {@link #start(String)}, on the Restlet MCP server when {@code onRestlet} (#838). */
-    static McpTestServer start(String fixture, boolean onRestlet) throws Exception {
-        return start(YAML.readValue(new File(fixture), IkanosSpec.class), onRestlet);
-    }
-
-    static McpTestServer start(IkanosSpec spec, boolean onRestlet) throws Exception {
         McpServerSpec serverSpec = (McpServerSpec) spec.getCapability().getExposes().stream()
                 .filter(McpServerSpec.class::isInstance).findFirst().orElseThrow();
         int port;
@@ -70,30 +61,9 @@ final class McpTestServer implements AutoCloseable {
         }
         serverSpec.setPort(port);
         serverSpec.setAddress("127.0.0.1");
-        McpServerAdapter adapter = adapterOf(new Capability(spec), onRestlet);
+        McpServerAdapter adapter = adapterOf(new Capability(spec));
         adapter.start();
         return new McpTestServer(adapter, "http://127.0.0.1:" + port + "/");
-    }
-
-    /** The MCP adapter of a capability, built on the Restlet MCP server or the default one. */
-    static McpServerAdapter adapterOf(Capability capability, boolean onRestlet) {
-        // The property is read when the adapter is built, so it is set only around that
-        String previous = System.getProperty(McpServerAdapter.SERVER_PROPERTY);
-        try {
-            if (onRestlet) {
-                System.setProperty(McpServerAdapter.SERVER_PROPERTY,
-                        McpServerAdapter.RESTLET_SERVER);
-            } else {
-                System.clearProperty(McpServerAdapter.SERVER_PROPERTY);
-            }
-            return adapterOf(capability);
-        } finally {
-            if (previous == null) {
-                System.clearProperty(McpServerAdapter.SERVER_PROPERTY);
-            } else {
-                System.setProperty(McpServerAdapter.SERVER_PROPERTY, previous);
-            }
-        }
     }
 
     static McpServerAdapter adapterOf(Capability capability) {

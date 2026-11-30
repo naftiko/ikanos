@@ -80,7 +80,7 @@ public class ObservabilityMcpIntegrationTest {
         List<SpanData> spans = exporter.getFinishedSpanItems();
         assertTrue(spans.size() >= 2, "Should produce at least 2 spans (tool handler + aggregate)");
 
-        // Find the tool handler span (INTERNAL — the SERVER span lives in McpServerResource)
+        // Find the tool handler span (INTERNAL — the SERVER span lives in ProtocolDispatcher.traced)
         SpanData toolSpan = spans.stream()
                 .filter(s -> s.getName().equals("mcp.tool"))
                 .findFirst()
