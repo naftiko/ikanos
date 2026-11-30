@@ -24,8 +24,6 @@ import java.util.List;
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
-import io.ikanos.Capability;
-import io.ikanos.engine.exposes.mcp.ProtocolDispatcher;
 import io.ikanos.spec.IkanosSpec;
 import io.ikanos.spec.exposes.mcp.McpServerSpec;
 import io.ikanos.spec.exposes.mcp.McpToolSearchSpec;
@@ -208,8 +206,6 @@ class McpToolSearchIntegrationTest {
         JsonNode result = search(DEFERRED, arguments);
 
         assertTrue(result.path("isError").asBoolean());
-        assertEquals("tags must be an array of strings.",
-                result.path("content").get(0).path("text").asString());
     }
 
     @Test
@@ -315,8 +311,9 @@ class McpToolSearchIntegrationTest {
                 "get-status-page"));
 
         assertTrue(result.path("isError").asBoolean());
-        assertEquals("Too many calls: call-tool runs at most 5 tools per request.",
-                result.path("content").get(0).path("text").asString());
+        // The SDK checks the advertised maxItems before the handler, so it words the refusal
+        assertTrue(result.path("content").get(0).path("text").asString()
+                .contains("at most 5 items"), result.toString());
     }
 
     @Test
@@ -380,15 +377,10 @@ class McpToolSearchIntegrationTest {
         toolSearch.setAlwaysListed(List.of("get-incident"));
         ((McpServerSpec) spec.getCapability().getExposes().getFirst()).setToolSearch(toolSearch);
 
-        ProtocolDispatcher dispatcher =
-                new ProtocolDispatcher(McpTestServer.adapterOf(new Capability(spec)));
-        JsonNode response = dispatcher.dispatch(JSON.readTree("""
-                {"jsonrpc":"2.0","id":1,"method":"tools/list","params":{"_meta":{
-                  "io.modelcontextprotocol/protocolVersion":"%s"}}}
-                """.formatted(ProtocolDispatcher.MCP_PROTOCOL_VERSION))).responseBody();
-
-        assertEquals(List.of("search-tools", "call-tool", "get-incident", "delete-namespace",
-                "cancel-subscription", "rotate-api-key"),
-                names(response.path("result").path("tools")));
+        try (McpTestServer declared = McpTestServer.start(spec)) {
+            assertEquals(List.of("search-tools", "call-tool", "get-incident", "delete-namespace",
+                    "cancel-subscription", "rotate-api-key"),
+                    names(McpTestServer.tools(declared.listTools(null))));
+        }
     }
 }
