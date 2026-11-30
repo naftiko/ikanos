@@ -138,6 +138,18 @@ public class ToolsCallHandler extends McpCallHandler {
                 }
             }
 
+            // The adapter advertises upload, and this tool cannot take a file out of band: a
+            // request that did not declare upload is told which capability it lacks, not that
+            // the data is missing (the draft's Errors table)
+            if (uploads != null && !uploads.takesUploads(toolName) && adapter.takesFiles(toolName)
+                    && !capabilities.acceptsUploads()
+                    && uploads.sendsFileWithoutData(adapter.getToolInputParameters(toolName),
+                            arguments)) {
+                return missingCapability(idNode, "Tool '" + toolName + "' takes a file without"
+                        + " its data only out of band; it needs the files extension's upload"
+                        + " setting", McpFiles.uploadCapability(MAPPER));
+            }
+
             // Tasks (SEP-2663): the server decides per request. A task is returned only when the
             // tool's flow declares mode: task, the capability is durable, and this request
             // declares the tasks extension; otherwise the call is answered synchronously.

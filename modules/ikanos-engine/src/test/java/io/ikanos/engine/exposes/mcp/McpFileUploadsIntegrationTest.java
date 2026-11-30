@@ -109,6 +109,11 @@ class McpFileUploadsIntegrationTest {
                             call: storage.head-object
                             with:
                               key: "{{scan.uploadId}}"
+                            peek:
+                              call: storage.peek-object
+                              with:
+                                key: "{{scan.uploadId}}"
+                                Range: "bytes=0-8191"
                         call: records.import
                         with:
                           key: "{{scan.uploadId}}"
@@ -130,6 +135,7 @@ class McpFileUploadsIntegrationTest {
                               expiresIn: "{{scan.uploadExpiresIn}}"
                             url: "$.uploadUrl"
                             headers: "$.headers"
+                            expiresAt: "$.expiresAt"
                           verify:
                             call: storage.head-object
                             with:
@@ -137,6 +143,16 @@ class McpFileUploadsIntegrationTest {
                         call: records.import
                         with:
                           key: "{{scan.uploadId}}"
+                      plain-scan:
+                        description: Import a scan sent inline only, with no upload block.
+                        inputParameters:
+                          scan:
+                            type: file
+                            required: true
+                            description: The scan to import.
+                        call: records.import
+                        with:
+                          key: "{{scan.id}}"
                       late-scan:
                         description: Import a scan, presigned without asking for an expiry.
                         inputParameters:
@@ -179,6 +195,12 @@ class McpFileUploadsIntegrationTest {
                         operations:
                           head-object:
                             method: HEAD
+                          peek-object:
+                            method: GET
+                            outputRawFormat: binary
+                            inputParameters:
+                              Range:
+                                in: header
                   - namespace: records
                     type: http
                     baseUri: http://127.0.0.1:%d
@@ -209,9 +231,16 @@ class McpFileUploadsIntegrationTest {
                       late-scan:
                         description: Import a scan through a presigner that ignores the expiry.
                         ref: documents.late-scan
+                      plain-scan:
+                        description: Import a scan sent inline.
+                        ref: documents.plain-scan
                 """.formatted(VersionHelper.getSchemaVersion(), upstreamPort, upstreamPort,
                 mcpPort), IkanosSpec.class);
         capability = new Capability(spec);
+        // The test upstreams are on loopback over http, which only an operator allowlist permits
+        for (String flow : new String[] {"documents.import-scan", "documents.refresh-scan"}) {
+            capability.lookupFlow(flow).getUpload().allowTransferTo(uri -> true);
+        }
         capability.start();
         http = HttpClient.newHttpClient();
         mcpUrl = "http://127.0.0.1:" + mcpPort + "/";
@@ -357,6 +386,17 @@ class McpFileUploadsIntegrationTest {
     }
 
     @Test
+    void callWithoutDataToAToolWithoutUploadFromAClientWithoutUploadShouldNeedTheCapability()
+            throws Exception {
+        JsonNode response = callTool("plain-scan", scanArguments(), null, false);
+
+        assertEquals(-32021, response.path("error").path("code").asInt(), response.toString());
+        assertTrue(response.path("error").path("data").path("requiredCapabilities")
+                .path("extensions").path(FILES).path("upload").isObject(), response.toString());
+        assertTrue(imported.isEmpty());
+    }
+
+    @Test
     void fileOfATypeTheInputDoesNotAcceptShouldBeAnErrorBeforeAnyTarget() throws Exception {
         ObjectNode arguments = scanArguments();
         ((ObjectNode) arguments.path("scan")).put("mimeType", "text/html");
@@ -365,6 +405,24 @@ class McpFileUploadsIntegrationTest {
 
         assertTrue(result.path("isError").asBoolean(), result.toString());
         assertTrue(objects.isEmpty());
+    }
+
+    @Test
+    void retryAfterAnUploadOfBytesThatAreNotThePromisedTypeShouldBeAnErrorWithoutRunningTheFlow()
+            throws Exception {
+        // The client labels a PNG as a PDF: the label is its own, the bytes are not
+        byte[] png = {(byte) 0x89, 'P', 'N', 'G', '\r', '\n', 0x1A, '\n', 0, 0, 0, 0};
+        ObjectNode arguments = scanArguments();
+        ((ObjectNode) arguments.path("scan")).put("size", png.length);
+        JsonNode again = callTool("import-scan", arguments, null, true).path("result");
+        JsonNode pngTarget = again.path("uploads").get(0);
+        assertEquals(200, put(pngTarget, png));
+
+        JsonNode result = callTool("import-scan", arguments,
+                again.path("requestState").asString(), true).path("result");
+
+        assertTrue(result.path("isError").asBoolean(), result.toString());
+        assertTrue(imported.isEmpty());
     }
 
     @Test
@@ -479,6 +537,14 @@ class McpFileUploadsIntegrationTest {
             if (stored == null) {
                 exchange.sendResponseHeaders(404, -1);
                 exchange.close();
+                return;
+            }
+            if ("GET".equals(method)) {
+                // A ranged read: the first bytes of the object
+                byte[] head = java.util.Arrays.copyOf(stored.bytes(),
+                        Math.min(stored.bytes().length, 8192));
+                exchange.getResponseHeaders().set("Content-Type", "application/octet-stream");
+                respond(exchange, 206, head);
                 return;
             }
             // A HEAD answer: the stored object's size and type, without its bytes

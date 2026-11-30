@@ -14,7 +14,9 @@
 package io.ikanos.engine.aggregates;
 
 import java.net.URI;
+import java.net.InetAddress;
 import java.net.URISyntaxException;
+import java.net.UnknownHostException;
 import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
@@ -29,16 +31,18 @@ import java.util.LinkedHashMap;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
-import java.util.logging.Level;
+import java.util.function.Predicate;
 import org.restlet.Context;
 import io.ikanos.engine.consumes.ConsumedResult;
 import io.ikanos.engine.exposes.CallerClaims;
 import io.ikanos.engine.util.Converter;
 import io.ikanos.engine.util.FileInputs;
+import io.ikanos.engine.util.FileSignatures;
 import io.ikanos.engine.util.OperationStepExecutor;
 import io.ikanos.spec.InputParameterSpec;
 import io.ikanos.spec.aggregates.FlowUploadSpec;
 import io.ikanos.spec.aggregates.SemanticsSpec;
+import io.ikanos.spec.aggregates.UploadPeekSpec;
 import io.ikanos.spec.aggregates.UploadPresignSpec;
 import io.ikanos.spec.aggregates.UploadStepSpec;
 import io.ikanos.spec.aggregates.UploadVerifySpec;
@@ -93,6 +97,10 @@ public final class FlowUpload {
     private final String flowRef;
     private final SemanticsSpec semantics;
     private volatile HttpClient http;
+    private volatile Predicate<URI> transferAllowed = uri -> false;
+
+    /** How many leading bytes the peek call reads to check a file's type. */
+    static final int PEEK_BYTES = 8192;
 
     FlowUpload(FlowUploadSpec spec, OperationStepExecutor stepExecutor, String namespace,
             String flowRef, SemanticsSpec semantics) {
@@ -104,11 +112,21 @@ public final class FlowUpload {
     }
 
     /**
+     * Lets an operator allow the engine's own transfer of an inline file to the addresses of
+     * {@code allowed}, such as the origins of {@code files.allowedOrigins}: those may be
+     * {@code http} and need not be globally reachable. Every other target must be {@code https}
+     * and resolve only to globally reachable addresses.
+     */
+    public void allowTransferTo(Predicate<URI> allowed) {
+        this.transferAllowed = allowed != null ? allowed : uri -> false;
+    }
+
+    /**
      * An upload target.
      *
      * @param url the absolute URL the client sends the bytes to, with {@code PUT}
      * @param headers the headers the client sends with them
-     * @param expiresAt when the URL expires, or {@code null} when the upstream does not say
+     * @param expiresAt when the URL expires
      */
     public record Target(String url, Map<String, String> headers, Instant expiresAt) {
     }
@@ -183,6 +201,49 @@ public final class FlowUpload {
                 result.release();
             }
         }
+        if (!input.getAccept().isEmpty()) {
+            peek(arguments, input, file);
+        }
+    }
+
+    /**
+     * Reads the leading bytes of the stored object through the verify's {@code peek} call and
+     * checks them against what the input's {@code accept} allows, not against the type the client
+     * declared.
+     *
+     * @throws FileInputs.InvalidFileException when the bytes cannot be read, or do not fit
+     */
+    void peek(Map<String, Object> arguments, InputParameterSpec input, Map<String, Object> file)
+            throws Exception {
+        UploadPeekSpec peek = spec.getVerify().getPeek();
+        if (peek == null) {
+            throw refused(input.getName(),
+                    "cannot be checked: its flow has no upload.verify.peek");
+        }
+        ConsumedResult result = run(peek, arguments, input.getName(), file, "peek");
+        try {
+            if (result == null || !result.isSuccessful()) {
+                throw refused(input.getName(), "could not be read back from storage");
+            }
+            byte[] bytes;
+            try {
+                bytes = result.bytes(PEEK_BYTES);
+            } catch (OperationStepExecutor.BinarySizeExceededException e) {
+                Context.getCurrentLogger().warning("Upload peek of flow '" + flowRef
+                        + "' returned more than " + PEEK_BYTES + " bytes: it must be a ranged GET");
+                throw refused(input.getName(), "could not be read back from storage");
+            }
+            Object declared = file.get("mimeType");
+            if (FileSignatures.checkAccepted(input.getAccept(),
+                    declared instanceof String type ? type : null,
+                    bytes != null ? bytes : new byte[0]) == FileSignatures.Verdict.MISMATCH) {
+                throw refused(input.getName(), "does not look like a type it accepts");
+            }
+        } finally {
+            if (result != null) {
+                result.release();
+            }
+        }
     }
 
     /**
@@ -233,6 +294,7 @@ public final class FlowUpload {
 
     /** Sends {@code bytes} to {@code target} with {@code PUT}, as a client would. */
     void transfer(String input, Target target, byte[] bytes) throws Exception {
+        checkTransferAddress(input, URI.create(target.url()));
         HttpRequest.Builder request = HttpRequest.newBuilder(URI.create(target.url()))
                 .timeout(TRANSFER_TIMEOUT)
                 .PUT(HttpRequest.BodyPublishers.ofByteArray(bytes));
@@ -244,6 +306,67 @@ public final class FlowUpload {
                     + "' was answered with status " + response.statusCode());
             throw refused(input, "could not be stored");
         }
+    }
+
+    /**
+     * Refuses a target the engine itself would reach: unless an operator allowlist permits its
+     * origin, it must be {@code https} and every address its host resolves to globally reachable
+     * (the draft: a client must not connect to an address the IANA special-purpose registries
+     * mark as not globally reachable).
+     */
+    void checkTransferAddress(String input, URI uri) {
+        if (transferAllowed.test(uri)) {
+            return;
+        }
+        boolean allowed = "https".equalsIgnoreCase(uri.getScheme());
+        try {
+            if (allowed) {
+                for (InetAddress address : InetAddress.getAllByName(uri.getHost())) {
+                    if (!isGloballyReachable(address)) {
+                        allowed = false;
+                        break;
+                    }
+                }
+            }
+        } catch (UnknownHostException e) {
+            allowed = false;
+        }
+        if (!allowed) {
+            Context.getCurrentLogger().warning("Upload target of flow '" + flowRef
+                    + "' is not an https address that is globally reachable, and no operator "
+                    + "allowlist names it: not sending the file");
+            throw refused(input, "could not be stored");
+        }
+    }
+
+    /**
+     * Whether {@code address} is globally reachable: not unspecified, loopback, link-local,
+     * private, multicast, nor in the IANA special-purpose ranges that are not global.
+     */
+    static boolean isGloballyReachable(InetAddress address) {
+        if (address.isAnyLocalAddress() || address.isLoopbackAddress()
+                || address.isLinkLocalAddress() || address.isSiteLocalAddress()
+                || address.isMulticastAddress()) {
+            return false;
+        }
+        byte[] b = address.getAddress();
+        if (b.length == 4) {
+            int a = b[0] & 0xFF;
+            int c = b[1] & 0xFF;
+            int d = b[2] & 0xFF;
+            return !(a == 0 || (a == 100 && (c & 0xC0) == 64) || (a == 192 && c == 0 && d == 0)
+                    || (a == 192 && c == 0 && d == 2) || (a == 198 && (c & 0xFE) == 18)
+                    || (a == 198 && c == 51 && d == 100) || (a == 203 && c == 0 && d == 113)
+                    || a >= 240);
+        }
+        int first = b[0] & 0xFF;
+        int second = b[1] & 0xFF;
+        boolean uniqueLocal = (first & 0xFE) == 0xFC;
+        boolean documentation = first == 0x20 && second == 0x01 && b[2] == 0x0D
+                && (b[3] & 0xFF) == 0xB8;
+        boolean nat64 = first == 0x00 && second == 0x64 && (b[2] & 0xFF) == 0xFF
+                && (b[3] & 0xFF) == 0x9B;
+        return !(uniqueLocal || documentation || nat64);
     }
 
     private HttpClient client() {
@@ -318,20 +441,23 @@ public final class FlowUpload {
             }
         }
         Instant expiresAt = null;
-        if (presign.getExpiresAt() != null) {
-            String text = text(Converter.jsonPathExtract(document, presign.getExpiresAt()));
-            if (text != null) {
-                try {
-                    expiresAt = OffsetDateTime.parse(text).toInstant();
-                } catch (DateTimeParseException e) {
-                    Context.getCurrentLogger().log(Level.FINE,
-                            "Upload presign answer has an expiresAt that is not a timestamp", e);
-                }
+        String expiry = presign.getExpiresAt() != null
+                ? text(Converter.jsonPathExtract(document, presign.getExpiresAt())) : null;
+        if (expiry != null) {
+            try {
+                expiresAt = OffsetDateTime.parse(expiry).toInstant();
+            } catch (DateTimeParseException e) {
+                expiresAt = null;
             }
         }
-        if (expiresAt != null && expiresAt.isAfter(notAfter)) {
+        if (expiresAt == null) {
             // The draft: a target must not stay valid after the requestState it was issued
-            // under expires, and a presigned URL cannot be revoked
+            // under expires, which cannot be checked without a timestamp
+            Context.getCurrentLogger().warning("Upload presign answer has no expiresAt that is "
+                    + "an ISO 8601 timestamp with an offset");
+            throw refused(input, "could not be given an upload target with an expiry");
+        }
+        if (expiresAt.isAfter(notAfter)) {
             Context.getCurrentLogger().warning("Upload presign answer expires after the "
                     + "requestState; ask for a shorter expiry, such as {{<input>."
                     + UPLOAD_EXPIRES_IN + "}} seconds");

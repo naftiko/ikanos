@@ -48,6 +48,18 @@ public class McpRequestStateTest {
     }
 
     @Test
+    void digestShouldNotDependOnTheSpellingOfANumber() throws Exception {
+        String integer = McpRequestState.digest("tools/call", "scan",
+                JSON.readTree("{\"size\": 41204133, \"ratio\": 2.50, \"n\": 100}"));
+        String respelled = McpRequestState.digest("tools/call", "scan",
+                JSON.readTree("{\"n\": 1e2, \"ratio\": 2.5, \"size\": 41204133.0}"));
+
+        assertEquals(integer, respelled);
+        assertNotEquals(integer, McpRequestState.digest("tools/call", "scan",
+                JSON.readTree("{\"size\": 41204134, \"ratio\": 2.5, \"n\": 100}")));
+    }
+
+    @Test
     void openShouldReturnTheSealedAnswersAndPendingKeys() throws Exception {
         McpRequestState state = new McpRequestState(key(), Clock.fixed(NOW, ZoneOffset.UTC));
         String token = state.seal("agent-7", "digest", answers(), List.of("steps/approve"));

@@ -30,6 +30,22 @@ public class UploadVerifySpec extends UploadStepSpec {
     @JsonInclude(JsonInclude.Include.NON_NULL)
     private volatile String mimeType;
 
+    @JsonInclude(JsonInclude.Include.NON_NULL)
+    private volatile UploadPeekSpec peek;
+
+    /**
+     * @return the call that reads the leading bytes of the stored object, with a ranged
+     *         {@code GET}, so that Ikanos can check them against the input's {@code accept}; or
+     *         {@code null}
+     */
+    public UploadPeekSpec getPeek() {
+        return peek;
+    }
+
+    public void setPeek(UploadPeekSpec peek) {
+        this.peek = peek;
+    }
+
     /** @return the JsonPath of the stored size, or {@code null} for {@code Content-Length} */
     public String getSize() {
         return size;

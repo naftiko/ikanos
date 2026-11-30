@@ -143,6 +143,7 @@ class FlowUploadSpecTest {
         List<Error> errors = validate("""
                 presign:
                   call: "storage.create-upload-url"
+                  expiresAt: "$.expiresAt"
                 verify:
                   call: "storage.head-object"
                 """);
@@ -150,10 +151,52 @@ class FlowUploadSpecTest {
     }
 
     @Test
+    void schemaShouldRejectAPresignWithoutExpiresAt() throws Exception {
+        assertFalse(validate("""
+                presign:
+                  call: "storage.create-upload-url"
+                verify:
+                  call: "storage.head-object"
+                """).isEmpty());
+    }
+
+    @Test
+    void schemaShouldAcceptAPeekCallInVerify() throws Exception {
+        List<Error> errors = validate("""
+                presign:
+                  call: "storage.create-upload-url"
+                  expiresAt: "$.expiresAt"
+                verify:
+                  call: "storage.head-object"
+                  peek:
+                    call: "storage.peek-object"
+                    with:
+                      Range: "bytes=0-8191"
+                """);
+        assertTrue(errors.isEmpty(), "Expected no errors, got: " + errors);
+    }
+
+    @Test
+    void specShouldReadThePeekCall() throws Exception {
+        FlowUploadSpec upload = flow("""
+                presign:
+                  call: "storage.create-upload-url"
+                  expiresAt: "$.expiresAt"
+                verify:
+                  call: "storage.head-object"
+                  peek:
+                    call: "storage.peek-object"
+                """).getUpload();
+
+        assertEquals("storage.peek-object", upload.getVerify().getPeek().getCall());
+    }
+
+    @Test
     void schemaShouldRejectAnUploadWithoutVerify() throws Exception {
         assertFalse(validate("""
                 presign:
                   call: "storage.create-upload-url"
+                  expiresAt: "$.expiresAt"
                 """).isEmpty());
     }
 
@@ -162,6 +205,7 @@ class FlowUploadSpecTest {
         assertFalse(validate("""
                 presign:
                   url: "$.url"
+                  expiresAt: "$.expiresAt"
                 verify:
                   call: "storage.head-object"
                 """).isEmpty());
@@ -172,6 +216,7 @@ class FlowUploadSpecTest {
         assertFalse(validate("""
                 presign:
                   call: "storage.create-upload-url"
+                  expiresAt: "$.expiresAt"
                   method: "POST"
                 verify:
                   call: "storage.head-object"
@@ -197,6 +242,7 @@ class FlowUploadSpecTest {
         UploadPresignSpec presign = flow("""
                 presign:
                   call: "storage.create-upload-url"
+                  expiresAt: "$.expiresAt"
                 verify:
                   call: "storage.head-object"
                 """).getUpload().getPresign();
