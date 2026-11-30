@@ -81,6 +81,11 @@ class SqlDiscoveryTest {
 
     private SqlClientSpec spec(String jdbcUrl, String discovery, String procedures)
             throws Exception {
+        return spec(jdbcUrl, discovery, procedures, 250);
+    }
+
+    private SqlClientSpec spec(String jdbcUrl, String discovery, String procedures,
+            int connectionTimeoutMs) throws Exception {
         return (SqlClientSpec) YAML.readValue("""
                 type: sql
                 namespace: erp
@@ -90,10 +95,11 @@ class SqlDiscoveryTest {
                   username: SA
                   password: ""
                 pool:
-                  connectionTimeoutMs: 250
+                  connectionTimeoutMs: %d
                 procedures:
                 %s
-                """.formatted(discovery, jdbcUrl, procedures.indent(2)), ClientSpec.class);
+                """.formatted(discovery, jdbcUrl, connectionTimeoutMs, procedures.indent(2)),
+                ClientSpec.class);
     }
 
     private static final String VALID = """
@@ -162,10 +168,18 @@ class SqlDiscoveryTest {
 
     @Test
     void startShouldNotWaitForAConnectionWhenDiscoveryIsOff() throws Exception {
+        // A pool that waited for a connection would hold start() for the whole timeout
+        int connectionTimeoutMs = 30_000;
         adapter = new SqlClientAdapter(null, spec("jdbc:hsqldb:hsql://127.0.0.1:1/none", "off",
-                VALID));
+                VALID, connectionTimeoutMs));
 
-        assertDoesNotThrow(adapter::start);
+        long begin = System.nanoTime();
+        adapter.start();
+        long elapsedMs = (System.nanoTime() - begin) / 1_000_000;
+
+        assertTrue(elapsedMs < connectionTimeoutMs / 3,
+                "start() took " + elapsedMs + " ms against a " + connectionTimeoutMs
+                        + " ms connection timeout");
     }
 
     @Test
@@ -187,9 +201,14 @@ class SqlDiscoveryTest {
 
     @Test
     void discoveryShouldDefaultToVerify() throws Exception {
-        SqlClientSpec spec = spec(url, "verify", VALID);
-        spec.setDiscovery(null);
+        SqlClientSpec spec = (SqlClientSpec) YAML.readValue("""
+                type: sql
+                namespace: erp
+                connection: { url: "jdbc:hsqldb:mem:x" }
+                procedures: {}
+                """, ClientSpec.class);
 
+        assertEquals("verify", spec.getDiscovery());
         assertTrue(spec.isDiscoveryVerify());
     }
 

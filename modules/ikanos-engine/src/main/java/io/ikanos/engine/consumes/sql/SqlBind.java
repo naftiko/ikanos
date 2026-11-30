@@ -142,7 +142,7 @@ record SqlBind(Object value, Integer jdbcType, int position) {
         }
     }
 
-    private static Object unwrap(Object raw) {
+    static Object unwrap(Object raw) {
         if (raw instanceof JsonNode node) {
             if (node.isNull() || node.isMissingNode()) {
                 return null;
@@ -161,7 +161,7 @@ record SqlBind(Object value, Integer jdbcType, int position) {
         return raw;
     }
 
-    private static Object convert(Object value, JDBCType target) {
+    static Object convert(Object value, JDBCType target) {
         String text = value instanceof String s ? s.trim() : null;
         return switch (target) {
             case TINYINT, SMALLINT, INTEGER, BIGINT -> text != null ? Long.valueOf(text)
@@ -197,7 +197,7 @@ record SqlBind(Object value, Integer jdbcType, int position) {
     }
 
     /** A timestamp with an offset ({@code …Z}) is converted to UTC; one without is taken as is. */
-    private static LocalDateTime parseTimestamp(String text) {
+    static LocalDateTime parseTimestamp(String text) {
         try {
             return LocalDateTime.parse(text);
         } catch (DateTimeParseException withOffset) {
@@ -207,7 +207,7 @@ record SqlBind(Object value, Integer jdbcType, int position) {
     }
 
     /** A timestamp without an offset is taken as UTC. */
-    private static OffsetDateTime parseOffsetTimestamp(String text) {
+    static OffsetDateTime parseOffsetTimestamp(String text) {
         try {
             return OffsetDateTime.parse(text);
         } catch (DateTimeParseException withoutOffset) {

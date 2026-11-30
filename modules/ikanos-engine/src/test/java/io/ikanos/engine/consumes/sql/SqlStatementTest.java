@@ -212,6 +212,50 @@ class SqlStatementTest {
     }
 
     @Test
+    void endOfQuotedShouldReturnTheIndexPastTheClosingQuoteAndSkipDoubledQuotes() {
+        assertEquals(5, SqlStatement.endOfQuoted("'abc' x", 0, '\'', false, false));
+        assertEquals(6, SqlStatement.endOfQuoted("'a''b' x", 0, '\'', false, false));
+        // a backslash escapes the quote only where the dialect says so
+        assertEquals(6, SqlStatement.endOfQuoted("'a\\'b' x", 0, '\'', true, false));
+        assertEquals(4, SqlStatement.endOfQuoted("'a\\' x", 0, '\'', false, false));
+    }
+
+    @Test
+    void endOfQuotedShouldNameWhatIsUnterminated() {
+        IllegalArgumentException literal = assertThrows(IllegalArgumentException.class,
+                () -> SqlStatement.endOfQuoted("'abc", 0, '\'', false, false));
+        IllegalArgumentException identifier = assertThrows(IllegalArgumentException.class,
+                () -> SqlStatement.endOfQuoted("\"abc", 0, '"', false, false));
+
+        assertTrue(literal.getMessage().contains("unterminated string literal"),
+                literal.getMessage());
+        assertTrue(identifier.getMessage().contains("unterminated quoted identifier"),
+                identifier.getMessage());
+    }
+
+    @Test
+    void dollarTagShouldReadAnOpeningTagButNotAParameterOrAnIdentifier() {
+        assertEquals("$$", SqlStatement.dollarTag("select $$x$$", 7));
+        assertEquals("$tag$", SqlStatement.dollarTag("select $tag$x$tag$", 7));
+        assertNull(SqlStatement.dollarTag("select $1", 7));
+        assertNull(SqlStatement.dollarTag("select a$b$ from t", 8));
+        assertNull(SqlStatement.dollarTag("select $tag from t", 7));
+    }
+
+    @Test
+    void startsCommentShouldReadLineAndBlockCommentsPerDialect() {
+        assertTrue(SqlStatement.startsComment("a -- b", 2, false));
+        assertTrue(SqlStatement.startsComment("a /* b */", 2, false));
+        assertFalse(SqlStatement.startsComment("a - b", 2, false));
+        assertTrue(SqlStatement.startsLineComment("a # b", 2, true));
+        assertFalse(SqlStatement.startsLineComment("a # b", 2, false));
+        // MySQL reads -- as a comment only before a space or control character
+        assertFalse(SqlStatement.startsLineComment("a --b", 2, true));
+        assertTrue(SqlStatement.startsLineComment("a --b", 2, false));
+        assertTrue(SqlStatement.startsLineComment("a -- b", 2, true));
+    }
+
+    @Test
     void nonReadKeywordShouldBeNullForSelectWithAndValues() {
         assertNull(SqlStatement.parse("select 1").nonReadKeyword());
         assertNull(SqlStatement.parse("WITH x AS (select 1) select * from x").nonReadKeyword());
@@ -252,17 +296,22 @@ class SqlStatementTest {
 
     @Test
     void writeOperationShouldRefuseTwoWrites() {
-        assertThrows(IllegalArgumentException.class, () -> SqlStatement
+        IllegalArgumentException e = assertThrows(IllegalArgumentException.class, () -> SqlStatement
                 .parse("with d as (delete from t where id = {{id}}) insert into log values (1)")
                 .writeOperation());
+
+        assertTrue(e.getMessage().contains("DELETE inside a WITH or a subquery"), e.getMessage());
     }
 
     @Test
     void writeOperationShouldRefuseADeleteAfterAQuotedIdentifierThatFollowsFor() {
         // NEXT VALUE FOR [seq]: FOR is not directly before DELETE, which starts a second statement
-        assertThrows(IllegalArgumentException.class, () -> SqlStatement.parse(
+        IllegalArgumentException e = assertThrows(IllegalArgumentException.class,
+                () -> SqlStatement.parse(
                 "INSERT INTO audit (seqno) VALUES (NEXT VALUE FOR [seq]) DELETE FROM orders",
                 SqlStatement.Dialect.SQLSERVER).writeOperation());
+
+        assertTrue(e.getMessage().contains("it also runs DELETE"), e.getMessage());
     }
 
     @Test
@@ -295,8 +344,10 @@ class SqlStatementTest {
 
     @Test
     void writeOperationShouldRefuseAWithThatOnlyReads() {
-        assertThrows(IllegalArgumentException.class,
+        IllegalArgumentException e = assertThrows(IllegalArgumentException.class,
                 () -> SqlStatement.parse("with x as (select 1) select * from x").writeOperation());
+
+        assertTrue(e.getMessage().contains("this WITH only reads"), e.getMessage());
     }
 
     @Test
@@ -305,7 +356,7 @@ class SqlStatementTest {
                 () -> SqlStatement.parse("update t set n = (select max(n) from s where s.id = 1)")
                         .writeOperation());
 
-        assertTrue(e.getMessage().contains("without WHERE"), e.getMessage());
+        assertTrue(e.getMessage().contains("UPDATE without WHERE"), e.getMessage());
     }
 
     @Test
@@ -619,9 +670,12 @@ class SqlStatementTest {
                 "insert into t (a) values (1) select a into c from t",
                 "insert into t select 1 select a into c from t",
                 "delete from t where id = 1 select * from t")) {
-            assertThrows(IllegalArgumentException.class,
+            IllegalArgumentException e = assertThrows(IllegalArgumentException.class,
                     () -> SqlStatement.parse(sql, SqlStatement.Dialect.SQLSERVER)
                             .writeOperation(), sql);
+
+            assertTrue(e.getMessage().contains("on SQL Server it also runs a SELECT"),
+                    sql + ": " + e.getMessage());
         }
     }
 
@@ -704,13 +758,18 @@ class SqlStatementTest {
     @Test
     void parseShouldRefuseALexerAmbiguityInAWriteAsInARead() {
         // a backslash before a quote, which NO_BACKSLASH_ESCAPES reads as the end of the text
-        assertThrows(IllegalArgumentException.class, () -> SqlStatement.parse(
-                "update t set a = 'x\\' where id = 1", SqlStatement.Dialect.MYSQL));
+        IllegalArgumentException escaped = assertThrows(IllegalArgumentException.class,
+                () -> SqlStatement.parse("update t set a = 'x\\' where id = 1",
+                        SqlStatement.Dialect.MYSQL));
+        assertTrue(escaped.getMessage().contains("escapes a quote with a backslash"),
+                escaped.getMessage());
         // a line comment ended by a carriage return alone
         for (SqlStatement.Dialect dialect
                 : List.of(SqlStatement.Dialect.MYSQL, SqlStatement.Dialect.SQLITE)) {
-            assertThrows(IllegalArgumentException.class, () -> SqlStatement.parse(
-                    "delete from t where id = 1 -- c\r and 1 = 1", dialect), dialect.name());
+            IllegalArgumentException cr = assertThrows(IllegalArgumentException.class,
+                    () -> SqlStatement.parse("delete from t where id = 1 -- c\r and 1 = 1",
+                            dialect), dialect.name());
+            assertTrue(cr.getMessage().contains("carriage return alone"), cr.getMessage());
         }
         // MySQL starts a comment at -- and a control character: the rest is no clause
         IllegalArgumentException e = assertThrows(IllegalArgumentException.class,
@@ -767,10 +826,12 @@ class SqlStatementTest {
                         + " delete from orders", SqlStatement.Dialect.SQLSERVER)
                         .writeOperation());
 
-        assertTrue(e.getMessage().contains("DELETE"), e.getMessage());
-        assertThrows(IllegalArgumentException.class, () -> SqlStatement.parse(
+        assertTrue(e.getMessage().contains("also runs DELETE"), e.getMessage());
+        IllegalArgumentException second = assertThrows(IllegalArgumentException.class,
+                () -> SqlStatement.parse(
                 "insert into t (a) select do from s where id = 1 do delete from t",
                 SqlStatement.Dialect.SQLSERVER).writeOperation());
+        assertTrue(second.getMessage().contains("also runs DELETE"), second.getMessage());
         assertEquals("INSERT", SqlStatement.parse("insert into t (id, n) values ({{id}}, 1)"
                 + " on conflict (id) do update set n = t.n + 1",
                 SqlStatement.Dialect.POSTGRESQL).writeOperation());
@@ -807,7 +868,7 @@ class SqlStatementTest {
                     () -> SqlStatement.parse(sql, SqlStatement.Dialect.SQLSERVER)
                             .writeOperation(), sql);
 
-            assertTrue(e.getMessage().contains("without WHERE"), e.getMessage());
+            assertTrue(e.getMessage().contains("DELETE without WHERE"), e.getMessage());
         }
         assertEquals("DELETE", SqlStatement.parse("delete t from orders t join stale s"
                 + " on t.id = s.id where s.flag = 1", SqlStatement.Dialect.SQLSERVER)

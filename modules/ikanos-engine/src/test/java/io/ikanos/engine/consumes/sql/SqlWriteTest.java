@@ -19,10 +19,14 @@ import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
+import java.lang.reflect.InvocationTargetException;
+import java.lang.reflect.Proxy;
 import java.sql.Connection;
 import java.sql.DriverManager;
 import java.sql.ResultSet;
+import java.sql.SQLException;
 import java.sql.Statement;
+import java.util.List;
 import java.util.Map;
 import java.util.UUID;
 import org.junit.jupiter.api.AfterEach;
@@ -211,6 +215,7 @@ class SqlWriteTest {
                         """)));
 
         assertTrue(e.getMessage().contains("readOnly: false"), e.getMessage());
+        assertTrue(e.getMessage().contains("UPDATE"), e.getMessage());
     }
 
     @Test
@@ -223,17 +228,20 @@ class SqlWriteTest {
                           statement: update orders set status = 'SHIPPED'
                         """)));
 
-        assertTrue(e.getMessage().contains("without WHERE"), e.getMessage());
+        assertTrue(e.getMessage().contains("UPDATE without WHERE"), e.getMessage());
     }
 
     @Test
     void constructorShouldRefuseADeleteWithoutWhere() throws Exception {
-        assertThrows(IllegalArgumentException.class, () -> new SqlClientAdapter(null, spec("""
-                wipe:
-                  description: Deletes every row.
-                  readOnly: false
-                  statement: delete from orders
-                """)));
+        IllegalArgumentException e = assertThrows(IllegalArgumentException.class,
+                () -> new SqlClientAdapter(null, spec("""
+                        wipe:
+                          description: Deletes every row.
+                          readOnly: false
+                          statement: delete from orders
+                        """)));
+
+        assertTrue(e.getMessage().contains("DELETE without WHERE"), e.getMessage());
     }
 
     @Test
@@ -246,17 +254,20 @@ class SqlWriteTest {
                           statement: drop table orders
                         """)));
 
-        assertTrue(e.getMessage().contains("DROP"), e.getMessage());
+        assertTrue(e.getMessage().contains("it starts with DROP"), e.getMessage());
     }
 
     @Test
     void constructorShouldRefuseTruncate() throws Exception {
-        assertThrows(IllegalArgumentException.class, () -> new SqlClientAdapter(null, spec("""
-                truncate:
-                  description: Empties the table.
-                  readOnly: false
-                  statement: truncate table orders
-                """)));
+        IllegalArgumentException e = assertThrows(IllegalArgumentException.class,
+                () -> new SqlClientAdapter(null, spec("""
+                        truncate:
+                          description: Empties the table.
+                          readOnly: false
+                          statement: truncate table orders
+                        """)));
+
+        assertTrue(e.getMessage().contains("it starts with TRUNCATE"), e.getMessage());
     }
 
     @Test
@@ -286,7 +297,8 @@ class SqlWriteTest {
                           statement: select id from orders
                         """)));
 
-        assertFalse(e.getMessage().isBlank());
+        assertTrue(e.getMessage().contains("maxAffectedRows, which only applies with readOnly: false"),
+                e.getMessage());
     }
 
     @Test
@@ -448,6 +460,44 @@ class SqlWriteTest {
         assertFalse(result.isSuccessful());
         org.mockito.Mockito.verify(pool).evictConnection(connection);
         org.mockito.Mockito.verify(connection, org.mockito.Mockito.never()).commit();
+    }
+
+    @Test
+    void executeWriteShouldKeepTheResultAndEvictTheConnectionWhenRollbackFails() throws Exception {
+        SqlClientSpec spec = spec("""
+                create-order:
+                  description: Creates an order whose id exists.
+                  readOnly: false
+                  statement: insert into orders (id, status) values (1, 'NEW')
+                """);
+        adapter = new SqlClientAdapter(null, spec);
+        Connection real = DriverManager.getConnection(url, "SA", "");
+        // A real connection, so the write really fails on the primary key, whose rollback fails
+        Connection connection = (Connection) Proxy.newProxyInstance(
+                SqlWriteTest.class.getClassLoader(), new Class<?>[] {Connection.class},
+                (proxy, method, args) -> {
+                    if (method.getName().equals("rollback")) {
+                        throw new SQLException("connection lost");
+                    }
+                    try {
+                        return method.invoke(real, args);
+                    } catch (InvocationTargetException e) {
+                        throw e.getCause();
+                    }
+                });
+        com.zaxxer.hikari.HikariDataSource pool =
+                org.mockito.Mockito.mock(com.zaxxer.hikari.HikariDataSource.class);
+        org.mockito.Mockito.when(pool.getConnection()).thenReturn(connection);
+
+        ConsumedResult result = adapter.executeWrite(pool,
+                SqlClientAdapter.buildProcedures(spec, SqlStatement.Dialect.STANDARD)
+                        .get("create-order"), List.of());
+
+        assertEquals(409, result.status(), "the failed rollback must not change the result");
+        assertEquals(Outcome.CLIENT_ERROR, result.outcome());
+        org.mockito.Mockito.verify(pool).evictConnection(connection);
+        assertEquals("PAID", status(1));
+        assertTrue(real.isClosed(), "the connection is still returned, not leaked");
     }
 
     @Test

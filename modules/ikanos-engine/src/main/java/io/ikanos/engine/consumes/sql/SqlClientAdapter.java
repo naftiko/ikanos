@@ -291,7 +291,7 @@ public class SqlClientAdapter extends ClientAdapter {
      * positions that are unique and contiguous from 1, where an {@code INOUT} parameter takes the
      * same position in {@code inputParameters} and {@code outParameters}.
      */
-    private static Procedure storedProcedure(SqlProcedureSpec procedure, String where) {
+    static Procedure storedProcedure(SqlProcedureSpec procedure, String where) {
         String name = procedure.getStoredProcedure().trim();
         if (!STORED_PROCEDURE_NAME.matcher(name).matches()) {
             throw new IllegalArgumentException(where
@@ -745,7 +745,7 @@ public class SqlClientAdapter extends ClientAdapter {
         return connection.prepareStatement(procedure.jdbcSql());
     }
 
-    private void registerOuts(CallableStatement call, Procedure procedure) throws SQLException {
+    void registerOuts(CallableStatement call, Procedure procedure) throws SQLException {
         String where = getNamespace() + "." + procedure.name();
         for (SqlOutParameterSpec out : procedure.outs()) {
             int type = registeredType(SqlBind.jdbcType(out.getSqlType(),
