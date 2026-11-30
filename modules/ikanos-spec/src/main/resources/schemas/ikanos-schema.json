@@ -4604,7 +4604,7 @@
           "type": "integer",
           "minimum": 0,
           "default": 60,
-          "description": "Seconds before expiry at which the token is renewed, capped at half the token's lifetime. `0` renews only when the API answers `401`."
+          "description": "Seconds before expiry at which the token is renewed, capped at half the token's lifetime. `0` renews only once the token has expired, or when the API answers `401`."
         },
         "propagation": {
           "type": "string",
