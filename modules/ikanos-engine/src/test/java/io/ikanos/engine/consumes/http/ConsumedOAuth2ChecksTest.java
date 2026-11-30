@@ -63,9 +63,20 @@ class ConsumedOAuth2ChecksTest {
     void unsupportedShouldLetAnMcpAdapterDiscoverItsTokenEndpointButNotAnHttpOne() {
         ConsumedOAuth2AuthenticationSpec discovered = valid();
         discovered.setTokenEndpoint(null);
+        discovered.setIssuer("https://idp.example.com");
 
         assertNull(ConsumedOAuth2Checks.unsupported(mcp(), discovered));
         assertTrue(ConsumedOAuth2Checks.unsupported(HTTP, discovered).contains("tokenEndpoint"));
+    }
+
+    @Test
+    void unsupportedShouldRequireAnIssuerWhenAnMcpAdapterDiscoversItsTokenEndpoint() {
+        ConsumedOAuth2AuthenticationSpec noIssuer = valid();
+        noIssuer.setTokenEndpoint(null);
+
+        String refusal = ConsumedOAuth2Checks.unsupported(mcp(), noIssuer);
+
+        assertTrue(refusal != null && refusal.contains("issuer"), refusal);
     }
 
     @Test

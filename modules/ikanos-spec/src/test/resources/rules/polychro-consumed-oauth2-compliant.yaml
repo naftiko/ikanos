@@ -108,6 +108,7 @@ capability:
       authentication:
         type: oauth2
         grant: clientCredentials
+        issuer: "https://idp.example.com"
         clientId: "{{BILLING_CLIENT_ID}}"
         privateKey: "{{BILLING_KEY_PEM}}"
         signingAlgorithm: ES256
@@ -142,6 +143,7 @@ capability:
       authentication:
         type: oauth2
         grant: clientCredentials
+        issuer: "https://idp.example.com"
         clientId: "{{ORDERS_CLIENT_ID}}"
         clientSecret: "{{ORDERS_CLIENT_SECRET}}"
         resource: "https://orders.example.com/mcp"

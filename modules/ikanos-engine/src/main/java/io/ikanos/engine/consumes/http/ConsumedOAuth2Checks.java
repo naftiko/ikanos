@@ -109,6 +109,12 @@ public final class ConsumedOAuth2Checks {
             // An MCP adapter finds it through the server's metadata (#1220)
             return "an oauth2 credential needs a tokenEndpoint";
         }
+        if (isBlank(oauth2.getTokenEndpoint()) && isBlank(oauth2.getIssuer())) {
+            // The credentials are bound to the authorization server that issued them: the
+            // server's own metadata does not get to choose which one receives them
+            return "an MCP adapter that discovers its token endpoint needs an issuer: the"
+                    + " authorization server its credentials belong to";
+        }
         if (!mcp && oauth2.getResource() != null) {
             return "resource is for consumes type mcp; send it through tokenRequestParameters";
         }

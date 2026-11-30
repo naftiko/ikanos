@@ -4660,7 +4660,12 @@
         "tokenEndpoint": {
           "type": "string",
           "pattern": "^(https?://.+|\\{\\{[A-Za-z0-9_.-]+\\}\\})$",
-          "description": "Token endpoint of the authorization server. HTTPS, or HTTP on a loopback address for tests. Placeholders are resolved from `binds`, never from call parameters. Required on `ConsumesHttp`. Optional on `ConsumesMcp`: when left out, the authorization server is found through the MCP server's Protected Resource Metadata (RFC 9728)."
+          "description": "Token endpoint of the authorization server. HTTPS, or HTTP on a loopback address for tests. Placeholders are resolved from `binds`, never from call parameters. Required on `ConsumesHttp`. Optional on `ConsumesMcp`: when left out, the token endpoint is found through the MCP server's Protected Resource Metadata (RFC 9728) and the authorization server's metadata, which must be served over HTTPS, and `issuer` is required. Declare `tokenEndpoint` for an authorization server on a loopback address (a gateway or a sidecar): it is not discovered."
+        },
+        "issuer": {
+          "type": "string",
+          "pattern": "^(https://.+|\\{\\{[A-Za-z0-9_.-]+\\}\\})$",
+          "description": "`ConsumesMcp` only: issuer of the authorization server the credentials of this adapter were issued by (RFC 8414). Required when `tokenEndpoint` is left out. Discovery takes this entry of the MCP server's `authorization_servers` and fails when the server does not list it or when the authorization server's own metadata names another `issuer`, so a restart, a reload or a changed Protected Resource Metadata never sends the same credentials to another authorization server. May be a `binds` reference."
         },
         "clientId": {
           "type": "string",
@@ -4675,7 +4680,7 @@
             "privateKeyJwt",
             "none"
           ],
-          "description": "How the client proves its identity at the token endpoint: `clientSecretBasic` (`clientSecret` in an HTTP Basic header), `clientSecretPost` (`clientSecret` in the request body), `privateKeyJwt` (a JWT signed with `privateKey`, RFC 7523) or `none` (only `client_id`, for a public client using the `refreshToken` grant: it takes no `clientSecret` or `privateKey`). `clientSecretBasic` and `clientSecretPost` need `clientSecret` and take no `privateKey`; `privateKeyJwt` needs `privateKey` and `signingAlgorithm` and takes no `clientSecret`. When left out: `clientSecretBasic` with a `clientSecret`, `privateKeyJwt` with a `privateKey`, and exactly one of the two is given."
+          "description": "How the client proves its identity at the token endpoint: `clientSecretBasic` (`clientSecret` in an HTTP Basic header), `clientSecretPost` (`clientSecret` in the request body), `privateKeyJwt` (a JWT signed with `privateKey`, RFC 7523) or `none` (only `client_id`, for a public client using the `refreshToken` grant: it takes no `clientSecret` or `privateKey`). `clientSecretBasic` and `clientSecretPost` need `clientSecret` and take no `privateKey`; `privateKeyJwt` needs `privateKey` and `signingAlgorithm` and takes no `clientSecret`. When left out: `clientSecretBasic` with a `clientSecret`, `privateKeyJwt` with a `privateKey`, and exactly one of the two is given. With discovery (`ConsumesMcp` without `tokenEndpoint`), a left-out method is the first of `privateKeyJwt` (with a `privateKey`), `clientSecretBasic` and `clientSecretPost` (with a `clientSecret`) that the authorization server lists, so `clientSecretPost` is possible; a declared method, and for `privateKeyJwt` the `signingAlgorithm`, must be listed by the server, or the token request fails."
         },
         "clientSecret": {
           "$ref": "#/$defs/SecretString",
@@ -4717,7 +4722,7 @@
           },
           "minItems": 1,
           "uniqueItems": true,
-          "description": "Scopes requested, sent space-separated in `scope`. On `ConsumesMcp`, when left out, the scopes the MCP server asks for are used."
+          "description": "Scopes requested, sent space-separated in `scope`. On `ConsumesMcp`, when left out and `tokenEndpoint` is also left out, the scopes of the MCP server's `Bearer` challenge are used, otherwise its `scopes_supported`. With a declared `tokenEndpoint`, nothing is discovered and no `scope` is sent."
         },
         "resource": {
           "type": "string",

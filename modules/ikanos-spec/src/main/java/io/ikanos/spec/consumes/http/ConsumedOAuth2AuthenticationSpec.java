@@ -70,6 +70,7 @@ public class ConsumedOAuth2AuthenticationSpec extends AuthenticationSpec {
 
     private final AtomicReference<String> grant = new AtomicReference<>();
     private final AtomicReference<String> tokenEndpoint = new AtomicReference<>();
+    private final AtomicReference<String> issuer = new AtomicReference<>();
     private final AtomicReference<String> clientId = new AtomicReference<>();
     private final AtomicReference<String> clientAuthentication = new AtomicReference<>();
     private final AtomicReference<String> clientSecret = new AtomicReference<>();
@@ -106,6 +107,19 @@ public class ConsumedOAuth2AuthenticationSpec extends AuthenticationSpec {
 
     public void setTokenEndpoint(String tokenEndpoint) {
         this.tokenEndpoint.set(tokenEndpoint);
+    }
+
+    /**
+     * @return the issuer of the authorization server the credentials belong to, or {@code null};
+     *         required on an MCP adapter that discovers its token endpoint
+     */
+    @JsonInclude(JsonInclude.Include.NON_NULL)
+    public String getIssuer() {
+        return issuer.get();
+    }
+
+    public void setIssuer(String issuer) {
+        this.issuer.set(issuer);
     }
 
     public String getClientId() {

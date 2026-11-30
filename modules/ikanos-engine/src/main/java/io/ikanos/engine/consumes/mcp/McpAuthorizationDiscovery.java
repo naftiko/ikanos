@@ -45,16 +45,20 @@ import tools.jackson.databind.JsonNode;
  * {@code scope} from the {@code Bearer} challenge;</li>
  * <li>fetch the Protected Resource Metadata (RFC 9728) there, otherwise at the well-known URI
  * with the endpoint's path, then at the root;</li>
- * <li>require its {@code resource} to be this server, and take its first authorization
- * server;</li>
+ * <li>require its {@code resource} to be this server, and take the authorization server whose
+ * issuer the adapter declares ({@code issuer}), which it must list;</li>
  * <li>fetch that server's metadata (RFC 8414, then OpenID Connect discovery, path-aware) and
  * require its {@code issuer} to match exactly;</li>
  * <li>take its {@code token_endpoint}.</li>
  * </ol>
  *
- * <p>Every URL fetched, and the token endpoint, must be {@code https://} or target the loopback
- * interface. Together with the {@code resource} and {@code issuer} checks, this keeps a server, or
- * anyone in between, from steering the client's credentials to another authorization server.</p>
+ * <p>Every URL fetched, and the token endpoint, must be {@code https://}: they come from the
+ * upstream, which must not be able to point the token request at a listener on the loopback
+ * interface of the pod. An authorization server on a loopback address (a gateway, a sidecar) is
+ * declared with {@code tokenEndpoint}, which is not discovered. Together with the declared
+ * {@code issuer} and the {@code resource} and {@code issuer} checks, this keeps a server, or anyone
+ * in between, from steering the client's credentials to another authorization server: they are
+ * only ever sent to the one the operator named.</p>
  */
 final class McpAuthorizationDiscovery implements TokenEndpointDiscovery {
 
@@ -63,15 +67,21 @@ final class McpAuthorizationDiscovery implements TokenEndpointDiscovery {
 
     private final Restlet client;
     private final String endpoint;
+    private final String declaredIssuer;
 
     /**
      * @param client   the adapter's client
      * @param endpoint the resolved MCP endpoint: the URL the metadata must describe (RFC 9728
      *                 §3.3), whatever {@code resource} the token requests carry
+     * @param issuer   the issuer of the authorization server the adapter's credentials belong to,
+     *                 as declared and resolved; discovery takes that entry of the server's
+     *                 {@code authorization_servers}, and no other (MCP authorization, "Authorization
+     *                 Server Binding")
      */
-    McpAuthorizationDiscovery(Restlet client, String endpoint) {
+    McpAuthorizationDiscovery(Restlet client, String endpoint, String issuer) {
         this.client = client;
         this.endpoint = endpoint;
+        this.declaredIssuer = issuer;
     }
 
     @Override
@@ -141,11 +151,18 @@ final class McpAuthorizationDiscovery implements TokenEndpointDiscovery {
 
     private String authorizationServer(JsonNode resourceMetadata) {
         List<String> servers = strings(resourceMetadata.get("authorization_servers"));
-        if (servers.isEmpty()) {
-            throw new DiscoveryException("the protected resource metadata of " + endpoint
-                    + " names no authorization server");
+        if (declaredIssuer == null || declaredIssuer.isBlank()) {
+            throw new DiscoveryException("the adapter declares no issuer: name the authorization"
+                    + " server its credentials belong to");
         }
-        return servers.get(0);
+        if (!servers.contains(declaredIssuer)) {
+            throw new DiscoveryException("the protected resource metadata of " + endpoint
+                    + " does not list authorization server " + declaredIssuer
+                    + (servers.isEmpty() ? ": it lists none"
+                            : ": it lists " + servers.size() + " other"
+                                    + (servers.size() == 1 ? "" : "s")));
+        }
+        return declaredIssuer;
     }
 
     private JsonNode authorizationServerMetadata(String issuer) {
@@ -215,9 +232,10 @@ final class McpAuthorizationDiscovery implements TokenEndpointDiscovery {
     }
 
     private static void requireSecure(String url, String what) {
-        if (!SecureUris.isHttpsOrLoopback(url)) {
-            throw new DiscoveryException(what + " must be https:// unless it targets localhost: "
-                    + url);
+        if (!SecureUris.isHttps(url)) {
+            throw new DiscoveryException(what + " must be https://, as the upstream chose it: "
+                    + url + ". An authorization server on a loopback address is declared with"
+                    + " tokenEndpoint");
         }
     }
 
