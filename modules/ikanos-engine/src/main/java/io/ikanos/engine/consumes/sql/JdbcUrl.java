@@ -150,7 +150,7 @@ final class JdbcUrl {
         };
     }
 
-    private static void refuseIfDenied(String namespace, String property, String where) {
+    static void refuseIfDenied(String namespace, String property, String where) {
         if (property != null
                 && DENIED_PROPERTIES.contains(property.trim().toLowerCase(Locale.ROOT))) {
             throw new IllegalArgumentException("consumes '" + namespace + "' " + where

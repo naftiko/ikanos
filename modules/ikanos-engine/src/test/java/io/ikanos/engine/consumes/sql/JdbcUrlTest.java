@@ -277,4 +277,20 @@ class JdbcUrlTest {
         assertEquals(null, split.user());
         assertEquals(null, split.password());
     }
+
+    @Test
+    void refuseIfDeniedShouldNameThePropertyAndIgnoreCaseAndPadding() {
+        IllegalArgumentException e = assertThrows(IllegalArgumentException.class,
+                () -> JdbcUrl.refuseIfDenied("erp", " SocketFactory ", "connection.properties"));
+
+        assertTrue(e.getMessage().contains("driver property 'SocketFactory'"), e.getMessage());
+        assertTrue(e.getMessage().contains("consumes 'erp' connection.properties"),
+                e.getMessage());
+    }
+
+    @Test
+    void refuseIfDeniedShouldLetAnOrdinaryOrAbsentPropertyThrough() {
+        JdbcUrl.refuseIfDenied("erp", "applicationName", "connection.properties");
+        JdbcUrl.refuseIfDenied("erp", null, "connection.properties");
+    }
 }

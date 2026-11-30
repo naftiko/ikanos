@@ -265,7 +265,7 @@ final class SqlRowDocument {
         }
     }
 
-    private static JsonNode outTemporal(CallableStatement call, int position, Class<?> type)
+    static JsonNode outTemporal(CallableStatement call, int position, Class<?> type)
             throws SQLException {
         Object value;
         try {
@@ -369,7 +369,7 @@ final class SqlRowDocument {
      * Read a date or time as its ISO-8601 text. Drivers that cannot return the {@code java.time}
      * type (SQLite stores dates as text) fall back to the driver's own text.
      */
-    private static JsonNode temporal(ResultSet rs, int c, Class<?> type) throws SQLException {
+    static JsonNode temporal(ResultSet rs, int c, Class<?> type) throws SQLException {
         Object value;
         try {
             value = rs.getObject(c, type);
@@ -410,7 +410,7 @@ final class SqlRowDocument {
         return lower.equals("json") || lower.equals("jsonb");
     }
 
-    private static JsonNode parseJson(String value, String label) {
+    static JsonNode parseJson(String value, String label) {
         try {
             return JSON.readTree(value);
         } catch (JacksonException e) {

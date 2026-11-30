@@ -775,7 +775,7 @@ final class SqlStatement {
         return sql.length();
     }
 
-    private static boolean startsComment(String sql, int i, boolean mysql) {
+    static boolean startsComment(String sql, int i, boolean mysql) {
         return startsLineComment(sql, i, mysql) || (i + 1 < sql.length()
                 && sql.charAt(i) == '/' && sql.charAt(i + 1) == '*');
     }
@@ -785,7 +785,7 @@ final class SqlStatement {
      * {@code --}, as its lexer reads it: an ASCII character up to the space, or DEL. Any other
      * character, a Unicode space included, makes {@code --} two minus signs there.
      */
-    private static boolean startsLineComment(String sql, int i, boolean mysql) {
+    static boolean startsLineComment(String sql, int i, boolean mysql) {
         if (mysql && sql.charAt(i) == '#') {
             return true;
         }
@@ -805,7 +805,7 @@ final class SqlStatement {
      *     {@code NO_BACKSLASH_ESCAPES}, so the two readings would split the statement differently
      * @return the index just past the closing quote
      */
-    private static int endOfQuoted(String sql, int start, char quote, boolean backslashEscapes,
+    static int endOfQuoted(String sql, int start, char quote, boolean backslashEscapes,
             boolean refuseEscapedQuote) {
         int i = start + 1;
         while (i < sql.length()) {
@@ -834,7 +834,7 @@ final class SqlStatement {
     }
 
     /** @return the opening {@code $tag$} at {@code i}, or {@code null} */
-    private static String dollarTag(String sql, int i) {
+    static String dollarTag(String sql, int i) {
         // $1 is a positional parameter and a$b an identifier, not a dollar quote
         if ((i > 0 && isWordChar(sql.charAt(i - 1)))
                 || (i + 1 < sql.length() && Character.isDigit(sql.charAt(i + 1)))) {
