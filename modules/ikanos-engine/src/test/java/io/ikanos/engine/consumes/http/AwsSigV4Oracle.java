@@ -34,9 +34,7 @@ import java.util.Set;
 import java.util.TreeMap;
 import javax.crypto.Mac;
 import javax.crypto.spec.SecretKeySpec;
-import org.restlet.Request;
 import org.restlet.data.Header;
-import org.restlet.data.Protocol;
 import org.restlet.data.Reference;
 import org.restlet.representation.Representation;
 import org.restlet.util.Series;
@@ -309,26 +307,6 @@ final class AwsSigV4Oracle {
                 + scope
                 + "\n"
                 + HEX.formatHex(sha256().digest(canonicalRequest.getBytes(StandardCharsets.UTF_8)));
-    }
-
-    /**
-     * Returns the Host header value of a request: its host, with its port when not the default.
-     *
-     * @param request The request.
-     * @return The Host header value, or null.
-     */
-    private static String getHost(Request request) {
-        Reference ref = request.getResourceRef();
-        String host = ref.getHostDomain();
-        if (host == null) {
-            return null;
-        }
-        int port = ref.getHostPort();
-        Protocol protocol = ref.getSchemeProtocol();
-        if (port != -1 && (protocol == null || port != protocol.getDefaultPort())) {
-            host = host + ':' + port;
-        }
-        return host;
     }
 
     /**
