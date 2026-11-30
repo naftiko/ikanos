@@ -110,13 +110,19 @@ final class GuardIdentifiers {
         }
     }
 
+    /** The functions that read a string whole, in either form: {@code s.contains(t)}. */
+    private static final Set<String> STRING_READERS =
+            Set.of("contains", "startsWith", "endsWith");
+    private static final String MATCHES = "matches";
+
     /** The comparisons, which walk their two list operands together, up to the shorter. */
     private static final Set<String> COMPARING = Set.of("_==_", "_!=_");
 
     /**
-     * The expressions whose list an operator walks in one step, by id: the list of an
-     * {@code in} and each operand of {@code +}, charged their length, and the two operands of
-     * {@code ==} or {@code !=}, charged the shorter length. Reading a field of a map, or iterating a list
+     * The expressions whose list or string an operator walks in one step, by id: the list of an
+     * {@code in} and each operand of {@code +}, charged their length, the two operands of
+     * {@code ==} or {@code !=}, charged the shorter length, and the string operands of
+     * {@code contains}, {@code startsWith}, {@code endsWith} and {@code matches}. Reading a field of a map, or iterating a list
      * in a macro, walks nothing more than what is counted already.
      */
     static Map<Long, Walked> walkedOperands(CelExpr expr) {
@@ -170,8 +176,10 @@ final class GuardIdentifiers {
      * How an operand's list is charged: alone, or as the left or right operand of the comparison
      * whose id is {@code comparison}.
      */
-    record Walked(long comparison, boolean left) {
-        static final Walked ALONE = new Walked(-1, false);
+    record Walked(long comparison, boolean left, boolean heavy) {
+        static final Walked ALONE = new Walked(-1, false, false);
+        /** A string a regular expression is matched against, which costs more to read. */
+        static final Walked HEAVY = new Walked(-1, false, true);
 
         boolean alone() {
             return comparison < 0;
@@ -187,9 +195,24 @@ final class GuardIdentifiers {
                         ids.put(call.args().get(1).id(), Walked.ALONE);
                     } else if ("_+_".equals(call.function())) {
                         call.args().forEach(arg -> ids.put(arg.id(), Walked.ALONE));
+                    } else if (MATCHES.equals(call.function())) {
+                        ids.put(call.args().get(0).id(), Walked.HEAVY);
+                        ids.put(call.args().get(1).id(), Walked.ALONE);
+                    } else if (STRING_READERS.contains(call.function())) {
+                        call.args().forEach(arg -> ids.put(arg.id(), Walked.ALONE));
                     } else if (COMPARING.contains(call.function())) {
-                        ids.put(call.args().get(0).id(), new Walked(expr.id(), true));
-                        ids.put(call.args().get(1).id(), new Walked(expr.id(), false));
+                        ids.put(call.args().get(0).id(), new Walked(expr.id(), true, false));
+                        ids.put(call.args().get(1).id(), new Walked(expr.id(), false, false));
+                    }
+                }
+                if (call.target().isPresent() && call.args().size() == 1) {
+                    // the member form: subject.contains(argument)
+                    if (MATCHES.equals(call.function())) {
+                        ids.put(call.target().get().id(), Walked.HEAVY);
+                        ids.put(call.args().get(0).id(), Walked.ALONE);
+                    } else if (STRING_READERS.contains(call.function())) {
+                        ids.put(call.target().get().id(), Walked.ALONE);
+                        ids.put(call.args().get(0).id(), Walked.ALONE);
                     }
                 }
                 call.target().ifPresent(target -> walkedOperands(target, ids));
