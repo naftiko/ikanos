@@ -26,6 +26,8 @@ import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
+import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.restlet.Request;
 import org.restlet.Response;
@@ -37,7 +39,15 @@ import org.restlet.data.Method;
 import org.restlet.data.Status;
 import org.restlet.representation.InputRepresentation;
 import org.restlet.representation.StringRepresentation;
+import io.ikanos.engine.observability.OtelTestFixtures;
+import io.ikanos.engine.observability.TelemetryBootstrap;
 import io.ikanos.spec.consumes.http.ConsumedOAuth2AuthenticationSpec;
+import io.opentelemetry.api.common.AttributeKey;
+import io.opentelemetry.sdk.OpenTelemetrySdk;
+import io.opentelemetry.sdk.metrics.data.LongPointData;
+import io.opentelemetry.sdk.metrics.data.MetricData;
+import io.opentelemetry.sdk.testing.exporter.InMemoryMetricReader;
+import io.opentelemetry.sdk.testing.exporter.InMemorySpanExporter;
 
 /**
  * Unit tests of {@link OAuth2Retry} (#1218): one renewal and one retry after a {@code 401}, with a
@@ -45,6 +55,8 @@ import io.ikanos.spec.consumes.http.ConsumedOAuth2AuthenticationSpec;
  */
 class OAuth2RetryTest {
 
+    private final InMemorySpanExporter spans = InMemorySpanExporter.create();
+    private final InMemoryMetricReader metrics = InMemoryMetricReader.create();
     private final AtomicInteger tokenRequests = new AtomicInteger();
     private volatile boolean tokenEndpointFails;
 
@@ -60,6 +72,34 @@ class OAuth2RetryTest {
                     + "\"expires_in\":3600}", MediaType.APPLICATION_JSON);
         }
     };
+
+    @BeforeEach
+    void setUp() {
+        TelemetryBootstrap.init(OpenTelemetrySdk.builder()
+                .setTracerProvider(OtelTestFixtures.tracerProvider(spans))
+                .setMeterProvider(OtelTestFixtures.meterProvider(metrics))
+                .build());
+    }
+
+    @AfterEach
+    void tearDown() {
+        TelemetryBootstrap.reset();
+        spans.reset();
+    }
+
+    /** The {@code ikanos.oauth2.token.retries_on_401} count for the {@code crm} namespace. */
+    private long retries() {
+        for (MetricData metric : metrics.collectAllMetrics()) {
+            if (metric.getName().equals("ikanos.oauth2.token.retries_on_401")) {
+                for (LongPointData point : metric.getLongSumData().getPoints()) {
+                    if ("crm".equals(point.getAttributes().get(AttributeKey.stringKey("namespace")))) {
+                        return point.getValue();
+                    }
+                }
+            }
+        }
+        return 0;
+    }
 
     private OAuth2TokenManager tokens() {
         ConsumedOAuth2AuthenticationSpec spec = new ConsumedOAuth2AuthenticationSpec();
@@ -115,6 +155,64 @@ class OAuth2RetryTest {
         assertEquals("ok", response.getEntity().getText());
         assertEquals(List.of("tok-1", "tok-2"), api.tokens);
         assertEquals(2, tokenRequests.get());
+    }
+
+    @Test
+    void aRetryShouldBeCountedWithTheNamespaceAndNothingElseShouldBe() {
+        // A 401 that is retried
+        OAuth2TokenManager tokens = tokens();
+        Request request = request(tokens);
+        OAuth2Retry.handle(new Api("tok-2"), request, new Response(request), tokens);
+        assertEquals(1, retries());
+
+        // A 403 is not retried, and nor is a body streamed from the caller
+        OAuth2TokenManager other = tokens();
+        Api forbidding = new Api("tok-2");
+        forbidding.refusal = Status.CLIENT_ERROR_FORBIDDEN;
+        Request forbidden = request(other);
+        OAuth2Retry.handle(forbidding, forbidden, new Response(forbidden), other);
+        Request streamed = request(other);
+        streamed.setEntity(new InputRepresentation(new ByteArrayInputStream(new byte[] {1}),
+                MediaType.APPLICATION_OCTET_STREAM));
+        OAuth2Retry.handle(new Api("tok-2"), streamed, new Response(streamed), other);
+        assertEquals(1, retries(), "Neither the 403 nor the streamed body counted");
+    }
+
+    @Test
+    void aRefusedTokenShouldBeRenewedAtMostOnceEveryFewSeconds() {
+        OAuth2TokenManager tokens = tokens();
+        Api api = new Api("never");
+
+        Request first = request(tokens);
+        assertEquals(Status.CLIENT_ERROR_UNAUTHORIZED,
+                OAuth2Retry.handle(api, first, new Response(first), tokens).getStatus());
+        assertEquals(2, tokenRequests.get(), "The first refusal renews the token");
+
+        // An upstream that refuses every token costs no more token requests for a while
+        for (int i = 0; i < 5; i++) {
+            Request again = request(tokens);
+            assertEquals(Status.CLIENT_ERROR_UNAUTHORIZED,
+                    OAuth2Retry.handle(api, again, new Response(again), tokens).getStatus());
+        }
+        assertEquals(2, tokenRequests.get(), "No renewal inside the interval");
+        assertEquals(1, retries());
+        assertEquals(List.of("tok-1", "tok-2", "tok-2", "tok-2", "tok-2", "tok-2", "tok-2"),
+                api.tokens, "The calls inside the interval are sent once");
+    }
+
+    @Test
+    void theFilterShouldFillTheResponseItWasGivenWithTheRetry() throws Exception {
+        OAuth2TokenManager tokens = tokens();
+        Api api = new Api("tok-2");
+        Request request = request(tokens);
+        Response response = new Response(request);
+
+        new OAuth2RetryFilter(api, tokens).handle(request, response);
+
+        assertEquals(Status.SUCCESS_OK, response.getStatus());
+        assertEquals("ok", response.getEntity().getText());
+        assertEquals(List.of("tok-1", "tok-2"), api.tokens);
+        assertEquals(1, retries());
     }
 
     @Test
