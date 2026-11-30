@@ -14,6 +14,7 @@
 package io.ikanos.engine.execution;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -261,6 +262,29 @@ public class ChoiceRunnerTest {
         Executions.runSteps(endWhenUnchanged(), new StepRun(Map.of("unchanged", false)), nodes);
 
         assertEquals(List.of("after"), nodes.invoked);
+    }
+
+    @Test
+    void aReplayShouldRestoreAJournaledEndOfTheFlow() {
+        // The journal holds what a crashed run recorded before it reached the steps after the
+        // choice: restoring it must end the run, or those steps would run on resume
+        JsonNode journaled = IkanosMappers.json().createObjectNode().put("path", "then")
+                .put(ChoiceRunner.ENDED, true);
+        StepRun run = new StepRun(Map.of());
+
+        ChoiceRunner.restore("route", journaled, run);
+
+        assertTrue(run.isEnded(), "a journaled end ends the replayed run");
+    }
+
+    @Test
+    void aReplayShouldNotEndTheRunWhenTheJournaledPathDidNotEnd() {
+        JsonNode journaled = IkanosMappers.json().createObjectNode().put("path", "then");
+        StepRun run = new StepRun(Map.of());
+
+        ChoiceRunner.restore("route", journaled, run);
+
+        assertFalse(run.isEnded());
     }
 
     @Test
