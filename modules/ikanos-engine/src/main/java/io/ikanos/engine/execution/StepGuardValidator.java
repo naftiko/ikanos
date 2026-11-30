@@ -113,7 +113,10 @@ public final class StepGuardValidator {
         return guards;
     }
 
-    /** The deepest nesting of tracks and sequences before a warning: memo decision, 3 levels. */
+    /**
+     * The deepest nesting of parallel steps before a warning: memo decision, 3 levels. Each
+     * parallel step is one level; a sequence track is the body of its track, not a level.
+     */
     static final int MAX_NESTING = 3;
 
     /** What a walk of the steps finds. */
@@ -182,7 +185,7 @@ public final class StepGuardValidator {
      * @param visible what its first step can read: inputs, {@code with} values, earlier steps
      * @param outcomes the earlier steps and tracks whose outcome it can read: only a call step
      *     or a track records one
-     * @param depth how many tracks and sequences hold this list
+     * @param depth how many parallel steps hold this list
      * @param siblings in a track, the names of the other tracks of its group; empty otherwise
      * @param inTrack whether the list is, or is inside, a track of a parallel step
      */
