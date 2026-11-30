@@ -101,6 +101,36 @@ class MultipartFormReaderTest {
     }
 
     @Test
+    void readShouldRefuseAnOverLongBoundaryBeforeReadingTheBody() {
+        String longBoundary = "-".repeat(MultipartFormReader.MAX_BOUNDARY_LENGTH + 1);
+        byte[] body = ("--" + longBoundary + "--
+").getBytes(StandardCharsets.UTF_8);
+
+        IllegalArgumentException refused = assertThrows(IllegalArgumentException.class,
+                () -> MultipartFormReader.read(entity(body, longBoundary), 1024));
+
+        assertTrue(refused.getMessage().contains("boundary"), refused.getMessage());
+    }
+
+    @Test
+    void readShouldAcceptABoundaryOfExactlyTheLongestLength() {
+        String longest = "-".repeat(MultipartFormReader.MAX_BOUNDARY_LENGTH);
+        byte[] body = ("--" + longest + "--
+").getBytes(StandardCharsets.UTF_8);
+
+        assertTrue(MultipartFormReader.read(entity(body, longest), 1024).isEmpty());
+    }
+
+    @Test
+    void isValidBoundaryShouldFollowTheRfc2046Characters() {
+        assertTrue(MultipartFormReader.isValidBoundary("gc0p4Jq0M2Yt08j34c0p'()+_,-./:=? x"));
+        assertFalse(MultipartFormReader.isValidBoundary("ends-with-space "));
+        assertFalse(MultipartFormReader.isValidBoundary("has\"quote"));
+        assertFalse(MultipartFormReader.isValidBoundary("semi;colon"));
+        assertFalse(MultipartFormReader.isValidBoundary("bür"));
+    }
+
+    @Test
     void readShouldRefuseABodyThatIsNotWellFormed() {
         byte[] truncated = ("--" + BOUNDARY + "\r\nContent-Disposition: form-data; name=\"a\"")
                 .getBytes(StandardCharsets.UTF_8);

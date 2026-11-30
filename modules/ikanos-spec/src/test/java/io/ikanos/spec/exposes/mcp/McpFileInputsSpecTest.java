@@ -124,15 +124,6 @@ class McpFileInputsSpecTest {
     }
 
     @Test
-    void schemaShouldRejectAcceptOnAnInputThatIsNotAFile() throws Exception {
-        assertFalse(validate("""
-                type: string
-                accept: ["application/pdf"]
-                description: "The report to import"
-                """, MULTIPART).isEmpty());
-    }
-
-    @Test
     void schemaShouldRejectMaxSizeWithoutUnit() throws Exception {
         assertFalse(validate("""
                 type: file

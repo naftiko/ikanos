@@ -146,6 +146,10 @@ public final class FileInputs {
         }
 
         Object rawData = file.get("data");
+        // The draft treats a null 'data' as undecodable inline data, not as an absent member
+        if (rawData == null && file.containsKey("data")) {
+            throw refused(input, "has a 'data' that is null, not a base64 string");
+        }
         if (rawData != null && !(rawData instanceof String)) {
             throw refused(input, "has a 'data' that is not a base64 string");
         }

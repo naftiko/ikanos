@@ -98,7 +98,11 @@ public class ToolsCallHandler extends McpCallHandler {
 
         if (context.mode() == ToolSearchMode.DEFERRED) {
             if (catalog.isSearchTool(toolName)) {
-                return new HandlerSuccessResult(searchTools(catalog, argumentsNode, context));
+                // Files extension (experimental): a tool that takes a file is found only by a
+                // request that declares the extension, as tools/list lists it
+                boolean files = RequestClientCapabilities.from(params).supportsFiles();
+                return new HandlerSuccessResult(
+                        searchTools(catalog, argumentsNode, context, files));
             }
             if (catalog.isCallTool(toolName)) {
                 return new HandlerSuccessResult(callTool(catalog, argumentsNode));
@@ -177,11 +181,20 @@ public class ToolsCallHandler extends McpCallHandler {
      */
     ObjectNode searchTools(ToolSearchCatalog catalog, JsonNode arguments,
             McpRequestContext context) {
+        return searchTools(catalog, arguments, context, true);
+    }
+
+    /**
+     * @param files whether the request declares the files extension: when it does not, the tools
+     *        that take a file are left out of the matches, as {@code tools/list} leaves them out
+     */
+    ObjectNode searchTools(ToolSearchCatalog catalog, JsonNode arguments,
+            McpRequestContext context, boolean files) {
         long start = System.nanoTime();
         Span span = TelemetryBootstrap.get().startToolSearchSpan(catalog.namespace());
         ObjectNode result = null;
         try (Scope scope = span.makeCurrent()) {
-            result = runSearch(catalog, arguments, context, span);
+            result = runSearch(catalog, arguments, context, files, span);
             return result;
         } catch (RuntimeException e) {
             TelemetryBootstrap.recordError(span, e);
@@ -205,7 +218,7 @@ public class ToolsCallHandler extends McpCallHandler {
     }
 
     private ObjectNode runSearch(ToolSearchCatalog catalog, JsonNode arguments,
-            McpRequestContext context, Span span) {
+            McpRequestContext context, boolean files, Span span) {
         JsonNode args = arguments != null ? arguments : MAPPER.createObjectNode();
         String text = args.path("query").isString() ? args.path("query").asString() : null;
         if (text == null || text.isBlank()) {
@@ -254,7 +267,7 @@ public class ToolsCallHandler extends McpCallHandler {
             // The URL tag filter and the tags argument are two conditions: a tool must meet both.
             List<String> names = catalog.search(new ToolSearchQuery(text, tags, readOnly, limit),
                     context.tagFilter());
-            return searchResult(names, catalog);
+            return searchResult(names, catalog, files);
         } catch (ToolSearchUnavailableException e) {
             span.setAttribute(TelemetryBootstrap.ATTR_TOOL_SEARCH_UNAVAILABLE, true);
             String ref = ErrorReference.record(Level.SEVERE, "MCP tool search is unavailable", e);
@@ -286,11 +299,15 @@ public class ToolsCallHandler extends McpCallHandler {
      * by the same serialiser as {@code tools/list}, with a {@code hint} when none matched. The
      * text block is that same JSON, so a client that reads text only sees the same data.
      */
-    private ObjectNode searchResult(List<String> names, ToolSearchCatalog catalog) {
+    private ObjectNode searchResult(List<String> names, ToolSearchCatalog catalog,
+            boolean files) {
         ObjectNode structured = MAPPER.createObjectNode();
         ArrayNode tools = structured.putArray("tools");
         Map<String, String> labels = adapter.getToolLabels();
         for (String name : names) {
+            if (!files && adapter.takesFiles(name)) {
+                continue;
+            }
             catalog.tool(name).ifPresent(tool -> tools.add(McpToolJson.write(tool, labels, MAPPER)));
         }
         if (tools.isEmpty()) {
