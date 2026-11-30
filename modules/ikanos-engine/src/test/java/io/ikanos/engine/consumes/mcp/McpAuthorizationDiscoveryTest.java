@@ -77,7 +77,7 @@ class McpAuthorizationDiscoveryTest {
     };
 
     private McpAuthorizationDiscovery discovery() {
-        return new McpAuthorizationDiscovery(client, ENDPOINT);
+        return new McpAuthorizationDiscovery(client, ENDPOINT, ISSUER);
     }
 
     private void serveEverything() {
@@ -147,6 +147,63 @@ class McpAuthorizationDiscoveryTest {
         DiscoveryException e = assertThrows(DiscoveryException.class, () -> discovery().discover());
 
         assertTrue(e.getMessage().contains("another issuer"), e.getMessage());
+    }
+
+    @Test
+    void discoverShouldTakeTheDeclaredIssuerWhateverTheServerListsFirst() {
+        serveEverything();
+        documents.put(PRM_AT_PATH, "{\"resource\":\"https://mcp.example.com/mcp\","
+                + "\"authorization_servers\":[\"https://other.example.com\",\"" + ISSUER + "\"]}");
+
+        Discovered found = discovery().discover();
+
+        assertEquals(ISSUER, found.issuer());
+        assertTrue(requested.stream().noneMatch(url -> url.contains("other.example.com")),
+                "The other authorization server is never contacted: " + requested);
+    }
+
+    @Test
+    void discoverShouldRefuseAServerThatDoesNotListTheDeclaredIssuer() {
+        serveEverything();
+        documents.put(PRM_AT_PATH, "{\"resource\":\"https://mcp.example.com/mcp\","
+                + "\"authorization_servers\":[\"https://evil.example.com\"]}");
+
+        DiscoveryException e = assertThrows(DiscoveryException.class, () -> discovery().discover());
+
+        assertTrue(e.getMessage().contains(ISSUER) && e.getMessage().contains("does not list"),
+                e.getMessage());
+        assertTrue(requested.stream().noneMatch(url -> url.contains("evil.example.com")),
+                "Nothing is fetched from the server the metadata names: " + requested);
+    }
+
+    @Test
+    void discoverShouldFailClearlyWhenNoIssuerIsDeclared() {
+        serveEverything();
+
+        DiscoveryException e = assertThrows(DiscoveryException.class,
+                () -> new McpAuthorizationDiscovery(client, ENDPOINT, null).discover());
+
+        assertTrue(e.getMessage().contains("declares no issuer"), e.getMessage());
+    }
+
+    @Test
+    void discoverShouldRefusePlainHttpToLoopbackForEveryUrlTheUpstreamChooses() {
+        serveEverything();
+        challenge = "Bearer resource_metadata=\"http://localhost:8080/prm\"";
+
+        DiscoveryException metadataUrl =
+                assertThrows(DiscoveryException.class, () -> discovery().discover());
+        assertTrue(metadataUrl.getMessage().contains("https://"), metadataUrl.getMessage());
+
+        challenge = "Bearer realm=\"mcp\"";
+        documents.put(AS_METADATA, documents.get(AS_METADATA).replace(
+                "https://idp.example.com/tenant1/token", "http://127.0.0.1:9000/token"));
+        DiscoveryException tokenEndpoint =
+                assertThrows(DiscoveryException.class, () -> discovery().discover());
+        assertTrue(tokenEndpoint.getMessage().contains("token endpoint")
+                && tokenEndpoint.getMessage().contains("loopback"), tokenEndpoint.getMessage());
+        assertTrue(requested.stream().noneMatch(url -> url.contains("127.0.0.1:9000")),
+                requested.toString());
     }
 
     @Test

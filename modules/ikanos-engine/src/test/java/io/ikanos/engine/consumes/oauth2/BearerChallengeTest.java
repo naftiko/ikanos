@@ -56,6 +56,24 @@ class BearerChallengeTest {
     }
 
     @Test
+    void parametersShouldReadAnEightKilobyteQuotedValueWithoutOverflowingTheStack() {
+        // The connector accepts response headers up to 8 KB: any upstream can send one. A greedy
+        // group of alternatives recurses once per character, and overflows at about 2,000
+        String value = "ab".repeat(2_000) + "x".repeat(4_000);
+        String escaped = "a\\\"b".repeat(1_500);
+
+        Map<String, String> plain = BearerChallenge.parse("error=\"" + value + "\", scope=ok");
+        Map<String, String> quotes = BearerChallenge.parse("error=\"" + escaped + "\", scope=ok");
+
+        assertEquals(value, plain.get("error"));
+        assertEquals("ok", plain.get("scope"));
+        assertEquals("a\"b".repeat(1_500), quotes.get("error"));
+        assertEquals("ok", quotes.get("scope"));
+        assertEquals(value, BearerChallenge.parameters(answering("Bearer error=\"" + value + "\""))
+                .get("error"));
+    }
+
+    @Test
     void parametersShouldKeepTheFirstOfARepeatedName() {
         assertEquals("first", BearerChallenge.parse("scope=first, scope=second").get("scope"));
     }

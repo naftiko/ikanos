@@ -32,8 +32,14 @@ import org.restlet.data.Header;
  */
 public final class BearerChallenge {
 
+    /**
+     * One auth-param. The quoted value uses possessive quantifiers: {@code java.util.regex}
+     * recurses once per character in a greedy group of alternatives, so a quoted value of a few
+     * thousand characters, which an upstream can send within the connector's header limit, would
+     * overflow the stack with a {@code StackOverflowError}.
+     */
     private static final Pattern PARAMETER = Pattern.compile(
-            "([A-Za-z_][A-Za-z0-9_-]*)\\s*=\\s*(?:\"((?:[^\"\\\\]|\\\\.)*)\"|([^\\s,\"]+))");
+            "([A-Za-z_][A-Za-z0-9_-]*)\\s*=\\s*(?:\"((?:[^\"\\\\]++|\\\\.)*+)\"|([^\\s,\"]+))");
 
     /** A scope token of RFC 6749 §3.3, bounded. */
     private static final Pattern SCOPE_TOKEN = Pattern.compile("[\\x21\\x23-\\x5B\\x5D-\\x7E]{1,128}");

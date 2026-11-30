@@ -122,6 +122,17 @@ public class McpClientAdapter extends ClientAdapter {
                 List.of(HTTP, HTTPS), HttpClientAdapter.HTTP_CLIENT_HELPER_CLASS_NAME);
     }
 
+    /**
+     * The issuer the adapter's credentials belong to, resolved against the bindings, or
+     * {@code null} when none is declared (discovery then fails, naming the missing field).
+     */
+    private static String issuer(String namespace, ConsumedOAuth2AuthenticationSpec oauth2,
+            Map<String, Object> bindings) {
+        return oauth2.getIssuer() == null ? null : ConsumedAuthentication.render(
+                oauth2.getIssuer(), bindings == null ? Map.of() : bindings,
+                namespace + " oauth2 issuer");
+    }
+
     /** Constructor with an injectable Restlet client, for tests. */
     McpClientAdapter(Capability capability, McpClientSpec spec, Client client) {
         super(capability, spec);
@@ -139,7 +150,10 @@ public class McpClientAdapter extends ClientAdapter {
             // No tokenEndpoint: found through the server's Protected Resource Metadata (#1220)
             TokenEndpointDiscovery discovery =
                     oauth2.getTokenEndpoint() == null || oauth2.getTokenEndpoint().isBlank()
-                            ? new McpAuthorizationDiscovery(client, endpoint) : null;
+                            ? new McpAuthorizationDiscovery(client, endpoint,
+                                    issuer(spec.getNamespace(), oauth2,
+                                            capability != null ? capability.getBindings() : null))
+                            : null;
             tokens = new OAuth2TokenManager(spec.getNamespace(), oauth2,
                     capability != null ? capability.getBindings() : null, resource, client,
                     discovery);

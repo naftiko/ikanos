@@ -17,10 +17,8 @@
  *   authentication sends itself, nor `resource` on a consumed MCP adapter (which has `resource`).
  * - `token-endpoint`: `tokenEndpoint` is required on a consumed HTTP adapter, which has no
  *   Protected Resource Metadata to discover it from, and `resource` is for a consumed MCP adapter
- *   only.
- * - `not-yet-supported`: the options the schema accepts and the engine still refuses when the
- *   capability loads. Temporary: each pull request of the consumed `oauth2` stack removes the
- *   option it adds, and the check goes with the last one.
+ *   only. A consumed MCP adapter that leaves `tokenEndpoint` out needs an `issuer`: the credentials
+ *   belong to one authorization server, and the server's own metadata does not choose it.
  * - `binds-reference`: every variable of the `oauth2` fields must be a key of `capability.binds`,
  *   written bare or with its namespace. The token is shared by every caller of the adapter, so
  *   the fields render from the bindings only, never from a call parameter or a caller's claim
@@ -71,8 +69,6 @@ function checkAdapter(adapterType, authentication, path, check, bindings) {
       return checkReservedParameters(adapterType, authentication, path);
     case "token-endpoint":
       return checkTokenEndpoint(adapterType, authentication, path);
-    case "not-yet-supported":
-      return checkNotYetSupported(adapterType, authentication, path);
     case "binds-reference":
       return checkBindsReference(authentication, path, bindings);
     default:
@@ -152,6 +148,12 @@ function checkTokenEndpoint(adapterType, authentication, path) {
         path,
       });
     }
+    if (has(authentication, "issuer")) {
+      results.push({
+        message: "'issuer' is for a consumed MCP adapter, which discovers its token endpoint.",
+        path: [...path, "issuer"],
+      });
+    }
     if (has(authentication, "resource")) {
       results.push({
         message: "'resource' is for a consumed MCP adapter. On a consumed HTTP adapter, send "
@@ -161,17 +163,14 @@ function checkTokenEndpoint(adapterType, authentication, path) {
     }
     return results;
   }
-  return [];
-}
-
-function checkNotYetSupported(adapterType, authentication, path) {
-  const results = [];
-  const fail = (message, field) => results.push({ message, path: [...path, field] });
-  if (adapterType === "mcp" && !has(authentication, "tokenEndpoint")) {
-    fail("Finding the token endpoint through the MCP server's metadata is not supported by this "
-      + "engine yet (#1220): set 'tokenEndpoint'.", "tokenEndpoint");
+  if (!has(authentication, "tokenEndpoint") && !has(authentication, "issuer")) {
+    return [{
+      message: "A consumed MCP adapter that leaves 'tokenEndpoint' out needs an 'issuer': the "
+        + "authorization server its credentials belong to.",
+      path,
+    }];
   }
-  return results;
+  return [];
 }
 
 const VARIABLE = /\{\{\s*([A-Za-z0-9_][A-Za-z0-9_.-]*)\s*\}\}/g;

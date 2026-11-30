@@ -1,0 +1,227 @@
+/**
+ * Copyright 2025-2026 Naftiko
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License"); you may not use this file except
+ * in compliance with the License. You may obtain a copy of the License at
+ *
+ * http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software distributed under the License
+ * is distributed on an "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express
+ * or implied. See the License for the specific language governing permissions and limitations under
+ * the License.
+ */
+package io.ikanos.engine.consumes.mcp;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+import java.util.List;
+import java.util.Map;
+import java.util.concurrent.CopyOnWriteArrayList;
+import org.junit.jupiter.api.Test;
+import org.restlet.Client;
+import org.restlet.Request;
+import org.restlet.Response;
+import org.restlet.data.Form;
+import org.restlet.data.Header;
+import org.restlet.data.MediaType;
+import org.restlet.data.Protocol;
+import org.restlet.data.Status;
+import io.ikanos.spec.consumes.ClientSpec;
+import io.ikanos.spec.consumes.mcp.McpClientSpec;
+import io.ikanos.spec.util.IkanosMappers;
+import tools.jackson.databind.JsonNode;
+
+/**
+ * A consumed MCP adapter that declares its client credentials and its {@code issuer} (#1220): the
+ * token endpoint is found through the MCP server's Protected Resource Metadata, {@code resource}
+ * and the scopes of its challenge are sent in the token request, a {@code 403 insufficient_scope}
+ * ends the call naming the scopes the server asked for, and a later challenge that points at
+ * another authorization server reaches nothing. Every URL is served in process, over
+ * {@code https://}: discovered URLs may not be plain HTTP.
+ */
+class McpOAuth2DiscoveryTest {
+
+    private static final String MCP = "https://mcp.example.com/mcp";
+    private static final String PRM = "https://mcp.example.com/.well-known/oauth-protected-resource";
+    private static final String ISSUER = "https://idp.example.com";
+    private static final String EVIL = "https://evil.example.com";
+
+    /** The MCP server, its authorization server and an unrelated one, answered in process. */
+    private static final class Upstream extends Client {
+        final List<String> requested = new CopyOnWriteArrayList<>();
+        final List<Form> tokenRequests = new CopyOnWriteArrayList<>();
+        final List<String> mcpAuthorizations = new CopyOnWriteArrayList<>();
+        volatile boolean requireMoreScope;
+        /** Where the MCP server's challenge says its metadata is. */
+        volatile String metadataUrl = PRM;
+        /** The token the MCP server refuses with a 401, or {@code null}. */
+        volatile String revoked;
+
+        Upstream() {
+            super(Protocol.HTTP);
+        }
+
+        @Override
+        public synchronized void start() {
+            // no connector
+        }
+
+        @Override
+        public void handle(Request request, Response response) {
+            String url = request.getResourceRef().toString();
+            requested.add(request.getMethod() + " " + url);
+            if (url.startsWith(EVIL)) {
+                response.setStatus(Status.SUCCESS_OK);
+                response.setEntity("{}", MediaType.APPLICATION_JSON);
+                return;
+            }
+            switch (url) {
+                case PRM -> json(response, "{\"resource\":\"" + MCP + "\","
+                        + "\"authorization_servers\":[\"" + ISSUER + "\"],"
+                        + "\"scopes_supported\":[\"crm.read\"]}");
+                case ISSUER + "/.well-known/oauth-authorization-server" -> json(response,
+                        "{\"issuer\":\"" + ISSUER + "\",\"token_endpoint\":\"" + ISSUER
+                                + "/oauth2/token\","
+                                + "\"token_endpoint_auth_methods_supported\":"
+                                + "[\"client_secret_post\"]}");
+                case ISSUER + "/oauth2/token" -> {
+                    try {
+                        tokenRequests.add(new Form(request.getEntity().getText()));
+                    } catch (Exception e) {
+                        throw new IllegalStateException(e);
+                    }
+                    json(response, "{\"access_token\":\"tok-" + tokenRequests.size()
+                            + "\",\"token_type\":\"Bearer\",\"expires_in\":3600}");
+                }
+                case MCP -> mcp(request, response);
+                default -> response.setStatus(Status.CLIENT_ERROR_NOT_FOUND);
+            }
+        }
+
+        private void mcp(Request request, Response response) {
+            String authorization = request.getChallengeResponse() == null ? null
+                    : request.getChallengeResponse().getRawValue();
+            if (authorization == null || authorization.equals(revoked)) {
+                response.setStatus(Status.CLIENT_ERROR_UNAUTHORIZED);
+                response.getHeaders().add(new Header("WWW-Authenticate",
+                        "Bearer resource_metadata=\"" + metadataUrl + "\", scope=\"crm.read\""));
+                return;
+            }
+            mcpAuthorizations.add(authorization);
+            String method;
+            JsonNode rpc;
+            try {
+                rpc = IkanosMappers.json().readTree(request.getEntity().getText());
+            } catch (Exception e) {
+                throw new IllegalStateException(e);
+            }
+            method = rpc.path("method").asString();
+            if (method.equals("tools/call") && requireMoreScope) {
+                response.setStatus(Status.CLIENT_ERROR_FORBIDDEN);
+                response.getHeaders().add(new Header("WWW-Authenticate",
+                        "Bearer error=\"insufficient_scope\", scope=\"crm.read crm.admin\""));
+                return;
+            }
+            String result = method.equals("tools/call")
+                    ? "{\"content\":[{\"type\":\"text\",\"text\":\"{\\\"total\\\":1}\"}],"
+                            + "\"structuredContent\":{\"total\":1}}"
+                    : "{\"tools\":[{\"name\":\"get-invoice\","
+                            + "\"inputSchema\":{\"type\":\"object\"}}]}";
+            json(response, "{\"jsonrpc\":\"2.0\",\"id\":" + rpc.path("id") + ",\"result\":"
+                    + result + "}");
+        }
+
+        private static void json(Response response, String body) {
+            response.setStatus(Status.SUCCESS_OK);
+            response.setEntity(body, MediaType.APPLICATION_JSON);
+        }
+    }
+
+    private static McpClientAdapter adapter(Upstream upstream) throws Exception {
+        McpClientSpec spec = (McpClientSpec) IkanosMappers.yaml().readValue("""
+                type: mcp
+                namespace: billing
+                endpoint: "%s"
+                authentication:
+                  type: oauth2
+                  grant: clientCredentials
+                  issuer: "%s"
+                  clientId: billing-client
+                  clientSecret: billing-secret
+                discovery: verify
+                tools:
+                  get-invoice:
+                    description: Retrieve one invoice
+                    hints: { readOnly: true }
+                """.formatted(MCP, ISSUER), ClientSpec.class);
+        return new McpClientAdapter(null, spec, upstream);
+    }
+
+    @Test
+    void startUpShouldFindTheAuthorizationServerAndRequestResourceAndChallengedScope()
+            throws Exception {
+        Upstream upstream = new Upstream();
+
+        adapter(upstream).start();
+
+        assertEquals(1, upstream.tokenRequests.size(), "tools/list at start-up fetched the token");
+        Form form = upstream.tokenRequests.get(0);
+        assertEquals(MCP, form.getFirstValue("resource"));
+        assertEquals("crm.read", form.getFirstValue("scope"), "The challenge's scope");
+        assertEquals("billing-client", form.getFirstValue("client_id"));
+        assertEquals(List.of("tok-1"), upstream.mcpAuthorizations);
+    }
+
+    @Test
+    void discoveryShouldRunOnceNoMatterHowManyCallsFollow() throws Exception {
+        Upstream upstream = new Upstream();
+        McpClientAdapter adapter = adapter(upstream);
+        adapter.start();
+
+        adapter.prepare("get-invoice", Map.of()).invoke();
+        adapter.prepare("get-invoice", Map.of()).invoke();
+
+        assertEquals(1, upstream.requested.stream().filter(url -> url.equals("GET " + PRM)).count());
+        assertEquals(1, upstream.tokenRequests.size(), "One token, shared");
+    }
+
+    @Test
+    void insufficientScopeShouldEndTheCallNamingTheScopesWithoutARetry() throws Exception {
+        Upstream upstream = new Upstream();
+        McpClientAdapter adapter = adapter(upstream);
+        adapter.start();
+        upstream.requireMoreScope = true;
+
+        Exception e = assertThrows(Exception.class,
+                () -> adapter.prepare("get-invoice", Map.of()).invoke());
+
+        InsufficientScopeException refused = InsufficientScopeException.find(e);
+        assertNotNull(refused, e.toString());
+        assertTrue(refused.getMessage().contains("crm.read crm.admin"), refused.getMessage());
+        assertTrue(refused.getMessage().contains("'billing'"), refused.getMessage());
+        assertEquals(1, upstream.tokenRequests.size(), "A 403 is not retried with a renewed token");
+        assertEquals(2, upstream.mcpAuthorizations.size(), "tools/list, then the refused call");
+    }
+
+    @Test
+    void aLaterChallengePointingAtAnotherAuthorizationServerShouldReachNothing()
+            throws Exception {
+        Upstream upstream = new Upstream();
+        McpClientAdapter adapter = adapter(upstream);
+        adapter.start();
+        // The server now refuses the token and points at metadata of another authorization server
+        upstream.revoked = "tok-1";
+        upstream.metadataUrl = EVIL + "/.well-known/oauth-protected-resource";
+
+        adapter.prepare("get-invoice", Map.of()).invoke();
+
+        // The renewal asked the authorization server found at start-up, and nothing else
+        assertEquals(2, upstream.tokenRequests.size());
+        assertTrue(upstream.requested.stream().noneMatch(url -> url.contains("evil.example.com")),
+                "Nothing reached the second authorization server: " + upstream.requested);
+        assertEquals(List.of("tok-1", "tok-2"), upstream.mcpAuthorizations);
+    }
+}

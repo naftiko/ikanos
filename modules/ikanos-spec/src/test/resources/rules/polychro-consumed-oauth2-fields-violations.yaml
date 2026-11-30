@@ -3,8 +3,8 @@
 #     from post-no-secret to token-without-grant)
 #   - ikanos-consumed-oauth2-reserved-parameters, three times (two reserved names on
 #     `reserved`, `resource` on the MCP adapter)
-#   - ikanos-consumed-oauth2-token-endpoint-required-for-http, twice (`no-endpoint`,
-#     `http-resource`)
+#   - ikanos-consumed-oauth2-token-endpoint-required-for-http, three times (`no-endpoint`,
+#     `http-resource`, `mcp-no-issuer`)
 ikanos: "1.0.0-beta11"
 info:
   title: "Consumed oauth2 cross-field rules — violations"
@@ -248,6 +248,19 @@ capability:
           operations:
             list-items:
               method: GET
+    - type: mcp
+      namespace: mcp-no-issuer
+      description: "MCP without a tokenEndpoint and without an issuer."
+      endpoint: "https://mcp.example.com/mcp"
+      authentication:
+        type: oauth2
+        grant: clientCredentials
+        clientId: "{{CLIENT_ID}}"
+        clientSecret: "{{CLIENT_SECRET}}"
+      tools:
+        get-item:
+          description: Retrieve one item
+          hints: { readOnly: true }
   exposes:
     - type: mcp
       namespace: assistant

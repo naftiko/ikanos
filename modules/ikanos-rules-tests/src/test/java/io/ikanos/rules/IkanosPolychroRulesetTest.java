@@ -998,7 +998,7 @@ public class IkanosPolychroRulesetTest {
         assertEquals(10, countFindings(fixture,
             "ikanos-consumed-oauth2-client-authentication-fields"));
         assertEquals(3, countFindings(fixture, "ikanos-consumed-oauth2-reserved-parameters"));
-        assertEquals(2, countFindings(fixture,
+        assertEquals(3, countFindings(fixture,
             "ikanos-consumed-oauth2-token-endpoint-required-for-http"));
     }
 
@@ -1006,7 +1006,6 @@ public class IkanosPolychroRulesetTest {
     public void consumedOAuth2EngineRulesShouldFireOnEachViolation() {
         String fixture = "rules/polychro-consumed-oauth2-engine-violations.yaml";
         assertEquals(5, countFindings(fixture, "ikanos-consumed-oauth2-binds-reference"));
-        assertEquals(1, countFindings(fixture, "ikanos-consumed-oauth2-not-yet-supported"));
     }
 
     @Test

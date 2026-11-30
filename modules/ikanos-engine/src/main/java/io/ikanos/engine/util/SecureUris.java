@@ -26,6 +26,20 @@ public final class SecureUris {
     }
 
     /**
+     * @param uri an absolute URI
+     * @return {@code true} for {@code https://} only, also for a URI an upstream chose, such as the
+     *         ones authorization discovery reads: the loopback exception is for a URI the
+     *         operator declared. {@code false} for a URI that does not parse.
+     */
+    public static boolean isHttps(String uri) {
+        try {
+            return "https".equalsIgnoreCase(URI.create(uri).getScheme());
+        } catch (IllegalArgumentException e) {
+            return false;
+        }
+    }
+
+    /**
      * @param uri an absolute URI, after binding resolution
      * @return {@code true} for {@code https://}, or for HTTP to {@code localhost},
      *         {@code 127.0.0.1} or {@code [::1]}; {@code false} otherwise, also for a URI that

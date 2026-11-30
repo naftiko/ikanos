@@ -1,14 +1,12 @@
-# Polychro fixture — consumed oauth2 rules about what the engine accepts MUST FIRE:
+# Polychro fixture — consumed oauth2 binds-reference rule MUST FIRE:
 #   - ikanos-consumed-oauth2-binds-reference, five times: a caller claim in clientId
 #     (`caller-claim`), an unbound clientSecret, an unbound variable in the token endpoint
 #     and in a token request parameter (`unbound-secret`), and a namespace no binding
 #     declares (`unknown-namespace`)
-#   - ikanos-consumed-oauth2-not-yet-supported, once: an MCP adapter without tokenEndpoint
-#     (`discovered`)
 ikanos: "1.0.0-beta11"
 info:
   title: "Consumed oauth2 engine rules — violations"
-  description: "Fixture that uses oauth2 variables no binding gives and options not supported yet."
+  description: "Fixture that uses oauth2 variables no binding gives."
 capability:
   binds:
     - namespace: "secrets"
@@ -122,25 +120,12 @@ capability:
           operations:
             list-items:
               method: GET
-    - type: mcp
-      namespace: discovered
-      description: "No tokenEndpoint."
-      endpoint: "https://mcp.example.com/mcp"
-      authentication:
-        type: oauth2
-        grant: clientCredentials
-        clientId: "{{CLIENT_ID}}"
-        clientSecret: "{{CLIENT_SECRET}}"
-      tools:
-        get-item:
-          description: Retrieve one item
-          hints: { readOnly: true }
   exposes:
     - type: mcp
       namespace: assistant
       port: 3001
       tools:
-        get-item:
+        list-items:
           description: Retrieve one item
           hints: { readOnly: true }
-          call: discovered.get-item
+          call: caller-claim.list-items

@@ -853,7 +853,8 @@ rules:
       A consumed HTTP adapter needs a `tokenEndpoint`, since it has no Protected Resource
       Metadata to discover it from, and takes no `resource` field (send `resource` or
       `audience` through `tokenRequestParameters`). Only a consumed MCP adapter can leave
-      `tokenEndpoint` out.
+      `tokenEndpoint` out, and it then needs an `issuer`: its credentials belong to one
+      authorization server, which the server's own metadata does not get to choose.
     severity: error
     recommended: true
     given: "$"
@@ -879,22 +880,6 @@ rules:
       function: consumed-oauth2
       functionOptions:
         check: binds-reference
-
-  ikanos-consumed-oauth2-not-yet-supported:
-    message: "{{error}}"
-    description: >
-      Temporary rule: the schema accepts consumed oauth2 options that this engine does
-      not support yet, and refuses to load a capability that uses one. It lists them so
-      that `ikanos validate` fails earlier, instead of the capability failing to start.
-      The last pull request of the consumed oauth2 stack (#1220, a consumed MCP adapter
-      without `tokenEndpoint`) removes the option it adds, and the rule with it.
-    severity: error
-    recommended: true
-    given: "$"
-    then:
-      function: consumed-oauth2
-      functionOptions:
-        check: not-yet-supported
 
   ikanos-mcp-consumed-tool-hints:
     message: "Each consumed MCP tool should declare `hints`."

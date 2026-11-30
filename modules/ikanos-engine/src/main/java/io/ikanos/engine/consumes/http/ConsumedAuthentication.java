@@ -305,6 +305,7 @@ public final class ConsumedAuthentication {
             }
         } else if (authentication instanceof ConsumedOAuth2AuthenticationSpec oauth2) {
             putIfSet(credentials, where + " token endpoint", oauth2.getTokenEndpoint());
+            putIfSet(credentials, where + " issuer", oauth2.getIssuer());
             putIfSet(credentials, where + " client ID", oauth2.getClientId());
             putIfSet(credentials, where + " client secret", oauth2.getClientSecret());
             putIfSet(credentials, where + " private key", oauth2.getPrivateKey());
