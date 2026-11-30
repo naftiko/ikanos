@@ -58,7 +58,7 @@ capability:
           path: "/imports"
           operations:
             import:
-              method: "POST"
+              method: "PUT"
   aggregates:
     - namespace: "documents"
       definitions:
