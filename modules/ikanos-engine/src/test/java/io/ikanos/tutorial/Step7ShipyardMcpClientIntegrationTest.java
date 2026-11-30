@@ -127,7 +127,7 @@ public class Step7ShipyardMcpClientIntegrationTest
                  "params":{"name":"get-ship-with-crew","arguments":{"imo":"IMO-9512345"}}}
                 """);
 
-        // resolve-crew is guarded by onlyIf: get-ship.assignedCrew, so it is skipped, and the
+        // resolve-crew is guarded by onlyIf: get_ship.assignedCrew, so it is skipped, and the
         // crew mapping reads it as absent
         assertTrue(result.isObject(), "get-ship-with-crew must return a mapped object");
         assertEquals("IMO-9512345", result.path("imo").asString());
