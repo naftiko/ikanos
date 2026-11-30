@@ -167,13 +167,6 @@ function checkTokenEndpoint(adapterType, authentication, path) {
 function checkNotYetSupported(adapterType, authentication, path) {
   const results = [];
   const fail = (message, field) => results.push({ message, path: [...path, field] });
-  if (authentication.grant === "refreshToken") {
-    fail("The 'refreshToken' grant is not supported by this engine yet (#1219).", "grant");
-  }
-  if (authentication.clientAuthentication === "none") {
-    fail("'clientAuthentication: none' needs the 'refreshToken' grant, which is not supported "
-      + "by this engine yet (#1219).", "clientAuthentication");
-  }
   if (adapterType === "mcp" && !has(authentication, "tokenEndpoint")) {
     fail("Finding the token endpoint through the MCP server's metadata is not supported by this "
       + "engine yet (#1220): set 'tokenEndpoint'.", "tokenEndpoint");
