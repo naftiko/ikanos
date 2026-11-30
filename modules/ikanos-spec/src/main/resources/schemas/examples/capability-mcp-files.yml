@@ -14,7 +14,11 @@
 # Limits of hosted links:
 #   - a link is served only by the replica that issued it: give replicas session affinity;
 #   - files wait in one bounded in-memory store per process (at most 1/8 of the heap and
-#     256 MiB, a quarter of it per caller); a result that does not fit is returned inline;
+#     256 MiB), a quarter of its bytes and of its files per caller, where a caller is the oauth2
+#     subject or the forwarded identity: with no authentication, as here, bearer, basic or a
+#     query apikey, all callers share that one quarter, so a result larger than the quarter (8 MiB
+#     in a 1 GiB container) is always returned inline; a result that does not fit is also
+#     returned inline, and the log says whether the caller's share or the store is full;
 #   - a client resends only the `Authorization` header and the query string of the MCP address,
 #     so links work with no authentication, bearer, basic, oauth2 or a query apikey; behind a
 #     header apikey or digest, binary results stay inline.

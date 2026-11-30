@@ -196,8 +196,12 @@ public final class McpFileDownloads {
         String token = newToken();
         if (!store.put(token, new DownloadStore.StoredDownload(principal, name, mediaType, bytes,
                 expiresAt), now)) {
-            Context.getCurrentLogger().log(Level.WARNING, "Download store full: returning the "
-                    + bytes.length + "-byte result of tool '" + toolName + "' inline");
+            Context.getCurrentLogger().log(Level.WARNING, (store.callerShareFull(principal,
+                    bytes.length) ? "Download share of the caller full (a caller holds a quarter"
+                            + " of the store's bytes and files; all callers of an adapter without"
+                            + " an oauth2 or forwarded identity are one caller)"
+                    : "Download store full") + ": returning the " + bytes.length
+                    + "-byte result of tool '" + toolName + "' inline");
             return null;
         }
         Map<String, Object> target = new LinkedHashMap<>();

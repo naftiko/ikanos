@@ -35,6 +35,15 @@ public interface DownloadStore {
     boolean put(String token, StoredDownload download, Instant now);
 
     /**
+     * Whether {@code principal} holds its whole share of the store, so that a file of
+     * {@code size} bytes is refused whatever the others hold. It tells a full share from a full
+     * store in the warning that follows a refused {@link #put}.
+     */
+    default boolean callerShareFull(String principal, long size) {
+        return false;
+    }
+
+    /**
      * Removes and returns the file kept under {@code token}, when it was issued to
      * {@code principal} and has not expired. A file asked for by another principal stays.
      */
