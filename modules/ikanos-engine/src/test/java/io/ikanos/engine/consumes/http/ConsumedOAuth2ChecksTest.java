@@ -246,8 +246,7 @@ class ConsumedOAuth2ChecksTest {
                 Map.of("KEY", pem));
 
         assertEquals(2, errors.size(), errors.toString());
-        String all = String.join("
-", errors);
+        String all = String.join(" | ", errors);
         assertTrue(all.contains("assertion audience uses ISSUER"), all);
         assertTrue(all.contains("key ID uses KID"), all);
         assertTrue(ConsumedOAuth2Checks.findBindingErrors(spec(JWT_AUTH + extra),
