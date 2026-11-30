@@ -392,6 +392,21 @@ class OAuth2TokenManagerTest {
     }
 
     @Test
+    void renewShouldBeMadeAtMostOnceEveryFiveSeconds() {
+        OAuth2TokenManager manager = manager(spec(null), null);
+        manager.token(CallerKey.SERVICE);
+
+        String second = manager.renew(CallerKey.SERVICE, "tok-1");
+        int requests = endpoint.requests.size();
+        assertNull(manager.renew(CallerKey.SERVICE, second), "Inside the interval: no renewal");
+        assertEquals(requests, endpoint.requests.size());
+
+        clock.advance(5);
+        assertTrue(manager.renew(CallerKey.SERVICE, second) != null);
+        assertEquals(requests + 1, endpoint.requests.size());
+    }
+
+    @Test
     void renewShouldNeverServeTheRefusedTokenAgain() {
         OAuth2TokenManager manager = manager(spec(null), null);
         manager.token(CallerKey.SERVICE);

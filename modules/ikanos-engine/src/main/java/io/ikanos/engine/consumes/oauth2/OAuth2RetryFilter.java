@@ -66,5 +66,9 @@ public final class OAuth2RetryFilter extends Restlet {
         to.setCookieSettings(from.getCookieSettings());
         to.getAttributes().clear();
         to.getAttributes().putAll(from.getAttributes());
+        // The raw headers live in the attributes: the refused answer's are gone with them
+        to.setDate(from.getDate());
+        to.setCacheDirectives(from.getCacheDirectives());
+        to.setWarnings(from.getWarnings());
     }
 }
