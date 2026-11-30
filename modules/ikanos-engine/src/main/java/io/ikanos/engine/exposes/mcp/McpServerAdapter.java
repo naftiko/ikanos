@@ -96,7 +96,7 @@ public class McpServerAdapter extends ServerAdapter {
     private final McpRequestState requestState;
 
     /** The warning logged when this adapter started, or {@code null}; for the tests. */
-    private volatile String startupWarning;
+    private final AtomicReference<String> startupWarning = new AtomicReference<>();
 
     private static final Logger LOGGER = Logger.getLogger(McpServerAdapter.class.getName());
 
@@ -196,7 +196,7 @@ public class McpServerAdapter extends ServerAdapter {
 
     /** The misbound-resource warning this adapter logged at startup, or {@code null}. */
     String startupWarning() {
-        return startupWarning;
+        return startupWarning.get();
     }
 
     @Override
@@ -204,7 +204,7 @@ public class McpServerAdapter extends ServerAdapter {
         McpOAuth2Restlet restlet = new McpOAuth2Restlet(oauth2, next);
         this.oauth2Restlet.set(restlet);
         String warning = McpResourceIdentifier.warning(getMcpServerSpec());
-        this.startupWarning = warning;
+        this.startupWarning.set(warning);
         if (warning != null) {
             LOGGER.log(Level.WARNING, warning);
         }
