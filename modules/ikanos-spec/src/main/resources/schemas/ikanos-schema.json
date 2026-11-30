@@ -1400,7 +1400,7 @@
     },
     "FlowUpload": {
       "type": "object",
-      "description": "**Experimental.** Stores the file inputs (`type: file`) of this flow in an upstream that issues presigned upload URLs, such as an object store, so their bytes never pass through Ikanos. Over MCP (draft files extension, `files` on the exposes block), a client that declares `upload` and calls the tool with a file's metadata and no `data` gets an `upload_required` result: one target per file, from `presign`, with `credentials: omit`, and a sealed `requestState`. It sends the bytes there, then retries the same call with that `requestState`; `verify` confirms each file arrived, with its declared size and an accepted type, and the flow runs. A file sent inline (or through REST `multipart/form-data`) is stored the same way by Ikanos before the flow runs. Either way, the flow sees each file without `data` and with an `uploadId`, the server-chosen name of the stored object (`{{report.uploadId}}`). Unless the flow's `semantics` say it is `idempotent` or `safe`, a `requestState` runs the tool at most once.",
+      "description": "**Experimental.** Stores the file inputs (`type: file`) of this flow in an upstream that issues presigned upload URLs, such as an object store, so their bytes never pass through Ikanos. Over MCP (draft files extension, `files` on the exposes block), a client that declares `upload` and calls the tool with a file's metadata and no `data` gets an `upload_required` result: one target per file, from `presign`, with `credentials: omit`, and a sealed `requestState`. It sends the bytes there, then retries the same call with that `requestState`; `verify` confirms each file arrived, with its declared size and an accepted type, and the flow runs. A file sent inline (or through REST `multipart/form-data`) is stored the same way by Ikanos before the flow runs. Either way, the flow sees each file without `data` and with an `uploadId`, the server-chosen name of the stored object (`{{report.uploadId}}`). Unless the flow's `semantics` say it is `idempotent` or `safe`, a `requestState` runs the tool at most once, within one process: the record of used states is in memory, so with several replicas a retry sent to another one can run the flow again (a shared store is tracked in #1238). Ikanos never removes an object that fails verification, so presign into a staging location with a lifecycle rule that deletes unconfirmed objects. Ikanos itself sends a file that arrives inline to the presigned URL, and refuses an address that is not globally reachable (private, loopback, link-local) unless an operator allowlist (`files.allowedOrigins`) names it.",
       "properties": {
         "presign": {
           "$ref": "#/$defs/FlowUploadPresign"
@@ -1438,17 +1438,18 @@
         },
         "expiresAt": {
           "type": "string",
-          "description": "JsonPath of when the URL expires, an ISO 8601 timestamp with an offset, sent in UTC. A URL that expires after the `requestState` is refused (the call gets an error result), since a presigned URL cannot be revoked. Without it, the target advertises the `requestState` expiry, and the operator is responsible for presigning within that lifetime, for example with `uploadExpiresIn`."
+          "description": "JsonPath of when the URL expires, an ISO 8601 timestamp with an offset, sent in UTC. Required: a URL that expires after the `requestState`, or an answer without a timestamp Ikanos can parse (epoch seconds, for example), is refused (the call gets an error result), since a presigned URL cannot be revoked and a target must not outlive its `requestState`. Ask the presigner for a URL valid for `uploadExpiresIn` seconds. Ikanos never removes an object that fails verification, so presign into a staging location with a lifecycle rule that deletes unconfirmed objects, and move or finalize it from the flow."
         }
       },
       "required": [
-        "call"
+        "call",
+        "expiresAt"
       ],
       "additionalProperties": false
     },
     "FlowUploadVerify": {
       "type": "object",
-      "description": "**Experimental.** The consumed operation that confirms the bytes of one file arrived, such as a `HEAD` on the stored object, resolved like `presign`. A successful answer must report the size the client declared and, when the input declares `accept`, an accepted media type; otherwise the call is answered with an error result and the flow does not run. Ikanos never reads the bytes of a file sent out of band, so it does not sniff them: with the `Content-Type` default, the type checked is the label the client sent with its `PUT` (usually pinned by a signed header), not one derived from the content. The draft asks servers to inspect the bytes when a tool restricts its type: point `mimeType` at a status API whose type the storage derived from the bytes to meet that rule.",
+      "description": "**Experimental.** The consumed operation that confirms the bytes of one file arrived, such as a `HEAD` on the stored object, resolved like `presign`. A successful answer must report the size the client declared and, when the input declares `accept`, an accepted media type; otherwise the call is answered with an error result and the flow does not run. When the input declares `accept`, `peek` is required: Ikanos reads the leading bytes of the stored object through it and refuses a file whose bytes do not fit the type `accept` allows (a client labels its own file, so the `Content-Type` of the stored object is not enough). `size` and `mimeType` are the stored size and type. Ikanos never removes an object that fails verification: presign into a staging location with a lifecycle rule that deletes unconfirmed objects.",
       "properties": {
         "call": {
           "type": "string",
@@ -1465,6 +1466,24 @@
         "mimeType": {
           "type": "string",
           "description": "JsonPath of the stored media type in the JSON response. Default: the `Content-Type` header, which is the client's own label for the bytes."
+        },
+        "peek": {
+          "type": "object",
+          "description": "**Experimental.** The consumed operation that reads the leading bytes of the stored object with a ranged `GET` (a `Range: bytes=0-8191` header), resolved like `presign`. The operation declares `outputRawFormat: binary`; an answer larger than 8192 bytes is refused, so the storage must honour the range. Required when the input declares `accept`.",
+          "properties": {
+            "call": {
+              "type": "string",
+              "description": "The consumed operation, as {namespace}.{operation}.",
+              "pattern": "^[a-zA-Z0-9-]+\\.[a-zA-Z0-9-_.]+$"
+            },
+            "with": {
+              "$ref": "#/$defs/WithInjector"
+            }
+          },
+          "required": [
+            "call"
+          ],
+          "additionalProperties": false
         }
       },
       "required": [

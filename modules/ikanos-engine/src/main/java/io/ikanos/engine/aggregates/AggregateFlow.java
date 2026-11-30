@@ -106,6 +106,14 @@ public class AggregateFlow {
             throw new IllegalArgumentException("Flow '" + flow + "' declares upload but takes no "
                     + "file (type: file)");
         }
+        for (var input : spec.getInputParameters().values()) {
+            if (input != null && input.isFile() && !input.getAccept().isEmpty()
+                    && spec.getUpload().getVerify().getPeek() == null) {
+                throw new IllegalArgumentException("Flow '" + flow + "' declares upload, and its "
+                        + "file input '" + input.getName() + "' declares accept: upload.verify "
+                        + "needs a peek call that reads the leading bytes, to check the type");
+            }
+        }
     }
 
     /**

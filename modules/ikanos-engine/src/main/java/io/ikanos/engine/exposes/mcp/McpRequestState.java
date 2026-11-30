@@ -326,6 +326,15 @@ public final class McpRequestState {
                 out.append(',');
             });
             out.append(']');
+        } else if (node.isNumber()) {
+            // JSON Schema instance equality: 1, 1.0 and 1e0 are one number, so they hash alike
+            java.math.BigDecimal number = node.decimalValue();
+            if (number.signum() == 0) {
+                out.append('0');
+            } else {
+                number = number.stripTrailingZeros();
+                out.append(number.unscaledValue()).append('e').append(-number.scale());
+            }
         } else {
             out.append(MAPPER.writeValueAsString(node));
         }

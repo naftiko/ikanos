@@ -99,6 +99,20 @@ public final class McpFileUploads {
         return toolName != null && flows.containsKey(toolName);
     }
 
+    /**
+     * Whether a call sends a non-empty file without its {@code data}, which only an upload can
+     * carry. A malformed file is not one: the call's own checks refuse it.
+     */
+    public boolean sendsFileWithoutData(
+            java.util.Collection<io.ikanos.spec.InputParameterSpec> inputs,
+            Map<String, Object> arguments) {
+        try {
+            return !FileInputs.pending(inputs, arguments, maxInlineBytes).isEmpty();
+        } catch (RuntimeException e) {
+            return false;
+        }
+    }
+
     /** The names of the tools that take files out of band. */
     public java.util.Set<String> tools() {
         return flows.keySet();

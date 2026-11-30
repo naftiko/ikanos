@@ -82,12 +82,14 @@ class FlowUploadTest {
         UploadPresignSpec presign = new UploadPresignSpec();
         presign.setCall("storage.create-upload-url");
 
-        FlowUpload.Target target = FlowUpload.targetOf(
-                answer("{\"url\": \"https://bucket.example.org/o/1\"}"), presign, "scan", FAR);
+        presign.setExpiresAt("$.expiresAt");
+
+        FlowUpload.Target target = FlowUpload.targetOf(answer("""
+                {"url": "https://bucket.example.org/o/1", "expiresAt": "2026-11-27T10:00:00Z"}
+                """), presign, "scan", FAR);
 
         assertEquals("https://bucket.example.org/o/1", target.url());
         assertTrue(target.headers().isEmpty());
-        assertNull(target.expiresAt());
     }
 
     @Test
@@ -111,12 +113,71 @@ class FlowUploadTest {
     }
 
     @Test
-    void targetOfShouldLeaveOutAnExpiryThatIsNotATimestamp() throws Exception {
-        FlowUpload.Target target = FlowUpload.targetOf(answer("""
+    void targetOfShouldRefuseAnExpiryThatIsNotATimestamp() {
+        assertThrows(FileInputs.InvalidFileException.class, () -> FlowUpload.targetOf(answer("""
                 {"uploadUrl": "https://bucket.example.org/o/1", "expiresAt": "soon"}
-                """), presign(), "scan", FAR);
+                """), presign(), "scan", FAR));
+        assertThrows(FileInputs.InvalidFileException.class, () -> FlowUpload.targetOf(answer("""
+                {"uploadUrl": "https://bucket.example.org/o/1", "expiresAt": 1798000000}
+                """), presign(), "scan", FAR));
+    }
 
-        assertNull(target.expiresAt());
+    @Test
+    void targetOfShouldRefuseAnAnswerWithoutAnExpiry() {
+        assertThrows(FileInputs.InvalidFileException.class, () -> FlowUpload.targetOf(answer("""
+                {"uploadUrl": "https://bucket.example.org/o/1"}
+                """), presign(), "scan", FAR));
+        UploadPresignSpec undeclared = new UploadPresignSpec();
+        undeclared.setCall("storage.create-upload-url");
+        assertThrows(FileInputs.InvalidFileException.class, () -> FlowUpload.targetOf(answer("""
+                {"url": "https://bucket.example.org/o/1", "expiresAt": "2026-11-27T10:00:00Z"}
+                """), undeclared, "scan", FAR));
+    }
+
+    private static FlowUpload flowUpload() {
+        return new FlowUpload(new FlowUploadSpec(), null, "documents", "documents.import-scan",
+                null);
+    }
+
+    @Test
+    void isGloballyReachableShouldRefuseLoopbackPrivateAndSpecialPurposeAddresses()
+            throws Exception {
+        for (String address : new String[] {"127.0.0.1", "10.1.2.3", "172.16.0.1",
+            "192.168.1.1", "169.254.169.254", "100.64.0.1", "0.0.0.0", "198.18.0.1",
+            "203.0.113.5", "240.0.0.1", "::1", "fe80::1", "fc00::1", "fd12:3456::1",
+            "2001:db8::1", "ff02::1"}) {
+            assertFalse(FlowUpload.isGloballyReachable(java.net.InetAddress.getByName(address)),
+                    address);
+        }
+        for (String address : new String[] {"93.184.216.34", "8.8.8.8", "2606:4700::1111"}) {
+            assertTrue(FlowUpload.isGloballyReachable(java.net.InetAddress.getByName(address)),
+                    address);
+        }
+    }
+
+    @Test
+    void checkTransferAddressShouldRefuseAnAddressThatIsNotGloballyReachable() {
+        FlowUpload upload = flowUpload();
+
+        assertThrows(FileInputs.InvalidFileException.class, () -> upload.checkTransferAddress(
+                "scan", java.net.URI.create("https://127.0.0.1/o/1")));
+        assertThrows(FileInputs.InvalidFileException.class, () -> upload.checkTransferAddress(
+                "scan", java.net.URI.create("https://169.254.169.254/latest")));
+        assertThrows(FileInputs.InvalidFileException.class, () -> upload.checkTransferAddress(
+                "scan", java.net.URI.create("http://127.0.0.1:9000/o/1")));
+        assertThrows(FileInputs.InvalidFileException.class, () -> upload.checkTransferAddress(
+                "scan", java.net.URI.create("http://93.184.216.34/o/1")));
+    }
+
+    @Test
+    void checkTransferAddressShouldAcceptAnAddressThatAnOperatorAllowlistNames() {
+        FlowUpload upload = flowUpload();
+        upload.allowTransferTo(uri -> "127.0.0.1".equals(uri.getHost()) && uri.getPort() == 9000);
+
+        assertDoesNotThrow(() -> upload.checkTransferAddress("scan",
+                java.net.URI.create("http://127.0.0.1:9000/o/1")));
+        assertThrows(FileInputs.InvalidFileException.class, () -> upload.checkTransferAddress(
+                "scan", java.net.URI.create("http://127.0.0.1:9001/o/1")));
     }
 
     @Test
