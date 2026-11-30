@@ -7,6 +7,11 @@
  * Options:
  *   check: "https"         A URL mode step's `url` must start with `https://`. Plain `http://`
  *                          is accepted for a local host only, as the engine does (meant for development).
+ *   check: "literal-origin"
+ *                          A URL mode step's `url` must write its scheme and host as literal
+ *                          text: a `{{...}}` value before the end of the authority is refused by
+ *                          the engine at load and when the step runs, since a value there could
+ *                          send the user to a page of an attacker's choice.
  *   check: "no-sensitive"  A URL mode step's `url` must not read the caller's claims
  *                          (`{{auth...}}`) nor a binding (`{{KEY}}`, `{{namespace.KEY}}`):
  *                          a URL is logged, shown and shared, so it must never carry
@@ -96,6 +101,18 @@ function readsClaims(value) {
   return false;
 }
 
+/**
+ * Whether the text before the first `{{` of a URL template holds `://` and, after it, the `/`,
+ * `?` or `#` that ends the authority (or the template has no value at all), as the engine requires.
+ */
+function literalOrigin(url) {
+  const value = url.indexOf("{{");
+  if (value < 0) return true;
+  const literal = url.substring(0, value);
+  const authority = literal.indexOf("://");
+  return authority >= 0 && /[/?#]/.test(literal.substring(authority + 3));
+}
+
 export default function elicitUrl(targetVal, options) {
   if (!targetVal || typeof targetVal !== "object") return;
   const check = options && options.check;
@@ -110,6 +127,14 @@ export default function elicitUrl(targetVal, options) {
       if (!/^https:\/\//i.test(url) && !LOCAL_HTTP.test(url)) {
         results.push({
           message: "Elicit step '" + name + "': the url must start with https://.",
+          path: path.concat("url"),
+        });
+      }
+    } else if (check === "literal-origin" && urlMode && typeof step.url === "string") {
+      if (!literalOrigin(step.url.trim())) {
+        results.push({
+          message: "Elicit step '" + name + "': the url's scheme and host must be written in the"
+            + " template, not read from a value ({{...}}).",
           path: path.concat("url"),
         });
       }
