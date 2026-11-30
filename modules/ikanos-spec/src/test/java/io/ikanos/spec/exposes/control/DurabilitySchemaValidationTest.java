@@ -119,14 +119,8 @@ class DurabilitySchemaValidationTest {
 
     @ParameterizedTest
     @ValueSource(strings = {
-            "{ mode: distributed }",
-            "{ mode: distributed, store: { type: postgres } }",
-            "{ mode: distributed, store: { url: jdbc-url } }",
-            "{ mode: distributed, store: { type: h2, url: jdbc-url } }",
-            "{ mode: memory, store: { type: h2 } }",
             "{ mode: local, store: { type: jdbc, url: jdbc-url } }",
             "{ mode: local, store: { type: jdbc, path: ./data/durable } }",
-            "{ mode: local, store: { type: postgres, path: ./data/durable } }",
             "{ mode: memory, retention: 7D }",
             "{ mode: memory, retention: P }",
             "{ mode: memory, retention: PT }",
@@ -134,6 +128,23 @@ class DurabilitySchemaValidationTest {
             "{ mode: memory, retention: P2W }"})
     void schemaShouldRejectDurability(String durability) throws Exception {
         assertFalse(validateDurability(durability).isEmpty(), durability + " must be rejected");
+    }
+
+    /**
+     * Rules that tie one field to another (the store type to the mode, a store and its URL under
+     * {@code distributed}) are Polychro rules, not JSON Schema conditionals: the engine refuses
+     * them at load, and the linter reports them.
+     */
+    @ParameterizedTest
+    @ValueSource(strings = {
+            "{ mode: distributed }",
+            "{ mode: distributed, store: { type: postgres } }",
+            "{ mode: memory, store: { type: h2 } }",
+            "{ mode: local, store: { type: postgres, path: ./data/durable } }"})
+    void schemaShouldLeaveCrossFieldRulesToPolychro(String durability) throws Exception {
+        List<Error> errors = validateDurability(durability);
+        assertTrue(errors.isEmpty(), "Expected no schema errors for " + durability + ", got: "
+                + errors);
     }
 
     @Test
