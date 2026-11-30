@@ -958,7 +958,7 @@ function checkBinding(model, node, path, position, results, budget) {
   if (binding.unaddressable.length > 0) {
     results.push({
       message: prefix + "has properties that a path cannot address, as their name contains"
-        + " '.', '[' or ']': " + binding.unaddressable.join(", ") + ". Declare the output"
+        + " '.', '[' or ']': " + quoted(binding.unaddressable) + ". Declare the output"
         + " inline.",
       path: path.concat("schema"),
     });
@@ -966,7 +966,7 @@ function checkBinding(model, node, path, position, results, budget) {
   if (binding.unbound.length > 0 && !merged.unresolved) {
     // A set that is not declared is reported by the references check
     results.push({
-      message: prefix + "leaves paths unbound: " + binding.unbound.join(", ") + ". Give each"
+      message: prefix + "leaves paths unbound: " + quoted(binding.unbound) + ". Give each"
         + " scalar, array and object without properties a mapping in 'mappings' or"
         + " 'mappingSets'.",
       path: path.concat(isObject(node.mappings) || !declaresMappingSets(node) ? "mappings"
@@ -977,9 +977,8 @@ function checkBinding(model, node, path, position, results, budget) {
     const fromSet = binding.ineffective.map((key) => merged.origins[key])
       .find((set) => set !== undefined);
     results.push({
-      message: prefix + "binds " + binding.ineffective.map((key) => key
-        + (merged.origins[key] === undefined ? "" : " (mapping set '" + merged.origins[key]
-          + "')")).join(", ") + ", which the runtime never reads: object items are read from"
+      message: prefix + "binds " + quoted(binding.ineffective.map(
+        (key) => [key, merged.origins[key]])) + ", which the runtime never reads: object items are read from"
         + " each element, and the items of nested arrays are passed through as they are."
         + " Remove them, or bind this schema with other mappings.",
       path: fromSet === undefined ? path.concat("mappings") : setPath(node, path, fromSet),
@@ -989,21 +988,47 @@ function checkBinding(model, node, path, position, results, budget) {
     const set = merged.origins[key];
     if (!binding.used.has(key)) {
       results.push({
-        message: prefix + "has no path '" + key + "'"
-          + (set === undefined ? "" : " (mapping set '" + set + "')") + ". Its paths are "
-          + (binding.paths.length === 0 ? "none" : binding.paths.join(", ")) + ".",
+        message: prefix + "has no path '" + cutPath(key) + "'"
+          + (set === undefined ? "" : " (mapping set '" + cutPath(set) + "')")
+          + ". Its paths are " + (binding.paths.length === 0 ? "none" : quoted(binding.paths))
+          + ".",
         path: set === undefined ? path.concat("mappings", key) : setPath(node, path, set),
       });
     } else if (set === undefined && (typeof node.mappings[key] !== "string"
         || !node.mappings[key].trim().startsWith("$"))) {
       // A set's values are checked once, where it is declared
       results.push({
-        message: prefix + "binds '" + key + "' to a value that is not a JSONPath (starting"
+        message: prefix + "binds '" + cutPath(key) + "' to a value that is not a JSONPath (starting"
           + " with '$'). A static 'value' is declared inline.",
         path: path.concat("mappings", key),
       });
     }
   }
+}
+
+/**
+ * The text of a list of paths quoted in a finding, bounded as the engine's `Quoted` bounds it: at
+ * most `MAX_QUOTED_ENTRIES` entries, each cut at `MAX_QUOTED_LENGTH` characters, then "and N more".
+ * A path may be 50,000 characters long and a definition may be used by thousands of outputs.
+ */
+const MAX_QUOTED_ENTRIES = 10;
+const MAX_QUOTED_LENGTH = 100;
+
+function cutPath(path) {
+  const text = String(path);
+  return text.length <= MAX_QUOTED_LENGTH ? text : text.substring(0, MAX_QUOTED_LENGTH) + "...";
+}
+
+/** `items` are paths, or `[path, mapping set]` pairs; the text is built from the first ones only. */
+function quoted(items) {
+  const shown = items.slice(0, MAX_QUOTED_ENTRIES).map((item) => {
+    const path = Array.isArray(item) ? item[0] : item;
+    const set = Array.isArray(item) ? item[1] : undefined;
+    return cutPath(path) + (set === undefined ? "" : " (mapping set '" + cutPath(set) + "')");
+  });
+  const more = items.length > MAX_QUOTED_ENTRIES
+    ? " and " + (items.length - MAX_QUOTED_ENTRIES) + " more" : "";
+  return shown.join(", ") + more;
 }
 
 /** Walk a mapped output and check each schema reference and stray `mappings`. */

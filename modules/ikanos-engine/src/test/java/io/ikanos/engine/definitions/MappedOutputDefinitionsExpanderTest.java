@@ -1709,6 +1709,70 @@ class MappedOutputDefinitionsExpanderTest {
                         Math.min(2000, errors.toString().length())));
     }
 
+    @Test
+    void expandAllShouldBoundTheTextQuotedFromLongMappingSetPaths() throws Exception {
+        // A path of 50,000 characters (Jackson's name limit) listed by 100 outputs, beside 30
+        // other entries the schema lacks: each "has no path" error quotes at most 10 entries cut
+        // at 100 characters, not the set, so the errors stay small however long the paths are
+        String longPath = "p".repeat(50_000);
+        // An explicit key, since YAML limits an implicit one to 1,024 characters
+        StringBuilder set = new StringBuilder("imo: \"$.imo\"\n? " + longPath + "\n: \"$.long\"\n");
+        for (int i = 0; i < 30; i++) {
+            set.append("q").append(i).append(": \"$.q").append(i).append("\"\n");
+        }
+        StringBuilder tools = new StringBuilder();
+        for (int i = 0; i < 100; i++) {
+            tools.append("""
+                    get-ship-%d:
+                      description: "Get a ship."
+                      call: registry.get-ship
+                      outputParameters:
+                        - schema: ship
+                          mappingSets: [wide]
+                          mappings:
+                            flag: "$.flag"
+                    """.formatted(i));
+        }
+        IkanosSpec spec = mcp("""
+                definitions:
+                  schemas:
+                    ship:
+                      type: object
+                      properties:
+                        imo: { type: string }
+                        flag: { type: string }
+                  mappingSets:
+                    wide:
+                %s""".formatted(set.toString().indent(6)), tools.toString());
+
+        List<String> errors = DefinitionsExpander.expandAll(spec).errors();
+
+        List<String> noPath = errors.stream().filter(error -> error.contains("has no path"))
+                .toList();
+        assertEquals(100, noPath.size());
+        for (String error : noPath) {
+            assertTrue(error.length() < 2_000, "an error of " + error.length() + " characters");
+            assertTrue(error.contains("p".repeat(100) + "..."), error);
+            assertTrue(error.contains(" and 21 more"), error);
+        }
+    }
+
+    @Test
+    void quotedShouldBoundTheEntriesAndTheirLength() {
+        List<String> paths = new java.util.ArrayList<>();
+        for (int i = 0; i < 12; i++) {
+            paths.add("a" + i);
+        }
+        assertEquals("[a0, a1, a2, a3, a4, a5, a6, a7, a8, a9 and 2 more]",
+                DefinitionsExpander.Quoted.of(paths));
+        assertEquals("[a0, a1]", DefinitionsExpander.Quoted.of(paths.subList(0, 2)));
+        assertEquals("a0, a1", DefinitionsExpander.Quoted.joined(paths.subList(0, 2)));
+        assertEquals("[" + "x".repeat(100) + "...]",
+                DefinitionsExpander.Quoted.of(List.of("x".repeat(101))));
+        assertEquals("[" + "x".repeat(100) + "]",
+                DefinitionsExpander.Quoted.of(List.of("x".repeat(100))));
+    }
+
     private static String outputs(IkanosSpec spec, String tool) throws Exception {
         McpServerToolSpec unit = ((McpServerSpec) spec.getCapability().getExposes().get(0))
                 .getTools().get(tool);
