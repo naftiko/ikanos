@@ -41,7 +41,6 @@ import org.restlet.Restlet;
 import org.restlet.Request;
 import org.restlet.Response;
 import org.restlet.routing.Filter;
-import org.restlet.routing.Router;
 
 import java.util.ArrayList;
 import java.util.HashMap;
@@ -74,8 +73,8 @@ import tools.jackson.databind.ObjectMapper;
  * 
  * Supports two transports, selected via the spec's {@code transport} field:
  * <ul>
- * <li>{@code http} (default) — Restlet-based Streamable HTTP server</li>
- * <li>{@code stdio} — stdin/stdout JSON-RPC for local IDE integration</li>
+ * <li>{@code http} (default) — Streamable HTTP, served by Restlet's {@code org.restlet.ext.mcp}</li>
+ * <li>{@code stdio} — stdin/stdout JSON-RPC for local IDE integration, served by the same</li>
  * </ul>
  * 
  * In both modes, tool definitions and the {@link ToolHandler}, {@link ResourceHandler},
@@ -91,37 +90,16 @@ public class McpServerAdapter extends ServerAdapter {
      */
     static final java.time.Duration DRAIN_TIMEOUT = java.time.Duration.ofSeconds(30);
 
-    /**
-     * The system property that selects the MCP Streamable HTTP server: {@value #RESTLET_SERVER}
-     * runs it on Restlet's {@code org.restlet.ext.mcp} ({@link RestletMcpServer}, experimental and
-     * partial, #838); any other value, or none, the default server.
-     */
-    public static final String SERVER_PROPERTY = "ikanos.mcp.server";
-
-    /** The {@link #SERVER_PROPERTY} value that selects the Restlet MCP server. */
-    public static final String RESTLET_SERVER = "restlet";
-
-    /** Restlet's MCP adapter, set when {@link #SERVER_PROPERTY} selects it over HTTP. */
+    /** Restlet's MCP adapter, which owns the protocol over HTTP and over stdio. */
     private final AtomicReference<org.restlet.ext.mcp.McpServerAdapter> restletServer =
             new AtomicReference<>();
 
-    /**
-     * Stdio handler and thread — only initialized for stdio transport. Held in
-     * {@link AtomicReference} so {@code start()} and {@code stop()} can publish/observe them
-     * safely (see SonarQube {@code java:S3077}).
-     */
-    private final AtomicReference<StdioJsonRpcHandler> stdioHandler = new AtomicReference<>();
-    private final AtomicReference<Thread> stdioThread = new AtomicReference<>();
-
-    /** The Restlet server of the stdio connector, set when {@link #SERVER_PROPERTY} selects it. */
+    /** The Restlet server of the stdio connector. */
     private final AtomicReference<org.restlet.Server> stdioServer = new AtomicReference<>();
 
     /** Completed when the stdio transport has ended: its input closed, its requests answered. */
     private final java.util.concurrent.CompletableFuture<Void> stdioEnded =
             new java.util.concurrent.CompletableFuture<>();
-
-    /** The dispatcher of the stdio transport, which starts its handler on the streams then. */
-    private final AtomicReference<ProtocolDispatcher> stdioDispatcher = new AtomicReference<>();
 
     /** The streams the stdio transport reads and writes, for the tests: else stdin and stdout. */
     private final AtomicReference<Streams> stdioStreams = new AtomicReference<>();
@@ -311,7 +289,7 @@ public class McpServerAdapter extends ServerAdapter {
     }
 
     /**
-     * Initialize the Streamable HTTP transport (Restlet).
+     * Initialize the Streamable HTTP transport (Restlet's MCP adapter).
      */
     private void initHttpTransport(McpServerSpec serverSpec) {
         ProtocolDispatcher dispatcher = new ProtocolDispatcher(this);
@@ -319,18 +297,11 @@ public class McpServerAdapter extends ServerAdapter {
         Context context = new Context();
         context.getAttributes().put("dispatcher", dispatcher);
 
-        Restlet mcp;
-        if (RESTLET_SERVER.equals(System.getProperty(SERVER_PROPERTY))) {
-            org.restlet.ext.mcp.McpServerAdapter server =
-                    RestletMcpServer.create(this, dispatcher, context);
-            this.restletServer.set(server);
-            mcp = server;
-        } else {
-            Router router = new Router(context);
-            router.attachDefault(McpServerResource.class);
-            mcp = router;
-        }
-        Restlet endpoint = limitRequestsInProgress(mcp);
+        org.restlet.ext.mcp.McpServerAdapter mcp =
+                RestletMcpServer.create(this, dispatcher, context);
+        this.restletServer.set(mcp);
+        // The hosted links and upload targets of the files extension sit under the MCP address
+        Restlet endpoint = limitRequestsInProgress(McpFilesResource.routeAhead(context, mcp));
 
         // Server card (SEP-2127): public by default, so it is routed ahead of the trusted peer
         // check and the authentication chain. With card.authenticated, only its CORS preflight
@@ -345,7 +316,7 @@ public class McpServerAdapter extends ServerAdapter {
                         cardRestlet) : null;
         if (cardRestricted && serverSpec.getAuthentication() != null) {
             // Behind authentication, the card also takes the adapter's authorization, as every
-            // MCP request does in McpServerResource, so a token the endpoint refuses gets a 403
+            // MCP request does on the MCP server, so a token the endpoint refuses gets a 403
             endpoint = new ServerCardRoute(context, serverSpec.getPath(),
                     authorizeCard(context, serverSpec, limitedCard), false, endpoint);
         }
@@ -485,20 +456,14 @@ public class McpServerAdapter extends ServerAdapter {
         // stdio has no authentication chain: refuse awsSigV4 here, as buildServerChain does
         refuseAwsSigV4();
         ProtocolDispatcher dispatcher = new ProtocolDispatcher(this);
-        this.stdioDispatcher.set(dispatcher);
-        if (RESTLET_SERVER.equals(System.getProperty(SERVER_PROPERTY))) {
-            Context context = new Context();
-            context.getAttributes().put("dispatcher", dispatcher);
-            org.restlet.ext.mcp.McpServerAdapter server =
-                    RestletMcpServer.create(this, dispatcher, context);
-            // The default stdio handler answers one request at a time; the HTTP chain's limit on
-            // requests in progress is not in front of stdio, so the same limit bounds the calls
-            // Restlet's connector runs at once
-            server.setMaxConcurrentCalls(maxRequestsInProgress());
-            this.restletServer.set(server);
-        } else {
-            this.stdioHandler.set(new StdioJsonRpcHandler(dispatcher));
-        }
+        Context context = new Context();
+        context.getAttributes().put("dispatcher", dispatcher);
+        org.restlet.ext.mcp.McpServerAdapter server =
+                RestletMcpServer.create(this, dispatcher, context);
+        // The HTTP chain's limit on requests in progress is not in front of stdio, so the same
+        // limit bounds the calls Restlet's connector runs at once
+        server.setMaxConcurrentCalls(maxRequestsInProgress());
+        this.restletServer.set(server);
     }
 
     /**
@@ -958,10 +923,10 @@ public class McpServerAdapter extends ServerAdapter {
         return toolLabels;
     }
 
-    /** @return whether Restlet's MCP server, when this adapter runs on it, is started */
+    /** @return whether Restlet's MCP server is started */
     boolean isRestletServerStarted() {
         org.restlet.ext.mcp.McpServerAdapter server = restletServer.get();
-        return server != null && server.isStarted();
+        return server.isStarted();
     }
 
     @Override
@@ -983,51 +948,28 @@ public class McpServerAdapter extends ServerAdapter {
         if (getMcpServerSpec().isStdio()) {
             org.restlet.ext.mcp.McpServerAdapter server = restletServer.get();
             Streams streams = stdioStreams.get();
-            if (server != null) {
-                server.start();
-                stdioServer.set(RestletMcpServer.serveStdio(server,
-                        streams != null ? streams.input() : System.in,
-                        streams != null ? streams.output() : System.out,
-                        () -> stdioEnded.complete(null)));
-            } else {
-                if (streams != null) {
-                    stdioHandler.set(new StdioJsonRpcHandler(stdioDispatcher.get(),
-                            streams.input(), streams.output()));
-                }
-                StdioJsonRpcHandler handler = stdioHandler.get();
-                Thread thread = new Thread(() -> {
-                    try {
-                        handler.run();
-                    } finally {
-                        // It answers one line at a time: its input ended, all are answered
-                        stdioEnded.complete(null);
-                    }
-                }, "mcp-stdio");
-                thread.setDaemon(true);
-                thread.start();
-                stdioThread.set(thread);
-            }
+            server.start();
+            stdioServer.set(RestletMcpServer.serveStdio(server,
+                    streams != null ? streams.input() : System.in,
+                    streams != null ? streams.output() : System.out,
+                    () -> stdioEnded.complete(null)));
             System.err.println("MCP Server started on stdio" + " (namespace: "
                     + getMcpServerSpec().getNamespace() + ")");
             Context.getCurrentLogger().log(Level.INFO, "MCP Server started on stdio"
                     + " (namespace: " + getMcpServerSpec().getNamespace() + ")");
         } else {
             org.restlet.ext.mcp.McpServerAdapter server = restletServer.get();
-            if (server != null) {
-                // Started here too: on a shared listener super.start() leaves the chain alone.
-                server.start();
-            }
+            // Started here too: on a shared listener super.start() leaves the chain alone.
+            server.start();
             try {
                 super.start();
             } catch (Exception | Error e) {
                 // Don't leave Restlet's adapter started, with its executors, when the listener
                 // can't start (e.g. its port is bound).
-                if (server != null) {
-                    try {
-                        server.stop();
-                    } catch (Exception stopFailure) {
-                        e.addSuppressed(stopFailure);
-                    }
+                try {
+                    server.stop();
+                } catch (Exception stopFailure) {
+                    e.addSuppressed(stopFailure);
                 }
                 throw e;
             }
@@ -1079,15 +1021,6 @@ public class McpServerAdapter extends ServerAdapter {
                 }
                 Context.getCurrentLogger().log(Level.INFO, "MCP Server stopped on stdio");
             }
-            StdioJsonRpcHandler handler = stdioHandler.get();
-            if (handler != null) {
-                handler.shutdown();
-                Thread thread = stdioThread.get();
-                if (thread != null) {
-                    thread.join(5000); // Wait for the stdio thread to finish
-                }
-                Context.getCurrentLogger().log(Level.INFO, "MCP Server stopped on stdio");
-            }
         } else {
             org.restlet.ext.mcp.McpServerAdapter server = restletServer.get();
             try {
@@ -1095,7 +1028,7 @@ public class McpServerAdapter extends ServerAdapter {
             } finally {
                 if (server != null) {
                     // Restlet waits for running calls up to its request timeout, a day: give up
-                    // waiting after the drain timeout, as the default server does
+                    // waiting after the drain timeout
                     stopWithin(() -> {
                         server.stop();
                         return null;

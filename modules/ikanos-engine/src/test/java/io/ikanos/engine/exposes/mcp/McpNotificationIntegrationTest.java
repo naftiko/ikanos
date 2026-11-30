@@ -14,15 +14,13 @@
 package io.ikanos.engine.exposes.mcp;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
-import java.io.ByteArrayInputStream;
-import java.io.ByteArrayOutputStream;
 import java.net.ServerSocket;
 import java.net.URI;
 import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
-import java.nio.charset.StandardCharsets;
 import java.util.List;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
@@ -74,27 +72,25 @@ class McpNotificationIntegrationTest {
 
     @Test
     void stdioToolCallNotificationShouldNotReachTheUpstream() throws Exception {
-        String input = toolCallBody(null) + "\n";
-        ByteArrayOutputStream out = new ByteArrayOutputStream();
+        try (McpStdioSession session =
+                new McpStdioSession(adapter("transport: \"stdio\""))) {
+            session.send(toolCallBody(null));
 
-        new StdioJsonRpcHandler(new ProtocolDispatcher(adapter("transport: \"stdio\"")),
-                new ByteArrayInputStream(input.getBytes(StandardCharsets.UTF_8)), out).run();
-
-        assertTrue(out.toString(StandardCharsets.UTF_8).isBlank(),
-                "#949: stdio must not answer a notification");
+            assertNull(session.poll(500), "#949: stdio must not answer a notification");
+        }
         assertEquals(List.of(), upstream.requests(),
                 "#949: a tools/call notification must never run the tool");
     }
 
     @Test
     void stdioToolCallRequestShouldReachTheUpstream() throws Exception {
-        String input = toolCallBody(1) + "\n";
-        ByteArrayOutputStream out = new ByteArrayOutputStream();
+        try (McpStdioSession session =
+                new McpStdioSession(adapter("transport: \"stdio\""))) {
+            session.send(toolCallBody(1));
 
-        new StdioJsonRpcHandler(new ProtocolDispatcher(adapter("transport: \"stdio\"")),
-                new ByteArrayInputStream(input.getBytes(StandardCharsets.UTF_8)), out).run();
-
-        assertTrue(out.toString(StandardCharsets.UTF_8).contains("shipped"), out.toString());
+            String response = session.next().toString();
+            assertTrue(response.contains("shipped"), response);
+        }
         assertEquals(1, upstream.requests().size());
     }
 
@@ -136,9 +132,8 @@ class McpNotificationIntegrationTest {
         return "{\"jsonrpc\":\"2.0\"," + (id == null ? "" : "\"id\":" + id + ",")
                 + "\"method\":\"tools/call\","
                 + "\"params\":{\"name\":\"order-status\",\"arguments\":{},"
-                + "\"_meta\":{\"io.modelcontextprotocol/clientCapabilities\":{},"
-                + "\"io.modelcontextprotocol/protocolVersion\":\""
-                + ProtocolDispatcher.MCP_PROTOCOL_VERSION + "\"}}}";
+                + "\"_meta\":{\"io.modelcontextprotocol/protocolVersion\":\""
+                + ProtocolDispatcher.MCP_PROTOCOL_VERSION + "\",\"io.modelcontextprotocol/clientCapabilities\":{}}}}";
     }
 
     private static int findFreePort() throws Exception {

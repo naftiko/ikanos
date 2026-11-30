@@ -69,9 +69,6 @@ class McpOAuth2IntegrationTest {
     private static final ObjectMapper YAML_MAPPER = IkanosMappers.lenientYaml();
     private static final ObjectMapper JSON = IkanosMappers.lenientJson();
 
-    /** Whether this test's adapters run on the Restlet MCP server (#838). */
-    private boolean onRestlet;
-
     private static RSAKey rsaJWK;
     private static int mockAsPort;
     private static Server mockAsServer;
@@ -575,7 +572,6 @@ class McpOAuth2IntegrationTest {
 
     @Test
     void restletServerShouldRefuseCallBeforeUpstreamWithInsufficientScope() throws Exception {
-        onRestlet = true;
         try (RecordingUpstream upstream = new RecordingUpstream()) {
             McpServerAdapter adapter = startOAuth2ServerWithAuthorization(upstream);
             try {
@@ -596,7 +592,6 @@ class McpOAuth2IntegrationTest {
 
     @Test
     void restletServerShouldSendTheValidatedSubjectToTheConsumedApi() throws Exception {
-        onRestlet = true;
         try (RecordingUpstream upstream = new RecordingUpstream()) {
             McpServerAdapter adapter = startOAuth2ServerWithCallerIdentity(upstream);
             try {
@@ -615,14 +610,13 @@ class McpOAuth2IntegrationTest {
 
     @Test
     void restletServerShouldRefuseANotificationOfATokenWithoutTheAdapterScope() throws Exception {
-        onRestlet = true;
         try (RecordingUpstream upstream = new RecordingUpstream()) {
             McpServerAdapter adapter = startOAuth2ServerWithAuthorization(upstream);
             try (HttpClient client = HttpClient.newHttpClient()) {
                 String body = "{\"jsonrpc\":\"2.0\",\"method\":\"notifications/cancelled\","
                         + "\"params\":{\"requestId\":7,"
                         + "\"_meta\":{\"io.modelcontextprotocol/protocolVersion\":\""
-                        + ProtocolDispatcher.MCP_PROTOCOL_VERSION + "\"}}}";
+                        + ProtocolDispatcher.MCP_PROTOCOL_VERSION + "\",\"io.modelcontextprotocol/clientCapabilities\":{}}}}";
                 HttpResponse<String> response = client.send(
                         HttpRequest.newBuilder(URI.create(baseUrlFor(adapter)))
                                 .POST(HttpRequest.BodyPublishers.ofString(body))
@@ -635,7 +629,7 @@ class McpOAuth2IntegrationTest {
                                         new JWTClaimsSet.Builder().claim("scope", "other")))
                                 .build(), HttpResponse.BodyHandlers.ofString());
 
-                // As on the default server: the adapter's tools:read is required on every message
+                // The adapter's tools:read is required on every message
                 assertEquals(403, response.statusCode(), response.body());
                 assertTrue(response.headers().firstValue("WWW-Authenticate").orElse("")
                         .contains("insufficient_scope"));
@@ -647,35 +641,32 @@ class McpOAuth2IntegrationTest {
 
     /**
      * A task's tool keeps its {@code authorization} on {@code tasks/get}: the same caller whose
-     * token lost the tool's scope cannot read its own task, on both servers (#999,
+     * token lost the tool's scope cannot read its own task (#999,
      * {@code ProtocolDispatcher.requirementsFor}).
      */
     @Test
-    void tasksGetShouldNeedTheToolScopeOnBothServers() throws Exception {
-        for (boolean restlet : new boolean[] {false, true}) {
-            onRestlet = restlet;
-            McpServerAdapter adapter = startOAuth2ServerWithATaskTool();
-            try {
-                HttpResponse<String> started = sendWithTasks(adapter, tokenWithClaims(adapter,
-                        new JWTClaimsSet.Builder().subject("alice")
-                                .claim("scope", "tools:read tools:execute")), "tools/call",
-                        "audit-fleet", "{\"name\":\"audit-fleet\",\"arguments\":{}");
-                assertEquals(200, started.statusCode(), started.body());
-                String taskId = IkanosMappers.json().readTree(started.body()).path("result")
-                        .path("taskId").asString();
-                assertFalse(taskId.isEmpty(), started.body());
+    void tasksGetShouldNeedTheToolScope() throws Exception {
+        McpServerAdapter adapter = startOAuth2ServerWithATaskTool();
+        try {
+            HttpResponse<String> started = sendWithTasks(adapter, tokenWithClaims(adapter,
+                    new JWTClaimsSet.Builder().subject("alice")
+                            .claim("scope", "tools:read tools:execute")), "tools/call",
+                    "audit-fleet", "{\"name\":\"audit-fleet\",\"arguments\":{}");
+            assertEquals(200, started.statusCode(), started.body());
+            String taskId = IkanosMappers.json().readTree(started.body()).path("result")
+                    .path("taskId").asString();
+            assertFalse(taskId.isEmpty(), started.body());
 
-                HttpResponse<String> read = sendWithTasks(adapter, tokenWithClaims(adapter,
-                        new JWTClaimsSet.Builder().subject("alice").claim("scope", "tools:read")),
-                        "tasks/get", taskId, "{\"taskId\":\"" + taskId + "\"");
+            HttpResponse<String> read = sendWithTasks(adapter, tokenWithClaims(adapter,
+                    new JWTClaimsSet.Builder().subject("alice").claim("scope", "tools:read")),
+                    "tasks/get", taskId, "{\"taskId\":\"" + taskId + "\"");
 
-                assertEquals(403, read.statusCode(), "restlet=" + restlet + ": " + read.body());
-                String challenge = read.headers().firstValue("WWW-Authenticate").orElse("");
-                assertTrue(challenge.contains("error=\"insufficient_scope\""), challenge);
-                assertTrue(challenge.contains("tools:execute"), challenge);
-            } finally {
-                adapter.stop();
-            }
+            assertEquals(403, read.statusCode(), read.body());
+            String challenge = read.headers().firstValue("WWW-Authenticate").orElse("");
+            assertTrue(challenge.contains("error=\"insufficient_scope\""), challenge);
+            assertTrue(challenge.contains("tools:execute"), challenge);
+        } finally {
+            adapter.stop();
         }
     }
 
@@ -775,9 +766,8 @@ class McpOAuth2IntegrationTest {
             String tool) throws Exception {
         String body = "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/call\","
                 + "\"params\":{\"name\":\"" + tool + "\",\"arguments\":{},"
-                + "\"_meta\":{\"io.modelcontextprotocol/clientCapabilities\":{},"
-                + "\"io.modelcontextprotocol/protocolVersion\":\""
-                + ProtocolDispatcher.MCP_PROTOCOL_VERSION + "\"}}}";
+                + "\"_meta\":{\"io.modelcontextprotocol/protocolVersion\":\""
+                + ProtocolDispatcher.MCP_PROTOCOL_VERSION + "\",\"io.modelcontextprotocol/clientCapabilities\":{}}}}";
         try (HttpClient client = HttpClient.newHttpClient()) {
             return client.send(HttpRequest.newBuilder(URI.create(baseUrlFor(adapter)))
                     .POST(HttpRequest.BodyPublishers.ofString(body))
@@ -854,9 +844,8 @@ class McpOAuth2IntegrationTest {
             String arguments) throws Exception {
         String body = "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/call\","
                 + "\"params\":{\"name\":\"order-status\",\"arguments\":" + arguments + ","
-                + "\"_meta\":{\"io.modelcontextprotocol/clientCapabilities\":{},"
-                + "\"io.modelcontextprotocol/protocolVersion\":\""
-                + ProtocolDispatcher.MCP_PROTOCOL_VERSION + "\"}}}";
+                + "\"_meta\":{\"io.modelcontextprotocol/protocolVersion\":\""
+                + ProtocolDispatcher.MCP_PROTOCOL_VERSION + "\",\"io.modelcontextprotocol/clientCapabilities\":{}}}}";
         try (HttpClient client = HttpClient.newHttpClient()) {
             return client.send(HttpRequest.newBuilder(URI.create(baseUrlFor(adapter)))
                     .POST(HttpRequest.BodyPublishers.ofString(body))
@@ -934,10 +923,12 @@ class McpOAuth2IntegrationTest {
                         .build());
                 HttpResponse<String> response = client.send(
                         HttpRequest.newBuilder(URI.create(baseUrlFor(adapter)))
-                                .POST(HttpRequest.BodyPublishers.ofString(discoverBody()))
+                                .POST(HttpRequest.BodyPublishers.ofString(
+                                        toolCallBody("test-tool")))
                                 .header("Content-Type", "application/json")
                                 .header("MCP-Protocol-Version", ProtocolDispatcher.MCP_PROTOCOL_VERSION)
-                                .header("Mcp-Method", "server/discover")
+                                .header("Mcp-Method", "tools/call")
+                                .header("Mcp-Name", "test-tool")
                                 .header("Authorization", "Bearer " + token)
                                 .header("X-Agent-Id", "spoofed-agent")
                                 .build(),
@@ -968,9 +959,14 @@ class McpOAuth2IntegrationTest {
         try {
             McpServerAdapter adapter = startOAuth2ServerWithTrust("verify");
             try {
-                HttpResponse<String> response = sendDiscover(adapter, tokenFor(adapter,
-                        new JWTClaimsSet.Builder().subject("agent-42")
-                                .claim("act", Map.of("sub", "gateway-1"))));
+                String token = tokenFor(adapter, new JWTClaimsSet.Builder().subject("agent-42")
+                        .claim("act", Map.of("sub", "gateway-1")));
+                HttpResponse<String> response;
+                try (HttpClient client = HttpClient.newHttpClient()) {
+                    response = client.send(toolCallRequest(adapter, "test-tool")
+                            .header("Authorization", "Bearer " + token).build(),
+                            HttpResponse.BodyHandlers.ofString());
+                }
                 assertEquals(200, response.statusCode(), response.body());
             } finally {
                 adapter.stop();
@@ -1030,7 +1026,8 @@ class McpOAuth2IntegrationTest {
             try (HttpClient client = HttpClient.newHttpClient()) {
                 String token = tokenFor(adapter, new JWTClaimsSet.Builder().subject("gateway"));
                 HttpResponse<String> response = client.send(
-                        discoverRequest(adapter).header("Authorization", "Bearer " + token)
+                        toolCallRequest(adapter, "test-tool")
+                                .header("Authorization", "Bearer " + token)
                                 .header("X-Agent-Id", "agent-42").build(),
                         HttpResponse.BodyHandlers.ofString());
                 assertEquals(200, response.statusCode(), response.body());
@@ -1116,6 +1113,24 @@ class McpOAuth2IntegrationTest {
                 .header("Mcp-Method", "server/discover");
     }
 
+    /** A {@code tools/call}: Restlet answers {@code server/discover} itself, with no request span. */
+    private static HttpRequest.Builder toolCallRequest(McpServerAdapter adapter, String tool) {
+        return HttpRequest.newBuilder(URI.create(baseUrlFor(adapter)))
+                .POST(HttpRequest.BodyPublishers.ofString(toolCallBody(tool)))
+                .header("Content-Type", "application/json")
+                .header("MCP-Protocol-Version", ProtocolDispatcher.MCP_PROTOCOL_VERSION)
+                .header("Mcp-Method", "tools/call")
+                .header("Mcp-Name", tool);
+    }
+
+    private static String toolCallBody(String tool) {
+        return "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/call\","
+                + "\"params\":{\"name\":\"" + tool + "\",\"arguments\":{},"
+                + "\"_meta\":{\"io.modelcontextprotocol/protocolVersion\":\""
+                + ProtocolDispatcher.MCP_PROTOCOL_VERSION
+                + "\",\"io.modelcontextprotocol/clientCapabilities\":{}}}}";
+    }
+
     private static HttpResponse<String> sendDiscover(McpServerAdapter adapter, String token)
             throws Exception {
         try (HttpClient client = HttpClient.newHttpClient()) {
@@ -1135,9 +1150,8 @@ class McpOAuth2IntegrationTest {
     private static String orderStatusCallBody() {
         return "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/call\","
                 + "\"params\":{\"name\":\"order-status\",\"arguments\":{},"
-                + "\"_meta\":{\"io.modelcontextprotocol/clientCapabilities\":{},"
-                + "\"io.modelcontextprotocol/protocolVersion\":\""
-                + ProtocolDispatcher.MCP_PROTOCOL_VERSION + "\"}}}";
+                + "\"_meta\":{\"io.modelcontextprotocol/protocolVersion\":\""
+                + ProtocolDispatcher.MCP_PROTOCOL_VERSION + "\",\"io.modelcontextprotocol/clientCapabilities\":{}}}}";
     }
 
     /**
@@ -1338,9 +1352,8 @@ class McpOAuth2IntegrationTest {
 
     private static String toolsListBody() {
         return "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/list\","
-                + "\"params\":{\"_meta\":{\"io.modelcontextprotocol/clientCapabilities\":{},"
-                + "\"io.modelcontextprotocol/protocolVersion\":\""
-                + ProtocolDispatcher.MCP_PROTOCOL_VERSION + "\"}}}";
+                + "\"params\":{\"_meta\":{\"io.modelcontextprotocol/protocolVersion\":\""
+                + ProtocolDispatcher.MCP_PROTOCOL_VERSION + "\",\"io.modelcontextprotocol/clientCapabilities\":{}}}}";
     }
 
     /** The messages of an exception and of its causes, one per line. */
@@ -1354,8 +1367,7 @@ class McpOAuth2IntegrationTest {
 
     private McpServerAdapter startAdapter(String yaml) throws Exception {
         IkanosSpec spec = YAML_MAPPER.readValue(yaml, IkanosSpec.class);
-        McpServerAdapter adapter = onRestlet ? RestletMcpServerIntegrationTest.build(spec, true)
-                : (McpServerAdapter) new Capability(spec).getServerAdapters().get(0);
+        McpServerAdapter adapter = RestletMcpServerIntegrationTest.build(spec);
         adapter.start();
         return adapter;
     }
@@ -1414,52 +1426,40 @@ class McpOAuth2IntegrationTest {
         }
     }
 
-    /**
-     * The OAuth Client Credentials extension (#1294) is read end to end, so replacing the server
-     * implementation (the Restlet migration, #838) fails here if the advertisement is not ported.
-     */
+    /** The OAuth Client Credentials extension (#1294) is read end to end on the Restlet server. */
     @Test
     void serverDiscoverShouldListClientCredentialsExtensionWhenAdapterAcceptsMachineClients()
             throws Exception {
-        for (boolean restlet : new boolean[] {false, true}) {
-            onRestlet = restlet;
-            McpServerAdapter adapter = startOAuth2Server(true);
-            try {
-                JsonNode extensions = discoverOverHttp(adapter).path("result")
-                        .path("capabilities").path("extensions");
+        McpServerAdapter adapter = startOAuth2Server(true);
+        try {
+            JsonNode extensions = discoverOverHttp(adapter).path("result")
+                    .path("capabilities").path("extensions");
 
-                JsonNode extension = extensions.path(McpClientCredentialsExtension.EXTENSION_ID);
-                assertTrue(extension.isObject() && extension.isEmpty(),
-                        "restlet=" + restlet + ": " + extensions);
-            } finally {
-                adapter.stop();
-            }
+            JsonNode extension = extensions.path(McpClientCredentialsExtension.EXTENSION_ID);
+            assertTrue(extension.isObject() && extension.isEmpty(), extensions.toString());
+        } finally {
+            adapter.stop();
         }
     }
 
     @Test
     void serverDiscoverShouldNotListClientCredentialsExtensionWithoutMachineClients()
             throws Exception {
-        for (boolean restlet : new boolean[] {false, true}) {
-            onRestlet = restlet;
-            McpServerAdapter adapter = startOAuth2Server();
-            try {
-                JsonNode result = discoverOverHttp(adapter).path("result");
+        McpServerAdapter adapter = startOAuth2Server();
+        try {
+            JsonNode result = discoverOverHttp(adapter).path("result");
 
-                assertFalse(result.path("capabilities").path("extensions")
-                        .has(McpClientCredentialsExtension.EXTENSION_ID),
-                        "restlet=" + restlet + ": " + result);
-            } finally {
-                adapter.stop();
-            }
+            assertFalse(result.path("capabilities").path("extensions")
+                    .has(McpClientCredentialsExtension.EXTENSION_ID), result.toString());
+        } finally {
+            adapter.stop();
         }
     }
 
     private static String discoverBody() {
         return "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"server/discover\","
-                + "\"params\":{\"_meta\":{\"io.modelcontextprotocol/clientCapabilities\":{},"
-                + "\"io.modelcontextprotocol/protocolVersion\":\""
-                + ProtocolDispatcher.MCP_PROTOCOL_VERSION + "\"}}}";
+                + "\"params\":{\"_meta\":{\"io.modelcontextprotocol/protocolVersion\":\""
+                + ProtocolDispatcher.MCP_PROTOCOL_VERSION + "\",\"io.modelcontextprotocol/clientCapabilities\":{}}}}";
     }
 
 }
