@@ -27,7 +27,6 @@ import org.restlet.Response;
 import org.restlet.Restlet;
 import org.restlet.data.CacheDirective;
 import org.restlet.data.CharacterSet;
-import org.restlet.data.Dimension;
 import org.restlet.data.MediaType;
 import org.restlet.data.Method;
 import org.restlet.data.Status;
@@ -43,13 +42,14 @@ import io.ikanos.engine.exposes.mcp.ServerCardBuilder.Template;
  * carries the CORS headers the discovery document requires, so a browser client on any origin can
  * read the card.
  *
- * <p>Without {@code card.url}, the card's remote URL is built from the request: its scheme and
- * {@code Host}, or, from a peer the adapter trusts ({@code trust: forwarded}),
- * {@code X-Forwarded-Proto} and {@code X-Forwarded-Host}. The {@code ETag} follows that URL. A
- * request without a usable host gets a 400 rather than a card naming the bind address. The host is
- * part of every cache's key, but a forwarded header is not, and Restlet cannot name it in
- * {@code Vary}, so an answer to a trusted peer carries {@code Vary: *}: it is revalidated with its
- * {@code ETag} rather than reused as is.</p>
+ * <p>Without {@code card.url}, and without {@code authentication: oauth2} (whose {@code resource}
+ * is then the URL, see {@link ServerCardBuilder#resolveFixedUrl}), the card's remote URL is built
+ * from the request: its scheme and {@code Host}, or, from a peer the adapter trusts
+ * ({@code trust: forwarded}), {@code X-Forwarded-Proto} and {@code X-Forwarded-Host}. The
+ * {@code ETag} follows that URL. A request without a usable host gets a 400 rather than a card
+ * naming the bind address. The answer carries no {@code Vary}: a cache in front of a gateway keys
+ * on the public {@code Host} the gateway copies into {@code X-Forwarded-Host}, and {@code Vary: *}
+ * would make every read revalidate.</p>
  *
  * <p>A public card answers with {@code Cache-Control: public, max-age=3600}. A card behind the
  * server's authentication answers with {@code private} instead, and its preflight allows the
@@ -132,9 +132,6 @@ public class ServerCardRestlet extends Restlet {
         if (card == null) {
             response.setStatus(Status.CLIENT_ERROR_BAD_REQUEST, "No usable host for the card URL");
             return;
-        }
-        if (!template.isFixed() && trustsForwardedHeaders.test(request)) {
-            response.getDimensions().add(Dimension.UNSPECIFIED);
         }
         StringRepresentation entity = new StringRepresentation(card.card().json(), CARD_MEDIA_TYPE);
         entity.setCharacterSet(CharacterSet.UTF_8);

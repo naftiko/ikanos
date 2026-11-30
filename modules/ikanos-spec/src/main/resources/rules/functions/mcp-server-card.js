@@ -17,6 +17,9 @@
  *                    100 characters at most (the schema does not limit `info.display`)
  *   - authenticated: `card.authenticated: true` has no effect without `authentication`
  *                    or `trust.mode: forwarded`
+ *   - url:           without `card.url`, `trust: forwarded` or an OAuth2 `resource`, the card
+ *                    repeats the `Host` and scheme the engine receives, which a proxy may
+ *                    rewrite: warned on an `address` beyond loopback
  *   - repository:    a repository outside github.com, gitlab.com and bitbucket.org is
  *                    left off the card
  */
@@ -111,6 +114,20 @@ function scan(exposes, basePath, info, check, results) {
         }
         return;
       }
+      case "url": {
+        const forwarded = adapter.trust && typeof adapter.trust === "object"
+          && adapter.trust.mode === "forwarded";
+        const oauth2 = adapter.authentication && typeof adapter.authentication === "object"
+          && adapter.authentication.type === "oauth2"
+          && typeof adapter.authentication.resource === "string";
+        if (card.url === undefined && !forwarded && !oauth2 && !loopback(adapter.address)) {
+          report(ns + " publishes a card with no url on the address '" + adapter.address
+            + "': the card repeats the Host and scheme the engine receives, which a proxy may"
+            + " rewrite. Set card.url, or trust: forwarded, or authentication: oauth2.",
+            at("card"));
+        }
+        return;
+      }
       case "repository": {
         const url = card.repositoryUrl !== undefined ? card.repositoryUrl : info.repositoryUrl;
         if (typeof url !== "string") {
@@ -127,6 +144,15 @@ function scan(exposes, basePath, info, check, results) {
         return;
     }
   });
+}
+
+/** Whether an address binds loopback only (localhost, 127.x.x.x, ::1); none counts as not. */
+function loopback(address) {
+  if (typeof address !== "string") {
+    return false;
+  }
+  const host = address.trim().toLowerCase().replace(/^\[|\]$/g, "");
+  return host === "localhost" || host === "::1" || /^127\.\d+\.\d+\.\d+$/.test(host);
 }
 
 function hostOf(url) {
