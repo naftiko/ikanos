@@ -38,6 +38,9 @@ public final class PostgresStoreProvider implements StoreProvider {
     /** The setting holding the password, from {@code durability.store.password}. */
     public static final String PASSWORD = "password";
 
+    /** The setting holding the pool size, from {@code durability.store.poolSize}. */
+    public static final String POOL_SIZE = "poolSize";
+
     @Override
     public String type() {
         return TYPE;
@@ -62,13 +65,38 @@ public final class PostgresStoreProvider implements StoreProvider {
             throw new IllegalArgumentException("The postgres store needs a url: the JDBC URL of "
                     + "the database its executions are kept in (durability.store.url)");
         }
-        return openStores(url, settings.get(USER), settings.get(PASSWORD), Clock.systemUTC());
+        return openStores(url, settings.get(USER), settings.get(PASSWORD), poolSize(settings),
+                null);
     }
 
-    /** Opens the stores in the PostgreSQL database at {@code url}, reading time from {@code clock}. */
+    private static int poolSize(Map<String, String> settings) {
+        String declared = settings.get(POOL_SIZE);
+        if (declared == null || declared.isBlank()) {
+            return JdbcDatabase.DEFAULT_POOL_SIZE;
+        }
+        try {
+            int size = Integer.parseInt(declared.trim());
+            if (size >= 1) {
+                return size;
+            }
+        } catch (NumberFormatException e) {
+            // Reported below.
+        }
+        throw new IllegalArgumentException("The postgres store needs a poolSize of 1 or more "
+                + "(durability.store.poolSize)");
+    }
+
+    /**
+     * Opens the stores in the PostgreSQL database at {@code url}, reading time from {@code clock}
+     * (tests); the {@code open} path reads the database's own time.
+     */
     public static Stores openStores(String url, String user, String password, Clock clock) {
-        JdbcDatabase database = JdbcDatabase.openPostgres(url, user, password,
-                JdbcDatabase.DEFAULT_POOL_SIZE);
+        return openStores(url, user, password, JdbcDatabase.DEFAULT_POOL_SIZE, clock);
+    }
+
+    private static Stores openStores(String url, String user, String password, int poolSize,
+            Clock clock) {
+        JdbcDatabase database = JdbcDatabase.openPostgres(url, user, password, poolSize);
         return new Stores(new JdbcJournalStore(database), new JdbcExecutionIndex(database),
                 new JdbcWorkQueue(database, clock), new JdbcSignalInbox(database),
                 new JdbcBlobStore(database), database::close);

@@ -34,6 +34,8 @@ import java.util.concurrent.locks.ReentrantLock;
 import com.zaxxer.hikari.HikariConfig;
 import com.zaxxer.hikari.HikariDataSource;
 
+import java.util.logging.Logger;
+
 import io.ikanos.durable.store.ConcurrentAppendException;
 
 /**
@@ -58,11 +60,10 @@ import io.ikanos.durable.store.ConcurrentAppendException;
  */
 final class JdbcDatabase implements AutoCloseable {
 
-    /** The schema version this module writes; one script {@code V<n>__*.sql} per version. */
-    static final int SCHEMA_VERSION = 1;
-
     /** The default size of the PostgreSQL connection pool. */
     static final int DEFAULT_POOL_SIZE = 10;
+
+    private static final Logger LOGGER = Logger.getLogger(JdbcDatabase.class.getName());
 
     private static final String SCHEMA_KEY = "schema_version";
     private static final String H2_KEY = "h2_version";
@@ -135,6 +136,13 @@ final class JdbcDatabase implements AutoCloseable {
             throw new IllegalArgumentException("The postgres store needs a jdbc:postgresql: URL "
                     + "(durability.store.url)");
         }
+        if (hasUserInfo(url)) {
+            // pgjdbc does not read user information, and every error and log line of a failed
+            // connection would repeat it: credentials go in the user and password settings.
+            throw new IllegalArgumentException("The postgres store url must not carry "
+                    + "credentials (user:password@host): set durability.store.user and "
+                    + "durability.store.password instead");
+        }
         // Named without its query, which may carry credentials.
         String description = "PostgreSQL store at " + withoutQuery(url);
         HikariConfig config = new HikariConfig();
@@ -157,10 +165,17 @@ final class JdbcDatabase implements AutoCloseable {
         try {
             pool = new HikariDataSource(config);
         } catch (RuntimeException e) {
-            throw new IllegalStateException("Cannot open the " + description + ": "
-                    + rootMessage(e), e);
+            // Neither Hikari's message nor its cause: they repeat the URL as the driver read it,
+            // and the password a query string carries.
+            throw new IllegalStateException("Cannot open the " + description
+                    + ": the database could not be reached or refused the connection ("
+                    + e.getClass().getSimpleName() + "). Check durability.store.url, user and "
+                    + "password");
         }
-        return migrated(new JdbcDatabase(JdbcDialect.POSTGRES, description, null, null, pool));
+        JdbcDatabase database = migrated(
+                new JdbcDatabase(JdbcDialect.POSTGRES, description, null, null, pool));
+        database.warnWhenNotSynchronous();
+        return database;
     }
 
     private static JdbcDatabase migrated(JdbcDatabase database) {
@@ -178,12 +193,52 @@ final class JdbcDatabase implements AutoCloseable {
         return query < 0 ? url : url.substring(0, query);
     }
 
-    private static String rootMessage(Throwable e) {
-        Throwable root = e;
-        while (root.getCause() != null && root.getCause() != root) {
-            root = root.getCause();
+    /** Whether the URL names user information ({@code //user:password@host}) in its authority. */
+    static boolean hasUserInfo(String url) {
+        int start = url.indexOf("//");
+        if (start < 0) {
+            return false;
         }
-        return root.getMessage() != null ? root.getMessage() : e.getMessage();
+        int end = url.length();
+        for (char stop : new char[] {'/', '?'}) {
+            int at = url.indexOf(stop, start + 2);
+            if (at >= 0 && at < end) {
+                end = at;
+            }
+        }
+        return url.substring(start + 2, end).indexOf('@') >= 0;
+    }
+
+    /**
+     * Warns when a commit may be lost with the database's primary: {@code synchronous_commit} off,
+     * or no synchronous standby. A lease and a journal append promise durability, which a commit
+     * acknowledged before it reaches a replica does not give after a failover.
+     */
+    private void warnWhenNotSynchronous() {
+        try {
+            String[] found = call(c -> {
+                try (Statement s = c.createStatement();
+                        ResultSet rs = s.executeQuery("SELECT current_setting('synchronous_commit'), "
+                                + "current_setting('synchronous_standby_names')")) {
+                    rs.next();
+                    return new String[] {rs.getString(1), rs.getString(2)};
+                }
+            });
+            if ("off".equalsIgnoreCase(found[0])) {
+                LOGGER.warning(description + ": synchronous_commit is off, so a commit can be "
+                        + "lost on a crash of the database after it was acknowledged. Set "
+                        + "synchronous_commit to on (or remote_apply) for the distributed mode");
+            }
+            if (found[1] == null || found[1].isBlank()) {
+                LOGGER.warning(description + ": no synchronous standby is configured "
+                        + "(synchronous_standby_names is empty), so a failover to a replica can "
+                        + "lose acknowledged commits. Durability then depends on one database "
+                        + "node");
+            }
+        } catch (RuntimeException e) {
+            LOGGER.warning(description + ": could not check the database's synchronous "
+                    + "replication settings: " + e.getMessage());
+        }
     }
 
     /** The database file of an H2 store, without H2's extension; {@code null} for PostgreSQL. */
@@ -313,10 +368,12 @@ final class JdbcDatabase implements AutoCloseable {
                 s.execute("CREATE TABLE IF NOT EXISTS store_meta (name VARCHAR(64) PRIMARY KEY, "
                         + "val VARCHAR(255) NOT NULL)");
             }
+            List<String> migrations = dialect.migrations();
+            int latest = migrations.size();
             int current = meta(c, SCHEMA_KEY).map(Integer::parseInt).orElse(0);
-            if (current > SCHEMA_VERSION) {
+            if (current > latest) {
                 throw new IllegalStateException("The " + description + " has schema version "
-                        + current + ", newer than this Ikanos supports (" + SCHEMA_VERSION
+                        + current + ", newer than this Ikanos supports (" + latest
                         + "): use the Ikanos version that wrote it");
             }
             String running = null;
@@ -330,11 +387,10 @@ final class JdbcDatabase implements AutoCloseable {
                             + "version that wrote it, or export and re-create the store");
                 }
             }
-            List<String> migrations = dialect.migrations();
-            for (int version = current + 1; version <= SCHEMA_VERSION; version++) {
+            for (int version = current + 1; version <= latest; version++) {
                 runScript(c, migrations.get(version - 1));
             }
-            putMeta(c, SCHEMA_KEY, Integer.toString(SCHEMA_VERSION));
+            putMeta(c, SCHEMA_KEY, Integer.toString(latest));
             if (running != null) {
                 putMeta(c, H2_KEY, running);
             }
@@ -410,6 +466,11 @@ final class JdbcDatabase implements AutoCloseable {
         } else {
             s.setObject(index, instant.atOffset(ZoneOffset.UTC));
         }
+    }
+
+    static Instant getInstant(ResultSet rs, int index) throws SQLException {
+        OffsetDateTime value = rs.getObject(index, OffsetDateTime.class);
+        return value == null ? null : value.toInstant();
     }
 
     static Instant getInstant(ResultSet rs, String column) throws SQLException {

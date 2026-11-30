@@ -30,9 +30,13 @@ import io.ikanos.durable.store.WorkQueue;
 
 /**
  * Work queue in the {@code work_queue} and {@code leases} tables. Fencing tokens come from the
- * {@code fencing_tokens} sequence, so they keep growing across restarts. Time is the store's:
- * the clock given when the store opened, so replicas sharing a PostgreSQL store must keep their
- * clocks in step, within a small fraction of a lease.
+ * {@code fencing_tokens} sequence, so they keep growing across restarts. Time is the
+ * database's on PostgreSQL ({@code now()}, read once per transaction), so replicas never judge a
+ * lease by their own clocks; H2 and the tests use the clock given when the store opened.
+ *
+ * <p>Taking a lease also writes its fencing token into the execution's journal head, in the same
+ * transaction, so an append from the previous owner is refused from that moment on, whether or
+ * not the new owner has appended yet.
  *
  * <p>On PostgreSQL, a lease is written by one atomic statement that takes it only when no lease
  * is held or the one held has expired, and a claim skips the queued executions another replica is
@@ -41,11 +45,23 @@ import io.ikanos.durable.store.WorkQueue;
 final class JdbcWorkQueue implements WorkQueue {
 
     private final JdbcDatabase database;
+    /** The clock to read time from, or {@code null} to read the database's own. */
     private final Clock clock;
 
     JdbcWorkQueue(JdbcDatabase database, Clock clock) {
         this.database = database;
         this.clock = clock;
+    }
+
+    /** The time of this transaction: the database's on a shared store, else the clock's. */
+    private Instant now(Connection c) throws SQLException {
+        if (clock != null) {
+            return clock.instant();
+        }
+        try (Statement s = c.createStatement(); ResultSet rs = s.executeQuery("SELECT now()")) {
+            rs.next();
+            return JdbcDatabase.getInstant(rs, 1);
+        }
     }
 
     @Override
@@ -65,7 +81,7 @@ final class JdbcWorkQueue implements WorkQueue {
     public Optional<Lease> claim(String owner, Duration leaseFor) {
         JdbcDialect dialect = database.dialect();
         return database.call(c -> {
-            Instant now = clock.instant();
+            Instant now = now(c);
             String next;
             try (PreparedStatement s = c.prepareStatement("SELECT q.execution_id "
                     + "FROM work_queue q WHERE q.due_at <= ? AND NOT EXISTS (SELECT 1 FROM leases "
@@ -95,7 +111,7 @@ final class JdbcWorkQueue implements WorkQueue {
 
     @Override
     public Optional<Lease> acquire(ExecutionId executionId, String owner, Duration leaseFor) {
-        return database.call(c -> take(c, executionId, owner, clock.instant(), leaseFor));
+        return database.call(c -> take(c, executionId, owner, now(c), leaseFor));
     }
 
     /**
@@ -142,13 +158,50 @@ final class JdbcWorkQueue implements WorkQueue {
                 return Optional.empty();
             }
         }
+        fence(c, executionId, token);
         return Optional.of(lease);
+    }
+
+    /**
+     * Writes {@code token} into the journal head of {@code executionId}, creating the head when the
+     * execution has none yet, so the journal refuses the tokens of the owners before this one.
+     */
+    private void fence(Connection c, ExecutionId executionId, long token) throws SQLException {
+        if (database.dialect().isShared()) {
+            try (PreparedStatement s = c.prepareStatement("INSERT INTO journal_heads "
+                    + "(execution_id, last_sequence, fencing_token) VALUES (?, 0, ?) "
+                    + "ON CONFLICT (execution_id) DO UPDATE SET fencing_token = "
+                    + "EXCLUDED.fencing_token WHERE journal_heads.fencing_token < "
+                    + "EXCLUDED.fencing_token")) {
+                s.setString(1, executionId.value());
+                s.setLong(2, token);
+                s.executeUpdate();
+            }
+            return;
+        }
+        try (PreparedStatement s = c.prepareStatement("UPDATE journal_heads SET fencing_token = ? "
+                + "WHERE execution_id = ? AND fencing_token < ?")) {
+            s.setLong(1, token);
+            s.setString(2, executionId.value());
+            s.setLong(3, token);
+            if (s.executeUpdate() > 0) {
+                return;
+            }
+        }
+        try (PreparedStatement s = c.prepareStatement("INSERT INTO journal_heads (execution_id, "
+                + "last_sequence, fencing_token) SELECT ?, 0, ? WHERE NOT EXISTS (SELECT 1 FROM "
+                + "journal_heads WHERE execution_id = ?)")) {
+            s.setString(1, executionId.value());
+            s.setLong(2, token);
+            s.setString(3, executionId.value());
+            s.executeUpdate();
+        }
     }
 
     @Override
     public boolean renew(Lease lease, Duration leaseFor) {
         return database.call(c -> {
-            Instant now = clock.instant();
+            Instant now = now(c);
             // Expired from expires_at on, as in claim: a claimable lease is never renewed.
             try (PreparedStatement s = c.prepareStatement("SELECT fencing_token, expires_at "
                     + "FROM leases WHERE execution_id = ? FOR UPDATE")) {

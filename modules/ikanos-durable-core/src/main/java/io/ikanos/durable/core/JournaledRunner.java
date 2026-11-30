@@ -31,6 +31,8 @@ import java.util.concurrent.ScheduledFuture;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.locks.ReentrantLock;
 import java.util.function.Predicate;
+import java.util.logging.Level;
+import java.util.logging.Logger;
 import io.ikanos.durable.ActionExecutor;
 import io.ikanos.durable.ActionOutcome;
 import io.ikanos.durable.ActionRequest;
@@ -81,6 +83,8 @@ public final class JournaledRunner implements Runner {
 
     /** Fencing token used while a single process owns every execution. */
     static final long SINGLE_OWNER = 0L;
+
+    private static final Logger LOGGER = Logger.getLogger(JournaledRunner.class.getName());
 
     /** How long a lease on a shared store lasts unless renewed; renewed every third of it. */
     public static final Duration DEFAULT_LEASE = Duration.ofSeconds(30);
@@ -201,6 +205,11 @@ public final class JournaledRunner implements Runner {
     /** The index entry of an execution. */
     public Optional<ExecutionRecord> record(ExecutionId executionId) {
         return stores.index().find(executionId);
+    }
+
+    /** The time of the last status change of an execution, when the store keeps it. */
+    public Optional<Instant> updatedAt(ExecutionId executionId) {
+        return stores.index().updatedAt(executionId);
     }
 
     /** The executions labelled {@code key} = {@code value}, oldest first. */
@@ -480,6 +489,7 @@ public final class JournaledRunner implements Runner {
         /** The enclosing execution's ownership this one borrows, or {@code null}. */
         private final Owned enclosing;
         private volatile boolean lost;
+        private volatile boolean failing;
         private volatile ScheduledFuture<?> renewal;
 
         /** Ownership borrowed from an enclosing execution: its token, renewed and released by it. */
@@ -516,9 +526,17 @@ public final class JournaledRunner implements Runner {
                     lost = true;
                     renewal.cancel(false);
                 }
+                failing = false;
             } catch (RuntimeException e) {
-                // The store is unreachable for now: the next renewal tries again, and the run
-                // stops at its next append if the lease expires meanwhile.
+                // The store is unreachable for now: the next renewal tries again. A run that
+                // outlives its lease cannot write: its appends carry a token the store refuses
+                // once another replica took the execution over. Logged once per streak.
+                if (!failing) {
+                    failing = true;
+                    LOGGER.log(Level.WARNING, "Cannot renew the lease on execution "
+                            + lease.executionId() + ": " + e.getMessage()
+                            + ". Retrying; the run is fenced out if another replica takes it over");
+                }
             }
         }
 
