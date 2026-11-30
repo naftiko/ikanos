@@ -5661,7 +5661,7 @@
     },
     "ConsumesGrpc": {
       "type": "object",
-      "description": "Inline gRPC service adapter. Declares the unary methods of one service a capability may call, callable from steps exactly like a consumed HTTP operation (`call: namespace.procedure`).\n\n**Execution model** \u2014 Binary protobuf over HTTP/2, with the request and response messages taken from a local protobuf descriptor set. The response message becomes a JSON document in the proto3 JSON mapping, which `outputParameters` read with JsonPath. A request or response message is limited to 1 MiB, and an adapter runs at most 128 calls at once: a larger message, or a call beyond that limit, fails with status 429 (`RESOURCE_EXHAUSTED`) raised by Ikanos itself, not by the service. Requires the `ikanos-client-grpc` module at runtime.\n**See also** \u2014 `ConsumesGraphql`, `ConsumesSmithy`.",
+      "description": "Inline gRPC service adapter. Declares the unary methods of one service a capability may call, callable exactly like a consumed HTTP operation, from a unit's `call:` or a step's `what:` (`namespace.procedure`).\n\n**Execution model** \u2014 Binary protobuf over HTTP/2, with the request and response messages taken from a local protobuf descriptor set. The response message becomes a JSON document in the proto3 JSON mapping, which `outputParameters` read with JsonPath. A request or response message is limited to 1 MiB, and an adapter runs at most 128 calls at once: a larger message, or a call beyond that limit, fails with status 429 (`RESOURCE_EXHAUSTED`) raised by Ikanos itself, not by the service. Requires the `ikanos-client-grpc` module at runtime.\n**See also** \u2014 `ConsumesGraphql`, `ConsumesSmithy`.",
       "properties": {
         "namespace": {
           "$ref": "#/$defs/IdentifierKebab",
@@ -5819,7 +5819,7 @@
     },
     "ConsumesGraphql": {
       "type": "object",
-      "description": "Inline GraphQL API adapter. Declares static GraphQL documents a capability may send, callable from steps exactly like a consumed HTTP operation (`call: namespace.operation`).\n\n**Execution model** \u2014 One GraphQL-over-HTTP `POST` per call, with the step's values as variables: caller input never enters a document. The result document is `data`. A response is read up to 10 MiB: a larger one, or a response that is not a GraphQL result (an HTML page from a proxy, a JSON body with neither `data` nor `errors`), fails with status 502. Requires the `ikanos-client-graphql` module at runtime.\n**See also** \u2014 `ConsumesGrpc`, `ConsumesSmithy`.",
+      "description": "Inline GraphQL API adapter. Declares static GraphQL documents a capability may send, callable exactly like a consumed HTTP operation, from a unit's `call:` or a step's `what:` (`namespace.operation`).\n\n**Execution model** \u2014 One GraphQL-over-HTTP `POST` per call, with the step's values as variables: caller input never enters a document. The result document is `data`. A response is read up to 10 MiB: a larger one, or a response that is not a GraphQL result (an HTML page from a proxy, a JSON body with neither `data` nor `errors`), fails with status 502. Requires the `ikanos-client-graphql` module at runtime.\n**See also** \u2014 `ConsumesGrpc`, `ConsumesSmithy`.",
       "properties": {
         "namespace": {
           "$ref": "#/$defs/IdentifierKebab",
@@ -6019,7 +6019,7 @@
     },
     "ConsumesSmithy": {
       "type": "object",
-      "description": "Inline Smithy service adapter. Declares the operations of one Smithy service a capability may call, callable from steps exactly like a consumed HTTP operation (`call: namespace.operation`).\n\n**Execution model** \u2014 smithy-java's dynamic client loads a local Smithy model and calls the service in its own protocol (restJson1, awsJson1.0/1.1, restXml, awsQuery, rpcv2Cbor, rpcv2Json). The output structure becomes the result document. Streaming operations, whose input or output has a `@streaming` member (a streaming blob or an event stream), are not supported: the capability fails to load. Requires the `ikanos-client-smithy` module at runtime.\n**See also** \u2014 `ConsumesGrpc`, `ConsumesGraphql`.",
+      "description": "Inline Smithy service adapter. Declares the operations of one Smithy service a capability may call, callable exactly like a consumed HTTP operation, from a unit's `call:` or a step's `what:` (`namespace.operation`).\n\n**Execution model** \u2014 smithy-java's dynamic client loads a local Smithy model and calls the service in its own protocol (restJson1, awsJson1.0/1.1, restXml, awsQuery, rpcv2Cbor, rpcv2Json). The output structure becomes the result document. Streaming operations, whose input or output has a `@streaming` member (a streaming blob or an event stream), are not supported: the capability fails to load. Requires the `ikanos-client-smithy` module at runtime.\n**See also** \u2014 `ConsumesGrpc`, `ConsumesGraphql`.",
       "properties": {
         "namespace": {
           "$ref": "#/$defs/IdentifierKebab",
