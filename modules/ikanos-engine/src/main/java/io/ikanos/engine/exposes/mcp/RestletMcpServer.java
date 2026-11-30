@@ -92,16 +92,14 @@ import tools.jackson.databind.ObjectMapper;
 import tools.jackson.databind.node.ObjectNode;
 
 /**
- * The MCP server on Restlet's {@code org.restlet.ext.mcp} (#838), selected with
- * {@link io.ikanos.engine.exposes.mcp.McpServerAdapter#SERVER_PROPERTY}. Restlet's adapter owns
- * the protocol: dispatch, {@code server/discover}, the header checks and the legacy
- * {@code 2025-11-25} edge. Ikanos registers its tools there, each answered by the same
- * {@link ToolsCallHandler} as the default server, within the same span, identity, owner and
- * caller claims, after the same {@code authorization} check.
+ * The MCP server, on Restlet's {@code org.restlet.ext.mcp} (#838). Restlet's adapter owns the
+ * protocol: dispatch, {@code server/discover}, the header checks and the legacy
+ * {@code 2025-11-25} edge. Ikanos registers its tools there, each answered by
+ * {@link ToolsCallHandler}, within the same span, identity, owner and caller claims, after the
+ * {@code authorization} check.
  *
- * <p>Experimental: this server serves tools, resources, resource templates, prompts,
- * completions, Skills, tasks, MCP Apps views and deferred tool search, over HTTP and over stdio
- * ({@link #serveStdio}).</p>
+ * <p>It serves tools, resources, resource templates, prompts, Skills, tasks, MCP Apps views
+ * and deferred tool search, over HTTP and over stdio ({@link #serveStdio}).</p>
  */
 final class RestletMcpServer {
 

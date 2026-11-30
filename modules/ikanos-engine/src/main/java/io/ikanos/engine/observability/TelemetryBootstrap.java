@@ -470,7 +470,7 @@ public class TelemetryBootstrap {
      * Start an INTERNAL span for MCP tool handling.
      *
      * <p>ToolHandler is not a network entry point — the SERVER span belongs
-     * to McpServerResource.  This span captures the tool-dispatch logic.</p>
+     * to the MCP server (RestletMcpServer).  This span captures the tool-dispatch logic.</p>
      */
     public Span startToolHandlerSpan(String toolName) {
         if (!enabled) return Span.getInvalid();

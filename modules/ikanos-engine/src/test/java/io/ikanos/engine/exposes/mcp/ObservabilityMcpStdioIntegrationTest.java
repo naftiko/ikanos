@@ -27,11 +27,7 @@ import io.opentelemetry.api.trace.SpanKind;
 import io.opentelemetry.sdk.OpenTelemetrySdk;
 import io.opentelemetry.sdk.testing.exporter.InMemorySpanExporter;
 import io.opentelemetry.sdk.trace.data.SpanData;
-import java.io.ByteArrayInputStream;
-import java.io.ByteArrayOutputStream;
-import java.nio.charset.StandardCharsets;
 import java.util.List;
-import java.util.concurrent.atomic.AtomicReference;
 
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
@@ -40,15 +36,16 @@ import org.slf4j.MDC;
 import io.ikanos.spec.util.IkanosMappers;
 
 /**
- * Integration tests verifying that the stdio MCP transport ({@link StdioJsonRpcHandler}) produces
- * the same OTel span hierarchy and MDC population as the Streamable HTTP transport ({@link
- * McpServerResource}), including W3C trace context extraction from {@code params._meta} — the
- * only carrier available on stdio, which has no HTTP headers (see {@link
+ * Integration tests verifying that the stdio MCP transport (the adapter over pipes, see {@link
+ * McpStdioSession}) produces the same OTel span hierarchy as the Streamable HTTP transport,
+ * including W3C trace context extraction from {@code params._meta} — the only carrier available on
+ * stdio, which has no HTTP headers (see {@link
  * io.ikanos.engine.observability.McpMetaTraceContextBridge}).
  *
- * <p>Mirrors {@link ObservabilityMcpHttpLayerTest} (MDC) and {@link
+ * <p>Mirrors {@link ObservabilityMcpHttpLayerTest} and {@link
  * io.ikanos.engine.exposes.rest.ObservabilityRestIntegrationTest} (traceparent extraction) for
- * the stdio transport.</p>
+ * the stdio transport. The MDC is asserted in {@link ObservabilityMcpHttpLayerTest}, on the code
+ * both transports share.</p>
  */
 class ObservabilityMcpStdioIntegrationTest {
 
@@ -118,36 +115,27 @@ class ObservabilityMcpStdioIntegrationTest {
         return """
                 {"jsonrpc":"2.0","id":1,"method":"tools/call",\
                 "params":{"name":"%s","arguments":{"location":"Paris"},\
-                "_meta":{"io.modelcontextprotocol/clientCapabilities":{},\
-                "io.modelcontextprotocol/protocolVersion":"%s"%s}}}
+                "_meta":{"io.modelcontextprotocol/protocolVersion":"%s","io.modelcontextprotocol/clientCapabilities":{}%s}}}
                 """.formatted(toolName, ProtocolDispatcher.MCP_PROTOCOL_VERSION, metaExtra).strip();
     }
 
-    private ObjectMapper runStdio(ProtocolDispatcher dispatcher, String requestLine)
-            throws Exception {
-        ByteArrayInputStream in = new ByteArrayInputStream(
-                (requestLine + "\n").getBytes(StandardCharsets.UTF_8));
-        ByteArrayOutputStream out = new ByteArrayOutputStream();
-
-        new StdioJsonRpcHandler(dispatcher, in, out).run();
-
-        this.lastOutput = out.toString(StandardCharsets.UTF_8).strip();
-        return dispatcher.getMapper();
+    /** Serves the capability's stdio adapter over pipes and returns the response to the line. */
+    private JsonNode runStdio(Capability capability, String requestLine) throws Exception {
+        McpServerAdapter adapter = (McpServerAdapter) capability.getServerAdapters().getFirst();
+        try (McpStdioSession session = new McpStdioSession(adapter)) {
+            session.send(requestLine);
+            return session.next();
+        }
     }
-
-    private String lastOutput;
 
     // ─── tests ────────────────────────────────────────────────────────────────
 
     @Test
     void stdioToolsCallShouldProduceServerSpanWithCorrectAttributes() throws Exception {
         Capability capability = capabilityFromYaml(weatherStdioCapabilityYaml());
-        McpServerAdapter adapter = (McpServerAdapter) capability.getServerAdapters().getFirst();
-        ProtocolDispatcher dispatcher = new ProtocolDispatcher(adapter);
 
-        ObjectMapper mapper = runStdio(dispatcher, toolsCallRequest("get-forecast", ""));
+        JsonNode response = runStdio(capability, toolsCallRequest("get-forecast", ""));
 
-        JsonNode response = mapper.readTree(lastOutput);
         assertEquals(1, response.path("id").asInt());
 
         List<SpanData> spans = exporter.getFinishedSpanItems();
@@ -168,14 +156,12 @@ class ObservabilityMcpStdioIntegrationTest {
     @Test
     void stdioToolsCallShouldExtractInboundMetaTraceparent() throws Exception {
         Capability capability = capabilityFromYaml(weatherStdioCapabilityYaml());
-        McpServerAdapter adapter = (McpServerAdapter) capability.getServerAdapters().getFirst();
-        ProtocolDispatcher dispatcher = new ProtocolDispatcher(adapter);
 
         // stdio has no HTTP headers — params._meta is the only carrier for trace context.
         String traceparent = "00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01";
         String metaExtra = ",\"traceparent\":\"" + traceparent + "\"";
 
-        runStdio(dispatcher, toolsCallRequest("get-forecast", metaExtra));
+        runStdio(capability, toolsCallRequest("get-forecast", metaExtra));
 
         List<SpanData> spans = exporter.getFinishedSpanItems();
         SpanData serverSpan = spans.stream()
@@ -187,40 +173,5 @@ class ObservabilityMcpStdioIntegrationTest {
                 "Server span should continue the trace carried in params._meta.traceparent");
         assertEquals("00f067aa0ba902b7", serverSpan.getParentSpanId(),
                 "Server span parent should be the inbound _meta-carried span");
-    }
-
-    @Test
-    void stdioToolsCallShouldPopulateMdcTraceIdAndSpanIdDuringExecution() throws Exception {
-        Capability capability = capabilityFromYaml(weatherStdioCapabilityYaml());
-        McpServerAdapter adapter = (McpServerAdapter) capability.getServerAdapters().get(0);
-
-        AtomicReference<String> capturedTraceId =
-                new java.util.concurrent.atomic.AtomicReference<>();
-        AtomicReference<String> capturedSpanId =
-                new java.util.concurrent.atomic.AtomicReference<>();
-
-        ProtocolDispatcher capturingDispatcher = new ProtocolDispatcher(adapter) {
-            @Override
-            public io.ikanos.engine.exposes.mcp.model.DispatchResult dispatch(JsonNode root,
-                    io.ikanos.engine.exposes.mcp.model.McpRequestContext context) {
-                // Runs within the SERVER span scope opened by dispatchWithTracing().
-                capturedTraceId.set(MDC.get(TelemetryBootstrap.MDC_TRACE_ID));
-                capturedSpanId.set(MDC.get(TelemetryBootstrap.MDC_SPAN_ID));
-                return super.dispatch(root, context);
-            }
-        };
-
-        runStdio(capturingDispatcher, toolsCallRequest("get-forecast", ""));
-
-        assertNotNull(capturedTraceId.get(), "MDC trace_id must be non-null during stdio dispatch");
-        assertFalse(capturedTraceId.get().isBlank());
-        assertNotNull(capturedSpanId.get(), "MDC span_id must be non-null during stdio dispatch");
-        assertFalse(capturedSpanId.get().isBlank());
-
-        // MDC must be cleared once the stdio handler has processed the line.
-        assertNull(MDC.get(TelemetryBootstrap.MDC_TRACE_ID),
-                "MDC trace_id must be cleared after stdio dispatch completes");
-        assertNull(MDC.get(TelemetryBootstrap.MDC_SPAN_ID),
-                "MDC span_id must be cleared after stdio dispatch completes");
     }
 }

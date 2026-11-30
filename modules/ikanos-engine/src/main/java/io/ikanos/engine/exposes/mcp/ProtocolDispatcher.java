@@ -287,8 +287,8 @@ public class ProtocolDispatcher {
      * {@code traceparent} header when {@code _meta} carries no trace context.
      *
      * <p>Used by both transports so span creation, MDC population, and error recording happen
-     * identically for Streamable HTTP ({@link McpServerResource}) and stdio
-     * ({@link StdioJsonRpcHandler}).</p>
+     * identically for Streamable HTTP (Restlet's MCP adapter, {@link RestletMcpServer}) and stdio
+     * (the same).</p>
      *
      * @param request     the parsed JSON-RPC request.
      * @param httpRequest the inbound Restlet HTTP request, or {@code null} on stdio.

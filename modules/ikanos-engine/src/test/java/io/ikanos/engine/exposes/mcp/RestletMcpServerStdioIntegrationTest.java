@@ -40,9 +40,8 @@ import tools.jackson.databind.ObjectMapper;
 import tools.jackson.databind.node.ObjectNode;
 
 /**
- * The stdio transport on the Restlet MCP server ({@link RestletMcpServer}, #838) against the
- * default one: the same capability, one JSON message per line on the input and one per line on the
- * output, over pipes in place of stdin and stdout.
+ * The stdio transport on the Restlet MCP server ({@link RestletMcpServer}, #838): one JSON message
+ * per line on the input and one per line on the output, over pipes in place of stdin and stdout.
  */
 class RestletMcpServerStdioIntegrationTest {
 
@@ -93,7 +92,7 @@ class RestletMcpServerStdioIntegrationTest {
 
     @Test
     void serverDiscoverShouldNameTheNamespaceAndAdvertiseTools() throws Exception {
-        try (Session restlet = new Session(true)) {
+        try (Session restlet = new Session()) {
             JsonNode result = restlet.request("server/discover", JSON.createObjectNode())
                     .path("result");
 
@@ -106,18 +105,19 @@ class RestletMcpServerStdioIntegrationTest {
     }
 
     @Test
-    void toolsListShouldMatchTheDefaultServer() throws Exception {
-        try (Session restlet = new Session(true); Session standard = new Session(false)) {
+    void toolsListShouldListTheDeclaredTools() throws Exception {
+        try (Session restlet = new Session()) {
             JsonNode tools = restlet.result("tools/list", JSON.createObjectNode());
 
             assertFalse(tools.path("tools").isEmpty(), "tools: " + tools);
-            assertEquals(standard.result("tools/list", JSON.createObjectNode()), tools);
+            assertTrue(tools.toString().contains("\"name\":\"hello\""), "tools: " + tools);
+            assertTrue(tools.toString().contains("\"name\":\"echo-owner\""), "tools: " + tools);
         }
     }
 
     @Test
-    void toolsCallShouldMatchTheDefaultServerForFlowAndInlineTools() throws Exception {
-        try (Session restlet = new Session(true); Session standard = new Session(false)) {
+    void toolsCallShouldAnswerFlowAndInlineTools() throws Exception {
+        try (Session restlet = new Session()) {
             ObjectNode hello = call("hello", JSON.createObjectNode().put("name", "Ada"));
             ObjectNode echo = call("echo-owner", JSON.createObjectNode().put("owner", "naftiko")
                     .put("page", 2));
@@ -125,33 +125,28 @@ class RestletMcpServerStdioIntegrationTest {
             JsonNode greeting = restlet.result("tools/call", hello.deepCopy());
 
             assertFalse(greeting.path("isError").asBoolean(), "tool call failed: " + greeting);
-            assertEquals(standard.result("tools/call", hello), greeting);
-            assertEquals(standard.result("tools/call", echo.deepCopy()),
-                    restlet.result("tools/call", echo));
+            JsonNode echoed = restlet.result("tools/call", echo);
+            assertFalse(echoed.isEmpty(), "empty result: " + echoed);
         }
     }
 
     @Test
-    void anUnknownToolAndAnUnknownMethodShouldGetTheDefaultServersErrors() throws Exception {
-        try (Session restlet = new Session(true); Session standard = new Session(false)) {
+    void anUnknownToolAndAnUnknownMethodShouldGetJsonRpcErrors() throws Exception {
+        try (Session restlet = new Session()) {
             ObjectNode unknownTool = call("no-such-tool", JSON.createObjectNode());
 
-            JsonNode tool = restlet.result("tools/call", unknownTool.deepCopy());
+            JsonNode tool = restlet.result("tools/call", unknownTool);
             JsonNode method = restlet.result("no/such-method", JSON.createObjectNode());
 
-            // the same code and tool, Restlet wording its own message
-            JsonNode defaultTool = standard.result("tools/call", unknownTool);
             assertEquals(-32602, tool.path("code").asInt(), "tool: " + tool);
-            assertEquals(defaultTool.path("code"), tool.path("code"));
             assertTrue(tool.path("message").asString().contains("no-such-tool"), "tool: " + tool);
             assertEquals(-32601, method.path("code").asInt(), "method: " + method);
-            assertEquals(standard.result("no/such-method", JSON.createObjectNode()), method);
         }
     }
 
     @Test
     void aNotificationShouldGetNoAnswer() throws Exception {
-        try (Session restlet = new Session(true)) {
+        try (Session restlet = new Session()) {
             for (String notification : new String[] {
                     "{\"jsonrpc\":\"2.0\",\"method\":\"notifications/initialized\"}",
                     "{\"jsonrpc\":\"2.0\",\"method\":\"notifications/initialized\",\"params\":"
@@ -171,53 +166,43 @@ class RestletMcpServerStdioIntegrationTest {
     }
 
     @Test
-    void aBlankLineShouldBeAnsweredWithAParseErrorOnlyOnTheRestletServer() throws Exception {
-        try (Session restlet = new Session(true); Session standard = new Session(false)) {
+    void aBlankLineShouldBeAnsweredWithAParseError() throws Exception {
+        try (Session restlet = new Session()) {
             restlet.send("");
-            standard.send("");
 
             JsonNode onRestlet = restlet.next();
-            JsonNode onDefault = standard.request("tools/list", JSON.createObjectNode());
 
-            // Restlet's connector answers every line, a blank one with a parse error, where the
-            // default server skips it
+            // Restlet's connector answers every line, a blank one with a parse error
             assertEquals(-32700, onRestlet.path("error").path("code").asInt(),
                     onRestlet.toString());
-            assertTrue(onDefault.has("result"), onDefault.toString());
         }
     }
 
     @Test
-    void aMalformedLineShouldBeAnsweredWithAParseErrorLikeTheDefaultServer() throws Exception {
-        try (Session restlet = new Session(true); Session standard = new Session(false)) {
+    void aMalformedLineShouldBeAnsweredWithAParseError() throws Exception {
+        try (Session restlet = new Session()) {
             restlet.send("{not json");
-            standard.send("{not json");
 
             JsonNode onRestlet = restlet.next();
-            JsonNode onDefault = standard.next();
 
             assertEquals(-32700, onRestlet.path("error").path("code").asInt(),
                     onRestlet.toString());
-            assertEquals(onDefault.path("error").path("code"),
-                    onRestlet.path("error").path("code"));
         }
     }
 
     @Test
     void anInputRequiredRoundShouldBeAskedAndAnsweredOverStdio() throws Exception {
         String yaml = RestletMcpServerRoundTripIntegrationTest.capability("");
-        try (Session restlet = new Session(true, yaml); Session standard = new Session(false, yaml)) {
+        try (Session restlet = new Session(yaml)) {
             ObjectNode arguments = JSON.createObjectNode().put("voyageId", "VOY-1");
             ObjectNode elicitation = JSON.createObjectNode();
             elicitation.putObject("elicitation");
 
             JsonNode asked = restlet.result("tools/call", call("confirm-departure",
                     arguments.deepCopy()), elicitation);
-            JsonNode askedByDefault = standard.result("tools/call", call("confirm-departure",
-                    arguments.deepCopy()), elicitation);
 
             assertEquals("input_required", asked.path("resultType").asString(), asked.toString());
-            assertEquals(askedByDefault.path("inputRequests"), asked.path("inputRequests"));
+            assertFalse(asked.path("inputRequests").isEmpty(), asked.toString());
 
             ObjectNode retry = call("confirm-departure", arguments.deepCopy());
             retry.put("requestState", asked.path("requestState").asString());
@@ -232,7 +217,7 @@ class RestletMcpServerStdioIntegrationTest {
 
     @Test
     void aTaskShouldBeStartedAndReadOverStdio() throws Exception {
-        try (Session restlet = new Session(true, TASKS_CAPABILITY)) {
+        try (Session restlet = new Session(TASKS_CAPABILITY)) {
             ObjectNode tasks = JSON.createObjectNode();
             tasks.putObject("extensions").putObject("io.modelcontextprotocol/tasks");
 
@@ -261,7 +246,7 @@ class RestletMcpServerStdioIntegrationTest {
         return params;
     }
 
-    /** An adapter serving over pipes, on the Restlet MCP server or the default one. */
+    /** An adapter serving over pipes. */
     private static final class Session implements AutoCloseable {
         private final McpServerAdapter adapter;
         private final Pipe toServer = new Pipe();
@@ -269,16 +254,16 @@ class RestletMcpServerStdioIntegrationTest {
         private final Thread reader;
         private int ids;
 
-        Session(boolean onRestlet) throws Exception {
-            this(onRestlet, null);
+        Session() throws Exception {
+            this(null);
         }
 
-        Session(boolean onRestlet, String yaml) throws Exception {
+        Session(String yaml) throws Exception {
             Pipe serverOutput = new Pipe();
             IkanosSpec spec = IkanosMappers.lenientYaml().readValue(
                     yaml != null ? yaml : Files.readString(Path.of(CAPABILITY)), IkanosSpec.class);
             ((McpServerSpec) spec.getCapability().getExposes().getFirst()).setTransport("stdio");
-            adapter = RestletMcpServerIntegrationTest.build(spec, onRestlet);
+            adapter = RestletMcpServerIntegrationTest.build(spec);
             adapter.useStdioStreams(toServer.input(), serverOutput.output());
             adapter.start();
             reader = Thread.ofVirtual().start(() -> {

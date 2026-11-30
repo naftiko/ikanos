@@ -45,8 +45,8 @@ import tools.jackson.databind.node.ObjectNode;
 
 /**
  * Journal-backed multi round-trip requests under the {@code memory} durability mode on the Restlet
- * MCP server ({@link RestletMcpServer}, #838) against the default one: a tool or a resource that
- * asks after a write resumes its journal on the retry, so the write is made once.
+ * MCP server ({@link RestletMcpServer}, #838): a tool or a resource that asks after a write
+ * resumes its journal on the retry, so the write is made once.
  */
 class RestletMcpServerJournaledRoundTripIntegrationTest {
 
@@ -172,57 +172,49 @@ class RestletMcpServerJournaledRoundTripIntegrationTest {
     }
 
     @Test
-    void aQuestionAfterAWriteShouldNotRepeatTheWriteOnEitherServer() throws Exception {
-        for (boolean onRestlet : new boolean[] {true, false}) {
-            bookings.set(0);
-            McpServerAdapter adapter = start(onRestlet);
-            try {
-                ObjectNode arguments = JSON.createObjectNode().put("voyageId", "VOY-1");
-                JsonNode asked = send(adapter, "tools/call", "book-then-confirm",
-                        call(arguments, null));
-                assertEquals("input_required", asked.path("resultType").asString(),
-                        onRestlet + ": " + asked);
-                assertEquals("Keep the booked slot?", asked.path("inputRequests").path(KEY)
-                        .path("params").path("message").asString());
-                String state = asked.path("requestState").asString();
+    void aQuestionAfterAWriteShouldNotRepeatTheWrite() throws Exception {
+        McpServerAdapter adapter = start();
+        try {
+            ObjectNode arguments = JSON.createObjectNode().put("voyageId", "VOY-1");
+            JsonNode asked = send(adapter, "tools/call", "book-then-confirm",
+                    call(arguments, null));
+            assertEquals("input_required", asked.path("resultType").asString(),
+                    String.valueOf(asked));
+            assertEquals("Keep the booked slot?", asked.path("inputRequests").path(KEY)
+                    .path("params").path("message").asString());
+            String state = asked.path("requestState").asString();
 
-                JsonNode done = send(adapter, "tools/call", "book-then-confirm",
-                        call(arguments, state));
-                assertEquals("complete", done.path("resultType").asString(),
-                        onRestlet + ": " + done);
-                assertTrue(done.path("structuredContent").path("confirmed").asBoolean(),
-                        done.toString());
-                assertEquals(1, bookings.get(), "The slot is booked once, onRestlet=" + onRestlet);
+            JsonNode done = send(adapter, "tools/call", "book-then-confirm",
+                    call(arguments, state));
+            assertEquals("complete", done.path("resultType").asString(), String.valueOf(done));
+            assertTrue(done.path("structuredContent").path("confirmed").asBoolean(),
+                    done.toString());
+            assertEquals(1, bookings.get(), "The slot is booked once");
 
-                JsonNode again = send(adapter, "tools/call", "book-then-confirm",
-                        call(arguments, state));
-                assertEquals(done, again, "A retry after the end gets the recorded result");
-                assertEquals(1, bookings.get());
-            } finally {
-                adapter.stop();
-            }
+            JsonNode again = send(adapter, "tools/call", "book-then-confirm",
+                    call(arguments, state));
+            assertEquals(done, again, "A retry after the end gets the recorded result");
+            assertEquals(1, bookings.get());
+        } finally {
+            adapter.stop();
         }
     }
 
     @Test
-    void aResourceThatAsksAfterAWriteShouldNotRepeatTheWriteOnEitherServer() throws Exception {
-        for (boolean onRestlet : new boolean[] {true, false}) {
-            bookings.set(0);
-            McpServerAdapter adapter = start(onRestlet);
-            try {
-                JsonNode asked = send(adapter, "resources/read", NOTE, read(null));
-                assertEquals("input_required", asked.path("resultType").asString(),
-                        onRestlet + ": " + asked);
+    void aResourceThatAsksAfterAWriteShouldNotRepeatTheWrite() throws Exception {
+        McpServerAdapter adapter = start();
+        try {
+            JsonNode asked = send(adapter, "resources/read", NOTE, read(null));
+            assertEquals("input_required", asked.path("resultType").asString(),
+                    String.valueOf(asked));
 
-                JsonNode done = send(adapter, "resources/read", NOTE,
-                        read(asked.path("requestState").asString()));
-                assertEquals("complete", done.path("resultType").asString(),
-                        onRestlet + ": " + done);
-                assertEquals(NOTE, done.path("contents").get(0).path("uri").asString());
-                assertEquals(1, bookings.get(), "The slot is booked once, onRestlet=" + onRestlet);
-            } finally {
-                adapter.stop();
-            }
+            JsonNode done = send(adapter, "resources/read", NOTE,
+                    read(asked.path("requestState").asString()));
+            assertEquals("complete", done.path("resultType").asString(), String.valueOf(done));
+            assertEquals(NOTE, done.path("contents").get(0).path("uri").asString());
+            assertEquals(1, bookings.get(), "The slot is booked once");
+        } finally {
+            adapter.stop();
         }
     }
 
@@ -244,14 +236,14 @@ class RestletMcpServerJournaledRoundTripIntegrationTest {
         return params;
     }
 
-    private McpServerAdapter start(boolean onRestlet) throws Exception {
+    private McpServerAdapter start() throws Exception {
         IkanosSpec spec = IkanosMappers.lenientYaml().readValue(capability(), IkanosSpec.class);
         McpServerSpec serverSpec = (McpServerSpec) spec.getCapability().getExposes().getFirst();
         try (ServerSocket socket = new ServerSocket(0)) {
             serverSpec.setPort(socket.getLocalPort());
         }
         serverSpec.setAddress("127.0.0.1");
-        McpServerAdapter adapter = RestletMcpServerIntegrationTest.build(spec, onRestlet);
+        McpServerAdapter adapter = RestletMcpServerIntegrationTest.build(spec);
         adapter.start();
         return adapter;
     }

@@ -17,10 +17,7 @@ import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
-import java.io.ByteArrayInputStream;
-import java.io.ByteArrayOutputStream;
 import java.net.ServerSocket;
-import java.nio.charset.StandardCharsets;
 import java.util.Base64;
 import java.util.Random;
 
@@ -82,29 +79,18 @@ public class McpBinaryStdioIntegrationTest {
             assertTrue(adapter.getMcpServerSpec().isStdio(),
                     "capability must use the stdio transport");
 
-            ProtocolDispatcher dispatcher = new ProtocolDispatcher(adapter);
-
             String input = "{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"tools/call\","
                     + "\"params\":{\"name\":\"get-photo\",\"arguments\":{\"id\":\"p-1\"},"
-                    + "\"_meta\":{\"io.modelcontextprotocol/clientCapabilities\":{},"
-                    + "\"io.modelcontextprotocol/protocolVersion\":\""
-                    + ProtocolDispatcher.MCP_PROTOCOL_VERSION + "\"}}}\n";
+                    + "\"_meta\":{\"io.modelcontextprotocol/protocolVersion\":\""
+                    + ProtocolDispatcher.MCP_PROTOCOL_VERSION + "\",\"io.modelcontextprotocol/clientCapabilities\":{}}}}\n";
 
-            ByteArrayInputStream in =
-                    new ByteArrayInputStream(input.getBytes(StandardCharsets.UTF_8));
-            ByteArrayOutputStream out = new ByteArrayOutputStream();
-
-            StdioJsonRpcHandler handler = new StdioJsonRpcHandler(dispatcher, in, out);
-            handler.run();
-
-            String output = out.toString(StandardCharsets.UTF_8);
-            String[] lines = output.strip().split("\\n");
-            // Protocol 2026-07-28 is stateless — no initialize/notifications handshake, so a
+            // Protocol 2026-07-28 is stateless: no initialize/notifications handshake, so a
             // single tools/call line produces a single response line.
-            assertEquals(1, lines.length, "expected a single tools/call response");
-
-            ObjectMapper mapper = IkanosMappers.lenientJson();
-            JsonNode callResponse = mapper.readTree(lines[0]);
+            JsonNode callResponse;
+            try (McpStdioSession session = new McpStdioSession(adapter)) {
+                session.send(input.strip());
+                callResponse = session.next();
+            }
             assertEquals(2, callResponse.path("id").asInt());
 
             JsonNode result = callResponse.path("result");

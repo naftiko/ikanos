@@ -49,11 +49,6 @@ class McpToolSearchEmbeddedResourceIntegrationTest {
     private McpServerAdapter adapter;
     private String baseUrl;
 
-    /** Whether the adapter runs on the Restlet MCP server (#838), for the subclass that says so. */
-    protected boolean onRestlet() {
-        return false;
-    }
-
     @BeforeAll
     void start() throws Exception {
         int port;
@@ -110,7 +105,7 @@ class McpToolSearchEmbeddedResourceIntegrationTest {
                   consumes: []
                 """.formatted(VersionHelper.getSchemaVersion(), port);
         adapter = McpTestServer.adapterOf(new Capability(
-                IkanosMappers.lenientYaml().readValue(yaml, IkanosSpec.class)), onRestlet());
+                IkanosMappers.lenientYaml().readValue(yaml, IkanosSpec.class)));
         adapter.start();
     }
 
