@@ -7,13 +7,13 @@
 ikanos: "1.0.0-beta11"
 
 info:
-  display: "MCP resource endpoint - compliant"
+  title: "MCP resource endpoint - compliant"
   description: "Positive fixture: OAuth2 resources that are the MCP endpoint or a parent of it."
 
 capability:
   aggregates:
     - namespace: "billing"
-      display: "Billing"
+      title: "Billing"
       flows:
         read-invoice:
           description: "Reads an invoice."
