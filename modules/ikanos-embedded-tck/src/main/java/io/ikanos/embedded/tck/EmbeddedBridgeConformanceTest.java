@@ -114,6 +114,11 @@ public abstract class EmbeddedBridgeConformanceTest {
     }
 
     @Test
+    void bridgeShouldNotShowAToolOnlyTheMcpAppMayCall() throws IOException {
+        assertFalse(fleetBridge().toolNames().contains(FleetFixture.REFRESH_VIEW));
+    }
+
+    @Test
     void bridgeShouldShowToolsUnderPrefixedNamesWhenPrefixIsSet() throws IOException {
         EmbeddedBridge bridge = bridge(startedFleet(FLEET), Set.of(), "fleet_");
 
@@ -181,6 +186,7 @@ public abstract class EmbeddedBridgeConformanceTest {
 
         assertEquals(new ToolHints(true, null), bridge.hints(FleetFixture.LIST_SHIPS));
         assertEquals(new ToolHints(false, true), bridge.hints(FleetFixture.DECOMMISSION_SHIP));
+        assertEquals(ToolHints.NONE, bridge.hints(FleetFixture.RENAME_SHIP));
     }
 
     @ParameterizedTest(name = "{0} -> approval={1}")
@@ -188,9 +194,10 @@ public abstract class EmbeddedBridgeConformanceTest {
         "list-ships,        false",
         "inspect-ship,      false",
         "count-crew,        false",
-        "decommission-ship, true"
+        "decommission-ship, true",
+        "rename-ship,       true"
     })
-    void hintsShouldGateOnlyToolsThatMayBeDestructive(String tool, boolean gated)
+    void hintsShouldGateEveryToolThatMayBeDestructive(String tool, boolean gated)
             throws IOException {
         assertEquals(gated, ToolApprovalPolicy.requiresApproval(fleetBridge().hints(tool)));
     }

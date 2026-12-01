@@ -29,7 +29,7 @@ import io.ikanos.spec.util.VersionHelper;
 /**
  * A fleet capability and the upstream registry it calls, served on a local port.
  *
- * <p>Its MCP exposes block declares four tools, each covering one conformance case:</p>
+ * <p>Its MCP exposes block declares six tools, each covering one conformance case:</p>
  * <ul>
  * <li>{@value #LIST_SHIPS}: read-only, returns the registry's ships ({@link #SHIPS_JSON});</li>
  * <li>{@value #INSPECT_SHIP}: read-only, the registry answers {@code 503} with
@@ -37,7 +37,11 @@ import io.ikanos.spec.util.VersionHelper;
  * <li>{@value #COUNT_CREW}: read-only, its only step is replaced by a handler that throws an
  * exception whose message names an internal URL ({@link #INTERNAL_URL}); the engine logs it and
  * returns an error result with a reference only;</li>
- * <li>{@value #DECOMMISSION_SHIP}: declared destructive.</li>
+ * <li>{@value #DECOMMISSION_SHIP}: declared destructive;</li>
+ * <li>{@value #RENAME_SHIP}: declares no {@code hints} at all, so it must reach a bridge as
+ * {@code ToolHints.NONE} and be gated, as an unannotated tool may be destructive;</li>
+ * <li>{@value #REFRESH_VIEW}: an MCP Apps tool whose visibility is {@code app} only, which a
+ * model must never be shown.</li>
  * </ul>
  *
  * <p>The YAML is parsed by the engine itself, never by a test-owned mapper.</p>
@@ -52,9 +56,13 @@ public final class FleetFixture implements AutoCloseable {
     public static final String COUNT_CREW = "count-crew";
     /** Tool declared destructive. */
     public static final String DECOMMISSION_SHIP = "decommission-ship";
-    /** Every tool, in declaration order. */
+    /** Tool declaring no hints. */
+    public static final String RENAME_SHIP = "rename-ship";
+    /** MCP Apps tool visible to the app only, never to the model. */
+    public static final String REFRESH_VIEW = "refresh-view";
+    /** Every tool shown to the model, in declaration order. */
     public static final List<String> TOOLS =
-            List.of(LIST_SHIPS, INSPECT_SHIP, COUNT_CREW, DECOMMISSION_SHIP);
+            List.of(LIST_SHIPS, INSPECT_SHIP, COUNT_CREW, DECOMMISSION_SHIP, RENAME_SHIP);
 
     /** The body the registry returns for its ships. */
     public static final String SHIPS_JSON =
@@ -70,6 +78,7 @@ public final class FleetFixture implements AutoCloseable {
     public final List<String> requests = new CopyOnWriteArrayList<>();
 
     private final HttpServer upstream;
+    private final Path viewDir;
     private final int upstreamPort;
 
     /**
@@ -82,6 +91,8 @@ public final class FleetFixture implements AutoCloseable {
         upstream.createContext("/ships", exchange -> respond(exchange, 200, SHIPS_JSON));
         upstream.createContext("/inspections", exchange -> respond(exchange, 503, REGISTRY_ERROR));
         upstream.start();
+        viewDir = Files.createTempDirectory("fleet-view-");
+        Files.writeString(viewDir.resolve("index.html"), "<html><body>Fleet</body></html>");
         upstreamPort = upstream.getAddress().getPort();
     }
 
@@ -116,6 +127,11 @@ public final class FleetFixture implements AutoCloseable {
                                 in: query
                           decommission:
                             method: DELETE
+                      renames:
+                        path: /renames
+                        operations:
+                          rename:
+                            method: PUT
                       inspections:
                         path: /inspections
                         operations:
@@ -127,6 +143,12 @@ public final class FleetFixture implements AutoCloseable {
                     port: 0
                     namespace: %2$s
                     description: Fleet tools
+                    resources:
+                      fleet-view:
+                        description: Fleet view
+                        uri: ui://fleet/view
+                        location: "%4$s"
+                        mimeType: text/html;profile=mcp-app
                     tools:
                       list-ships:
                         description: List ships by status
@@ -165,7 +187,20 @@ public final class FleetFixture implements AutoCloseable {
                           readOnly: false
                           destructive: true
                         call: registry.decommission
-                """.formatted(IKANOS, namespace, upstreamPort);
+                      rename-ship:
+                        description: Rename the current ship
+                        call: registry.rename
+                      refresh-view:
+                        description: Refresh the ship view
+                        ui:
+                          resourceUri: ui://fleet/view/index.html
+                          visibility:
+                          - app
+                        call: registry.list-ships
+                        with:
+                          status: active
+                """.formatted(IKANOS, namespace, upstreamPort,
+                viewDir.toUri());
     }
 
     /**
@@ -206,5 +241,11 @@ public final class FleetFixture implements AutoCloseable {
     @Override
     public void close() {
         upstream.stop(0);
+        try {
+            Files.deleteIfExists(viewDir.resolve("index.html"));
+            Files.deleteIfExists(viewDir);
+        } catch (IOException e) {
+            // best effort: the view lives in the temporary directory
+        }
     }
 }
