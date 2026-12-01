@@ -1766,6 +1766,37 @@ class MappedOutputDefinitionsExpanderTest {
     }
 
     @Test
+    void expandAllShouldBoundTheNamesAnUnknownMappingSetQuotes() throws Exception {
+        // 13 declared sets: an unknown reference quotes 10 names, then "and 3 more"
+        StringBuilder sets = new StringBuilder();
+        for (int i = 0; i < 13; i++) {
+            sets.append("s").append(i).append(":\n  imo: \"$.imo\"\n");
+        }
+        IkanosSpec spec = mcp("""
+                definitions:
+                  schemas:
+                    ship:
+                      type: object
+                      properties:
+                        imo: { type: string }
+                  mappingSets:
+                %s""".formatted(sets.toString().indent(6)), """
+                get-ship:
+                  description: "Get a ship."
+                  call: registry.get-ship
+                  outputParameters:
+                    - schema: ship
+                      mappingSets: [typo]
+                """);
+
+        List<String> errors = DefinitionsExpander.expandAll(spec).errors();
+
+        assertTrue(errors.stream().anyMatch(error -> error.contains("unknown mapping set 'typo'.")
+                && error.contains("declares s0, s1, s2, s3, s4, s5, s6, s7, s8, s9 and 3 more.")),
+                errors.toString());
+    }
+
+    @Test
     void expandAllShouldBoundTheTextQuotedFromLongMappingSetPaths() throws Exception {
         // A path of 50,000 characters (Jackson's name limit) listed by 100 outputs, beside 30
         // other entries the schema lacks: each "has no path" error quotes at most 10 entries cut
