@@ -61,7 +61,7 @@ public final class H2StoreProvider implements StoreProvider {
     /** Opens the stores in the H2 file at {@code path}, reading store time from {@code clock}. */
     public static Stores openStores(Path path, Clock clock) {
         JdbcDatabase database = JdbcDatabase.openH2(path);
-        return new Stores(new JdbcJournalStore(database), new JdbcExecutionIndex(database),
+        return new Stores(new JdbcJournalStore(database), new JdbcExecutionIndex(database, clock),
                 new JdbcWorkQueue(database, clock), new JdbcSignalInbox(database),
                 new JdbcBlobStore(database), database::close);
     }

@@ -55,13 +55,7 @@ final class JdbcWorkQueue implements WorkQueue {
 
     /** The time of this transaction: the database's on a shared store, else the clock's. */
     private Instant now(Connection c) throws SQLException {
-        if (clock != null) {
-            return clock.instant();
-        }
-        try (Statement s = c.createStatement(); ResultSet rs = s.executeQuery("SELECT now()")) {
-            rs.next();
-            return JdbcDatabase.getInstant(rs, 1);
-        }
+        return JdbcDatabase.timeOf(c, clock);
     }
 
     @Override
@@ -159,6 +153,7 @@ final class JdbcWorkQueue implements WorkQueue {
             }
         }
         fence(c, executionId, token);
+        fenceNested(c, executionId, token);
         return Optional.of(lease);
     }
 
@@ -194,6 +189,24 @@ final class JdbcWorkQueue implements WorkQueue {
             s.setString(1, executionId.value());
             s.setLong(2, token);
             s.setString(3, executionId.value());
+            s.executeUpdate();
+        }
+    }
+
+    /**
+     * Raises the token of the journal heads of the executions nested in {@code executionId}
+     * ({@code <id>/steps}, the flows it calls): they borrow its lease and take none of their own,
+     * so without this a stalled previous owner could still append to them after a takeover.
+     */
+    private void fenceNested(Connection c, ExecutionId executionId, long token)
+            throws SQLException {
+        String prefix = executionId.value().replace("\\", "\\\\").replace("%", "\\%")
+                .replace("_", "\\_");
+        try (PreparedStatement s = c.prepareStatement("UPDATE journal_heads SET fencing_token = ? "
+                + "WHERE execution_id LIKE ? ESCAPE '\\' AND fencing_token < ?")) {
+            s.setLong(1, token);
+            s.setString(2, prefix + "/%");
+            s.setLong(3, token);
             s.executeUpdate();
         }
     }
