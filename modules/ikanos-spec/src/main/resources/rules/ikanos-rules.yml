@@ -847,7 +847,7 @@ rules:
       functionOptions:
         check: reserved-parameters
 
-  ikanos-consumed-oauth2-token-endpoint-required-for-http:
+  ikanos-consumed-oauth2-authorization-server:
     message: "{{error}}"
     description: >
       A consumed HTTP adapter needs a `tokenEndpoint`, since it has no Protected Resource

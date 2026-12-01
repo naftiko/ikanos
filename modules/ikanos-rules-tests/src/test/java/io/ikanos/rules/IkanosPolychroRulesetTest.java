@@ -999,7 +999,7 @@ public class IkanosPolychroRulesetTest {
             "ikanos-consumed-oauth2-client-authentication-fields"));
         assertEquals(3, countFindings(fixture, "ikanos-consumed-oauth2-reserved-parameters"));
         assertEquals(3, countFindings(fixture,
-            "ikanos-consumed-oauth2-token-endpoint-required-for-http"));
+            "ikanos-consumed-oauth2-authorization-server"));
     }
 
     @Test
@@ -1027,7 +1027,7 @@ public class IkanosPolychroRulesetTest {
         assertFalse(result.output().contains("ikanos-consumed-oauth2-reserved-parameters"),
             result.output());
         assertFalse(result.output().contains(
-            "ikanos-consumed-oauth2-token-endpoint-required-for-http"), result.output());
+            "ikanos-consumed-oauth2-authorization-server"), result.output());
     }
 
     // ────────────────────────────────────────────────────────────────

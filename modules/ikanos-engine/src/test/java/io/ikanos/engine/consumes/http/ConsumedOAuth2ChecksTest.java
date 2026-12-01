@@ -142,6 +142,24 @@ class ConsumedOAuth2ChecksTest {
                 IkanosSpec.class);
     }
 
+    private static IkanosSpec mcpSpec(String issuer) throws Exception {
+        return IkanosMappers.lenientYaml().readValue("""
+                ikanos: "%s"
+                capability:
+                  consumes:
+                    - namespace: billing
+                      type: mcp
+                      endpoint: "https://billing.example.com/mcp"
+                      authentication:
+                        type: oauth2
+                        grant: clientCredentials
+                        issuer: "%s"
+                        clientId: "billing"
+                        clientSecret: "{{CLIENT_SECRET}}"
+                  exposes: []
+                """.formatted(VersionHelper.getSchemaVersion(), issuer), IkanosSpec.class);
+    }
+
     @Test
     void findBindingErrorsShouldRefuseAVariableNoBindingGives() throws Exception {
         IkanosSpec spec = spec("""
@@ -181,6 +199,23 @@ class ConsumedOAuth2ChecksTest {
         assertTrue(remote.get(0).contains("https://"));
         assertTrue(loopback.isEmpty(), loopback.toString());
         assertEquals(1, userinfo.size(), userinfo.toString());
+    }
+
+    @Test
+    void findBindingErrorsShouldRefuseAnIssuerThatResolvesToPlainHttp() throws Exception {
+        IkanosSpec spec = mcpSpec("{{ISSUER}}");
+
+        List<String> remote = ConsumedOAuth2Checks.findBindingErrors(spec,
+                Map.of("ISSUER", "http://idp.example.com", "CLIENT_SECRET", "s"));
+        List<String> loopback = ConsumedOAuth2Checks.findBindingErrors(spec,
+                Map.of("ISSUER", "http://localhost:8180/realms/r", "CLIENT_SECRET", "s"));
+        List<String> secure = ConsumedOAuth2Checks.findBindingErrors(spec,
+                Map.of("ISSUER", "https://idp.example.com", "CLIENT_SECRET", "s"));
+
+        assertEquals(1, remote.size(), remote.toString());
+        assertTrue(remote.get(0).contains("issuer must resolve to an https://"), remote.get(0));
+        assertEquals(1, loopback.size(), loopback.toString());
+        assertTrue(secure.isEmpty(), secure.toString());
     }
 
     @Test
