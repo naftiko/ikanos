@@ -1061,6 +1061,40 @@ public class ValidateCommandTest {
     }
 
     @Test
+    public void callShouldReportTheRenameForALeftoverDisplayKey() {
+        Path yaml = tempDir.resolve("leftover-display.yaml");
+        assertDoesNotThrow(() -> Files.writeString(yaml, """
+                ikanos: "%s"
+                info:
+                  title: "Leftover display"
+                  description: "Still sets display on a tool"
+                capability:
+                  exposes:
+                    - type: "mcp"
+                      port: 3000
+                      namespace: "tools"
+                      description: "Tools"
+                      tools:
+                        hello:
+                          display: "Hello"
+                          description: "Say hello"
+                          outputParameters:
+                            message:
+                              type: "string"
+                              value: "hi"
+                """.formatted(IKANOS)));
+
+        int exitCode = new CommandLine(new ValidateCommand()).execute(yaml.toString());
+
+        String err = errCapture.toString();
+        assertEquals(1, exitCode, err);
+        assertTrue(err.contains("renamed to `title`"), err);
+        assertTrue(err.contains("Path: $.capability.exposes[0].tools.hello.display"), err);
+        assertFalse(err.contains("must be valid to one and only one schema"),
+                "The generic schema mismatch should be gone: " + err);
+    }
+
+    @Test
     public void removedSkillAdaptersShouldBeFoundInStandaloneExposesFiles() throws Exception {
         JsonNode data = IkanosMappers.yaml().readTree("""
                 ikanos: "1.0.0-beta9"
