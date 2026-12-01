@@ -48,14 +48,13 @@ import tools.jackson.databind.ObjectMapper;
 import tools.jackson.databind.node.ObjectNode;
 
 /**
- * The upstream transport on Restlet's {@code org.restlet.ext.mcp} client, selected with
- * {@code -Dikanos.mcp.client=restlet} (experimental, #1256). It speaks the {@code 2026-07-28}
- * revision only, as the default transport does.
+ * The upstream transport of a consumed MCP adapter, on Restlet's {@code org.restlet.ext.mcp}
+ * client (#1256). It speaks the {@code 2026-07-28} revision only.
  *
  * <p>It serves {@code tools/list} and {@code tools/call}. A call's credential, rendered from its
  * own parameters, and the caller's trace context travel with the call as a Reactor context
  * ({@code contextWrite}), which Restlet hands to {@code setCallCustomizer} on the worker that sends
- * the request. Differences from the default transport:</p>
+ * the request. What it serves and how it behaves:</p>
  * <ul>
  *   <li>A question of the upstream ({@code mayElicit}) is served: a call that declares
  *       {@code elicitation} declares it to the upstream, and each round, with the upstream's
