@@ -158,8 +158,9 @@ public final class McpAppsMetadata {
 
     /**
      * Whether the client of a request renders MCP Apps views: it declares the
-     * {@code io.modelcontextprotocol/ui} extension and, when it lists the view types it supports
-     * in {@code mimeTypes}, {@code text/html;profile=mcp-app} is one of them.
+     * {@code io.modelcontextprotocol/ui} extension and lists {@code text/html;profile=mcp-app}
+     * among its {@code mimeTypes}, which SEP-1865 requires of the extension's settings: an absent
+     * or non-array {@code mimeTypes} does not qualify.
      */
     public static boolean rendersViews(RequestClientCapabilities capabilities) {
         JsonNode settings = capabilities.extension(EXTENSION_ID);
@@ -168,7 +169,7 @@ public final class McpAppsMetadata {
         }
         JsonNode mimeTypes = settings.path("mimeTypes");
         if (!mimeTypes.isArray()) {
-            return true;
+            return false;
         }
         for (JsonNode mimeType : mimeTypes) {
             if (mimeType.isString() && isViewMimeType(mimeType.asString())) {

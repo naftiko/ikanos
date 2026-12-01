@@ -32,8 +32,8 @@ import io.ikanos.spec.IkanosSpec;
  * perspective.
  *
  * <p>Step 12 links the voyage manifest tool to an MCP Apps view ({@code ui://}) and adds an
- * app-only tool the view calls. A client that renders views lists and calls both; any other
- * client sees only the tool meant for the model.</p>
+ * app-only tool the view calls. A client that renders views lists both; any other
+ * client's listing holds only the tool meant for the model.</p>
  */
 public class Step12ShipyardManifestViewIntegrationTest
         extends AbstractShipyardMcpClientIntegrationTest {
@@ -124,15 +124,17 @@ public class Step12ShipyardManifestViewIntegrationTest
     }
 
     @Test
-    public void getShipDetailsShouldBeRefusedToAClientThatRendersNoViews() throws Exception {
+    public void getShipDetailsShouldStayCallableByNameForAClientThatRendersNoViews()
+            throws Exception {
+        // The listing hides the app-only tool from such a client; tools/call stays unfiltered,
+        // as the server cannot tell an app from another caller (SEP-1865 leaves that to hosts).
         try (HttpClient http = HttpClient.newHttpClient()) {
-            HttpResponse<String> response = http.send(buildPost("""
+            JsonNode ship = callTool(http, """
                     {"jsonrpc":"2.0","id":6,"method":"tools/call",
                      "params":{"name":"get-ship-details","arguments":{"imo":"IMO-9321483"}}}
-                    """), string());
+                    """);
 
-            assertEquals(-32021, json.readTree(response.body()).path("error").path("code").asInt(),
-                    "The call needs the MCP Apps extension: " + response.body());
+            assertEquals("IMO-9321483", ship.path("imo").asString());
         }
     }
 }
