@@ -180,6 +180,62 @@ class FlowUploadTest {
                 "scan", java.net.URI.create("http://127.0.0.1:9001/o/1")));
     }
 
+    /** A socket that reports the peer it connected to and records that it was closed. */
+    private static final class PeerSocket extends java.net.Socket {
+        private final java.net.InetAddress peer;
+        private boolean closed;
+
+        PeerSocket(String address) throws java.net.UnknownHostException {
+            this.peer = java.net.InetAddress.getByName(address);
+        }
+
+        @Override
+        public java.net.InetAddress getInetAddress() {
+            return peer;
+        }
+
+        @Override
+        public synchronized void close() {
+            closed = true;
+        }
+    }
+
+    @Test
+    void checkConnectedShouldRefuseAndCloseAConnectionToAnAddressThatIsNotGloballyReachable()
+            throws Exception {
+        // The lookup of the check may have answered a public address: what counts is the peer
+        // the connection reached, whatever name it was opened for
+        for (String address : new String[] {"127.0.0.1", "169.254.169.254", "10.0.0.5", "::1",
+                "fd00::1"}) {
+            PeerSocket socket = new PeerSocket(address);
+
+            assertThrows(java.io.IOException.class, () -> FlowUpload.checkConnected(socket),
+                    address);
+            assertTrue(socket.closed, address);
+        }
+    }
+
+    @Test
+    void checkConnectedShouldAcceptAConnectionToAGloballyReachableAddress() throws Exception {
+        PeerSocket socket = new PeerSocket("93.184.216.34");
+
+        assertDoesNotThrow(() -> FlowUpload.checkConnected(socket));
+        assertFalse(socket.closed);
+    }
+
+    @Test
+    void theTlsSocketFactoryShouldCheckTheConnectedPeerBeforeWrappingTheSocket() throws Exception {
+        FlowUpload.ReachableOnly factory = new FlowUpload.ReachableOnly(
+                (javax.net.ssl.SSLSocketFactory) javax.net.ssl.SSLSocketFactory.getDefault());
+        PeerSocket rebound = new PeerSocket("127.0.0.1");
+
+        assertThrows(java.io.IOException.class,
+                () -> factory.createSocket(rebound, "bucket.example.org", 443, true));
+        assertTrue(rebound.closed);
+        assertThrows(java.io.IOException.class,
+                () -> factory.createSocket("bucket.example.org", 443));
+    }
+
     @Test
     void targetOfShouldRefuseAUrlThatExpiresAfterTheRequestState() {
         assertThrows(FileInputs.InvalidFileException.class, () -> FlowUpload.targetOf(answer("""
