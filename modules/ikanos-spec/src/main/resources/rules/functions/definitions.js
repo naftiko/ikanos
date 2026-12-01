@@ -255,7 +255,8 @@ function buildModel(owner) {
   const deepSets = new Set();
   for (const name of Object.keys(mappingSets)) {
     if (isObject(mappingSets[name])
-        && Object.keys(mappingSets[name]).some((key) => levels(key) > MAX_BINDING_DEPTH)) {
+        && Object.keys(mappingSets[name]).some((key) => levels(key) > MAX_BINDING_DEPTH
+          || tooLong(key) || tooLong(mappingSets[name][key]))) {
       deepSets.add(name);
     }
   }
@@ -726,6 +727,13 @@ const MAX_BINDING_NODES = 100000;
 /** Upper bound on the nesting depth of a binding walk, as the engine's. */
 const MAX_BINDING_DEPTH = 64;
 
+/** Longest path and longest value of a mapping set, as the engine's `MAX_MAPPING_SET_TEXT`. */
+const MAX_MAPPING_SET_TEXT = 1024;
+
+function tooLong(text) {
+  return typeof text === "string" && text.length > MAX_MAPPING_SET_TEXT;
+}
+
 /** Whether a declaration is an object with properties. */
 function withProperties(schema) {
   return isObject(schema) && schema.type === "object" && isObject(schema.properties)
@@ -1187,6 +1195,26 @@ function checkStepMappingSets(model, unit, results, budget) {
   if (!Array.isArray(unit.unit.mappings)) {
     return;
   }
+  if (!unit.unit.mappings.some((mapping) => isObject(mapping) && declaresMappingSets(mapping))) {
+    return; // nothing is expanded: the targets load as they do on main
+  }
+  // As the engine: in a unit that lists sets, every target is bounded, those of the explicit
+  // entries too, as a longer one would cost the square of its depth in the overlap check
+  let tooDeepTarget = false;
+  unit.unit.mappings.forEach((mapping, index) => {
+    if (isObject(mapping) && typeof mapping.target === "string"
+        && levels(mapping.target) > MAX_BINDING_DEPTH) {
+      tooDeepTarget = true;
+      results.push({
+        message: "Mapping '" + cutPath(mapping.target) + "': a target nests at most "
+          + MAX_BINDING_DEPTH + " levels.",
+        path: unit.path.concat("mappings", index, "target"),
+      });
+    }
+  });
+  if (tooDeepTarget) {
+    return;
+  }
   unit.unit.mappings.forEach((mapping, index) => {
     if (!isObject(mapping) || !declaresMappingSets(mapping)) {
       return;
@@ -1195,14 +1223,6 @@ function checkStepMappingSets(model, unit, results, budget) {
     if (setNames(mapping).some((name) => typeof name !== "string"
       || !(name in model.mappingSets) || model.deepSets.has(name))) {
       return; // reported by the references check, or where the set is declared
-    }
-    if (typeof mapping.target === "string" && levels(mapping.target) > MAX_BINDING_DEPTH) {
-      results.push({
-        message: "Mapping '" + cutPath(mapping.target) + "': a target nests at most "
-          + MAX_BINDING_DEPTH + " levels.",
-        path: path.concat("target"),
-      });
-      return;
     }
     const root = typeof mapping.value === "string" ? mapping.value.trim() : "";
     // `$.` and a step name, as the runtime reads a step mapping's value
@@ -1268,13 +1288,31 @@ function checkMappings(model, results) {
   for (const name of Object.keys(model.mappingSets)) {
     const set = model.mappingSets[name];
     if (model.deepSets.has(name)) {
+      const where = model.owner.label + ", mapping set '" + name + "' ";
       const deep = Object.keys(set).filter((key) => levels(key) > MAX_BINDING_DEPTH);
-      results.push({
-        message: model.owner.label + ", mapping set '" + name + "' binds the path ["
-          + quoted(deep) + "], nested deeper than " + MAX_BINDING_DEPTH + " levels, the most a"
-          + " schema may nest. The set is not used.",
-        path: model.defsPath.concat("mappingSets", name, deep[0]),
-      });
+      const longPaths = Object.keys(set).filter((key) => tooLong(key));
+      const longValues = Object.keys(set).filter((key) => tooLong(set[key]));
+      if (deep.length > 0) {
+        results.push({
+          message: where + "binds the path [" + quoted(deep) + "], nested deeper than "
+            + MAX_BINDING_DEPTH + " levels, the most a schema may nest. The set is not used.",
+          path: model.defsPath.concat("mappingSets", name, deep[0]),
+        });
+      }
+      if (longPaths.length > 0) {
+        results.push({
+          message: where + "binds the path [" + quoted(longPaths) + "], longer than "
+            + MAX_MAPPING_SET_TEXT + " characters. The set is not used.",
+          path: model.defsPath.concat("mappingSets", name, longPaths[0]),
+        });
+      }
+      if (longValues.length > 0) {
+        results.push({
+          message: where + "binds [" + quoted(longValues) + "] to a value longer than "
+            + MAX_MAPPING_SET_TEXT + " characters. The set is not used.",
+          path: model.defsPath.concat("mappingSets", name, longValues[0]),
+        });
+      }
       continue;
     }
     if (!isObject(set) || Object.keys(set).length === 0) {
