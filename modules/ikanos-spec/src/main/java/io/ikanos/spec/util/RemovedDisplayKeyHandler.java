@@ -27,9 +27,9 @@ import tools.jackson.databind.deser.DeserializationProblemHandler;
  * {@code display} key in user data (a {@code with} value, a mock body) is left alone, since those
  * are read as maps, not as spec beans.</p>
  */
-final class RemovedDisplayKeyHandler extends DeserializationProblemHandler {
+public final class RemovedDisplayKeyHandler extends DeserializationProblemHandler {
 
-    static final String MESSAGE = "`display` is no longer supported: it was renamed to `title` "
+    public static final String MESSAGE = "`display` is no longer supported: it was renamed to `title` "
             + "(#1164). Rename the `display` key to `title`.";
 
     private static final String SPEC_PACKAGE = "io.ikanos.spec.";

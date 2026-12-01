@@ -46,9 +46,11 @@ import java.nio.file.Path;
 import java.nio.file.Paths;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Set;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import io.ikanos.spec.util.IkanosMappers;
+import io.ikanos.spec.util.RemovedDisplayKeyHandler;
 import io.ikanos.spec.util.YamlAliases;
 
 @Command(
@@ -105,8 +107,16 @@ public class ValidateCommand implements Callable<Integer> {
             // rest of the document is validated without them, for the same reason (#955).
             List<String> rootSections = misplacedRootSections(dataNode);
             List<String> removedAdapters = removedSkillAdapters(dataNode);
-            List<com.networknt.schema.Error> errors = schema
-                    .validate(withoutSections(dataNode, rootSections)).stream()
+            // A leftover `display` key is reported with the rename message, and removed from
+            // the validated document, because the schema reports it as a generic mismatch
+            // that says nothing about `title` (#1164).
+            JsonNode toValidate = withoutSections(dataNode, rootSections);
+            List<String> removedDisplayKeys = new ArrayList<>();
+            if (!schema.validate(toValidate).isEmpty()) {
+                collectRemovedDisplayKeys(toValidate, "$", removedDisplayKeys);
+                toValidate = withoutDisplayKeys(toValidate, removedDisplayKeys);
+            }
+            List<com.networknt.schema.Error> errors = schema.validate(toValidate).stream()
                     .filter(error -> !isWithin(error.getInstanceLocation().toString(),
                             removedAdapters))
                     .toList();
@@ -114,7 +124,8 @@ public class ValidateCommand implements Callable<Integer> {
             // Compile consumed templates the way the engine renders them (#849), only once the
             // document matches the schema, so the spec can be read.
             boolean schemaValid =
-                    errors.isEmpty() && removedAdapters.isEmpty() && rootSections.isEmpty();
+                    errors.isEmpty() && removedAdapters.isEmpty() && rootSections.isEmpty()
+                            && removedDisplayKeys.isEmpty();
             IkanosSpec spec = schemaValid
                     ? IkanosMappers.lenientYaml().treeToValue(dataNode, IkanosSpec.class)
                     : null;
@@ -191,6 +202,12 @@ public class ValidateCommand implements Callable<Integer> {
                 for (String path : removedAdapters) {
                     System.err.println("\n  [" + errorCount + "] "
                             + ServerSpecDeserializer.SKILL_ADAPTER_REMOVED);
+                    System.err.println("      Path: " + path);
+                    errorCount++;
+                }
+                for (String path : removedDisplayKeys) {
+                    System.err.println("\n  [" + errorCount + "] "
+                            + RemovedDisplayKeyHandler.MESSAGE);
                     System.err.println("      Path: " + path);
                     errorCount++;
                 }
@@ -317,6 +334,55 @@ public class ValidateCommand implements Callable<Integer> {
             if (!entry.has("from") && ServerSpecDeserializer.REMOVED_SKILL_TYPE
                     .equals(entry.path("type").asString(null))) {
                 paths.add(basePath + "[" + i + "]");
+            }
+        }
+    }
+
+    /** Keys under which {@code display} is user data, not a spec element. */
+    private static final Set<String> USER_DATA_KEYS = Set.of("with", "mock", "body", "value",
+            "default", "defaults", "example", "examples", "arguments", "headers");
+
+    /**
+     * Paths of the {@code display} keys with a text value that a spec element declares: user data
+     * (a {@code with} value, a mock body) and parameters named {@code display} are left alone.
+     */
+    static void collectRemovedDisplayKeys(JsonNode node, String path, List<String> paths) {
+        if (node.isObject()) {
+            if (node.path("display").isString()) {
+                paths.add(path + ".display");
+            }
+            for (String name : node.propertyNames()) {
+                if (!USER_DATA_KEYS.contains(name)) {
+                    collectRemovedDisplayKeys(node.get(name), path + "." + name, paths);
+                }
+            }
+        } else if (node.isArray()) {
+            for (int i = 0; i < node.size(); i++) {
+                collectRemovedDisplayKeys(node.get(i), path + "[" + i + "]", paths);
+            }
+        }
+    }
+
+    private static JsonNode withoutDisplayKeys(JsonNode node, List<String> paths) {
+        if (paths.isEmpty()) {
+            return node;
+        }
+        JsonNode copy = node.deepCopy();
+        removeDisplayKeys(copy, "$", Set.copyOf(paths));
+        return copy;
+    }
+
+    private static void removeDisplayKeys(JsonNode node, String path, Set<String> paths) {
+        if (node instanceof ObjectNode object) {
+            if (paths.contains(path + ".display")) {
+                object.remove("display");
+            }
+            for (String name : List.copyOf(object.propertyNames())) {
+                removeDisplayKeys(object.get(name), path + "." + name, paths);
+            }
+        } else if (node.isArray()) {
+            for (int i = 0; i < node.size(); i++) {
+                removeDisplayKeys(node.get(i), path + "[" + i + "]", paths);
             }
         }
     }
