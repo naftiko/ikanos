@@ -26,6 +26,7 @@ import java.util.function.BiFunction;
 import io.ikanos.Capability;
 import io.ikanos.engine.exposes.ServerAdapter;
 import io.ikanos.engine.exposes.mcp.McpServerAdapter;
+import io.ikanos.engine.exposes.mcp.search.ToolSearchCatalog;
 import io.modelcontextprotocol.spec.McpSchema;
 
 /**
@@ -166,6 +167,11 @@ public final class EmbeddedToolCatalog {
                     matched.add(namespace);
                     ToolInvoker invoker = mcp.getToolHandler()::handleToolCall;
                     for (McpSchema.Tool tool : mcp.getTools()) {
+                        if (ToolSearchCatalog.isAppOnly(tool)) {
+                            // MCP Apps: a host must not show the model a tool whose visibility
+                            // leaves out "model", and no app runs in the JVM to call it.
+                            continue;
+                        }
                         add(byName, new EmbeddedTool(namespace, tool,
                                 exposedName(namespace, tool), invoker,
                                 mcp.requirementFor(tool.name())));

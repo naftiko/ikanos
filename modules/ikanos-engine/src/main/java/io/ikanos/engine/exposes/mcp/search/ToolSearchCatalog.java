@@ -438,7 +438,7 @@ public final class ToolSearchCatalog {
      * Whether the tool's MCP Apps {@code _meta.ui.visibility} leaves out {@code model}, so the
      * host hides it from the model and only its view may call it.
      */
-    static boolean isAppOnly(McpSchema.Tool tool) {
+    public static boolean isAppOnly(McpSchema.Tool tool) {
         return McpAppsMetadata.isAppOnly(tool);
     }
 
