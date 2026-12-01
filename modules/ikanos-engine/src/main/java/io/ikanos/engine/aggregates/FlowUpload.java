@@ -20,6 +20,7 @@ import java.net.HttpURLConnection;
 import java.net.InetAddress;
 import java.net.Proxy;
 import java.net.Socket;
+import java.net.SocketException;
 import java.net.URI;
 import java.net.URISyntaxException;
 import java.net.UnknownHostException;
@@ -391,10 +392,13 @@ public final class FlowUpload {
         }
 
         // The connection layer wraps a socket it connected itself; any other way to create one
-        // would skip the check
+        // would skip the check. An unconnected socket is "not implemented", as SocketFactory
+        // signals it, so the connection layer opens a plain socket, connects it, and wraps it
         @Override
         public Socket createSocket() throws IOException {
-            throw new IOException("only a connected socket may be wrapped");
+            SocketException unsupported = new SocketException("Unconnected sockets not implemented");
+            unsupported.initCause(new UnsupportedOperationException());
+            throw unsupported;
         }
 
         @Override
