@@ -104,7 +104,12 @@ public final class FileSignatures {
         if (mismatch && !open) {
             return Verdict.MISMATCH;
         }
-        // A range, or an entry whose type is not recognized, leaves the declared type to check
+        // A range, or an entry whose type is not recognized, leaves the declared type to check,
+        // but bytes of a recognized type that no entry allows are refused whatever the label says
+        String detected = detect(bytes);
+        if (detected != null && !fitsAny(accept, detected)) {
+            return Verdict.MISMATCH;
+        }
         return declaredType != null && !declaredType.isBlank() ? check(declaredType, bytes)
                 : Verdict.UNKNOWN;
     }
@@ -138,6 +143,55 @@ public final class FileSignatures {
             return verdict(startsWith(bytes, 0, ZIP) || startsWith(bytes, 0, EMPTY_ZIP));
         }
         return Verdict.UNKNOWN;
+    }
+
+    /** The media type of bytes that start with a signature this class recognizes, or null. */
+    private static String detect(byte[] bytes) {
+        if (startsWith(bytes, 0, PDF)) {
+            return "application/pdf";
+        } else if (startsWith(bytes, 0, PNG)) {
+            return "image/png";
+        } else if (startsWith(bytes, 0, JPEG)) {
+            return "image/jpeg";
+        } else if (startsWith(bytes, 0, GIF87) || startsWith(bytes, 0, GIF89)) {
+            return "image/gif";
+        } else if (startsWith(bytes, 0, RIFF) && startsWith(bytes, 8, WEBP)) {
+            return "image/webp";
+        } else if (startsWith(bytes, 0, GZIP)) {
+            return "application/gzip";
+        } else if (startsWith(bytes, 0, ZIP) || startsWith(bytes, 0, EMPTY_ZIP)) {
+            return "application/zip";
+        }
+        return null;
+    }
+
+    /**
+     * Whether an entry of {@code accept} allows a file of the {@code detected} type: the type
+     * itself, a range that covers it, an extension that maps to it, or, for a ZIP container, any
+     * ZIP-based type. An extension this class cannot map allows it, as nothing can be said.
+     */
+    private static boolean fitsAny(List<String> accept, String detected) {
+        boolean zip = "application/zip".equals(detected);
+        for (String entry : accept) {
+            String pattern = entry.trim().toLowerCase(Locale.ROOT);
+            if (pattern.startsWith(".")) {
+                MediaType mapped = METADATA.getMediaType(pattern.substring(1));
+                if (mapped == null) {
+                    return true;
+                }
+                pattern = essence(mapped.getName());
+            }
+            if (pattern.endsWith("/*")) {
+                if (detected.startsWith(pattern.substring(0, pattern.length() - 1))) {
+                    return true;
+                }
+            } else if (essence(pattern).equals(detected) || (zip && isZipBased(essence(pattern)))
+                    || ("application/gzip".equals(detected)
+                            && "application/x-gzip".equals(essence(pattern)))) {
+                return true;
+            }
+        }
+        return false;
     }
 
     private static boolean isZipBased(String type) {
