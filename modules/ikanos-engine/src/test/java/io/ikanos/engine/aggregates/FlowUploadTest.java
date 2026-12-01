@@ -329,6 +329,25 @@ class FlowUploadTest {
     }
 
     @Test
+    void allowTransferToShouldCombineTheAllowlistsOfSeveralAdaptersWithOr() {
+        // Several adapters may share a flow: a target is allowed when any of them allows it
+        FlowUpload upload = flowUpload();
+        upload.allowTransferTo(uri -> uri.getPort() == 9000);
+        upload.allowTransferTo(uri -> uri.getPort() == 9001);
+
+        assertDoesNotThrow(() -> upload.checkTransferAddress("scan",
+                java.net.URI.create("http://127.0.0.1:9000/o/1")));
+        assertDoesNotThrow(() -> upload.checkTransferAddress("scan",
+                java.net.URI.create("http://127.0.0.1:9001/o/1")));
+        assertThrows(FileInputs.InvalidFileException.class, () -> upload.checkTransferAddress(
+                "scan", java.net.URI.create("http://127.0.0.1:9002/o/1")));
+        // A later call adds to the earlier ones, it never replaces them, and null adds nothing
+        upload.allowTransferTo(null);
+        assertDoesNotThrow(() -> upload.checkTransferAddress("scan",
+                java.net.URI.create("http://127.0.0.1:9000/o/1")));
+    }
+
+    @Test
     void theTlsSocketFactoryShouldStopAConnectionToAnUnreachableAddressBeforeTheHandshake()
             throws Exception {
         // End to end through the JDK's HTTPS connection: it opens a plain socket, connects it
