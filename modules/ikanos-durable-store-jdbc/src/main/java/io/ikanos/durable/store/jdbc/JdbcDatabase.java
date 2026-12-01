@@ -23,6 +23,7 @@ import java.sql.PreparedStatement;
 import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.sql.Statement;
+import java.time.Clock;
 import java.time.Instant;
 import java.time.OffsetDateTime;
 import java.time.ZoneOffset;
@@ -143,7 +144,7 @@ final class JdbcDatabase implements AutoCloseable {
                     + "credentials (user:password@host): set durability.store.user and "
                     + "durability.store.password instead");
         }
-        // Named without its query, which may carry credentials.
+        // Named without its query, which may carry credentials; the URL has no user information.
         String description = "PostgreSQL store at " + withoutQuery(url);
         HikariConfig config = new HikariConfig();
         config.setDriverClassName("org.postgresql.Driver");
@@ -193,20 +194,14 @@ final class JdbcDatabase implements AutoCloseable {
         return query < 0 ? url : url.substring(0, query);
     }
 
-    /** Whether the URL names user information ({@code //user:password@host}) in its authority. */
+    /**
+     * Whether the URL carries user information ({@code //user:password@host}). A PostgreSQL JDBC
+     * URL has no {@code @} before its query, so any is refused, wherever the password put a
+     * {@code /} (base64 passwords have them): the URL then never reaches the driver, which logs
+     * a URL it cannot parse whole.
+     */
     static boolean hasUserInfo(String url) {
-        int start = url.indexOf("//");
-        if (start < 0) {
-            return false;
-        }
-        int end = url.length();
-        for (char stop : new char[] {'/', '?'}) {
-            int at = url.indexOf(stop, start + 2);
-            if (at >= 0 && at < end) {
-                end = at;
-            }
-        }
-        return url.substring(start + 2, end).indexOf('@') >= 0;
+        return withoutQuery(url).indexOf('@') >= 0;
     }
 
     /**
@@ -459,6 +454,17 @@ final class JdbcDatabase implements AutoCloseable {
     }
 
     // Column helpers shared by the stores
+
+    /** The time of this transaction: {@code clock}'s, or the database's {@code now()} if null. */
+    static Instant timeOf(Connection c, Clock clock) throws SQLException {
+        if (clock != null) {
+            return clock.instant();
+        }
+        try (Statement s = c.createStatement(); ResultSet rs = s.executeQuery("SELECT now()")) {
+            rs.next();
+            return getInstant(rs, 1);
+        }
+    }
 
     static void setInstant(PreparedStatement s, int index, Instant instant) throws SQLException {
         if (instant == null) {

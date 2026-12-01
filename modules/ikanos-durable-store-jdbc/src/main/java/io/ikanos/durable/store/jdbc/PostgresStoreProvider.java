@@ -69,6 +69,9 @@ public final class PostgresStoreProvider implements StoreProvider {
                 null);
     }
 
+    /** The schema's cap on {@code store.poolSize}. */
+    private static final int MAX_POOL_SIZE = 200;
+
     private static int poolSize(Map<String, String> settings) {
         String declared = settings.get(POOL_SIZE);
         if (declared == null || declared.isBlank()) {
@@ -76,13 +79,14 @@ public final class PostgresStoreProvider implements StoreProvider {
         }
         try {
             int size = Integer.parseInt(declared.trim());
-            if (size >= 1) {
+            if (size >= 1 && size <= MAX_POOL_SIZE) {
                 return size;
             }
         } catch (NumberFormatException e) {
             // Reported below.
         }
-        throw new IllegalArgumentException("The postgres store needs a poolSize of 1 or more "
+        throw new IllegalArgumentException("The postgres store needs a poolSize between 1 and "
+                + MAX_POOL_SIZE + " "
                 + "(durability.store.poolSize)");
     }
 
@@ -97,7 +101,7 @@ public final class PostgresStoreProvider implements StoreProvider {
     private static Stores openStores(String url, String user, String password, int poolSize,
             Clock clock) {
         JdbcDatabase database = JdbcDatabase.openPostgres(url, user, password, poolSize);
-        return new Stores(new JdbcJournalStore(database), new JdbcExecutionIndex(database),
+        return new Stores(new JdbcJournalStore(database), new JdbcExecutionIndex(database, clock),
                 new JdbcWorkQueue(database, clock), new JdbcSignalInbox(database),
                 new JdbcBlobStore(database), database::close);
     }

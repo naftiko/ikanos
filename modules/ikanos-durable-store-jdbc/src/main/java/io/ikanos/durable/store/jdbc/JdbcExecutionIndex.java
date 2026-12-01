@@ -17,6 +17,7 @@ import java.sql.Connection;
 import java.sql.PreparedStatement;
 import java.sql.ResultSet;
 import java.sql.SQLException;
+import java.time.Clock;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.HashMap;
@@ -38,9 +39,12 @@ final class JdbcExecutionIndex implements ExecutionIndex {
     private static final String INSERT_COLUMNS = COLUMNS + ", updated_at";
 
     private final JdbcDatabase database;
+    /** The clock the leases are judged by, or {@code null} for the database's own time. */
+    private final Clock clock;
 
-    JdbcExecutionIndex(JdbcDatabase database) {
+    JdbcExecutionIndex(JdbcDatabase database, Clock clock) {
         this.database = database;
+        this.clock = clock;
     }
 
     @Override
@@ -217,12 +221,18 @@ final class JdbcExecutionIndex implements ExecutionIndex {
                 + (withUpdates ? " AND EXISTS (SELECT 1 FROM inbox i WHERE i.execution_id = "
                         + "e.execution_id AND i.acknowledged = FALSE)" : "")
                 + " ORDER BY created_at, execution_id LIMIT ?";
-        return database.call(c -> select(c, sql, s -> {
-            s.setString(1, status.name());
-            s.setString(2, key);
-            JdbcDatabase.setInstant(s, 3, now);
-            s.setInt(4, limit);
-        }));
+        return database.call(c -> {
+            // Leases are judged by the store's time, as in the work queue: on a shared store
+            // that is the database's, not the caller's, so a replica with a slow clock does
+            // not delay a takeover.
+            Instant at = clock == null ? JdbcDatabase.timeOf(c, null) : now;
+            return select(c, sql, s -> {
+                s.setString(1, status.name());
+                s.setString(2, key);
+                JdbcDatabase.setInstant(s, 3, at);
+                s.setInt(4, limit);
+            });
+        });
     }
 
     @Override

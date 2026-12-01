@@ -37,6 +37,7 @@ import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 
+import io.ikanos.durable.ExecutionId;
 import io.ikanos.durable.store.ConcurrentAppendException;
 import io.ikanos.durable.store.Lease;
 import io.ikanos.durable.store.StoreConformanceTest;
@@ -328,6 +329,18 @@ class PostgresStoresTest extends StoreConformanceTest {
     }
 
     @Test
+    void openShouldRefuseCredentialsWhoseSecretHoldsASlash() {
+        for (String url : List.of("jdbc:postgresql://alice:s3/cretC@127.0.0.1:1/db",
+                "jdbc:postgresql://alice:s3/cr+etD@127.0.0.1:1/db?ssl=true")) {
+            IllegalArgumentException e = assertThrows(IllegalArgumentException.class,
+                    () -> PostgresStoreProvider.openStores(url, null, null, clock));
+
+            assertTrue(!e.getMessage().contains("cretC") && !e.getMessage().contains("etD"),
+                    e.getMessage());
+        }
+    }
+
+    @Test
     void openShouldNotRepeatAPasswordOfTheQueryOrTheHostInItsFailure() {
         IllegalStateException e = assertThrows(IllegalStateException.class,
                 () -> PostgresStoreProvider.openStores(
@@ -341,7 +354,9 @@ class PostgresStoresTest extends StoreConformanceTest {
     void userInfoShouldBeRecognisedInTheAuthorityOnly() {
         assertTrue(JdbcDatabase.hasUserInfo("jdbc:postgresql://u:p@host/db"));
         assertTrue(JdbcDatabase.hasUserInfo("jdbc:postgresql://u@host:5432/db?x=1"));
+        assertTrue(JdbcDatabase.hasUserInfo("jdbc:postgresql://u:s3/cr+et@host/db"));
         assertTrue(!JdbcDatabase.hasUserInfo("jdbc:postgresql://host/db?user=u@x"));
+        assertTrue(!JdbcDatabase.hasUserInfo("jdbc:postgresql://host/db?password=p/q@r"));
         assertTrue(!JdbcDatabase.hasUserInfo("jdbc:postgresql://host:5432/db"));
         assertTrue(!JdbcDatabase.hasUserInfo("jdbc:postgresql:db"));
     }
@@ -355,6 +370,83 @@ class PostgresStoresTest extends StoreConformanceTest {
 
         assertTrue(lease.expiresAt().isAfter(java.time.Instant.now().plusSeconds(20)));
         assertTrue(b.queue().acquire(ID, "pod-b", Duration.ofSeconds(30)).isEmpty());
+    }
+
+    @Test
+    void appendShouldRefusePreviousOwnerOnNestedJournalsAfterTakeover()
+            throws ConcurrentAppendException {
+        ExecutionId nested = new ExecutionId(ID.value() + "/steps");
+        ExecutionId sibling = new ExecutionId(ID.value() + "0/steps");
+        Lease first = stores.queue().acquire(ID, "pod-a", Duration.ofSeconds(30)).orElseThrow();
+        stores.journal().append(nested, 0, first.fencingToken(), List.of(entry(1)));
+        stores.journal().append(sibling, 0, first.fencingToken(), List.of(entry(1)));
+        clock.advance(Duration.ofSeconds(31));
+        Lease second = stores.queue().acquire(ID, "pod-b", Duration.ofSeconds(30)).orElseThrow();
+
+        assertThrows(ConcurrentAppendException.class,
+                () -> stores.journal().append(nested, 1, first.fencingToken(), List.of(entry(2))));
+        // A journal whose ID only starts like the execution's is not nested in it.
+        stores.journal().append(sibling, 1, first.fencingToken(), List.of(entry(2)));
+        stores.journal().append(nested, 1, second.fencingToken(), List.of(entry(2)));
+    }
+
+    @Test
+    void timeShouldBeTheStartOfTheDatabaseTransactionWhenNoClockIsGiven() {
+        JdbcDatabase database = JdbcDatabase.openPostgres(url, null, null, 2);
+        try {
+            java.time.Instant seen = database.call(c -> {
+                try (Statement s = c.createStatement()) {
+                    s.execute("SELECT pg_sleep(2)");
+                }
+                return JdbcDatabase.timeOf(c, null);
+            });
+
+            // now() is the start of the transaction, before the sleep: the JVM's clock is later.
+            assertTrue(!seen.isAfter(java.time.Instant.now().minusSeconds(2)), seen.toString());
+        } finally {
+            database.close();
+        }
+    }
+
+    @Test
+    void unleasedListingShouldJudgeLeasesByTheDatabaseTimeWhenNoClockIsGiven() {
+        Stores a = replicaOnDatabaseTime();
+        a.index().create(record(ID, NOW));
+        a.queue().acquire(ID, "pod-a", Duration.ofSeconds(30)).orElseThrow();
+
+        // The caller's time is far in the future: only the database's time is read.
+        assertTrue(a.index().listUnleased(io.ikanos.durable.store.ExecutionStatus.RUNNING, "taskId",
+                java.time.Instant.now().plus(Duration.ofDays(1)), 10).isEmpty());
+    }
+
+    @Test
+    void openShouldWarnWhenNoSynchronousStandbyIsConfigured() {
+        java.util.logging.Logger logger = java.util.logging.Logger.getLogger(
+                JdbcDatabase.class.getName());
+        List<String> messages = new ArrayList<>();
+        java.util.logging.Handler handler = new java.util.logging.Handler() {
+            @Override
+            public void publish(java.util.logging.LogRecord record) {
+                messages.add(record.getMessage());
+            }
+
+            @Override
+            public void flush() {
+            }
+
+            @Override
+            public void close() {
+            }
+        };
+        logger.addHandler(handler);
+        try {
+            replicaOnDatabaseTime();
+        } finally {
+            logger.removeHandler(handler);
+        }
+
+        assertTrue(messages.stream().anyMatch(m -> m.contains("no synchronous standby is configured")),
+                messages.toString());
     }
 
     private Stores replicaOnDatabaseTime() {
