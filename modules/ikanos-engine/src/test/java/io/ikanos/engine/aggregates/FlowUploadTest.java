@@ -237,6 +237,47 @@ class FlowUploadTest {
     }
 
     @Test
+    void theTlsSocketFactoryShouldStopAConnectionToAnUnreachableAddressBeforeTheHandshake()
+            throws Exception {
+        // End to end through the JDK's HTTPS connection: it opens a plain socket, connects it
+        // (here to loopback, which a lookup of a public name could be made to return), and only
+        // then asks the factory to wrap it. Nothing may be sent to the server.
+        try (java.net.ServerSocket server = new java.net.ServerSocket(0, 1,
+                java.net.InetAddress.getLoopbackAddress())) {
+            java.util.concurrent.atomic.AtomicInteger received =
+                    new java.util.concurrent.atomic.AtomicInteger(-2);
+            Thread accept = Thread.ofVirtual().start(() -> {
+                try (java.net.Socket client = server.accept()) {
+                    client.setSoTimeout(2000);
+                    received.set(client.getInputStream().read());
+                } catch (java.io.IOException e) {
+                    received.set(-3);
+                }
+            });
+            javax.net.ssl.HttpsURLConnection connection = (javax.net.ssl.HttpsURLConnection)
+                    java.net.URI.create("https://127.0.0.1:" + server.getLocalPort() + "/o/1")
+                            .toURL().openConnection(java.net.Proxy.NO_PROXY);
+            connection.setSSLSocketFactory(new FlowUpload.ReachableOnly(
+                    (javax.net.ssl.SSLSocketFactory) javax.net.ssl.SSLSocketFactory.getDefault()));
+            connection.setRequestMethod("PUT");
+            connection.setDoOutput(true);
+            connection.setFixedLengthStreamingMode(1);
+
+            java.io.IOException refused = assertThrows(java.io.IOException.class, () -> {
+                try (java.io.OutputStream body = connection.getOutputStream()) {
+                    body.write(1);
+                }
+                connection.getResponseCode();
+            });
+
+            assertTrue(refused.getMessage().contains("not globally reachable"),
+                    String.valueOf(refused));
+            accept.join(5000);
+            assertEquals(-1, received.get(), "The server saw a connection but no byte");
+        }
+    }
+
+    @Test
     void targetOfShouldRefuseAUrlThatExpiresAfterTheRequestState() {
         assertThrows(FileInputs.InvalidFileException.class, () -> FlowUpload.targetOf(answer("""
                 {"uploadUrl": "https://bucket.example.org/o/1",
