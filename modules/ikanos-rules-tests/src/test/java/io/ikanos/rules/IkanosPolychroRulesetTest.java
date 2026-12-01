@@ -1988,6 +1988,31 @@ public class IkanosPolychroRulesetTest {
     }
 
     @Test
+    public void uploadElicitRuleShouldFollowTheSamePathsAsTheEngine() {
+        // Elicitation.mayAsk also follows a flow's call to another flow, and a call to a
+        // consumed MCP tool declared mayElicit: true
+        LintResult result = lintFixture("rules/polychro-mcp-files-elicit.yaml");
+        String output = result.output();
+
+        assertEquals(2, findings(result, "ikanos-files-upload-elicit"), output);
+        assertTrue(output.contains("MCP tool 'import-nested' takes files out of band and may ask"),
+            output);
+        assertTrue(output.contains(
+            "MCP tool 'import-approved' takes files out of band and may ask"), output);
+    }
+
+    @Test
+    public void singleUseRuleShouldHonourHintsAndDestructiveWithoutReadOnly() {
+        LintResult result = lintFixture("rules/polychro-mcp-files-elicit.yaml");
+        String output = result.output();
+
+        // idempotent and readOnly hints exempt a hosted tool; destructive: true without its own
+        // readOnly resolves readOnly to false, so the safe semantics of its flow do not
+        assertEquals(1, findings(result, "ikanos-files-non-idempotent-single-use"), output);
+        assertTrue(output.contains("MCP tool 'import-destructive' takes hosted uploads"), output);
+    }
+
+    @Test
     public void needsFilesRulesShouldFireOnAnAdapterWithoutAFilesBlock() {
         LintResult result = lintFixture(FILES_VIOLATIONS);
         String output = result.output();
