@@ -146,6 +146,7 @@ final class RestletMcpServer {
         // key, as McpRequestState does, so a round can be answered by another replica
         server.setRequestStateKey(requestStateKey(adapter.getCapability().getSealingKey()));
         server.getInterceptors().add(authorization(dispatcher));
+        server.getInterceptors().add(withoutResourceSubscriptions());
         // What the endpoint URL asks, read on every request as the default server does: Restlet
         // answers tools/list itself, so the tag filter is a tool filter there
         ToolSearchCatalog catalog = adapter.getToolSearchCatalog();
@@ -298,6 +299,30 @@ final class RestletMcpServer {
             }
             return chain.proceed(message, context);
         };
+    }
+
+    /**
+     * Takes {@code subscribe} out of the {@code resources} capability of {@code server/discover}:
+     * Ikanos never broadcasts resource updates, so no client should wait for them.
+     *
+     * <p>TODO(Restlet M4, #1269): Restlet 3.0.0-m3 always advertises it. Delete this interceptor
+     * and call {@code setResourceSubscriptions(false)}, from restlet-framework-java#1751, which
+     * also answers a {@code subscriptions/listen} asking for resource updates as for any field
+     * the server doesn't honour, as this interceptor cannot.</p>
+     */
+    static McpInterceptor withoutResourceSubscriptions() {
+        return (message, context, chain) -> chain.proceed(message, context).map(response -> {
+            if (message instanceof JsonRpc.JSONRPCRequest request
+                    && "server/discover".equals(request.method()) && response.error() == null
+                    && response.result() != null) {
+                JsonNode result = JSON.valueToTree(response.result());
+                if (result.path("capabilities").path("resources") instanceof ObjectNode resources
+                        && resources.remove("subscribe") != null) {
+                    return JsonRpc.JSONRPCResponse.result(response.id(), result);
+                }
+            }
+            return response;
+        });
     }
 
     /**
