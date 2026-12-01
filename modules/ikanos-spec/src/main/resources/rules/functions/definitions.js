@@ -307,7 +307,7 @@ function allReferences(model) {
 
 function declared(names) {
   const list = Object.keys(names);
-  return list.length === 0 ? "none" : list.join(", ");
+  return list.length === 0 ? "none" : quoted(list);
 }
 
 function checkReferences(model, results) {

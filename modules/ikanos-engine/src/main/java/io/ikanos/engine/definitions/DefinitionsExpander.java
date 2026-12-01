@@ -1863,7 +1863,7 @@ public final class DefinitionsExpander {
         }
 
         private static String names(Set<String> names) {
-            return names.isEmpty() ? "none" : String.join(", ", names);
+            return names.isEmpty() ? "none" : Quoted.joined(names);
         }
     }
 
