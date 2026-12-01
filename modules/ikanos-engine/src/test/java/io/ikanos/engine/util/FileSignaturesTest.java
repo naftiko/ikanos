@@ -115,6 +115,24 @@ class FileSignaturesTest {
     }
 
     @Test
+    void checkAcceptedShouldRefuseRecognizedBytesThatARangeDoesNotAllowWhateverTheLabel() {
+        // A PDF labelled with an image type this class does not recognize: the label is not
+        // enough under a range, as the bytes are of a recognized type that image/* excludes
+        assertEquals(Verdict.MISMATCH, FileSignatures.checkAccepted(java.util.List.of("image/*"),
+                "image/heic", ascii("%PDF-1.7")));
+        assertEquals(Verdict.MISMATCH, FileSignatures.checkAccepted(java.util.List.of("image/*"),
+                "application/pdf", ascii("%PDF-1.7")));
+        // A recognized type the range covers, or another entry allows, still passes
+        assertEquals(Verdict.UNKNOWN, FileSignatures.checkAccepted(java.util.List.of("image/*"),
+                "image/heic", new byte[] {(byte) 0x89, 'P', 'N', 'G', '\r', '\n', 0x1A, '\n'}));
+        assertEquals(Verdict.MATCHES, FileSignatures.checkAccepted(
+                java.util.List.of("image/*", "application/pdf"), "image/heic", ascii("%PDF-1.7")));
+        assertEquals(Verdict.UNKNOWN, FileSignatures.checkAccepted(
+                java.util.List.of("application/*"), "application/octet-stream",
+                new byte[] {'P', 'K', 0x03, 0x04}));
+    }
+
+    @Test
     void checkAcceptedShouldNotRefuseWhenAnEntryIsNotRecognized() {
         assertEquals(Verdict.UNKNOWN, FileSignatures.checkAccepted(
                 java.util.List.of(".pdf", ".xyz123"), "application/octet-stream",
