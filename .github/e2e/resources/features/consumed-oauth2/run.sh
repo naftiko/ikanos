@@ -45,6 +45,32 @@ run_mcp_test "refresh-token"       "whoami-refresh" "$PORT" "{}" "unused" 'type 
 run_mcp_test "mcp-with-resource-indicator" "list-ships-upstream" "$PORT" "{}" "unused" \
   'type == "array"' 'length > 0'
 
+# Authorization server discovery (#1220): the upstream's 401 challenge points at metadata on plain
+# HTTP, so the engine reads the challenge and refuses to follow it. The call fails without any token
+# request, and the engine's log names the URL and the rule. The complete case, over TLS, follows.
+echo ""
+echo "  Test: mcp-discovery-refuses-plain-http-metadata  (type: mcp, tool: list-ships-discovered, port: $PORT)"
+DISCOVERY_RESPONSE=$(curl -s "http://localhost:$PORT" \
+  -H "Content-Type: application/json" \
+  -H "Authorization: Bearer unused" \
+  -H "MCP-Protocol-Version: $MCP_VERSION" \
+  -H "Mcp-Method: tools/call" \
+  -H "Mcp-Name: list-ships-discovered" \
+  -d "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/call\",\"params\":{\"name\":\"list-ships-discovered\",\"arguments\":{},\"_meta\":{\"io.modelcontextprotocol/protocolVersion\":\"$MCP_VERSION\"}}}" || true)
+DISCOVERY_ERROR=$(echo "$DISCOVERY_RESPONSE" | jq -r '.result.isError // false')
+DISCOVERY_LOG=$(docker logs "$IKANOS_CONTAINER" 2>&1 | grep "consumes 'upstream-mcp-discovery'" || true)
+if [ "$DISCOVERY_ERROR" = "true" ] \
+  && echo "$DISCOVERY_LOG" | grep -q "must be https://" \
+  && echo "$DISCOVERY_LOG" | grep -q "http://localhost:3004/.well-known/oauth-protected-resource"; then
+  echo "  PASS ✓ — mcp-discovery-refuses-plain-http-metadata"
+  PASSED=$((PASSED + 1))
+else
+  echo "  FAIL ✗ — expected an error result and a log line naming the plain-HTTP metadata URL"
+  echo "    Response: $DISCOVERY_RESPONSE"
+  echo "    Log: $DISCOVERY_LOG"
+  FAILED=$((FAILED + 1))
+fi
+
 print_summary
 
 [ "$FAILED" -gt 0 ] && exit 1 || exit 0

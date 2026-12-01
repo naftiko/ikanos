@@ -85,8 +85,8 @@ capability:
             method: GET
   # An MCP server whose tokens are audienced for it (RFC 8707 resource, taken from the endpoint).
   # The authorization server is on a loopback address, so tokenEndpoint is declared: authorization
-  # server discovery only follows https:// URLs, which the upstream chooses, and is covered by the
-  # engine's tests, where the metadata is served over https.
+  # server discovery only follows https:// URLs, which the upstream chooses: upstream-mcp-discovery
+  # below checks that refusal, and the engine's tests cover the discovery itself over https.
   - namespace: upstream-mcp
     type: mcp
     endpoint: "http://localhost:3004"
@@ -94,6 +94,26 @@ capability:
       type: oauth2
       grant: clientCredentials
       tokenEndpoint: "http://localhost:8180/realms/e2e-test/protocol/openid-connect/token"
+      clientId: "ikanos-e2e-mcp"
+      clientSecret: "{{KC_SECRET}}"
+    tools:
+      list-ships:
+        description: "List ships through the upstream MCP server."
+        hints: { readOnly: true }
+  # The same upstream, with its authorization server left to discovery (#1220). The upstream's 401
+  # challenge points at metadata on plain HTTP, and discovery only follows https:// URLs, because
+  # the upstream chooses them: the call is refused with "must be https://" before any token request.
+  # `discovery: off` keeps that refusal out of start-up, so the other adapters still run. The
+  # issuer is never contacted. The complete case, over TLS, needs a TLS-terminating proxy in front
+  # of Keycloak and of the upstream, and follows (#1249 review).
+  - namespace: upstream-mcp-discovery
+    type: mcp
+    endpoint: "http://localhost:3004"
+    discovery: off
+    authentication:
+      type: oauth2
+      grant: clientCredentials
+      issuer: "https://localhost:8443/realms/e2e-test"
       clientId: "ikanos-e2e-mcp"
       clientSecret: "{{KC_SECRET}}"
     tools:
@@ -146,3 +166,6 @@ capability:
       list-ships-upstream:
         description: "Ships listed by an upstream MCP server that needs a token"
         call: upstream-mcp.list-ships
+      list-ships-discovered:
+        description: "Ships listed by the upstream MCP server, its authorization server discovered"
+        call: upstream-mcp-discovery.list-ships
