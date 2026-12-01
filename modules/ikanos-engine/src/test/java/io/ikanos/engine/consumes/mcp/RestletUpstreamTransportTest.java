@@ -169,6 +169,53 @@ class RestletUpstreamTransportTest {
     }
 
     /** {@code tools/list} has no call parameters: a credential only a call fills is left out. */
+    /** TODO(Restlet M4, #1269): holds without {@code repeatable} once Restlet sends #1777's entity. */
+    @Test
+    void callShouldBeSignedWithAwsSigV4WhichHashesTheBody() throws Exception {
+        adapter.stop();
+        adapter = new McpClientAdapter(null, (McpClientSpec) YAML.readValue("""
+                type: mcp
+                namespace: billing
+                endpoint: http://localhost:%d/mcp
+                authentication:
+                  type: awsSigV4
+                  accessKeyId: AKIDEXAMPLE
+                  secretAccessKey: wJalrXUtnFEMI/K7MDENG+bPxRfiCYEXAMPLEKEY
+                  region: us-east-1
+                  service: execute-api
+                discovery: off
+                tools:
+                  get-invoice:
+                    description: Retrieve one invoice
+                    hints: { readOnly: true }
+                    inputParameters:
+                      invoice-id: { type: string, description: Invoice, required: true }
+                    outputParameters:
+                      total: { type: number, value: $.total }
+                """.formatted(port), ClientSpec.class));
+        adapter.start();
+
+        adapter.prepare("get-invoice", Map.of("invoice-id", "1")).invoke();
+
+        assertEquals(1, calls().size(), seen.toString());
+        assertTrue(calls().getFirst().contains("AWS4-HMAC-SHA256"), calls().getFirst());
+    }
+
+    @Test
+    void repeatableShouldMakeATransientEntityReadableAgain() throws Exception {
+        Request request = new Request(org.restlet.data.Method.POST, "http://localhost/mcp",
+                new org.restlet.representation.ByteArrayRepresentation(
+                        "{\"a\":1}".getBytes(java.nio.charset.StandardCharsets.UTF_8),
+                        MediaType.APPLICATION_JSON));
+
+        RestletUpstreamTransport.repeatable(request);
+
+        assertTrue(!request.getEntity().isTransient());
+        assertEquals("{\"a\":1}", request.getEntity().getText());
+        assertEquals("{\"a\":1}", request.getEntity().getText());
+        assertEquals(MediaType.APPLICATION_JSON, request.getEntity().getMediaType());
+    }
+
     @Test
     void listToolsShouldGoWithoutACredentialThatOnlyACallFills() throws Exception {
         List<JsonNode> tools = adapter.listTools();
