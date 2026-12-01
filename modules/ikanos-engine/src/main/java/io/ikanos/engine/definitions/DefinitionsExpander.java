@@ -136,6 +136,13 @@ public final class DefinitionsExpander {
      */
     public static final int MAX_EXPANDED_DEPTH = 64;
 
+    /**
+     * Longest path and longest value of a mapping set, in characters (YAML's implicit-key
+     * limit). A use of a set copies its text into each entry it expands to, so a set's text is
+     * bounded where it is declared: a set listed by many entries costs its length each time.
+     */
+    public static final int MAX_MAPPING_SET_TEXT = 1024;
+
     /** Most entries an error quotes from a list of paths; the others are counted. */
     static final int MAX_QUOTED_ENTRIES = 10;
 
@@ -224,6 +231,11 @@ public final class DefinitionsExpander {
             }
         }
         return levels;
+    }
+
+    /** Whether a mapping set's path or value is longer than {@link #MAX_MAPPING_SET_TEXT}. */
+    private static boolean isTooLong(String text) {
+        return text != null && text.length() > MAX_MAPPING_SET_TEXT;
     }
 
     /** A bare definition name: no qualifier, no pointer. */
@@ -348,7 +360,10 @@ public final class DefinitionsExpander {
         private final Set<String> usedSets = new HashSet<>();
         private final Set<String> usedSchemas = new HashSet<>();
         private final Set<String> usedMappingSets = new HashSet<>();
-        /** The mapping sets that declare a path nested deeper than a schema may be. */
+        /**
+         * The mapping sets that declare a path nested deeper than a schema may be, or a path or a
+         * value longer than {@link #MAX_MAPPING_SET_TEXT}: reported where declared, never used.
+         */
         private final Set<String> deepMappingSets = new LinkedHashSet<>();
         private final Set<String> cyclic = new HashSet<>();
         private final Set<String> tooDeep = new HashSet<>();
@@ -381,8 +396,9 @@ public final class DefinitionsExpander {
             this.mappingSets = definitions != null && definitions.getMappingSets() != null
                     ? definitions.getMappingSets() : Map.of();
             for (Map.Entry<String, Map<String, String>> set : this.mappingSets.entrySet()) {
-                for (String path : set.getValue().keySet()) {
-                    if (levels(path) > MAX_EXPANDED_DEPTH) {
+                for (Map.Entry<String, String> entry : set.getValue().entrySet()) {
+                    if (levels(entry.getKey()) > MAX_EXPANDED_DEPTH
+                            || isTooLong(entry.getKey()) || isTooLong(entry.getValue())) {
                         deepMappingSets.add(set.getKey());
                         break;
                     }
@@ -538,14 +554,33 @@ public final class DefinitionsExpander {
             for (Map.Entry<String, Map<String, String>> set : mappingSets.entrySet()) {
                 if (deepMappingSets.contains(set.getKey())) {
                     Quoted deep = new Quoted();
-                    for (String path : set.getValue().keySet()) {
-                        if (levels(path) > MAX_EXPANDED_DEPTH) {
-                            deep.add(path, null);
+                    Quoted longPaths = new Quoted();
+                    Quoted longValues = new Quoted();
+                    for (Map.Entry<String, String> entry : set.getValue().entrySet()) {
+                        if (levels(entry.getKey()) > MAX_EXPANDED_DEPTH) {
+                            deep.add(entry.getKey(), null);
+                        }
+                        if (isTooLong(entry.getKey())) {
+                            longPaths.add(entry.getKey(), null);
+                        }
+                        if (isTooLong(entry.getValue())) {
+                            longValues.add(entry.getKey(), null);
                         }
                     }
-                    errors.add(owner + ", mapping set '" + set.getKey() + "' binds the path "
-                            + deep + ", nested deeper than " + MAX_EXPANDED_DEPTH + " levels, the"
-                            + " most a schema may nest. The set is not used.");
+                    String where = owner + ", mapping set '" + set.getKey() + "' ";
+                    if (!deep.isEmpty()) {
+                        errors.add(where + "binds the path " + deep + ", nested deeper than "
+                                + MAX_EXPANDED_DEPTH + " levels, the most a schema may nest. The"
+                                + " set is not used.");
+                    }
+                    if (!longPaths.isEmpty()) {
+                        errors.add(where + "binds the path " + longPaths + ", longer than "
+                                + MAX_MAPPING_SET_TEXT + " characters. The set is not used.");
+                    }
+                    if (!longValues.isEmpty()) {
+                        errors.add(where + "binds " + longValues + " to a value longer than "
+                                + MAX_MAPPING_SET_TEXT + " characters. The set is not used.");
+                    }
                     continue;
                 }
                 if (set.getValue().isEmpty()) {
@@ -962,6 +997,9 @@ public final class DefinitionsExpander {
                             location + ", mapping '" + mapping.getTarget() + "'");
                 }
                 return;
+            }
+            if (mappings.stream().allMatch(mapping -> mapping.getMappingSets().isEmpty())) {
+                return; // nothing to expand: the explicit targets are left as they load on main
             }
             Set<String> explicit = new HashSet<>();
             boolean tooDeep = false;

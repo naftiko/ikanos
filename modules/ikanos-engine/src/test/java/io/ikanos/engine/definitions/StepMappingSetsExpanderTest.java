@@ -713,6 +713,93 @@ class StepMappingSetsExpanderTest {
     }
 
     @Test
+    void expandAllShouldLeaveTheTargetsOfAUnitThatListsNoMappingSetAlone() throws Exception {
+        // A capability that uses no mapping set loads as it does on main, whatever its targets
+        String target = "a.".repeat(64) + "a";
+        IkanosSpec spec = mcp(DEFINITIONS, """
+                get-fleet:
+                  description: "Get the fleet."
+                  steps:
+                    ships: { type: call, call: registry.list-ships }
+                  mappings:
+                    - target: "%s"
+                      value: "$.ships.flagship"
+                  outputParameters:
+                    a: { type: object }
+                """.formatted(target));
+
+        assertEquals(List.of(), DefinitionsExpander.expandAll(spec).errors());
+    }
+
+    @Test
+    void expandAllShouldRefuseAnExplicitTargetTooDeepBesideAnEntryThatListsASet()
+            throws Exception {
+        String target = "a.".repeat(64) + "a";
+        IkanosSpec spec = mcp(DEFINITIONS, """
+                get-fleet:
+                  description: "Get the fleet."
+                  steps:
+                    ships: { type: call, call: registry.list-ships }
+                  mappings:
+                    - target: "%s"
+                      value: "$.ships.other"
+                    - target: flagship
+                      value: "$.ships.flagship"
+                      mappingSets: [ship-from-registry]
+                  outputParameters:
+                    flagship: { schema: ship }
+                """.formatted(target));
+
+        List<String> errors = DefinitionsExpander.expandAll(spec).errors();
+
+        assertEquals(1, errors.size(), errors.toString());
+        assertTrue(errors.get(0).contains("a target nests at most 64 levels"), errors.get(0));
+    }
+
+    @Test
+    void expandAllShouldRefuseALongMappingSetPathAndValueWhereTheSetIsDeclared()
+            throws Exception {
+        // A path of 49,000 characters and a value of 1 MB, listed by 2,000 steps-mode entries:
+        // a use would copy their text into each entry, so the set is reported where it is
+        // declared and not used
+        String longPath = "p".repeat(49_000);
+        String longValue = "$." + "v".repeat(1_000_000);
+        StringBuilder mappings = new StringBuilder();
+        for (int i = 0; i < 2_000; i++) {
+            mappings.append("""
+                    - target: flagship%d
+                      value: "$.ships.flagship"
+                      mappingSets: [wide]
+                    """.formatted(i));
+        }
+        IkanosSpec spec = mcp("""
+                definitions:
+                  mappingSets:
+                    wide:
+                      ? %s
+                      : "$.x"
+                      imo: "%s"
+                """.formatted(longPath, longValue), """
+                get-fleet:
+                  description: "Get the fleet."
+                  steps:
+                    ships: { type: call, call: registry.list-ships }
+                  mappings:
+                %s""".formatted(mappings.toString().indent(4)));
+
+        List<String> errors = DefinitionsExpander.expandAll(spec).errors();
+
+        assertEquals(2, errors.size(), errors.toString());
+        assertTrue(errors.stream().anyMatch(e -> e.contains("longer than 1024 characters")
+                && e.contains("binds the path")), errors.toString());
+        assertTrue(errors.stream().anyMatch(e -> e.contains("to a value longer than 1024")),
+                errors.toString());
+        for (String error : errors) {
+            assertTrue(error.length() < 1_000, "" + error.length());
+        }
+    }
+
+    @Test
     void levelsShouldCountPropertyNamesAndArrayItemSteps() {
         assertEquals(1, DefinitionsExpander.levels("imo"));
         assertEquals(3, DefinitionsExpander.levels("specs.engine.power"));
