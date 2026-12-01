@@ -1815,6 +1815,20 @@ public class IkanosPolychroRulesetTest {
     }
 
     @Test
+    public void definitionsRulesShouldBoundTheTextQuotedFromLongMappingSetPaths() {
+        String output = lintFixture("rules/polychro-definitions-mapping-sets-long-paths.yaml")
+            .output();
+        // The long path is cut at 100 characters, and the schema's 13 paths are quoted 10 at a time
+        assertTrue(output.lines().anyMatch(line -> line.contains("'schema: ship' has no path '"
+            + "p".repeat(100) + "...' (mapping set 'wide'). Its paths are imo, p0, p1, p2, p3,"
+            + " p4, p5, p6, p7, p8 and 3 more.")), output);
+        // The names an unknown reference quotes are bounded too: 13 declared, 10 shown
+        assertTrue(output.lines().anyMatch(line -> line.contains("Unknown mapping set 'typo'.")
+            && line.contains(" and 3 more.")), output);
+        assertFalse(output.contains("p".repeat(101)), output);
+    }
+
+    @Test
     public void definitionsReferenceRuleShouldFireOnASchemaListedAsAMappingSet() {
         assertTrue(lintFixture(MAPPING_SETS).output()
             .contains("'ship' is a schema, not a mapping set. Use it with 'schema: ship'."));
