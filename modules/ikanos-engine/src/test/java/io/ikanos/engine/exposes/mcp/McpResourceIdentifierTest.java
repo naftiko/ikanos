@@ -100,7 +100,7 @@ class McpResourceIdentifierTest {
         String yaml = """
                 ikanos: "%s"
                 info:
-                  display: Resource identifiers
+                  title: Resource identifiers
                   description: One adapter bound elsewhere, one fine
                 capability:
                   exposes:
@@ -170,7 +170,7 @@ class McpResourceIdentifierTest {
         return """
                 ikanos: "%s"
                 info:
-                  display: Resource identifier
+                  title: Resource identifier
                   description: One OAuth2 MCP adapter
                 capability:
                   exposes:

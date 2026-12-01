@@ -4,13 +4,13 @@
 ikanos: "1.0.0-beta11"
 
 info:
-  display: "MCP resource endpoint - violations"
+  title: "MCP resource endpoint - violations"
   description: "Negative fixture: an OAuth2 resource that is not the MCP endpoint or a parent of it."
 
 capability:
   aggregates:
     - namespace: "billing"
-      display: "Billing"
+      title: "Billing"
       flows:
         read-invoice:
           description: "Reads an invoice."

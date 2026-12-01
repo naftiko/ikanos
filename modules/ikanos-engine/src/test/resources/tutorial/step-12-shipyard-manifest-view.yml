@@ -1,7 +1,7 @@
 ikanos: "1.0.0-beta11"
 
 info:
-  display: "Shipyard Manifest View"
+  title: "Shipyard Manifest View"
   description: "Voyage manifest rendered as an interactive MCP Apps view, with a ship detail that only the view can ask for."
   tags:
   - Maritime
@@ -47,7 +47,7 @@ capability:
     # in a sandboxed iframe next to the result of a tool that links to it.
     resources:
       manifest-view:
-        display: "Voyage manifest view"
+        title: "Voyage manifest view"
         description: "Interactive voyage manifest: route, ship, crew and cargo, with the ship's crew on demand."
         uri: "ui://shipyard/manifest"
         location: "file:///./shared/views/manifest"
