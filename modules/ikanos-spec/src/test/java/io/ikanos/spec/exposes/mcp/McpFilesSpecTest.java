@@ -144,6 +144,31 @@ class McpFilesSpecTest {
     }
 
     @Test
+    void schemaShouldRejectAZeroTtlThatTheEngineRefusesAtLoad() throws Exception {
+        // McpFileDownloads.of and HostedUploads.of refuse a ttl that is not positive
+        for (String zero : new String[] {"PT0S", "P0D", "PT0H0M0S", "PT0.0S"}) {
+            assertFalse(validate("""
+                    files:
+                      downloads:
+                        ttl: %s
+                    """.formatted(zero), "").isEmpty(), zero);
+            assertFalse(validate("""
+                    files:
+                      uploads:
+                        hosted: true
+                        ttl: %s
+                    """.formatted(zero), "").isEmpty(), zero);
+        }
+        for (String positive : new String[] {"PT1S", "PT0.5S", "P1D", "PT30M", "P0DT1H"}) {
+            assertTrue(validate("""
+                    files:
+                      downloads:
+                        ttl: %s
+                    """.formatted(positive), "").isEmpty(), positive);
+        }
+    }
+
+    @Test
     void schemaShouldAcceptAnInlineUploadLimit() throws Exception {
         List<Error> errors = validate("""
                 files:
