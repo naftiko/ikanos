@@ -282,6 +282,22 @@ class RestletMcpServerIntegrationTest {
                 messages);
     }
 
+    /** TODO(Restlet M4, #1269): replaced by {@code setResourceSubscriptions(false)}. */
+    @Test
+    void serverDiscoverShouldNotAdvertiseResourceSubscriptions() throws Exception {
+        McpServerAdapter onRestlet = start(RESOURCES, true);
+        try {
+            JsonNode capabilities = result(onRestlet, "server/discover", JSON.createObjectNode(),
+                    null).path("capabilities");
+
+            assertTrue(capabilities.has("resources"), "capabilities: " + capabilities);
+            assertFalse(capabilities.path("resources").has("subscribe"),
+                    "capabilities: " + capabilities);
+        } finally {
+            onRestlet.stop();
+        }
+    }
+
     @Test
     void resourcesListShouldMatchTheDefaultServer() throws Exception {
         assertListingsMatch(RESOURCES, "resources/list");
