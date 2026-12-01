@@ -3,7 +3,7 @@
 #     host or the path), loopback HTTP for tests, a whole binds placeholder (checked
 #     by the engine at load), and an MCP adapter that discovers its token endpoint
 #   - ikanos-consumed-oauth2-client-authentication-fields, -reserved-parameters and
-#     -token-endpoint-required-for-http: each client authentication method with its
+#     -authorization-server: each client authentication method with its
 #     fields, a public client (`none`), extra token request parameters, `resource` on MCP
 #   - ikanos-consumed-oauth2-binds-reference: every variable is a key of capability.binds,
 #     bare or with its namespace

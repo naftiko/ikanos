@@ -183,6 +183,14 @@ public final class ConsumedOAuth2Checks {
                 errors.add(where + " token endpoint must resolve to an https:// URI unless it"
                         + " targets localhost");
             }
+            String issuer = oauth2.getIssuer();
+            if (issuer != null && Resolver.emptyVariables(issuer, bindings).isEmpty()
+                    && Resolver.namespaceVariables(issuer, bindings).isEmpty()
+                    && !SecureUris.isHttps(Resolver.resolveMustacheTemplate(issuer, bindings))) {
+                // Discovery refuses a plain-HTTP authorization server, so say so at load
+                errors.add(where + " issuer must resolve to an https:// URI: discovery does not"
+                        + " accept plain HTTP, not even on localhost");
+            }
         }
         return errors;
     }

@@ -3,7 +3,7 @@
 #     from post-no-secret to token-without-grant)
 #   - ikanos-consumed-oauth2-reserved-parameters, three times (two reserved names on
 #     `reserved`, `resource` on the MCP adapter)
-#   - ikanos-consumed-oauth2-token-endpoint-required-for-http, three times (`no-endpoint`,
+#   - ikanos-consumed-oauth2-authorization-server, three times (`no-endpoint`,
 #     `http-resource`, `mcp-no-issuer`)
 ikanos: "1.0.0-beta11"
 info:
