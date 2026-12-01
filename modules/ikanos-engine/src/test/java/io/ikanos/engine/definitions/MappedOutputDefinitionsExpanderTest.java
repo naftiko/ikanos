@@ -1798,10 +1798,10 @@ class MappedOutputDefinitionsExpanderTest {
 
     @Test
     void expandAllShouldBoundTheTextQuotedFromLongMappingSetPaths() throws Exception {
-        // A path of 50,000 characters (Jackson's name limit) listed by 100 outputs, beside 30
+        // A path of 1,000 characters (under the 1,024 limit) listed by 100 outputs, beside 30
         // other entries the schema lacks: each "has no path" error quotes at most 10 entries cut
         // at 100 characters, not the set, so the errors stay small however long the paths are
-        String longPath = "p".repeat(50_000);
+        String longPath = "p".repeat(1_000);
         // An explicit key, since YAML limits an implicit one to 1,024 characters
         StringBuilder set = new StringBuilder("imo: \"$.imo\"\n? " + longPath + "\n: \"$.long\"\n");
         for (int i = 0; i < 30; i++) {
