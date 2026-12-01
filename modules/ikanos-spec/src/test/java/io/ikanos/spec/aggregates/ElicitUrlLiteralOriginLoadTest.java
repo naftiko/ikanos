@@ -48,6 +48,12 @@ class ElicitUrlLiteralOriginLoadTest {
                               mode: url
                               message: Add a payment method.
                               url: "%s"
+                              check:
+                                type: call
+                                call: payments.get-setup-status
+                              outputParameters:
+                                paymentMethodId:
+                                  type: string
                 """.formatted(VersionHelper.getSchemaVersion(), url);
     }
 

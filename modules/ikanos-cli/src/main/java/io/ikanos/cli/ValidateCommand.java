@@ -52,6 +52,7 @@ import java.util.regex.Pattern;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import io.ikanos.spec.util.IkanosMappers;
+import io.ikanos.spec.util.OperationStepElicitSpec;
 import io.ikanos.spec.util.RemovedDisplayKeyHandler;
 import io.ikanos.spec.util.YamlAliases;
 
@@ -128,7 +129,12 @@ public class ValidateCommand implements Callable<Integer> {
             boolean schemaValid =
                     errors.isEmpty() && removedAdapters.isEmpty() && rootSections.isEmpty()
                             && removedDisplayKeys.isEmpty();
-            IkanosSpec spec = schemaValid
+            // Elicit steps the engine refuses at load (#1151), which reading the document into
+            // the spec would report as a read error: a mode without its shape, a URL whose
+            // scheme or host is a value.
+            List<String> elicitErrors = schemaValid
+                    ? OperationStepElicitSpec.findErrors(dataNode) : List.of();
+            IkanosSpec spec = schemaValid && elicitErrors.isEmpty()
                     ? IkanosMappers.lenientYaml().treeToValue(dataNode, IkanosSpec.class)
                     : null;
             List<String> templateErrors = spec != null
@@ -179,7 +185,7 @@ public class ValidateCommand implements Callable<Integer> {
             }
 
             // Display validation result.
-            if (schemaValid && templateErrors.isEmpty() && queryParameterErrors.isEmpty()
+            if (schemaValid && elicitErrors.isEmpty() && templateErrors.isEmpty() && queryParameterErrors.isEmpty()
                     && headerErrors.isEmpty() && forwardErrors.isEmpty()
                     && definitions.errors().isEmpty()
                     && inferredCallErrors.isEmpty() && defaultErrors.isEmpty()
@@ -216,6 +222,10 @@ public class ValidateCommand implements Callable<Integer> {
                 for (com.networknt.schema.Error error : errors) {
                     System.err.println("\n  [" + errorCount + "] " + error.getMessage());
                     System.err.println("      Path: " + error.getInstanceLocation());
+                    errorCount++;
+                }
+                for (String error : elicitErrors) {
+                    System.err.println("\n  [" + errorCount + "] " + error);
                     errorCount++;
                 }
                 for (String error : templateErrors) {

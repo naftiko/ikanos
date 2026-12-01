@@ -12,6 +12,9 @@
  *                          text: a `{{...}}` value before the end of the authority is refused by
  *                          the engine at load and when the step runs, since a value there could
  *                          send the user to a page of an attacker's choice.
+ *   check: "mode-shape"    A step has the shape of its mode: `url` mode requires `url`, `check`
+ *                          and `outputParameters` and takes no `fields`; `form` mode (the
+ *                          default) requires `fields` and takes none of the three.
  *   check: "no-sensitive"  A URL mode step's `url` must not read the caller's claims
  *                          (`{{auth...}}`) nor a binding (`{{KEY}}`, `{{namespace.KEY}}`):
  *                          a URL is logged, shown and shared, so it must never carry
@@ -122,7 +125,28 @@ export default function elicitUrl(targetVal, options) {
   for (const { step, path } of elicitSteps(targetVal, [], [])) {
     const name = path[path.length - 1];
     const urlMode = step.mode === "url";
-    if (check === "https" && urlMode && typeof step.url === "string") {
+    if (check === "mode-shape") {
+      const has = (key) => step[key] !== undefined && step[key] !== null;
+      const wrong = [];
+      if (urlMode) {
+        ["url", "check", "outputParameters"].forEach((key) => {
+          if (!has(key)) wrong.push("requires " + key);
+        });
+        if (has("fields")) wrong.push("takes no fields");
+      } else {
+        if (!has("fields")) wrong.push("requires fields");
+        ["url", "check", "outputParameters"].forEach((key) => {
+          if (has(key)) wrong.push("takes no " + key);
+        });
+      }
+      if (wrong.length > 0) {
+        results.push({
+          message: "Elicit step '" + name + "': mode " + (urlMode ? "url" : "form") + " "
+            + wrong.join(", ") + ".",
+          path: path,
+        });
+      }
+    } else if (check === "https" && urlMode && typeof step.url === "string") {
       const url = step.url.trim();
       if (!/^https:\/\//i.test(url) && !LOCAL_HTTP.test(url)) {
         results.push({

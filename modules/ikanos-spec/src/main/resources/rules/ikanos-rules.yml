@@ -1204,6 +1204,22 @@ rules:
       functionOptions:
         check: literal-origin
 
+  ikanos-elicit-mode-shape:
+    message: "{{error}}"
+    description: >
+      An `elicit` step has the shape of its mode. `url` mode requires `url`,
+      `check` and `outputParameters` and takes no `fields`; `form` mode (the
+      default) requires `fields` and takes none of `url`, `check` and
+      `outputParameters`. The engine refuses the capability at load for the
+      same reason, and `ikanos validate` reports it.
+    severity: error
+    recommended: true
+    given: "$"
+    then:
+      function: elicit-url
+      functionOptions:
+        check: mode-shape
+
   ikanos-elicit-url-no-sensitive:
     message: "{{error}}"
     description: >

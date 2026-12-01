@@ -13,10 +13,15 @@
  */
 package io.ikanos.spec.util;
 
+import java.util.ArrayList;
 import java.util.LinkedHashMap;
+import java.util.List;
 import java.util.Map;
 import com.fasterxml.jackson.annotation.JsonIgnore;
 import com.fasterxml.jackson.annotation.JsonSetter;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.annotation.JsonDeserialize;
+import tools.jackson.databind.util.StdConverter;
 
 /**
  * An {@code elicit} step: asks the caller of the current invocation for input, through its
@@ -32,6 +37,7 @@ import com.fasterxml.jackson.annotation.JsonSetter;
  * {@link #getCheck() check} decides whether the step is done, and the caller is asked again until
  * it is.</p>
  */
+@JsonDeserialize(converter = OperationStepElicitSpec.ShapeCheck.class)
 public class OperationStepElicitSpec extends OperationStepSpec {
 
     /** The mode of a step that asks for {@code fields}, the default. */
@@ -172,5 +178,124 @@ public class OperationStepElicitSpec extends OperationStepSpec {
     public void setOutputParameters(Map<String, Object> outputParameters) {
         this.outputParameters = outputParameters != null
                 ? new LinkedHashMap<>(outputParameters) : null;
+    }
+
+    /**
+     * The shape a mode requires, as the {@code ikanos-elicit-mode-shape} rule states it: {@code url}
+     * mode requires {@code url}, {@code check} and {@code outputParameters} and takes no
+     * {@code fields}; {@code form} mode (the default) requires {@code fields} and takes none of the
+     * three.
+     *
+     * @return what is wrong, empty when the step has the shape its mode requires
+     */
+    static List<String> shapeErrors(boolean urlMode, boolean hasFields, boolean hasUrl,
+            boolean hasCheck, boolean hasOutputParameters) {
+        List<String> errors = new ArrayList<>();
+        if (urlMode) {
+            if (!hasUrl) {
+                errors.add("mode url requires url");
+            }
+            if (!hasCheck) {
+                errors.add("mode url requires check");
+            }
+            if (!hasOutputParameters) {
+                errors.add("mode url requires outputParameters");
+            }
+            if (hasFields) {
+                errors.add("mode url takes no fields");
+            }
+        } else {
+            if (!hasFields) {
+                errors.add("mode form requires fields");
+            }
+            if (hasUrl) {
+                errors.add("mode form takes no url");
+            }
+            if (hasCheck) {
+                errors.add("mode form takes no check");
+            }
+            if (hasOutputParameters) {
+                errors.add("mode form takes no outputParameters");
+            }
+        }
+        return errors;
+    }
+
+    /**
+     * Finds the {@code elicit} steps of a capability document that a loaded capability would
+     * refuse: a mode without the shape it requires, or a {@code url} that reads its scheme or
+     * host from a value. Reported as validation errors by {@code ikanos validate}, where reading
+     * the document into the spec would otherwise fail on the first of them.
+     *
+     * @param root the document
+     * @return one message per problem, each naming the step's path
+     */
+    public static List<String> findErrors(JsonNode root) {
+        List<String> errors = new ArrayList<>();
+        collect(root, "$", errors);
+        return errors;
+    }
+
+    private static void collect(JsonNode node, String path, List<String> errors) {
+        if (node == null) {
+            return;
+        }
+        if (node.isArray()) {
+            for (int i = 0; i < node.size(); i++) {
+                collect(node.get(i), path + "[" + i + "]", errors);
+            }
+            return;
+        }
+        if (!node.isObject()) {
+            return;
+        }
+        for (String key : node.propertyNames()) {
+            JsonNode value = node.get(key);
+            if ("steps".equals(key) && value != null && (value.isObject() || value.isArray())) {
+                for (String locator : value.isObject() ? List.copyOf(value.propertyNames())
+                        : java.util.stream.IntStream.range(0, value.size()).mapToObj(String::valueOf)
+                                .toList()) {
+                    JsonNode step = value.isObject() ? value.get(locator)
+                            : value.get(Integer.parseInt(locator));
+                    if (step != null && step.isObject() && "elicit".equals(
+                            step.path("type").asString(null))) {
+                        String where = path + ".steps" + (value.isObject() ? "." + locator
+                                : "[" + locator + "]");
+                        checkStep(step, where, errors);
+                    }
+                }
+            }
+            collect(value, path + "." + key, errors);
+        }
+    }
+
+    private static void checkStep(JsonNode step, String where, List<String> errors) {
+        boolean urlMode = URL.equals(step.path("mode").asString(null));
+        for (String error : shapeErrors(urlMode, step.has("fields"), step.has("url"),
+                step.has("check"), step.has("outputParameters"))) {
+            errors.add("Invalid elicit step at " + where + ": " + error);
+        }
+        if (step.path("url").isString()) {
+            try {
+                requireLiteralOrigin(step.path("url").asString());
+            } catch (IllegalArgumentException e) {
+                errors.add("Invalid elicit step at " + where + ": " + e.getMessage());
+            }
+        }
+    }
+
+    /** Refuses at load a step without the shape its mode requires. */
+    static final class ShapeCheck
+            extends StdConverter<OperationStepElicitSpec, OperationStepElicitSpec> {
+        @Override
+        public OperationStepElicitSpec convert(OperationStepElicitSpec step) {
+            List<String> errors = shapeErrors(step.isUrlMode(), step.fields != null,
+                    step.url != null, step.check != null, step.outputParameters != null);
+            if (!errors.isEmpty()) {
+                throw new IllegalArgumentException("The elicit step '" + step.getName() + "' is "
+                        + "invalid: " + String.join(", ", errors));
+            }
+            return step;
+        }
     }
 }
