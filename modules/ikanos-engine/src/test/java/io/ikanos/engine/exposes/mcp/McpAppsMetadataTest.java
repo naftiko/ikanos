@@ -178,9 +178,16 @@ class McpAppsMetadataTest {
     }
 
     @Test
-    void rendersViewsShouldHoldWhenTheUiExtensionListsNoMimeTypes() throws Exception {
-        assertTrue(McpAppsMetadata.rendersViews(capabilities(
+    void rendersViewsShouldNotHoldWhenTheUiExtensionListsNoMimeTypes() throws Exception {
+        assertFalse(McpAppsMetadata.rendersViews(capabilities(
                 "{\"extensions\":{\"io.modelcontextprotocol/ui\":{}}}")));
+    }
+
+    @Test
+    void rendersViewsShouldNotHoldWhenMimeTypesIsNotAnArray() throws Exception {
+        assertFalse(McpAppsMetadata.rendersViews(capabilities(
+                "{\"extensions\":{\"io.modelcontextprotocol/ui\":"
+                        + "{\"mimeTypes\":\"text/html;profile=mcp-app\"}}}")));
     }
 
     @Test

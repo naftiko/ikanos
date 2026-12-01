@@ -59,12 +59,17 @@ public class ToolsListHandler extends McpCallHandler {
      * out here can still be called by name.
      *
      * <p>In deferred mode, the list is the two meta-tools, never filtered, followed by the pinned
-     * tools. It never changes between requests, so it stays in the client's cached prompt
-     * prefix; the model finds the other tools with the search meta-tool.</p>
+     * tools. For a given client it never changes between requests (it varies only with the client's
+     * capabilities, below), so it stays in the client's cached prompt prefix; the model finds the
+     * other tools with the search meta-tool.</p>
      *
      * <p>An app-only tool (MCP Apps {@code visibility} without {@code model}) is listed only to a
      * client whose request declares the {@code io.modelcontextprotocol/ui} extension: a client
-     * that renders no views would show it to its model, which is not meant to call it.</p>
+     * that renders no views would show it to its model, which is not meant to call it. Only the
+     * listing is filtered: {@code tools/call} serves an app-only tool to any caller, as the host,
+     * not the server, decides who may call it. As both variants of the list depend on the client,
+     * an adapter with an app-only tool answers with {@code cacheScope: private}, whatever the
+     * adapter declares.</p>
      */
     @Override
     public HandlerResult handle(JsonNode requestBody, McpRequestContext context) {
@@ -91,6 +96,12 @@ public class ToolsListHandler extends McpCallHandler {
             if (context.acceptsTags(tags.getOrDefault(tool.name(), List.of()))) {
                 toolsArray.add(McpToolJson.write(tool, labels, MAPPER));
             }
+        }
+
+        if (adapter.getTools().stream().anyMatch(tool -> McpAppsMetadata.isAppOnly(tool))) {
+            // The list depends on the client: a shared cache must not hand one client's list to
+            // another. CacheDataAppender keeps a scope the result already carries.
+            result.put("cacheScope", "private");
         }
 
         result.put(McpResultType.FIELD, McpResultType.COMPLETE.wireValue());

@@ -11,6 +11,8 @@ on:
       - 'modules/ikanos-engine/src/test/resources/tutorial/shared/skills/**'
       - 'modules/ikanos-docs/tutorial/shared/views/**'
       - 'modules/ikanos-engine/src/test/resources/tutorial/shared/views/**'
+      - 'modules/ikanos-docs/tutorial/step-*.yml'
+      - '.github/tests/tests.yml'
   pull_request:
     paths:
       - 'modules/ikanos-*/src/main/**'
@@ -20,6 +22,8 @@ on:
       - 'modules/ikanos-engine/src/test/resources/tutorial/shared/skills/**'
       - 'modules/ikanos-docs/tutorial/shared/views/**'
       - 'modules/ikanos-engine/src/test/resources/tutorial/shared/views/**'
+      - 'modules/ikanos-docs/tutorial/step-*.yml'
+      - '.github/tests/tests.yml'
   workflow_dispatch:
   workflow_call:
 
