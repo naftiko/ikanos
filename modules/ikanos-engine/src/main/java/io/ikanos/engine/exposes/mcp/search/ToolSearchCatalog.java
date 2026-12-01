@@ -23,6 +23,7 @@ import java.util.Optional;
 import java.util.Set;
 import java.util.TreeSet;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.function.Predicate;
 import java.util.logging.Level;
 import org.restlet.Context;
 import io.ikanos.engine.exposes.mcp.McpAppsMetadata;
@@ -226,22 +227,44 @@ public final class ToolSearchCatalog {
      * @throws ToolSearchUnavailableException when no provider is installed or the provider fails
      */
     public List<String> search(ToolSearchQuery query, Set<String> scopeTags) {
-        if (scopeTags == null || scopeTags.isEmpty()) {
+        return search(query, scopeTags, name -> true);
+    }
+
+    /**
+     * Searches the searchable tools within a scope of tags and a predicate on the tool name, such
+     * as "takes no file" for a client without the files extension. Both are applied before the
+     * limit, so the result holds up to {@code limit} tools that pass them, never fewer because
+     * higher-ranked tools were left out afterwards.
+     *
+     * @param query the search
+     * @param scopeTags only return tools carrying at least one of these tags; empty means any
+     * @param accepted only return tools whose name it accepts
+     * @return the matching tool names, best first
+     * @throws ToolSearchUnavailableException when no provider is installed or the provider fails
+     */
+    public List<String> search(ToolSearchQuery query, Set<String> scopeTags,
+            Predicate<String> accepted) {
+        boolean scoped = scopeTags != null && !scopeTags.isEmpty();
+        if (!scoped && accepted == null) {
             return search(query);
         }
-        // Rank every match, then keep the scoped ones, so the limit applies after the scope.
+        // Rank every match, then keep the allowed ones, so the limit applies after the scope.
         List<String> ranked = search(new ToolSearchQuery(query.text(), query.anyTags(),
                 query.readOnlyOnly(), Math.max(1, searchable.size())));
-        List<String> scoped = new ArrayList<>();
+        List<String> kept = new ArrayList<>();
         for (String name : ranked) {
-            if (scoped.size() == query.limit()) {
+            if (kept.size() == query.limit()) {
                 break;
             }
-            if (tags.getOrDefault(name, List.of()).stream().anyMatch(scopeTags::contains)) {
-                scoped.add(name);
+            if (scoped && tags.getOrDefault(name, List.of()).stream()
+                    .noneMatch(scopeTags::contains)) {
+                continue;
+            }
+            if (accepted == null || accepted.test(name)) {
+                kept.add(name);
             }
         }
-        return scoped;
+        return kept;
     }
 
     /**
