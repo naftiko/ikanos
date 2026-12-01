@@ -310,6 +310,9 @@ abstract class AbstractShipyardMcpClientIntegrationTest {
                             : params.putObject("_meta");
             meta.putIfAbsent("io.modelcontextprotocol/clientCapabilities", meta.objectNode());
             meta.put("io.modelcontextprotocol/protocolVersion", ProtocolDispatcher.MCP_PROTOCOL_VERSION);
+            if (!meta.has("io.modelcontextprotocol/clientCapabilities")) {
+                meta.putObject("io.modelcontextprotocol/clientCapabilities");
+            }
             return json.writeValueAsString(request);
         } catch (Exception e) {
             throw new IllegalStateException("Failed to inject protocolVersion into request body", e);
