@@ -1,0 +1,143 @@
+# Polychro fixture — MCP files rules (#1047), what a tool that takes files may do:
+#   - ikanos-files-upload-elicit MUST fire on the hosted tools import-nested (its flow calls a
+#     flow that asks) and import-approved (its flow calls a consumed MCP tool that may elicit),
+#     as the engine refuses both at load (Elicitation.mayAsk), and on no other tool;
+#   - ikanos-files-non-idempotent-single-use MUST NOT fire on import-idempotent (hints
+#     idempotent) nor on import-readonly (hints readOnly), and MUST fire on import-destructive
+#     (hints destructive without readOnly resolves readOnly to false, so the safe semantics of
+#     its flow no longer count).
+ikanos: "1.0.0-beta11"
+info:
+  display: "MCP files elicit"
+  description: "Capability whose hosted upload tools may ask for input, directly or not."
+capability:
+  consumes:
+    - type: "http"
+      namespace: "records"
+      description: "Records API."
+      baseUri: "https://records.internal.test"
+      resources:
+        imports:
+          path: "/imports"
+          operations:
+            import:
+              method: "POST"
+    - type: "mcp"
+      namespace: "approvals"
+      description: "Approvals capability."
+      endpoint: "https://approvals.example.com/mcp"
+      tools:
+        approve:
+          description: "Approve an import."
+          mayElicit: true
+  aggregates:
+    - namespace: "documents"
+      flows:
+        confirm:
+          description: "Asks for a confirmation."
+          steps:
+            ask:
+              type: "elicit"
+              message: "Confirm the import?"
+              fields:
+                confirmed:
+                  type: "boolean"
+                  description: "Whether the import is confirmed"
+        import-nested:
+          description: "Calls the flow that asks."
+          inputParameters:
+            note:
+              type: "file"
+              required: true
+              maxSize: "1MiB"
+              accept: ["text/plain"]
+              description: "The note to import."
+          call: "documents.confirm"
+        import-approved:
+          description: "Calls a consumed tool that may ask, then imports."
+          inputParameters:
+            note:
+              type: "file"
+              required: true
+              maxSize: "1MiB"
+              accept: ["text/plain"]
+              description: "The note to import."
+          steps:
+            approve:
+              type: "call"
+              call: "approvals.approve"
+            import:
+              type: "call"
+              call: "records.import"
+        import-safe:
+          description: "Imports a note and is safe to run twice."
+          semantics:
+            safe: true
+          inputParameters:
+            note:
+              type: "file"
+              required: true
+              maxSize: "1MiB"
+              accept: ["text/plain"]
+              description: "The note to import."
+          call: "records.import"
+  exposes:
+    - type: "mcp"
+      port: 3101
+      namespace: "elicit-mcp"
+      description: "Hosts uploads."
+      files:
+        uploads:
+          hosted: true
+      tools:
+        import-nested:
+          description: "Import a note, after a question asked by a nested flow."
+          ref: "documents.import-nested"
+          hints:
+            idempotent: true
+        import-approved:
+          description: "Import a note, after a question asked by a consumed tool."
+          ref: "documents.import-approved"
+          hints:
+            idempotent: true
+        import-plain:
+          description: "Import a note, without asking."
+          hints:
+            idempotent: true
+          inputParameters:
+            note:
+              type: "file"
+              required: true
+              maxSize: "1MiB"
+              accept: ["text/plain"]
+              description: "The note to import."
+          call: "records.import"
+        import-idempotent:
+          description: "Import a note, idempotent."
+          hints:
+            idempotent: true
+          inputParameters:
+            note:
+              type: "file"
+              required: true
+              maxSize: "1MiB"
+              accept: ["text/plain"]
+              description: "The note to import."
+          call: "records.import"
+        import-readonly:
+          description: "Import a note, declared read-only."
+          hints:
+            readOnly: true
+          inputParameters:
+            note:
+              type: "file"
+              required: true
+              maxSize: "1MiB"
+              accept: ["text/plain"]
+              description: "The note to import."
+          call: "records.import"
+        import-destructive:
+          description: "Import a note and replace the existing one."
+          ref: "documents.import-safe"
+          hints:
+            destructive: true

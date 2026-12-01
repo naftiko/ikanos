@@ -384,6 +384,12 @@ function resolvedHint(tool, flow, adapter, hint, semantic) {
   if (own !== undefined) {
     return own;
   }
+  // McpToolHintsSpec.merge: a tool that declares destructive: true without its own readOnly
+  // resolves readOnly to false, whatever its flow's semantics or the adapter's hints say
+  if (hint === "readOnly" && tool.hints && typeof tool.hints === "object"
+    && tool.hints.destructive === true) {
+    return false;
+  }
   const semantics = flow && flow.flow.semantics && typeof flow.flow.semantics === "object"
     ? flow.flow.semantics[semantic] : undefined;
   if (semantics !== undefined) {
@@ -528,19 +534,64 @@ function checkCredential(model, hosted) {
   return results;
 }
 
-/** Whether a node holds a step that asks the caller for input (`type: elicit`). */
-function hasElicit(node) {
+/**
+ * The consumed MCP tools and the flows that may ask the caller for input, as the engine decides
+ * (`Elicitation.mayAsk`): a consumed tool declared `mayElicit: true`, and a flow that has an
+ * `elicit` step or calls, with its `call:` or a `call` step, a tool or flow that may ask, at any
+ * depth. Same rule as `buildSafety` in durability.js; each rule file stands alone, so it is
+ * written again here.
+ */
+function buildAsks(model) {
+  const asks = new Set(); // "ns.tool" and "ns.flow" that may ask
+  for (const [namespace, consumed] of model.consumes) {
+    if (consumed.type === "mcp") {
+      for (const [toolKey, tool] of entries(consumed.tools)) {
+        if (tool && tool.mayElicit === true) {
+          asks.add(namespace + "." + toolKey);
+        }
+      }
+    }
+  }
+  // Iterate to a fixed point: each pass adds a flow or stops, so a cycle of calls ends
+  let added = true;
+  while (added) {
+    added = false;
+    for (const [name, { flow }] of model.flows) {
+      if (!asks.has(name) && mayAsk(flow, asks)) {
+        asks.add(name);
+        added = true;
+      }
+    }
+  }
+  return asks;
+}
+
+/** Whether a unit (flow or tool) asks: a singleton `call:` or a step that may ask. */
+function mayAsk(unit, asks) {
+  const target = unit.call && typeof unit.call === "object" ? unit.call.operation : unit.call;
+  if (typeof target === "string" && asks.has(target)) {
+    return true;
+  }
+  return hasElicit(unit.steps, asks);
+}
+
+/** Whether a node holds a step that asks: `type: elicit`, or a `call` to one that may ask. */
+function hasElicit(node, asks) {
   if (!node || typeof node !== "object") {
     return false;
   }
   if (node.type === "elicit") {
     return true;
   }
-  return entries(node).some(([, value]) => hasElicit(value));
+  if (node.type === "call" && typeof node.call === "string" && asks.has(node.call)) {
+    return true;
+  }
+  return entries(node).some(([, value]) => hasElicit(value, asks));
 }
 
 function checkUploadElicit(model) {
   const results = [];
+  const asks = buildAsks(model);
   for (const { adapter, path } of model.adapters) {
     const hosted = !!(adapter.files && adapter.files.uploads
       && adapter.files.uploads.hosted === true);
@@ -554,7 +605,7 @@ function checkUploadElicit(model) {
       if (!presigned && !(hosted && takes)) {
         continue;
       }
-      if (hasElicit(tool.steps) || (flow && hasElicit(flow.flow.steps))) {
+      if (mayAsk(tool, asks) || (flow && asks.has(tool.ref))) {
         results.push({
           message: "MCP tool '" + toolKey + "' takes files out of band and may ask for input"
             + " (elicit): the upload retry runs the tool directly and cannot also carry the"
