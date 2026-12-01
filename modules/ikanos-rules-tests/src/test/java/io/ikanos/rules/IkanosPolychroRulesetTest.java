@@ -1764,6 +1764,24 @@ public class IkanosPolychroRulesetTest {
     }
 
     @Test
+    public void definitionsMappingsRuleShouldBoundMappingSetTextAndStepMappingTargets() {
+        String output = lintFixture("rules/polychro-definitions-step-mapping-sets-limits.yaml")
+            .output();
+        // A set is reported where declared when a path nests too deep, or a path or value is long
+        assertTrue(output.lines().anyMatch(line -> line.contains("mapping set 'too-deep' binds the"
+            + " path [") && line.contains("nested deeper than 64 levels")), output);
+        assertTrue(output.lines().anyMatch(line -> line.contains("mapping set 'long-path' binds"
+            + " the path [" + "p".repeat(100) + "...], longer than 1024 characters")), output);
+        assertTrue(output.lines().anyMatch(line -> line.contains("mapping set 'long-value' binds"
+            + " [imo] to a value longer than 1024 characters")), output);
+        // An explicit target too deep is refused beside an entry that lists a set, not alone
+        assertTrue(output.lines().anyMatch(line -> line.contains("deep-target")
+            && line.contains("a target nests at most 64 levels")), output);
+        assertFalse(output.lines().anyMatch(line -> line.contains("no-sets")
+            && line.contains("nests at most")), output);
+    }
+
+    @Test
     public void definitionsReferenceRuleShouldFireOnAnUnknownMappingSetInAStepMapping() {
         String output = lintFixture(MAPPING_SETS).output();
         assertTrue(output.lines().anyMatch(line -> line.contains("step-unknown-set")
