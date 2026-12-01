@@ -1449,9 +1449,8 @@ public class IkanosPolychroRulesetTest {
     public void elicitModeShapeRuleShouldFireOnAStepThatDoesNotHaveTheShapeOfItsMode() {
         LintResult result = lintFixture("rules/polychro-elicit-mode-shape-violations.yaml");
         assertEquals(2, findings(result, "ikanos-elicit-mode-shape"),
-            "Expected one finding per step: the URL mode step and the form step.
-"
-                + result.output());
+            "Expected one finding per step: the URL mode step and the form step."
+                + System.lineSeparator() + result.output());
     }
 
     @Test
