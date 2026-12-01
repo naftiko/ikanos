@@ -1892,7 +1892,7 @@
         },
         "allowedOrigins": {
           "type": "array",
-          "description": "The origins (`scheme://host[:port]`, such as `https://my-bucket.s3.eu-west-1.amazonaws.com`; the host in ASCII, so an internationalized name is written in punycode, and without an underscore) that the targets this adapter returns with `credentials: omit` may point to: the presigned URLs of a flow's `upload`, and the URLs of a tool's `download`. The client sends such a target no credential, and its host approves the tool call before it sees the target, so the adapter refuses any other: a presigned upload URL outside the list is an error result, before any target is returned, and so is a URL outside it in the output of a tool that declares `download`, whatever its scheme and whether or not the request declared `download`: the mapped output that would carry it is never returned. Scheme and host compare without case, and a default port (`443` for `https`, `80` for `http`) may be left out. Targets hosted on the adapter itself (`credentials: include`) are not affected, nor the presigned URL Ikanos itself sends an inline file to. Without it, any `https` target is returned.",
+          "description": "The origins (`scheme://host[:port]`, such as `https://my-bucket.s3.eu-west-1.amazonaws.com`; the host in ASCII, so an internationalized name is written in punycode, and without an underscore) that the targets this adapter returns with `credentials: omit` may point to: the presigned URLs of a flow's `upload`, and the URLs of a tool's `download`. The client sends such a target no credential, and its host approves the tool call before it sees the target, so the adapter refuses any other: a presigned upload URL outside the list is an error result, before any target is returned, and so is a URL outside it in the output of a tool that declares `download`, whatever its scheme and whether or not the request declared `download`: the mapped output that would carry it is never returned. Scheme and host compare without case, and a default port (`443` for `https`, `80` for `http`) may be left out. Targets hosted on the adapter itself (`credentials: include`) are not affected. Listing an origin also lets the engine's own transfer of an inline file (a file sent inline to a flow that declares `upload`, which Ikanos stores with the presigned URL it asked for) go to that origin over `http` or at a private or loopback address, which that transfer refuses by default (it must be `https` and resolve only to globally reachable addresses). That holds for the flow wherever it runs, a REST operation included, and when several adapters share the flow, one adapter listing the origin is enough. Without it, any `https` target is returned and that transfer keeps its default.",
           "minItems": 1,
           "uniqueItems": true,
           "items": {
@@ -1924,8 +1924,9 @@
         },
         "ttl": {
           "$ref": "#/$defs/IsoDuration",
+          "not": { "pattern": "^P(0+D)?(T(0+H)?(0+M)?(0+(\\.0+)?S)?)?$" },
           "default": "PT5M",
-          "description": "How long a hosted upload target accepts its `PUT`, as an ISO 8601 duration, sent as the target's `expiresAt`. The `requestState` lives 10 minutes, or this `ttl` plus 5 minutes for the retry when that is longer, and the target never goes past its expiry; the bytes are kept until the state expires, so a repeated retry of a tool safe to run twice finds them, and purged afterwards. Default: `PT5M`."
+          "description": "How long a hosted upload target accepts its `PUT`, as a positive ISO 8601 duration (`PT0S` is refused), sent as the target's `expiresAt`. The `requestState` lives 10 minutes, or this `ttl` plus 5 minutes for the retry when that is longer, and the target never goes past its expiry; the bytes are kept until the state expires, so a repeated retry of a tool safe to run twice finds them, and purged afterwards. Default: `PT5M`."
         }
       },
       "additionalProperties": false
@@ -1941,8 +1942,9 @@
         },
         "ttl": {
           "$ref": "#/$defs/IsoDuration",
+          "not": { "pattern": "^P(0+D)?(T(0+H)?(0+M)?(0+(\\.0+)?S)?)?$" },
           "default": "PT5M",
-          "description": "How long the link of a hosted download stays valid, as an ISO 8601 duration (for example `PT5M` or `PT30S`). The link serves the file once, to the caller of the tool, and its end is sent as the target's `expiresAt`. Default: `PT5M`."
+          "description": "How long the link of a hosted download stays valid, as a positive ISO 8601 duration (for example `PT5M` or `PT30S`; a zero one, such as `PT0S`, is refused). The link serves the file once, to the caller of the tool, and its end is sent as the target's `expiresAt`. Default: `PT5M`."
         }
       },
       "additionalProperties": false
