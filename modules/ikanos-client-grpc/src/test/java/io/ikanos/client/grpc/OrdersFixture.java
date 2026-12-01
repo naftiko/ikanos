@@ -186,6 +186,11 @@ final class OrdersFixture {
 
     /** Starts the server on a free port and returns the port. */
     int start() throws Exception {
+        return start(null);
+    }
+
+    /** Starts the server on a free port, over TLS when {@code tls} is not null. */
+    int start(io.grpc.netty.shaded.io.netty.handler.ssl.SslContext tls) throws Exception {
         MethodDescriptor get = service.findMethodByName("GetOrder");
         MethodDescriptor cancel = service.findMethodByName("CancelOrder");
         ServerServiceDefinition definition = ServerServiceDefinition.builder(SERVICE)
@@ -251,8 +256,12 @@ final class OrdersFixture {
                 return Contexts.interceptCall(io.grpc.Context.current(), call, headers, next);
             }
         };
-        server = NettyServerBuilder.forPort(0).addService(definition).intercept(capture).build()
-                .start();
+        NettyServerBuilder builder = NettyServerBuilder.forPort(0).addService(definition)
+                .intercept(capture);
+        if (tls != null) {
+            builder.sslContext(tls);
+        }
+        server = builder.build().start();
         return server.getPort();
     }
 
