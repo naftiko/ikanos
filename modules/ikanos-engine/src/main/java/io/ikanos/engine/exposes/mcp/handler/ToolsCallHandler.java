@@ -226,7 +226,8 @@ public class ToolsCallHandler extends McpCallHandler {
             }
             // Hosted bytes stay until the requestState expires, as the draft asks (the purge on
             // their expiry frees them): a retry that is refused or repeated can still be
-            // answered, and a tool safe to run twice may run again on the same bytes
+            // answered, and a tool safe to run twice may run again on the same bytes. Only a
+            // claimed state, which no retry can present again, frees them once its tool has run
             // A consumed state fails verification (the draft's step 1)
             if (uploads.singleUse(toolName) && uploads.claimed(state.uploads())) {
                 throw new IllegalArgumentException("requestState was already used");
@@ -237,12 +238,22 @@ public class ToolsCallHandler extends McpCallHandler {
             } catch (FileInputs.InvalidFileException e) {
                 return new HandlerSuccessResult(toolError(e.getMessage()));
             }
-            if (uploads.singleUse(toolName) && !uploads.claim(state.uploads())) {
+            boolean claimed = uploads.singleUse(toolName);
+            if (claimed && !uploads.claim(state.uploads(), state.expiresAt())) {
                 throw new IllegalArgumentException("requestState was already used");
             }
             boolean downloads = capabilities.acceptsDownloads();
-            return new HandlerSuccessResult(FileInputs.withUploads(confirmed,
-                    () -> McpFiles.withDownloads(downloads, () -> callTool(toolName, arguments))));
+            try {
+                return new HandlerSuccessResult(FileInputs.withUploads(confirmed,
+                        () -> McpFiles.withDownloads(downloads,
+                                () -> callTool(toolName, arguments))));
+            } finally {
+                if (claimed) {
+                    // The state is claimed: no retry can read the bytes again, so they free
+                    // their quota and heap budget now, not when the state expires
+                    uploads.releaseHosted(toolName, state.uploads());
+                }
+            }
         }
         List<FileInputs.PendingFile> pending;
         try {

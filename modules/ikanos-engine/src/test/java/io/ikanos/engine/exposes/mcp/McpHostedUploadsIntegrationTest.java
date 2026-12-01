@@ -347,19 +347,38 @@ class McpHostedUploadsIntegrationTest {
     }
 
     @Test
-    void quotaShouldStayTakenUntilTheRequestStateExpires() throws Exception {
+    void quotaShouldStayTakenUntilTheRequestStateExpiresForAToolSafeToRunTwice() throws Exception {
+        start("5KiB", "PT5M");
+        byte[] pdf = pdf(4096);
+        JsonNode first = callTool("refresh-report", arguments(pdf), null, alice).path("result");
+        assertTrue(callTool("refresh-report", arguments(pdf), null, alice).path("result")
+                .path("isError").asBoolean(), "The quota is taken by the first call");
+
+        put(first.path("uploads").get(0), pdf, alice);
+        callTool("refresh-report", arguments(pdf), first.path("requestState").asString(), alice);
+
+        // The draft: staged bytes are kept until the latest requestState bound to them expires,
+        // and this state can be presented again, as the tool is safe to run twice
+        assertTrue(callTool("refresh-report", arguments(pdf), null, alice).path("result")
+                .path("isError").asBoolean(), "The bytes stay until the state expires, the purge frees them");
+    }
+
+    @Test
+    void quotaShouldBeFreedOnceAClaimedStateHasRunAnUnsafeTool() throws Exception {
         start("5KiB", "PT5M");
         byte[] pdf = pdf(4096);
         JsonNode first = callTool(arguments(pdf), null, alice).path("result");
         assertTrue(callTool(arguments(pdf), null, alice).path("result").path("isError")
                 .asBoolean(), "The quota is taken by the first call");
-
         put(first.path("uploads").get(0), pdf, alice);
-        callTool(arguments(pdf), first.path("requestState").asString(), alice);
 
-        // The draft: staged bytes are kept until the latest requestState bound to them expires
-        assertTrue(callTool(arguments(pdf), null, alice).path("result").path("isError")
-                .asBoolean(), "The bytes stay until the state expires, the purge frees them");
+        JsonNode ran = callTool(arguments(pdf), first.path("requestState").asString(), alice)
+                .path("result");
+
+        assertFalse(ran.path("isError").asBoolean(), ran.toString());
+        // The state is claimed: no retry can read the bytes again, so they free their quota
+        assertFalse(callTool(arguments(pdf), null, alice).path("result").path("isError")
+                .asBoolean(), "The bytes of a claimed state are freed once its tool has run");
     }
 
     @Test
@@ -416,13 +435,20 @@ class McpHostedUploadsIntegrationTest {
         start("16KiB", "PT5M");
         byte[] pdf = pdf(2048);
         JsonNode first = callTool(arguments(pdf), null, alice).path("result");
-        put(first.path("uploads").get(0), pdf, alice);
+        JsonNode target = first.path("uploads").get(0);
         ObjectNode other = arguments(pdf);
         ((ObjectNode) other.path("report")).put("name", "other.pdf");
         String state = first.path("requestState").asString();
         // A retry with other arguments does not match the state: it is refused outright
         assertEquals(-32602, callTool(other, state, alice).path("error").path("code").asInt());
 
+        // A retry before the PUT passes the state and is refused by confirm: nothing arrived
+        JsonNode early = callTool(arguments(pdf), state, alice).path("result");
+        assertTrue(early.path("isError").asBoolean(), early.toString());
+        assertTrue(received.isEmpty());
+
+        // The refused retry did not release the slot: the bytes can still be sent and used
+        assertEquals(204, put(target, pdf, alice));
         JsonNode result = callTool(arguments(pdf), state, alice).path("result");
 
         assertFalse(result.path("isError").asBoolean(), result.toString());
