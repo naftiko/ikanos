@@ -403,6 +403,39 @@ class ServerCardBuilderTest {
     }
 
     @Test
+    void buildShouldPublishTheEndpointWhenTheOAuth2ResourceIsTheRootOfIt() {
+        OAuth2AuthenticationSpec oauth2 = new OAuth2AuthenticationSpec();
+        oauth2.setAuthorizationServerUri("https://auth.example.com");
+        oauth2.setResource("https://mcp.example.com");
+        server.setAuthentication(oauth2);
+        server.setPath("/mcp");
+        assertEquals("https://mcp.example.com/mcp",
+                render().path("remotes").path(0).path("url").asString());
+    }
+
+    @Test
+    void buildShouldPublishTheEndpointWhenTheOAuth2ResourceIsAParentOfIt() {
+        OAuth2AuthenticationSpec oauth2 = new OAuth2AuthenticationSpec();
+        oauth2.setAuthorizationServerUri("https://auth.example.com");
+        oauth2.setResource("https://mcp.example.com/api/");
+        server.setAuthentication(oauth2);
+        server.setPath("/api/mcp");
+        assertEquals("https://mcp.example.com/api/mcp",
+                render().path("remotes").path(0).path("url").asString());
+    }
+
+    @Test
+    void buildShouldPublishTheOAuth2ResourceAsIsWhenItIsTheEndpoint() {
+        OAuth2AuthenticationSpec oauth2 = new OAuth2AuthenticationSpec();
+        oauth2.setAuthorizationServerUri("https://auth.example.com");
+        oauth2.setResource("https://mcp.example.com/mcp");
+        server.setAuthentication(oauth2);
+        server.setPath("/mcp");
+        assertEquals("https://mcp.example.com/mcp",
+                render().path("remotes").path(0).path("url").asString());
+    }
+
+    @Test
     void buildShouldPreferCardUrlOverTheOAuth2Resource() {
         OAuth2AuthenticationSpec oauth2 = new OAuth2AuthenticationSpec();
         oauth2.setAuthorizationServerUri("https://auth.example.com");

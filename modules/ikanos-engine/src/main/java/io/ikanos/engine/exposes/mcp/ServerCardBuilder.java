@@ -44,7 +44,9 @@ import tools.jackson.databind.node.ObjectNode;
  * v1 schema fails the load instead of being served, so nothing is ever truncated or guessed
  * silently.
  *
- * <p>The remote URL is {@code card.url} when set. Otherwise it is the origin the client fetched
+ * <p>The remote URL is {@code card.url} when set, else, under {@code authentication: oauth2}, the
+ * {@code resource} (or, when the resource is a parent of the adapter's {@code path}, its origin
+ * followed by that {@code path}). Otherwise it is the origin the client fetched
  * the card from, followed by the adapter's {@code path} ({@link Template#render}), so neither the
  * bind address nor the machine's host name is ever published: a card must not reveal internal
  * network topology.</p>
@@ -177,9 +179,34 @@ public final class ServerCardBuilder {
         }
         if (server.getAuthentication() instanceof OAuth2AuthenticationSpec oauth2
                 && oauth2.getResource() != null) {
-            return checkHttpUrl(server, "authentication.resource", oauth2.getResource());
+            return endpointOf(server, checkHttpUrl(server, "authentication.resource",
+                    oauth2.getResource()));
         }
         return null;
+    }
+
+    /**
+     * The endpoint a {@code resource} stands for. A resource is the endpoint's URL or a parent of
+     * it (RFC 8707, MCP authorization), so it is published as is when its path is the adapter's
+     * {@code path} or the adapter has none, and, when its path is a strict parent of {@code path}
+     * (the root included), as its scheme and authority followed by {@code path}: a client
+     * following the card must reach the endpoint.
+     */
+    static String endpointOf(McpServerSpec server, String resource) {
+        String path = server.getPath();
+        if (path == null || "/".equals(path)) {
+            return resource;
+        }
+        URI uri = URI.create(resource);
+        String resourcePath = uri.getRawPath() == null ? "" : uri.getRawPath();
+        while (resourcePath.endsWith("/")) {
+            resourcePath = resourcePath.substring(0, resourcePath.length() - 1);
+        }
+        String endpoint = path.endsWith("/") ? path.substring(0, path.length() - 1) : path;
+        if (resourcePath.equals(endpoint) || !endpoint.startsWith(resourcePath + "/")) {
+            return resource;
+        }
+        return uri.getScheme() + "://" + uri.getRawAuthority() + endpoint;
     }
 
     /**
