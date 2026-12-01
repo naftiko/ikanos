@@ -45,9 +45,8 @@ import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
 
 /**
- * The Restlet MCP client of a consumed adapter ({@code -Dikanos.mcp.client=restlet}, #1256) against
- * an in-process upstream that records what it receives: what the default transport tests check on a
- * stub connector, checked here on the wire.
+ * The Restlet MCP client of a consumed adapter (#1256) against an in-process upstream that records
+ * what it receives, checked on the wire.
  */
 class RestletUpstreamTransportTest {
 
