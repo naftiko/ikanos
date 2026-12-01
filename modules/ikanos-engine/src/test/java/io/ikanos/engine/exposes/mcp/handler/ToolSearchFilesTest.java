@@ -65,6 +65,9 @@ class ToolSearchFilesTest {
                     tools:
                       import-report:
                         description: Import a report.
+                        hints:
+                          readOnly: true
+                          destructive: false
                         inputParameters:
                           report:
                             type: file
@@ -75,6 +78,9 @@ class ToolSearchFilesTest {
                             value: imported
                       ping:
                         description: Check that the server answers.
+                        hints:
+                          readOnly: true
+                          destructive: false
                         outputParameters:
                           status:
                             type: string
@@ -91,7 +97,9 @@ class ToolSearchFilesTest {
 
             @Override
             public ToolSearchIndex create(List<ToolSearchDocument> documents) {
-                return query -> List.of("import-report", "ping");
+                // Ranks the tool that takes a file first and honours the limit, as an index does
+                return query -> List.of("import-report", "ping").subList(0,
+                        Math.min(query.limit(), 2));
             }
         };
         catalog = new ToolSearchCatalog(serverSpec, adapter.getTools(), adapter.getToolLabels(),
@@ -99,7 +107,10 @@ class ToolSearchFilesTest {
     }
 
     private List<String> found(boolean files) {
-        ObjectNode arguments = JSON.createObjectNode().put("query", "report");
+        return found(files, JSON.createObjectNode().put("query", "report"));
+    }
+
+    private List<String> found(boolean files, ObjectNode arguments) {
         ObjectNode result = handler.searchTools(catalog, arguments, DEFERRED, files);
         List<String> names = new ArrayList<>();
         for (JsonNode tool : result.path("structuredContent").path("tools")) {
@@ -116,5 +127,14 @@ class ToolSearchFilesTest {
     @Test
     void searchShouldFindAToolThatTakesAFileWhenTheRequestDeclaresFiles() {
         assertEquals(List.of("import-report", "ping"), found(true));
+    }
+
+    @Test
+    void searchShouldApplyTheLimitAfterLeavingOutTheToolsThatTakeAFile() {
+        // The best match takes a file: a limit of 1 must still return the next tool, not nothing
+        ObjectNode arguments = JSON.createObjectNode().put("query", "report").put("limit", 1);
+
+        assertEquals(List.of("ping"), found(false, arguments));
+        assertEquals(List.of("import-report"), found(true, arguments));
     }
 }

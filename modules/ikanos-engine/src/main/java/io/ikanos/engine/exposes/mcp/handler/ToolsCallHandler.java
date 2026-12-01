@@ -265,9 +265,11 @@ public class ToolsCallHandler extends McpCallHandler {
                 filterNames(tagsNode, context, readOnlyNode, limitNode));
         try {
             // The URL tag filter and the tags argument are two conditions: a tool must meet both.
+            // A client without the files extension cannot fill a file argument: tools that take
+            // one are excluded before the limit applies, not trimmed from the result after it.
             List<String> names = catalog.search(new ToolSearchQuery(text, tags, readOnly, limit),
-                    context.tagFilter());
-            return searchResult(names, catalog, files);
+                    context.tagFilter(), files ? null : name -> !adapter.takesFiles(name));
+            return searchResult(names, catalog);
         } catch (ToolSearchUnavailableException e) {
             span.setAttribute(TelemetryBootstrap.ATTR_TOOL_SEARCH_UNAVAILABLE, true);
             String ref = ErrorReference.record(Level.SEVERE, "MCP tool search is unavailable", e);
@@ -299,15 +301,11 @@ public class ToolsCallHandler extends McpCallHandler {
      * by the same serialiser as {@code tools/list}, with a {@code hint} when none matched. The
      * text block is that same JSON, so a client that reads text only sees the same data.
      */
-    private ObjectNode searchResult(List<String> names, ToolSearchCatalog catalog,
-            boolean files) {
+    private ObjectNode searchResult(List<String> names, ToolSearchCatalog catalog) {
         ObjectNode structured = MAPPER.createObjectNode();
         ArrayNode tools = structured.putArray("tools");
         Map<String, String> labels = adapter.getToolLabels();
         for (String name : names) {
-            if (!files && adapter.takesFiles(name)) {
-                continue;
-            }
             catalog.tool(name).ifPresent(tool -> tools.add(McpToolJson.write(tool, labels, MAPPER)));
         }
         if (tools.isEmpty()) {
