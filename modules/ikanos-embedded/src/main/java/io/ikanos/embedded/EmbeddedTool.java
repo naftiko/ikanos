@@ -134,6 +134,8 @@ public final class EmbeddedTool {
             return fail(e);
         }
         if (result == null) {
+            LOGGER.log(System.Logger.Level.WARNING,
+                    "Ikanos tool '" + name() + "' returned no result");
             return new ToolOutcome.Failure("Tool '" + name() + "' returned no result");
         }
         if (Boolean.TRUE.equals(result.isError())) {
