@@ -22,8 +22,14 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.logging.Handler;
+import java.util.logging.Level;
+import java.util.logging.LogRecord;
+import java.util.logging.Logger;
 import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import io.ikanos.approval.ToolHints;
 import io.modelcontextprotocol.spec.McpSchema;
@@ -33,8 +39,29 @@ class EmbeddedToolTest {
     private static final McpSchema.CallToolResult OK = new McpSchema.CallToolResult(
             List.of(new McpSchema.TextContent("done")), false, null, null);
 
+    private final List<LogRecord> logged = new CopyOnWriteArrayList<>();
+    private final Logger toolLogger = Logger.getLogger(EmbeddedTool.class.getName());
+    private final Handler capture = new Handler() {
+        @Override
+        public void publish(LogRecord record) {
+            logged.add(record);
+        }
+
+        @Override
+        public void flush() {}
+
+        @Override
+        public void close() {}
+    };
+
+    @BeforeEach
+    void captureLogs() {
+        toolLogger.addHandler(capture);
+    }
+
     @AfterEach
     void clearInterrupt() {
+        toolLogger.removeHandler(capture);
         Thread.interrupted();
     }
 
@@ -97,11 +124,31 @@ class EmbeddedToolTest {
     }
 
     @Test
+    void callShouldLogTheFullExceptionWhenTheEngineThrows() {
+        IllegalStateException cause =
+                new IllegalStateException("http://registry.internal.example/secret refused");
+
+        embedded((name, arguments) -> {
+            throw cause;
+        }).call(Map.of());
+
+        assertEquals(1, logged.size(), logged.toString());
+        LogRecord record = logged.get(0);
+        assertEquals(Level.WARNING, record.getLevel());
+        assertTrue(record.getMessage().contains("'list-ships'"), record.getMessage());
+        assertSame(cause, record.getThrown());
+    }
+
+    @Test
     void callShouldReportFailureWhenTheEngineReturnsNoResult() {
         ToolOutcome outcome = embedded((name, arguments) -> null).call(Map.of());
 
         assertEquals("Tool 'list-ships' returned no result",
                 assertInstanceOf(ToolOutcome.Failure.class, outcome).message());
+        assertEquals(1, logged.size(), logged.toString());
+        assertEquals(Level.WARNING, logged.get(0).getLevel());
+        assertTrue(logged.get(0).getMessage().contains("returned no result"),
+                logged.get(0).getMessage());
     }
 
     @Test
