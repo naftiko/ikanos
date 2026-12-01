@@ -17,6 +17,7 @@ import java.security.SecureRandom;
 import java.time.Clock;
 import java.time.Instant;
 import java.time.temporal.ChronoUnit;
+import java.util.ArrayList;
 import java.util.Base64;
 import java.util.HashMap;
 import java.util.LinkedHashMap;
@@ -377,11 +378,29 @@ public final class McpFileUploads {
      * Accepts the {@code requestState} of an upload request once: its record is claimed, in
      * {@link UploadClaims}, until the state expires.
      *
+     * @param expiresAt when the state expires, as it was sealed (a hosted state may outlive
+     *        {@link McpRequestState#ttl()}): the claim is kept until then, so it never goes
+     *        while its state can still be presented
      * @return {@code false} when another retry claimed it first
      */
-    public boolean claim(JsonNode uploads) {
-        return claims.claim(uploads.path("n").asString(""),
-                requestState.now().plus(requestState.ttl()));
+    public boolean claim(JsonNode uploads, Instant expiresAt) {
+        return claims.claim(uploads.path("n").asString(""), expiresAt);
+    }
+
+    /**
+     * Frees the hosted bytes of an upload request whose state ran a tool that is unsafe to run
+     * twice: the state is claimed, so no retry can read them again, and they need not keep their
+     * quota and heap budget until the state expires. A no-op for a presigned upload.
+     */
+    public void releaseHosted(String toolName, JsonNode uploads) {
+        if (hosted == null || !hostedInputs.containsKey(toolName)) {
+            return;
+        }
+        List<String> tokens = new ArrayList<>();
+        for (JsonNode file : uploads.path("f")) {
+            tokens.add(file.path(HOSTED_TOKEN).asString(""));
+        }
+        hosted.release(tokens);
     }
 
     /**

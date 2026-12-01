@@ -80,9 +80,10 @@ public final class McpRequestState {
      *        key: kept apart from the answers, so no answer can overwrite it
      * @param uploads the upload request the state answers (files extension): the files to
      *        confirm and their stored objects; {@code null} when it answers none
+     * @param expiresAt when the state expires, as it was sealed
      */
     public record Content(ObjectNode answers, List<String> pending, String executionId,
-            int round, JsonNode bound, ObjectNode carried, JsonNode uploads) {
+            int round, JsonNode bound, ObjectNode carried, JsonNode uploads, Instant expiresAt) {
     }
 
     McpRequestState(SecretKey key, Clock clock) {
@@ -288,7 +289,8 @@ public final class McpRequestState {
                 payload.has("b") ? payload.get("b") : null,
                 payload.path("c").isObject() ? (ObjectNode) payload.get("c")
                         : MAPPER.createObjectNode(),
-                payload.has("u") ? payload.get("u") : null);
+                payload.has("u") ? payload.get("u") : null,
+                Instant.ofEpochMilli(payload.path("e").asLong()));
     }
 
     /**
