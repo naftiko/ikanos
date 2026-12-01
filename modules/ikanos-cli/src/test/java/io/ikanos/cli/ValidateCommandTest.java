@@ -1434,6 +1434,95 @@ public class ValidateCommandTest {
                 error.getMessage());
     }
 
+    private static String elicitDocument(String steps) {
+        return """
+                ikanos: "%s"
+                info:
+                  display: Elicit
+                  description: Elicit steps
+                capability:
+                  consumes:
+                  - type: http
+                    namespace: payments
+                    description: Payments API
+                    baseUri: https://payments.example.com
+                    resources:
+                      setups:
+                        path: /setups/{{ref}}
+                        operations:
+                          get-setup-status:
+                            method: GET
+                  aggregates:
+                  - display: flows
+                    namespace: billing
+                    flows:
+                      ask:
+                        description: Asks the caller
+                        steps:
+                %s
+                  exposes:
+                  - type: mcp
+                    address: localhost
+                    port: 9320
+                    namespace: billing-mcp
+                    description: Billing tools
+                    tools:
+                      ask:
+                        description: Asks the caller
+                        ref: billing.ask
+                """.formatted(IKANOS, steps.indent(10).stripTrailing());
+    }
+
+    @Test
+    public void callShouldReportAnElicitStepWithoutTheShapeOfItsModeAsAValidationError() {
+        Path yaml = tempDir.resolve("shape.yaml");
+        assertDoesNotThrow(() -> Files.writeString(yaml, elicitDocument("""
+                payment:
+                  type: elicit
+                  mode: url
+                  message: Pay.
+                  url: "https://billing.example.com/setup"
+                  fields:
+                    note:
+                      type: string
+                """)));
+
+        int exitCode = new CommandLine(new ValidateCommand()).execute(yaml.toString());
+
+        String output = errCapture.toString();
+        assertEquals(1, exitCode);
+        assertTrue(output.contains("Validation failed"), output);
+        assertTrue(output.contains("mode url requires check"), output);
+        assertTrue(output.contains("mode url takes no fields"), output);
+        assertTrue(!output.contains("Error reading file"), output);
+    }
+
+    @Test
+    public void callShouldReportAnElicitUrlWhoseHostIsAValueAsAValidationError() {
+        Path yaml = tempDir.resolve("origin.yaml");
+        assertDoesNotThrow(() -> Files.writeString(yaml, elicitDocument("""
+                payment:
+                  type: elicit
+                  mode: url
+                  message: Pay.
+                  url: "https://{{tenant}}/setup"
+                  check:
+                    type: call
+                    call: payments.get-setup-status
+                  outputParameters:
+                    paymentMethodId:
+                      type: string
+                """)));
+
+        int exitCode = new CommandLine(new ValidateCommand()).execute(yaml.toString());
+
+        String output = errCapture.toString();
+        assertEquals(1, exitCode);
+        assertTrue(output.contains("Validation failed"), output);
+        assertTrue(output.contains("must write its scheme and host in the template"), output);
+        assertTrue(!output.contains("Error reading file"), output);
+    }
+
     private Path tutorialCapabilityPath() {
         String projectBasedir = System.getProperty("user.dir");
         Path mavenPath = Path.of(projectBasedir, "..", "ikanos-docs", "tutorial", "step-1-shipyard-mock.yml");

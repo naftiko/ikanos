@@ -40,6 +40,15 @@ capability:
             outputParameters:
               paymentMethodId:
                 type: string
+      confirm-name:
+        description: Ask the customer to confirm their name in a form
+        steps:
+          name:
+            type: elicit
+            message: Confirm your name.
+            fields:
+              fullName:
+                type: string
   exposes:
   - type: mcp
     address: localhost
@@ -50,3 +59,6 @@ capability:
       add-payment-method:
         description: Ask the customer to add a payment method on the payment page
         ref: billing.add-payment-method
+      confirm-name:
+        description: Ask the customer to confirm their name in a form
+        ref: billing.confirm-name

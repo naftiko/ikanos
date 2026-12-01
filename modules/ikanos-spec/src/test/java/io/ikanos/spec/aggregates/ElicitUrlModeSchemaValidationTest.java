@@ -16,6 +16,7 @@ package io.ikanos.spec.aggregates;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.io.InputStream;
@@ -113,34 +114,59 @@ class ElicitUrlModeSchemaValidationTest {
         assertTrue(errors.isEmpty(), "Expected no errors, got: " + errors);
     }
 
+    // The mode's shape is a cross-field rule: the schema does not carry it (JSON Structure has
+    // no conditional composition), Polychro's ikanos-elicit-mode-shape reports it, and the
+    // engine refuses it at load, and `ikanos validate` lists it.
+
+    @Test
+    void schemaShouldLeaveTheShapeOfTheModeToTheRuleAndTheLoad() throws Exception {
+        assertTrue(validate(dropBlock(URL_STEP, "check")).isEmpty());
+    }
+
     @ParameterizedTest
     @ValueSource(strings = {"url", "check", "outputParameters"})
-    void schemaShouldRejectAUrlModeStepWithout(String property) throws Exception {
-        String step = dropBlock(URL_STEP, property);
-        assertFalse(validate(step).isEmpty(), "A URL mode step without " + property
-                + " must be rejected");
+    void loadShouldRefuseAUrlModeStepWithout(String property) throws Exception {
+        String document = capability(dropBlock(URL_STEP, property));
+
+        assertTrue(OperationStepElicitSpec.findErrors(YAML.readTree(document)).stream()
+                .anyMatch(e -> e.contains("mode url requires " + property)));
+        assertThrows(Exception.class, () -> YAML.readValue(document, IkanosSpec.class));
     }
 
     @Test
-    void schemaShouldRejectFieldsOnAUrlModeStep() throws Exception {
-        String step = URL_STEP + """
+    void loadShouldRefuseFieldsOnAUrlModeStep() throws Exception {
+        String document = capability(URL_STEP
+                + "\n            fields:\n              apiKey:\n                type: string");
 
-                        fields:
-                          apiKey:
-                            type: string""";
-        assertFalse(validate(step).isEmpty(), "fields must be refused in URL mode");
+        assertTrue(OperationStepElicitSpec.findErrors(YAML.readTree(document)).stream()
+                .anyMatch(e -> e.contains("mode url takes no fields")));
+        assertThrows(Exception.class, () -> YAML.readValue(document, IkanosSpec.class));
     }
 
     @Test
-    void schemaShouldRejectAUrlOnAFormStep() throws Exception {
-        String step = """
+    void loadShouldRefuseAUrlOnAFormStep() throws Exception {
+        String document = capability("""
                 type: elicit
                             message: Confirm?
                             url: "https://example.com/confirm"
                             fields:
                               confirm:
-                                type: boolean""";
-        assertFalse(validate(step).isEmpty(), "url must be refused in form mode");
+                                type: boolean""");
+
+        assertTrue(OperationStepElicitSpec.findErrors(YAML.readTree(document)).stream()
+                .anyMatch(e -> e.contains("mode form takes no url")));
+        assertThrows(Exception.class, () -> YAML.readValue(document, IkanosSpec.class));
+    }
+
+    @Test
+    void loadShouldRefuseAFormStepWithoutFields() throws Exception {
+        String document = capability("""
+                type: elicit
+                            message: Confirm?""");
+
+        assertTrue(OperationStepElicitSpec.findErrors(YAML.readTree(document)).stream()
+                .anyMatch(e -> e.contains("mode form requires fields")));
+        assertThrows(Exception.class, () -> YAML.readValue(document, IkanosSpec.class));
     }
 
     @Test

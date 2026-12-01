@@ -4099,19 +4099,19 @@
               "type": "string",
               "enum": ["form", "url"],
               "default": "form",
-              "description": "How the caller is asked. `form` asks for `fields` inside the client. `url` sends the caller to `url` to complete a step out of band; the client's `accept` only means the user consented, so `check` decides on each retry whether the step is done. A request only gets a mode its client declares in its `elicitation` capability (an empty `elicitation: {}` means form only); otherwise it is answered with `-32021`."
+              "description": "How the caller is asked. `form` asks for `fields` inside the client. `url` sends the caller to `url` to complete a step out of band; the client's `accept` only means the user consented, so `check` decides on each retry whether the step is done. `url` mode requires `url`, `check` and `outputParameters` and takes no `fields`; `form` mode (the default) requires `fields` and takes none of the three. The engine refuses a step that does not have the shape of its mode when the capability loads, and the `ikanos-elicit-mode-shape` rule reports it. A request only gets a mode its client declares in its `elicitation` capability (an empty `elicitation: {}` means form only); otherwise it is answered with `-32021`."
             },
             "url": {
               "type": "string",
-              "description": "URL mode only. The page the caller opens: a Mustache template, rendered like `message`, that may also read `{{elicitation.id}}`, an opaque id of this question that stays the same on every retry, so the page and `check` can correlate the interaction. The id says nothing about who opens the page: anyone who has the URL can complete the interaction under it, so the binding to the caller belongs in `check` (see there). The scheme and the host, with any port, must be written in the template: a value substituted there is refused when the capability loads, since it could send the user to another site; a value after them is percent-encoded, so it stays one path segment or one query value. It must use `https://`; plain `http://` is accepted for a local host (`localhost`, `127.0.0.1`, `[::1]`), which is meant for development. Never put credentials, personal data or a pre-authenticated token in it; the page signs the user in itself."
+              "description": "Required in `url` mode, refused in `form` mode. The page the caller opens: a Mustache template, rendered like `message`, that may also read `{{elicitation.id}}`, an opaque id of this question that stays the same on every retry, so the page and `check` can correlate the interaction. The id says nothing about who opens the page: anyone who has the URL can complete the interaction under it, so the binding to the caller belongs in `check` (see there). The scheme and the host, with any port, must be written in the template: a value substituted there is refused when the capability loads, since it could send the user to another site; a value after them is percent-encoded, so it stays one path segment or one query value. It must use `https://`; plain `http://` is accepted for a local host (`localhost`, `127.0.0.1`, `[::1]`), which is meant for development. Never put credentials, personal data or a pre-authenticated token in it; the page signs the user in itself."
             },
             "check": {
               "$ref": "#/$defs/OperationStepCall",
-              "description": "URL mode only. The call that decides, on each retry after the caller accepted, whether the out-of-band step is done. Its `with` may read `{{elicitation.id}}`, and should also carry the caller's subject, such as `user: \"{{auth.claims.sub}}\"`: the upstream must return nothing when the user who completed the interaction under that id is not that subject, or a caller who forwards the URL would get the result of whoever completed it, such as another user's payment method. `auth.claims` exists only on an adapter declared with `authentication: oauth2`: the binding needs it on every adapter that exposes the flow, and without it the check fails closed, every call failing with a missing claim. On an adapter with another authentication or none, bind the interaction to the user some other way (the page signs the user in, and the upstream returns the result only to the user who completed it), since the id alone does not. It runs again on every retry, so it must be read-only. The step is done when the call's output has a non-null value for every `outputParameters` entry; otherwise the caller is asked again with the same URL."
+              "description": "Required in `url` mode, refused in `form` mode. The call that decides, on each retry after the caller accepted, whether the out-of-band step is done. Its `with` may read `{{elicitation.id}}`, and should also carry the caller's subject, such as `user: \"{{auth.claims.sub}}\"`: the upstream must return nothing when the user who completed the interaction under that id is not that subject, or a caller who forwards the URL would get the result of whoever completed it, such as another user's payment method. `auth.claims` exists only on an adapter declared with `authentication: oauth2`: the binding needs it on every adapter that exposes the flow, and without it the check fails closed, every call failing with a missing claim. On an adapter with another authentication or none, bind the interaction to the user some other way (the page signs the user in, and the upstream returns the result only to the user who completed it), since the id alone does not. It runs again on every retry, so it must be read-only. The step is done when the call's output has a non-null value for every `outputParameters` entry; otherwise the caller is asked again with the same URL."
             },
             "outputParameters": {
               "type": "object",
-              "description": "URL mode only. The values the step outputs, by name, read from the top level of `check`'s output once every one of them has a value.",
+              "description": "Required in `url` mode, refused in `form` mode. The values the step outputs, by name, read from the top level of `check`'s output once every one of them has a value.",
               "minProperties": 1,
               "additionalProperties": {
                 "type": "object",
@@ -4134,7 +4134,7 @@
             },
             "fields": {
               "type": "object",
-              "description": "The fields asked for, by name. Each value is a JSON Schema property with a primitive `type` (string, number, integer, boolean) and optionally a `description`. A string field may also declare an `enum` of strings, or a `format` among those MCP elicitation accepts (email, uri, date, date-time). Every field is required.",
+              "description": "Required in `form` mode (the default), refused in `url` mode. The fields asked for, by name. Each value is a JSON Schema property with a primitive `type` (string, number, integer, boolean) and optionally a `description`. A string field may also declare an `enum` of strings, or a `format` among those MCP elicitation accepts (email, uri, date, date-time). Every field is required.",
               "minProperties": 1,
               "additionalProperties": {
                 "type": "object",
@@ -4187,38 +4187,6 @@
                   }
                 ]
               }
-            }
-          }
-        },
-        {
-          "if": {
-            "required": ["mode"],
-            "properties": {
-              "mode": {
-                "const": "url"
-              }
-            }
-          },
-          "then": {
-            "required": ["url", "check", "outputParameters"],
-            "not": {
-              "required": ["fields"]
-            }
-          },
-          "else": {
-            "required": ["fields"],
-            "not": {
-              "anyOf": [
-                {
-                  "required": ["url"]
-                },
-                {
-                  "required": ["check"]
-                },
-                {
-                  "required": ["outputParameters"]
-                }
-              ]
             }
           }
         }
