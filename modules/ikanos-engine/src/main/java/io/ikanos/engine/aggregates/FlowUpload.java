@@ -13,13 +13,16 @@
  */
 package io.ikanos.engine.aggregates;
 
-import java.net.URI;
+import java.io.IOException;
+import java.io.InputStream;
+import java.io.OutputStream;
+import java.net.HttpURLConnection;
 import java.net.InetAddress;
+import java.net.Proxy;
+import java.net.Socket;
+import java.net.URI;
 import java.net.URISyntaxException;
 import java.net.UnknownHostException;
-import java.net.http.HttpClient;
-import java.net.http.HttpRequest;
-import java.net.http.HttpResponse;
 import java.security.SecureRandom;
 import java.time.Duration;
 import java.time.Instant;
@@ -32,6 +35,8 @@ import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
 import java.util.function.Predicate;
+import javax.net.ssl.HttpsURLConnection;
+import javax.net.ssl.SSLSocketFactory;
 import org.restlet.Context;
 import io.ikanos.engine.consumes.ConsumedResult;
 import io.ikanos.engine.exposes.CallerClaims;
@@ -78,6 +83,8 @@ public final class FlowUpload {
 
     private static final SecureRandom RANDOM = new SecureRandom();
     private static final Duration TRANSFER_TIMEOUT = Duration.ofMinutes(2);
+    private static final Duration CONNECT_TIMEOUT = Duration.ofSeconds(30);
+    private static final int MAX_ANSWER_BYTES = 8192;
 
     /** Taken off {@link #UPLOAD_EXPIRES_IN}, for clock skew and the time the presign takes. */
     static final Duration EXPIRY_MARGIN = Duration.ofSeconds(30);
@@ -96,7 +103,6 @@ public final class FlowUpload {
     private final String namespace;
     private final String flowRef;
     private final SemanticsSpec semantics;
-    private volatile HttpClient http;
     private volatile Predicate<URI> transferAllowed = uri -> false;
 
     /** How many leading bytes the peek call reads to check a file's type. */
@@ -292,19 +298,125 @@ public final class FlowUpload {
         return stored;
     }
 
-    /** Sends {@code bytes} to {@code target} with {@code PUT}, as a client would. */
+    /**
+     * Sends {@code bytes} to {@code target} with {@code PUT}, as a client would. Unless an
+     * operator allowlist names the target, the address the connection actually reaches is checked
+     * ({@link #checkConnected}), not only the one a lookup returned before: a hostile upstream
+     * chooses the hostname, so it could answer that lookup with a public address and the
+     * connection's own lookup with a loopback or link-local one.
+     */
     void transfer(String input, Target target, byte[] bytes) throws Exception {
-        checkTransferAddress(input, URI.create(target.url()));
-        HttpRequest.Builder request = HttpRequest.newBuilder(URI.create(target.url()))
-                .timeout(TRANSFER_TIMEOUT)
-                .PUT(HttpRequest.BodyPublishers.ofByteArray(bytes));
-        target.headers().forEach(request::header);
-        HttpResponse<Void> response =
-                client().send(request.build(), HttpResponse.BodyHandlers.discarding());
-        if (response.statusCode() < 200 || response.statusCode() > 299) {
-            Context.getCurrentLogger().warning("Upload of a file of flow '" + flowRef
-                    + "' was answered with status " + response.statusCode());
-            throw refused(input, "could not be stored");
+        URI uri = URI.create(target.url());
+        checkTransferAddress(input, uri);
+        // Never a proxy: the target is reached directly, as it was checked
+        HttpURLConnection connection =
+                (HttpURLConnection) uri.toURL().openConnection(Proxy.NO_PROXY);
+        try {
+            if (connection instanceof HttpsURLConnection https && !transferAllowed.test(uri)) {
+                https.setSSLSocketFactory(new ReachableOnly(
+                        (SSLSocketFactory) SSLSocketFactory.getDefault()));
+            }
+            // Redirects are not followed, as the draft asks of a client
+            connection.setInstanceFollowRedirects(false);
+            connection.setConnectTimeout((int) CONNECT_TIMEOUT.toMillis());
+            connection.setReadTimeout((int) TRANSFER_TIMEOUT.toMillis());
+            connection.setRequestMethod("PUT");
+            connection.setDoOutput(true);
+            connection.setFixedLengthStreamingMode(bytes.length);
+            target.headers().forEach(connection::setRequestProperty);
+            try (OutputStream body = connection.getOutputStream()) {
+                body.write(bytes);
+            }
+            int status = connection.getResponseCode();
+            try (InputStream answer = status < 400 ? connection.getInputStream()
+                    : connection.getErrorStream()) {
+                if (answer != null) {
+                    answer.readNBytes(MAX_ANSWER_BYTES);
+                }
+            }
+            if (status < 200 || status > 299) {
+                Context.getCurrentLogger().warning("Upload of a file of flow '" + flowRef
+                        + "' was answered with status " + status);
+                throw refused(input, "could not be stored");
+            }
+        } finally {
+            connection.disconnect();
+        }
+    }
+
+    /**
+     * Refuses a connection to an address that is not globally reachable, once it is made and
+     * before anything is sent over it.
+     *
+     * @param connected the socket the transfer connected
+     * @throws IOException when its peer is not globally reachable
+     */
+    static void checkConnected(Socket connected) throws IOException {
+        InetAddress peer = connected.getInetAddress();
+        if (peer == null || !isGloballyReachable(peer)) {
+            connected.close();
+            throw new IOException("the upload target resolved to an address that is not "
+                    + "globally reachable");
+        }
+    }
+
+    /**
+     * A TLS socket factory that checks the address the connection actually reached, once the
+     * TCP connection is made and before the handshake sends anything over it, so the check
+     * covers the very lookup the connection used, and the hostname still serves for SNI and for
+     * the certificate check.
+     */
+    static final class ReachableOnly extends SSLSocketFactory {
+        private final SSLSocketFactory delegate;
+
+        ReachableOnly(SSLSocketFactory delegate) {
+            this.delegate = delegate;
+        }
+
+        @Override
+        public Socket createSocket(Socket connected, String host, int port, boolean autoClose)
+                throws IOException {
+            checkConnected(connected);
+            return delegate.createSocket(connected, host, port, autoClose);
+        }
+
+        @Override
+        public String[] getDefaultCipherSuites() {
+            return delegate.getDefaultCipherSuites();
+        }
+
+        @Override
+        public String[] getSupportedCipherSuites() {
+            return delegate.getSupportedCipherSuites();
+        }
+
+        // The connection layer wraps a socket it connected itself; any other way to create one
+        // would skip the check
+        @Override
+        public Socket createSocket() throws IOException {
+            throw new IOException("only a connected socket may be wrapped");
+        }
+
+        @Override
+        public Socket createSocket(String host, int port) throws IOException {
+            throw new IOException("only a connected socket may be wrapped");
+        }
+
+        @Override
+        public Socket createSocket(String host, int port, InetAddress local, int localPort)
+                throws IOException {
+            throw new IOException("only a connected socket may be wrapped");
+        }
+
+        @Override
+        public Socket createSocket(InetAddress host, int port) throws IOException {
+            throw new IOException("only a connected socket may be wrapped");
+        }
+
+        @Override
+        public Socket createSocket(InetAddress address, int port, InetAddress local,
+                int localPort) throws IOException {
+            throw new IOException("only a connected socket may be wrapped");
         }
     }
 
@@ -367,21 +479,6 @@ public final class FlowUpload {
         boolean nat64 = first == 0x00 && second == 0x64 && (b[2] & 0xFF) == 0xFF
                 && (b[3] & 0xFF) == 0x9B;
         return !(uniqueLocal || documentation || nat64);
-    }
-
-    private HttpClient client() {
-        HttpClient client = http;
-        if (client == null) {
-            synchronized (this) {
-                if (http == null) {
-                    // Redirects are not followed, as the draft asks of a client
-                    http = HttpClient.newBuilder().followRedirects(HttpClient.Redirect.NEVER)
-                            .connectTimeout(Duration.ofSeconds(30)).build();
-                }
-                client = http;
-            }
-        }
-        return client;
     }
 
     /** Runs a presign or verify call for one file. */
