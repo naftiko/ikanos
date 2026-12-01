@@ -385,6 +385,100 @@ class RestletMcpServerIntegrationTest {
         }
     }
 
+    /**
+     * Restlet resolves a URI against the templates registered at startup, then the handler
+     * re-matches it: the two matchers must agree, or the read is Restlet's not-found where the
+     * default server serves it. The upstream of the fixture is not running, so the answer is the
+     * same upstream failure code on both servers, and never a not-found.
+     */
+    @Test
+    void resourcesReadShouldMatchTheDefaultServerForATemplatedResource() throws Exception {
+        McpServerAdapter onRestlet = start(RESOURCES, true);
+        McpServerAdapter onDefault = start(RESOURCES, false);
+        try {
+            String uri = "data://users/42/profile";
+            ObjectNode params = JSON.createObjectNode().put("uri", uri);
+
+            JsonNode result = result(onRestlet, "resources/read", params.deepCopy(), uri);
+
+            assertFalse(result.toString().toLowerCase().contains("not found"),
+                    "the template was not matched: " + result);
+            // Each failure carries its own reference: the code is what both servers share
+            assertEquals(result(onDefault, "resources/read", params, uri).path("code"),
+                    result.path("code"));
+        } finally {
+            onRestlet.stop();
+            onDefault.stop();
+        }
+    }
+
+    @Test
+    void resourcesReadShouldMatchTheDefaultServerForAnUnknownUri() throws Exception {
+        McpServerAdapter onRestlet = start(RESOURCES, true);
+        McpServerAdapter onDefault = start(RESOURCES, false);
+        try {
+            String uri = "data://nothing/here";
+            ObjectNode params = JSON.createObjectNode().put("uri", uri);
+
+            JsonNode result = result(onRestlet, "resources/read", params.deepCopy(), uri);
+
+            assertTrue(result.has("code"), "an error was expected: " + result);
+            assertEquals(result(onDefault, "resources/read", params, uri).path("code"),
+                    result.path("code"));
+        } finally {
+            onRestlet.stop();
+            onDefault.stop();
+        }
+    }
+
+    @Test
+    void promptsGetShouldMatchTheDefaultServerForAnUnknownPrompt() throws Exception {
+        McpServerAdapter onRestlet = start(RESOURCES, true);
+        McpServerAdapter onDefault = start(RESOURCES, false);
+        try {
+            ObjectNode params = JSON.createObjectNode().put("name", "no-such-prompt");
+
+            JsonNode result = result(onRestlet, "prompts/get", params.deepCopy(),
+                    "no-such-prompt");
+
+            assertTrue(result.has("code"), "an error was expected: " + result);
+            assertEquals(result(onDefault, "prompts/get", params, "no-such-prompt").path("code"),
+                    result.path("code"));
+        } finally {
+            onRestlet.stop();
+            onDefault.stop();
+        }
+    }
+
+    /**
+     * An app-only tool is listed only to a client that declares the MCP Apps extension, on both
+     * servers: a client that renders no views would show it to its model.
+     */
+    @Test
+    void toolsListShouldKeepAnAppOnlyToolFromAClientThatRendersNoViews() throws Exception {
+        McpServerAdapter onRestlet = startText(views(), true);
+        McpServerAdapter onDefault = startText(views(), false);
+        try {
+            ObjectNode viewClient = JSON.createObjectNode();
+            viewClient.putObject("_meta").putObject("io.modelcontextprotocol/clientCapabilities")
+                    .putObject("extensions").putObject("io.modelcontextprotocol/ui")
+                    .putArray("mimeTypes").add("text/html;profile=mcp-app");
+
+            JsonNode plain = tools(onRestlet);
+            JsonNode withViews = send(onRestlet, "tools/list", viewClient.deepCopy(), null)
+                    .path("result").path("tools");
+
+            assertEquals(tools(onDefault), plain);
+            assertEquals(send(onDefault, "tools/list", viewClient, null).path("result")
+                    .path("tools"), withViews);
+            assertEquals(withViews.size() - 1, plain.size(),
+                    "the app-only tool is kept from a client that renders no views: " + plain);
+        } finally {
+            onRestlet.stop();
+            onDefault.stop();
+        }
+    }
+
     @Test
     void serverDiscoverShouldAdvertiseTheAppsExtensionForAToolWithAView() throws Exception {
         McpServerAdapter onRestlet = startText(views(), true);
@@ -465,7 +559,13 @@ class RestletMcpServerIntegrationTest {
 
     private static JsonNode send(McpServerAdapter adapter, String query, String method,
             ObjectNode params, String name) throws Exception {
-        params.set("_meta", clientMeta());
+        // A test may set its own clientCapabilities
+        ObjectNode meta = params.has("_meta") ? (ObjectNode) params.get("_meta")
+                : params.putObject("_meta");
+        meta.put("io.modelcontextprotocol/protocolVersion", VERSION);
+        if (!meta.has("io.modelcontextprotocol/clientCapabilities")) {
+            meta.putObject("io.modelcontextprotocol/clientCapabilities");
+        }
         return JSON.readTree(post(adapter, query, method, params, name,
                 "application/json, text/event-stream").body());
     }
