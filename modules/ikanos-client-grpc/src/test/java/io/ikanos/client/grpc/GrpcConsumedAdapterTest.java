@@ -582,17 +582,21 @@ class GrpcConsumedAdapterTest {
         assertTrue(e.getMessage().contains("tunnel"), e.getMessage());
     }
 
-    @Test
-    void httpsCallShouldRunOverTlsAndCarryACredential(@org.junit.jupiter.api.io.TempDir Path tmp)
-            throws Exception {
-        Path store = tmp.resolve("server.p12");
+    /** A self-signed PKCS12 keystore for a server, valid for the given subject alternative names. */
+    private static Path selfSignedStore(Path dir, String san) throws Exception {
+        Path store = dir.resolve("server.p12");
         Process keytool = new ProcessBuilder(
                 Path.of(System.getProperty("java.home"), "bin", "keytool").toString(),
                 "-genkeypair", "-alias", "server", "-keyalg", "RSA", "-keysize", "2048",
-                "-dname", "CN=localhost", "-ext", "san=dns:localhost,ip:127.0.0.1",
+                "-dname", "CN=test", "-ext", "san=" + san,
                 "-validity", "2", "-storetype", "PKCS12", "-keystore", store.toString(),
                 "-storepass", "changeit").redirectErrorStream(true).start();
         assertEquals(0, keytool.waitFor(), new String(keytool.getInputStream().readAllBytes()));
+        return store;
+    }
+
+    /** Starts the orders fixture over TLS with the key of a keystore. */
+    private static int startTls(OrdersFixture fixture, Path store) throws Exception {
         java.security.KeyStore keys = java.security.KeyStore.getInstance("PKCS12");
         try (java.io.InputStream in = java.nio.file.Files.newInputStream(store)) {
             keys.load(in, "changeit".toCharArray());
@@ -600,17 +604,14 @@ class GrpcConsumedAdapterTest {
         javax.net.ssl.KeyManagerFactory kmf = javax.net.ssl.KeyManagerFactory
                 .getInstance(javax.net.ssl.KeyManagerFactory.getDefaultAlgorithm());
         kmf.init(keys, "changeit".toCharArray());
-        OrdersFixture tlsFixture = new OrdersFixture();
-        int tlsPort = tlsFixture.start(io.grpc.netty.shaded.io.grpc.netty.GrpcSslContexts
+        return fixture.start(io.grpc.netty.shaded.io.grpc.netty.GrpcSslContexts
                 .configure(io.grpc.netty.shaded.io.netty.handler.ssl.SslContextBuilder
                         .forServer(kmf)).build());
-        GrpcClientSpec spec = spec("https://localhost:" + tlsPort, PROCEDURES, """
-                authentication:
-                  type: bearer
-                  token: secret-token
-                """);
-        // The test certificate is self-signed: trust it on this adapter's client only
-        GrpcConsumedAdapter adapter = new GrpcConsumedAdapter(null, spec, Map.of()) {
+    }
+
+    /** An adapter that trusts the self-signed certificate of a keystore, and no other. */
+    private static GrpcConsumedAdapter trustingAdapter(GrpcClientSpec spec, Path store) {
+        return new GrpcConsumedAdapter(null, spec, Map.of()) {
             @Override
             protected org.restlet.Client createClient(org.restlet.Context context,
                     java.util.List<org.restlet.data.Protocol> protocols) {
@@ -620,6 +621,21 @@ class GrpcConsumedAdapterTest {
                 return super.createClient(context, protocols);
             }
         };
+    }
+
+    @Test
+    void httpsCallShouldRunOverTlsAndCarryACredential(@org.junit.jupiter.api.io.TempDir Path tmp)
+            throws Exception {
+        Path store = selfSignedStore(tmp, "dns:localhost,ip:127.0.0.1");
+        OrdersFixture tlsFixture = new OrdersFixture();
+        int tlsPort = startTls(tlsFixture, store);
+        GrpcClientSpec spec = spec("https://localhost:" + tlsPort, PROCEDURES, """
+                authentication:
+                  type: bearer
+                  token: secret-token
+                """);
+        // The test certificate is self-signed: trust it on this adapter's client only
+        GrpcConsumedAdapter adapter = trustingAdapter(spec, store);
         adapter.start();
         try {
             ConsumedResult result = call(adapter, "get-order", Map.of("order-id", "headers"));
@@ -629,6 +645,32 @@ class GrpcConsumedAdapterTest {
                     .startsWith("authorization=Bearer secret-token;"),
                     "the credential crosses the TLS channel");
             assertEquals("localhost:" + tlsPort, tlsFixture.lastAuthority.get());
+        } finally {
+            adapter.stop();
+            tlsFixture.stop();
+        }
+    }
+
+    @Test
+    void httpsCallShouldFailWhenTheCertificateIsNotIssuedForTheHost(
+            @org.junit.jupiter.api.io.TempDir Path tmp) throws Exception {
+        // Trusted, but issued for another name than the one the endpoint uses: only host name
+        // verification can tell, so this fails if the adapter stops verifying it
+        Path store = selfSignedStore(tmp, "dns:other.invalid");
+        OrdersFixture tlsFixture = new OrdersFixture();
+        int tlsPort = startTls(tlsFixture, store);
+        GrpcClientSpec spec = spec("https://localhost:" + tlsPort, PROCEDURES, """
+                authentication:
+                  type: bearer
+                  token: secret-token
+                """);
+        GrpcConsumedAdapter adapter = trustingAdapter(spec, store);
+        adapter.start();
+        try {
+            ConsumedResult result = call(adapter, "get-order", Map.of("order-id", "headers"));
+
+            assertEquals(0, result.status(), String.valueOf(result.reason()));
+            assertNull(tlsFixture.lastAuthority.get(), "no call reached the server");
         } finally {
             adapter.stop();
             tlsFixture.stop();

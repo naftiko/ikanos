@@ -774,6 +774,44 @@ public class IkanosPolychroRulesetTest {
     }
 
     // ────────────────────────────────────────────────────────────────
+    // Consumed gRPC rules (consumes type: grpc)
+    // ────────────────────────────────────────────────────────────────
+
+    @Test
+    public void grpcHttpsThroughTunnelRuleShouldFireOnTheTunneledHttpsEndpointOnly() {
+        LintResult result = lintFixture("rules/polychro-grpc-consumes-violations.yaml");
+        assertTrue(result.exitCode() != 0,
+            "Expected consumed gRPC violations to fail linting.\n" + result.output());
+        assertEquals(1, countFindings(result, "ikanos-grpc-https-through-tunnel"),
+            "Expected ikanos-grpc-https-through-tunnel on the one https endpoint with a tunnel.\n"
+                + result.output());
+    }
+
+    @Test
+    public void grpcCredentialPlaintextRuleShouldFireForEachCredentialToARemotePlainHost() {
+        LintResult result = lintFixture("rules/polychro-grpc-consumes-violations.yaml");
+        // authentication, a static Authorization header, a header from a binding, and the
+        // userinfo bypass whose real host is evil.com.
+        assertEquals(4, countFindings(result, "ikanos-grpc-credential-plaintext"),
+            "Expected ikanos-grpc-credential-plaintext on the four credentials.\n"
+                + result.output());
+    }
+
+    @Test
+    public void grpcEndpointRulesShouldNotFireForHttpsLoopbackTunnelOrBindingEndpoints() {
+        LintResult result = lintFixtureAtSeverity("rules/polychro-grpc-consumes-compliant.yaml",
+            "info");
+        assertEquals(0, countFindings(result, "ikanos-grpc-https-through-tunnel"),
+            "Expected no https-through-tunnel finding.\n" + result.output());
+        assertEquals(0, countFindings(result, "ikanos-grpc-credential-plaintext"),
+            "Expected no plaintext-credential finding.\n" + result.output());
+    }
+
+    private static long countFindings(LintResult result, String ruleId) {
+        return result.output().lines().filter(line -> line.contains(ruleId)).count();
+    }
+
+    // ────────────────────────────────────────────────────────────────
     // Consumed MCP rules (consumes type: mcp)
     // ────────────────────────────────────────────────────────────────
 

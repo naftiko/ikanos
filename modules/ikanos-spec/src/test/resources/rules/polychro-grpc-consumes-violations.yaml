@@ -1,0 +1,113 @@
+# Polychro fixture - consumed gRPC rules MUST FIRE:
+#   - ikanos-grpc-https-through-tunnel, once: an https:// endpoint with a tunnel
+#   - ikanos-grpc-credential-plaintext, four times: a credential over plaintext http:// to a
+#     remote host, as authentication, as a static Authorization header, as a header whose value
+#     comes from a binding, and behind a userinfo bypass whose real host is evil.com
+ikanos: "1.0.0-beta11"
+info:
+  display: "Consumed gRPC rules - violations"
+  description: "Fixture that violates each consumed gRPC Polychro rule."
+capability:
+  consumes:
+    - type: grpc
+      namespace: https-tunnel
+      description: "Order service."
+      endpoint: https://orders.internal:443
+      descriptorSet: ./contracts/orders.binpb
+      service: io.example.orders.v1.OrderService
+      tunnel:
+        type: ziti
+        service: orders-api
+        identity: "./identity.json"
+        fallback: fail
+      procedures:
+        get-order:
+          description: "One order."
+          rpc: GetOrder
+          inputParameters:
+            order-id: { type: string, required: true, description: "Order id." }
+          outputParameters:
+            status: { type: string, value: "$.status" }
+    - type: grpc
+      namespace: plain-auth
+      description: "Order service."
+      endpoint: http://orders.example.com:50051
+      descriptorSet: ./contracts/orders.binpb
+      service: io.example.orders.v1.OrderService
+      authentication:
+        type: bearer
+        token: "{{TOKEN}}"
+      procedures:
+        get-order:
+          description: "One order."
+          rpc: GetOrder
+          inputParameters:
+            order-id: { type: string, required: true, description: "Order id." }
+          outputParameters:
+            status: { type: string, value: "$.status" }
+    - type: grpc
+      namespace: plain-header
+      description: "Order service."
+      endpoint: http://orders.example.com:50051
+      descriptorSet: ./contracts/orders.binpb
+      service: io.example.orders.v1.OrderService
+      inputParameters:
+        Authorization:
+          in: header
+          value: "Bearer abc"
+      procedures:
+        get-order:
+          description: "One order."
+          rpc: GetOrder
+          inputParameters:
+            order-id: { type: string, required: true, description: "Order id." }
+          outputParameters:
+            status: { type: string, value: "$.status" }
+    - type: grpc
+      namespace: plain-binding
+      description: "Order service."
+      endpoint: http://orders.example.com:50051
+      descriptorSet: ./contracts/orders.binpb
+      service: io.example.orders.v1.OrderService
+      inputParameters:
+        X-Api-Key:
+          in: header
+          value: "{{API_KEY}}"
+      procedures:
+        get-order:
+          description: "One order."
+          rpc: GetOrder
+          inputParameters:
+            order-id: { type: string, required: true, description: "Order id." }
+          outputParameters:
+            status: { type: string, value: "$.status" }
+    - type: grpc
+      namespace: plain-userinfo
+      description: "Order service."
+      endpoint: http://localhost:x@evil.com:50051
+      descriptorSet: ./contracts/orders.binpb
+      service: io.example.orders.v1.OrderService
+      authentication:
+        type: bearer
+        token: "{{TOKEN}}"
+      procedures:
+        get-order:
+          description: "One order."
+          rpc: GetOrder
+          inputParameters:
+            order-id: { type: string, required: true, description: "Order id." }
+          outputParameters:
+            status: { type: string, value: "$.status" }
+  exposes:
+    - type: mcp
+      namespace: orders-mcp
+      port: 3001
+      tools:
+        get-order:
+          description: "One order."
+          hints: { readOnly: true }
+          call: plain-auth.get-order
+          inputParameters:
+            order-id: { type: string, required: true, description: "Order id." }
+          with:
+            order-id: "{{order-id}}"
