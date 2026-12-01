@@ -326,6 +326,11 @@ public final class McpRequestState {
                 out.append(',');
             });
             out.append(']');
+        } else if (node.isNumber() && node.isFloatingPointNumber()
+                && !Double.isFinite(node.doubleValue())) {
+            // 1e400 reads as an infinite double, which has no BigDecimal: write its text, which
+            // no finite number shares
+            out.append("n:").append(node.doubleValue());
         } else if (node.isNumber()) {
             // JSON Schema instance equality: 1, 1.0 and 1e0 are one number, so they hash alike
             java.math.BigDecimal number = node.decimalValue();

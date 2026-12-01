@@ -48,6 +48,21 @@ public class McpRequestStateTest {
     }
 
     @Test
+    void digestShouldHandleANumberBeyondTheDoubleRange() throws Exception {
+        // 1e400 reads as an infinite double, which has no BigDecimal: it must not throw, and the
+        // digest must not change between calls (a durable execution resumes by it)
+        String first = McpRequestState.digest("tools/call", "scan",
+                JSON.readTree("{\"size\": 1e400}"));
+
+        assertEquals(first, McpRequestState.digest("tools/call", "scan",
+                JSON.readTree("{\"size\": 1e400}")));
+        assertNotEquals(first, McpRequestState.digest("tools/call", "scan",
+                JSON.readTree("{\"size\": -1e400}")));
+        assertNotEquals(first, McpRequestState.digest("tools/call", "scan",
+                JSON.readTree("{\"size\": \"Infinity\"}")));
+    }
+
+    @Test
     void digestShouldNotDependOnTheSpellingOfANumber() throws Exception {
         String integer = McpRequestState.digest("tools/call", "scan",
                 JSON.readTree("{\"size\": 41204133, \"ratio\": 2.50, \"n\": 100}"));
