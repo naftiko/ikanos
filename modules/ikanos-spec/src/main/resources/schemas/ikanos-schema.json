@@ -5243,7 +5243,7 @@
         "endpoint": {
           "type": "string",
           "pattern": "^(https?://[^/]+/?|\\{\\{[A-Za-z0-9_.-]+\\}\\})$",
-          "description": "Authority of the upstream, `http://host:port` (HTTP/2 without TLS). `https://` is reserved: TLS is not supported yet. Placeholders are resolved once at load time from `binds`."
+          "description": "Authority of the upstream: `https://host:port` (HTTP/2 over TLS, JVM trust settings, host name verified) or `http://host:port` (HTTP/2 without TLS). An `https://` endpoint cannot be reached through a `tunnel` yet. Placeholders are resolved once at load time from `binds`."
         },
         "descriptorSet": {
           "type": "string",
@@ -5288,7 +5288,7 @@
               }
             ]
           },
-          "description": "Credential sent as gRPC metadata on every call: `basic`, `bearer`, or `apikey` in a header. Refused over a plaintext endpoint unless it is a loopback address or a `tunnel` is set; so is a static `Authorization`, `Proxy-Authorization` or `Cookie` header input, and a static header input whose value comes from a binding."
+          "description": "Credential sent as gRPC metadata on every call: `basic`, `bearer`, or `apikey` in a header. Refused over a plaintext `http://` endpoint unless it is a loopback address or a `tunnel` is set; so is a static `Authorization`, `Proxy-Authorization` or `Cookie` header input, and a static header input whose value comes from a binding."
         },
         "tunnel": {
           "$ref": "#/$defs/TunnelConfig",
@@ -5302,7 +5302,7 @@
           "additionalProperties": {
             "$ref": "#/$defs/ConsumedHeaderParameter"
           },
-          "description": "Static headers sent on every call, keyed by header name. Over a plaintext endpoint, an `Authorization`, `Proxy-Authorization` or `Cookie` header, or a header whose value comes from a binding, is refused unless the endpoint is a loopback address or a `tunnel` is set; any other header with a literal value is accepted."
+          "description": "Static headers sent on every call, keyed by header name. Over a plaintext `http://` endpoint, an `Authorization`, `Proxy-Authorization` or `Cookie` header, or a header whose value comes from a binding, is refused unless the endpoint is a loopback address or a `tunnel` is set; any other header with a literal value is accepted."
         },
         "procedures": {
           "type": "object",

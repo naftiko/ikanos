@@ -92,12 +92,12 @@ import io.ikanos.spec.util.IkanosMappers;
  * the call with {@code timeoutMs} as its deadline, and prints the response message in the proto3
  * JSON mapping, fields without presence included, as the result document.</p>
  *
- * <p>This adapter runs Restlet's gRPC client in plaintext (HTTP/2 prior knowledge), as Restlet
- * 3.0.0-m3's {@code setPlaintext(true)}; the client's TLS mode is not wired here yet: an
- * {@code https://} endpoint is refused, and so is a credential sent in clear to a host that is
- * neither a loopback address nor reached through a {@code tunnel}. A tunneled endpoint's host
+ * <p>An {@code https://} endpoint runs Restlet's gRPC client over TLS (ALPN HTTP/2), with the
+ * JVM's trust settings and the host name verified against the certificate. An {@code http://}
+ * endpoint runs it in plaintext (HTTP/2 prior knowledge): a credential is then refused unless the
+ * host is a loopback address or reached through a {@code tunnel}. A tunneled endpoint's host
  * name is never resolved: grpc-java is given a placeholder address, and each request is routed on
- * the host name, so through the tunnel.</p>
+ * the host name, so through the tunnel; an {@code https://} endpoint through a tunnel is refused.</p>
  */
 public class GrpcConsumedAdapter extends ContractClientAdapter {
 
@@ -147,6 +147,7 @@ public class GrpcConsumedAdapter extends ContractClientAdapter {
     private final String endpoint;
     private final String host;
     private final int port;
+    private final boolean secure;
     private final ServiceDescriptor service;
     private final Map<String, Procedure> procedures;
     private final JsonFormat.Printer printer;
@@ -161,11 +162,16 @@ public class GrpcConsumedAdapter extends ContractClientAdapter {
         URI uri = parseEndpoint(this.endpoint);
         this.host = uri.getHost();
         this.port = uri.getPort();
+        this.secure = "https".equalsIgnoreCase(uri.getScheme());
+        if (secure && tunnel() != null) {
+            throw new IllegalArgumentException(where() + " endpoint uses https through a tunnel,"
+                    + " which is not supported yet: use http:// through the tunnel");
+        }
         String credential = credentialSent(spec);
-        if (credential != null && !isLoopback(host) && tunnel() == null) {
+        if (credential != null && !secure && !isLoopback(host) && tunnel() == null) {
             throw new IllegalArgumentException(where() + " sends " + credential
                     + " over plaintext HTTP/2 to '" + host + "': reach it on a loopback address"
-                    + " or through a tunnel, since this adapter does not support TLS yet");
+                    + " or through a tunnel, or use an https:// endpoint");
         }
         if (spec.getAuthentication() != null) {
             credentialHeaders();
@@ -221,14 +227,10 @@ public class GrpcConsumedAdapter extends ContractClientAdapter {
         } catch (IllegalArgumentException e) {
             throw new IllegalArgumentException(where() + " endpoint is not a valid URI", e);
         }
-        if ("https".equalsIgnoreCase(uri.getScheme())) {
-            throw new IllegalArgumentException(where() + " endpoint uses https, but this"
-                    + " adapter is plaintext only (HTTP/2 prior knowledge) for now: use"
-                    + " http:// on a loopback address, inside a mesh, or through a tunnel");
-        }
-        if (!"http".equalsIgnoreCase(uri.getScheme()) || uri.getHost() == null
-                || uri.getPort() < 0) {
-            throw new IllegalArgumentException(where() + " endpoint must be http://host:port");
+        if (!"http".equalsIgnoreCase(uri.getScheme()) && !"https".equalsIgnoreCase(uri.getScheme())
+                || uri.getHost() == null || uri.getPort() < 0) {
+            throw new IllegalArgumentException(where()
+                    + " endpoint must be http://host:port or https://host:port");
         }
         if (uri.getRawPath() != null && !uri.getRawPath().isEmpty()
                 && !"/".equals(uri.getRawPath()) || uri.getRawQuery() != null) {
@@ -451,7 +453,7 @@ public class GrpcConsumedAdapter extends ContractClientAdapter {
         // ext.grpc requires HTTP/2 with prior knowledge, and redirects left to grpc-java
         context.getParameters().set("httpClientTransportMode", "HTTP2");
         context.getParameters().set("followRedirects", "false");
-        Client created = newRestletClient(endpoint, context, List.of(Protocol.HTTP));
+        Client created = newRestletClient(endpoint, context, List.of(secure ? Protocol.HTTPS : Protocol.HTTP));
         GrpcClientAdapter adapter;
         try {
             created.start();
@@ -474,7 +476,7 @@ public class GrpcConsumedAdapter extends ContractClientAdapter {
         GrpcClientAdapter adapter = new GrpcClientAdapter();
         adapter.setClient(client);
         adapter.setTarget(channelTarget());
-        adapter.setPlaintext(true);
+        adapter.setPlaintext(!secure);
         adapter.setMaxCallDuration(Duration.ofMillis(maxTimeoutMillis()));
         // ext.grpc's defaults, set here so that they match the ConsumesGrpc description: a
         // larger message, or a call beyond the limit, fails with RESOURCE_EXHAUSTED (429)

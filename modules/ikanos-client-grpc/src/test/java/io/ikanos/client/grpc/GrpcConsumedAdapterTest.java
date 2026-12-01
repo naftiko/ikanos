@@ -559,12 +559,80 @@ class GrpcConsumedAdapterTest {
     }
 
     @Test
-    void constructorShouldRefuseAnHttpsEndpoint() throws Exception {
-        IllegalArgumentException e = assertThrows(IllegalArgumentException.class,
-                () -> new GrpcConsumedAdapter(null, spec("https://localhost:" + port, PROCEDURES,
-                        ""), Map.of()));
+    void constructorShouldAcceptACredentialOverHttpsToARemoteHost() throws Exception {
+        GrpcConsumedAdapter adapter = new GrpcConsumedAdapter(null, spec(
+                "https://orders.example.com:443", PROCEDURES, """
+                        authentication:
+                          type: bearer
+                          token: secret-token
+                        """), Map.of());
 
-        assertTrue(e.getMessage().contains("plaintext"), e.getMessage());
+        assertTrue(adapter.channelTarget().startsWith("dns:///orders.example.com:"),
+                adapter.channelTarget());
+    }
+
+    @Test
+    void constructorShouldRefuseAnHttpsEndpointThroughATunnel() throws Exception {
+        GrpcClientSpec spec = spec("https://orders.tunnel.invalid:50051", PROCEDURES, "");
+        spec.setTunnel(new ZitiTunnelConfigSpec("orders", "/etc/ziti/app.json"));
+
+        IllegalArgumentException e = assertThrows(IllegalArgumentException.class,
+                () -> new GrpcConsumedAdapter(null, spec, Map.of("ziti", new LoopbackTunnel())));
+
+        assertTrue(e.getMessage().contains("tunnel"), e.getMessage());
+    }
+
+    @Test
+    void httpsCallShouldRunOverTlsAndCarryACredential(@org.junit.jupiter.api.io.TempDir Path tmp)
+            throws Exception {
+        Path store = tmp.resolve("server.p12");
+        Process keytool = new ProcessBuilder(
+                Path.of(System.getProperty("java.home"), "bin", "keytool").toString(),
+                "-genkeypair", "-alias", "server", "-keyalg", "RSA", "-keysize", "2048",
+                "-dname", "CN=localhost", "-ext", "san=dns:localhost,ip:127.0.0.1",
+                "-validity", "2", "-storetype", "PKCS12", "-keystore", store.toString(),
+                "-storepass", "changeit").redirectErrorStream(true).start();
+        assertEquals(0, keytool.waitFor(), new String(keytool.getInputStream().readAllBytes()));
+        java.security.KeyStore keys = java.security.KeyStore.getInstance("PKCS12");
+        try (java.io.InputStream in = java.nio.file.Files.newInputStream(store)) {
+            keys.load(in, "changeit".toCharArray());
+        }
+        javax.net.ssl.KeyManagerFactory kmf = javax.net.ssl.KeyManagerFactory
+                .getInstance(javax.net.ssl.KeyManagerFactory.getDefaultAlgorithm());
+        kmf.init(keys, "changeit".toCharArray());
+        OrdersFixture tlsFixture = new OrdersFixture();
+        int tlsPort = tlsFixture.start(io.grpc.netty.shaded.io.grpc.netty.GrpcSslContexts
+                .configure(io.grpc.netty.shaded.io.netty.handler.ssl.SslContextBuilder
+                        .forServer(kmf)).build());
+        GrpcClientSpec spec = spec("https://localhost:" + tlsPort, PROCEDURES, """
+                authentication:
+                  type: bearer
+                  token: secret-token
+                """);
+        // The test certificate is self-signed: trust it on this adapter's client only
+        GrpcConsumedAdapter adapter = new GrpcConsumedAdapter(null, spec, Map.of()) {
+            @Override
+            protected org.restlet.Client createClient(org.restlet.Context context,
+                    java.util.List<org.restlet.data.Protocol> protocols) {
+                context.getParameters().set("truststorePath", store.toString());
+                context.getParameters().set("truststorePassword", "changeit");
+                context.getParameters().set("trustStoreType", "PKCS12");
+                return super.createClient(context, protocols);
+            }
+        };
+        adapter.start();
+        try {
+            ConsumedResult result = call(adapter, "get-order", Map.of("order-id", "headers"));
+
+            assertEquals(200, result.status(), String.valueOf(result.reason()));
+            assertTrue(result.document().get("status").asString()
+                    .startsWith("authorization=Bearer secret-token;"),
+                    "the credential crosses the TLS channel");
+            assertEquals("localhost:" + tlsPort, tlsFixture.lastAuthority.get());
+        } finally {
+            adapter.stop();
+            tlsFixture.stop();
+        }
     }
 
     @Test
