@@ -657,9 +657,9 @@ class StepMappingSetsExpanderTest {
     @Test
     void expandAllShouldRefuseAMappingSetPathNestedDeeperThanASchemaAndNotExpandIt()
             throws Exception {
-        // One path of 25,000 segments (50,000 characters), listed by a steps-mode entry: it would
+        // One path of 501 segments (1,001 characters), listed by a steps-mode entry: it would
         // cost the square of its depth, so the set is reported where it is declared and not used
-        String deep = "a.".repeat(24_999) + "a";
+        String deep = "a.".repeat(500) + "a";
         IkanosSpec spec = mcp("""
                 definitions:
                   mappingSets:
