@@ -146,8 +146,14 @@ function scan(exposes, basePath, info, check, results) {
   });
 }
 
-/** Whether an address binds loopback only (localhost, 127.x.x.x, ::1); none counts as not. */
+/**
+ * Whether an address binds loopback only (localhost, 127.x.x.x, ::1). An adapter without an
+ * address binds localhost, so none counts as loopback.
+ */
 function loopback(address) {
+  if (address === undefined || address === null) {
+    return true;
+  }
   if (typeof address !== "string") {
     return false;
   }

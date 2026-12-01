@@ -32,3 +32,17 @@ capability:
             msg:
               type: "string"
               value: "ok"
+    # No address: the adapter binds localhost, so a card with no url cannot leak a bind address.
+    - type: "mcp"
+      port: 3002
+      path: "/local"
+      namespace: "local-tools"
+      description: "Local MCP tools bound to loopback"
+      card: {}
+      tools:
+        ping:
+          description: "Answer with ok to check the server is up."
+          outputParameters:
+            msg:
+              type: "string"
+              value: "ok"
