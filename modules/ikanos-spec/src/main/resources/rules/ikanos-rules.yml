@@ -61,6 +61,7 @@ functions:
   - mcp-server-card
   - mcp-files
   - step-names-unique
+  - flow-steps-structure
 
 rules:
 
@@ -97,6 +98,114 @@ rules:
     given: "$"
     then:
       function: step-names-unique
+
+  ikanos-steps-sequence-placement:
+    message: "A `sequence` is only allowed as a track, a `do` or a choice path."
+    description: >
+      A `sequence` groups the steps of a parallel track, the `do` of a
+      `forEach` or a path of a `choice`. Written as a step of a `steps` list,
+      it would never run. The engine refuses it when the capability loads; the
+      schema cannot, since a step position accepts any step type.
+    severity: error
+    recommended: true
+    given: "$"
+    then:
+      function: flow-steps-structure
+      functionOptions:
+        check: sequence
+
+  ikanos-steps-end-placement:
+    message: "An `end` may not be inside a parallel track or a forEach `do`."
+    description: >
+      An `end` step ends the whole flow. Inside a parallel track, or the `do`
+      of a `forEach` (choice paths nested in either included), it would end
+      only its track or the current item, so the engine refuses it when the
+      capability loads. End the flow after the parallel or forEach step.
+    severity: error
+    recommended: true
+    given: "$"
+    then:
+      function: flow-steps-structure
+      functionOptions:
+        check: end
+
+  ikanos-steps-elicit-placement:
+    message: "An `elicit` may not be inside a parallel track, a forEach `do` or a choice path."
+    description: >
+      Questions to the caller are not supported inside a parallel track, the
+      `do` of a `forEach` or a path of a `choice`, and the engine refuses such
+      an `elicit` when the capability loads. Ask before that step.
+    severity: error
+    recommended: true
+    given: "$"
+    then:
+      function: flow-steps-structure
+      functionOptions:
+        check: elicit
+
+  ikanos-steps-track-names:
+    message: "A track must not share its name with a step of its list or another track."
+    description: >
+      The steps after a `parallel` step read each track's output under the
+      track's name. A track named like a step of the same list, like a track
+      of another parallel step of that list, or like a track of an enclosing
+      parallel step (which runs at the same time) makes that read ambiguous.
+      The engine refuses it when the capability loads.
+    severity: error
+    recommended: true
+    given: "$"
+    then:
+      function: flow-steps-structure
+      functionOptions:
+        check: track-names
+
+  ikanos-steps-track-sibling-reads:
+    message: "A track must not read another track of its parallel step."
+    description: >
+      The tracks of a `parallel` step run at the same time, so a track sees
+      only the steps before its parallel step. A step of a track that reads
+      another track of its group (or of an enclosing group) through its `with`
+      values, nested values included, a script's `with`, or a lookup's `index`
+      or `lookupValue` is refused when the capability loads. Reads through a
+      guard, a CEL expression, are checked by the engine and `ikanos
+      validate`.
+    severity: error
+    recommended: true
+    given: "$"
+    then:
+      function: flow-steps-structure
+      functionOptions:
+        check: sibling-reads
+
+  ikanos-steps-nesting-depth:
+    message: "Nested steps should not go deeper than 3 levels."
+    description: >
+      Each `parallel`, `forEach` and `choice` step adds a level of nesting (a
+      `sequence` does not). Beyond 3 levels the flow is hard to read and to
+      trace; split it into flows called with a `call` step. The engine warns
+      too.
+    severity: warn
+    recommended: true
+    given: "$"
+    then:
+      function: flow-steps-structure
+      functionOptions:
+        check: depth
+
+  ikanos-foreach-limit:
+    message: "A `forEach` over an earlier step's result should set a `limit`."
+    description: >
+      A `forEach` has no default `limit`: over a list an upstream returns, a
+      long list makes the call slow. Set `limit` (a number, or a name or CEL
+      expression that gives one, such as an input). The engine warns too. Only
+      the names `items` reads are checked, not the shape of a CEL expression.
+    severity: warn
+    recommended: true
+    given: "$"
+    then:
+      function: flow-steps-structure
+      functionOptions:
+        check: foreach-limit
 
   ikanos-consumes-baseuri-no-trailing-slash:
     message: "The `consumes.baseUri` should not have a trailing slash."
