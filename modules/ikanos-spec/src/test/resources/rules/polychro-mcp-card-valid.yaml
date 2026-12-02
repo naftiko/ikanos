@@ -1,7 +1,7 @@
 # Polychro fixture — no ikanos-mcp-card-* rule may fire.
 #
 # A server card named from info.publisher, versioned from info.version, with a short
-# description, a GitHub repository and an explicit public URL (issue #1165).
+# description, a GitHub repository and a public URL taken from binds (issue #1165).
 ikanos: "1.0.0-beta11"
 
 info:
@@ -23,7 +23,7 @@ capability:
         type: "bearer"
         token: "{{MCP_SERVER_TOKEN}}"
       card:
-        url: "https://fleet.example.com/mcp"
+        url: "{{PUBLIC_MCP_URL}}"
         authenticated: true
       tools:
         ping:
