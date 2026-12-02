@@ -100,9 +100,11 @@ capability:
       list-ships:
         description: "List ships through the upstream MCP server."
         hints: { readOnly: true }
-  # The same upstream, with its authorization server left to discovery (#1220). The upstream's 401
-  # challenge points at metadata on plain HTTP, and discovery only follows https:// URLs, because
-  # the upstream chooses them: the call is refused with "must be https://" before any token request.
+  # The same upstream, with its authorization server left to discovery (#1220). The upstream's
+  # protected resource metadata is on plain HTTP (the URL its 401 challenge names is also the
+  # well-known fallback, so this case pins the https refusal, not the reading of the challenge), and
+  # discovery only follows https:// URLs, because the upstream chooses them: the call is refused
+  # with "must be https://" before any token request.
   # `discovery: off` keeps that refusal out of start-up, so the other adapters still run. The
   # issuer is never contacted. The complete case, over TLS, needs a TLS-terminating proxy in front
   # of Keycloak and of the upstream, and follows (#1249 review).
