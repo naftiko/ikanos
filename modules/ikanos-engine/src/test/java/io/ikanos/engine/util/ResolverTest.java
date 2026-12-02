@@ -1752,11 +1752,57 @@ public class ResolverTest {
     }
 
     @Test
-    void resolveJsonDataShouldCheckAClaimThatTheOnlyIfOfALeftOutObjectNames() {
+    void resolveJsonDataShouldLeaveOutAnObjectWhoseOnlyIfNamesAClaimTheTokenLacks() {
+        // #1132: as an absent value skips a step guard, the call goes on without the object
+        Map<String, Object> data = new LinkedHashMap<>();
+        data.put("name", "{{id}}");
+        data.put("admin", Map.of("$onlyIf", "auth.claims.role", "scope", "all"));
+
+        assertEquals("{\"name\":\"42\"}",
+                Resolver.resolveJsonData(data, callerParameters(Map.of("sub", "alice")))
+                        .toString());
+        assertEquals("{\"name\":\"42\",\"admin\":{\"scope\":\"all\"}}",
+                Resolver.resolveJsonData(data, callerParameters(Map.of("role", "admin")))
+                        .toString());
+    }
+
+    @Test
+    void resolveJsonDataShouldSkipAFirstVariantWhoseOnlyIfNamesAClaimTheTokenLacks() {
+        Map<String, Object> admin = Map.of("$onlyIf", "auth.claims.role", "type", "admin");
+        Map<String, Object> none = Map.of("type", "none");
+
+        // Skipped because its claim is missing, and not tried because a variant was chosen
+        assertEquals("{\"icon\":{\"type\":\"none\"}}", Resolver.resolveJsonData(
+                Map.of("icon", Map.of("$first", List.of(admin, none))),
+                callerParameters(Map.of("sub", "alice"))).toString());
+        assertEquals("{\"icon\":{\"type\":\"none\"}}", Resolver.resolveJsonData(
+                Map.of("icon", Map.of("$first", List.of(none, admin))),
+                callerParameters(Map.of("sub", "alice"))).toString());
+    }
+
+    @Test
+    void resolveJsonDataShouldLeaveOutAnObjectInALeftOutOneWhoseOnlyIfClaimIsMissing() {
         Map<String, Object> inner = Map.of("$onlyIf", "auth.claims.email", "x", 1);
+
+        assertEquals("{}", Resolver.resolveJsonData(Map.of("a", Map.of("$onlyIf", "flag",
+                "b", inner)), callerParameters(Map.of("sub", "alice"))).toString());
+    }
+
+    @Test
+    void resolveJsonDataShouldFailAnOnlyIfClaimWhenThereIsNoValidatedToken() {
+        // As a step guard: without claims at all, nothing can be said about a claim, wherever
+        // the $onlyIf is, sent or not
+        Map<String, Object> admin = Map.of("$onlyIf", "auth.claims.role", "type", "admin");
+        Map<String, Object> noToken = new HashMap<>(Map.of("id", "42"));
+
+        assertThrows(CallerClaimMissingException.class,
+                () -> Resolver.resolveJsonData(Map.of("admin", admin), noToken));
+        assertThrows(CallerClaimMissingException.class, () -> Resolver.resolveJsonData(
+                Map.of("icon", Map.of("$first", List.of(Map.of("type", "none"), admin))),
+                noToken));
         assertThrows(CallerClaimMissingException.class,
                 () -> Resolver.resolveJsonData(Map.of("a", Map.of("$onlyIf", "flag",
-                        "b", inner)), callerParameters(Map.of("sub", "alice"))));
+                        "b", admin)), noToken));
     }
 
     @Test

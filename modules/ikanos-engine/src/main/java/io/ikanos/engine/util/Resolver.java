@@ -1262,14 +1262,16 @@ public class Resolver {
     /**
      * Check the caller claims that structured body data reads, without resolving it: every key,
      * every string value and every {@code $onlyIf} name (#998). Called on data that is left out,
-     * so a missing claim fails the call whether or not its member is sent.
+     * so a missing claim fails the call whether or not its member is sent. An {@code $onlyIf}
+     * name is checked as when its object is sent: a claim the validated token lacks would leave
+     * the object out, so only a request without a validated token fails (#1132).
      */
     static void requireCallerValuesIn(Object data, Map<String, Object> parameters) {
         if (data instanceof Map<?, ?> map) {
             for (Map.Entry<?, ?> entry : map.entrySet()) {
                 String key = String.valueOf(entry.getKey());
                 if (JsonBodyMarkers.ONLY_IF.equals(key) && entry.getValue() instanceof String name) {
-                    requireCallerValues("{{" + name + "}}", parameters);
+                    JsonBodyMarkers.requireCallerValues(name, parameters);
                 } else {
                     requireCallerValues(key, parameters);
                     requireCallerValuesIn(entry.getValue(), parameters);

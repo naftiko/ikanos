@@ -309,15 +309,17 @@ class CallerClaimsTest {
     }
 
     @Test
-    void bodyOnlyIfShouldFailWhenTheNamespacedClaimIsMissing() {
+    void bodyOnlyIfShouldLeaveTheObjectOutWhenTheNamespacedClaimIsMissing() {
+        // As an absent value skips a step guard; without a validated token, the call fails
         Map<String, Object> data = Map.of("admin", Map.of(
                 "$onlyIf", "auth.claims.https://example.com/role", "include", true));
         Map<String, Object> parameters = new HashMap<>();
         CallerClaims.putInto(parameters, rootOf(new JWTClaimsSet.Builder()
                 .claim("sub", "alice").build()));
 
+        assertEquals("{}", Resolver.resolveJsonData(data, parameters).toString());
         assertThrows(CallerClaimMissingException.class,
-                () -> Resolver.resolveJsonData(data, parameters));
+                () -> Resolver.resolveJsonData(data, new HashMap<>()));
     }
 
     @Test
