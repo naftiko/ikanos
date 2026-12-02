@@ -1061,6 +1061,63 @@ public class ValidateCommandTest {
     }
 
     @Test
+    public void collectRemovedDisplayKeysShouldFindADisplayLeftOnAPromptArgument()
+            throws Exception {
+        JsonNode data = IkanosMappers.yaml().readTree("""
+                capability:
+                  exposes:
+                    - type: mcp
+                      prompts:
+                        outreach:
+                          display: "Outreach"
+                          arguments:
+                            name:
+                              display: "Name"
+                              description: "Who to write to"
+                """);
+        java.util.List<String> paths = new java.util.ArrayList<>();
+
+        ValidateCommand.collectRemovedDisplayKeys(data, "$", paths);
+
+        assertEquals(java.util.List.of("$.capability.exposes[0].prompts.outreach.display",
+                "$.capability.exposes[0].prompts.outreach.arguments.name.display"), paths);
+    }
+
+    @Test
+    public void collectRemovedDisplayKeysShouldLeaveADisplayKeyInUserDataAlone()
+            throws Exception {
+        JsonNode data = IkanosMappers.yaml().readTree("""
+                capability:
+                  exposes:
+                    - type: mcp
+                      definitions:
+                        schemas:
+                          card:
+                            type: object
+                            properties:
+                              display:
+                                type: string
+                      skills:
+                        cards:
+                          metadata:
+                            display: "compact"
+                      tools:
+                        get-card:
+                          display: "Get card"
+                          call: cards.get
+                          outputParameters:
+                            - schema: card
+                              mappings:
+                                display: "$.display"
+                """);
+        java.util.List<String> paths = new java.util.ArrayList<>();
+
+        ValidateCommand.collectRemovedDisplayKeys(data, "$", paths);
+
+        assertEquals(java.util.List.of("$.capability.exposes[0].tools.get-card.display"), paths);
+    }
+
+    @Test
     public void callShouldReportTheRenameForALeftoverDisplayKey() {
         Path yaml = tempDir.resolve("leftover-display.yaml");
         assertDoesNotThrow(() -> Files.writeString(yaml, """
