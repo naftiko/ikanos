@@ -320,6 +320,31 @@ class ServerCardBuilderTest {
         assertTrue(e.getMessage().contains("unbound variables [PUBLIC_HOST]"), e.getMessage());
     }
 
+    @Test
+    void buildShouldRefuseACardUrlThatNamesAWholeBindNamespace() {
+        server.getCard().setUrl("https://fleet.example.com/{{secrets}}");
+
+        IllegalArgumentException e = assertThrows(IllegalArgumentException.class,
+                () -> ServerCardBuilder.build(server, info, VERSIONS,
+                        java.util.Map.of("secrets", java.util.Map.of("TOKEN", SECRET)),
+                        warnings::add));
+
+        assertTrue(e.getMessage().contains("whole bind namespaces [secrets]"), e.getMessage());
+        assertFalse(e.getMessage().contains(SECRET), e.getMessage());
+    }
+
+    @Test
+    void buildShouldRefuseACardUrlWithASection() {
+        server.getCard().setUrl("https://fleet.example.com/{{#secrets}}{{.}}{{/secrets}}");
+
+        IllegalArgumentException e = assertThrows(IllegalArgumentException.class,
+                () -> ServerCardBuilder.build(server, info, VERSIONS,
+                        java.util.Map.of("secrets", java.util.Map.of("TOKEN", SECRET)),
+                        warnings::add));
+
+        assertTrue(e.getMessage().contains("plain {{NAME}} placeholders"), e.getMessage());
+    }
+
     @ParameterizedTest
     @ValueSource(strings = {"10.0.1.12", "0.0.0.0", "::"})
     void buildShouldNeverPublishTheBindAddress(String address) {
