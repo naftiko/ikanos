@@ -1298,6 +1298,16 @@ function checkStepMappingSets(model, unit, results, budget) {
       });
       return;
     }
+    // Each entry the sets expand to copies the target and the value: bounded as a set's text is
+    if (tooLong(mapping.target) || tooLong(root)) {
+      results.push({
+        message: "Beside 'mappingSets', 'target' and 'value' are at most " + MAX_MAPPING_SET_TEXT
+          + " characters each, as a mapping set's paths and values are: each entry the sets"
+          + " expand to copies them.",
+        path,
+      });
+      return;
+    }
     // Charged the entries of the sets it lists before they are merged or checked, as in the
     // engine, so an entry past the budget costs only the names it lists
     if (!charge(model, budget, listedSetEntries(model, mapping, budget), path.concat("mappingSets"),

@@ -4883,11 +4883,11 @@
         "target": {
           "type": "string",
           "pattern": "^[a-zA-Z0-9-_.]+$",
-          "description": "The name of the parameter to map to. Supports dot-notation for nested objects (e.g. route.from). It can be an input parameter of a next step or an output parameter of the exposed operation. In a unit whose `mappings` list `mappingSets`, a target nests at most 64 levels (its names joined by `.`), as a mapping set path does: a deeper one fails the load"
+          "description": "The name of the parameter to map to. Supports dot-notation for nested objects (e.g. route.from). It can be an input parameter of a next step or an output parameter of the exposed operation. In a unit whose `mappings` list `mappingSets`, a target nests at most 64 levels (its names joined by `.`), as a mapping set path does: a deeper one fails the load. Beside `mappingSets`, it is at most 1,024 characters, as a mapping set path is, since each entry the sets expand to copies it"
         },
         "value": {
           "type": "string",
-          "description": "A JsonPath reference to the value to map from. E.g. $.get-database.database_id. Beside `mappingSets`, the step output the sets' JSONPaths are relative to."
+          "description": "A JsonPath reference to the value to map from. E.g. $.get-database.database_id. Beside `mappingSets`, the step output the sets' JSONPaths are relative to, at most 1,024 characters, as a mapping set value is, since each entry the sets expand to copies it."
         },
         "mappingSets": {
           "$ref": "#/$defs/MappingSetNames"
