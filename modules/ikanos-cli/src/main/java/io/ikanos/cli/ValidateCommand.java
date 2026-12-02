@@ -47,6 +47,7 @@ import java.nio.file.Paths;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Set;
+import java.util.regex.Pattern;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import io.ikanos.spec.util.IkanosMappers;
@@ -338,17 +339,30 @@ public class ValidateCommand implements Callable<Integer> {
         }
     }
 
-    /** Keys under which {@code display} is user data, not a spec element. */
+    /** Keys whose values are user data, never spec elements, so they are not searched. */
     private static final Set<String> USER_DATA_KEYS = Set.of("with", "mock", "body", "value",
-            "default", "defaults", "example", "examples", "arguments", "headers");
+            "default", "defaults", "example", "examples", "headers");
 
     /**
-     * Paths of the {@code display} keys with a text value that a spec element declares: user data
-     * (a {@code with} value, a mock body) and parameters named {@code display} are left alone.
+     * The paths of the spec elements that declared {@code display} before #1164: the
+     * {@code info}, an aggregate, and an entry of a {@code tools}, {@code resources},
+     * {@code prompts}, {@code operations} or {@code procedures} map, or of a prompt's
+     * {@code arguments}. A {@code display} key anywhere else is user data, such as a schema
+     * property, a {@code mappings} entry or a skill's {@code metadata}.
+     */
+    private static final Pattern DISPLAY_ELEMENT = Pattern.compile("^\\$\\.info$"
+            + "|\\.aggregates\\[\\d+]$"
+            + "|\\.(tools|resources|prompts|operations|procedures)\\.[^.\\[]+$"
+            + "|\\.prompts\\.[^.\\[]+\\.arguments\\.[^.\\[]+$");
+
+    /**
+     * Paths of the {@code display} keys left on the spec elements that used to declare one, the
+     * keys a load refuses with {@link RemovedDisplayKeyHandler#MESSAGE}: a {@code display} key in
+     * user data is left alone.
      */
     static void collectRemovedDisplayKeys(JsonNode node, String path, List<String> paths) {
         if (node.isObject()) {
-            if (node.path("display").isString()) {
+            if (node.has("display") && DISPLAY_ELEMENT.matcher(path).find()) {
                 paths.add(path + ".display");
             }
             for (String name : node.propertyNames()) {
