@@ -22,10 +22,9 @@ import com.fasterxml.jackson.annotation.JsonProperty;
  * return: a macro such as {@code exists} nested in another grows with the square of their
  * lists. {@code evaluationLimit} bounds how many sub-expressions one evaluation of a guard may
  * evaluate, counting each iteration of a macro, the items of each list that {@code in},
- * {@code ==}, {@code !=} or {@code +} walks, and the length of each string that {@code +},
- * {@code ==}, {@code !=}, {@code contains}, {@code startsWith}, {@code endsWith} or
- * {@code matches} reads (one item per 256 characters, one per 16 for the string {@code matches}
- * reads); a guard that exceeds it fails its step.</p>
+ * {@code ==}, {@code !=} or {@code +} walks, and the length of each string or bytes value that
+ * any function or operator reads (one item per 256 characters, one per 16 for the string
+ * {@code matches} reads); a guard that exceeds it fails its step.</p>
  */
 public class GuardManagementSpec {
 

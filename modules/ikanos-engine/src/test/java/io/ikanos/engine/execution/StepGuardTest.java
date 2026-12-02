@@ -278,12 +278,48 @@ public class StepGuardTest {
         }
     }
 
+    /**
+     * Functions and operators outside any fixed list read a whole string too: bytes() copies
+     * it, size() counts its code points once it holds a character outside Latin-1, and an
+     * ordering compares two equal strings to their end.
+     */
+    @Test
+    public void holdsShouldCountTheLengthOfAStringAnyFunctionOrOperatorReads() {
+        List<Map<String, Object>> prs = new java.util.ArrayList<>();
+        for (int i = 0; i < 10_000; i++) {
+            prs.add(Map.of("title", "pr " + i));
+        }
+        String notes = "x".repeat(5_000_000);
+        Map<String, Object> run = Map.of("notes", notes, "prs", prs,
+                "wide", "€" + "x".repeat(5_000_000), "other", new String(notes));
+        for (String guard : List.of("prs.exists(p, size(bytes(notes)) == 0)",
+                "prs.exists(p, size(wide) == 0)",
+                "prs.exists(p, other <= notes && p.title == '')")) {
+            long started = System.nanoTime();
+            IllegalArgumentException error = assertThrows(IllegalArgumentException.class,
+                    () -> StepGuard.holds("publish", guard, run), guard);
+
+            assertTrue(error.getMessage().contains("management.guards.evaluationLimit"),
+                    guard + ": " + error.getMessage());
+            assertTrue((System.nanoTime() - started) < 5_000_000_000L, guard + " took too long");
+        }
+    }
+
+    @Test
+    public void sizeOfShouldCountTheBytesOfABytesValue() {
+        assertEquals(2, StepGuard.sizeOf(
+                dev.cel.common.values.CelByteString.copyFromUtf8("x".repeat(300)), false));
+        assertEquals(2, StepGuard.sizeOf(
+                com.google.protobuf.ByteString.copyFromUtf8("x".repeat(300)), false));
+    }
+
     @Test
     public void holdsShouldAllowReadingALongStringOnce() {
         Map<String, Object> run = longNotes();
 
         assertTrue(StepGuard.holds("publish", "notes.contains('x') && notes.startsWith('xx')", run));
         assertTrue(StepGuard.holds("publish", "prs.exists(p, p.title.contains('pr 99'))", run));
+        assertTrue(StepGuard.holds("publish", "size(bytes(notes)) > 0 && notes >= 'x'", run));
     }
 
     @Test
