@@ -1764,6 +1764,9 @@ public class IkanosPolychroRulesetTest {
             && line.contains("a target nests at most 64 levels")), output);
         assertFalse(output.lines().anyMatch(line -> line.contains("no-sets")
             && line.contains("nests at most")), output);
+        // Beside sets, a value is bounded as a set's text is: each expanded entry copies it
+        assertTrue(output.lines().anyMatch(line -> line.contains("long-root")
+            && line.contains("'target' and 'value' are at most 1024 characters")), output);
     }
 
     @Test

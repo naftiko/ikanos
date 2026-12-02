@@ -1024,7 +1024,9 @@ public final class DefinitionsExpander {
                     continue;
                 }
                 changed = true;
-                String where = location + ", mapping '" + mapping.getTarget() + "'";
+                String where = location + ", mapping '"
+                        + (mapping.getTarget() != null ? Quoted.cut(mapping.getTarget()) : null)
+                        + "'";
                 for (StepOutputMappingSpec entry : expandStepMapping(mapping, where, outputs)) {
                     if (!overlaps(explicit, explicitAncestors, entry.getTarget())) {
                         expanded.add(entry);
@@ -1049,6 +1051,14 @@ public final class DefinitionsExpander {
                     errors.add(location + ": 'mappingSets' needs 'target' and a 'value' JSONPath"
                             + " ('$.<step>...'), the roots of the sets' paths.");
                 }
+                return List.of();
+            }
+            // Each entry the sets expand to copies the target and the value, so they are bounded
+            // as a set's paths and values are
+            if (isTooLong(mapping.getTarget()) || isTooLong(root)) {
+                errors.add(location + ": beside 'mappingSets', 'target' and 'value' are at most "
+                        + MAX_MAPPING_SET_TEXT + " characters each, as a mapping set's paths and"
+                        + " values are: each entry the sets expand to copies them.");
                 return List.of();
             }
             // Charged the entries of the sets it lists, as a mapped output is, before they are

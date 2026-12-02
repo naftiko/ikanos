@@ -800,6 +800,44 @@ class StepMappingSetsExpanderTest {
     }
 
     @Test
+    void expandAllShouldRefuseALongTargetOrValueBesideMappingSets() throws Exception {
+        // Each entry a set expands to copies the target and the value: a set of 200 paths
+        // listed beside a 2,000-character target or value would copy them 200 times
+        StringBuilder paths = new StringBuilder();
+        for (int i = 0; i < 200; i++) {
+            paths.append("p").append(i).append(": \"$.p").append(i).append("\"\n");
+        }
+        String longTarget = "t".repeat(2_000);
+        String longValue = "$.ships." + "v".repeat(2_000);
+        IkanosSpec spec = mcp("""
+                definitions:
+                  mappingSets:
+                    wide:
+                %s""".formatted(paths.toString().indent(6)), """
+                get-fleet:
+                  description: "Get the fleet."
+                  steps:
+                    ships: { type: call, call: registry.list-ships }
+                  mappings:
+                    - target: %s
+                      value: "$.ships.flagship"
+                      mappingSets: [wide]
+                    - target: flagship
+                      value: "%s"
+                      mappingSets: [wide]
+                """.formatted(longTarget, longValue));
+
+        List<String> errors = DefinitionsExpander.expandAll(spec).errors();
+
+        assertEquals(2, errors.size(), errors.toString());
+        for (String error : errors) {
+            assertTrue(error.contains("'target' and 'value' are at most 1024 characters"), error);
+            assertTrue(error.length() < 1_000, "" + error.length());
+        }
+        assertEquals("[]", mappings(spec, "get-fleet"));
+    }
+
+    @Test
     void levelsShouldCountPropertyNamesAndArrayItemSteps() {
         assertEquals(1, DefinitionsExpander.levels("imo"));
         assertEquals(3, DefinitionsExpander.levels("specs.engine.power"));
