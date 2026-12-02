@@ -85,6 +85,7 @@ public final class FlowUpload {
     private static final SecureRandom RANDOM = new SecureRandom();
     private static final Duration TRANSFER_TIMEOUT = Duration.ofMinutes(2);
     private static final Duration CONNECT_TIMEOUT = Duration.ofSeconds(30);
+    private static final Duration DISCONNECT_RETRY = Duration.ofMillis(200);
     private static final int MAX_ANSWER_BYTES = 8192;
 
     /** Taken off {@link #UPLOAD_EXPIRES_IN}, for clock skew and the time the presign takes. */
@@ -314,14 +315,18 @@ public final class FlowUpload {
         // The read timeout bounds each read, and nothing bounds a write: a target that stops
         // reading the body, or trickles its answer, is cut off when the whole transfer is due.
         // Before an answer stream exists, disconnect() closes the socket, so a blocked write or
-        // header read fails at once
+        // header read fails at once. Past the deadline it keeps disconnecting until the transfer
+        // ends, as a disconnect while the connection is still being opened has nothing to close
         Duration timeout = transferTimeout;
         Thread deadline = Thread.ofVirtual().start(() -> {
             try {
                 Thread.sleep(timeout);
-                connection.disconnect();
+                while (true) {
+                    connection.disconnect();
+                    Thread.sleep(DISCONNECT_RETRY);
+                }
             } catch (InterruptedException e) {
-                // The transfer ended in time
+                // The transfer ended
             }
         });
         try {
