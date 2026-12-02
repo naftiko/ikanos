@@ -271,8 +271,9 @@ public class OperationStepElicitSpec extends OperationStepSpec {
 
     private static void checkStep(JsonNode step, String where, List<String> errors) {
         boolean urlMode = URL.equals(step.path("mode").asString(null));
-        for (String error : shapeErrors(urlMode, step.has("fields"), step.has("url"),
-                step.has("check"), step.has("outputParameters"))) {
+        // A key set to null reads as absent, as it does when the step is loaded.
+        for (String error : shapeErrors(urlMode, present(step, "fields"), present(step, "url"),
+                present(step, "check"), present(step, "outputParameters"))) {
             errors.add("Invalid elicit step at " + where + ": " + error);
         }
         if (step.path("url").isString()) {
@@ -282,6 +283,11 @@ public class OperationStepElicitSpec extends OperationStepSpec {
                 errors.add("Invalid elicit step at " + where + ": " + e.getMessage());
             }
         }
+    }
+
+    private static boolean present(JsonNode step, String key) {
+        JsonNode value = step.get(key);
+        return value != null && !value.isNull();
     }
 
     /** Refuses at load a step without the shape its mode requires. */
