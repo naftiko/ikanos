@@ -838,6 +838,112 @@ class StepMappingSetsExpanderTest {
     }
 
     @Test
+    void expandAllShouldRefuseALongTargetOverALargeMappingSet() throws Exception {
+        // A set of 30,000 short paths listed by one entry whose target is 30,000 characters:
+        // each expanded entry would copy the target, about 900 million characters in all
+        StringBuilder paths = new StringBuilder();
+        for (int i = 0; i < 30_000; i++) {
+            paths.append("p").append(i).append(": \"$.p").append(i).append("\"\n");
+        }
+        IkanosSpec spec = mcp("""
+                definitions:
+                  mappingSets:
+                    wide:
+                %s""".formatted(paths.toString().indent(6)), """
+                get-fleet:
+                  description: "Get the fleet."
+                  steps:
+                    ships: { type: call, call: registry.list-ships }
+                  mappings:
+                    - target: %s
+                      value: "$.ships.flagship"
+                      mappingSets: [wide]
+                """.formatted("t".repeat(30_000)));
+
+        List<String> errors = DefinitionsExpander.expandAll(spec).errors();
+
+        assertEquals(1, errors.size(), errors.toString());
+        assertTrue(errors.get(0).contains("'target' and 'value' are at most 1024 characters"),
+                errors.get(0));
+        assertTrue(errors.get(0).length() < 1_000, "" + errors.get(0).length());
+        assertEquals("[]", mappings(spec, "get-fleet"));
+    }
+
+    @Test
+    void expandAllShouldChargeAnExpandedStepEntryForTheLengthOfItsComposedValue()
+            throws Exception {
+        // 63 nested paths each bound to a 1,022-character value, above 1,700 leaves: each leaf's
+        // value composes the 63 values bound along its path, about 64,000 characters, so the
+        // entries would hold about 110 million characters. Charged one declaration per 1,024
+        // characters of each entry, the use is past the budget and nothing is emitted
+        StringBuilder set = new StringBuilder();
+        String chain = "a";
+        for (int level = 1; level <= 63; level++) {
+            set.append(chain).append(": \"$.").append("v".repeat(1_020)).append("\"\n");
+            chain = chain + ".a";
+        }
+        String parent = chain.substring(0, chain.length() - 2);
+        for (int i = 0; i < 1_700; i++) {
+            set.append(parent).append(".l").append(i).append(": \"$.x\"\n");
+        }
+        IkanosSpec spec = mcp("""
+                definitions:
+                  mappingSets:
+                    nested:
+                %s""".formatted(set.toString().indent(6)), """
+                get-fleet:
+                  description: "Get the fleet."
+                  steps:
+                    ships: { type: call, call: registry.list-ships }
+                  mappings:
+                    - target: flagship
+                      value: "$.ships.flagship"
+                      mappingSets: [nested]
+                """);
+
+        List<String> errors = DefinitionsExpander.expandAll(spec).errors();
+
+        assertEquals(List.of("MCP adapter 'tools': its definitions expand to more than "
+                + DefinitionsExpander.MAX_EXPANDED_NODES + " parameter declarations. Expansion is"
+                + " bounded, so that a document cannot multiply itself without limit."), errors);
+        assertEquals("[]", mappings(spec, "get-fleet"));
+    }
+
+    @Test
+    void expandAllShouldExpandADeeplyNestedMappingSetWithShortValues() throws Exception {
+        // The same nesting with short values: the entries hold about 500,000 characters, a few
+        // hundred declarations on top of the set's entries
+        StringBuilder set = new StringBuilder();
+        String chain = "a";
+        for (int level = 1; level <= 63; level++) {
+            set.append(chain).append(": \"$.v\"\n");
+            chain = chain + ".a";
+        }
+        String parent = chain.substring(0, chain.length() - 2);
+        for (int i = 0; i < 1_700; i++) {
+            set.append(parent).append(".l").append(i).append(": \"$.x\"\n");
+        }
+        IkanosSpec spec = mcp("""
+                definitions:
+                  mappingSets:
+                    nested:
+                %s""".formatted(set.toString().indent(6)), """
+                get-fleet:
+                  description: "Get the fleet."
+                  steps:
+                    ships: { type: call, call: registry.list-ships }
+                  mappings:
+                    - target: flagship
+                      value: "$.ships.flagship"
+                      mappingSets: [nested]
+                """);
+
+        assertEquals(List.of(), DefinitionsExpander.expandAll(spec).errors());
+        assertTrue(mappings(spec, "get-fleet").contains("\"target\":\"flagship." + parent
+                + ".l1699\",\"value\":\"$.ships.flagship" + ".v".repeat(63) + ".x\""));
+    }
+
+    @Test
     void levelsShouldCountPropertyNamesAndArrayItemSteps() {
         assertEquals(1, DefinitionsExpander.levels("imo"));
         assertEquals(3, DefinitionsExpander.levels("specs.engine.power"));

@@ -1255,6 +1255,40 @@ function hasOutputPath(model, declaration, segments) {
  * with its `target` and `value`, no path may go through array items, and when
  * the target names an output of the unit, every leaf path must exist in it.
  */
+/**
+ * The part of a relative JSONPath that follows its root, as the engine's `relativeSuffix`:
+ * nothing for `$`, `$.` and a value that is not a JSONPath.
+ */
+function relativeSuffix(jsonPath) {
+  const trimmed = String(jsonPath).trim();
+  return !trimmed.startsWith("$") || trimmed === "$" || trimmed === "$." ? "" : trimmed.slice(1);
+}
+
+/**
+ * The characters of the targets and values a steps-mode entry expands to, as the engine's
+ * `composedLength`: for each leaf path, the target, a dot and the path, and the root followed by
+ * the relative JSONPaths bound along the path.
+ */
+function composedLength(target, root, values, ancestors) {
+  let total = 0;
+  for (const key of Object.keys(values)) {
+    if (ancestors.has(key)) {
+      continue;
+    }
+    total += target.length + 1 + key.length + root.length;
+    for (let dot = key.indexOf("."); ; dot = key.indexOf(".", dot + 1)) {
+      const prefix = dot < 0 ? key : key.slice(0, dot);
+      if (Object.prototype.hasOwnProperty.call(values, prefix)) {
+        total += relativeSuffix(values[prefix]).length;
+      }
+      if (dot < 0) {
+        break;
+      }
+    }
+  }
+  return total;
+}
+
 function checkStepMappingSets(model, unit, results, budget) {
   if (!Array.isArray(unit.unit.mappings)) {
     return;
@@ -1327,19 +1361,27 @@ function checkStepMappingSets(model, unit, results, budget) {
       });
       return;
     }
-    const outputs = unit.unit.outputParameters;
-    const output = !mapping.target.includes(".") && isObject(outputs)
-      && Object.prototype.hasOwnProperty.call(outputs, mapping.target)
-      ? outputs[mapping.target] : undefined;
-    if (output === undefined) {
-      return;
-    }
     // Only leaves are emitted: a path with a bound descendant is not
     const ancestors = new Set();
     for (const key of paths) {
       for (let dot = key.indexOf("."); dot >= 0; dot = key.indexOf(".", dot + 1)) {
         ancestors.add(key.slice(0, dot));
       }
+    }
+    // As the engine: an entry's value composes the values bound along its path, so the use is
+    // also charged one declaration per MAX_MAPPING_SET_TEXT characters of what it emits
+    const composed = composedLength(mapping.target, root.endsWith(".") ? root.slice(0, -1) : root,
+      merged.values, ancestors);
+    if (!charge(model, budget, Math.floor(composed / MAX_MAPPING_SET_TEXT),
+        path.concat("mappingSets"), results)) {
+      return;
+    }
+    const outputs = unit.unit.outputParameters;
+    const output = !mapping.target.includes(".") && isObject(outputs)
+      && Object.prototype.hasOwnProperty.call(outputs, mapping.target)
+      ? outputs[mapping.target] : undefined;
+    if (output === undefined) {
+      return;
     }
     const missing = paths
       .filter((key) => !ancestors.has(key))
