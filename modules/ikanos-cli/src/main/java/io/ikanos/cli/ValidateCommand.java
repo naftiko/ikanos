@@ -360,7 +360,7 @@ public class ValidateCommand implements Callable<Integer> {
 
     private static void walkForDisplayKeys(JsonNode node, JsonNode subschema, JsonNode root,
             String path, Set<String> paths) {
-        if (!node.isContainerNode()) {
+        if (!node.isObject() && !node.isArray()) {
             return;
         }
         List<JsonNode> schemas = new ArrayList<>();
