@@ -341,6 +341,38 @@ class PostgresStoresTest extends StoreConformanceTest {
     }
 
     @Test
+    void openShouldRefuseCredentialsWhoseSecretHoldsAQuestionMark() {
+        for (String url : List.of("jdbc:postgresql://alice:s3?cr3tE@127.0.0.1:1/db",
+                "jdbc:postgresql://alice:s3?cr/3tF@127.0.0.1:1/db?ssl=true")) {
+            IllegalArgumentException e = assertThrows(IllegalArgumentException.class,
+                    () -> PostgresStoreProvider.openStores(url, null, null, clock));
+
+            assertTrue(!e.getMessage().contains("s3?") && !e.getMessage().contains("cr3tE")
+                    && !e.getMessage().contains("3tF"), e.getMessage());
+        }
+    }
+
+    @Test
+    void openShouldRefuseAPoolSizeOutsideOneTo200() {
+        for (String poolSize : List.of("0", "201", "-1", "ten")) {
+            IllegalArgumentException e = assertThrows(IllegalArgumentException.class,
+                    () -> new PostgresStoreProvider().open(java.util.Map.of("url", url,
+                            "poolSize", poolSize)), poolSize);
+
+            assertTrue(e.getMessage().contains("durability.store.poolSize"), e.getMessage());
+        }
+    }
+
+    @Test
+    void openShouldAcceptAPoolSizeOf200() {
+        Stores replica = new PostgresStoreProvider().open(java.util.Map.of("url", url,
+                "poolSize", "200"));
+        replicas.add(replica);
+
+        assertTrue(replica.journal().read(ID).isEmpty());
+    }
+
+    @Test
     void openShouldNotRepeatAPasswordOfTheQueryOrTheHostInItsFailure() {
         IllegalStateException e = assertThrows(IllegalStateException.class,
                 () -> PostgresStoreProvider.openStores(
@@ -351,12 +383,16 @@ class PostgresStoresTest extends StoreConformanceTest {
     }
 
     @Test
-    void userInfoShouldBeRecognisedInTheAuthorityOnly() {
+    void userInfoShouldBeAssumedWhereverTheUrlHoldsAnAt() {
         assertTrue(JdbcDatabase.hasUserInfo("jdbc:postgresql://u:p@host/db"));
         assertTrue(JdbcDatabase.hasUserInfo("jdbc:postgresql://u@host:5432/db?x=1"));
         assertTrue(JdbcDatabase.hasUserInfo("jdbc:postgresql://u:s3/cr+et@host/db"));
-        assertTrue(!JdbcDatabase.hasUserInfo("jdbc:postgresql://host/db?user=u@x"));
-        assertTrue(!JdbcDatabase.hasUserInfo("jdbc:postgresql://host/db?password=p/q@r"));
+        assertTrue(JdbcDatabase.hasUserInfo("jdbc:postgresql://u:s3?cr3t@host/db"));
+        assertTrue(JdbcDatabase.hasUserInfo("jdbc:postgresql://u:s3?cr/3t@host/db?ssl=true"));
+        // A query value never needs a raw @: pgjdbc decodes %40.
+        assertTrue(JdbcDatabase.hasUserInfo("jdbc:postgresql://host/db?user=u@x"));
+        assertTrue(JdbcDatabase.hasUserInfo("jdbc:postgresql://host/db?password=p/q@r"));
+        assertTrue(!JdbcDatabase.hasUserInfo("jdbc:postgresql://host/db?user=u%40x"));
         assertTrue(!JdbcDatabase.hasUserInfo("jdbc:postgresql://host:5432/db"));
         assertTrue(!JdbcDatabase.hasUserInfo("jdbc:postgresql:db"));
     }
@@ -388,6 +424,56 @@ class PostgresStoresTest extends StoreConformanceTest {
         // A journal whose ID only starts like the execution's is not nested in it.
         stores.journal().append(sibling, 1, first.fencingToken(), List.of(entry(2)));
         stores.journal().append(nested, 1, second.fencingToken(), List.of(entry(2)));
+    }
+
+    @Test
+    void appendShouldRefuseThePreviousOwnerOnANestedJournalItStartsAfterTakeover()
+            throws ConcurrentAppendException {
+        ExecutionId steps = new ExecutionId(ID.value() + "/steps");
+        ExecutionId called = new ExecutionId(ID.value() + "/steps/call-flow");
+        ExecutionId sibling = new ExecutionId(ID.value() + "0/steps/call-flow");
+        Lease first = stores.queue().acquire(ID, "pod-a", Duration.ofSeconds(30)).orElseThrow();
+        stores.journal().append(steps, 0, first.fencingToken(), List.of(entry(1)));
+        clock.advance(Duration.ofSeconds(31));
+        Lease second = stores.queue().acquire(ID, "pod-b", Duration.ofSeconds(30)).orElseThrow();
+
+        // The stalled owner starts the journal of the flow its step calls, after the takeover.
+        assertThrows(ConcurrentAppendException.class,
+                () -> stores.journal().append(called, 0, first.fencingToken(), List.of(entry(1))));
+        assertTrue(stores.journal().read(called).isEmpty());
+        // A journal whose ID only starts like the execution's is not nested in it.
+        stores.journal().append(sibling, 0, first.fencingToken(), List.of(entry(1)));
+        stores.journal().append(called, 0, second.fencingToken(), List.of(entry(1)));
+    }
+
+    @Test
+    void journalHeadsShouldBeComparedByteWiseSoPrefixRangesUseTheirIndex() throws SQLException {
+        try (Connection c = java.sql.DriverManager.getConnection(url);
+                Statement s = c.createStatement()) {
+            try (java.sql.ResultSet rs = s.executeQuery("SELECT collation_name FROM "
+                    + "information_schema.columns WHERE table_schema = current_schema() AND "
+                    + "table_name = 'journal_heads' AND column_name = 'execution_id'")) {
+                assertTrue(rs.next());
+                assertEquals("C", rs.getString(1));
+            }
+            s.execute("SET enable_seqscan = off");
+            s.execute("SET plan_cache_mode = force_generic_plan");
+            String sql = JdbcWorkQueue.FENCE_NESTED;
+            for (int i = 1; sql.contains("?"); i++) {
+                sql = sql.replaceFirst("\\?", "\\$" + i);
+            }
+            s.execute("PREPARE fence_nested AS " + sql);
+            StringBuilder plan = new StringBuilder();
+            try (java.sql.ResultSet rs = s.executeQuery(
+                    "EXPLAIN EXECUTE fence_nested(2, 'a/', 'a0', 2)")) {
+                while (rs.next()) {
+                    plan.append(rs.getString(1)).append('\n');
+                }
+            }
+
+            // A generic plan, as a pooled prepared statement gets: no sequential scan.
+            assertTrue(plan.toString().contains("journal_heads_pkey"), plan.toString());
+        }
     }
 
     @Test

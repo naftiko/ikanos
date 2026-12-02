@@ -4937,7 +4937,7 @@
         },
         "url": {
           "type": "string",
-          "description": "JDBC URL of a shared store, such as the PostgreSQL database of `distributed` (`jdbc:postgresql://host:5432/database`). Reference a `binds` variable (for example `{{DURABLE_DB_URL}}`). Write no credentials in it (`user:password@host` is refused): they go in `user` and `password`."
+          "description": "JDBC URL of a shared store, such as the PostgreSQL database of `distributed` (`jdbc:postgresql://host:5432/database`). Reference a `binds` variable (for example `{{DURABLE_DB_URL}}`). Write no credentials in it: a URL holding an `@` is refused, as `user:password@host` would be; credentials go in `user` and `password`, and a query value with an `@` writes it `%40`."
         },
         "user": {
           "type": "string",
