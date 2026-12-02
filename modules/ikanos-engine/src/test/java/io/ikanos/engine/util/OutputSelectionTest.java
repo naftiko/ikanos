@@ -19,6 +19,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 import java.util.List;
 import java.util.Map;
 import org.junit.jupiter.api.Test;
+import io.ikanos.engine.exposes.CallerClaims;
 import io.ikanos.spec.OutputParameterSpec;
 import io.ikanos.spec.util.IkanosMappers;
 import tools.jackson.databind.JsonNode;
@@ -111,6 +112,41 @@ class OutputSelectionTest {
                 extract(spec, root, Map.of("sku", "A. B]")), List.class));
         assertEquals(0, extract(spec, root, Map.of("sku", "x. || @ || @ == ]")).size(),
                 "An input the retry would rewrite into a match-all filter stays one literal");
+    }
+
+    private static final String OWNED = """
+            {"items": [{"owner": "u1", "id": 1}, {"owner": "u2", "id": 2}, {"owner": null, "id": 3}]}""";
+
+    private static final OutputParameterSpec MINE =
+            spec("object", "$.items[?(@.owner == {{auth.claims.sub}})]", "single");
+
+    @Test
+    void extractShouldReadACallerClaimFromTheToken() throws Exception {
+        Map<String, Object> inputs = new java.util.HashMap<>();
+        CallerClaims.putInto(inputs, CallerClaims.of(Map.of("sub", "u2")));
+
+        assertEquals(2, extract(MINE, MAPPER.readTree(OWNED), inputs).path("id").asInt());
+    }
+
+    @Test
+    void extractShouldFailWhenTheTokenLacksTheClaim() {
+        Map<String, Object> inputs = new java.util.HashMap<>();
+        CallerClaims.putInto(inputs, CallerClaims.of(Map.of("client_id", "c")));
+
+        assertThrows(CallerClaimMissingException.class,
+                () -> extract(MINE, MAPPER.readTree(OWNED), inputs));
+        assertThrows(CallerClaimMissingException.class,
+                () -> extract(MINE, MAPPER.readTree(OWNED), new java.util.HashMap<>()),
+                "Without a token, the claim is missing rather than null");
+    }
+
+    @Test
+    void extractShouldRefuseAnInputThatStandsInForTheCallerClaims() {
+        Map<String, Object> inputs = new java.util.HashMap<>();
+        inputs.put("auth", Map.of("claims", Map.of("sub", "u1")));
+
+        assertThrows(IllegalArgumentException.class,
+                () -> extract(MINE, MAPPER.readTree(OWNED), inputs));
     }
 
     @Test
