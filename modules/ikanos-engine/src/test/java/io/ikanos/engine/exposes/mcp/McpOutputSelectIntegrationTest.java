@@ -100,6 +100,15 @@ public class McpOutputSelectIntegrationTest {
     }
 
     @Test
+    void handleToolCallShouldAnswerNullNotTheRawResponseWhenAFirstSelectionKeepsNothing() {
+        JsonNode result = callTool("first-invoice", "RAF-9");
+
+        assertFalse(result.path("isError").asBoolean(), result::toString);
+        assertEquals("null", result.path("content").get(0).path("text").asString(),
+                "The other invoices the upstream returned never reach the caller");
+    }
+
+    @Test
     void handleToolCallShouldSelectThroughAReferencedFlow() throws Exception {
         JsonNode result = callTool("find-invoice-flow", "RAF-12");
 
@@ -226,6 +235,15 @@ public class McpOutputSelectIntegrationTest {
                             - type: object
                               mapping: "$.invoices[?(@.number == {{invoice_number}})]"
                               select: single
+                        first-invoice:
+                          description: "Return the first invoice with a number, or null."
+                          inputParameters:
+                            invoice_number: { type: string, required: true, description: "Invoice number." }
+                          call: lago.list-invoices
+                          outputParameters:
+                            - type: object
+                              mapping: "$.invoices[?(@.number == {{invoice_number}})]"
+                              select: first
                         find-invoice-flow:
                           description: "Find an invoice by its number, through the billing flow."
                           ref: billing.find-invoice

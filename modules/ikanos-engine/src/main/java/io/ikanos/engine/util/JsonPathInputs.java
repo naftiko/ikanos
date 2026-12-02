@@ -123,7 +123,7 @@ public final class JsonPathInputs {
                 placeholder.region(i, length);
                 if (placeholder.lookingAt()) {
                     found.add(new Placeholder(i, placeholder.end(), placeholder.group(1),
-                            !filters.isEmpty(), inPropertyPosition(mapping, i),
+                            !filters.isEmpty(), inPropertyPosition(mapping, i, placeholder.end()),
                             brackets.contains(Boolean.TRUE)));
                     i = placeholder.end() - 1;
                 } else {
@@ -348,11 +348,20 @@ public final class JsonPathInputs {
     }
 
     /**
-     * Whether the placeholder at {@code index} sits where a property name goes: after {@code .},
-     * {@code @} or {@code $}, or in brackets that follow a path ({@code @[...]},
-     * {@code $.a[...]}), as opposed to a list literal ({@code in [...]}).
+     * Whether the placeholder from {@code index} to {@code end} sits where a property name goes:
+     * after {@code .}, {@code @} or {@code $}, in brackets that follow a path ({@code @[...]},
+     * {@code $.a[...]}) as opposed to a list literal ({@code in [...]}), or glued to a name
+     * ({@code @.price_{{c}}}, {@code @['a']{{c}}}, {@code {{c}}_id}), where a number input would
+     * pick the property.
      */
-    static boolean inPropertyPosition(String mapping, int index) {
+    static boolean inPropertyPosition(String mapping, int index, int end) {
+        if (index > 0 && (isNameChar(mapping.charAt(index - 1))
+                || mapping.charAt(index - 1) == ']')) {
+            return true;
+        }
+        if (end < mapping.length() && isNameChar(mapping.charAt(end))) {
+            return true;
+        }
         int i = previousNonSpace(mapping, index - 1);
         if (i < 0) {
             return false;
@@ -380,6 +389,10 @@ public final class JsonPathInputs {
         }
         return b == '@' || b == '$' || b == ']' || b == '.' || b == '*'
                 || Character.isLetterOrDigit(b) || b == '_' || b == '-';
+    }
+
+    private static boolean isNameChar(char c) {
+        return Character.isLetterOrDigit(c) || c == '_' || c == '-';
     }
 
     private static int previousNonSpace(String mapping, int from) {

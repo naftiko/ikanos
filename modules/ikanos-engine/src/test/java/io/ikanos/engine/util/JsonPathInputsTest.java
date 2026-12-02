@@ -145,6 +145,16 @@ class JsonPathInputsTest {
     }
 
     @Test
+    void findErrorsShouldRejectAPlaceholderGluedToAName() {
+        for (String mapping : List.of("$.a[?(@.price_{{c}} == 1)]", "$.a[?(@.secret{{c}} == 1)]",
+                "$.a[?(@['code']{{c}} == 1)]", "$.a[?(@.{{c}}_id == 1)]")) {
+            List<String> errors = JsonPathInputs.findErrors(mapping, "here");
+            assertEquals(1, errors.size(), mapping);
+            assertTrue(errors.get(0).contains("is where a property name goes"), mapping);
+        }
+    }
+
+    @Test
     void findErrorsShouldAcceptAPlaceholderAfterAPathWithBrackets() {
         assertEquals(List.of(),
                 JsonPathInputs.findErrors("$.a[?(@.tags[0] == {{t}} && @['b c'] == {{u}})]",

@@ -91,6 +91,29 @@ public final class OutputSelection {
         return "last".equals(select) ? found.get(matches - 1) : found.get(0);
     }
 
+    /**
+     * Whether an output, or any output below it, selects by {@code select} or reads an input.
+     * Such an output that resolves to nothing answers {@code null}, never the raw upstream
+     * response: that would hand the caller every record and field the selection keeps out.
+     */
+    public static boolean isSelective(OutputParameterSpec spec) {
+        if (spec == null) {
+            return false;
+        }
+        if (spec.getSelect() != null || JsonPathInputs.hasPlaceholders(spec.getMapping())) {
+            return true;
+        }
+        if (isSelective(spec.getItems()) || isSelective(spec.getValues())) {
+            return true;
+        }
+        for (OutputParameterSpec property : spec.getProperties()) {
+            if (isSelective(property)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
     /** Whether an output declares a type that one element, not a list, conforms to. */
     private static boolean takesOne(OutputParameterSpec spec) {
         String type = spec.getType();

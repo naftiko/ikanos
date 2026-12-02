@@ -1249,14 +1249,17 @@ public class OperationStepExecutor {
 
     private String firstMapped(JsonNode root, List<OutputParameterSpec> outputParameters,
             Map<String, Object> parameters) throws IOException {
+        boolean selective = false;
         for (OutputParameterSpec outputParam : outputParameters) {
             JsonNode mapped =
                     Resolver.resolveExposedOutputMappings(outputParam, root, mapper, parameters);
             if (mapped != null && !(mapped instanceof NullNode)) {
                 return mapper.writeValueAsString(mapped);
             }
+            selective |= OutputSelection.isSelective(outputParam);
         }
-        return null;
+        // A selection that keeps nothing is null, never the raw response it filtered (#1104)
+        return selective ? "null" : null;
     }
 
     /**
