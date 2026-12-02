@@ -61,7 +61,8 @@ These rules are not covered there yet:
     `$onlyIf` can also name a caller claim, `auth.claims.<name>`, namespaced claims included
     (`auth.claims.https://example.com/role`). A claim the validated token does not carry
     leaves the object out, as an absent value skips a step guard, while a request with no
-    validated token fails the call. A claim read inside an object or a `$first` variant that is
+    validated token fails the call, wherever the `$onlyIf` is, in data that is sent or left out.
+    A claim that a placeholder or a key reads inside an object or a `$first` variant that is
     left out fails the call when it is missing, and an MCP resource whose body has such an `$onlyIf` cannot be `cacheScope: public`.
     An `$onlyIf` on an input shapes the body but is no access control, since the caller decides
     whether the input is present: gate a part of the body on identity with a claim.

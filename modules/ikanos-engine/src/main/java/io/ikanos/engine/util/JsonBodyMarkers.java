@@ -173,19 +173,35 @@ public final class JsonBodyMarkers {
             throw new IllegalArgumentException("In structured JSON body data, " + error);
         }
         String text = (String) name;
-        // A caller claim is checked as in a placeholder (#998), except that a claim the token
-        // lacks leaves the object out, as an absent value skips a step guard; a request with no
-        // validated token at all still fails the call, as there
+        if (!requireCallerValues(text, parameters)) {
+            return false;
+        }
+        Object value = Resolver.lookupReference(declaredName(text, parameters), parameters);
+        return value != null && !Boolean.FALSE.equals(value);
+    }
+
+    /**
+     * Checks the caller claim an {@code $onlyIf} may name, as a placeholder's claim is checked
+     * (#998), except that a claim the validated token lacks does not fail the call: it leaves the object
+     * out, as an absent value skips a step guard. A request with no validated token at all still
+     * fails the call, as there. Run on every {@code $onlyIf}, whether its object is sent or not.
+     *
+     * @param name the {@code $onlyIf} name, as authored
+     * @param parameters the request parameters, may be null
+     * @return {@code false} when the name is a caller claim the validated token does not carry
+     * @throws CallerClaimMissingException when the name is a caller claim and the request has no
+     *         validated token
+     */
+    static boolean requireCallerValues(String name, Map<String, Object> parameters) {
         try {
-            Resolver.requireCallerValues("{{" + text + "}}", parameters);
+            Resolver.requireCallerValues("{{" + name + "}}", parameters);
+            return true;
         } catch (CallerClaimMissingException e) {
             if (parameters != null && parameters.get(Resolver.CALLER_ROOT) instanceof CallerRoot) {
                 return false;
             }
             throw e;
         }
-        Object value = Resolver.lookupReference(declaredName(text, parameters), parameters);
-        return value != null && !Boolean.FALSE.equals(value);
     }
 
     /**
