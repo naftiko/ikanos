@@ -13,6 +13,7 @@
  */
 package io.ikanos.engine.util;
 
+import java.util.List;
 import java.util.Map;
 import io.ikanos.spec.OutputParameterSpec;
 import tools.jackson.databind.JsonNode;
@@ -51,7 +52,16 @@ public final class OutputSelection {
     public static JsonNode extract(OutputParameterSpec spec, JsonNode root,
             Map<String, Object> parameters) {
         String authored = spec.getMapping();
-        boolean bound = !JsonPathInputs.names(authored).isEmpty();
+        List<String> names = JsonPathInputs.names(authored);
+        boolean bound = !names.isEmpty();
+        for (String name : names) {
+            // A caller claim is read with the checks of a template (#998): a claim the token
+            // lacks fails the call, and a parameter named 'auth' never stands in for the token
+            if (name.equals(Resolver.CALLER_ROOT)
+                    || name.startsWith(Resolver.CALLER_ROOT + ".")) {
+                Resolver.requireCallerValues("{{" + name + "}}", parameters);
+            }
+        }
         String mapping = bound ? JsonPathInputs.bind(authored, parameters) : authored;
         // A bound mapping is read as written: the retry in bracket notation would rewrite the
         // inserted inputs too, and the load requires bracket notation in such a mapping

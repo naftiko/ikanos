@@ -674,6 +674,10 @@ public class ToolHandler {
                             : null;
         } catch (OutputSelectionException e) {
             return textResult(e.getMessage(), true);
+        } catch (CallerClaimMissingException e) {
+            // A placeholder read a claim the caller's token does not carry (#998)
+            return errorResult("A claim is missing", "Tool '" + toolSpec.getName()
+                    + "' read a missing caller claim", e);
         }
         if (mapped != null) {
             return mappedResult(toolSpec.getName(), mapped, isError,
