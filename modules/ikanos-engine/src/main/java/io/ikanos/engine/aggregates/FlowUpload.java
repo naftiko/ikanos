@@ -105,6 +105,7 @@ public final class FlowUpload {
     private final String flowRef;
     private final SemanticsSpec semantics;
     private volatile Predicate<URI> transferAllowed = uri -> false;
+    private volatile Duration transferTimeout = TRANSFER_TIMEOUT;
 
     /** How many leading bytes the peek call reads to check a file's type. */
     static final int PEEK_BYTES = 8192;
@@ -309,18 +310,24 @@ public final class FlowUpload {
     void transfer(String input, Target target, byte[] bytes) throws Exception {
         URI uri = URI.create(target.url());
         checkTransferAddress(input, uri);
-        // Never a proxy: the target is reached directly, as it was checked
-        HttpURLConnection connection =
-                (HttpURLConnection) uri.toURL().openConnection(Proxy.NO_PROXY);
-        try {
-            if (connection instanceof HttpsURLConnection https && !transferAllowed.test(uri)) {
-                https.setSSLSocketFactory(new ReachableOnly(
-                        (SSLSocketFactory) SSLSocketFactory.getDefault()));
+        HttpURLConnection connection = open(uri);
+        // The read timeout bounds each read, and nothing bounds a write: a target that stops
+        // reading the body, or trickles its answer, is cut off when the whole transfer is due.
+        // Before an answer stream exists, disconnect() closes the socket, so a blocked write or
+        // header read fails at once
+        Duration timeout = transferTimeout;
+        Thread deadline = Thread.ofVirtual().start(() -> {
+            try {
+                Thread.sleep(timeout);
+                connection.disconnect();
+            } catch (InterruptedException e) {
+                // The transfer ended in time
             }
-            // Redirects are not followed, as the draft asks of a client
-            connection.setInstanceFollowRedirects(false);
-            connection.setConnectTimeout((int) CONNECT_TIMEOUT.toMillis());
-            connection.setReadTimeout((int) TRANSFER_TIMEOUT.toMillis());
+        });
+        try {
+            connection.setConnectTimeout((int) Math.min(CONNECT_TIMEOUT.toMillis(),
+                    timeout.toMillis()));
+            connection.setReadTimeout((int) timeout.toMillis());
             connection.setRequestMethod("PUT");
             connection.setDoOutput(true);
             connection.setFixedLengthStreamingMode(bytes.length);
@@ -341,8 +348,31 @@ public final class FlowUpload {
                 throw refused(input, "could not be stored");
             }
         } finally {
+            deadline.interrupt();
             connection.disconnect();
         }
+    }
+
+    /**
+     * The connection of a transfer to {@code uri}, not yet connected: never through a proxy, as
+     * the target is reached directly, as it was checked; without following redirects, as the
+     * draft asks of a client; and, unless an operator allowlist names the target, with a TLS
+     * socket factory that checks the address it actually reaches ({@link ReachableOnly}).
+     */
+    HttpURLConnection open(URI uri) throws IOException {
+        HttpURLConnection connection =
+                (HttpURLConnection) uri.toURL().openConnection(Proxy.NO_PROXY);
+        if (connection instanceof HttpsURLConnection https && !transferAllowed.test(uri)) {
+            https.setSSLSocketFactory(new ReachableOnly(
+                    (SSLSocketFactory) SSLSocketFactory.getDefault()));
+        }
+        connection.setInstanceFollowRedirects(false);
+        return connection;
+    }
+
+    /** Sets how long a whole transfer may take, for the tests. */
+    void transferTimeout(Duration timeout) {
+        this.transferTimeout = timeout;
     }
 
     /**
@@ -482,7 +512,24 @@ public final class FlowUpload {
                 && (b[3] & 0xFF) == 0xB8;
         boolean nat64 = first == 0x00 && second == 0x64 && (b[2] & 0xFF) == 0xFF
                 && (b[3] & 0xFF) == 0x9B;
-        return !(uniqueLocal || documentation || nat64);
+        // ::/96 (IPv4-compatible) and ::ffff:0:0:0/96 (IPv4-translated) embed an IPv4 address
+        // that Java does not unwrap, unlike ::ffff:a.b.c.d
+        boolean embedsIpv4 = zeros(b, 0, 8) && ((b[8] == 0 && b[9] == 0)
+                || ((b[8] & 0xFF) == 0xFF && (b[9] & 0xFF) == 0xFF)) && b[10] == 0 && b[11] == 0;
+        boolean discardOnly = first == 0x01 && second == 0x00 && zeros(b, 2, 8);
+        // 2001::/23: the IETF protocol assignments (Teredo, benchmarking, ORCHID and more)
+        boolean ietfProtocol = first == 0x20 && second == 0x01 && (b[2] & 0xFE) == 0;
+        return !(uniqueLocal || documentation || nat64 || embedsIpv4 || discardOnly
+                || ietfProtocol);
+    }
+
+    private static boolean zeros(byte[] bytes, int from, int to) {
+        for (int i = from; i < to; i++) {
+            if (bytes[i] != 0) {
+                return false;
+            }
+        }
+        return true;
     }
 
     /** Runs a presign or verify call for one file. */

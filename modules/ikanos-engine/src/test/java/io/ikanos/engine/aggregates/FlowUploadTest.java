@@ -149,9 +149,87 @@ class FlowUploadTest {
             assertFalse(FlowUpload.isGloballyReachable(java.net.InetAddress.getByName(address)),
                     address);
         }
-        for (String address : new String[] {"93.184.216.34", "8.8.8.8", "2606:4700::1111"}) {
+        for (String address : new String[] {"93.184.216.34", "8.8.8.8", "2606:4700::1111",
+            "2001:4860:4860::8888", "2002:5db8:d822::1"}) {
             assertTrue(FlowUpload.isGloballyReachable(java.net.InetAddress.getByName(address)),
                     address);
+        }
+    }
+
+    @Test
+    void isGloballyReachableShouldRefuseTheIpv6RangesThatEmbedOrReserveAddresses()
+            throws Exception {
+        // IPv4-compatible and IPv4-translated (Java keeps both as IPv6, unlike ::ffff:a.b.c.d),
+        // discard-only, and the IETF protocol assignments (Teredo, benchmarking, ORCHID)
+        for (String address : new String[] {"::7f00:1", "::a9fe:a9fe", "::ffff:0:7f00:1",
+            "100::1", "2001::1", "2001:0:4136:e378::1", "2001:2::1", "2001:10::1",
+            "2001:1ff::1"}) {
+            java.net.InetAddress parsed = java.net.InetAddress.getByName(address);
+
+            assertTrue(parsed instanceof java.net.Inet6Address, address);
+            assertFalse(FlowUpload.isGloballyReachable(parsed), address);
+        }
+    }
+
+    @Test
+    void openShouldCheckTheConnectedPeerOfAnHttpsTargetThatNoAllowlistNames()
+            throws Exception {
+        java.net.HttpURLConnection connection =
+                flowUpload().open(java.net.URI.create("https://bucket.example.org/o/1"));
+
+        assertTrue(((javax.net.ssl.HttpsURLConnection) connection)
+                .getSSLSocketFactory() instanceof FlowUpload.ReachableOnly);
+        assertFalse(connection.getInstanceFollowRedirects());
+    }
+
+    @Test
+    void openShouldLeaveAnHttpsTargetThatAnAllowlistNamesToTheDefaultSocketFactory()
+            throws Exception {
+        FlowUpload upload = flowUpload();
+        upload.allowTransferTo(uri -> "storage.internal".equals(uri.getHost()));
+
+        java.net.HttpURLConnection connection =
+                upload.open(java.net.URI.create("https://storage.internal/o/1"));
+
+        assertFalse(((javax.net.ssl.HttpsURLConnection) connection)
+                .getSSLSocketFactory() instanceof FlowUpload.ReachableOnly);
+    }
+
+    @Test
+    void transferShouldGiveUpAtItsDeadlineWhenTheTargetStopsReading() throws Exception {
+        // The read timeout bounds each read, never a body write: a target that accepts the
+        // connection and reads nothing must not hold the call past the transfer's deadline
+        try (java.net.ServerSocket server = new java.net.ServerSocket()) {
+            server.setReceiveBufferSize(4096);
+            server.bind(new java.net.InetSocketAddress(
+                    java.net.InetAddress.getLoopbackAddress(), 0));
+            java.util.List<java.net.Socket> held =
+                    new java.util.concurrent.CopyOnWriteArrayList<>();
+            Thread.ofVirtual().start(() -> {
+                try {
+                    held.add(server.accept());
+                } catch (java.io.IOException e) {
+                    // The server closed
+                }
+            });
+            int port = server.getLocalPort();
+            FlowUpload upload = flowUpload();
+            upload.allowTransferTo(uri -> uri.getPort() == port);
+            upload.transferTimeout(java.time.Duration.ofMillis(500));
+            FlowUpload.Target target = new FlowUpload.Target(
+                    "http://127.0.0.1:" + port + "/o/1", Map.of(), FAR);
+            byte[] bytes = new byte[64 * 1024 * 1024];
+
+            try {
+                org.junit.jupiter.api.Assertions.assertTimeoutPreemptively(
+                        java.time.Duration.ofSeconds(30),
+                        () -> assertThrows(Exception.class,
+                                () -> upload.transfer("scan", target, bytes)));
+            } finally {
+                for (java.net.Socket socket : held) {
+                    socket.close();
+                }
+            }
         }
     }
 
