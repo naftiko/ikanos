@@ -29,6 +29,7 @@ import io.ikanos.Capability;
 import io.ikanos.engine.consumes.ClientAdapter;
 import io.ikanos.engine.exposes.mcp.McpServerAdapter;
 import io.ikanos.engine.observability.TelemetryBootstrap;
+import io.ikanos.engine.scripting.ScriptRuntimes;
 import io.ikanos.engine.scripting.ScriptStepExecutor;
 import io.ikanos.engine.util.OperationStepExecutor;
 
@@ -50,8 +51,9 @@ class EngineFieldThreadSafetyTest {
 
     /**
      * The 5 engine classes covered by Phase 3 (issue #424), and {@code OperationStepExecutor},
-     * whose script executor is created on first use (#1148). Spec POJOs (Phase 2) and
-     * {@code char[]} auth password fields (Phase 4) are tracked separately.
+     * whose script executor is created on first use (#1148), and {@code ScriptRuntimes}, whose
+     * default runtimes are found on first use (#748). Spec POJOs (Phase 2) and {@code char[]}
+     * auth password fields (Phase 4) are tracked separately.
      */
     private static Stream<Class<?>> phase3EngineClasses() {
         return Stream.of(
@@ -60,7 +62,8 @@ class EngineFieldThreadSafetyTest {
                 McpServerAdapter.class,
                 TelemetryBootstrap.class,
                 ScriptStepExecutor.class,
-                OperationStepExecutor.class);
+                OperationStepExecutor.class,
+                ScriptRuntimes.class);
     }
 
     @ParameterizedTest(name = "{0} should declare no volatile fields")
