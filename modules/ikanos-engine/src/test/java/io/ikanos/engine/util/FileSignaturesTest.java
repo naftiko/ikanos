@@ -133,6 +133,20 @@ class FileSignaturesTest {
     }
 
     @Test
+    void checkAcceptedShouldLetAnyRecognizedTypeThroughTheFullRange() {
+        // */* allows any file, as FileInputs.accepts says: only the declared type is checked
+        assertEquals(Verdict.MATCHES, FileSignatures.checkAccepted(java.util.List.of("*/*"),
+                "application/pdf", ascii("%PDF-1.7")));
+        assertEquals(Verdict.MATCHES, FileSignatures.checkAccepted(java.util.List.of("*/*"),
+                "image/png", new byte[] {(byte) 0x89, 'P', 'N', 'G', '\r', '\n', 0x1A, '\n'}));
+        assertEquals(Verdict.UNKNOWN, FileSignatures.checkAccepted(java.util.List.of("*/*"),
+                "application/octet-stream", new byte[] {'P', 'K', 0x03, 0x04}));
+        // The declared type is still held to the bytes
+        assertEquals(Verdict.MISMATCH, FileSignatures.checkAccepted(java.util.List.of("*/*"),
+                "image/png", ascii("%PDF-1.7")));
+    }
+
+    @Test
     void checkAcceptedShouldNotRefuseWhenAnEntryIsNotRecognized() {
         assertEquals(Verdict.UNKNOWN, FileSignatures.checkAccepted(
                 java.util.List.of(".pdf", ".xyz123"), "application/octet-stream",
