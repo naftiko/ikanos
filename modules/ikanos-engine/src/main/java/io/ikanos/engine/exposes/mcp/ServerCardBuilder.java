@@ -436,6 +436,13 @@ public final class ServerCardBuilder {
      * capability's bindings, once, when the card is built: a deployment injects the public URL,
      * which the capability never writes. An unbound placeholder fails the load.
      */
+    /**
+     * A text whose every tag is a plain variable, such as {@code {{PUBLIC_MCP_URL}}}: no section,
+     * no unescaped tag, and no {@code {{.}}}, which would render every binding.
+     */
+    private static final Pattern PLAIN_TAGS = Pattern.compile(
+            "(?:[^{]|\\{(?!\\{)|\\{\\{\\s*[A-Za-z_][A-Za-z0-9_.-]*\\s*}})*");
+
     static String resolveFromBindings(McpServerSpec server, String url,
             Map<String, Object> bindings) {
         if (!url.contains("{{")) {
@@ -446,7 +453,19 @@ public final class ServerCardBuilder {
             throw new IllegalArgumentException(where(server) + " card url is not a valid"
                     + " template: " + error);
         }
+        // A section or an unescaped tag could render several values, and a whole bind
+        // namespace, as in {{secrets}}, every value it holds, into a public card (#1064).
+        if (!PLAIN_TAGS.matcher(url).matches()) {
+            throw new IllegalArgumentException(where(server) + " card url may only use plain"
+                    + " {{NAME}} placeholders.");
+        }
         Map<String, Object> scope = bindings != null ? bindings : Map.of();
+        List<String> namespaces = Resolver.namespaceVariables(url, scope);
+        if (!namespaces.isEmpty()) {
+            throw new IllegalArgumentException(where(server) + " card url names whole bind"
+                    + " namespaces " + namespaces + "; name one key, such as {{"
+                    + namespaces.get(0) + ".PUBLIC_MCP_URL}}.");
+        }
         List<String> missing = Resolver.unresolvedVariables(url, scope);
         if (!missing.isEmpty()) {
             throw new IllegalArgumentException(where(server) + " card url references unbound"
