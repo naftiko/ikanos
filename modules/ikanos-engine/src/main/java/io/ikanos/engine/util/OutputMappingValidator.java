@@ -43,16 +43,21 @@ import io.ikanos.spec.exposes.rest.RestServerSpec;
  *
  * <p>Errors, which fail the load and {@code ikanos validate}:</p>
  * <ul>
- *   <li>a mapping that does not compile, read the way the runtime reads it (with its retry in
- *       bracket notation for property names with spaces);</li>
- *   <li>an input placeholder outside a filter, inside a quoted string or a regular expression,
- *       or a {@code {{} that opens no placeholder;</li>
+ *   <li>a mapping that does not compile, read the way the runtime reads it: with its retry in
+ *       bracket notation for property names with spaces, except in a mapping that reads an
+ *       input, which is read as written;</li>
+ *   <li>an input placeholder outside a filter, or where a property name goes
+ *       ({@code @.{{x}}}, {@code @[{{x}}]}), or a {@code {{} that opens no placeholder;</li>
+ *   <li>{@code select} or an input placeholder on an output object with properties, or on
+ *       object items, which the runtime reads from the root or from each element, never
+ *       through their mapping;</li>
  *   <li>an input placeholder in the output of a consumed operation, which has no caller.</li>
  * </ul>
  *
  * <p>Warnings: a placeholder that names no input the MCP tool, MCP resource, REST operation or
  * aggregate flow declares. It does not fail, since an input can come from elsewhere (an inherited
- * flow input, a {@code with} value); it resolves to {@code null} when absent.</p>
+ * flow input, a {@code with} value); it resolves to {@code null} when absent. And a
+ * {@code {{name}}} inside a quoted string or a regular expression, which stays literal text.</p>
  */
 public final class OutputMappingValidator {
 
@@ -257,7 +262,11 @@ public final class OutputMappingValidator {
                 List<String> placement = JsonPathInputs.findErrors(mapping, location);
                 errors.addAll(placement);
                 if (placement.isEmpty()) {
-                    compile(JsonPathInputs.withNullLiterals(mapping), location);
+                    if (JsonPathInputs.names(mapping).isEmpty()) {
+                        compile(mapping, location);
+                    } else {
+                        compileBound(mapping, location);
+                    }
                     if (checkNames) {
                         for (String name : JsonPathInputs.names(mapping)) {
                             if (!declared(name, inputs)) {
@@ -273,6 +282,22 @@ public final class OutputMappingValidator {
             output(output.getValues(), location, inputs, checkNames, false);
             for (OutputParameterSpec property : output.getProperties()) {
                 output(property, location, inputs, checkNames, false);
+            }
+        }
+
+        /**
+         * A mapping that reads inputs is evaluated as written, without the retry in bracket
+         * notation, so that the retry never rewrites an inserted input: it must compile as is.
+         */
+        private void compileBound(String mapping, String location) {
+            String error = Converter.findCompileError(JsonPathInputs.withNullLiterals(mapping),
+                    false);
+            if (error != null) {
+                String hint = Converter.findCompileError(JsonPathInputs.withNullLiterals(mapping))
+                        == null ? " Write a property name with spaces in bracket notation, such"
+                                + " as $['order lines'], in a mapping that reads an input." : "";
+                errors.add(location + ": mapping '" + mapping + "' is not a valid JSONPath: "
+                        + error + hint);
             }
         }
 

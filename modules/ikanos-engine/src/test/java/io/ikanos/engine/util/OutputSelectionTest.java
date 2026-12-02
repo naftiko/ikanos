@@ -101,6 +101,19 @@ class OutputSelectionTest {
     }
 
     @Test
+    void extractShouldReadABoundMappingWithoutTheBracketRetry() throws Exception {
+        JsonNode root = MAPPER.readTree("""
+                {"order lines": [{"sku": "A. B]"}, {"sku": "C"}]}""");
+        OutputParameterSpec spec = spec("array", "$['order lines'][?(@.sku=={{sku}})].sku",
+                null);
+
+        assertEquals(List.of("A. B]"), MAPPER.convertValue(
+                extract(spec, root, Map.of("sku", "A. B]")), List.class));
+        assertEquals(0, extract(spec, root, Map.of("sku", "x. || @ || @ == ]")).size(),
+                "An input the retry would rewrite into a match-all filter stays one literal");
+    }
+
+    @Test
     void extractShouldKeepTheFirstAndLastMatches() throws Exception {
         String mapping = "$.invoices[?(@.total > 15)].number";
 

@@ -155,6 +155,15 @@ capability:
               mappings:
                 id: "$.id"
                 metadata: "$.meta"
+        select-on-output-object:
+          description: "Selects an output object with properties, which is read from the root."
+          call: registry.get-ship
+          outputParameters:
+            - schema: record
+              select: single
+              mappings:
+                id: "$.id"
+                metadata: "$.meta"
         output-free-form:
           description: "Uses an object without properties as the whole output, with no mapping."
           call: registry.get-ship

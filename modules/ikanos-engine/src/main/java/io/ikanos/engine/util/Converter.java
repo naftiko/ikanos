@@ -512,6 +512,16 @@ public class Converter {
      *         invalid
      */
     static JsonNode jsonPathFind(JsonNode root, String mapping) {
+        return jsonPathFind(root, mapping, true);
+    }
+
+    /**
+     * Same as {@link #jsonPathFind(JsonNode, String)}, with or without the retry in bracket
+     * notation for property names with spaces. A mapping bound to the caller's inputs is read
+     * without it (#1104): the retry rewrites the text it is given, and would rewrite an inserted
+     * input, quotes included.
+     */
+    static JsonNode jsonPathFind(JsonNode root, String mapping, boolean retryWithBrackets) {
         if (mapping == null || mapping.isEmpty()) {
             return MissingNode.getInstance();
         }
@@ -529,7 +539,8 @@ public class Converter {
         } catch (Exception e) {
             // If the path contains properties with spaces, try to fix it by converting to bracket
             // notation
-            if (e.getMessage() != null && e.getMessage().contains("bracket notion")) {
+            if (retryWithBrackets && e.getMessage() != null
+                    && e.getMessage().contains("bracket notion")) {
                 String fixedMapping = fixJsonPathWithSpaces(m);
 
                 if (!fixedMapping.equals(m)) {
@@ -601,6 +612,14 @@ public class Converter {
      * when it compiles.
      */
     public static String findCompileError(String mapping) {
+        return findCompileError(mapping, true);
+    }
+
+    /**
+     * Same as {@link #findCompileError(String)}, with or without the retry in bracket notation,
+     * as {@link #jsonPathFind(JsonNode, String, boolean)} reads the mapping.
+     */
+    public static String findCompileError(String mapping, boolean retryWithBrackets) {
         if (mapping == null || mapping.isBlank()) {
             return null;
         }
@@ -612,7 +631,7 @@ public class Converter {
             JsonPath.compile(m);
             return null;
         } catch (Exception e) {
-            String fixed = fixJsonPathWithSpaces(m);
+            String fixed = retryWithBrackets ? fixJsonPathWithSpaces(m) : m;
             if (!fixed.equals(m)) {
                 try {
                     JsonPath.compile(fixed);
