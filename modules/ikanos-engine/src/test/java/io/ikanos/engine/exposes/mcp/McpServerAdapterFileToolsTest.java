@@ -23,9 +23,14 @@ import io.ikanos.Capability;
 import io.ikanos.spec.IkanosSpec;
 import io.ikanos.spec.util.IkanosMappers;
 import io.ikanos.spec.util.VersionHelper;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.ObjectNode;
 
 /** Which tools of an MCP adapter take a file, and the load check of the files block. */
 class McpServerAdapterFileToolsTest {
+
+    private static final ObjectMapper JSON = IkanosMappers.json();
 
     private static Capability capability(String files) throws Exception {
         IkanosSpec spec = IkanosMappers.lenientYaml().readValue("""
@@ -116,6 +121,62 @@ class McpServerAdapterFileToolsTest {
 
         assertTrue(adapter.takesFiles("import-report"),
                 "the flow checks its file input whatever the tool declares");
+    }
+
+    /** Dispatches {@code tools/list}, declaring the files extension or not. */
+    private static JsonNode toolsList(McpServerAdapter adapter, boolean files) throws Exception {
+        ObjectNode request = JSON.createObjectNode();
+        request.put("jsonrpc", "2.0");
+        request.put("id", 1);
+        request.put("method", "tools/list");
+        ObjectNode meta = request.putObject("params").putObject("_meta");
+        meta.put("io.modelcontextprotocol/protocolVersion",
+                ProtocolDispatcher.MCP_PROTOCOL_VERSION);
+        if (files) {
+            meta.putObject("io.modelcontextprotocol/clientCapabilities").putObject("extensions")
+                    .putObject("io.modelcontextprotocol/files");
+        }
+        return new ProtocolDispatcher(adapter).dispatch(request).responseBody().path("result");
+    }
+
+    @Test
+    void toolsListShouldBePrivateWhateverTheAdapterDeclaresWhenAToolTakesAFile()
+            throws Exception {
+        McpServerAdapter adapter = (McpServerAdapter) capability(
+                "cacheScope: public\nfiles: {}").getServerAdapters().getFirst();
+
+        for (boolean files : new boolean[] {false, true}) {
+            JsonNode result = toolsList(adapter, files);
+
+            assertEquals("private", result.path("cacheScope").asString(),
+                    "The list depends on whether the client declares files, so it is never"
+                            + " shared: " + result);
+        }
+    }
+
+    @Test
+    void toolsListShouldKeepTheAdapterCacheScopeWhenNoToolTakesAFile() throws Exception {
+        IkanosSpec spec = IkanosMappers.lenientYaml().readValue("""
+                ikanos: "%s"
+                capability:
+                  exposes:
+                  - type: mcp
+                    port: 0
+                    namespace: documents-mcp
+                    cacheScope: public
+                    files: {}
+                    tools:
+                      ping:
+                        description: Check that the server answers.
+                        outputParameters:
+                          status:
+                            type: string
+                            value: pong
+                """.formatted(VersionHelper.getSchemaVersion()), IkanosSpec.class);
+        McpServerAdapter adapter =
+                (McpServerAdapter) new Capability(spec).getServerAdapters().getFirst();
+
+        assertEquals("public", toolsList(adapter, false).path("cacheScope").asString());
     }
 
     @Test
