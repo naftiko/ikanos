@@ -1,0 +1,73 @@
+# Spectral fixture — structured JSON body marker rules (#1132) MUST FIRE:
+#   ikanos-body-markers (9): an $onlyIf on the root, an $onlyIf written as a
+#   placeholder, a dashed input in kebab case, $keep: false, a $first beside
+#   another member, an empty $first, a $first variant that is not an object, a
+#   variant after a fallback, and a form field named $onlyIf;
+#   ikanos-body-onlyif-ambiguous (1): is_admin, for the inputs is_admin and is-admin;
+#   ikanos-body-onlyif-unknown-input (1): silent, which assign-crew does not declare.
+ikanos: "1.0.0-beta11"
+info:
+  display: "Body marker rules — violations"
+  description: "Fixture that breaks every structured JSON body marker rule."
+capability:
+  consumes:
+    - type: http
+      namespace: registry
+      description: "Ship registry API."
+      baseUri: "https://registry.acme.org"
+      resources:
+        voyages:
+          path: "/voyages"
+          description: "Voyages."
+          operations:
+            create-voyage:
+              method: POST
+              description: "Plans a voyage."
+              inputParameters:
+                urgent: { in: body }
+                team: { in: body }
+              body:
+                type: json
+                data:
+                  $onlyIf: urgent
+                  priority: { $onlyIf: "{{urgent}}", level: high }
+                  escort: { $onlyIf: is-escorted, level: high }
+                  filter: { $keep: false, team: "{{team}}" }
+                  icon: { $first: [{ type: none }], label: voyage }
+                  badge: { $first: [] }
+                  flag: { $first: [red] }
+                  route: { $first: [{ type: direct }, { $onlyIf: urgent, type: fast }] }
+            notify:
+              method: POST
+              description: "Notifies the crew."
+              body:
+                type: formUrlEncoded
+                data:
+                  $onlyIf: urgent
+                  message: "Voyage planned"
+        crew:
+          path: "/crew"
+          description: "Crew assignments."
+          operations:
+            assign:
+              method: POST
+              description: "Assigns crew."
+              body:
+                type: json
+                data:
+                  ship: "{{imo}}"
+                  admin: { $onlyIf: is_admin, scope: all }
+                  quiet: { $onlyIf: silent, mode: quiet }
+  exposes:
+    - type: mcp
+      namespace: crew-tools
+      port: 3001
+      description: "Crew tools."
+      tools:
+        assign-crew:
+          description: "Assigns crew to a ship."
+          call: registry.assign
+          inputParameters:
+            imo: { type: string, description: "IMO number of the ship." }
+            is_admin: { type: boolean, description: "Admin assignment." }
+            is-admin: { type: boolean, description: "Legacy admin flag." }
