@@ -167,7 +167,7 @@ public final class FileSignatures {
 
     /**
      * Whether an entry of {@code accept} allows a file of the {@code detected} type: the type
-     * itself, a range that covers it, an extension that maps to it, or, for a ZIP container, any
+     * itself, a range that covers it (the full range covers any type), an extension that maps to it, or, for a ZIP container, any
      * ZIP-based type. An extension this class cannot map allows it, as nothing can be said.
      */
     private static boolean fitsAny(List<String> accept, String detected) {
@@ -181,7 +181,9 @@ public final class FileSignatures {
                 }
                 pattern = essence(mapped.getName());
             }
-            if (pattern.endsWith("/*")) {
+            if ("*/*".equals(pattern)) {
+                return true;
+            } else if (pattern.endsWith("/*")) {
                 if (detected.startsWith(pattern.substring(0, pattern.length() - 1))) {
                     return true;
                 }
