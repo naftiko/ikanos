@@ -34,7 +34,9 @@ INCLUDE='^(modules/(ikanos-docs/tutorial|ikanos-spec/src/main/resources/schemas|
 # - yaml-aliases/: YAML aliases, which Ikanos rejects on purpose (#923)
 # - ikanos-spec/src/test/resources/rules/: ruleset test fixtures, some must fail
 #   (checked by IkanosPolychroRulesetTest instead)
-EXCLUDE='(secrets|sample-users|/openapi/|/imports/|/capability-spurious-name\.yml$|/yaml-aliases/|^modules/ikanos-spec/src/test/resources/rules/)'
+# - consumed-grpc-plaintext-credential/: an e2e capability the engine must refuse at
+#   startup, which the ikanos-grpc-credential-plaintext rule reports on purpose
+EXCLUDE='(secrets|sample-users|/openapi/|/imports/|/capability-spurious-name\.yml$|/yaml-aliases/|^modules/ikanos-spec/src/test/resources/rules/|^\.github/e2e/resources/features/consumed-grpc-plaintext-credential/)'
 # Rules let through for the e2e capabilities, which are still linted against the schema and
 # every other rule. They are reported as ALLOWED and never fail the lint:
 # - ikanos-oauth2-https-authserver: the e2e Keycloak serves plain HTTP in CI, on purpose.
