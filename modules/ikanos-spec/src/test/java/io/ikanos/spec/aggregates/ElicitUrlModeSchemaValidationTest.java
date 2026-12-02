@@ -170,6 +170,19 @@ class ElicitUrlModeSchemaValidationTest {
     }
 
     @Test
+    void findErrorsShouldReadANullFieldsAsAbsentAsTheLoadDoes() throws Exception {
+        String document = capability("""
+                type: elicit
+                            message: Confirm?
+                            fields: null""");
+
+        List<String> errors = OperationStepElicitSpec.findErrors(YAML.readTree(document));
+        assertTrue(errors.stream().anyMatch(e -> e.contains("mode form requires fields")),
+                errors.toString());
+        assertThrows(Exception.class, () -> YAML.readValue(document, IkanosSpec.class));
+    }
+
+    @Test
     void specShouldReadAUrlModeStep() throws Exception {
         IkanosSpec spec = YAML.readValue(capability(URL_STEP), IkanosSpec.class);
         OperationStepElicitSpec step = (OperationStepElicitSpec) spec.getCapability()
