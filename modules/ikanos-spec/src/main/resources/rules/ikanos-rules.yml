@@ -729,10 +729,10 @@ rules:
     description: >
       A consumed gRPC `https://` endpoint cannot be reached through a `tunnel`
       yet: the tunnel carries the plaintext `http://` hop only. The engine
-      refuses the capability when it loads; this rule surfaces the refusal in
-      `ikanos validate` and in the editor. An endpoint taken whole from a
-      binding is checked by the engine, since its value is not known at lint
-      time.
+      refuses the capability when it loads; this rule reports the same refusal
+      earlier, in the editor and in CI through Polychro (`ikanos validate` does
+      not make this check). An endpoint taken whole from a binding is checked
+      by the engine only, since its value is not known at lint time.
     severity: error
     recommended: true
     given: "$"
@@ -749,9 +749,10 @@ rules:
       header whose value comes from a binding) over a plaintext `http://`
       endpoint to a host that is neither a loopback address nor reached through
       a `tunnel`. Use an `https://` endpoint. The engine refuses the capability
-      when it loads; this rule surfaces the refusal in `ikanos validate` and in
-      the editor. A host taken from a binding is checked by the engine, since
-      its value is not known at lint time.
+      when it loads; this rule reports the same refusal earlier, in the editor
+      and in CI through Polychro (`ikanos validate` does not make this check).
+      A host taken from a binding is checked by the engine only, since its
+      value is not known at lint time.
     severity: error
     recommended: true
     given: "$"
