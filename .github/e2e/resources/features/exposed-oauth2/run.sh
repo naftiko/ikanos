@@ -80,6 +80,38 @@ run_auth_test "oauth2-invalid-token-401"   "list-ships" "$OAUTH2_PORT" "{}" "thi
 run_auth_test "bearer-valid-token-200"   "list-ships" "$BEARER_PORT" "{}" "$STATIC_TOKEN"             200
 run_auth_test "bearer-invalid-token-401" "list-ships" "$BEARER_PORT" "{}" "this-is-not-a-valid-token"  401
 
+# ── MCP Server Card (SEP-2127) on the OAuth2 surface — public, no token ───────
+echo ""
+echo "  Test: oauth2-server-card  (GET http://localhost:$OAUTH2_PORT/server-card)"
+CARD_HEADERS=$(mktemp)
+CARD_STATUS=$(curl -s -D "$CARD_HEADERS" -o /tmp/server_card -w "%{http_code}" \
+  "http://localhost:$OAUTH2_PORT/server-card" || true)
+CARD_ETAG=$(grep -i '^etag:' "$CARD_HEADERS" | tr -d '\r' | cut -d' ' -f2- || true)
+CARD_URL=$(jq -r '.remotes[0].url // empty' /tmp/server_card 2>/dev/null || true)
+rm -f "$CARD_HEADERS"
+if [ "$CARD_STATUS" = "200" ] && [ -n "$CARD_ETAG" ] && [ "$CARD_URL" = "http://ikanos-e2e" ]; then
+  echo "  PASS ✓ — oauth2-server-card (ETag $CARD_ETAG, url $CARD_URL)"
+  PASSED=$((PASSED + 1))
+else
+  echo "  FAIL ✗ — expected 200, an ETag and the resource as url;" \
+    "got $CARD_STATUS, ETag '$CARD_ETAG', url '$CARD_URL'"
+  echo "    Body: $(cat /tmp/server_card 2>/dev/null)"
+  FAILED=$((FAILED + 1))
+fi
+
+# A revalidation with the ETag gets 304 Not Modified.
+echo ""
+echo "  Test: oauth2-server-card-304"
+CARD_304=$(curl -s -o /dev/null -w "%{http_code}" -H "If-None-Match: $CARD_ETAG" \
+  "http://localhost:$OAUTH2_PORT/server-card" || true)
+if [ "$CARD_304" = "304" ]; then
+  echo "  PASS ✓ — oauth2-server-card-304"
+  PASSED=$((PASSED + 1))
+else
+  echo "  FAIL ✗ — expected HTTP 304 with If-None-Match, got $CARD_304"
+  FAILED=$((FAILED + 1))
+fi
+
 print_summary
 
 [ "$FAILED" -gt 0 ] && exit 1 || exit 0
