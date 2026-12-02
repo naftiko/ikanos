@@ -39,7 +39,9 @@ import dev.cel.runtime.CelEvaluationListener;
 import dev.cel.runtime.CelEvaluationException;
 import dev.cel.runtime.CelRuntime;
 import dev.cel.runtime.CelRuntimeFactory;
+import dev.cel.common.values.CelByteString;
 import dev.cel.common.values.NullValue;
+import com.google.protobuf.ByteString;
 import io.ikanos.engine.util.CallerRoot;
 import io.ikanos.engine.util.Resolver;
 import io.ikanos.spec.exposes.control.GuardManagementSpec;
@@ -215,11 +217,11 @@ public final class StepGuard {
      * Counts the work of an evaluation and stops it past the limit: one for each sub-expression
      * evaluated, each iteration of a macro included, plus the length of each list that an
      * {@code in} or {@code +} walks in one step, the shorter length of the two lists that
-     * {@code ==} or {@code !=} compares, and the length of each string that {@code +},
-     * {@code ==}, {@code !=}, {@code contains}, {@code startsWith}, {@code endsWith} or
-     * {@code matches} reads (one item per 256 characters, one per 16 for the string a pattern
-     * is matched against). Reading a field of a map walks nothing, and a macro's iterations
-     * already count, so neither is charged more.
+     * {@code ==} or {@code !=} compares, and the length of each string or bytes operand of any
+     * function or operator, the shorter of two compared (one item per 256 characters, one per
+     * 16 for the string a pattern is matched against). Reading a field of a map walks nothing,
+     * the logical operators and {@code ?:} read no string, and a macro's iterations already
+     * count, so none is charged more.
      */
     private static final class Budget implements CelEvaluationListener {
         private final String label;
@@ -247,13 +249,17 @@ public final class StepGuard {
             }
         }
 
-        /** The items an operand's list costs: its length, or for a comparison the shorter. */
+        /**
+         * The items an operand costs: the length of its list or string, or for a comparison
+         * the shorter of the two.
+         */
         private long charge(long id, Object result) {
             GuardIdentifiers.Walked walk = walked.get(id);
             if (walk == null) {
                 return 0;
             }
-            long size = sizeOf(result, walk.heavy());
+            long size = walk.textOnly() ? textSizeOf(result, false)
+                    : sizeOf(result, walk.heavy());
             if (walk.alone() || walk.heavy()) {
                 return size;
             }
@@ -272,19 +278,31 @@ public final class StepGuard {
     static final int MATCHED_CHARS_PER_ITEM = 16;
 
     /**
-     * The items a value costs to walk: the length of a list, or the length of a string in
-     * units of {@link #CHARS_PER_ITEM} ({@link #MATCHED_CHARS_PER_ITEM} when {@code heavy}),
-     * rounded up; 0 for any other value.
+     * The items a value costs to walk: the length of a list, or the length of a string or of
+     * bytes in units of {@link #CHARS_PER_ITEM} ({@link #MATCHED_CHARS_PER_ITEM} when
+     * {@code heavy}), rounded up; 0 for any other value.
      */
     static long sizeOf(Object value, boolean heavy) {
         if (value instanceof java.util.Collection<?> items) {
             return items.size();
         }
+        return textSizeOf(value, heavy);
+    }
+
+    /** The items a string or bytes value costs to read, as {@link #sizeOf}; 0 for others. */
+    static long textSizeOf(Object value, boolean heavy) {
+        long length;
         if (value instanceof String text) {
-            long unit = heavy ? MATCHED_CHARS_PER_ITEM : CHARS_PER_ITEM;
-            return (text.length() + unit - 1) / unit;
+            length = text.length();
+        } else if (value instanceof CelByteString bytes) {
+            length = bytes.size();
+        } else if (value instanceof ByteString bytes) {
+            length = bytes.size();
+        } else {
+            return 0;
         }
-        return 0;
+        long unit = heavy ? MATCHED_CHARS_PER_ITEM : CHARS_PER_ITEM;
+        return (length + unit - 1) / unit;
     }
 
     /** Stops an evaluation past its budget, carrying the failure to report. */

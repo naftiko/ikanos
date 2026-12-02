@@ -115,15 +115,27 @@ final class GuardIdentifiers {
             Set.of("contains", "startsWith", "endsWith");
     private static final String MATCHES = "matches";
 
-    /** The comparisons, which walk their two list operands together, up to the shorter. */
-    private static final Set<String> COMPARING = Set.of("_==_", "_!=_");
+    /**
+     * The comparisons, which walk their two operands together, up to the shorter: two lists
+     * for {@code ==} and {@code !=}, two strings or bytes for any of them.
+     */
+    private static final Set<String> COMPARING =
+            Set.of("_==_", "_!=_", "_<_", "_<=_", "_>_", "_>=_");
+    /**
+     * The operators that pass a value on, or test a boolean, without reading a string: their
+     * operands are not charged.
+     */
+    private static final Set<String> PASSING = Set.of("_?_:_", "_&&_", "_||_", "!_",
+            "@not_strictly_false", "not_strictly_false");
 
     /**
      * The expressions whose list or string an operator walks in one step, by id: the list of an
-     * {@code in} and each operand of {@code +}, charged their length, the two operands of
-     * {@code ==} or {@code !=}, charged the shorter length, and the string operands of
-     * {@code contains}, {@code startsWith}, {@code endsWith} and {@code matches}. Reading a field of a map, or iterating a list
-     * in a macro, walks nothing more than what is counted already.
+     * {@code in} and each operand of {@code +}, charged their length, the two operands of a
+     * comparison, charged the shorter length, and every operand of any other function or
+     * operator, charged its length when it is a string or bytes ({@code size}, {@code bytes},
+     * {@code contains}, a function nobody listed), the string {@code matches} reads more.
+     * Reading a field of a map, or iterating a list in a macro, walks nothing more than what is
+     * counted already, and the logical operators and {@code ?:} read no string.
      */
     static Map<Long, Walked> walkedOperands(CelExpr expr) {
         Map<Long, Walked> ids = new HashMap<>();
@@ -176,10 +188,12 @@ final class GuardIdentifiers {
      * How an operand's list is charged: alone, or as the left or right operand of the comparison
      * whose id is {@code comparison}.
      */
-    record Walked(long comparison, boolean left, boolean heavy) {
-        static final Walked ALONE = new Walked(-1, false, false);
+    record Walked(long comparison, boolean left, boolean heavy, boolean textOnly) {
+        static final Walked ALONE = new Walked(-1, false, false, false);
         /** A string a regular expression is matched against, which costs more to read. */
-        static final Walked HEAVY = new Walked(-1, false, true);
+        static final Walked HEAVY = new Walked(-1, false, true, false);
+        /** An operand charged only when it is a string or bytes: a list it does not walk. */
+        static final Walked TEXT = new Walked(-1, false, false, true);
 
         boolean alone() {
             return comparison < 0;
@@ -190,6 +204,12 @@ final class GuardIdentifiers {
         switch (expr.getKind()) {
             case CALL -> {
                 CelExpr.CelCall call = expr.call();
+                // Any function or operator reads a string or bytes operand whole: size, bytes,
+                // a conversion, one nobody thought of. The cases below refine it.
+                if (!PASSING.contains(call.function())) {
+                    call.target().ifPresent(target -> ids.put(target.id(), Walked.TEXT));
+                    call.args().forEach(arg -> ids.put(arg.id(), Walked.TEXT));
+                }
                 if (call.target().isEmpty() && call.args().size() == 2) {
                     if ("@in".equals(call.function())) {
                         ids.put(call.args().get(1).id(), Walked.ALONE);
@@ -201,8 +221,10 @@ final class GuardIdentifiers {
                     } else if (STRING_READERS.contains(call.function())) {
                         call.args().forEach(arg -> ids.put(arg.id(), Walked.ALONE));
                     } else if (COMPARING.contains(call.function())) {
-                        ids.put(call.args().get(0).id(), new Walked(expr.id(), true, false));
-                        ids.put(call.args().get(1).id(), new Walked(expr.id(), false, false));
+                        ids.put(call.args().get(0).id(),
+                                new Walked(expr.id(), true, false, false));
+                        ids.put(call.args().get(1).id(),
+                                new Walked(expr.id(), false, false, false));
                     }
                 }
                 if (call.target().isPresent() && call.args().size() == 1) {
