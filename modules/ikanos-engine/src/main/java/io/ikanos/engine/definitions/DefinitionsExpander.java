@@ -1095,10 +1095,18 @@ public final class DefinitionsExpander {
             if (root.endsWith(".")) {
                 root = root.substring(0, root.length() - 1);
             }
+            Set<String> ancestors = ancestors(values.keySet());
+            // An entry's value composes the values bound along its path, each up to
+            // MAX_MAPPING_SET_TEXT characters, so it can be many times longer than any text of
+            // the document: the use is also charged one declaration per MAX_MAPPING_SET_TEXT
+            // characters of the targets and values it emits, before any is built
+            if (!withinBudget(composedLength(mapping.getTarget(), root, values, ancestors)
+                    / MAX_MAPPING_SET_TEXT)) {
+                return List.of();
+            }
             List<StepOutputMappingSpec> entries = new ArrayList<>();
             Quoted missing = new Quoted();
             OutputParameterSpec output = outputNamed(outputs, mapping.getTarget());
-            Set<String> ancestors = ancestors(values.keySet());
             for (String path : values.keySet()) {
                 if (ancestors.contains(path)) {
                     continue; // only leaves are emitted
@@ -1126,6 +1134,37 @@ public final class DefinitionsExpander {
                 return List.of();
             }
             return entries;
+        }
+
+        /**
+         * The characters of the targets and values a steps-mode entry expands to, computed
+         * without building them: for each leaf path, the entry's target, a dot and the path, and
+         * the root followed by the relative JSONPaths bound along the path.
+         *
+         * @param target    the entry's target
+         * @param root      the entry's value, without a trailing dot
+         * @param values    the merged sets, path to relative JSONPath
+         * @param ancestors the paths with a bound descendant, which are not emitted
+         */
+        static long composedLength(String target, String root, Map<String, String> values,
+                Set<String> ancestors) {
+            long total = 0;
+            for (String path : values.keySet()) {
+                if (ancestors.contains(path)) {
+                    continue;
+                }
+                total += target.length() + 1L + path.length() + root.length();
+                for (int dot = path.indexOf('.');; dot = path.indexOf('.', dot + 1)) {
+                    String relative = values.get(dot < 0 ? path : path.substring(0, dot));
+                    if (relative != null) {
+                        total += relativeSuffix(relative).length();
+                    }
+                    if (dot < 0) {
+                        break;
+                    }
+                }
+            }
+            return total;
         }
 
         /**
