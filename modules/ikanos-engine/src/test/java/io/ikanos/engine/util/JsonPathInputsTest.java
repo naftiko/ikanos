@@ -136,9 +136,30 @@ class JsonPathInputsTest {
     }
 
     @Test
-    void findErrorsShouldAcceptAPlaceholderInAListLiteral() {
+    void findErrorsShouldRejectAPlaceholderInAListTheAuthorWrote() {
+        assertEquals(List.of("here: placeholder {{v}} in mapping '$.a[?(@.status in ['x',"
+                + " {{v}}])]' is inside a list. Pass the whole list as one input, such as"
+                + " [?(@.status in {{v}})]: the engine writes each of its values as a literal."),
+                JsonPathInputs.findErrors("$.a[?(@.status in ['x', {{v}}])]", "here"));
+        assertEquals(2, JsonPathInputs.findErrors("$.a[?(@.s in [{{a}}, {{b}}])]", "here").size());
+    }
+
+    @Test
+    void findErrorsShouldAcceptAPlaceholderAfterAPathWithBrackets() {
         assertEquals(List.of(),
-                JsonPathInputs.findErrors("$.a[?(@.status in [{{a}}, {{b}}])]", "here"));
+                JsonPathInputs.findErrors("$.a[?(@.tags[0] == {{t}} && @['b c'] == {{u}})]",
+                        "here"));
+    }
+
+    @Test
+    void findWarningsShouldReadASlashAnywhereInAFilterAsARegularExpression() {
+        for (String mapping : List.of("$.items[?(@.code == /{{v}}/)]",
+                "$.items[?(/{{v}}/ =~ @.code)]")) {
+            assertEquals(List.of(), JsonPathInputs.findErrors(mapping, "here"), mapping);
+            assertEquals(1, JsonPathInputs.findWarnings(mapping, "here").size(), mapping);
+            assertEquals(mapping, JsonPathInputs.bind(mapping, Map.of("v", "x")),
+                    "Literal text inside a regular expression is never replaced");
+        }
     }
 
     @Test
