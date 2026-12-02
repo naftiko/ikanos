@@ -105,6 +105,20 @@ class RestOutputSelectIntegrationTest {
                                 - type: object
                                   mapping: "$.invoices[?(@.number == {{number}})]"
                                   select: single
+                        first-invoice:
+                          path: "/first/invoices/{{number}}"
+                          inputParameters:
+                            - name: number
+                              in: path
+                              type: string
+                          operations:
+                            get-first-invoice:
+                              method: GET
+                              call: lago.list-invoices
+                              outputParameters:
+                                - type: object
+                                  mapping: "$.invoices[?(@.number == {{number}})]"
+                                  select: first
                         invoice-flow:
                           path: "/flow/invoices/{{number}}"
                           inputParameters:
@@ -153,6 +167,15 @@ class RestOutputSelectIntegrationTest {
 
         assertEquals(Status.CLIENT_ERROR_NOT_FOUND, response.getStatus());
         assertEquals("No result matches the request", response.getEntity().getText());
+    }
+
+    @Test
+    void operationShouldAnswerNullNotTheRawResponseWhenAFirstSelectionKeepsNothing()
+            throws Exception {
+        Response response = get("first-invoice", "/first/invoices/RAF-9", "RAF-9");
+
+        assertEquals(Status.SUCCESS_OK, response.getStatus());
+        assertEquals("null", response.getEntity().getText());
     }
 
     @Test

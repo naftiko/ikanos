@@ -113,7 +113,8 @@ These rules are not covered there yet:
   (exactly one, otherwise the call fails: an MCP tool answers an error result, an MCP resource
   read `-32602` and a REST operation `404` when nothing matches) or `all`. An output object with
   `properties`, and object `items`, are read from the root or from each element, not through their
-  `mapping`: `select` or a placeholder there fails the load. Without `select`, a `string`, `number`, `boolean` or
+  `mapping`: `select` or a placeholder there fails the load. An output with `select` or a
+  placeholder that resolves to nothing answers `null`, never the raw upstream response. Without `select`, a `string`, `number`, `boolean` or
   `object` output whose filter, wildcard or deep scan matches one element takes that element.
 - An output `object` without `properties` returns what its `mapping` selects.
 

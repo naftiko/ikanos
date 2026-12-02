@@ -44,6 +44,7 @@ import io.ikanos.engine.observability.OtelRestletBridge;
 import io.ikanos.engine.observability.TelemetryBootstrap;
 import io.ikanos.engine.util.CallerClaimMissingException;
 import io.ikanos.engine.util.OperationStepExecutor;
+import io.ikanos.engine.util.OutputSelection;
 import io.ikanos.engine.util.OutputSelectionException;
 import io.ikanos.engine.util.Resolver;
 import io.ikanos.engine.util.Secrets;
@@ -1369,6 +1370,7 @@ public class ResourceRestlet extends Restlet {
             return null;
         }
 
+        boolean selective = false;
         for (OutputParameterSpec outputParameter : serverOp.getOutputParameters()) {
             if ("body".equalsIgnoreCase(inOrDefault(outputParameter))) {
                 ObjectMapper mapper = MAPPER;
@@ -1378,10 +1380,12 @@ public class ResourceRestlet extends Restlet {
                 if (mapped != null && !(mapped instanceof NullNode)) {
                     return mapper.writeValueAsString(mapped);
                 }
+                selective |= OutputSelection.isSelective(outputParameter);
             }
         }
 
-        return null;
+        // A selection that keeps nothing is null, never the raw response it filtered (#1104)
+        return selective ? "null" : null;
     }
 
     /**
