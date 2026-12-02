@@ -20,6 +20,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.ServiceLoader;
 import java.util.Set;
+import java.util.concurrent.atomic.AtomicReference;
 import io.ikanos.Capability;
 import io.ikanos.engine.aggregates.Aggregate;
 import io.ikanos.engine.aggregates.AggregateFlow;
@@ -52,7 +53,8 @@ public final class ScriptRuntimes {
             "js", List.of(GRAALVM, "ikanos-script-js"),
             "python", List.of(GRAALVM, "ikanos-script-python"));
 
-    private static volatile ScriptRuntimes defaultRuntimes;
+    private static final AtomicReference<ScriptRuntimes> DEFAULT_RUNTIMES =
+            new AtomicReference<>();
 
     private final Map<String, ScriptRuntime> byLanguage;
 
@@ -77,14 +79,15 @@ public final class ScriptRuntimes {
 
     /** @return the runtimes found with {@link ServiceLoader}, loaded on the first call */
     public static ScriptRuntimes getDefault() {
-        ScriptRuntimes current = defaultRuntimes;
+        ScriptRuntimes current = DEFAULT_RUNTIMES.get();
         if (current == null) {
-            synchronized (ScriptRuntimes.class) {
-                current = defaultRuntimes;
+            // Under a lock, so that the runtimes are loaded once
+            synchronized (DEFAULT_RUNTIMES) {
+                current = DEFAULT_RUNTIMES.get();
                 if (current == null) {
                     current = new ScriptRuntimes(ServiceLoader.load(ScriptRuntime.class,
                             ScriptRuntime.class.getClassLoader()));
-                    defaultRuntimes = current;
+                    DEFAULT_RUNTIMES.set(current);
                 }
             }
         }

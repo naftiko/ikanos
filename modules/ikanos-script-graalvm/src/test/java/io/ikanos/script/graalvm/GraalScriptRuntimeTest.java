@@ -17,6 +17,9 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
+import java.lang.reflect.Field;
+import java.lang.reflect.Modifier;
+import java.util.Arrays;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
@@ -37,6 +40,18 @@ import tools.jackson.databind.JsonNode;
 class GraalScriptRuntimeTest {
 
     private final GraalScriptRuntime runtime = new GraalScriptRuntime(List.of(new TestJs()));
+
+    @Test
+    void runtimeShouldDeclareNoVolatileFields() {
+        // The engine convention (S3077, #424): a lazily built field is an AtomicReference
+        List<String> volatileFields = Arrays
+                .stream(GraalScriptRuntime.class.getDeclaredFields())
+                .filter(field -> Modifier.isVolatile(field.getModifiers()))
+                .map(Field::getName)
+                .toList();
+
+        assertEquals(List.of(), volatileFields);
+    }
 
     @Test
     void installedLanguagesShouldListTheGraalvmLanguagesOnTheClassPath() {
