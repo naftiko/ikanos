@@ -56,6 +56,7 @@ functions:
   - consumed-oauth2
   - secure-uri
   - grpc-consumed-endpoint
+  - body-markers
 
 rules:
 
@@ -1006,6 +1007,60 @@ rules:
       function: sql-procedures
       functionOptions:
         check: positions
+
+  # Structured JSON body markers (#1132): the engine refuses these when the
+  # capability loads and in `ikanos validate`
+
+  ikanos-body-markers:
+    message: "{{error}}"
+    description: >
+      The `$onlyIf`, `$first` and `$keep` markers of a consumed body's inline
+      `data` are well formed: `$onlyIf` names an input or a caller claim
+      (`auth.claims.<name>`) without braces, a dashed input in snake_case
+      (`is_admin` for `is-admin`), and is not on the root object; `$keep` is
+      `true`; an object whose `$first` is a list has no other member, and its
+      variants are objects, none after a variant without `$onlyIf`, which would
+      never be used. A `formUrlEncoded` body has no field named like a marker.
+      Write `$$onlyIf`, `$$first` or `$$keep` to send a member of that name.
+    severity: error
+    recommended: true
+    given: "$"
+    then:
+      function: body-markers
+      functionOptions:
+        check: markers
+
+  ikanos-body-onlyif-ambiguous:
+    message: "{{error}}"
+    description: >
+      A body `$onlyIf` names a dashed input in snake_case, so `is_admin` could
+      read both an input `is_admin` and an input `is-admin` of a tool, REST
+      operation or flow that calls the operation. Rename one of them: the engine
+      refuses such a name rather than pick one.
+    severity: error
+    recommended: true
+    given: "$"
+    then:
+      function: body-markers
+      functionOptions:
+        check: ambiguous
+
+  ikanos-body-onlyif-unknown-input:
+    message: "{{error}}"
+    description: >
+      A body `$onlyIf` should name an input of each tool, REST operation or flow
+      that calls the operation (its inputs, its `with` keys, or the inputs of the
+      consumed operation): otherwise the object is never sent from that caller,
+      most likely a misspelled name. Dotted names (step outputs, bindings, caller
+      claims) and callers with `steps`, `ref` or `inputParameterSets` are not
+      checked.
+    severity: warn
+    recommended: true
+    given: "$"
+    then:
+      function: body-markers
+      functionOptions:
+        check: unknown
 
   # MCP Apps (SEP-1865) — interactive ui:// views linked from exposed MCP tools
 

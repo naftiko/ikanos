@@ -1069,6 +1069,48 @@ public class IkanosPolychroRulesetTest {
             "Expected no consumed SQL findings.\n" + result.output());
     }
 
+    // ────────────────────────────────────────────────────────────────
+    // Structured JSON body marker rules (#1132)
+    // ────────────────────────────────────────────────────────────────
+
+    @Test
+    public void bodyMarkersRuleShouldFireForEachMisusedMarker() {
+        LintResult result = lintFixture("rules/polychro-body-markers-violations.yaml");
+        assertTrue(result.exitCode() != 0, "a misused body marker fails the lint");
+        assertEquals(9, findings(result, "ikanos-body-markers"),
+            "Expected ikanos-body-markers on the root $onlyIf, the placeholder and kebab names,"
+                + " $keep: false, the $first beside a member, the empty $first, the scalar"
+                + " variant, the variant after the fallback and the form field.\n"
+                + result.output());
+        assertTrue(result.output().contains("write it 'is_escorted'"), result.output());
+    }
+
+    @Test
+    public void bodyOnlyIfAmbiguousRuleShouldFireForANameThatMatchesTwoInputs() {
+        LintResult result = lintFixture("rules/polychro-body-markers-violations.yaml");
+        assertEquals(1, findings(result, "ikanos-body-onlyif-ambiguous"), result.output());
+        assertTrue(result.output().contains("'is_admin' matches more than one name"
+            + " (is-admin, is_admin)"), result.output());
+    }
+
+    @Test
+    public void bodyOnlyIfUnknownInputRuleShouldWarnForANameTheCallerDoesNotDeclare() {
+        LintResult result = lintFixtureAtSeverity("rules/polychro-body-markers-violations.yaml",
+            "warn");
+        assertEquals(1, findings(result, "warn  ikanos-body-onlyif-unknown-input"),
+            result.output());
+        assertTrue(result.output().contains("'silent' is not one of its inputs"),
+            result.output());
+    }
+
+    @Test
+    public void bodyMarkerRulesShouldNotFireForWellFormedMarkersAndDeclaredInputs() {
+        LintResult result = lintFixtureAtSeverity("rules/polychro-body-markers-compliant.yaml",
+            "info");
+        assertTrue(!result.output().contains("ikanos-body-"),
+            "Expected no body marker findings.\n" + result.output());
+    }
+
     @Test
     public void sqlNoUrlCredentialsRuleShouldFireForAPasswordInTheUrl() {
         LintResult result = lintFixture("rules/polychro-sql-credentials-violations.yaml");
