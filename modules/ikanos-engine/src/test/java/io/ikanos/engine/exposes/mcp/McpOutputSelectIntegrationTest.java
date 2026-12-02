@@ -109,6 +109,15 @@ public class McpOutputSelectIntegrationTest {
     }
 
     @Test
+    void handleToolCallShouldAnswerTheUpstreamErrorRatherThanSelectFromIt() {
+        JsonNode result = callTool("find-invoice", "DENIED");
+
+        assertTrue(result.path("isError").asBoolean(), result::toString);
+        assertTrue(result.path("content").get(0).path("text").asString()
+                .contains("invalid API key"), result::toString);
+    }
+
+    @Test
     void handleToolCallShouldSelectThroughAReferencedFlow() throws Exception {
         JsonNode result = callTool("find-invoice-flow", "RAF-12");
 
@@ -270,6 +279,13 @@ public class McpOutputSelectIntegrationTest {
                 return new Restlet() {
                     @Override
                     public void handle(Request request, Response response) {
+                        if ("DENIED".equals(request.getResourceRef().getQueryAsForm()
+                                .getFirstValue("search_term"))) {
+                            response.setStatus(Status.CLIENT_ERROR_UNAUTHORIZED);
+                            response.setEntity("{\"error\": \"invalid API key\"}",
+                                    MediaType.APPLICATION_JSON);
+                            return;
+                        }
                         response.setStatus(Status.SUCCESS_OK);
                         response.setEntity(INVOICES, MediaType.APPLICATION_JSON);
                     }

@@ -42,6 +42,7 @@ import io.ikanos.engine.util.FileInputs;
 import io.ikanos.engine.util.InputDefaults;
 import io.ikanos.spec.exposes.mcp.McpFileUploadsSpec;
 import io.ikanos.engine.util.OperationStepExecutor;
+import io.ikanos.engine.util.OutputSelection;
 import io.ikanos.engine.util.OutputSelectionException;
 import io.ikanos.engine.util.Resolver;
 import io.ikanos.spec.InputParameterSpec;
@@ -658,10 +659,15 @@ public class ToolHandler {
 
         // Apply output parameter mappings if defined, converting from the declared format. A
         // select: single output that matches no element, or several, answers an error (#1104).
+        // An upstream error is never run through a selecting output: it would answer "no match"
+        // or null in place of the error, so the error body is returned as it is.
+        boolean selectsFromError = isError && toolSpec.getOutputParameters() != null
+                && toolSpec.getOutputParameters().stream()
+                        .anyMatch(OutputSelection::isSelective);
         String mapped;
         try {
             mapped = toolSpec.getOutputParameters() != null
-                    && !toolSpec.getOutputParameters().isEmpty()
+                    && !toolSpec.getOutputParameters().isEmpty() && !selectsFromError
                     && responseText != null && !responseText.isEmpty()
                             ? stepExecutor.mapResult(found, toolSpec.getOutputParameters(),
                                     parameters)
