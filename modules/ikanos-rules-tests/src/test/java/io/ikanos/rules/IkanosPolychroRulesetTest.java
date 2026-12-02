@@ -1749,6 +1749,19 @@ public class IkanosPolychroRulesetTest {
     }
 
     @Test
+    public void definitionsMappingsRuleShouldChargeTheTextAStepMappingSetUseComposes() {
+        // The grids spend 99,996 declarations and the set's four entries fit; the leaf's value
+        // composes the three 1,022-character values bound along its path, three declarations
+        // more, as in the engine
+        String output = lintFixture(
+            "rules/polychro-definitions-step-mapping-sets-composed-budget.yaml").output();
+        List<String> lines = output.lines()
+            .filter(line -> line.contains("its definitions expand to more than 100000")).toList();
+        assertEquals(1, lines.size(), output);
+        assertTrue(lines.get(0).contains("fleet-from-nested-set"), output);
+    }
+
+    @Test
     public void definitionsMappingsRuleShouldBoundMappingSetTextAndStepMappingTargets() {
         String output = lintFixture("rules/polychro-definitions-step-mapping-sets-limits.yaml")
             .output();
