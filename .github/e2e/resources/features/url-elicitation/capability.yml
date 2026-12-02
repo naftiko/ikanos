@@ -1,0 +1,89 @@
+ikanos: "1.0.0-beta11"
+
+# URL mode elicitation (#1151): the tool sends its caller to a page, and the
+# step's check decides, on the retry, whether the interaction is done. Here
+# the check reads a ship that the registry mock always returns, so the call
+# completes on the first retry that accepts.
+capability:
+  binds:
+  - namespace: "registry-env"
+    description: "Maritime Registry API credentials and config."
+    location: "file:///app/shared/secrets.yaml"
+    keys:
+      REGISTRY_TOKEN: "registry-bearer-token"
+      REGISTRY_VERSION: "registry-api-version"
+  consumes:
+  - namespace: registry
+    type: http
+    baseUri: "http://localhost:8080/rest/naftiko-shipyard-maritime-registry-api/1.0.0-alpha2"
+    authentication:
+      type: bearer
+      token: "{{REGISTRY_TOKEN}}"
+    inputParameters:
+      Registry-Version:
+        in: header
+        value: "{{REGISTRY_VERSION}}"
+    resources:
+      ship:
+        path: "/ships/{{imo_number}}"
+        operations:
+          get-ship:
+            method: GET
+            inputParameters:
+              imo_number:
+                in: path
+      # The same mock, read as the status of the interaction: the check sends the
+      # interaction id and the caller's subject, which a real upstream would match.
+      registration:
+        path: "/ships/{{imo_number}}"
+        operations:
+          get-registration:
+            method: GET
+            inputParameters:
+              imo_number:
+                in: path
+              X-Interaction-Id:
+                in: header
+              X-Caller:
+                in: header
+  aggregates:
+  - namespace: registration
+    flows:
+      register-ship:
+        description: "Register a ship once its owner has confirmed it on the registry page"
+        steps:
+          confirm:
+            type: elicit
+            mode: url
+            message: "Confirm the registration of the ship on the registry page."
+            url: "https://registry.shipyard.naftiko.io/confirm?ref={{elicitation.id}}"
+            check:
+              type: call
+              call: registry.get-registration
+              with:
+                imo_number: "IMO-9321483"
+                X-Interaction-Id: "{{elicitation.id}}"
+                X-Caller: "{{auth.claims.sub}}"
+            outputParameters:
+              imo_number:
+                type: string
+          ship:
+            type: call
+            call: registry.get-ship
+            with:
+              imo_number: "{{confirm.imo_number}}"
+  exposes:
+  - type: mcp
+    address: "0.0.0.0"
+    port: 3001
+    namespace: registration-tools
+    # NOTE: http:// is intentional for CI (plain-HTTP Keycloak), as in exposed-oauth2.
+    authentication:
+      type: oauth2
+      authorizationServerUri: "http://localhost:8180/realms/e2e-test"
+      resource: "http://ikanos-e2e"
+    description: "Ship registration tools that ask the caller to confirm on a page"
+    tools:
+      register-ship:
+        description: "Register a ship once its owner has confirmed it on the registry page"
+        ref: registration.register-ship
