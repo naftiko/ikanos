@@ -45,6 +45,7 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.Paths;
 import java.util.ArrayList;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Set;
 import java.util.regex.Pattern;
@@ -112,9 +113,9 @@ public class ValidateCommand implements Callable<Integer> {
             // the validated document, because the schema reports it as a generic mismatch
             // that says nothing about `title` (#1164).
             JsonNode toValidate = withoutSections(dataNode, rootSections);
-            List<String> removedDisplayKeys = new ArrayList<>();
+            List<String> removedDisplayKeys = List.of();
             if (!schema.validate(toValidate).isEmpty()) {
-                collectRemovedDisplayKeys(toValidate, "$", removedDisplayKeys);
+                removedDisplayKeys = collectRemovedDisplayKeys(toValidate, schemaNode);
                 toValidate = withoutDisplayKeys(toValidate, removedDisplayKeys);
             }
             List<com.networknt.schema.Error> errors = schema.validate(toValidate).stream()
@@ -339,42 +340,161 @@ public class ValidateCommand implements Callable<Integer> {
         }
     }
 
-    /** Keys whose values are user data, never spec elements, so they are not searched. */
-    private static final Set<String> USER_DATA_KEYS = Set.of("with", "mock", "body", "value",
-            "default", "defaults", "example", "examples", "headers");
-
-    /**
-     * The paths of the spec elements that declared {@code display} before #1164: the
-     * {@code info}, an aggregate, and an entry of a {@code tools}, {@code resources},
-     * {@code prompts}, {@code operations} or {@code procedures} map, or of a prompt's
-     * {@code arguments}. A {@code display} key anywhere else is user data, such as a schema
-     * property, a {@code mappings} entry or a skill's {@code metadata}.
-     */
-    private static final Pattern DISPLAY_ELEMENT = Pattern.compile("^\\$\\.info$"
-            + "|\\.aggregates\\[\\d+]$"
-            + "|\\.(tools|resources|prompts|operations|procedures)\\.[^.\\[]+$"
-            + "|\\.prompts\\.[^.\\[]+\\.arguments\\.[^.\\[]+$");
-
     /**
      * Paths of the {@code display} keys left on the spec elements that used to declare one, the
-     * keys a load refuses with {@link RemovedDisplayKeyHandler#MESSAGE}: a {@code display} key in
-     * user data is left alone.
+     * keys a load refuses with {@link RemovedDisplayKeyHandler#MESSAGE}. The document is walked
+     * along {@code schema}: a {@code display} key is reported only on an object whose schema
+     * declares {@code title} (and no {@code display}), so a {@code display} key in user data,
+     * such as a {@code mappings} entry, a skill's {@code metadata}, a form body's {@code data}
+     * or a property of an output schema, is left alone, whatever key it sits under.
+     *
+     * @param document the document, as read
+     * @param schema the JSON Schema it is validated against
+     * @return the paths, such as {@code $.capability.exposes[0].tools.hello.display}
      */
-    static void collectRemovedDisplayKeys(JsonNode node, String path, List<String> paths) {
+    static List<String> collectRemovedDisplayKeys(JsonNode document, JsonNode schema) {
+        Set<String> paths = new LinkedHashSet<>();
+        walkForDisplayKeys(document, schema, schema, "$", paths);
+        return List.copyOf(paths);
+    }
+
+    private static void walkForDisplayKeys(JsonNode node, JsonNode subschema, JsonNode root,
+            String path, Set<String> paths) {
+        if (!node.isContainerNode()) {
+            return;
+        }
+        List<JsonNode> schemas = new ArrayList<>();
+        expandSchema(subschema, node, root, schemas, 0);
         if (node.isObject()) {
-            if (node.has("display") && DISPLAY_ELEMENT.matcher(path).find()) {
+            if (node.has("display") && schemas.stream().anyMatch(s -> declares(s, "title"))
+                    && schemas.stream().noneMatch(s -> declares(s, "display"))) {
                 paths.add(path + ".display");
             }
             for (String name : node.propertyNames()) {
-                if (!USER_DATA_KEYS.contains(name)) {
-                    collectRemovedDisplayKeys(node.get(name), path + "." + name, paths);
+                Set<JsonNode> children = java.util.Collections.newSetFromMap(
+                        new java.util.IdentityHashMap<>());
+                for (JsonNode schema : schemas) {
+                    JsonNode child = propertySchema(schema, name);
+                    if (child != null) {
+                        children.add(child);
+                    }
+                }
+                for (JsonNode child : children) {
+                    walkForDisplayKeys(node.get(name), child, root, path + "." + name, paths);
                 }
             }
-        } else if (node.isArray()) {
-            for (int i = 0; i < node.size(); i++) {
-                collectRemovedDisplayKeys(node.get(i), path + "[" + i + "]", paths);
+        } else {
+            Set<JsonNode> items = java.util.Collections.newSetFromMap(
+                    new java.util.IdentityHashMap<>());
+            for (JsonNode schema : schemas) {
+                if (schema.path("items").isObject()) {
+                    items.add(schema.get("items"));
+                }
+            }
+            for (JsonNode item : items) {
+                for (int i = 0; i < node.size(); i++) {
+                    walkForDisplayKeys(node.get(i), item, root, path + "[" + i + "]", paths);
+                }
             }
         }
+    }
+
+    /**
+     * Adds to {@code out} the schemas {@code schema} applies to {@code node}: itself, with its
+     * {@code $ref} resolved, and the {@code allOf}, {@code then}, {@code else} and
+     * {@code dependentSchemas} members, and the {@code oneOf} and {@code anyOf} branches that
+     * can match it (a branch whose {@code type} property is a constant must match the node's
+     * {@code type}).
+     */
+    private static void expandSchema(JsonNode schema, JsonNode node, JsonNode root,
+            List<JsonNode> out, int depth) {
+        if (schema == null || !schema.isObject() || depth > 32) {
+            return;
+        }
+        if (schema.has("$ref")) {
+            expandSchema(resolveRef(schema.get("$ref").asString(), root), node, root, out,
+                    depth + 1);
+        }
+        out.add(schema);
+        for (JsonNode member : schema.path("allOf")) {
+            expandSchema(member, node, root, out, depth + 1);
+        }
+        expandSchema(schema.get("then"), node, root, out, depth + 1);
+        expandSchema(schema.get("else"), node, root, out, depth + 1);
+        for (JsonNode member : schema.path("dependentSchemas")) {
+            expandSchema(member, node, root, out, depth + 1);
+        }
+        for (String keyword : List.of("oneOf", "anyOf")) {
+            for (JsonNode branch : schema.path(keyword)) {
+                if (canMatch(branch, node, root)) {
+                    expandSchema(branch, node, root, out, depth + 1);
+                }
+            }
+        }
+    }
+
+    /** Whether {@code branch} can match {@code node}: its {@code type} constant, if any, agrees. */
+    private static boolean canMatch(JsonNode branch, JsonNode node, JsonNode root) {
+        List<JsonNode> schemas = new ArrayList<>();
+        JsonNode resolved = branch.has("$ref")
+                ? resolveRef(branch.get("$ref").asString(), root) : branch;
+        if (resolved == null) {
+            return false;
+        }
+        schemas.add(resolved);
+        for (JsonNode member : resolved.path("allOf")) {
+            schemas.add(member.has("$ref") ? resolveRef(member.get("$ref").asString(), root)
+                    : member);
+        }
+        String jsonType = node.isObject() ? "object" : "array";
+        for (JsonNode schema : schemas) {
+            if (schema == null) {
+                continue;
+            }
+            JsonNode type = schema.get("type");
+            if (type != null && type.isString() && !jsonType.equals(type.asString())) {
+                return false;
+            }
+            JsonNode constant = schema.path("properties").path("type").get("const");
+            if (constant != null && node.isObject() && node.path("type").isString()
+                    && !constant.asString("").equals(node.get("type").asString())) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    /** The schema of the property {@code name} under {@code schema}, or {@code null}. */
+    private static JsonNode propertySchema(JsonNode schema, String name) {
+        JsonNode declared = schema.path("properties").get(name);
+        if (declared != null) {
+            return declared;
+        }
+        for (java.util.Map.Entry<String, JsonNode> pattern
+                : schema.path("patternProperties").properties()) {
+            if (Pattern.compile(pattern.getKey()).matcher(name).find()) {
+                return pattern.getValue();
+            }
+        }
+        JsonNode additional = schema.get("additionalProperties");
+        if (additional != null && additional.isObject()) {
+            return additional;
+        }
+        JsonNode unevaluated = schema.get("unevaluatedProperties");
+        return unevaluated != null && unevaluated.isObject() ? unevaluated : null;
+    }
+
+    private static boolean declares(JsonNode schema, String property) {
+        return schema.path("properties").has(property);
+    }
+
+    /** Resolves a local reference such as {@code #/$defs/McpTool}, else {@code null}. */
+    private static JsonNode resolveRef(String ref, JsonNode root) {
+        if (ref == null || !ref.startsWith("#")) {
+            return null;
+        }
+        JsonNode target = root.at(ref.substring(1));
+        return target.isMissingNode() ? null : target;
     }
 
     private static JsonNode withoutDisplayKeys(JsonNode node, List<String> paths) {
