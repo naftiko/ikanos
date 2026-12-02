@@ -696,23 +696,25 @@ public final class DefinitionsExpander {
             InputParameterSpec root = target(schemas.get(name));
             boolean object = "object".equals(root.getType());
             boolean withProperties = isObjectWithProperties(root);
-            if (position == Position.TOP && object && !withProperties) {
+            if (position == Position.TOP && object && !withProperties
+                    && use.getMapping() == null) {
                 errors.add(location + ": 'schema: " + name + "' is an object without properties,"
-                        + " which as an output always returns an empty object. Use it as a"
-                        + " property, with a 'mapping'.");
+                        + " which as an output without a 'mapping' always returns an empty"
+                        + " object. Set 'mapping' beside 'schema:' to select the object.");
                 return use;
             }
             Binding binding = new Binding(use.getMappings(),
                     position == Position.ITEMS && "array".equals(root.getType()));
             OutputParameterSpec output = binding.bind(schemas.get(name), "", false);
             output.setName(use.getName());
+            output.setSelect(use.getSelect());
             if (use.getMappings().isEmpty() && !binding.unbound.isEmpty()) {
                 errors.add(location + ": 'schema: " + name + "' in a mapped (call-mode) output"
                         + " needs 'mappings', the mapping of each path of the schema.");
                 return use;
             }
-            if (use.getMapping() != null && object && position != Position.PROPERTY
-                    && (withProperties || position == Position.TOP)) {
+            if (use.getMapping() != null && object && withProperties
+                    && position != Position.PROPERTY) {
                 // The runtime reads an output object from the response root, and object items
                 // from each element, whatever their mapping
                 errors.add(location + ": 'mapping' beside 'schema: " + name + "' has no effect:"
@@ -1417,12 +1419,14 @@ public final class DefinitionsExpander {
 
         /**
          * Report the keys beside {@code schema:} in a mapped output other than {@code mappings}
-         * (its binding) and {@code mapping} (where the whole value is read).
+         * (its binding), {@code mapping} (where the whole value is read) and {@code select}
+         * (which match of that mapping is the value).
          */
         private void checkMappedBesideSchema(OutputParameterSpec param, String location) {
             List<String> extra = new ArrayList<>();
             for (String key : param.getSchemaSiblings().keySet()) {
-                addIf(extra, key, !"mappings".equals(key) && !"mapping".equals(key));
+                addIf(extra, key, !"mappings".equals(key) && !"mapping".equals(key)
+                        && !"select".equals(key));
             }
             // Keys set on the model rather than declared (a copy built in code)
             addIf(extra, "type", param.getType() != null && !extra.contains("type"));
@@ -1431,7 +1435,8 @@ public final class DefinitionsExpander {
                     && !extra.contains("properties"));
             if (!extra.isEmpty()) {
                 errors.add(location + ": 'schema: " + param.getSchema() + "' takes only"
-                        + " 'mappings' and 'mapping' in a mapped output, found " + extra + ".");
+                        + " 'mappings', 'mapping' and 'select' in a mapped output, found " + extra
+                        + ".");
             }
         }
 

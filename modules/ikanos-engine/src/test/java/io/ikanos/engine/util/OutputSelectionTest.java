@@ -1,0 +1,192 @@
+/**
+ * Copyright 2025-2026 Naftiko
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License"); you may not use this file except
+ * in compliance with the License. You may obtain a copy of the License at
+ *
+ * http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software distributed under the License
+ * is distributed on an "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express
+ * or implied. See the License for the specific language governing permissions and limitations under
+ * the License.
+ */
+package io.ikanos.engine.util;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+import java.util.Map;
+import org.junit.jupiter.api.Test;
+import io.ikanos.spec.OutputParameterSpec;
+import io.ikanos.spec.util.IkanosMappers;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+
+/**
+ * Unit tests for {@code select} and input placeholders in output mappings (#1104), evaluated
+ * against a response.
+ */
+class OutputSelectionTest {
+
+    private static final ObjectMapper MAPPER = IkanosMappers.json();
+
+    private static final String INVOICES = """
+            {"invoices": [
+              {"number": "RAF-1", "total": 10},
+              {"number": "RAF-12", "total": 20},
+              {"number": "a'b\\\\c", "total": 30},
+              {"number": "RAF-2", "total": 40}
+            ]}""";
+
+    private static final String LOOKUP = "$.invoices[?(@.number == {{number}})]";
+
+    @Test
+    void extractShouldKeepTheOneElementASingleFilterMatches() throws Exception {
+        JsonNode invoice = extract(spec("object", LOOKUP, "single"), Map.of("number", "RAF-1"));
+
+        assertEquals(10, invoice.path("total").asInt());
+    }
+
+    @Test
+    void extractShouldFailASingleSelectionThatMatchesNothing() {
+        OutputSelectionException e = assertThrows(OutputSelectionException.class,
+                () -> extract(spec("object", LOOKUP, "single"), Map.of("number", "RAF-9")));
+
+        assertEquals(0, e.getMatches());
+        assertEquals("No result matches the request", e.getMessage());
+    }
+
+    @Test
+    void extractShouldFailASingleSelectionThatMatchesSeveralElements() {
+        OutputSelectionException e = assertThrows(OutputSelectionException.class,
+                () -> extract(spec("object", "$.invoices[?(@.total > {{min}})]", "single"),
+                        Map.of("min", 15)));
+
+        assertEquals(3, e.getMatches());
+    }
+
+    @Test
+    void extractShouldMatchAStringInputWithQuotesAndBackslashesExactly() throws Exception {
+        JsonNode invoice = extract(spec("object", LOOKUP, "single"), Map.of("number", "a'b\\c"));
+
+        assertEquals(30, invoice.path("total").asInt());
+    }
+
+    @Test
+    void extractShouldNotLetAnInputChangeTheFilter() {
+        // Written into the path as raw text, this value would match every invoice
+        OutputSelectionException e = assertThrows(OutputSelectionException.class,
+                () -> extract(spec("object", LOOKUP, "single"),
+                        Map.of("number", "x' || @.total > 0 || '")));
+
+        assertEquals(0, e.getMatches());
+    }
+
+    @Test
+    void extractShouldKeepTheFirstAndLastMatches() throws Exception {
+        String mapping = "$.invoices[?(@.total > 15)].number";
+
+        assertEquals("RAF-12", extract(spec("string", mapping, "first"), Map.of()).asString());
+        assertEquals("RAF-2", extract(spec("string", mapping, "last"), Map.of()).asString());
+    }
+
+    @Test
+    void extractShouldGiveNullForFirstWhenNothingMatches() throws Exception {
+        JsonNode value = extract(spec("string", "$.invoices[?(@.total > 99)].number", "first"),
+                Map.of());
+
+        assertTrue(value.isNull());
+    }
+
+    @Test
+    void extractShouldKeepEveryMatchForAll() throws Exception {
+        JsonNode value = extract(spec("array", "$.invoices[?(@.total > 15)].number", "all"),
+                Map.of());
+
+        assertEquals(3, value.size());
+    }
+
+    @Test
+    void extractShouldTakeTheOneMatchOfAFilterForAScalarWithoutSelect() throws Exception {
+        JsonNode value = extract(spec("number", "$.invoices[?(@.number == 'RAF-2')].total", null),
+                Map.of());
+
+        assertEquals(40, value.asInt());
+    }
+
+    @Test
+    void extractShouldKeepAnArrayReadByADefinitePathWithoutSelect() throws Exception {
+        JsonNode value = extract(spec("string", "$.tags", null), MAPPER.readTree(
+                "{\"tags\": [\"one\"]}"), Map.of());
+
+        assertTrue(value.isArray(), "A definite path that reads a list keeps it");
+    }
+
+    @Test
+    void extractShouldReadAnArrayFromADefinitePathAsItsMatches() throws Exception {
+        JsonNode value = extract(spec("object", "$.invoices", "first"), Map.of());
+
+        assertEquals("RAF-1", value.path("number").asString());
+    }
+
+    @Test
+    void resolveExposedOutputMappingsShouldReturnTheObjectAnObjectWithoutPropertiesSelects()
+            throws Exception {
+        JsonNode value = Resolver.resolveExposedOutputMappings(spec("object", LOOKUP, "single"),
+                MAPPER.readTree(INVOICES), MAPPER, Map.of("number", "RAF-12"));
+
+        assertEquals(20, value.path("total").asInt());
+    }
+
+    @Test
+    void resolveExposedOutputMappingsShouldReadInputsInNestedPropertyMappings() throws Exception {
+        OutputParameterSpec total = spec("number", "$.invoices[?(@.number == {{number}})].total",
+                "single");
+        total.setName("total");
+        OutputParameterSpec output = new OutputParameterSpec();
+        output.setType("object");
+        output.getProperties().add(total);
+
+        JsonNode value = Resolver.resolveExposedOutputMappings(output, MAPPER.readTree(INVOICES),
+                MAPPER, Map.of("number", "RAF-2"));
+
+        assertEquals(40, value.path("total").asInt());
+    }
+
+    @Test
+    void isDefinitePathShouldTellFiltersAndWildcardsFromPlainPaths() {
+        assertTrue(Converter.isDefinitePath("$.a.b[0]"));
+        assertTrue(!Converter.isDefinitePath("$.a[*].b"));
+        assertTrue(!Converter.isDefinitePath("$.a[?(@.b == 1)]"));
+        assertTrue(!Converter.isDefinitePath("$..b"));
+    }
+
+    @Test
+    void findCompileErrorShouldReportAnInvalidPath() {
+        assertTrue(Converter.findCompileError("$.a[?(@.b == )]") != null);
+    }
+
+    @Test
+    void findCompileErrorShouldAcceptAPathWithSpacesThatTheRuntimeRetries() {
+        assertEquals(null, Converter.findCompileError("$.properties.Due Date.date.start"));
+    }
+
+    private static JsonNode extract(OutputParameterSpec spec, Map<String, Object> inputs)
+            throws Exception {
+        return extract(spec, MAPPER.readTree(INVOICES), inputs);
+    }
+
+    private static JsonNode extract(OutputParameterSpec spec, JsonNode root,
+            Map<String, Object> inputs) {
+        return OutputSelection.extract(spec, root, inputs);
+    }
+
+    private static OutputParameterSpec spec(String type, String mapping, String select) {
+        OutputParameterSpec spec = new OutputParameterSpec();
+        spec.setType(type);
+        spec.setMapping(mapping);
+        spec.setSelect(select);
+        return spec;
+    }
+}

@@ -26,6 +26,7 @@ import com.networknt.schema.SpecificationVersion;
 import io.ikanos.engine.consumes.BodyConditionValidator;
 import io.ikanos.engine.consumes.ConsumedQueryParameterValidator;
 import io.ikanos.engine.consumes.ConsumedTemplateValidator;
+import io.ikanos.engine.util.OutputMappingValidator;
 import io.ikanos.engine.consumes.http.ConsumedHeaderValidator;
 import io.ikanos.engine.definitions.DefinitionsExpander;
 import io.ikanos.engine.exposes.AccessControl;
@@ -169,6 +170,10 @@ public class ValidateCommand implements Callable<Integer> {
             // warning only.
             List<String> defaultErrors =
                     spec != null ? InputDefaults.findErrors(spec) : List.of();
+            // Output mappings that do not compile, and misplaced input placeholders (#1104), on
+            // the expanded outputs
+            List<String> outputMappingErrors = spec != null && definitions.errors().isEmpty()
+                    ? OutputMappingValidator.findErrors(spec) : List.of();
             // An authorization the engine would refuse at load: on an adapter without oauth2,
             // on stdio, empty, or naming a scope authentication.scopes does not list (#999).
             List<String> authorizationErrors =
@@ -198,6 +203,7 @@ public class ValidateCommand implements Callable<Integer> {
                     }
                     warnings.addAll(BodyConditionValidator.findWarnings(spec));
                     bodyConditionErrors.addAll(BodyConditionValidator.findErrors(spec));
+                    warnings.addAll(OutputMappingValidator.findWarnings(spec));
                 }
             }
 
@@ -207,7 +213,7 @@ public class ValidateCommand implements Callable<Integer> {
                     && definitions.errors().isEmpty()
                     && inferredCallErrors.isEmpty() && defaultErrors.isEmpty()
                     && authorizationErrors.isEmpty() && exampleErrors.isEmpty()
-                    && bodyConditionErrors.isEmpty()) {
+                    && bodyConditionErrors.isEmpty() && outputMappingErrors.isEmpty()) {
                 System.out.println("✓ Validation successful!");
                 System.out.println("  File: " + filePath);
                 System.out.println("  Status: OK");
@@ -271,6 +277,11 @@ public class ValidateCommand implements Callable<Integer> {
                 }
                 for (String error : inferredCallErrors) {
                     System.err.println("\n  [" + errorCount + "] " + error);
+                    errorCount++;
+                }
+                for (String error : outputMappingErrors) {
+                    System.err.println("\n  [" + errorCount + "] Invalid output mapping: "
+                            + error);
                     errorCount++;
                 }
                 for (String error : defaultErrors) {

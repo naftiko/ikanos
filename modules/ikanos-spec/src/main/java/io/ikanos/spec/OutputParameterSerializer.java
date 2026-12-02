@@ -89,6 +89,10 @@ public class OutputParameterSerializer extends ValueSerializer<OutputParameterSp
         }
 
         // Beside `schema`, the siblings above already hold them as declared
+        if (spec.getSelect() != null && !node.has("select")) {
+            node.put("select", spec.getSelect());
+        }
+
         if (!spec.getMappings().isEmpty() && !node.has("mappings")) {
             ObjectNode mappings = node.putObject("mappings");
             spec.getMappings().forEach(mappings::put);
@@ -220,6 +224,10 @@ public class OutputParameterSerializer extends ValueSerializer<OutputParameterSp
         }
 
         // Beside `schema`, the siblings above already hold them as declared
+        if (spec.getSelect() != null && !node.has("select")) {
+            node.put("select", spec.getSelect());
+        }
+
         if (!spec.getMappings().isEmpty() && !node.has("mappings")) {
             ObjectNode mappings = node.putObject("mappings");
             spec.getMappings().forEach(mappings::put);

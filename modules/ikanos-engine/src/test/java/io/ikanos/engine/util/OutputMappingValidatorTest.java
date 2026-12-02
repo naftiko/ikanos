@@ -1,0 +1,158 @@
+/**
+ * Copyright 2025-2026 Naftiko
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License"); you may not use this file except
+ * in compliance with the License. You may obtain a copy of the License at
+ *
+ * http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software distributed under the License
+ * is distributed on an "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express
+ * or implied. See the License for the specific language governing permissions and limitations under
+ * the License.
+ */
+package io.ikanos.engine.util;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+import java.util.List;
+import org.junit.jupiter.api.Test;
+import io.ikanos.spec.IkanosSpec;
+import io.ikanos.spec.util.IkanosMappers;
+import io.ikanos.spec.util.VersionHelper;
+
+/**
+ * Unit tests for the load-time checks of output mappings (#1104).
+ */
+class OutputMappingValidatorTest {
+
+    private static final String IKANOS = VersionHelper.getSchemaVersion();
+
+    @Test
+    void findErrorsShouldAcceptAnInputPlaceholderInAFilter() throws Exception {
+        IkanosSpec spec = tool("""
+                inputParameters:
+                  number: { type: string, description: "Invoice number." }
+                outputParameters:
+                  - type: object
+                    mapping: "$.invoices[?(@.number == {{number}})]"
+                    select: single
+                """, "");
+
+        assertEquals(List.of(), OutputMappingValidator.findErrors(spec));
+        assertEquals(List.of(), OutputMappingValidator.findWarnings(spec));
+    }
+
+    @Test
+    void findErrorsShouldRejectAMappingThatDoesNotCompile() throws Exception {
+        IkanosSpec spec = tool("""
+                outputParameters:
+                  - type: string
+                    mapping: "$.invoices[?(@.number == )]"
+                """, "");
+
+        List<String> errors = OutputMappingValidator.findErrors(spec);
+
+        assertEquals(1, errors.size(), errors::toString);
+        assertTrue(errors.get(0).startsWith("MCP adapter 'billing', tool 'find-invoice': mapping"
+                + " '$.invoices[?(@.number == )]' is not a valid JSONPath: "), errors::toString);
+    }
+
+    @Test
+    void findErrorsShouldRejectAPlaceholderOutsideAFilterInANestedOutput() throws Exception {
+        IkanosSpec spec = tool("""
+                inputParameters:
+                  key: { type: string, description: "Key." }
+                outputParameters:
+                  - type: object
+                    properties:
+                      value: { type: string, mapping: "$.values.{{key}}" }
+                """, "");
+
+        List<String> errors = OutputMappingValidator.findErrors(spec);
+
+        assertEquals(1, errors.size(), errors::toString);
+        assertTrue(errors.get(0).contains("is outside a filter"), errors::toString);
+    }
+
+    @Test
+    void findWarningsShouldReportAPlaceholderThatNamesNoInput() throws Exception {
+        IkanosSpec spec = tool("""
+                inputParameters:
+                  number: { type: string, description: "Invoice number." }
+                outputParameters:
+                  - type: object
+                    mapping: "$.invoices[?(@.number == {{numbr}})]"
+                """, "");
+
+        assertEquals(List.of("MCP adapter 'billing', tool 'find-invoice': placeholder {{numbr}}"
+                + " in mapping '$.invoices[?(@.number == {{numbr}})]' names no declared input, so"
+                + " it reads null unless one is passed."),
+                OutputMappingValidator.findWarnings(spec));
+    }
+
+    @Test
+    void findErrorsShouldRejectAPlaceholderInAConsumedOutput() throws Exception {
+        IkanosSpec spec = tool("""
+                outputParameters:
+                  - type: object
+                    mapping: "$"
+                """, """
+                              outputParameters:
+                                - name: first
+                                  type: string
+                                  value: "$.invoices[?(@.number == {{number}})].id"
+                """);
+
+        List<String> errors = OutputMappingValidator.findErrors(spec);
+
+        assertEquals(List.of("Consumed adapter 'lago', operation 'list-invoices': mapping"
+                + " '$.invoices[?(@.number == {{number}})].id' reads an input, which only the"
+                + " outputs of an MCP tool, MCP resource, REST operation or aggregate flow can"
+                + " do."), errors);
+    }
+
+    @Test
+    void validateShouldFailTheLoadWithTheErrors() throws Exception {
+        IkanosSpec spec = tool("""
+                outputParameters:
+                  - type: string
+                    mapping: "$.a[?(@.b == '{{x}}')]"
+                """, "");
+
+        IllegalArgumentException e = assertThrows(IllegalArgumentException.class,
+                () -> OutputMappingValidator.validate(spec));
+
+        assertTrue(e.getMessage().contains("inside a quoted string"), e::getMessage);
+    }
+
+    private static IkanosSpec tool(String toolBody, String consumedOperationExtra)
+            throws Exception {
+        String yaml = """
+                ikanos: "%s"
+                capability:
+                  consumes:
+                    - type: http
+                      namespace: lago
+                      baseUri: "https://api.example.com"
+                      resources:
+                        invoices:
+                          path: "/invoices"
+                          operations:
+                            list-invoices:
+                              method: GET
+                %s
+                  exposes:
+                    - type: mcp
+                      port: 3000
+                      namespace: billing
+                      tools:
+                        find-invoice:
+                          description: "Find an invoice by its number."
+                          call: lago.list-invoices
+                %s""".formatted(IKANOS, consumedOperationExtra.stripTrailing(),
+                toolBody.indent(10).stripTrailing());
+        return IkanosMappers.yaml().readValue(yaml, IkanosSpec.class);
+    }
+}

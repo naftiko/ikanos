@@ -21,6 +21,7 @@ import java.util.List;
 import org.junit.jupiter.api.Test;
 
 import io.ikanos.spec.IkanosSpec;
+import io.ikanos.spec.OutputParameterSpec;
 import io.ikanos.spec.aggregates.AggregateFlowSpec;
 import io.ikanos.spec.exposes.mcp.McpServerSpec;
 import io.ikanos.spec.exposes.mcp.McpServerToolSpec;
@@ -493,7 +494,7 @@ class MappedOutputDefinitionsExpanderTest {
     }
 
     @Test
-    void expandAllShouldRejectAnOutputObjectWithoutProperties() throws Exception {
+    void expandAllShouldRejectAnOutputObjectWithoutPropertiesOrMapping() throws Exception {
         IkanosSpec spec = mcp("""
                 definitions:
                   schemas:
@@ -504,14 +505,69 @@ class MappedOutputDefinitionsExpanderTest {
                   call: erp.get-meta
                   outputParameters:
                     - schema: meta
-                      mapping: "$.meta"
                 """);
 
         List<String> errors = DefinitionsExpander.expandAll(spec).errors();
 
         assertEquals(List.of("MCP adapter 'tools', tool 'get-meta', output: 'schema: meta' is an"
-                + " object without properties, which as an output always returns an empty"
-                + " object. Use it as a property, with a 'mapping'."), errors);
+                + " object without properties, which as an output without a 'mapping' always"
+                + " returns an empty object. Set 'mapping' beside 'schema:' to select the"
+                + " object."), errors);
+    }
+
+    @Test
+    void expandAllShouldBindAnOutputObjectWithoutPropertiesByItsMapping() throws Exception {
+        IkanosSpec spec = mcp("""
+                definitions:
+                  schemas:
+                    invoice: { type: object }
+                """, """
+                find-invoice:
+                  description: "Find an invoice by its number."
+                  inputParameters:
+                    number: { type: string, description: "Invoice number." }
+                  call: erp.list-invoices
+                  outputParameters:
+                    - schema: invoice
+                      mapping: "$.invoices[?(@.number == {{number}})]"
+                      select: single
+                """);
+
+        DefinitionsExpander.Result result = DefinitionsExpander.expandAll(spec);
+
+        assertEquals(List.of(), result.errors());
+        OutputParameterSpec output = ((McpServerSpec) spec.getCapability().getExposes().get(0))
+                .getTools().get("find-invoice").getOutputParameters().get(0);
+        assertEquals("object", output.getType());
+        assertEquals("$.invoices[?(@.number == {{number}})]", output.getMapping());
+        assertEquals("single", output.getSelect());
+    }
+
+    @Test
+    void expandAllShouldRejectSelectBesideASchemaOutsideMappedOutputs() throws Exception {
+        IkanosSpec spec = mcp("""
+                definitions:
+                  schemas:
+                    ship:
+                      type: object
+                      properties:
+                        imo: { type: string }
+                """, """
+                list-ships:
+                  description: "List ships."
+                  steps:
+                    ships: { type: call, call: erp.list-ships }
+                  mappings:
+                    - target: flagship
+                      value: "$.ships"
+                  outputParameters:
+                    flagship: { schema: ship, select: first }
+                """);
+
+        List<String> errors = DefinitionsExpander.expandAll(spec).errors();
+
+        assertEquals(List.of("MCP adapter 'tools', tool 'list-ships', output 'flagship':"
+                + " 'schema: ship' takes no other key in an output, found [select]."), errors);
     }
 
     @Test
@@ -798,7 +854,7 @@ class MappedOutputDefinitionsExpanderTest {
         List<String> errors = DefinitionsExpander.expandAll(spec).errors();
 
         assertEquals(List.of("MCP adapter 'tools', tool 'get-ship', output: 'schema: ship' takes"
-                + " only 'mappings' and 'mapping' in a mapped output, found [type]."), errors);
+                + " only 'mappings', 'mapping' and 'select' in a mapped output, found [type]."), errors);
     }
 
     @Test
@@ -962,7 +1018,7 @@ class MappedOutputDefinitionsExpanderTest {
         DefinitionsExpander.Result result = DefinitionsExpander.expandAll(spec);
 
         assertEquals(List.of("MCP adapter 'tools', tool 'get-ship', output: 'schema: ship' takes"
-                + " only 'mappings' and 'mapping' in a mapped output, found [properties].",
+                + " only 'mappings', 'mapping' and 'select' in a mapped output, found [properties].",
                 "MCP adapter 'tools', tool 'get-ship', output: unknown schema 'nope'. MCP adapter"
                 + " 'tools' declares ship, crew."), result.errors());
         assertTrue(result.warnings().stream().noneMatch(w -> w.contains("'crew'")),

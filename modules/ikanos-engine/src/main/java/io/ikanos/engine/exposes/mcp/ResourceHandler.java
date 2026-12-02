@@ -459,7 +459,7 @@ public class ResourceHandler {
             return contents.stream().map(content -> content.withFreshness(freshness)).toList();
         }
 
-        String text = extractContent(spec, found);
+        String text = extractContent(spec, found, parameters);
         String mimeType = spec.getMimeType() != null ? spec.getMimeType() : "application/json";
         return List.of(ResourceContent.text(uri, mimeType, text)
                 .withFreshness(freshness(spec, found)));
@@ -476,7 +476,7 @@ public class ResourceHandler {
     }
 
     private String extractContent(McpServerResourceSpec spec,
-            ConsumedResult found) throws IOException {
+            ConsumedResult found, Map<String, Object> parameters) throws IOException {
 
         if (found == null || !found.hasBody()) {
             return "";
@@ -489,7 +489,7 @@ public class ResourceHandler {
 
         String mapped = responseText.isEmpty()
                 ? null
-                : stepExecutor.mapResult(found, spec.getOutputParameters());
+                : stepExecutor.mapResult(found, spec.getOutputParameters(), parameters);
         return mapped != null ? mapped : responseText;
     }
 
