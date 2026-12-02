@@ -147,6 +147,39 @@ class OutputMappingValidatorTest {
     }
 
     @Test
+    void findErrorsShouldRejectSelectingOneElementForAnArrayOutput() throws Exception {
+        IkanosSpec spec = tool("""
+                inputParameters:
+                  code: { type: string, description: "Code." }
+                outputParameters:
+                  - type: array
+                    mapping: "$.items[?(@.code == {{code}})]"
+                    select: first
+                    items: { type: object, mapping: "$" }
+                """, "");
+
+        List<String> errors = OutputMappingValidator.findErrors(spec);
+
+        assertEquals(1, errors.size(), errors::toString);
+        assertTrue(errors.get(0).contains("'select: first' keeps one element"), errors::toString);
+    }
+
+    @Test
+    void findErrorsShouldAcceptSelectingAllForAnArrayOutput() throws Exception {
+        IkanosSpec spec = tool("""
+                inputParameters:
+                  code: { type: string, description: "Code." }
+                outputParameters:
+                  - type: array
+                    mapping: "$.items[?(@.code == {{code}})].code"
+                    select: all
+                    items: { type: string }
+                """, "");
+
+        assertEquals(List.of(), OutputMappingValidator.findErrors(spec));
+    }
+
+    @Test
     void findErrorsShouldRejectSelectOnAnOutputObjectWithProperties() throws Exception {
         IkanosSpec spec = tool("""
                 inputParameters:

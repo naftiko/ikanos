@@ -257,6 +257,15 @@ public final class OutputMappingValidator {
                         + " the object under a property, whose mapping selects it, or drop its"
                         + " properties to return the selected object as it is.");
             }
+            String select = output.getSelect();
+            if ("array".equalsIgnoreCase(output.getType()) && select != null
+                    && !"all".equals(select) && (output.getItems() == null
+                            || !"array".equalsIgnoreCase(output.getItems().getType()))) {
+                errors.add(location + ": 'select: " + select + "' keeps one element, which an"
+                        + " array output whose items are not arrays never is, so it always"
+                        + " answers null. Declare the output with the element's type, or use"
+                        + " 'select: all'.");
+            }
             if (mapping != null) {
                 warnings.addAll(JsonPathInputs.findWarnings(mapping, location));
                 List<String> placement = JsonPathInputs.findErrors(mapping, location);

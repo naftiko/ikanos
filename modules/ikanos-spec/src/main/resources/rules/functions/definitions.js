@@ -828,6 +828,16 @@ function checkBinding(model, node, path, position, results, budget) {
       path: path.concat("mapping"),
     });
   }
+  if (typeof node.select === "string" && node.select !== "all" && isObject(root)
+      && root.type === "array" && !(isObject(root.items) && root.items.type === "array")) {
+    // As the engine's output mapping check: one element of such an array is never an array
+    results.push({
+      message: "'select: " + node.select + "' beside " + prefix.trim() + " keeps one element,"
+        + " which an array output whose items are not arrays never is, so it always answers"
+        + " null. Use a schema of the element's type, or 'select: all'.",
+      path: path.concat("select"),
+    });
+  }
   if (node.select !== undefined && object && rootWithProperties && position !== "property") {
     // As the engine's output mapping check: such an object is never read through its mapping
     results.push({
