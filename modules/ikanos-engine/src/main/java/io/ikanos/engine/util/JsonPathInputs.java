@@ -61,8 +61,10 @@ public final class JsonPathInputs {
      * @param name the input it reads
      * @param inFilter whether it sits in a filter expression
      * @param inProperty whether it sits where a property name goes
+     * @param inList whether it sits in a list literal the author wrote ({@code in ['a', {{x}}]})
      */
-    record Placeholder(int start, int end, String name, boolean inFilter, boolean inProperty) {
+    record Placeholder(int start, int end, String name, boolean inFilter, boolean inProperty,
+            boolean inList) {
     }
 
     /**
@@ -97,6 +99,8 @@ public final class JsonPathInputs {
         Matcher filterOpen = FILTER_OPEN.matcher(mapping);
         // Paren depth of each open filter, innermost last
         List<Integer> filters = new ArrayList<>();
+        // Brackets open in a filter, innermost last: true for a list literal, false for a path
+        List<Boolean> brackets = new ArrayList<>();
         char quote = 0;
         int length = mapping.length();
         for (int i = 0; i < length; i++) {
@@ -119,7 +123,8 @@ public final class JsonPathInputs {
                 placeholder.region(i, length);
                 if (placeholder.lookingAt()) {
                     found.add(new Placeholder(i, placeholder.end(), placeholder.group(1),
-                            !filters.isEmpty(), inPropertyPosition(mapping, i)));
+                            !filters.isEmpty(), inPropertyPosition(mapping, i),
+                            brackets.contains(Boolean.TRUE)));
                     i = placeholder.end() - 1;
                 } else {
                     stray++;
@@ -129,11 +134,17 @@ public final class JsonPathInputs {
             }
             if (c == '\'' || c == '"') {
                 quote = c;
-            } else if (c == '/' && !filters.isEmpty() && afterRegexOperator(mapping, i)) {
+            } else if (c == '/' && !filters.isEmpty()) {
+                // Jayway reads a slash at any value position of a filter as a regular
+                // expression (it has no division), not only after =~
                 quote = '/';
             } else if (c == '[' && filterOpen.region(i, length).lookingAt()) {
                 filters.add(1);
                 i = filterOpen.end() - 1;
+            } else if (c == '[' && !filters.isEmpty()) {
+                brackets.add(!bracketFollowsPath(mapping, i));
+            } else if (c == ']' && !filters.isEmpty() && !brackets.isEmpty()) {
+                brackets.remove(brackets.size() - 1);
             } else if (!filters.isEmpty() && c == '(') {
                 filters.set(filters.size() - 1, filters.get(filters.size() - 1) + 1);
             } else if (!filters.isEmpty() && c == ')') {
@@ -171,6 +182,11 @@ public final class JsonPathInputs {
                 errors.add(location + ": placeholder {{" + placeholder.name() + "}} in mapping '"
                         + mapping + "' is outside a filter. An input can only be compared in a"
                         + " filter, such as [?(@.number == {{" + placeholder.name() + "}})].");
+            } else if (placeholder.inList()) {
+                errors.add(location + ": placeholder {{" + placeholder.name() + "}} in mapping '"
+                        + mapping + "' is inside a list. Pass the whole list as one input, such"
+                        + " as [?(@.status in {{" + placeholder.name() + "}})]: the engine"
+                        + " writes each of its values as a literal.");
             } else if (placeholder.inProperty()) {
                 errors.add(location + ": placeholder {{" + placeholder.name() + "}} in mapping '"
                         + mapping + "' is where a property name goes. An input can only be a"
@@ -345,16 +361,21 @@ public final class JsonPathInputs {
         if (c == '.' || c == '@' || c == '$') {
             return true;
         }
-        if (c != '[') {
+        return c == '[' && bracketFollowsPath(mapping, i);
+    }
+
+    /**
+     * Whether the {@code [} at {@code index} follows a path ({@code @[...]}, {@code $.a[...]}),
+     * as opposed to opening a list literal ({@code in [...]}, {@code == [...]}).
+     */
+    static boolean bracketFollowsPath(String mapping, int index) {
+        if (index == 0) {
             return false;
         }
-        if (i == 0) {
-            return false;
-        }
-        char b = mapping.charAt(i - 1);
+        char b = mapping.charAt(index - 1);
         if (Character.isWhitespace(b)) {
             // After an operator word (`in [`, `anyof [`), a list; after a root, a property
-            int before = previousNonSpace(mapping, i - 1);
+            int before = previousNonSpace(mapping, index - 1);
             return before >= 0 && (mapping.charAt(before) == '@' || mapping.charAt(before) == '$');
         }
         return b == '@' || b == '$' || b == ']' || b == '.' || b == '*'
@@ -369,9 +390,4 @@ public final class JsonPathInputs {
         return i;
     }
 
-    /** Whether the {@code /} at {@code index} opens a regular expression, after {@code =~}. */
-    private static boolean afterRegexOperator(String mapping, int index) {
-        int i = previousNonSpace(mapping, index - 1);
-        return i >= 1 && mapping.charAt(i) == '~' && mapping.charAt(i - 1) == '=';
-    }
 }

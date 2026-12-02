@@ -104,7 +104,8 @@ These rules are not covered there yet:
   an MCP tool, MCP resource, REST operation or aggregate flow only), written without quotes:
   `$.invoices[?(@.number == {{invoice_number}})]`. The input is inserted as a JSONPath literal,
   quoted and escaped for a string, so it cannot change the expression. A placeholder outside a
-  filter, or where a property name goes (`@.{{x}}`, `@[{{x}}]`), fails the load; inside a quoted
+  filter, where a property name goes (`@.{{x}}`, `@[{{x}}]`), or inside a list literal (pass the
+  whole list as one input: `in {{statuses}}`) fails the load; inside a quoted
   string or a regular expression it is literal text, and a warning says so. A mapping that reads
   an input is read as written: a property name with spaces goes in bracket notation there
   (`$['order lines'][?(@.sku == {{sku}})]`).
