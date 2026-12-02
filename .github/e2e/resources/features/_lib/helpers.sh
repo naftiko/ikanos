@@ -18,6 +18,7 @@
 #   SECRETS_DIR       absolute path to .github/e2e/resources/shared
 #   KC_CLIENT_SECRET  Keycloak client secret (default: test-secret)
 #   MCP_SERVER_TOKEN  static fallback bearer token
+#   IKANOS_LIB_DIR    optional: directory of module jars mounted in /app/lib
 
 MCP_VERSION="${MCP_VERSION:-2026-07-28}"
 
@@ -36,14 +37,20 @@ cleanup_ikanos() {
 # Starts the Ikanos container. All exposed ports are reachable on the host
 # immediately via --network host — no -p mapping needed.
 # Follow with one assert_ready call per exposed surface.
+#
+# When IKANOS_LIB_DIR is set, its jars (the optional ikanos-client-* modules) are
+# mounted in /app/lib, which the image puts on the class path.
 start_ikanos() {
   local CAP_FILE="$1"
+  local LIB_MOUNT=()
+  if [ -n "${IKANOS_LIB_DIR:-}" ]; then LIB_MOUNT=(-v "${IKANOS_LIB_DIR}:/app/lib:ro"); fi
   cleanup_ikanos
   docker run -d \
     --name "$IKANOS_CONTAINER" \
     --network host \
     -v "${CAP_FILE}:/app/test.capability.yaml" \
     -v "${SECRETS_DIR}:/app/shared" \
+    "${LIB_MOUNT[@]}" \
     "$IKANOS_IMAGE" \
     serve /app/test.capability.yaml
 }
@@ -125,6 +132,46 @@ assert_ready() {
     cleanup_ikanos
     exit 1
   fi
+}
+
+# assert_refused NAME EXPECTED_MESSAGE
+# For a capability the engine must refuse at load: waits up to 60 s for the
+# container started by start_ikanos to exit, then passes when it exited with a
+# non-zero status and its output contains EXPECTED_MESSAGE (a fixed string).
+# Increments PASSED/FAILED; a container still running counts as a failure.
+assert_refused() {
+  local NAME="$1" EXPECTED="$2"
+
+  echo ""
+  echo "  Test: $NAME  (type: refused at startup)"
+
+  local STATUS="" LOGS
+  for j in $(seq 1 30); do
+    if [ "$(docker inspect -f '{{.State.Running}}' "$IKANOS_CONTAINER" 2>/dev/null)" = "false" ]; then
+      STATUS=$(docker inspect -f '{{.State.ExitCode}}' "$IKANOS_CONTAINER")
+      break
+    fi
+    sleep 2
+  done
+  LOGS=$(docker logs "$IKANOS_CONTAINER" 2>&1 || true)
+
+  if [ -z "$STATUS" ]; then
+    echo "  FAIL ✗ — the capability was not refused: ikanos is still running"
+    echo "$LOGS" | tail -n 20 | sed 's/^/    /'
+    FAILED=$((FAILED + 1)); return
+  fi
+  if [ "$STATUS" = "0" ]; then
+    echo "  FAIL ✗ — ikanos exited with status 0, expected a refusal"
+    echo "$LOGS" | tail -n 20 | sed 's/^/    /'
+    FAILED=$((FAILED + 1)); return
+  fi
+  if ! echo "$LOGS" | grep -qF -- "$EXPECTED"; then
+    echo "  FAIL ✗ — ikanos exited with status $STATUS without the expected refusal: $EXPECTED"
+    echo "$LOGS" | tail -n 20 | sed 's/^/    /'
+    FAILED=$((FAILED + 1)); return
+  fi
+  echo "  PASS ✓ — $NAME (exit $STATUS)"
+  PASSED=$((PASSED + 1))
 }
 
 # ── OAuth2 token minting ───────────────────────────────────────────────────────

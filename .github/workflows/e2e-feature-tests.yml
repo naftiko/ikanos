@@ -122,6 +122,21 @@ jobs:
       - name: Build Ikanos image from this commit
         run: docker build -f deployment/Dockerfile -t "ikanos-e2e:${GITHUB_SHA}" .
 
+      # ── Optional modules ──────────────────────────────────────────────────────
+      # The ikanos-client-* adapters are not in the image: an operator adds their
+      # -all jar to /app/lib. Build the gRPC one from this commit, in the same
+      # Maven image as the Dockerfile, for the features that consume gRPC.
+      - name: Build the ikanos-client-grpc module from this commit
+        run: |
+          docker run --rm \
+            -v "${GITHUB_WORKSPACE}:/src" -w /src \
+            maven:3.9.15-eclipse-temurin-25 \
+            mvn -B -q -pl modules/ikanos-client-grpc -am package \
+              -DskipTests -Djacoco.skip=true -Dmaven.javadoc.skip=true -Dmaven.source.skip=true
+          mkdir -p "${RUNNER_TEMP}/ikanos-lib"
+          cp modules/ikanos-client-grpc/target/ikanos-client-grpc-*-all.jar "${RUNNER_TEMP}/ikanos-lib/"
+          ls -l "${RUNNER_TEMP}/ikanos-lib"
+
       # ── Main loop ─────────────────────────────────────────────────────────────
       # Each feature lives in its own subdirectory under features/.
       # The directory contains:
@@ -132,6 +147,7 @@ jobs:
         env:
           IKANOS_IMAGE: ikanos-e2e:${{ github.sha }}
           IKANOS_CONTAINER: ikanos-e2e-run
+          IKANOS_LIB_DIR: ${{ runner.temp }}/ikanos-lib
           SECRETS_DIR: ${{ github.workspace }}/.github/e2e/resources/shared
           KC_CLIENT_SECRET: ${{ secrets.KC_E2E_CLIENT_SECRET || 'test-secret' }}
           MCP_SERVER_TOKEN: ${{ secrets.MCP_SERVER_TOKEN || 'sk-mcp-YYYYYYYYYYYY' }}
