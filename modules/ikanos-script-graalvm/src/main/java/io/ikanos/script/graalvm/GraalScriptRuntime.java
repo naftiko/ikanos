@@ -26,6 +26,7 @@ import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.ScheduledFuture;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicReference;
 import org.graalvm.polyglot.Context;
 import org.graalvm.polyglot.Engine;
 import org.graalvm.polyglot.EnvironmentAccess;
@@ -64,7 +65,7 @@ public class GraalScriptRuntime implements ScriptRuntime {
 
     private final ObjectMapper mapper = IkanosMappers.json();
     private final List<GraalLanguage> hooks;
-    private volatile Map<String, GraalLanguage> byName;
+    private final AtomicReference<Map<String, GraalLanguage>> byName = new AtomicReference<>();
 
     /** A runtime with the languages found with {@link ServiceLoader}. */
     public GraalScriptRuntime() {
@@ -91,13 +92,14 @@ public class GraalScriptRuntime implements ScriptRuntime {
     }
 
     Map<String, GraalLanguage> byName() {
-        Map<String, GraalLanguage> current = byName;
+        Map<String, GraalLanguage> current = byName.get();
         if (current == null) {
-            synchronized (this) {
-                current = byName;
+            // Under a lock, so that the polyglot engine is asked once
+            synchronized (byName) {
+                current = byName.get();
                 if (current == null) {
                     current = offered(installedLanguages());
-                    byName = current;
+                    byName.set(current);
                 }
             }
         }
