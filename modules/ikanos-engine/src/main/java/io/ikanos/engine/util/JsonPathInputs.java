@@ -20,6 +20,7 @@ import java.util.Collection;
 import java.util.List;
 import java.util.Map;
 import java.util.StringJoiner;
+import java.util.function.Function;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 import io.ikanos.spec.util.IkanosMappers;
@@ -29,13 +30,16 @@ import tools.jackson.databind.JsonNode;
  * Input placeholders in the JSONPath {@code mapping} of an output (#1104).
  *
  * <p>Inside a filter ({@code [?( ... )]}), {@code {{name}}} reads the caller's input
- * {@code name}. The value is inserted as a JSONPath literal, never as raw text, so an input cannot
- * change the expression: a string is quoted and escaped, a number or a boolean is written as
- * such, a list of them as a list, and an absent input or any other value as {@code null}.</p>
+ * {@code name} as a value to compare. The value is inserted as a JSONPath literal, never as raw
+ * text, so an input cannot change the expression: a string is quoted and escaped, a number or a
+ * boolean is written as such, a list of them as a list, and an absent input or any other value
+ * as {@code null}.</p>
  *
- * <p>The load refuses a placeholder outside a filter, or inside a quoted string or a regular
- * expression of a filter, with {@link #findErrors}. The author writes the placeholder without
- * quotes: {@code $.invoices[?(@.number == {{invoice_number}})]}.</p>
+ * <p>The load refuses a placeholder outside a filter, or where a property name goes
+ * ({@code @.{{x}}}, {@code @[{{x}}]}), with {@link #findErrors}. A {@code {{...}}} inside a quoted
+ * string or a regular expression is literal text, never replaced: {@link #findWarnings} says so.
+ * The author writes the placeholder without quotes:
+ * {@code $.invoices[?(@.number == {{invoice_number}})]}.</p>
  */
 public final class JsonPathInputs {
 
@@ -43,19 +47,33 @@ public final class JsonPathInputs {
     static final Pattern PLACEHOLDER =
             Pattern.compile("\\{\\{\\s*([A-Za-z_][A-Za-z0-9_\\-]*(?:\\.[A-Za-z0-9_\\-]+)*)\\s*\\}\\}");
 
+    /** The opening of a filter, with the spaces Jayway accepts: {@code [?(}, {@code [ ? (}. */
+    private static final Pattern FILTER_OPEN = Pattern.compile("\\[\\s*\\?\\s*\\(");
+
     private JsonPathInputs() {
     }
 
     /**
-     * A placeholder found in a mapping.
+     * A placeholder found in a mapping, outside any quoted string or regular expression.
      *
      * @param start index of its first brace
      * @param end index after its last brace
      * @param name the input it reads
      * @param inFilter whether it sits in a filter expression
-     * @param inLiteral whether it sits in a quoted string or a regular expression
+     * @param inProperty whether it sits where a property name goes
      */
-    record Placeholder(int start, int end, String name, boolean inFilter, boolean inLiteral) {
+    record Placeholder(int start, int end, String name, boolean inFilter, boolean inProperty) {
+    }
+
+    /**
+     * What a scan of a mapping found.
+     *
+     * @param placeholders the placeholders, in order
+     * @param quoted the names of the {@code {{name}}} inside a quoted string or a regular
+     *        expression, which stay literal text
+     * @param stray how many {@code {{} outside a literal open no placeholder
+     */
+    record Scan(List<Placeholder> placeholders, List<String> quoted, int stray) {
     }
 
     /**
@@ -66,15 +84,17 @@ public final class JsonPathInputs {
     }
 
     /**
-     * The placeholders of a mapping, in order. A {@code {{} that does not open a placeholder is
-     * not listed: {@link #findErrors} reports it.
+     * Scan a mapping for placeholders, tracking filters, quoted strings and regular expressions.
      */
-    static List<Placeholder> scan(String mapping) {
+    static Scan scan(String mapping) {
         List<Placeholder> found = new ArrayList<>();
+        List<String> quoted = new ArrayList<>();
+        int stray = 0;
         if (!hasPlaceholders(mapping)) {
-            return found;
+            return new Scan(found, quoted, stray);
         }
-        Matcher matcher = PLACEHOLDER.matcher(mapping);
+        Matcher placeholder = PLACEHOLDER.matcher(mapping);
+        Matcher filterOpen = FILTER_OPEN.matcher(mapping);
         // Paren depth of each open filter, innermost last
         List<Integer> filters = new ArrayList<>();
         char quote = 0;
@@ -86,15 +106,24 @@ public final class JsonPathInputs {
                     i++;
                 } else if (c == quote) {
                     quote = 0;
+                } else if (mapping.startsWith("{{", i)) {
+                    placeholder.region(i, length);
+                    if (placeholder.lookingAt()) {
+                        quoted.add(placeholder.group(1));
+                        i = placeholder.end() - 1;
+                    }
                 }
                 continue;
             }
             if (mapping.startsWith("{{", i)) {
-                matcher.region(i, length);
-                if (matcher.lookingAt()) {
-                    found.add(new Placeholder(i, matcher.end(), matcher.group(1),
-                            !filters.isEmpty(), false));
-                    i = matcher.end() - 1;
+                placeholder.region(i, length);
+                if (placeholder.lookingAt()) {
+                    found.add(new Placeholder(i, placeholder.end(), placeholder.group(1),
+                            !filters.isEmpty(), inPropertyPosition(mapping, i)));
+                    i = placeholder.end() - 1;
+                } else {
+                    stray++;
+                    i++;
                 }
                 continue;
             }
@@ -102,9 +131,9 @@ public final class JsonPathInputs {
                 quote = c;
             } else if (c == '/' && !filters.isEmpty() && afterRegexOperator(mapping, i)) {
                 quote = '/';
-            } else if (mapping.startsWith("[?(", i)) {
+            } else if (c == '[' && filterOpen.region(i, length).lookingAt()) {
                 filters.add(1);
-                i += 2;
+                i = filterOpen.end() - 1;
             } else if (!filters.isEmpty() && c == '(') {
                 filters.set(filters.size() - 1, filters.get(filters.size() - 1) + 1);
             } else if (!filters.isEmpty() && c == ')') {
@@ -116,17 +145,12 @@ public final class JsonPathInputs {
                 }
             }
         }
-        // Placeholders inside a literal are found by a second pass, which reads them where the
-        // scan above skipped them
-        if (found.size() < countPlaceholders(mapping)) {
-            return withLiteralPlaceholders(mapping, found);
-        }
-        return found;
+        return new Scan(found, quoted, stray);
     }
 
     /**
      * The errors of the placeholders of a mapping: a {@code {{} that opens no placeholder, a
-     * placeholder outside a filter, and one inside a quoted string or a regular expression.
+     * placeholder outside a filter, and one where a property name goes.
      *
      * @param mapping the mapping as authored
      * @param location where the mapping is, to start each message
@@ -137,34 +161,50 @@ public final class JsonPathInputs {
         if (!hasPlaceholders(mapping)) {
             return errors;
         }
-        List<Placeholder> placeholders = scan(mapping);
-        if (placeholders.size() != count(mapping, "{{")) {
+        Scan scan = scan(mapping);
+        if (scan.stray() > 0) {
             errors.add(location + ": mapping '" + mapping + "' has a '{{' that opens no input"
                     + " placeholder. Write an input as {{name}}, inside a filter.");
         }
-        for (Placeholder placeholder : placeholders) {
-            if (placeholder.inLiteral()) {
-                errors.add(location + ": placeholder {{" + placeholder.name() + "}} in mapping '"
-                        + mapping + "' is inside a quoted string or a regular expression. Write it"
-                        + " without quotes: the engine inserts the input as a quoted literal.");
-            } else if (!placeholder.inFilter()) {
+        for (Placeholder placeholder : scan.placeholders()) {
+            if (!placeholder.inFilter()) {
                 errors.add(location + ": placeholder {{" + placeholder.name() + "}} in mapping '"
                         + mapping + "' is outside a filter. An input can only be compared in a"
                         + " filter, such as [?(@.number == {{" + placeholder.name() + "}})].");
+            } else if (placeholder.inProperty()) {
+                errors.add(location + ": placeholder {{" + placeholder.name() + "}} in mapping '"
+                        + mapping + "' is where a property name goes. An input can only be a"
+                        + " value compared in a filter, such as [?(@.number == {{"
+                        + placeholder.name() + "}})].");
             }
         }
         return errors;
     }
 
     /**
+     * The warnings of a mapping: a {@code {{name}}} inside a quoted string or a regular
+     * expression, which stays literal text.
+     */
+    public static List<String> findWarnings(String mapping, String location) {
+        List<String> warnings = new ArrayList<>();
+        if (!hasPlaceholders(mapping)) {
+            return warnings;
+        }
+        for (String name : scan(mapping).quoted()) {
+            warnings.add(location + ": {{" + name + "}} in mapping '" + mapping + "' is inside"
+                    + " a quoted string or a regular expression, so it is literal text. To read"
+                    + " the input, write it without quotes: the engine inserts it as a quoted"
+                    + " literal.");
+        }
+        return warnings;
+    }
+
+    /**
      * The mapping with every placeholder written {@code null}: the form compiled at load time,
-     * since a literal of any type parses at the same places.
+     * since a value literal of any type parses at the same places.
      */
     public static String withNullLiterals(String mapping) {
-        if (!hasPlaceholders(mapping)) {
-            return mapping;
-        }
-        return PLACEHOLDER.matcher(mapping).replaceAll("null");
+        return replace(mapping, name -> "null");
     }
 
     /**
@@ -172,7 +212,7 @@ public final class JsonPathInputs {
      */
     public static List<String> names(String mapping) {
         List<String> names = new ArrayList<>();
-        for (Placeholder placeholder : scan(mapping)) {
+        for (Placeholder placeholder : scan(mapping).placeholders()) {
             names.add(placeholder.name());
         }
         return names;
@@ -186,16 +226,25 @@ public final class JsonPathInputs {
      * @return the mapping to evaluate
      */
     public static String bind(String mapping, Map<String, Object> parameters) {
+        return replace(mapping, name -> literal(lookup(parameters, name)));
+    }
+
+    private static String replace(String mapping, Function<String, String> literalOf) {
         if (!hasPlaceholders(mapping)) {
             return mapping;
         }
-        Matcher matcher = PLACEHOLDER.matcher(mapping);
-        StringBuilder out = new StringBuilder(mapping.length() + 16);
-        while (matcher.find()) {
-            String literal = literal(lookup(parameters, matcher.group(1)));
-            matcher.appendReplacement(out, Matcher.quoteReplacement(literal));
+        List<Placeholder> placeholders = scan(mapping).placeholders();
+        if (placeholders.isEmpty()) {
+            return mapping;
         }
-        matcher.appendTail(out);
+        StringBuilder out = new StringBuilder(mapping.length() + 16);
+        int from = 0;
+        for (Placeholder placeholder : placeholders) {
+            out.append(mapping, from, placeholder.start());
+            out.append(literalOf.apply(placeholder.name()));
+            from = placeholder.end();
+        }
+        out.append(mapping, from, mapping.length());
         return out.toString();
     }
 
@@ -210,9 +259,14 @@ public final class JsonPathInputs {
                     : IkanosMappers.json().convertValue(node, Object.class);
         }
         if (v instanceof Collection<?> collection) {
+            // Jayway decodes a string of a list twice: as a JSON string, then, since it starts
+            // with a quote, as a JSONPath literal. So each string is its quoted literal, written
+            // as a JSON string: the two decodes give the input back exactly.
             StringJoiner list = new StringJoiner(",", "[", "]");
             for (Object element : collection) {
-                list.add(scalarLiteral(element));
+                list.add(element instanceof CharSequence || element instanceof Character
+                        ? IkanosMappers.json().writeValueAsString(quote(element.toString()))
+                        : scalarLiteral(element));
             }
             return list.toString();
         }
@@ -277,51 +331,47 @@ public final class JsonPathInputs {
         return current;
     }
 
-    /** Whether the {@code /} at {@code index} opens a regular expression, after {@code =~}. */
-    private static boolean afterRegexOperator(String mapping, int index) {
-        int i = index - 1;
+    /**
+     * Whether the placeholder at {@code index} sits where a property name goes: after {@code .},
+     * {@code @} or {@code $}, or in brackets that follow a path ({@code @[...]},
+     * {@code $.a[...]}), as opposed to a list literal ({@code in [...]}).
+     */
+    static boolean inPropertyPosition(String mapping, int index) {
+        int i = previousNonSpace(mapping, index - 1);
+        if (i < 0) {
+            return false;
+        }
+        char c = mapping.charAt(i);
+        if (c == '.' || c == '@' || c == '$') {
+            return true;
+        }
+        if (c != '[') {
+            return false;
+        }
+        if (i == 0) {
+            return false;
+        }
+        char b = mapping.charAt(i - 1);
+        if (Character.isWhitespace(b)) {
+            // After an operator word (`in [`, `anyof [`), a list; after a root, a property
+            int before = previousNonSpace(mapping, i - 1);
+            return before >= 0 && (mapping.charAt(before) == '@' || mapping.charAt(before) == '$');
+        }
+        return b == '@' || b == '$' || b == ']' || b == '.' || b == '*'
+                || Character.isLetterOrDigit(b) || b == '_' || b == '-';
+    }
+
+    private static int previousNonSpace(String mapping, int from) {
+        int i = from;
         while (i >= 0 && Character.isWhitespace(mapping.charAt(i))) {
             i--;
         }
+        return i;
+    }
+
+    /** Whether the {@code /} at {@code index} opens a regular expression, after {@code =~}. */
+    private static boolean afterRegexOperator(String mapping, int index) {
+        int i = previousNonSpace(mapping, index - 1);
         return i >= 1 && mapping.charAt(i) == '~' && mapping.charAt(i - 1) == '=';
-    }
-
-    private static int countPlaceholders(String mapping) {
-        Matcher matcher = PLACEHOLDER.matcher(mapping);
-        int n = 0;
-        while (matcher.find()) {
-            n++;
-        }
-        return n;
-    }
-
-    private static int count(String text, String part) {
-        int n = 0;
-        for (int i = text.indexOf(part); i >= 0; i = text.indexOf(part, i + part.length())) {
-            n++;
-        }
-        return n;
-    }
-
-    /**
-     * The placeholders of a mapping, the ones the scan read plus those it skipped inside a
-     * literal, in order.
-     */
-    private static List<Placeholder> withLiteralPlaceholders(String mapping,
-            List<Placeholder> outside) {
-        List<Placeholder> all = new ArrayList<>();
-        Matcher matcher = PLACEHOLDER.matcher(mapping);
-        int next = 0;
-        while (matcher.find()) {
-            Placeholder scanned = next < outside.size() ? outside.get(next) : null;
-            if (scanned != null && scanned.start() == matcher.start()) {
-                all.add(scanned);
-                next++;
-            } else {
-                all.add(new Placeholder(matcher.start(), matcher.end(), matcher.group(1), true,
-                        true));
-            }
-        }
-        return all;
     }
 }

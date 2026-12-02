@@ -117,6 +117,38 @@ public class McpOutputSelectIntegrationTest {
     }
 
     @Test
+    void readResourceShouldReturnTheInvoiceWhoseNumberIsInTheUri() throws Exception {
+        JsonNode response = readResource("lago://invoices/RAF-12");
+
+        JsonNode contents = response.path("result").path("contents");
+        assertEquals("id-12", MAPPER.readTree(contents.get(0).path("text").asString())
+                .path("lago_id").asString(), response::toString);
+    }
+
+    @Test
+    void readResourceShouldAnswerInvalidParamsWhenNoInvoiceMatches() {
+        JsonNode response = readResource("lago://invoices/RAF-9");
+
+        assertEquals(-32602, response.path("error").path("code").asInt(), response::toString);
+        assertEquals("Invalid params: No result matches the request",
+                response.path("error").path("message").asString());
+    }
+
+    private JsonNode readResource(String uri) {
+        ProtocolDispatcher dispatcher = new ProtocolDispatcher(
+                (McpServerAdapter) capability.getServerAdapters().get(0));
+        ObjectNode request = MAPPER.createObjectNode();
+        request.put("jsonrpc", "2.0");
+        request.put("id", 1);
+        request.put("method", "resources/read");
+        ObjectNode params = request.putObject("params");
+        params.put("uri", uri);
+        params.putObject("_meta").put("io.modelcontextprotocol/protocolVersion",
+                ProtocolDispatcher.MCP_PROTOCOL_VERSION);
+        return dispatcher.dispatch(request).responseBody();
+    }
+
+    @Test
     void capabilityShouldRefuseAPlaceholderOutsideAFilter() {
         String yaml = capabilityYaml(1).replace("$.invoices[?(@.number == {{invoice_number}})]",
                 "$.invoices.{{invoice_number}}");
@@ -197,6 +229,17 @@ public class McpOutputSelectIntegrationTest {
                         find-invoice-flow:
                           description: "Find an invoice by its number, through the billing flow."
                           ref: billing.find-invoice
+                      resources:
+                        invoice:
+                          uri: "lago://invoices/{number}"
+                          description: "The invoice with a number"
+                          call: lago.list-invoices
+                          with:
+                            search_term: "{{number}}"
+                          outputParameters:
+                            - type: object
+                              mapping: "$.invoices[?(@.number == {{number}})]"
+                              select: single
                 """.formatted(schemaVersion, port);
     }
 

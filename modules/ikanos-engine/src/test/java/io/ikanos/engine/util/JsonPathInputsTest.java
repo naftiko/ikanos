@@ -66,7 +66,7 @@ class JsonPathInputsTest {
 
     @Test
     void bindShouldWriteAListOfScalarsAsAList() {
-        assertEquals("$.items[?(@.status in ['open',3,null])]",
+        assertEquals("$.items[?(@.status in [\"'open'\",3,null])]",
                 JsonPathInputs.bind("$.items[?(@.status in {{statuses}})]",
                         Map.of("statuses", List.of("open", 3, Map.of()))));
     }
@@ -120,24 +120,50 @@ class JsonPathInputsTest {
     }
 
     @Test
-    void findErrorsShouldRejectAQuotedPlaceholder() {
-        List<String> errors =
-                JsonPathInputs.findErrors("$.a[?(@.number == '{{number}}')]", "here");
-
-        assertEquals(List.of("here: placeholder {{number}} in mapping"
-                + " '$.a[?(@.number == '{{number}}')]' is inside a quoted string or a regular"
-                + " expression. Write it without quotes: the engine inserts the input as a quoted"
-                + " literal."), errors);
+    void findErrorsShouldAcceptAFilterOpenedWithSpaces() {
+        assertEquals(List.of(), JsonPathInputs.findErrors("$.a[ ?(@.x == {{x}})]", "here"));
+        assertEquals(List.of(), JsonPathInputs.findErrors("$.a[? (@.x == {{x}})]", "here"));
     }
 
     @Test
-    void findErrorsShouldRejectAPlaceholderInARegularExpression() {
-        List<String> errors = JsonPathInputs.findErrors("$.a[?(@.name =~ /{{prefix}}.*/)]",
-                "here");
+    void findErrorsShouldRejectAPlaceholderWhereAPropertyNameGoes() {
+        assertEquals(List.of("here: placeholder {{f}} in mapping '$.a[?(@.{{f}} == 1)]' is where"
+                + " a property name goes. An input can only be a value compared in a filter, such"
+                + " as [?(@.number == {{f}})]."),
+                JsonPathInputs.findErrors("$.a[?(@.{{f}} == 1)]", "here"));
+        assertEquals(1, JsonPathInputs.findErrors("$.a[?(@[{{f}}] == {{v}})]", "here").size());
+        assertEquals(1, JsonPathInputs.findErrors("$.a[?(@.b[{{i}}] == 1)]", "here").size());
+    }
 
-        assertEquals(1, errors.size());
-        assertTrue(errors.get(0).contains("inside a quoted string or a regular expression"),
-                errors::toString);
+    @Test
+    void findErrorsShouldAcceptAPlaceholderInAListLiteral() {
+        assertEquals(List.of(),
+                JsonPathInputs.findErrors("$.a[?(@.status in [{{a}}, {{b}}])]", "here"));
+    }
+
+    @Test
+    void findWarningsShouldReportAQuotedPlaceholderAsLiteralText() {
+        String mapping = "$.a[?(@.number == '{{number}}')]";
+
+        assertEquals(List.of(), JsonPathInputs.findErrors(mapping, "here"));
+        assertEquals(List.of("here: {{number}} in mapping '$.a[?(@.number == '{{number}}')]' is"
+                + " inside a quoted string or a regular expression, so it is literal text. To"
+                + " read the input, write it without quotes: the engine inserts it as a quoted"
+                + " literal."), JsonPathInputs.findWarnings(mapping, "here"));
+    }
+
+    @Test
+    void findWarningsShouldReportAPlaceholderInARegularExpression() {
+        String mapping = "$.a[?(@.name =~ /{{prefix}}.*/)]";
+
+        assertEquals(List.of(), JsonPathInputs.findErrors(mapping, "here"));
+        assertEquals(1, JsonPathInputs.findWarnings(mapping, "here").size());
+    }
+
+    @Test
+    void bindShouldLeaveBracesInsideAQuotedNameAsTheyAre() {
+        assertEquals("$['{{key}}'][?(@.x == 'v')]",
+                JsonPathInputs.bind("$['{{key}}'][?(@.x == {{x}})]", Map.of("x", "v")));
     }
 
     @Test
