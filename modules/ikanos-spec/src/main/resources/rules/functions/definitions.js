@@ -542,7 +542,7 @@ function addressable(name) {
  * Keys a mapped output takes beside `schema:`, as the engine's check. `$ref` is reported on
  * its own, by `walkMapped`.
  */
-const BESIDE_MAPPED_SCHEMA = ["schema", "name", "$ref", "mappings", "mapping"];
+const BESIDE_MAPPED_SCHEMA = ["schema", "name", "$ref", "mappings", "mapping", "select"];
 
 /**
  * Upper bound on the declarations the mapped bindings of one namespace expand to together, each
@@ -756,7 +756,7 @@ function checkBinding(model, node, path, position, results, budget) {
   const extra = Object.keys(node).filter((key) => !BESIDE_MAPPED_SCHEMA.includes(key));
   if (extra.length > 0) {
     results.push({
-      message: prefix + "takes only 'mappings' and 'mapping' in a mapped output, found ["
+      message: prefix + "takes only 'mappings', 'mapping' and 'select' in a mapped output, found ["
         + extra.join(", ") + "].",
       path: path.concat(extra[0]),
     });
@@ -793,10 +793,12 @@ function checkBinding(model, node, path, position, results, budget) {
   }
   const root = rootOf(model, name);
   const object = isObject(root) && root.type === "object";
-  if (position === "top" && object && !withProperties(root)) {
+  if (position === "top" && object && !withProperties(root)
+      && typeof node.mapping !== "string") {
     results.push({
-      message: prefix + "is an object without properties, which as an output always returns"
-        + " an empty object. Use it as a property, with a 'mapping'.",
+      message: prefix + "is an object without properties, which as an output without a"
+        + " 'mapping' always returns an empty object. Set 'mapping' beside 'schema:' to select"
+        + " the object.",
       path: path.concat("schema"),
     });
     return;
@@ -816,8 +818,8 @@ function checkBinding(model, node, path, position, results, budget) {
     return; // reported by the cycles check, or by the engine's depth bound
   }
   const rootWithProperties = withProperties(root);
-  if (typeof node.mapping === "string" && object && position !== "property"
-      && (rootWithProperties || position === "top")) {
+  if (typeof node.mapping === "string" && object && rootWithProperties
+      && position !== "property") {
     results.push({
       message: "'mapping' beside " + prefix.trim() + " has no effect: "
         + (position === "top" ? "an output object is read from the response root"

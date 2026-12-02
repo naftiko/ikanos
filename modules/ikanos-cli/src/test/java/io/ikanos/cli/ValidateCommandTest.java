@@ -175,6 +175,68 @@ public class ValidateCommandTest {
     }
 
     @Test
+    public void callShouldFailWhenAnOutputMappingIsNotAValidJsonPath() {
+        int exitCode = new CommandLine(new ValidateCommand())
+                .execute(outputMappingCapability("$.invoices[?(@.number == )]").toString());
+
+        String err = errCapture.toString();
+        assertEquals(1, exitCode, "#1104: a mapping that does not compile fails validate\n" + err);
+        assertTrue(err.contains("Invalid output mapping"), err);
+        assertTrue(err.contains("is not a valid JSONPath"), err);
+    }
+
+    @Test
+    public void callShouldFailWhenAnInputPlaceholderIsOutsideAFilter() {
+        int exitCode = new CommandLine(new ValidateCommand())
+                .execute(outputMappingCapability("$.invoices.{{number}}").toString());
+
+        String err = errCapture.toString();
+        assertEquals(1, exitCode, "#1104: a placeholder outside a filter fails validate\n" + err);
+        assertTrue(err.contains("is outside a filter"), err);
+    }
+
+    @Test
+    public void callShouldAcceptASelectedLookupByAnInput() {
+        int exitCode = new CommandLine(new ValidateCommand()).execute(
+                outputMappingCapability("$.invoices[?(@.number == {{number}})]").toString());
+
+        assertEquals(0, exitCode, "#1104\n" + errCapture + outCapture);
+    }
+
+    private Path outputMappingCapability(String mapping) {
+        Path yaml = tempDir.resolve("output-mapping.yaml");
+        assertDoesNotThrow(() -> Files.writeString(yaml, """
+                ikanos: "%s"
+                capability:
+                  consumes:
+                    - type: "http"
+                      namespace: "lago"
+                      baseUri: "https://api.example.com"
+                      resources:
+                        invoices:
+                          path: "/invoices"
+                          operations:
+                            list-invoices:
+                              method: "GET"
+                  exposes:
+                    - type: "mcp"
+                      port: 3000
+                      namespace: "billing"
+                      tools:
+                        find-invoice:
+                          description: "Find the invoice whose number is the one given."
+                          inputParameters:
+                            number: { type: string, description: "Invoice number." }
+                          call: "lago.list-invoices"
+                          outputParameters:
+                            - type: object
+                              mapping: "%s"
+                              select: single
+                """.formatted(IKANOS, mapping)));
+        return yaml;
+    }
+
+    @Test
     public void callShouldFailWhenNestedAuthorizationSitsOnAnAdapterWithoutOAuth2() {
         Path yaml = authorizationCapability("", "records.read");
 

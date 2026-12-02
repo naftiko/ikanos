@@ -44,6 +44,7 @@ import io.ikanos.engine.observability.OtelRestletBridge;
 import io.ikanos.engine.observability.TelemetryBootstrap;
 import io.ikanos.engine.util.CallerClaimMissingException;
 import io.ikanos.engine.util.OperationStepExecutor;
+import io.ikanos.engine.util.OutputSelectionException;
 import io.ikanos.engine.util.Resolver;
 import io.ikanos.engine.util.Secrets;
 import io.ikanos.spec.InputParameterSpec;
@@ -362,7 +363,7 @@ public class ResourceRestlet extends Restlet {
                     return true;
                 }
 
-                sendResponse(serverOp, response, found);
+                sendResponse(serverOp, response, found, inputParameters);
                 return true;
             } else if (canBuildMockResponse(serverOp)) {
                 // No HTTP client adapter found, use mock mode with static values
@@ -427,7 +428,7 @@ public class ResourceRestlet extends Restlet {
             if (found != null) {
                 // Return the response based on the last client request
                 response.setStatus(statusOf(found));
-                sendResponse(serverOp, response, found);
+                sendResponse(serverOp, response, found, inputParameters);
                 return true;
             } else if (canBuildMockResponse(serverOp)) {
                 // No HTTP client adapter found, use mock mode with static values
@@ -516,13 +517,16 @@ public class ResourceRestlet extends Restlet {
                 // An upstream error is answered as in call: and steps: mode (#879)
                 OperationStepExecutor.failIfUnsuccessful(serverOp.getRef(), result.lastResult);
                 response.setStatus(statusOf(result.lastResult));
-                sendResponse(serverOp, response, result.lastResult);
+                sendResponse(serverOp, response, result.lastResult, inputParameters);
                 return true;
             }
 
             response.setStatus(Status.SERVER_ERROR_INTERNAL);
             response.setEntity("No result from aggregate function: " + serverOp.getRef(),
                     MediaType.TEXT_PLAIN);
+            return true;
+        } catch (OutputSelectionException e) {
+            sendSelectionError(response, e);
             return true;
         } catch (IllegalArgumentException e) {
             sendError(response, Status.CLIENT_ERROR_BAD_REQUEST, "Invalid request",
@@ -651,6 +655,21 @@ public class ResourceRestlet extends Restlet {
     }
 
     /**
+     * Answers a {@code select: single} output that matched no element with {@code 404}, and one
+     * that matched several with a server error under a reference: the data the operation reads
+     * holds more than the one element it promises (#1104).
+     */
+    void sendSelectionError(Response response, OutputSelectionException e) {
+        if (e.getMatches() == 0) {
+            response.setStatus(Status.CLIENT_ERROR_NOT_FOUND);
+            response.setEntity(e.getMessage(), MediaType.TEXT_PLAIN);
+        } else {
+            sendError(response, Status.SERVER_ERROR_INTERNAL, "Failed to map output parameters",
+                    "Failed to map output parameters", e);
+        }
+    }
+
+    /**
      * Answer a failed request without disclosing internal detail: the caller receives a generic
      * message and a correlation identifier, the full exception goes to the log under the same
      * identifier. See {@link ErrorReference}. Package-private so it can be unit-tested directly.
@@ -706,6 +725,17 @@ public class ResourceRestlet extends Restlet {
 
     void sendResponse(RestServerOperationSpec serverOp, Response response,
             ConsumedResult found) {
+        sendResponse(serverOp, response, found, null);
+    }
+
+    /**
+     * Writes the response of a consumed result, mapped by the operation's outputs.
+     *
+     * @param inputParameters the operation's inputs, which the placeholders of its output
+     *        mappings read (may be {@code null})
+     */
+    void sendResponse(RestServerOperationSpec serverOp, Response response,
+            ConsumedResult found, Map<String, Object> inputParameters) {
         // Binary path: the consumed operation declared `outputRawFormat: binary`. Stream (or
         // buffer) the raw bytes under the size cap, return them with the resolved Content-Type,
         // and skip output mappings (they are nonsensical for raw bytes). See
@@ -717,13 +747,15 @@ public class ResourceRestlet extends Restlet {
         // Apply output mappings if present or forward the raw entity
         if (serverOp.getOutputParameters() != null && !serverOp.getOutputParameters().isEmpty()) {
             try {
-                String mapped = mapOutputParameters(serverOp, found);
+                String mapped = mapOutputParameters(serverOp, found, inputParameters);
 
                 if (mapped != null) {
                     response.setEntity(mapped, MediaType.APPLICATION_JSON);
                 } else {
                     response.setEntity(rawEntityOf(found));
                 }
+            } catch (OutputSelectionException e) {
+                sendSelectionError(response, e);
             } catch (Exception e) {
                 sendError(response, Status.SERVER_ERROR_INTERNAL, "Failed to map output parameters",
                         "Failed to map output parameters", e);
@@ -1316,6 +1348,18 @@ public class ResourceRestlet extends Restlet {
      */
     String mapOutputParameters(RestServerOperationSpec serverOp,
             ConsumedResult found) throws IOException {
+        return mapOutputParameters(serverOp, found, null);
+    }
+
+    /**
+     * Same as {@link #mapOutputParameters(RestServerOperationSpec, ConsumedResult)}, with the
+     * operation's inputs, which the {@code {{name}}} placeholders of its mappings read (#1104).
+     *
+     * @throws OutputSelectionException when a {@code select: single} mapping matches no element,
+     *         or several
+     */
+    String mapOutputParameters(RestServerOperationSpec serverOp,
+            ConsumedResult found, Map<String, Object> inputParameters) throws IOException {
         if (found == null || !found.hasBody()) {
             return null;
         }
@@ -1328,8 +1372,8 @@ public class ResourceRestlet extends Restlet {
         for (OutputParameterSpec outputParameter : serverOp.getOutputParameters()) {
             if ("body".equalsIgnoreCase(inOrDefault(outputParameter))) {
                 ObjectMapper mapper = MAPPER;
-                JsonNode mapped =
-                        Resolver.resolveExposedOutputMappings(outputParameter, root, mapper);
+                JsonNode mapped = Resolver.resolveExposedOutputMappings(outputParameter, root,
+                        mapper, inputParameters);
 
                 if (mapped != null && !(mapped instanceof NullNode)) {
                     return mapper.writeValueAsString(mapped);

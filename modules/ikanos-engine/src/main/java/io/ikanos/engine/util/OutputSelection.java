@@ -1,0 +1,96 @@
+/**
+ * Copyright 2025-2026 Naftiko
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License"); you may not use this file except
+ * in compliance with the License. You may obtain a copy of the License at
+ *
+ * http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software distributed under the License
+ * is distributed on an "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express
+ * or implied. See the License for the specific language governing permissions and limitations under
+ * the License.
+ */
+package io.ikanos.engine.util;
+
+import java.util.Map;
+import io.ikanos.spec.OutputParameterSpec;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.node.NullNode;
+
+/**
+ * Reads the {@code mapping} of an output: binds its input placeholders, evaluates it, and keeps
+ * the match its {@code select} names (#1104).
+ *
+ * <ul>
+ *   <li>{@code first}, {@code last}: the first or last element of an array result, a non-array
+ *       result as it is, {@code null} when nothing matches;</li>
+ *   <li>{@code single}: the one element of an array result, a non-array result as it is, and an
+ *       {@link OutputSelectionException} when nothing or several elements match;</li>
+ *   <li>{@code all}: the result as it is;</li>
+ *   <li>none: the result as it is, except that a {@code string}, {@code number},
+ *       {@code boolean} or {@code object} output whose filter, wildcard or deep scan matched one
+ *       element takes that element.</li>
+ * </ul>
+ */
+public final class OutputSelection {
+
+    private OutputSelection() {
+    }
+
+    /**
+     * The value of an output's mapping against a root.
+     *
+     * @param spec the output (its {@code mapping}, {@code select} and {@code type})
+     * @param root the node the mapping reads
+     * @param parameters the caller's inputs, for placeholders (may be {@code null})
+     * @return the value, {@link NullNode} when it does not resolve
+     * @throws OutputSelectionException with {@code select: single}, when not exactly one element
+     *         matches
+     */
+    public static JsonNode extract(OutputParameterSpec spec, JsonNode root,
+            Map<String, Object> parameters) {
+        String mapping = JsonPathInputs.bind(spec.getMapping(), parameters);
+        return select(spec, mapping, Converter.jsonPathFind(root, mapping));
+    }
+
+    /**
+     * Keep the match {@code select} names in an evaluated mapping.
+     *
+     * @param spec the output
+     * @param mapping the mapping as evaluated
+     * @param found what it evaluated to ({@code MissingNode} when it did not resolve)
+     */
+    static JsonNode select(OutputParameterSpec spec, String mapping, JsonNode found) {
+        boolean missing = found == null || found.isMissingNode();
+        String select = spec.getSelect();
+        if (select == null || "all".equals(select)) {
+            if (missing) {
+                return NullNode.instance;
+            }
+            if (select == null && found.isArray() && found.size() == 1 && takesOne(spec)
+                    && !Converter.isDefinitePath(mapping)) {
+                return found.get(0);
+            }
+            return found;
+        }
+        int matches = missing ? 0 : found.isArray() ? found.size() : 1;
+        if ("single".equals(select) && matches != 1) {
+            throw new OutputSelectionException(matches);
+        }
+        if (matches == 0) {
+            return NullNode.instance;
+        }
+        if (!found.isArray()) {
+            return found;
+        }
+        return "last".equals(select) ? found.get(matches - 1) : found.get(0);
+    }
+
+    /** Whether an output declares a type that one element, not a list, conforms to. */
+    private static boolean takesOne(OutputParameterSpec spec) {
+        String type = spec.getType();
+        return "string".equalsIgnoreCase(type) || "number".equalsIgnoreCase(type)
+                || "boolean".equalsIgnoreCase(type) || "object".equalsIgnoreCase(type);
+    }
+}

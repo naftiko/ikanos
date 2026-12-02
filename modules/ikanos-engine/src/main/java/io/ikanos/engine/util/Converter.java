@@ -536,14 +536,92 @@ public class Converter {
                     try {
                         return JsonPath.using(JSON_PATH).parse(root).read(fixedMapping,
                                 JsonNode.class);
+                    } catch (PathNotFoundException pnfe) {
+                        return MissingNode.getInstance();
                     } catch (Exception e2) {
-                        logger.debug("JSONPath bracket-notation retry also failed for path '{}': {}", fixedMapping, e2.getMessage(), e2);
+                        warnOnce(fixedMapping, e2);
                         return MissingNode.getInstance();
                     }
                 }
             }
-            // For any other exception, the path does not resolve
+            // For any other exception, the path does not resolve: said once per mapping, so that
+            // a mistake does not look like an absent value (#1104)
+            warnOnce(m, e);
             return MissingNode.getInstance();
+        }
+    }
+
+    /** Most mappings warned about, so that the set stays bounded. */
+    static final int MAX_WARNED_MAPPINGS = 1000;
+
+    private static final java.util.Set<String> WARNED_MAPPINGS =
+            java.util.concurrent.ConcurrentHashMap.newKeySet();
+
+    /**
+     * Log a warning the first time a mapping fails to evaluate. A mapping with input placeholders
+     * is bound per call, so the set is bounded: past {@link #MAX_WARNED_MAPPINGS}, the failure is
+     * logged at debug level only.
+     */
+    static void warnOnce(String mapping, Exception e) {
+        if (WARNED_MAPPINGS.size() < MAX_WARNED_MAPPINGS && WARNED_MAPPINGS.add(mapping)) {
+            logger.warn("JSONPath mapping '{}' could not be evaluated and resolves to null: {}",
+                    mapping, e.getMessage());
+        } else {
+            logger.debug("JSONPath mapping '{}' could not be evaluated: {}", mapping,
+                    e.getMessage(), e);
+        }
+    }
+
+    /**
+     * Whether a JSONPath reads one value at most: no filter, wildcard, deep scan, slice or index
+     * list. An expression that does not compile counts as definite.
+     */
+    static boolean isDefinitePath(String mapping) {
+        if (mapping == null || mapping.isBlank()) {
+            return true;
+        }
+        String m = mapping.trim();
+        if (m.equals("$") || m.equals("$.")) {
+            return true;
+        }
+        try {
+            return JsonPath.isPathDefinite(m);
+        } catch (Exception e) {
+            try {
+                return JsonPath.isPathDefinite(fixJsonPathWithSpaces(m));
+            } catch (Exception e2) {
+                return true;
+            }
+        }
+    }
+
+    /**
+     * Why a JSONPath mapping does not compile, the way {@link #jsonPathFind} would read it
+     * (including its retry in bracket notation for property names with spaces), or {@code null}
+     * when it compiles.
+     */
+    public static String findCompileError(String mapping) {
+        if (mapping == null || mapping.isBlank()) {
+            return null;
+        }
+        String m = mapping.trim();
+        if (m.equals("$") || m.equals("$.")) {
+            return null;
+        }
+        try {
+            JsonPath.compile(m);
+            return null;
+        } catch (Exception e) {
+            String fixed = fixJsonPathWithSpaces(m);
+            if (!fixed.equals(m)) {
+                try {
+                    JsonPath.compile(fixed);
+                    return null;
+                } catch (Exception e2) {
+                    // Report the error of the expression as written
+                }
+            }
+            return e.getMessage() != null ? e.getMessage() : e.getClass().getSimpleName();
         }
     }
 

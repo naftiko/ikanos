@@ -1208,7 +1208,7 @@ public class OperationStepExecutor {
             return null;
         }
         JsonNode root = Converter.convertToJson(outputRawFormat, outputSchema, responseText);
-        return firstMapped(root, outputParameters);
+        return firstMapped(root, outputParameters, null);
     }
 
     /**
@@ -1224,6 +1224,19 @@ public class OperationStepExecutor {
      */
     public String mapResult(ConsumedResult result,
             List<OutputParameterSpec> outputParameters) throws IOException {
+        return mapResult(result, outputParameters, null);
+    }
+
+    /**
+     * Same as {@link #mapResult(ConsumedResult, List)}, with the caller's inputs, which the
+     * {@code {{name}}} placeholders in the filters of a mapping read (#1104).
+     *
+     * @param parameters the caller's inputs (may be {@code null})
+     * @throws OutputSelectionException when a {@code select: single} mapping matches no element,
+     *         or several
+     */
+    public String mapResult(ConsumedResult result, List<OutputParameterSpec> outputParameters,
+            Map<String, Object> parameters) throws IOException {
         if (result == null || outputParameters == null || outputParameters.isEmpty()) {
             return null;
         }
@@ -1231,13 +1244,14 @@ public class OperationStepExecutor {
         if (root == null || root.isMissingNode()) {
             return null;
         }
-        return firstMapped(root, outputParameters);
+        return firstMapped(root, outputParameters, parameters);
     }
 
-    private String firstMapped(JsonNode root, List<OutputParameterSpec> outputParameters)
-            throws IOException {
+    private String firstMapped(JsonNode root, List<OutputParameterSpec> outputParameters,
+            Map<String, Object> parameters) throws IOException {
         for (OutputParameterSpec outputParam : outputParameters) {
-            JsonNode mapped = Resolver.resolveExposedOutputMappings(outputParam, root, mapper);
+            JsonNode mapped =
+                    Resolver.resolveExposedOutputMappings(outputParam, root, mapper, parameters);
             if (mapped != null && !(mapped instanceof NullNode)) {
                 return mapper.writeValueAsString(mapped);
             }

@@ -1488,7 +1488,7 @@ public class IkanosPolychroRulesetTest {
     public void definitionsMappingsRuleShouldFireOnAnOutputObjectWithoutProperties() {
         assertTrue(lintFixture("rules/polychro-definitions-mapped-violations.yaml").output()
             .contains("'schema: meta' is an object without properties, which as an output"
-                + " always returns an empty object."));
+                + " without a 'mapping' always returns an empty object."));
     }
 
     @Test
@@ -1542,7 +1542,7 @@ public class IkanosPolychroRulesetTest {
         // The JSON Schema leaves a ref tool's outputs open: the rule checks the keys itself
         String output = lintFixture("rules/polychro-definitions-mapped-violations.yaml").output();
         assertTrue(output.lines().anyMatch(line -> line.contains("ref-extra-key")
-                && line.contains("'schema: tags' takes only 'mappings' and 'mapping' in a mapped"
+                && line.contains("'schema: tags' takes only 'mappings', 'mapping' and 'select' in a mapped"
                     + " output, found [description].")), output);
     }
 

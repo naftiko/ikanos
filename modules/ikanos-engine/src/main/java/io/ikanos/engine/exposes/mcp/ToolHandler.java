@@ -42,6 +42,7 @@ import io.ikanos.engine.util.FileInputs;
 import io.ikanos.engine.util.InputDefaults;
 import io.ikanos.spec.exposes.mcp.McpFileUploadsSpec;
 import io.ikanos.engine.util.OperationStepExecutor;
+import io.ikanos.engine.util.OutputSelectionException;
 import io.ikanos.engine.util.Resolver;
 import io.ikanos.spec.InputParameterSpec;
 import io.ikanos.spec.aggregates.RefInputs;
@@ -441,7 +442,7 @@ public class ToolHandler {
                     }
                 }
 
-                return buildToolResult(toolSpec, stepResult.lastResult);
+                return buildToolResult(toolSpec, stepResult.lastResult, parameters);
             }
 
             found = stepExecutor.execute(toolSpec.getCall(), toolSpec.getSteps(), parameters,
@@ -456,7 +457,7 @@ public class ToolHandler {
         }
 
         // Map the response to MCP CallToolResult
-        return buildToolResult(toolSpec, found);
+        return buildToolResult(toolSpec, found, parameters);
     }
 
     /**
@@ -529,7 +530,7 @@ public class ToolHandler {
                 return mappedResult(toolName, result.mappedOutput, false, source);
             }
 
-            return buildToolResult(toolSpec, result.lastResult);
+            return buildToolResult(toolSpec, result.lastResult, parameters);
         } catch (FileInputs.InvalidFileException e) {
             // A file the flow refused: an error result, as when the tool checks it itself
             return textResult(e.getMessage(), true);
@@ -538,6 +539,9 @@ public class ToolHandler {
         } catch (OperationStepExecutor.StepFailedException e) {
             return stepFailedResult(e,
                     "Aggregate flow step failed for tool '" + toolName + "'");
+        } catch (OutputSelectionException e) {
+            // A select: single output of the flow matched no element, or several (#1104)
+            return textResult(e.getMessage(), true);
         } catch (Exception e) {
             return errorResult("Error during aggregate function call",
                     "Error during aggregate function call for tool '" + toolName + "'", e);
@@ -612,9 +616,11 @@ public class ToolHandler {
 
     /**
      * Build an MCP CallToolResult from a consumed result.
+     *
+     * @param parameters the tool's inputs, which the placeholders of its output mappings read
      */
     private McpSchema.CallToolResult buildToolResult(McpServerToolSpec toolSpec,
-            ConsumedResult found) throws IOException {
+            ConsumedResult found, Map<String, Object> parameters) throws IOException {
 
         if (found == null) {
             return textResult("No response received: no matching client adapter found", true);
@@ -650,12 +656,19 @@ public class ToolHandler {
         // Buffer entity text before any mapping to avoid double-read issues
         String responseText = found.text();
 
-        // Apply output parameter mappings if defined, converting from the declared format
-        String mapped = toolSpec.getOutputParameters() != null
-                && !toolSpec.getOutputParameters().isEmpty()
-                && responseText != null && !responseText.isEmpty()
-                        ? stepExecutor.mapResult(found, toolSpec.getOutputParameters())
-                        : null;
+        // Apply output parameter mappings if defined, converting from the declared format. A
+        // select: single output that matches no element, or several, answers an error (#1104).
+        String mapped;
+        try {
+            mapped = toolSpec.getOutputParameters() != null
+                    && !toolSpec.getOutputParameters().isEmpty()
+                    && responseText != null && !responseText.isEmpty()
+                            ? stepExecutor.mapResult(found, toolSpec.getOutputParameters(),
+                                    parameters)
+                            : null;
+        } catch (OutputSelectionException e) {
+            return textResult(e.getMessage(), true);
+        }
         if (mapped != null) {
             return mappedResult(toolSpec.getName(), mapped, isError,
                     McpToolOutputSchema.Source.CALL);

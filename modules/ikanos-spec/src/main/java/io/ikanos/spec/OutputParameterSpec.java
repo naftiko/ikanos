@@ -40,6 +40,13 @@ public class OutputParameterSpec extends StructureSpec<OutputParameterSpec> {
     private volatile String value;
 
     /**
+     * Which match of {@link #getMapping() mapping} is the value (#1104): {@code all},
+     * {@code first}, {@code last} or {@code single}, or {@code null} when the output declares
+     * none.
+     */
+    private volatile String select;
+
+    /**
      * Every key declared beside {@code schema:} (other than {@code name} and {@code $ref}),
      * with its value as declared. The deserializer drops a key it does not model (such as
      * {@code format}) and a value it ignores (such as an {@code enum} that is not a list), so
@@ -98,6 +105,14 @@ public class OutputParameterSpec extends StructureSpec<OutputParameterSpec> {
 
     public void setValue(String value) {
         this.value = value;
+    }
+
+    public String getSelect() {
+        return select;
+    }
+
+    public void setSelect(String select) {
+        this.select = select;
     }
 
     /**

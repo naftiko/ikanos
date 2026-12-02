@@ -70,6 +70,10 @@ public class OutputParameterDeserializer extends ValueDeserializer<OutputParamet
             }
         }
 
+        if (node.has("select")) {
+            spec.setSelect(node.get("select").asString());
+        }
+
         if (node.has("const")) {
             spec.setConstant(node.get("const").asString());
         }

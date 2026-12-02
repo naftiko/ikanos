@@ -1,0 +1,286 @@
+/**
+ * Copyright 2025-2026 Naftiko
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License"); you may not use this file except
+ * in compliance with the License. You may obtain a copy of the License at
+ *
+ * http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software distributed under the License
+ * is distributed on an "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express
+ * or implied. See the License for the specific language governing permissions and limitations under
+ * the License.
+ */
+package io.ikanos.engine.util;
+
+import java.util.ArrayList;
+import java.util.LinkedHashSet;
+import java.util.List;
+import java.util.Map;
+import java.util.Set;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
+import io.ikanos.spec.CapabilitySpec;
+import io.ikanos.spec.IkanosSpec;
+import io.ikanos.spec.InputParameterSpec;
+import io.ikanos.spec.OutputParameterSpec;
+import io.ikanos.spec.aggregates.AggregateFlowSpec;
+import io.ikanos.spec.aggregates.AggregateSpec;
+import io.ikanos.spec.consumes.ClientSpec;
+import io.ikanos.spec.consumes.http.HttpClientOperationSpec;
+import io.ikanos.spec.consumes.http.HttpClientResourceSpec;
+import io.ikanos.spec.consumes.http.HttpClientSpec;
+import io.ikanos.spec.exposes.ServerSpec;
+import io.ikanos.spec.exposes.mcp.McpServerResourceSpec;
+import io.ikanos.spec.exposes.mcp.McpServerSpec;
+import io.ikanos.spec.exposes.mcp.McpServerToolSpec;
+import io.ikanos.spec.exposes.rest.RestServerOperationSpec;
+import io.ikanos.spec.exposes.rest.RestServerResourceSpec;
+import io.ikanos.spec.exposes.rest.RestServerSpec;
+
+/**
+ * Load-time checks of the JSONPath {@code mapping} of outputs (#1104).
+ *
+ * <p>Errors, which fail the load and {@code ikanos validate}:</p>
+ * <ul>
+ *   <li>a mapping that does not compile, read the way the runtime reads it (with its retry in
+ *       bracket notation for property names with spaces);</li>
+ *   <li>an input placeholder outside a filter, inside a quoted string or a regular expression,
+ *       or a {@code {{} that opens no placeholder;</li>
+ *   <li>an input placeholder in the output of a consumed operation, which has no caller.</li>
+ * </ul>
+ *
+ * <p>Warnings: a placeholder that names no input the MCP tool, MCP resource, REST operation or
+ * aggregate flow declares. It does not fail, since an input can come from elsewhere (an inherited
+ * flow input, a {@code with} value); it resolves to {@code null} when absent.</p>
+ */
+public final class OutputMappingValidator {
+
+    /** A URI template variable of an MCP resource, {@code {name}}. */
+    private static final Pattern URI_VARIABLE = Pattern.compile("\\{([^{}]+)\\}");
+
+    private OutputMappingValidator() {
+    }
+
+    /**
+     * Fail the load on the first errors found.
+     *
+     * @throws IllegalArgumentException listing the errors, when there are any
+     */
+    public static void validate(IkanosSpec spec) {
+        List<String> errors = findErrors(spec);
+        if (!errors.isEmpty()) {
+            throw new IllegalArgumentException(String.join("; ", errors));
+        }
+    }
+
+    /**
+     * @return the errors of the output mappings of a spec, empty when there are none
+     */
+    public static List<String> findErrors(IkanosSpec spec) {
+        Walk walk = new Walk();
+        walk.all(spec);
+        return walk.errors;
+    }
+
+    /**
+     * @return the warnings of the output mappings of a spec, empty when there are none
+     */
+    public static List<String> findWarnings(IkanosSpec spec) {
+        Walk walk = new Walk();
+        walk.all(spec);
+        return walk.warnings;
+    }
+
+    private static final class Walk {
+
+        final List<String> errors = new ArrayList<>();
+        final List<String> warnings = new ArrayList<>();
+
+        void all(IkanosSpec spec) {
+            if (spec == null) {
+                return;
+            }
+            List<ClientSpec> clients = new ArrayList<>();
+            if (spec.getConsumes() != null) {
+                clients.addAll(spec.getConsumes());
+            }
+            CapabilitySpec capability = spec.getCapability();
+            if (capability != null && capability.getConsumes() != null) {
+                clients.addAll(capability.getConsumes());
+            }
+            for (ClientSpec client : clients) {
+                if (client instanceof HttpClientSpec http) {
+                    consumed(http);
+                }
+            }
+            if (capability == null) {
+                return;
+            }
+            if (capability.getExposes() != null) {
+                for (ServerSpec server : capability.getExposes()) {
+                    if (server instanceof McpServerSpec mcp) {
+                        mcp(mcp);
+                    } else if (server instanceof RestServerSpec rest) {
+                        rest(rest);
+                    }
+                }
+            }
+            if (capability.getAggregates() != null) {
+                for (AggregateSpec aggregate : capability.getAggregates().values()) {
+                    for (AggregateFlowSpec flow : aggregate.getFlows().values()) {
+                        Set<String> inputs = new LinkedHashSet<>(flow.getInputParameters().keySet());
+                        addKeys(inputs, flow.getWith());
+                        outputs(flow.getOutputParameters(), "Aggregate '"
+                                + aggregate.getNamespace() + "', flow '" + flow.getName() + "'",
+                                inputs, true);
+                    }
+                }
+            }
+        }
+
+        private void consumed(HttpClientSpec http) {
+            if (http.getResources() == null) {
+                return;
+            }
+            for (HttpClientResourceSpec resource : http.getResources().values()) {
+                if (resource.getOperations() == null) {
+                    continue;
+                }
+                for (HttpClientOperationSpec operation : resource.getOperations().values()) {
+                    String location = "Consumed adapter '" + http.getNamespace() + "', operation '"
+                            + operation.getName() + "'";
+                    for (OutputParameterSpec output : operation.getOutputParameters()) {
+                        consumedOutput(output, location);
+                    }
+                }
+            }
+        }
+
+        private void consumedOutput(OutputParameterSpec output, String location) {
+            if (output == null) {
+                return;
+            }
+            String mapping = output.getMapping();
+            if (JsonPathInputs.hasPlaceholders(mapping)) {
+                errors.add(location + ": mapping '" + mapping + "' reads an input, which only"
+                        + " the outputs of an MCP tool, MCP resource, REST operation or aggregate"
+                        + " flow can do.");
+            } else {
+                compile(mapping, location);
+            }
+            consumedOutput(output.getItems(), location);
+            consumedOutput(output.getValues(), location);
+            for (OutputParameterSpec property : output.getProperties()) {
+                consumedOutput(property, location);
+            }
+        }
+
+        private void mcp(McpServerSpec mcp) {
+            String adapter = "MCP adapter '" + mcp.getNamespace() + "'";
+            for (McpServerToolSpec tool : mcp.getTools().values()) {
+                Set<String> inputs = new LinkedHashSet<>();
+                for (InputParameterSpec input : tool.getInputParameters()) {
+                    inputs.add(input.getName());
+                }
+                addKeys(inputs, tool.getWith());
+                // A ref tool without inputs of its own takes the flow's, unknown here
+                boolean checkNames = tool.getRef() == null || !inputs.isEmpty();
+                outputs(tool.getOutputParameters(), adapter + ", tool '" + tool.getName() + "'",
+                        inputs, checkNames);
+            }
+            for (McpServerResourceSpec resource : mcp.getResources().values()) {
+                Set<String> inputs = new LinkedHashSet<>();
+                if (resource.getUri() != null) {
+                    Matcher matcher = URI_VARIABLE.matcher(resource.getUri());
+                    while (matcher.find()) {
+                        inputs.add(matcher.group(1).trim());
+                    }
+                }
+                addKeys(inputs, resource.getWith());
+                outputs(resource.getOutputParameters(),
+                        adapter + ", resource '" + resource.getName() + "'", inputs, true);
+            }
+        }
+
+        private void rest(RestServerSpec rest) {
+            String adapter = "REST adapter '" + rest.getNamespace() + "'";
+            for (RestServerResourceSpec resource : rest.getResources().values()) {
+                for (RestServerOperationSpec operation : resource.getOperations().values()) {
+                    Set<String> inputs = new LinkedHashSet<>();
+                    for (InputParameterSpec input : resource.getInputParameters()) {
+                        inputs.add(input.getName());
+                    }
+                    for (InputParameterSpec input : operation.getInputParameters()) {
+                        inputs.add(input.getName());
+                    }
+                    addKeys(inputs, operation.getWith());
+                    boolean checkNames = operation.getRef() == null || !inputs.isEmpty();
+                    outputs(operation.getOutputParameters(), adapter + ", operation '"
+                            + operation.getName() + "'", inputs, checkNames);
+                }
+            }
+        }
+
+        private void outputs(List<OutputParameterSpec> outputs, String location,
+                Set<String> inputs, boolean checkNames) {
+            if (outputs == null) {
+                return;
+            }
+            for (OutputParameterSpec output : outputs) {
+                output(output, location, inputs, checkNames);
+            }
+        }
+
+        private void output(OutputParameterSpec output, String location, Set<String> inputs,
+                boolean checkNames) {
+            if (output == null) {
+                return;
+            }
+            String mapping = output.getMapping();
+            if (mapping != null) {
+                List<String> placement = JsonPathInputs.findErrors(mapping, location);
+                errors.addAll(placement);
+                if (placement.isEmpty()) {
+                    compile(JsonPathInputs.withNullLiterals(mapping), location);
+                    if (checkNames) {
+                        for (String name : JsonPathInputs.names(mapping)) {
+                            if (!declared(name, inputs)) {
+                                warnings.add(location + ": placeholder {{" + name + "}} in"
+                                        + " mapping '" + mapping + "' names no declared input,"
+                                        + " so it reads null unless one is passed.");
+                            }
+                        }
+                    }
+                }
+            }
+            output(output.getItems(), location, inputs, checkNames);
+            output(output.getValues(), location, inputs, checkNames);
+            for (OutputParameterSpec property : output.getProperties()) {
+                output(property, location, inputs, checkNames);
+            }
+        }
+
+        private void compile(String mapping, String location) {
+            String error = Converter.findCompileError(mapping);
+            if (error != null) {
+                errors.add(location + ": mapping '" + mapping + "' is not a valid JSONPath: "
+                        + error);
+            }
+        }
+
+        private static boolean declared(String name, Set<String> inputs) {
+            if (inputs.contains(name) || name.startsWith("auth.")) {
+                return true;
+            }
+            int dot = name.indexOf('.');
+            return dot > 0 && inputs.contains(name.substring(0, dot));
+        }
+
+        private static void addKeys(Set<String> names, Map<String, Object> with) {
+            if (with != null) {
+                names.addAll(with.keySet());
+            }
+        }
+    }
+}

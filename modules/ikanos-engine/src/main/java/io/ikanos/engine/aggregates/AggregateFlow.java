@@ -293,7 +293,7 @@ public class AggregateFlow {
         if (spec.getOutputParameters() != null && !spec.getOutputParameters().isEmpty()
                 && found != null && found.isSuccessful() && found.hasBody()) {
             String mapped = stepExecutor.mapResult(found,
-                    spec.getOutputParameters());
+                    spec.getOutputParameters(), merged);
             if (mapped != null) {
                 return new FlowResult(found, mapped, null);
             }

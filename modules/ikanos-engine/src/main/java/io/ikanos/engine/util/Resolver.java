@@ -2251,6 +2251,20 @@ public class Resolver {
         return resolveOutputMappings(spec, clientRoot, mapper, null, true);
     }
 
+    /**
+     * Same as {@link #resolveExposedOutputMappings(OutputParameterSpec, JsonNode, ObjectMapper)},
+     * with the caller's inputs, which the {@code {{name}}} placeholders of a mapping's filters
+     * read (#1104).
+     *
+     * @param parameters the caller's inputs (may be {@code null})
+     * @throws OutputSelectionException when a {@code select: single} mapping matches no element,
+     *         or several
+     */
+    public static JsonNode resolveExposedOutputMappings(OutputParameterSpec spec,
+            JsonNode clientRoot, ObjectMapper mapper, Map<String, Object> parameters) {
+        return resolveOutputMappings(spec, clientRoot, mapper, parameters, true);
+    }
+
     static JsonNode resolveOutputMappings(OutputParameterSpec spec, JsonNode clientRoot,
             ObjectMapper mapper, Map<String, Object> parameters, boolean coerce) {
         if (spec == null) {
@@ -2266,7 +2280,7 @@ public class Resolver {
         }
 
         if ("array".equalsIgnoreCase(type)) {
-            JsonNode arrayRoot = Converter.jsonPathExtract(clientRoot, spec.getMapping());
+            JsonNode arrayRoot = OutputSelection.extract(spec, clientRoot, parameters);
 
             if (arrayRoot == null || !arrayRoot.isArray()) {
                 return NullNode.instance;
@@ -2298,7 +2312,7 @@ public class Resolver {
                     } else {
                         // primitive or item-level mapping
                         if (items.getMapping() != null) {
-                            JsonNode val = Converter.jsonPathExtract(element, items.getMapping());
+                            JsonNode val = OutputSelection.extract(items, element, parameters);
                             val = Converter.applyMaxLengthIfNeeded(items, val);
                             if (coerce) {
                                 val = coerceToDeclaredType(items, val, mapper);
@@ -2318,7 +2332,7 @@ public class Resolver {
         } else if ("object".equalsIgnoreCase(type)) {
             // If this object represents a map of values, support spec.values
             if (spec.getValues() != null && spec.getMapping() != null) {
-                JsonNode mapRoot = Converter.jsonPathExtract(clientRoot, spec.getMapping());
+                JsonNode mapRoot = OutputSelection.extract(spec, clientRoot, parameters);
 
                 if (mapRoot == null || !mapRoot.isObject()) {
                     return NullNode.instance;
@@ -2330,8 +2344,8 @@ public class Resolver {
                 mapRoot.properties().forEach(entry -> {
                     JsonNode mappedVal = null;
                     if (valuesSpec.getMapping() != null) {
-                        mappedVal = Converter.jsonPathExtract(entry.getValue(),
-                                valuesSpec.getMapping());
+                        mappedVal = OutputSelection.extract(valuesSpec, entry.getValue(),
+                                parameters);
                     } else {
                         mappedVal = entry.getValue();
                     }
@@ -2343,6 +2357,13 @@ public class Resolver {
                 });
 
                 return outObj;
+            }
+
+            // An object without properties returns what its mapping selects (#1104)
+            if (spec.getProperties().isEmpty() && spec.getMapping() != null) {
+                JsonNode v = OutputSelection.extract(spec, clientRoot, parameters);
+                return coerce ? coerceToDeclaredType(spec, v, mapper)
+                        : v == null ? NullNode.instance : v;
             }
 
             ObjectNode outObj = mapper.createObjectNode();
@@ -2358,7 +2379,7 @@ public class Resolver {
             return outObj;
         } else {
             // primitive/value mapping
-            JsonNode v = Converter.jsonPathExtract(clientRoot, spec.getMapping());
+            JsonNode v = OutputSelection.extract(spec, clientRoot, parameters);
             v = Converter.applyMaxLengthIfNeeded(spec, v);
             if (coerce) {
                 v = coerceToDeclaredType(spec, v, mapper);
@@ -2653,7 +2674,7 @@ public class Resolver {
                 if (mapping == null) {
                     return resolveOutputMappings(prop, root, mapper, parameters, coerce);
                 }
-                JsonNode subRoot = Converter.jsonPathExtract(root, mapping);
+                JsonNode subRoot = OutputSelection.extract(prop, root, parameters);
                 if (subRoot == null || !subRoot.isObject()) {
                     return NullNode.instance;
                 }
@@ -2661,7 +2682,7 @@ public class Resolver {
             }
         }
 
-        JsonNode val = Converter.jsonPathExtract(root, mapping);
+        JsonNode val = OutputSelection.extract(prop, root, parameters);
         val = Converter.applyMaxLengthIfNeeded(prop, val);
         return coerce ? coerceToDeclaredType(prop, val, mapper) : val;
     }

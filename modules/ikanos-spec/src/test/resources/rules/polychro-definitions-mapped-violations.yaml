@@ -156,11 +156,10 @@ capability:
                 id: "$.id"
                 metadata: "$.meta"
         output-free-form:
-          description: "Uses an object without properties as the whole output."
+          description: "Uses an object without properties as the whole output, with no mapping."
           call: registry.get-ship
           outputParameters:
             - schema: meta
-              mapping: "$.meta"
         below-nested-arrays:
           description: "Binds a schema below inline nested arrays."
           call: registry.get-ship

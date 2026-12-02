@@ -99,6 +99,17 @@ These rules are not covered there yet:
 - In a script step's `with:`, such a value reaches the script with its type, not as JSON text: a
   script that parsed it (`JSON.parse(ids)` in JavaScript, `json.loads(ids)` in Python) must use
   it directly. When the variable is absent, a script step still binds the rendered text (`""`).
+- An output `mapping` is a Jayway JSONPath, compiled when the capability loads: one that does not
+  compile fails the load. Inside a filter, `{{name}}` reads the caller's input `name` (outputs of
+  an MCP tool, MCP resource, REST operation or aggregate flow only), written without quotes:
+  `$.invoices[?(@.number == {{invoice_number}})]`. The input is inserted as a JSONPath literal,
+  quoted and escaped for a string, so it cannot change the expression. A placeholder outside a
+  filter or inside quotes fails the load.
+- `select` on a mapped output keeps one match of its `mapping`: `first`, `last`, `single`
+  (exactly one, otherwise the call fails: an MCP tool answers an error result, a REST operation
+  `404` when nothing matches) or `all`. Without `select`, a `string`, `number`, `boolean` or
+  `object` output whose filter, wildcard or deep scan matches one element takes that element.
+- An output `object` without `properties` returns what its `mapping` selects.
 
 ## Validating a capability
 
