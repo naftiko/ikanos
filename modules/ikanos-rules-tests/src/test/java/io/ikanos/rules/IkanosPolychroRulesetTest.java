@@ -216,6 +216,82 @@ public class IkanosPolychroRulesetTest {
             "Expected no ikanos-steps-unique-names finding.\n" + result.output());
     }
 
+    // The structural checks of nested steps the engine makes at load (StepGuardValidator) and
+    // the schema cannot express: the violations fixture breaks each rule once.
+    private static final String STEPS_STRUCTURE_VIOLATIONS =
+        "rules/polychro-flow-steps-structure-violations.yaml";
+    private static final List<String> STEPS_STRUCTURE_RULES = List.of(
+        "ikanos-steps-sequence-placement", "ikanos-steps-end-placement",
+        "ikanos-steps-elicit-placement", "ikanos-steps-track-names",
+        "ikanos-steps-track-sibling-reads", "ikanos-steps-nesting-depth",
+        "ikanos-foreach-limit");
+
+    /** The steps of the one flow of the structure fixtures. */
+    private static final String STEPS = "$.capability.aggregates[0].flows.get-forecast.steps";
+
+    /** Assert that {@code ruleId} reports exactly one finding, at {@code path}. */
+    private void assertFiresOnceOn(String fixturePath, String ruleId, String path) {
+        LintResult result = lintFixtureAtSeverity(fixturePath, "info");
+        List<String> lines = result.output().lines()
+            .filter(line -> line.contains("  " + ruleId + "  ")).toList();
+        assertEquals(1, lines.size(), "Expected one " + ruleId + " finding.\n" + result.output());
+        assertTrue(lines.get(0).startsWith(path + "  "),
+            "Expected the " + ruleId + " finding at " + path + ".\n" + result.output());
+    }
+
+    @Test
+    public void sequencePlacementRuleShouldFireOnASequenceWrittenAsAStepOfAList() {
+        assertFiresOnceOn(STEPS_STRUCTURE_VIOLATIONS, "ikanos-steps-sequence-placement",
+            STEPS + "[1].type");
+    }
+
+    @Test
+    public void endPlacementRuleShouldFireOnAnEndInsideAParallelTrack() {
+        assertFiresOnceOn(STEPS_STRUCTURE_VIOLATIONS, "ikanos-steps-end-placement",
+            STEPS + "[2].tracks[0].steps[1].type");
+    }
+
+    @Test
+    public void elicitPlacementRuleShouldFireOnAnElicitInsideAParallelTrack() {
+        assertFiresOnceOn(STEPS_STRUCTURE_VIOLATIONS, "ikanos-steps-elicit-placement",
+            STEPS + "[2].tracks[0].steps[2].type");
+    }
+
+    @Test
+    public void trackNamesRuleShouldFireOnATrackNamedLikeAStepOfItsList() {
+        assertFiresOnceOn(STEPS_STRUCTURE_VIOLATIONS, "ikanos-steps-track-names",
+            STEPS + "[2].tracks[2].name");
+    }
+
+    @Test
+    public void trackSiblingReadsRuleShouldFireOnATrackReadingAnotherTrackThroughWith() {
+        assertFiresOnceOn(STEPS_STRUCTURE_VIOLATIONS, "ikanos-steps-track-sibling-reads",
+            STEPS + "[2].tracks[1]");
+    }
+
+    @Test
+    public void nestingDepthRuleShouldWarnOnABodyNestedMoreThanThreeLevelsDeep() {
+        assertFiresOnceOn(STEPS_STRUCTURE_VIOLATIONS, "ikanos-steps-nesting-depth",
+            STEPS + "[3].do.tracks[0].then.do");
+    }
+
+    @Test
+    public void forEachLimitRuleShouldWarnOnAForEachOverAStepResultWithNoLimit() {
+        assertFiresOnceOn(STEPS_STRUCTURE_VIOLATIONS, "ikanos-foreach-limit",
+            STEPS + "[3].items");
+    }
+
+    @Test
+    public void stepsStructureRulesShouldNotFireOnWellFormedNestedSteps() {
+        LintResult result = lintFixtureAtSeverity(
+            "rules/polychro-flow-steps-structure-compliant.yaml", "info");
+
+        for (String ruleId : STEPS_STRUCTURE_RULES) {
+            assertEquals(0, findings(result, ruleId),
+                "Expected no " + ruleId + " finding.\n" + result.output());
+        }
+    }
+
     @Test
     public void capabilityNoRootSectionsRuleShouldFireWhenCapabilityDocumentHasRootBinds() {
         assertRuleFires("rules/capability-root-binds.yaml", "ikanos-capability-no-root-sections");
