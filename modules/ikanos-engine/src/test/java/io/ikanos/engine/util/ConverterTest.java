@@ -674,4 +674,43 @@ public class ConverterTest {
             assertEquals("a title", root.get("records").get(0).get("title").asString());
         }
     }
+
+    /**
+     * Every JSONPath read shares one mapper and one configuration (#919): many threads reading at
+     * once, as the requests of a loaded server do, each get their own node's values, including
+     * through the bracket-notation retry for a property with a space.
+     */
+    @Test
+    public void jsonPathExtractShouldReadCorrectlyFromManyThreadsAtOnce() throws Exception {
+        ObjectMapper mapper = IkanosMappers.json();
+        int threads = 16;
+        int reads = 2_000;
+        java.util.concurrent.ExecutorService pool =
+                java.util.concurrent.Executors.newFixedThreadPool(threads);
+        try {
+            List<java.util.concurrent.Future<Integer>> results = new java.util.ArrayList<>();
+            for (int t = 0; t < threads; t++) {
+                int id = t;
+                results.add(pool.submit(() -> {
+                    JsonNode root = mapper.readTree(
+                            "{\"ship\":{\"name\":\"Ship " + id + "\",\"home port\":\"Port " + id + "\"}}");
+                    int matched = 0;
+                    for (int i = 0; i < reads; i++) {
+                        if (("Ship " + id).equals(
+                                Converter.jsonPathExtract(root, "$.ship.name").asString())
+                                && ("Port " + id).equals(Converter
+                                        .jsonPathExtract(root, "$.ship.home port").asString())) {
+                            matched++;
+                        }
+                    }
+                    return matched;
+                }));
+            }
+            for (java.util.concurrent.Future<Integer> result : results) {
+                assertEquals(reads, result.get());
+            }
+        } finally {
+            pool.shutdownNow();
+        }
+    }
 }

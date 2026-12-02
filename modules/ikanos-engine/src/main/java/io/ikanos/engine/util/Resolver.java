@@ -48,6 +48,12 @@ public class Resolver {
     private static final Logger logger = LoggerFactory.getLogger(Resolver.class);
 
     /**
+     * Shared by every template and mapping: a mapper is costly to build, with a cold serializer
+     * cache, and a Jackson 3 mapper cannot change once built (#919).
+     */
+    private static final ObjectMapper MAPPER = IkanosMappers.json();
+
+    /**
      * JMustache default value used when there are no parameters at all: JMustache replaces
      * {@code {{name}}} in a default value with the missing variable's name, so a missing variable
      * is rendered back as {@code {{name}}}. Unescaped and spaced forms ({@code {{{x}}}},
@@ -103,7 +109,7 @@ public class Resolver {
         // JSON-serialize non-scalar values so that Mustache substitution produces valid JSON
         // instead of calling toString() (e.g. [CREW-001, CREW-003]): a top-level list here, and a
         // map where it is rendered (wireText), so {{filter.flag}} still reads into the map.
-        ObjectMapper jsonMapper = IkanosMappers.json();
+        ObjectMapper jsonMapper = MAPPER;
         return render(template, parameters, val -> {
             if (val instanceof java.util.Collection || val instanceof Object[]) {
                 // Written as text here, so the formatter would no longer see the root (#998)
@@ -1054,7 +1060,7 @@ public class Resolver {
      * @return the rendered JSON text, or {@code null} if {@code template} is null
      */
     public static String resolveJsonTemplate(String template, Map<String, Object> parameters) {
-        ObjectMapper jsonMapper = IkanosMappers.json();
+        ObjectMapper jsonMapper = MAPPER;
         return render(template, parameters, Resolver::wrapJsonCollections,
                 value -> toJsonFragment(value, jsonMapper));
     }
@@ -1130,7 +1136,7 @@ public class Resolver {
      * @return the JSON node to send
      */
     public static JsonNode resolveJsonData(Object data, Map<String, Object> parameters) {
-        ObjectMapper jsonMapper = IkanosMappers.json();
+        ObjectMapper jsonMapper = MAPPER;
         JsonNode resolved = resolveJsonDataNode(data, parameters, jsonMapper);
         if (resolved != null) {
             return resolved;
@@ -2072,7 +2078,7 @@ public class Resolver {
         }
         if (value instanceof Map<?, ?>) {
             try {
-                return IkanosMappers.json().writeValueAsString(value);
+                return MAPPER.writeValueAsString(value);
             } catch (JacksonException e) {
                 // keep the plain text
             }

@@ -80,6 +80,12 @@ import io.ikanos.spec.util.IkanosMappers;
  */
 public class ResourceRestlet extends Restlet {
 
+    /**
+     * Shared by every request: a mapper is costly to build, with a cold serializer cache, and a
+     * Jackson 3 mapper cannot change once built (#919).
+     */
+    private static final ObjectMapper MAPPER = IkanosMappers.json();
+
     private final Capability capability;
     private final RestServerSpec serverSpec;
     private final RestServerResourceSpec resourceSpec;
@@ -419,7 +425,7 @@ public class ResourceRestlet extends Restlet {
             IN_ROUND.remove();
         }
         tools.jackson.databind.node.ObjectNode outcome =
-                IkanosMappers.json().createObjectNode();
+                MAPPER.createObjectNode();
         outcome.put("status", scratch.getStatus() != null ? scratch.getStatus().getCode() : 200);
         Representation entity = scratch.getEntity();
         if (entity != null && entity.isAvailable()) {
@@ -454,7 +460,7 @@ public class ResourceRestlet extends Restlet {
             FlowResult result = fn.execute(inputParameters);
 
             if (result.isMock()) {
-                ObjectMapper mapper = IkanosMappers.json();
+                ObjectMapper mapper = MAPPER;
                 if (result.mockOutput != null) {
                     response.setStatus(Status.SUCCESS_OK);
                     response.setEntity(
@@ -573,7 +579,7 @@ public class ResourceRestlet extends Restlet {
     void sendMockResponse(RestServerOperationSpec serverOp, Response response,
             Map<String, Object> inputParameters) {
         try {
-            ObjectMapper mapper = IkanosMappers.json();
+            ObjectMapper mapper = MAPPER;
 
             // Build a JSON response using static/templated values from outputParameters
             JsonNode mockRoot = Resolver.buildMockData(serverOp.getOutputParameters(), mapper,
@@ -1239,7 +1245,7 @@ public class ResourceRestlet extends Restlet {
 
         for (OutputParameterSpec outputParameter : serverOp.getOutputParameters()) {
             if ("body".equalsIgnoreCase(inOrDefault(outputParameter))) {
-                ObjectMapper mapper = IkanosMappers.json();
+                ObjectMapper mapper = MAPPER;
                 JsonNode mapped =
                         Resolver.resolveExposedOutputMappings(outputParameter, root, mapper);
 
