@@ -16,7 +16,10 @@ package io.ikanos.tutorial;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
+import java.net.URI;
 import java.net.http.HttpClient;
+import java.net.http.HttpRequest;
+import java.net.http.HttpResponse;
 import java.util.ArrayList;
 import java.util.List;
 
@@ -148,6 +151,21 @@ public class Step11ShipyardFleetManifestIntegrationTest
             }
         }
         assertTrue(voyageIdRequired, "voyageId must be in required list");
+    }
+
+    @Test
+    public void serverCardShouldFollowTheRequestHostAndNameTheTutorialServer() throws Exception {
+        try (HttpClient http = HttpClient.newHttpClient()) {
+            HttpResponse<String> response = http.send(HttpRequest.newBuilder(
+                    URI.create(serverUrl + "/mcp/server-card")).GET().build(), string());
+
+            assertEquals(200, response.statusCode(), response.body());
+            JsonNode card = json.readTree(response.body());
+            assertEquals("io.naftiko/shipyard-tools", card.path("name").asString());
+            assertEquals("1.0.0", card.path("version").asString());
+            assertEquals(serverUrl, card.path("remotes").path(0).path("url").asString(),
+                    "the tutorial writes no card.url: the card follows the request's Host");
+        }
     }
 
     @Test

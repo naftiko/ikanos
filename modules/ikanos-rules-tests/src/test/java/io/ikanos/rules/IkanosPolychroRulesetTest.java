@@ -747,6 +747,28 @@ public class IkanosPolychroRulesetTest {
     }
 
     @Test
+    public void mcpCardUrlRuleShouldFireOnAUrlWrittenInTheCapability() throws Exception {
+        String fixture = Files.readString(
+            projectRoot.resolve("src/test/resources/rules/polychro-mcp-card-valid.yaml"),
+            StandardCharsets.UTF_8)
+            .replace("url: \"{{PUBLIC_MCP_URL}}\"", "url: \"https://fleet.example.com/mcp\"");
+        Path tmpFile = Files.createTempFile("ikanos-mcp-card-url-", ".yml");
+        try {
+            Files.writeString(tmpFile, fixture, StandardCharsets.UTF_8);
+
+            LintResult result = lint(tmpFile.toAbsolutePath().toString(), "info");
+
+            assertTrue(fixture.contains("https://fleet.example.com/mcp"),
+                "the fixture must be rewritten");
+            assertTrue(result.output().contains("ikanos-mcp-card-url"),
+                "Expected a card url written in the capability to be flagged.\n"
+                    + result.output());
+        } finally {
+            Files.deleteIfExists(tmpFile);
+        }
+    }
+
+    @Test
     public void mcpCardNameRuleShouldReportAtTheCard() {
         assertReportsAt("rules/polychro-mcp-card-violations.yaml", "ikanos-mcp-card-name",
             "$.capability.exposes[0].card");

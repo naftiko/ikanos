@@ -278,7 +278,8 @@ public class McpServerAdapter extends ServerAdapter {
             return null;
         }
         Template card = ServerCardBuilder.build(serverSpec,
-                getCapability().getSpec().getInfo(), ProtocolDispatcher.SUPPORTED_PROTOCOL_VERSIONS);
+                getCapability().getSpec().getInfo(), ProtocolDispatcher.SUPPORTED_PROTOCOL_VERSIONS,
+                getCapability().getBindings());
         this.serverCard.set(card);
         boolean authenticated = ServerCardBuilder.isRestricted(serverSpec);
         return new ServerCardRestlet(context, card, authenticated,

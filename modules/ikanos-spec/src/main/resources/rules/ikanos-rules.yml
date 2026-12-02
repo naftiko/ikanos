@@ -557,14 +557,17 @@ rules:
   ikanos-mcp-card-url:
     message: "{{error}}"
     description: >
-      Without `card.url`, a server card's remote URL repeats the scheme and `Host`
-      the engine receives. On an adapter that listens beyond loopback, that is
-      usually a proxy in front, which may rewrite `Host` (nginx's default
+      A server card's remote URL follows each request: the scheme and `Host` the
+      engine receives. On an adapter that listens beyond loopback, that is usually
+      a proxy in front, which may rewrite `Host` (nginx's default
       `proxy_set_header Host $proxy_host` gives `http://127.0.0.1:3001/mcp`, internal
       topology that SEP-2127 forbids in a public card) or terminate TLS (the card
-      then advertises `http://`). Set `card.url`, or `trust: forwarded` so the
-      gateway's `X-Forwarded-Proto` and `X-Forwarded-Host` are used, or
-      `authentication: oauth2`, whose `resource` is then the URL.
+      then advertises `http://`). Declare `trust: forwarded`, so the gateway's
+      `X-Forwarded-Proto` and `X-Forwarded-Host` are used, or `authentication:
+      oauth2`, whose `resource` is then the URL. Only as a last resort, override
+      it with `card.url`, whose value comes from `binds`, injected at deploy time
+      (`card.url: "{{PUBLIC_MCP_URL}}"`): a URL written in the capability pins
+      every deployment to one host, so it is warned too.
     severity: warn
     recommended: true
     given: "$"

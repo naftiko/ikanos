@@ -296,6 +296,30 @@ class ServerCardBuilderTest {
         assertEquals(template.render(null).json(), template.render("http://other").json());
     }
 
+    @Test
+    void buildShouldResolveACardUrlPlaceholderFromTheBindings() {
+        server.getCard().setUrl("{{PUBLIC_MCP_URL}}");
+
+        Template template = ServerCardBuilder.build(server, info, VERSIONS,
+                java.util.Map.of("PUBLIC_MCP_URL", "https://fleet.example.com/mcp"),
+                warnings::add);
+
+        assertTrue(template.isFixed());
+        assertEquals("https://fleet.example.com/mcp", JSON.readTree(template.render(ORIGIN)
+                .json()).path("remotes").path(0).path("url").asString());
+    }
+
+    @Test
+    void buildShouldRefuseACardUrlPlaceholderNoBindingResolves() {
+        server.getCard().setUrl("https://{{PUBLIC_HOST}}/mcp");
+
+        IllegalArgumentException e = assertThrows(IllegalArgumentException.class,
+                () -> ServerCardBuilder.build(server, info, VERSIONS, java.util.Map.of(),
+                        warnings::add));
+
+        assertTrue(e.getMessage().contains("unbound variables [PUBLIC_HOST]"), e.getMessage());
+    }
+
     @ParameterizedTest
     @ValueSource(strings = {"10.0.1.12", "0.0.0.0", "::"})
     void buildShouldNeverPublishTheBindAddress(String address) {

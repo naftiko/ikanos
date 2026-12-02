@@ -17,9 +17,10 @@
  *                    100 characters at most (the schema does not limit `info.display`)
  *   - authenticated: `card.authenticated: true` has no effect without `authentication`
  *                    or `trust.mode: forwarded`
- *   - url:           without `card.url`, `trust: forwarded` or an OAuth2 `resource`, the card
+ *   - url:           without `trust: forwarded`, an OAuth2 `resource` or `card.url`, the card
  *                    repeats the `Host` and scheme the engine receives, which a proxy may
- *                    rewrite: warned on an `address` beyond loopback
+ *                    rewrite: warned on an `address` beyond loopback; a `card.url` written
+ *                    in the capability, with no `binds` placeholder, is warned too
  *   - repository:    a repository outside github.com, gitlab.com and bitbucket.org is
  *                    left off the card
  */
@@ -120,11 +121,17 @@ function scan(exposes, basePath, info, check, results) {
         const oauth2 = adapter.authentication && typeof adapter.authentication === "object"
           && adapter.authentication.type === "oauth2"
           && typeof adapter.authentication.resource === "string";
-        if (card.url === undefined && !forwarded && !oauth2 && !loopback(adapter.address)) {
+        if (typeof card.url === "string" && card.url.indexOf("{{") < 0) {
+          report(ns + " writes its card url '" + card.url + "' in the capability, which pins"
+            + " every deployment to one host. Remove it, so the url follows each request, or"
+            + " take it from binds, such as card.url: \"{{PUBLIC_MCP_URL}}\".",
+            at("card", "url"));
+        } else if (card.url === undefined && !forwarded && !oauth2
+            && !loopback(adapter.address)) {
           report(ns + " publishes a card with no url on the address '" + adapter.address
             + "': the card repeats the Host and scheme the engine receives, which a proxy may"
-            + " rewrite. Set card.url, or trust: forwarded, or authentication: oauth2.",
-            at("card"));
+            + " rewrite. Declare trust: forwarded, or authentication: oauth2, or else take"
+            + " card.url from binds.", at("card"));
         }
         return;
       }

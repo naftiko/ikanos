@@ -24,6 +24,7 @@ import java.util.Map;
 import java.util.function.Consumer;
 import java.util.regex.Pattern;
 import org.restlet.Context;
+import io.ikanos.engine.util.Resolver;
 import io.ikanos.spec.IconSpec;
 import io.ikanos.spec.InfoSpec;
 import io.ikanos.spec.consumes.http.ApiKeyAuthenticationSpec;
@@ -113,14 +114,23 @@ public final class ServerCardBuilder {
      * @throws IllegalArgumentException when the server declares no card can be built from
      */
     public static Template build(McpServerSpec server, InfoSpec info,
-            List<String> protocolVersions) {
-        return build(server, info, protocolVersions,
+            List<String> protocolVersions, Map<String, Object> bindings) {
+        return build(server, info, protocolVersions, bindings,
                 message -> Context.getCurrentLogger().warning(message));
     }
 
-    /** Resolve and check the card, with the warnings sent to {@code warnings}. */
+    /** Resolve and check the card, without bindings, with the warnings sent to {@code warnings}. */
     static Template build(McpServerSpec server, InfoSpec info, List<String> protocolVersions,
             Consumer<String> warnings) {
+        return build(server, info, protocolVersions, Map.of(), warnings);
+    }
+
+    /**
+     * Resolve and check the card, with {@code card.url} placeholders resolved from
+     * {@code bindings} and the warnings sent to {@code warnings}.
+     */
+    static Template build(McpServerSpec server, InfoSpec info, List<String> protocolVersions,
+            Map<String, Object> bindings, Consumer<String> warnings) {
         McpServerCardSpec card = server.getCard();
         if (card == null) {
             throw new IllegalArgumentException(where(server) + " declares no 'card'");
@@ -159,7 +169,7 @@ public final class ServerCardBuilder {
                     + " 'authentication' or 'trust: forwarded'; the card stays public.");
         }
 
-        String fixedUrl = resolveFixedUrl(server, card);
+        String fixedUrl = resolveFixedUrl(server, card, bindings);
         String path = server.getPath() == null || "/".equals(server.getPath()) ? ""
                 : server.getPath();
         return new Template(json, fixedUrl, path, server.getAuthentication(),
@@ -173,9 +183,11 @@ public final class ServerCardBuilder {
      * server's runtime identity behind a proxy that rewrites {@code Host} or terminates TLS;
      * {@code null} otherwise, the URL then following each request.
      */
-    static String resolveFixedUrl(McpServerSpec server, McpServerCardSpec card) {
+    static String resolveFixedUrl(McpServerSpec server, McpServerCardSpec card,
+            Map<String, Object> bindings) {
         if (card.getUrl() != null) {
-            return checkHttpUrl(server, "url", card.getUrl());
+            return checkHttpUrl(server, "url", resolveFromBindings(server, card.getUrl(),
+                    bindings));
         }
         if (server.getAuthentication() instanceof OAuth2AuthenticationSpec oauth2
                 && oauth2.getResource() != null) {
@@ -417,6 +429,30 @@ public final class ServerCardBuilder {
     private static void putSecret(ObjectNode node) {
         node.put("isRequired", true);
         node.put("isSecret", true);
+    }
+
+    /**
+     * Resolve the placeholders of {@code card.url}, such as {@code {{PUBLIC_MCP_URL}}}, from the
+     * capability's bindings, once, when the card is built: a deployment injects the public URL,
+     * which the capability never writes. An unbound placeholder fails the load.
+     */
+    static String resolveFromBindings(McpServerSpec server, String url,
+            Map<String, Object> bindings) {
+        if (!url.contains("{{")) {
+            return url;
+        }
+        String error = Resolver.templateError(url);
+        if (error != null) {
+            throw new IllegalArgumentException(where(server) + " card url is not a valid"
+                    + " template: " + error);
+        }
+        Map<String, Object> scope = bindings != null ? bindings : Map.of();
+        List<String> missing = Resolver.unresolvedVariables(url, scope);
+        if (!missing.isEmpty()) {
+            throw new IllegalArgumentException(where(server) + " card url references unbound"
+                    + " variables " + missing + ". Declare them in a binds entry.");
+        }
+        return Resolver.resolveMustacheTemplate(url, scope);
     }
 
     static String checkHttpUrl(McpServerSpec server, String field, String url) {
