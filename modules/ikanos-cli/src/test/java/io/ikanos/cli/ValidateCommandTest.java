@@ -1075,9 +1075,7 @@ public class ValidateCommandTest {
                               display: "Name"
                               description: "Who to write to"
                 """);
-        java.util.List<String> paths = new java.util.ArrayList<>();
-
-        ValidateCommand.collectRemovedDisplayKeys(data, "$", paths);
+        java.util.List<String> paths = ValidateCommand.collectRemovedDisplayKeys(data, schema());
 
         assertEquals(java.util.List.of("$.capability.exposes[0].prompts.outreach.display",
                 "$.capability.exposes[0].prompts.outreach.arguments.name.display"), paths);
@@ -1110,11 +1108,188 @@ public class ValidateCommandTest {
                               mappings:
                                 display: "$.display"
                 """);
-        java.util.List<String> paths = new java.util.ArrayList<>();
-
-        ValidateCommand.collectRemovedDisplayKeys(data, "$", paths);
+        java.util.List<String> paths = ValidateCommand.collectRemovedDisplayKeys(data, schema());
 
         assertEquals(java.util.List.of("$.capability.exposes[0].tools.get-card.display"), paths);
+    }
+
+    @Test
+    public void collectRemovedDisplayKeysShouldLeaveAnOutputPropertyNamedLikeASpecMapAlone()
+            throws Exception {
+        // An output property named "tools" holding a property named "display": user data, under
+        // a key that names a map of spec elements elsewhere.
+        JsonNode data = IkanosMappers.yaml().readTree("""
+                capability:
+                  exposes:
+                    - type: mcp
+                      tools:
+                        list-servers:
+                          title: "List servers"
+                          call: servers.list
+                          outputParameters:
+                            - type: object
+                              mapping: "$."
+                              properties:
+                                tools:
+                                  type: object
+                                  mapping: "$.tools"
+                                  properties:
+                                    display:
+                                      type: string
+                                      mapping: "$.display"
+                """);
+
+        assertEquals(java.util.List.of(),
+                ValidateCommand.collectRemovedDisplayKeys(data, schema()));
+    }
+
+    @Test
+    public void collectRemovedDisplayKeysShouldLeaveAFormBodyFieldNamedDisplayAlone()
+            throws Exception {
+        JsonNode data = IkanosMappers.yaml().readTree("""
+                capability:
+                  consumes:
+                    - type: http
+                      namespace: crm
+                      baseUri: "https://crm.example.com"
+                      resources:
+                        contacts:
+                          path: "/contacts"
+                          operations:
+                            create:
+                              method: POST
+                              body:
+                                type: formUrlEncoded
+                                data:
+                                  display: "full"
+                """);
+
+        assertEquals(java.util.List.of(),
+                ValidateCommand.collectRemovedDisplayKeys(data, schema()));
+    }
+
+    @Test
+    public void collectRemovedDisplayKeysShouldFindADisplayLeftOnRestAndConsumedElements()
+            throws Exception {
+        JsonNode data = IkanosMappers.yaml().readTree("""
+                info:
+                  display: "Contacts"
+                capability:
+                  consumes:
+                    - type: http
+                      namespace: crm
+                      baseUri: "https://crm.example.com"
+                      resources:
+                        contacts:
+                          display: "Contacts"
+                          path: "/contacts"
+                          operations:
+                            list:
+                              display: "List contacts"
+                              method: GET
+                  exposes:
+                    - type: rest
+                      port: 3000
+                      namespace: api
+                      resources:
+                        contacts:
+                          display: "Contacts"
+                          path: "/contacts"
+                          operations:
+                            list:
+                              display: "List contacts"
+                              method: GET
+                              call: crm.list
+                """);
+
+        assertEquals(java.util.List.of("$.info.display",
+                "$.capability.consumes[0].resources.contacts.display",
+                "$.capability.consumes[0].resources.contacts.operations.list.display",
+                "$.capability.exposes[0].resources.contacts.display",
+                "$.capability.exposes[0].resources.contacts.operations.list.display"),
+                ValidateCommand.collectRemovedDisplayKeys(data, schema()));
+    }
+
+    @Test
+    public void callShouldReportTheRenameForADisplayLeftOnAPromptArgument() {
+        Path yaml = tempDir.resolve("leftover-argument-display.yaml");
+        assertDoesNotThrow(() -> Files.writeString(yaml, """
+                ikanos: "%s"
+                info:
+                  title: "Leftover display"
+                  description: "Still sets display on a prompt argument"
+                capability:
+                  exposes:
+                    - type: "mcp"
+                      port: 3000
+                      namespace: "tools"
+                      description: "Tools"
+                      prompts:
+                        outreach:
+                          title: "Outreach"
+                          description: "Write to a contact"
+                          arguments:
+                            name:
+                              display: "Name"
+                              description: "Who to write to"
+                          template: "Write to {{name}}"
+                """.formatted(IKANOS)));
+
+        int exitCode = new CommandLine(new ValidateCommand()).execute(yaml.toString());
+
+        String err = errCapture.toString();
+        assertEquals(1, exitCode, err);
+        assertTrue(err.contains("renamed to `title`"), err);
+        assertTrue(err.contains(
+                "Path: $.capability.exposes[0].prompts.outreach.arguments.name.display"), err);
+    }
+
+    @Test
+    public void callShouldNotReportTheRenameForAMappingsEntryNamedDisplay() {
+        // The document has another schema error (a tool without a description is fine, an
+        // unknown key is not): the mappings entry must not be reported as a key to rename.
+        Path yaml = tempDir.resolve("mappings-display.yaml");
+        assertDoesNotThrow(() -> Files.writeString(yaml, """
+                ikanos: "%s"
+                info:
+                  title: "Mappings display"
+                  description: "A mappings entry named display"
+                capability:
+                  exposes:
+                    - type: "mcp"
+                      port: 3000
+                      namespace: "tools"
+                      description: "Tools"
+                      unknownKey: true
+                      definitions:
+                        schemas:
+                          card:
+                            type: object
+                            properties:
+                              display:
+                                type: string
+                      tools:
+                        get-card:
+                          description: "Get a card"
+                          call: cards.get
+                          outputParameters:
+                            - schema: card
+                              mappings:
+                                display: "$.display"
+                """.formatted(IKANOS)));
+
+        int exitCode = new CommandLine(new ValidateCommand()).execute(yaml.toString());
+
+        String err = errCapture.toString();
+        assertEquals(1, exitCode, err);
+        assertFalse(err.contains("renamed to `title`"), err);
+    }
+
+    private static JsonNode schema() throws java.io.IOException {
+        try (java.io.InputStream in = ValidateCommandTest.class.getClassLoader()
+                .getResourceAsStream("schemas/ikanos-schema.json")) {
+            return IkanosMappers.json().readTree(in);
+        }
     }
 
     @Test
