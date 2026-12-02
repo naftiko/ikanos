@@ -200,16 +200,23 @@ final class JdbcWorkQueue implements WorkQueue {
      */
     private void fenceNested(Connection c, ExecutionId executionId, long token)
             throws SQLException {
-        String prefix = executionId.value().replace("\\", "\\\\").replace("%", "\\%")
-                .replace("_", "\\_");
-        try (PreparedStatement s = c.prepareStatement("UPDATE journal_heads SET fencing_token = ? "
-                + "WHERE execution_id LIKE ? ESCAPE '\\' AND fencing_token < ?")) {
+        try (PreparedStatement s = c.prepareStatement(FENCE_NESTED)) {
             s.setLong(1, token);
-            s.setString(2, prefix + "/%");
-            s.setLong(3, token);
+            s.setString(2, executionId.value() + "/");
+            // '0' follows '/': the range holds exactly the IDs that start with "<id>/".
+            s.setString(3, executionId.value() + "0");
+            s.setLong(4, token);
             s.executeUpdate();
         }
     }
+
+    /**
+     * The nested heads as a range of IDs, not a {@code LIKE}: compared byte-wise (H2's default,
+     * the {@code C} collation of the column on PostgreSQL), the range reads the primary key's
+     * index, even in the generic plan of a pooled prepared statement.
+     */
+    static final String FENCE_NESTED = "UPDATE journal_heads SET fencing_token = ? "
+            + "WHERE execution_id >= ? AND execution_id < ? AND fencing_token < ?";
 
     @Override
     public boolean renew(Lease lease, Duration leaseFor) {

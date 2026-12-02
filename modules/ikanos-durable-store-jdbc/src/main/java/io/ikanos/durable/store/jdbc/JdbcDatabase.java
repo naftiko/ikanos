@@ -140,9 +140,10 @@ final class JdbcDatabase implements AutoCloseable {
         if (hasUserInfo(url)) {
             // pgjdbc does not read user information, and every error and log line of a failed
             // connection would repeat it: credentials go in the user and password settings.
-            throw new IllegalArgumentException("The postgres store url must not carry "
-                    + "credentials (user:password@host): set durability.store.user and "
-                    + "durability.store.password instead");
+            throw new IllegalArgumentException("The postgres store url must not hold an @, "
+                    + "which may start credentials (user:password@host): set "
+                    + "durability.store.user and durability.store.password instead, and write "
+                    + "the @ of a query value as %40");
         }
         // Named without its query, which may carry credentials; the URL has no user information.
         String description = "PostgreSQL store at " + withoutQuery(url);
@@ -195,13 +196,14 @@ final class JdbcDatabase implements AutoCloseable {
     }
 
     /**
-     * Whether the URL carries user information ({@code //user:password@host}). A PostgreSQL JDBC
-     * URL has no {@code @} before its query, so any is refused, wherever the password put a
-     * {@code /} (base64 passwords have them): the URL then never reaches the driver, which logs
-     * a URL it cannot parse whole.
+     * Whether the URL may carry user information ({@code //user:password@host}): it holds an
+     * {@code @} anywhere. A password can hold the {@code /} or {@code ?} that would otherwise end
+     * the authority, so no position of the {@code @} is trusted; a query value that needs one
+     * writes it {@code %40}, which pgjdbc decodes. The URL is then refused before it reaches the
+     * driver, which logs a URL it cannot parse whole, or the store's name.
      */
     static boolean hasUserInfo(String url) {
-        return withoutQuery(url).indexOf('@') >= 0;
+        return url.indexOf('@') >= 0;
     }
 
     /**

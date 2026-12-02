@@ -24,8 +24,11 @@ CREATE TABLE IF NOT EXISTS execution_labels (
 );
 CREATE INDEX IF NOT EXISTS execution_labels_by_value ON execution_labels (label_key, label_value);
 
+-- Compared byte-wise (COLLATE "C"): taking a lease raises the heads nested in the execution
+-- (<id>/...) through a range of IDs, which then reads the primary key's index whatever the
+-- database's collation.
 CREATE TABLE IF NOT EXISTS journal_heads (
-    execution_id VARCHAR(255) PRIMARY KEY,
+    execution_id VARCHAR(255) COLLATE "C" PRIMARY KEY,
     last_sequence BIGINT NOT NULL,
     fencing_token BIGINT NOT NULL,
     shard INTEGER NOT NULL DEFAULT 0

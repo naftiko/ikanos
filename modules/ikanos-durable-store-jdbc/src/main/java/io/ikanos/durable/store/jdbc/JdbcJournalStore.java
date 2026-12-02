@@ -18,6 +18,7 @@ import java.sql.PreparedStatement;
 import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.EnumSet;
 import java.util.List;
 import java.util.Set;
@@ -67,6 +68,9 @@ final class JdbcJournalStore implements JournalStore {
                     }
                 }
             }
+            if (currentToken == Long.MIN_VALUE) {
+                currentToken = enclosingToken(c, executionId);
+            }
             if (fencingToken < currentToken) {
                 throw new ConcurrentAppendException("Stale fencing token " + fencingToken
                         + " for " + executionId + "; current is " + currentToken);
@@ -93,6 +97,44 @@ final class JdbcJournalStore implements JournalStore {
             }
             return null;
         });
+    }
+
+    /**
+     * The highest fencing token on the journal heads of the executions {@code executionId} is
+     * nested in (each {@code <id>} of which it is {@code <id>/...}), or {@link Long#MIN_VALUE}.
+     * A journal that does not exist yet starts fenced as they are: taking a lease raises only the
+     * nested heads that exist, so without this the owner a takeover replaced could still start
+     * a nested journal under its old token. On PostgreSQL they are read with a share lock, in
+     * ID order (an enclosing ID sorts before the IDs nested in it): a takeover fencing them
+     * meanwhile is waited for, or waits for this append and then raises the head it creates.
+     */
+    private long enclosingToken(Connection c, ExecutionId executionId) throws SQLException {
+        String id = executionId.value();
+        List<String> enclosing = new ArrayList<>();
+        for (int slash = id.indexOf('/'); slash >= 0; slash = id.indexOf('/', slash + 1)) {
+            if (slash > 0) {
+                enclosing.add(id.substring(0, slash));
+            }
+        }
+        if (enclosing.isEmpty()) {
+            return Long.MIN_VALUE;
+        }
+        long highest = Long.MIN_VALUE;
+        try (PreparedStatement s = c.prepareStatement("SELECT fencing_token FROM journal_heads "
+                + "WHERE execution_id IN (" + String.join(", ", Collections.nCopies(
+                        enclosing.size(), "?")) + ") ORDER BY execution_id"
+                // Locked outermost first, as a takeover locks them: no deadlock with it.
+                + (database.dialect().isShared() ? " FOR SHARE" : ""))) {
+            for (int i = 0; i < enclosing.size(); i++) {
+                s.setString(i + 1, enclosing.get(i));
+            }
+            try (ResultSet rs = s.executeQuery()) {
+                while (rs.next()) {
+                    highest = Math.max(highest, rs.getLong(1));
+                }
+            }
+        }
+        return highest;
     }
 
     private static void insert(Connection c, ExecutionId executionId, List<JournalEntry> entries)
