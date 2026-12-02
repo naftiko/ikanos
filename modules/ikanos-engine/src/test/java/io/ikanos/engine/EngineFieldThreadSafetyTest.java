@@ -30,6 +30,7 @@ import io.ikanos.engine.consumes.ClientAdapter;
 import io.ikanos.engine.exposes.mcp.McpServerAdapter;
 import io.ikanos.engine.observability.TelemetryBootstrap;
 import io.ikanos.engine.scripting.ScriptStepExecutor;
+import io.ikanos.engine.util.OperationStepExecutor;
 
 /**
  * Meta-test for SonarQube rule {@code java:S3077} — Phase 3 of the Sonar bug remediation
@@ -48,7 +49,8 @@ import io.ikanos.engine.scripting.ScriptStepExecutor;
 class EngineFieldThreadSafetyTest {
 
     /**
-     * The 5 engine classes covered by Phase 3 (issue #424). Spec POJOs (Phase 2) and
+     * The 5 engine classes covered by Phase 3 (issue #424), and {@code OperationStepExecutor},
+     * whose script executor is created on first use (#1148). Spec POJOs (Phase 2) and
      * {@code char[]} auth password fields (Phase 4) are tracked separately.
      */
     private static Stream<Class<?>> phase3EngineClasses() {
@@ -57,7 +59,8 @@ class EngineFieldThreadSafetyTest {
                 ClientAdapter.class,
                 McpServerAdapter.class,
                 TelemetryBootstrap.class,
-                ScriptStepExecutor.class);
+                ScriptStepExecutor.class,
+                OperationStepExecutor.class);
     }
 
     @ParameterizedTest(name = "{0} should declare no volatile fields")

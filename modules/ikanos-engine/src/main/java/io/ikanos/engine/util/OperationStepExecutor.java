@@ -20,6 +20,7 @@ import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.atomic.AtomicReference;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import tools.jackson.core.JacksonException;
@@ -91,7 +92,7 @@ public class OperationStepExecutor {
      * optional (the CLI jar leaves GraalVM Polyglot out, #748), and loading them for a capability
      * without a script step would fail it.
      */
-    private volatile ScriptStepExecutor scriptExecutor;
+    private final AtomicReference<ScriptStepExecutor> scriptExecutor = new AtomicReference<>();
     /**
      * Namespace used to resolve {@code namespace.param} references in {@code with:} when a caller
      * does not pass one explicitly. Fixed at construction: an executor shared by several aggregate
@@ -115,14 +116,15 @@ public class OperationStepExecutor {
      * spec, or with the engine defaults when it has none.
      */
     ScriptStepExecutor getScriptExecutor() {
-        ScriptStepExecutor executor = scriptExecutor;
+        ScriptStepExecutor executor = scriptExecutor.get();
         if (executor == null) {
-            synchronized (this) {
-                executor = scriptExecutor;
+            // Under a lock, so that concurrent first script steps build a single executor
+            synchronized (scriptExecutor) {
+                executor = scriptExecutor.get();
                 if (executor == null) {
                     executor = new ScriptStepExecutor();
                     executor.setScriptingSpec(scriptingSpec);
-                    scriptExecutor = executor;
+                    scriptExecutor.set(executor);
                 }
             }
         }
@@ -131,7 +133,7 @@ public class OperationStepExecutor {
 
     /** Whether the script executor exists yet, without creating it. */
     boolean isScriptExecutorCreated() {
-        return scriptExecutor != null;
+        return scriptExecutor.get() != null;
     }
 
     /**
