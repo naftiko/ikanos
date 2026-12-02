@@ -172,6 +172,20 @@ class FlowUploadTest {
     }
 
     @Test
+    void isGloballyReachableShouldAcceptPublicIpv6AddressesNextToTheRefusedRanges()
+            throws Exception {
+        // 2001:200::/23 starts right after 2001::/23, 2001:4860::/32 sits further in 2001::/16,
+        // 2001:db9:: follows 2001:db8::/32, and a public prefix whose low bits look like
+        // ::ffff:0:a.b.c.d or ::a.b.c.d embeds nothing
+        for (String address : new String[] {"2001:200::1", "2001:4860:4860::8888",
+            "2001:db9::1", "2001:4860::ffff:0:808:808", "2001:4860::808:808",
+            "2620:fe::fe"}) {
+            assertTrue(FlowUpload.isGloballyReachable(java.net.InetAddress.getByName(address)),
+                    address);
+        }
+    }
+
+    @Test
     void openShouldCheckTheConnectedPeerOfAnHttpsTargetThatNoAllowlistNames()
             throws Exception {
         java.net.HttpURLConnection connection =
