@@ -128,6 +128,25 @@ class OutputMappingValidatorTest {
     }
 
     @Test
+    void findErrorsShouldRequireBracketNotationInAMappingThatReadsAnInput() throws Exception {
+        IkanosSpec spec = tool("""
+                inputParameters:
+                  sku: { type: string, description: "SKU." }
+                outputParameters:
+                  - type: object
+                    mapping: "$.order lines[?(@.sku=={{sku}})]"
+                    select: first
+                """, "");
+
+        List<String> errors = OutputMappingValidator.findErrors(spec);
+
+        assertEquals(1, errors.size(), errors::toString);
+        assertTrue(errors.get(0).endsWith("Write a property name with spaces in bracket"
+                + " notation, such as $['order lines'], in a mapping that reads an input."),
+                errors::toString);
+    }
+
+    @Test
     void findErrorsShouldRejectSelectOnAnOutputObjectWithProperties() throws Exception {
         IkanosSpec spec = tool("""
                 inputParameters:

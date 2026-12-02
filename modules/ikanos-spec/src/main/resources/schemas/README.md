@@ -105,7 +105,9 @@ These rules are not covered there yet:
   `$.invoices[?(@.number == {{invoice_number}})]`. The input is inserted as a JSONPath literal,
   quoted and escaped for a string, so it cannot change the expression. A placeholder outside a
   filter, or where a property name goes (`@.{{x}}`, `@[{{x}}]`), fails the load; inside a quoted
-  string or a regular expression it is literal text, and a warning says so.
+  string or a regular expression it is literal text, and a warning says so. A mapping that reads
+  an input is read as written: a property name with spaces goes in bracket notation there
+  (`$['order lines'][?(@.sku == {{sku}})]`).
 - `select` on a mapped output keeps one match of its `mapping`: `first`, `last`, `single`
   (exactly one, otherwise the call fails: an MCP tool answers an error result, an MCP resource
   read `-32602` and a REST operation `404` when nothing matches) or `all`. An output object with

@@ -50,8 +50,12 @@ public final class OutputSelection {
      */
     public static JsonNode extract(OutputParameterSpec spec, JsonNode root,
             Map<String, Object> parameters) {
-        String mapping = JsonPathInputs.bind(spec.getMapping(), parameters);
-        return select(spec, mapping, Converter.jsonPathFind(root, mapping));
+        String authored = spec.getMapping();
+        boolean bound = !JsonPathInputs.names(authored).isEmpty();
+        String mapping = bound ? JsonPathInputs.bind(authored, parameters) : authored;
+        // A bound mapping is read as written: the retry in bracket notation would rewrite the
+        // inserted inputs too, and the load requires bracket notation in such a mapping
+        return select(spec, mapping, Converter.jsonPathFind(root, mapping, !bound));
     }
 
     /**

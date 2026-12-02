@@ -1485,6 +1485,13 @@ public class IkanosPolychroRulesetTest {
     }
 
     @Test
+    public void definitionsMappingsRuleShouldFireOnSelectBesideASchemaOnAnOutputObject() {
+        assertTrue(lintFixture("rules/polychro-definitions-mapped-violations.yaml").output()
+            .contains("'select' beside 'schema: record' has no effect: an output object is"
+                + " read from the response root."));
+    }
+
+    @Test
     public void definitionsMappingsRuleShouldFireOnAnOutputObjectWithoutProperties() {
         assertTrue(lintFixture("rules/polychro-definitions-mapped-violations.yaml").output()
             .contains("'schema: meta' is an object without properties, which as an output"

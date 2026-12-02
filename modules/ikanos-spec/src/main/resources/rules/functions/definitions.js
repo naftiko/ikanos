@@ -828,6 +828,16 @@ function checkBinding(model, node, path, position, results, budget) {
       path: path.concat("mapping"),
     });
   }
+  if (node.select !== undefined && object && rootWithProperties && position !== "property") {
+    // As the engine's output mapping check: such an object is never read through its mapping
+    results.push({
+      message: "'select' beside " + prefix.trim() + " has no effect: "
+        + (position === "top" ? "an output object is read from the response root"
+          : "object items are read from each element")
+        + ". Move the object under a property, whose mapping selects it.",
+      path: path.concat("select"),
+    });
+  }
   if (typeof node.mapping !== "string" && position !== "items" && !rootWithProperties) {
     binding.unbound.unshift("(the output itself: set 'mapping' beside 'schema:')");
   }
