@@ -118,13 +118,71 @@ class OutputMappingValidatorTest {
         IkanosSpec spec = tool("""
                 outputParameters:
                   - type: string
-                    mapping: "$.a[?(@.b == '{{x}}')]"
+                    mapping: "$.a[?(@[{{x}}] == 1)]"
                 """, "");
 
         IllegalArgumentException e = assertThrows(IllegalArgumentException.class,
                 () -> OutputMappingValidator.validate(spec));
 
-        assertTrue(e.getMessage().contains("inside a quoted string"), e::getMessage);
+        assertTrue(e.getMessage().contains("is where a property name goes"), e::getMessage);
+    }
+
+    @Test
+    void findErrorsShouldRejectSelectOnAnOutputObjectWithProperties() throws Exception {
+        IkanosSpec spec = tool("""
+                inputParameters:
+                  number: { type: string, description: "Invoice number." }
+                outputParameters:
+                  - type: object
+                    mapping: "$.invoices[?(@.number == {{number}})]"
+                    select: single
+                    properties:
+                      total: { type: number, mapping: "$.total" }
+                """, "");
+
+        List<String> errors = OutputMappingValidator.findErrors(spec);
+
+        assertEquals(1, errors.size(), errors::toString);
+        assertTrue(errors.get(0).contains("never through its mapping"), errors::toString);
+    }
+
+    @Test
+    void findErrorsShouldRejectSelectOnObjectItemsWithProperties() throws Exception {
+        IkanosSpec spec = tool("""
+                outputParameters:
+                  - type: array
+                    mapping: "$.invoices"
+                    items:
+                      type: object
+                      mapping: "$.lines"
+                      select: first
+                      properties:
+                        total: { type: number, mapping: "$.total" }
+                """, "");
+
+        List<String> errors = OutputMappingValidator.findErrors(spec);
+
+        assertEquals(1, errors.size(), errors::toString);
+        assertTrue(errors.get(0).contains("never through its mapping"), errors::toString);
+    }
+
+    @Test
+    void findErrorsShouldAcceptASelectedObjectUnderAProperty() throws Exception {
+        IkanosSpec spec = tool("""
+                inputParameters:
+                  number: { type: string, description: "Invoice number." }
+                outputParameters:
+                  - type: object
+                    properties:
+                      invoice:
+                        type: object
+                        mapping: "$.invoices[?(@.number == {{number}})]"
+                        select: single
+                        properties:
+                          total: { type: number, mapping: "$.total" }
+                """, "");
+
+        assertEquals(List.of(), OutputMappingValidator.findErrors(spec));
     }
 
     private static IkanosSpec tool(String toolBody, String consumedOperationExtra)

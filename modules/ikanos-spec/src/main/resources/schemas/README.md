@@ -104,10 +104,13 @@ These rules are not covered there yet:
   an MCP tool, MCP resource, REST operation or aggregate flow only), written without quotes:
   `$.invoices[?(@.number == {{invoice_number}})]`. The input is inserted as a JSONPath literal,
   quoted and escaped for a string, so it cannot change the expression. A placeholder outside a
-  filter or inside quotes fails the load.
+  filter, or where a property name goes (`@.{{x}}`, `@[{{x}}]`), fails the load; inside a quoted
+  string or a regular expression it is literal text, and a warning says so.
 - `select` on a mapped output keeps one match of its `mapping`: `first`, `last`, `single`
-  (exactly one, otherwise the call fails: an MCP tool answers an error result, a REST operation
-  `404` when nothing matches) or `all`. Without `select`, a `string`, `number`, `boolean` or
+  (exactly one, otherwise the call fails: an MCP tool answers an error result, an MCP resource
+  read `-32602` and a REST operation `404` when nothing matches) or `all`. An output object with
+  `properties`, and object `items`, are read from the root or from each element, not through their
+  `mapping`: `select` or a placeholder there fails the load. Without `select`, a `string`, `number`, `boolean` or
   `object` output whose filter, wildcard or deep scan matches one element takes that element.
 - An output `object` without `properties` returns what its `mapping` selects.
 

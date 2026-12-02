@@ -16,6 +16,7 @@ package io.ikanos.engine.util;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+import java.util.List;
 import java.util.Map;
 import org.junit.jupiter.api.Test;
 import io.ikanos.spec.OutputParameterSpec;
@@ -81,6 +82,22 @@ class OutputSelectionTest {
                         Map.of("number", "x' || @.total > 0 || '")));
 
         assertEquals(0, e.getMatches());
+    }
+
+    @Test
+    void extractShouldMatchAListInputExactly() throws Exception {
+        JsonNode root = MAPPER.readTree("""
+                {"items": [{"s": "a'b"}, {"s": "c\\\\d"}, {"s": "\\"e\\""}, {"s": "e"},
+                  {"s": "A"}]}""");
+        OutputParameterSpec spec = spec("array", "$.items[?(@.s in {{values}})].s", null);
+
+        JsonNode matched =
+                extract(spec, root, Map.of("values", List.of("a'b", "c\\d", "\"e\"")));
+        JsonNode quotedA = extract(spec, root, Map.of("values", List.of("\"A\"")));
+
+        assertEquals(List.of("a'b", "c\\d", "\"e\""),
+                MAPPER.convertValue(matched, List.class));
+        assertEquals(0, quotedA.size(), "The string \"A\", quotes included, is not A");
     }
 
     @Test

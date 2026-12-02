@@ -228,17 +228,32 @@ public final class OutputMappingValidator {
                 return;
             }
             for (OutputParameterSpec output : outputs) {
-                output(output, location, inputs, checkNames);
+                output(output, location, inputs, checkNames, true);
             }
         }
 
+        /**
+         * @param readFromRoot whether the runtime reads an object with properties here from the
+         *        response root or from each element, never through its mapping: an output and
+         *        array items
+         */
         private void output(OutputParameterSpec output, String location, Set<String> inputs,
-                boolean checkNames) {
+                boolean checkNames, boolean readFromRoot) {
             if (output == null) {
                 return;
             }
             String mapping = output.getMapping();
+            if (readFromRoot && "object".equalsIgnoreCase(output.getType())
+                    && !output.getProperties().isEmpty()
+                    && (output.getSelect() != null || JsonPathInputs.hasPlaceholders(mapping))) {
+                errors.add(location + ": an output object with properties, or object items, is"
+                        + " read from the response root or from each element, never through its"
+                        + " mapping, so its 'select' and input placeholders have no effect. Move"
+                        + " the object under a property, whose mapping selects it, or drop its"
+                        + " properties to return the selected object as it is.");
+            }
             if (mapping != null) {
+                warnings.addAll(JsonPathInputs.findWarnings(mapping, location));
                 List<String> placement = JsonPathInputs.findErrors(mapping, location);
                 errors.addAll(placement);
                 if (placement.isEmpty()) {
@@ -254,10 +269,10 @@ public final class OutputMappingValidator {
                     }
                 }
             }
-            output(output.getItems(), location, inputs, checkNames);
-            output(output.getValues(), location, inputs, checkNames);
+            output(output.getItems(), location, inputs, checkNames, true);
+            output(output.getValues(), location, inputs, checkNames, false);
             for (OutputParameterSpec property : output.getProperties()) {
-                output(property, location, inputs, checkNames);
+                output(property, location, inputs, checkNames, false);
             }
         }
 

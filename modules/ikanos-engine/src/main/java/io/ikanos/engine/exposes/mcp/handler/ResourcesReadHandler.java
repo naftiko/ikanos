@@ -19,6 +19,7 @@ import tools.jackson.databind.node.ObjectNode;
 import io.ikanos.engine.consumes.mcp.InsufficientScopeException;
 import io.ikanos.engine.consumes.Freshness;
 import io.ikanos.engine.exposes.mcp.McpErrors;
+import io.ikanos.engine.util.OutputSelectionException;
 import io.ikanos.engine.exposes.mcp.McpServerAdapter;
 import io.ikanos.engine.exposes.mcp.ResourceHandler;
 import io.ikanos.engine.exposes.mcp.SkillHandler;
@@ -98,6 +99,15 @@ public class ResourcesReadHandler extends McpCallHandler {
             }
             return new HandlerFailureResult(INTERNAL_ERROR, McpErrors.upstreamError(idNode,
                     "Step failed for resource '" + uri + "'", e));
+        } catch (OutputSelectionException e) {
+            // A select: single output matched nothing: answered as an unknown resource is (#1104).
+            // Several matches are the data's fault, not the caller's.
+            if (e.getMatches() == 0) {
+                return new HandlerFailureResult(INVALID_PARAMS, buildJsonRpcError(idNode,
+                        INVALID_PARAMS.getCode(), "Invalid params: " + e.getMessage()));
+            }
+            return new HandlerFailureResult(INTERNAL_ERROR,
+                    McpErrors.internalError(idNode, "Error handling resources/read", e));
         } catch (IllegalArgumentException e) {
             HandlerResult noToken = tokenUnavailable(idNode, uri, e);
             if (noToken != null) {
