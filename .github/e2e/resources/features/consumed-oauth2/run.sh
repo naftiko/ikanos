@@ -45,9 +45,11 @@ run_mcp_test "refresh-token"       "whoami-refresh" "$PORT" "{}" "unused" 'type 
 run_mcp_test "mcp-with-resource-indicator" "list-ships-upstream" "$PORT" "{}" "unused" \
   'type == "array"' 'length > 0'
 
-# Authorization server discovery (#1220): the upstream's 401 challenge points at metadata on plain
-# HTTP, so the engine reads the challenge and refuses to follow it. The call fails without any token
-# request, and the engine's log names the URL and the rule. The complete case, over TLS, follows.
+# Authorization server discovery (#1220): the upstream's protected resource metadata is on plain
+# HTTP, so the engine refuses to follow it. The call fails without any token request, and the
+# engine's log names the URL and the rule. Here the URL of the 401 challenge and the well-known
+# fallback are the same, so this case pins the https refusal end to end, not the reading of the
+# challenge (McpOAuth2DiscoveryTest covers that). The complete case, over TLS, follows.
 echo ""
 echo "  Test: mcp-discovery-refuses-plain-http-metadata  (type: mcp, tool: list-ships-discovered, port: $PORT)"
 DISCOVERY_RESPONSE=$(curl -s "http://localhost:$PORT" \
