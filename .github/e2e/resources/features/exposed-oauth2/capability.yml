@@ -57,6 +57,11 @@ capability:
       authorizationServerUri: "http://localhost:8180/realms/e2e-test"
       resource: "http://ikanos-e2e"
     description: "Shipyard MCP tools for fleet management"
+    # MCP Server Card (SEP-2127) at GET /server-card, public: under oauth2 its URL is the
+    # resource above, the endpoint the Protected Resource Metadata publishes.
+    card:
+      name: "io.naftiko/shipyard-tools"
+      version: "1.0.0"
     tools:
       list-ships:
         description: "List ships in the shipyard, optionally filtered by status"
