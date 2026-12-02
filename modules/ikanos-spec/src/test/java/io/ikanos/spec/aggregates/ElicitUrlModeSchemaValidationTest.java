@@ -130,7 +130,7 @@ class ElicitUrlModeSchemaValidationTest {
 
         assertTrue(OperationStepElicitSpec.findErrors(YAML.readTree(document)).stream()
                 .anyMatch(e -> e.contains("mode url requires " + property)));
-        assertThrows(Exception.class, () -> YAML.readValue(document, IkanosSpec.class));
+        assertLoadRefuses(document, "mode url requires " + property);
     }
 
     @Test
@@ -140,7 +140,7 @@ class ElicitUrlModeSchemaValidationTest {
 
         assertTrue(OperationStepElicitSpec.findErrors(YAML.readTree(document)).stream()
                 .anyMatch(e -> e.contains("mode url takes no fields")));
-        assertThrows(Exception.class, () -> YAML.readValue(document, IkanosSpec.class));
+        assertLoadRefuses(document, "mode url takes no fields");
     }
 
     @Test
@@ -155,7 +155,7 @@ class ElicitUrlModeSchemaValidationTest {
 
         assertTrue(OperationStepElicitSpec.findErrors(YAML.readTree(document)).stream()
                 .anyMatch(e -> e.contains("mode form takes no url")));
-        assertThrows(Exception.class, () -> YAML.readValue(document, IkanosSpec.class));
+        assertLoadRefuses(document, "mode form takes no url");
     }
 
     @Test
@@ -166,7 +166,7 @@ class ElicitUrlModeSchemaValidationTest {
 
         assertTrue(OperationStepElicitSpec.findErrors(YAML.readTree(document)).stream()
                 .anyMatch(e -> e.contains("mode form requires fields")));
-        assertThrows(Exception.class, () -> YAML.readValue(document, IkanosSpec.class));
+        assertLoadRefuses(document, "mode form requires fields");
     }
 
     @Test
@@ -179,7 +179,7 @@ class ElicitUrlModeSchemaValidationTest {
         List<String> errors = OperationStepElicitSpec.findErrors(YAML.readTree(document));
         assertTrue(errors.stream().anyMatch(e -> e.contains("mode form requires fields")),
                 errors.toString());
-        assertThrows(Exception.class, () -> YAML.readValue(document, IkanosSpec.class));
+        assertLoadRefuses(document, "mode form requires fields");
     }
 
     @Test
@@ -193,6 +193,21 @@ class ElicitUrlModeSchemaValidationTest {
         assertEquals("payments.get-setup-status", step.getCheck().getCall());
         assertEquals(List.of("paymentMethodId"),
                 List.copyOf(step.getOutputParameters().keySet()));
+    }
+
+    /**
+     * Asserts that reading {@code document} fails on the mode shape, naming {@code expected},
+     * and not for another reason.
+     */
+    private static void assertLoadRefuses(String document, String expected) {
+        Exception e = assertThrows(Exception.class,
+                () -> YAML.readValue(document, IkanosSpec.class));
+        StringBuilder messages = new StringBuilder();
+        for (Throwable t = e; t != null; t = t.getCause()) {
+            messages.append(t.getMessage()).append(' ');
+        }
+        assertTrue(messages.toString().contains(expected),
+                "Expected the load to name '" + expected + "', got: " + messages);
     }
 
     /** {@code step} without the line of {@code property} and the lines nested under it. */
