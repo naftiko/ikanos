@@ -9,6 +9,8 @@ info:
   - MCP
   created: "2026-03-27"
   modified: "2026-03-27"
+  version: "1.0.0"
+  publisher: "io.naftiko"
 
 capability:
   binds:
@@ -39,6 +41,7 @@ capability:
       type: bearer
       token: "{{MCP_SERVER_TOKEN}}"
     description: "Shipyard MCP tools for fleet management"
+    card: {}
     tools:
       list-ships:
         description: "List ships in the shipyard, optionally filtered by status"
