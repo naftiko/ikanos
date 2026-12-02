@@ -23,6 +23,7 @@ import io.ikanos.engine.exposes.ErrorReference;
 import io.ikanos.engine.exposes.mcp.McpServerAdapter;
 import io.ikanos.spec.util.IkanosMappers;
 import io.ikanos.engine.exposes.mcp.McpToolJson;
+import io.ikanos.engine.exposes.mcp.UnknownToolException;
 import io.ikanos.engine.exposes.mcp.model.HandlerFailureResult;
 import io.ikanos.engine.exposes.mcp.model.HandlerSuccessResult;
 import io.ikanos.engine.exposes.mcp.model.HandlerResult;
@@ -153,6 +154,8 @@ public class ToolsCallHandler extends McpCallHandler {
             return inRounds(idNode, params, "Tool '" + toolName + "'", toolName,
                     argumentsNode, () -> callTool(toolName, arguments));
         } catch (IllegalArgumentException e) {
+            // An unknown tool, or a request the server can't take before the tool runs: a
+            // protocol error. A bad argument the tool raises is a tool result (callTool).
             Context.getCurrentLogger().log(Level.SEVERE, "Error handling tools call", e);
             return new HandlerFailureResult(INVALID_PARAMS, buildJsonRpcError(idNode, INVALID_PARAMS.getCode(), "Invalid params: " + e.getMessage()));
         } catch (Exception e) {
@@ -482,9 +485,11 @@ public class ToolsCallHandler extends McpCallHandler {
 
     /**
      * Call a tool and return its {@code CallToolResult}. A tool execution error becomes a result
-     * with {@code isError: true}; invalid parameters are rethrown as an
-     * {@link IllegalArgumentException}, which callers turn into a JSON-RPC error. A task runs this
-     * same method, so its result never differs from the synchronous one.
+     * with {@code isError: true}, and so does a bad argument (an {@link IllegalArgumentException}),
+     * which the MCP tools specification counts as a tool execution error so the model can read it
+     * and correct itself, whether the tool or a flow it calls raised it (#829). Only an
+     * {@link UnknownToolException} is rethrown, which callers turn into a JSON-RPC error. A task
+     * runs this same method, so its result never differs from the synchronous one.
      */
     ObjectNode callTool(String toolName, Map<String, Object> arguments) {
         return callTool(adapter, toolName, arguments);
@@ -503,8 +508,11 @@ public class ToolsCallHandler extends McpCallHandler {
 
             result.put(McpResultType.FIELD, McpResultType.COMPLETE.wireValue());
             return result;
-        } catch (IllegalArgumentException | InputRequiredException e) {
+        } catch (UnknownToolException | InputRequiredException e) {
             throw e;
+        } catch (IllegalArgumentException e) {
+            Context.getCurrentLogger().log(Level.FINE, "Invalid arguments for " + toolName, e);
+            return toolError("Invalid arguments for " + toolName + ": " + e.getMessage());
         } catch (Exception e) {
             return executionFailure(e);
         }

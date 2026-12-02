@@ -49,6 +49,13 @@ public class FakeClientAdapter extends ClientAdapter {
     /** Operation names of every result whose {@link ConsumedResult#release()} was called. */
     public static final List<String> RELEASED = new CopyOnWriteArrayList<>();
 
+    /**
+     * Operation names whose {@code invoke()} raises an {@link IllegalArgumentException}, as an
+     * upstream client can after the call was prepared: a server error, not the caller's input.
+     */
+    public static final java.util.Set<String> ILLEGAL_ARGUMENT_ON_INVOKE =
+            new java.util.concurrent.CopyOnWriteArraySet<>();
+
     public FakeClientAdapter(Capability capability, FakeClientSpec spec) {
         super(capability, spec);
     }
@@ -90,6 +97,9 @@ public class FakeClientAdapter extends ClientAdapter {
 
             @Override
             protected ConsumedResult doInvoke() {
+                if (ILLEGAL_ARGUMENT_ON_INVOKE.contains(operationName)) {
+                    throw new IllegalArgumentException("Fake " + operationName + " refused the call");
+                }
                 CALLS.add(captured);
                 return new FakeResult(view, status, body, mediaType);
             }

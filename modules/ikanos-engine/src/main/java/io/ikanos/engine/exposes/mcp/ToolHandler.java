@@ -275,7 +275,7 @@ public class ToolHandler {
 
         McpServerToolSpec toolSpec = toolSpecs.get(toolName);
         if (toolSpec == null) {
-            throw new IllegalArgumentException("Unknown tool: " + toolName);
+            throw new UnknownToolException(toolName);
         }
 
         // Keep only the declared arguments: an undeclared one could replace a value the
