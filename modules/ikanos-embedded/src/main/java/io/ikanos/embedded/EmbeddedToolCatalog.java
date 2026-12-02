@@ -25,8 +25,8 @@ import java.util.Set;
 import java.util.function.BiFunction;
 import io.ikanos.Capability;
 import io.ikanos.engine.exposes.ServerAdapter;
+import io.ikanos.engine.exposes.mcp.McpAppsMetadata;
 import io.ikanos.engine.exposes.mcp.McpServerAdapter;
-import io.ikanos.engine.exposes.mcp.search.ToolSearchCatalog;
 import io.modelcontextprotocol.spec.McpSchema;
 
 /**
@@ -35,9 +35,9 @@ import io.modelcontextprotocol.spec.McpSchema;
  * <p>Only {@code type: mcp} exposes contribute tools, and not every tool of those: a tool whose
  * {@code ui.visibility} leaves out {@code model} (an MCP Apps app-only tool) is not in the catalog,
  * because MCP Apps forbids showing it to the model and no app runs in the JVM. Building fails fast
- * when two tools would be shown under the same name, or when a namespace to expose matches no MCP exposes block, so a
- * misconfiguration surfaces at startup rather than as a tool the model never sees. The adapters
- * are only read: none is started, and no port is bound.</p>
+ * when two tools would be shown under the same name, or when a namespace to expose matches no MCP
+ * exposes block, so a misconfiguration surfaces at startup rather than as a tool the model never
+ * sees. The adapters are only read: none is started, and no port is bound.</p>
  */
 public final class EmbeddedToolCatalog {
 
@@ -169,7 +169,7 @@ public final class EmbeddedToolCatalog {
                     matched.add(namespace);
                     ToolInvoker invoker = mcp.getToolHandler()::handleToolCall;
                     for (McpSchema.Tool tool : mcp.getTools()) {
-                        if (ToolSearchCatalog.isAppOnly(tool)) {
+                        if (McpAppsMetadata.isAppOnly(tool)) {
                             // MCP Apps: a host must not show the model a tool whose visibility
                             // leaves out "model", and no app runs in the JVM to call it.
                             continue;
