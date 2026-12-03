@@ -219,6 +219,68 @@ class OutputMappingValidatorTest {
         assertEquals(List.of(), OutputMappingValidator.findErrors(spec));
     }
 
+    @Test
+    void findWarningsShouldNotReportAFlowInputReadByARefUnitThatOnlySetsWith() throws Exception {
+        String yaml = """
+                ikanos: "%s"
+                capability:
+                  aggregates:
+                    - namespace: billing
+                      flows:
+                        find-invoice:
+                          description: "Find an invoice by its number."
+                          inputParameters:
+                            number: { type: string, description: "Invoice number." }
+                            status: { type: string, description: "Invoice status." }
+                          call: lago.list-invoices
+                  exposes:
+                    - type: mcp
+                      port: 3000
+                      namespace: billing-mcp
+                      tools:
+                        find-invoice:
+                          description: "Find an invoice by its number."
+                          ref: billing.find-invoice
+                          with:
+                            status: finalized
+                          outputParameters:
+                            - type: object
+                              mapping: "$.invoices[?(@.number == {{number}})]"
+                              select: single
+                    - type: rest
+                      address: localhost
+                      port: 0
+                      namespace: billing-api
+                      resources:
+                        invoices:
+                          path: "/invoices"
+                          operations:
+                            find-invoice:
+                              method: GET
+                              ref: billing.find-invoice
+                              with:
+                                status: finalized
+                              outputParameters:
+                                - type: object
+                                  mapping: "$.invoices[?(@.number == {{number}})]"
+                                  select: single
+                  consumes:
+                    - type: http
+                      namespace: lago
+                      baseUri: "https://api.example.com"
+                      resources:
+                        invoices:
+                          path: "/invoices"
+                          operations:
+                            list-invoices:
+                              method: GET
+                """.formatted(IKANOS);
+        IkanosSpec spec = IkanosMappers.yaml().readValue(yaml, IkanosSpec.class);
+
+        assertEquals(List.of(), OutputMappingValidator.findErrors(spec));
+        assertEquals(List.of(), OutputMappingValidator.findWarnings(spec));
+    }
+
     private static IkanosSpec tool(String toolBody, String consumedOperationExtra)
             throws Exception {
         String yaml = """
