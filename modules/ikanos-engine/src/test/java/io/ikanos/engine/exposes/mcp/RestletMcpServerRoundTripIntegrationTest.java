@@ -243,7 +243,9 @@ class RestletMcpServerRoundTripIntegrationTest {
             assertEquals(-32021, onCall.path("code").asInt(), onCall.toString());
             // MCP 2026-07-28: a -32021 MUST be answered with 400 over HTTP
             assertEquals(400, onCall.path(HTTP_STATUS).asInt(), onCall.toString());
-            assertFalse(onRead.isEmpty(), "empty answer: " + onRead);
+            assertEquals(-32021, onRead.path("code").asInt(), onRead.toString());
+            assertTrue(onRead.path("data").path("requiredCapabilities").has("elicitation"),
+                    onRead.toString());
         }
     }
 
