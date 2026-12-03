@@ -644,6 +644,111 @@ class McpOAuth2IntegrationTest {
         }
     }
 
+    /**
+     * A task's tool keeps its {@code authorization} on {@code tasks/get}: the same caller whose
+     * token lost the tool's scope cannot read its own task, on both servers (#999,
+     * {@code ProtocolDispatcher.requirementsFor}).
+     */
+    @Test
+    void tasksGetShouldNeedTheToolScopeOnBothServers() throws Exception {
+        for (boolean restlet : new boolean[] {false, true}) {
+            onRestlet = restlet;
+            McpServerAdapter adapter = startOAuth2ServerWithATaskTool();
+            try {
+                HttpResponse<String> started = sendWithTasks(adapter, tokenWithClaims(adapter,
+                        new JWTClaimsSet.Builder().subject("alice")
+                                .claim("scope", "tools:read tools:execute")), "tools/call",
+                        "audit-fleet", "{\"name\":\"audit-fleet\",\"arguments\":{}");
+                assertEquals(200, started.statusCode(), started.body());
+                String taskId = IkanosMappers.json().readTree(started.body()).path("result")
+                        .path("taskId").asString();
+                assertFalse(taskId.isEmpty(), started.body());
+
+                HttpResponse<String> read = sendWithTasks(adapter, tokenWithClaims(adapter,
+                        new JWTClaimsSet.Builder().subject("alice").claim("scope", "tools:read")),
+                        "tasks/get", taskId, "{\"taskId\":\"" + taskId + "\"");
+
+                assertEquals(403, read.statusCode(), "restlet=" + restlet + ": " + read.body());
+                String challenge = read.headers().firstValue("WWW-Authenticate").orElse("");
+                assertTrue(challenge.contains("error=\"insufficient_scope\""), challenge);
+                assertTrue(challenge.contains("tools:execute"), challenge);
+            } finally {
+                adapter.stop();
+            }
+        }
+    }
+
+    /** An OAuth2 adapter whose {@code audit-fleet} tool runs as a task and needs a scope. */
+    private McpServerAdapter startOAuth2ServerWithATaskTool() throws Exception {
+        int port = findFreePort();
+        String resourceUri = "http://127.0.0.1:" + port + "/mcp";
+        String yaml = """
+                ikanos: "%s"
+                info:
+                  display: "OAuth2 MCP Test"
+                  description: "OAuth2 task authorization integration test"
+                capability:
+                  aggregates:
+                    - namespace: "fleet"
+                      flows:
+                        audit:
+                          description: "Audit the fleet."
+                          semantics:
+                            interaction:
+                              mode: task
+                          outputParameters:
+                            status:
+                              type: string
+                              value: audited
+                  exposes:
+                    - type: "mcp"
+                      address: "127.0.0.1"
+                      port: %d
+                      namespace: "oauth2-task-mcp"
+                      description: "OAuth2 protected MCP server with a task tool"
+                      authentication:
+                        type: "oauth2"
+                        authorizationServerUri: "http://127.0.0.1:%d"
+                        resource: "%s"
+                        scopes: ["tools:read", "tools:execute"]
+                      authorization:
+                        scopes: ["tools:read"]
+                      tools:
+                        audit-fleet:
+                          description: "Audit the fleet"
+                          ref: "fleet.audit"
+                          authorization:
+                            scopes: ["tools:execute"]
+                    - type: "control"
+                      address: "127.0.0.1"
+                      port: 0
+                      durability:
+                        mode: memory
+                """.formatted(VersionHelper.getSchemaVersion(), port, mockAsPort, resourceUri);
+        return startAdapter(yaml);
+    }
+
+    /** A request of a client that declares the tasks extension; {@code params} is left open. */
+    private static HttpResponse<String> sendWithTasks(McpServerAdapter adapter, String token,
+            String method, String name, String params) throws Exception {
+        String body = "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"" + method + "\",\"params\":"
+                + params + ",\"_meta\":{\"io.modelcontextprotocol/protocolVersion\":\""
+                + ProtocolDispatcher.MCP_PROTOCOL_VERSION + "\","
+                + "\"io.modelcontextprotocol/clientCapabilities\":{\"extensions\":"
+                + "{\"io.modelcontextprotocol/tasks\":{}}}}}}";
+        try (HttpClient client = HttpClient.newHttpClient()) {
+            return client.send(HttpRequest.newBuilder(URI.create(baseUrlFor(adapter)))
+                    .POST(HttpRequest.BodyPublishers.ofString(body))
+                    .header("Content-Type", "application/json")
+                    .header("Accept", "application/json, text/event-stream")
+                    .header("MCP-Protocol-Version", ProtocolDispatcher.MCP_PROTOCOL_VERSION)
+                    .header("Mcp-Method", method)
+                    .header("Mcp-Name", name)
+                    .header("Authorization", "Bearer " + token)
+                    .build(), HttpResponse.BodyHandlers.ofString());
+        }
+    }
+
     /** An {@code order-status} call as a 2026-07-28 client sends it to the Restlet server. */
     private static HttpResponse<String> sendOnRestlet(McpServerAdapter adapter, String token,
             String arguments) throws Exception {

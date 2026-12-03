@@ -313,6 +313,72 @@ class RestletMcpServerTasksIntegrationTest {
         }
     }
 
+    /**
+     * {@code tasks/get}, {@code tasks/update} and {@code tasks/cancel} need the tasks extension in
+     * the request's {@code clientCapabilities}: without it, -32021 names the extension (ext-tasks,
+     * Protocol Errors), and the task is not shown.
+     */
+    @Test
+    void taskMethodsShouldNeedTheTasksExtensionOnTheRestletServer() throws Exception {
+        try (Servers servers = new Servers(capability(MEMORY))) {
+            String taskId = servers.restlet.send("tools/call", "clear-for-departure", clear(),
+                    true).path("taskId").asString();
+            for (String method : new String[] {"tasks/get", "tasks/update", "tasks/cancel"}) {
+                ObjectNode params = task(taskId);
+                if ("tasks/update".equals(method)) {
+                    params.putObject("inputResponses");
+                }
+
+                JsonNode error = servers.restlet.send(method, null, params, false);
+
+                assertEquals(-32021, error.path("code").asInt(), method + error);
+                assertTrue(error.path("data").path("requiredCapabilities").path("extensions")
+                        .has(TASKS), method + error);
+            }
+        }
+    }
+
+    /**
+     * Under {@code local}, with a {@code retention}, a task carries the same {@code ttlMs} on both
+     * servers, and a task that asks resumes with its answer the same way.
+     */
+    @Test
+    void aTaskShouldMatchTheDefaultServerUnderLocalWithARetention(
+            @org.junit.jupiter.api.io.TempDir java.nio.file.Path dir) throws Exception {
+        Server[] both = {new Server(capability(local(dir.resolve("restlet"))), true), null};
+        try {
+            both[1] = new Server(capability(local(dir.resolve("standard"))), false);
+            JsonNode[] started = new JsonNode[2];
+            JsonNode[] done = new JsonNode[2];
+            for (int i = 0; i < 2; i++) {
+                bookings.set(0);
+                started[i] = both[i].send("tools/call", "book-and-confirm", book(), true);
+                String taskId = started[i].path("taskId").asString();
+                both[i].awaitStatus(taskId, "input_required");
+                ObjectNode update = task(taskId);
+                update.putObject("inputResponses").set(KEY, JSON.readTree(ACCEPT));
+                both[i].send("tasks/update", null, update, true);
+                done[i] = both[i].awaitEnd(taskId);
+            }
+
+            assertEquals(3_600_000L, started[0].path("ttlMs").asLong(), started[0].toString());
+            assertEquals(masked(started[1]), masked(started[0]));
+            assertEquals("completed", done[0].path("status").asString(), done[0].toString());
+            assertEquals(masked(done[1]), masked(done[0]));
+        } finally {
+            both[0].adapter.stop();
+            if (both[1] != null) {
+                both[1].adapter.stop();
+            }
+        }
+    }
+
+    /** The control adapter's durability under {@code local}, kept in the given file. */
+    private static String local(java.nio.file.Path path) {
+        return "    durability:\n      mode: local\n      retention: PT1H\n      store:\n"
+                + "        path: \"" + path.toString().replace(java.io.File.separatorChar, '/') + "\"\n";
+    }
+
     @Test
     void serverDiscoverShouldAdvertiseTasksOnlyWhenTheyCanBeServed() throws Exception {
         try (Servers durable = new Servers(capability(MEMORY));
