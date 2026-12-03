@@ -8,7 +8,8 @@ info:
   description: "Upstream MCP server of the consumed-mcp e2e feature."
 capability:
   aggregates:
-  - namespace: harbor
+  - display: "Harbor"
+    namespace: harbor
     flows:
       greet:
         description: "Greet a captain by name."
