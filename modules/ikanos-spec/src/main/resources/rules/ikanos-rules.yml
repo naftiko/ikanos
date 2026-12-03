@@ -1051,9 +1051,11 @@ rules:
       A body `$onlyIf` should name an input of each tool, REST operation or flow
       that calls the operation (its inputs, its `with` keys, or the inputs of the
       consumed operation): otherwise the object is never sent from that caller,
-      most likely a misspelled name. Dotted names (step outputs, bindings, caller
-      claims) and callers with `steps`, `ref` or `inputParameterSets` are not
-      checked.
+      most likely a misspelled name. A tool with no `call` calls the consumed
+      operation of its name, and the inputs of the `inputParameterSets` a
+      caller lists count, as the engine expands them. Dotted names (step
+      outputs, bindings, caller claims) and callers with `steps` or `ref` are
+      not checked.
     severity: warn
     recommended: true
     given: "$"
@@ -1061,6 +1063,25 @@ rules:
       function: body-markers
       functionOptions:
         check: unknown
+
+  ikanos-body-onlyif-claims-cache-public:
+    message: "{{error}}"
+    description: >
+      A body `$onlyIf` on a caller claim (`auth.claims.<name>`) makes the
+      content depend on the caller. An MCP resource whose results are
+      `cacheScope: public` (declared, or `auto` on an adapter that neither
+      authenticates nor identifies its callers) must not call such a consumed
+      adapter, directly, through its steps or through the aggregate flows they
+      call: a shared cache would hand one caller's content to another. The
+      engine refuses it when the capability loads. Declare `cacheScope:
+      private`.
+    severity: error
+    recommended: true
+    given: "$"
+    then:
+      function: body-markers
+      functionOptions:
+        check: cache
 
   # MCP Apps (SEP-1865) — interactive ui:// views linked from exposed MCP tools
 

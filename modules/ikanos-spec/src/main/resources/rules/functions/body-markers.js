@@ -19,12 +19,17 @@
  * - `unknown` (`ikanos-body-onlyif-unknown-input`): an `$onlyIf` that is not a
  *   dotted path names an input of such a caller; otherwise its object is never
  *   sent from it.
+ * - `cache` (`ikanos-body-onlyif-claims-cache-public`): an MCP resource whose
+ *   results are `cacheScope: public` does not call, directly or through
+ *   aggregate flows, a consumed adapter whose body has an `$onlyIf` on a caller
+ *   claim (`McpCallHandlersFactory.readsCallerClaims`, #998).
  *
  * As in the engine, only a caller with a `call` and no `steps` or `ref` is
- * checked: its inputs are its own, its `with` keys and the inputs of the
- * consumed adapter, resource and operation. A caller that takes inputs from
- * `inputParameterSets`, whose inputs are only known once the sets are
- * expanded, is left to the engine.
+ * checked, or an MCP tool with none of `call`, `steps`, `ref` or mock outputs,
+ * which calls the consumed operation of its name: its inputs are its own
+ * (with those of the `inputParameterSets` it lists, from the `definitions` of
+ * its adapter or aggregate, as the engine expands them), its `with` keys and
+ * the inputs of the consumed adapter, resource and operation.
  */
 export default function bodyMarkers(targetVal, opts) {
   if (!targetVal || typeof targetVal !== "object") {
@@ -35,6 +40,10 @@ export default function bodyMarkers(targetVal, opts) {
   const bodies = consumedBodies(targetVal);
   if (check === "ambiguous" || check === "unknown") {
     checkConditions(targetVal, bodies, check, results);
+    return results;
+  }
+  if (check === "cache") {
+    checkCache(targetVal, bodies, results);
     return results;
   }
   for (const body of bodies) {
@@ -226,7 +235,7 @@ function checkConditions(document, bodies, check, results) {
     return;
   }
   for (const caller of callers(document)) {
-    const call = callOf(caller.node);
+    const call = caller.call;
     const body = call && byOperation.get(call.operation);
     if (!body) {
       continue;
@@ -242,13 +251,13 @@ function checkConditions(document, bodies, check, results) {
         results.push({
           message: marker + ", but '" + head + "' matches more than one name ("
             + matches.join(", ") + "), since '-' is written '_': rename one of them",
-          path: [...caller.path, "call"],
+          path: caller.at,
         });
       } else if (check === "unknown" && !name.includes(".") && matches.length === 0) {
         results.push({
           message: marker + ", but '" + name + "' is not one of its inputs: that object is never"
             + " sent from it",
-          path: [...caller.path, "call"],
+          path: caller.at,
         });
       }
     }
@@ -271,9 +280,67 @@ function collectConditions(data, names) {
   }
 }
 
-/** The MCP tools, REST operations and aggregate flows that call an operation directly. */
+/**
+ * The MCP tools, REST operations and aggregate flows that call an operation
+ * directly, each with the operation (`call`), where to report (`at`) and its
+ * inputs, the inputs of the sets it lists included.
+ */
 function callers(document) {
   const found = [];
+  const add = (node, path, inputs, label, inferred) => {
+    const call = inferred !== null ? { operation: inferred, with: undefined } : callOf(node);
+    if (call !== null) {
+      found.push({ node, path, inputs, label, call,
+        at: inferred !== null ? path : [...path, "call"] });
+    }
+  };
+  for (const [server, path] of exposesOf(document)) {
+    if (!isObject(server)) {
+      continue;
+    }
+    const sets = setsOf(server);
+    if (server.type === "mcp" && isObject(server.tools)) {
+      for (const [name, tool] of Object.entries(server.tools)) {
+        const inferred = isObject(tool) && needsInferredCall(tool)
+          ? inferredCall(document, name) : null;
+        if (direct(tool) || inferred !== null) {
+          add(tool, [...path, "tools", name], inputsOf(tool, sets),
+            "MCP tool '" + name + "' in '" + server.namespace + "'", inferred);
+        }
+      }
+    } else if (server.type === "rest" && isObject(server.resources)) {
+      for (const [resourceName, resource] of Object.entries(server.resources)) {
+        if (!isObject(resource) || !isObject(resource.operations)) {
+          continue;
+        }
+        for (const [name, operation] of Object.entries(resource.operations)) {
+          if (direct(operation)) {
+            add(operation, [...path, "resources", resourceName, "operations", name],
+              [...names(server.inputParameters), ...inputsOf(resource, sets),
+                ...inputsOf(operation, sets)],
+              "REST operation '" + operation.method + " " + resource.path + "' in '"
+                + server.namespace + "'", null);
+          }
+        }
+      }
+    }
+  }
+  for (const [aggregate, path] of aggregatesOf(document)) {
+    if (!isObject(aggregate) || !isObject(aggregate.flows)) {
+      continue;
+    }
+    const sets = setsOf(aggregate);
+    for (const [name, flow] of Object.entries(aggregate.flows)) {
+      if (direct(flow)) {
+        add(flow, [...path, "flows", name], inputsOf(flow, sets),
+          "aggregate '" + aggregate.namespace + "' flow '" + name + "'", null);
+      }
+    }
+  }
+  return found;
+}
+
+function exposesOf(document) {
   const exposes = [];
   if (Array.isArray(document.exposes)) {
     document.exposes.forEach((server, index) => exposes.push([server, ["exposes", index]]));
@@ -282,60 +349,94 @@ function callers(document) {
     document.capability.exposes.forEach((server, index) =>
       exposes.push([server, ["capability", "exposes", index]]));
   }
-  for (const [server, path] of exposes) {
-    if (!isObject(server)) {
-      continue;
-    }
-    if (server.type === "mcp" && isObject(server.tools)) {
-      for (const [name, tool] of Object.entries(server.tools)) {
-        if (direct(tool) && !has(tool, "inputParameterSets")) {
-          found.push({ node: tool, path: [...path, "tools", name], inputs: names(tool.inputParameters),
-            label: "MCP tool '" + name + "' in '" + server.namespace + "'" });
-        }
-      }
-    } else if (server.type === "rest" && isObject(server.resources)) {
-      for (const [resourceName, resource] of Object.entries(server.resources)) {
-        if (!isObject(resource) || !isObject(resource.operations)
-            || has(resource, "inputParameterSets")) {
-          continue;
-        }
-        for (const [name, operation] of Object.entries(resource.operations)) {
-          if (direct(operation) && !has(operation, "inputParameterSets")) {
-            found.push({
-              node: operation,
-              path: [...path, "resources", resourceName, "operations", name],
-              inputs: [...names(server.inputParameters), ...names(resource.inputParameters),
-                ...names(operation.inputParameters)],
-              label: "REST operation '" + operation.method + " " + resource.path + "' in '"
-                + server.namespace + "'",
-            });
-          }
-        }
-      }
-    }
-  }
+  return exposes;
+}
+
+function aggregatesOf(document) {
   const aggregates = [];
   if (Array.isArray(document.aggregates)) {
     document.aggregates.forEach((aggregate, index) =>
       aggregates.push([aggregate, ["aggregates", index]]));
   }
-  if (isObject(document.capability) && isObject(document.capability.aggregates)) {
-    for (const [key, aggregate] of Object.entries(document.capability.aggregates)) {
+  const own = isObject(document.capability) ? document.capability.aggregates : undefined;
+  if (Array.isArray(own)) {
+    own.forEach((aggregate, index) =>
+      aggregates.push([aggregate, ["capability", "aggregates", index]]));
+  } else if (isObject(own)) {
+    for (const [key, aggregate] of Object.entries(own)) {
       aggregates.push([aggregate, ["capability", "aggregates", key]]);
     }
   }
-  for (const [aggregate, path] of aggregates) {
-    if (!isObject(aggregate) || !isObject(aggregate.flows)) {
-      continue;
-    }
-    for (const [name, flow] of Object.entries(aggregate.flows)) {
-      if (direct(flow) && !has(flow, "inputParameterSets")) {
-        found.push({ node: flow, path: [...path, "flows", name], inputs: names(flow.inputParameters),
-          label: "aggregate '" + aggregate.namespace + "' flow '" + name + "'" });
+  return aggregates;
+}
+
+/** The `inputParameterSets` of the `definitions` of an adapter or aggregate. */
+function setsOf(owner) {
+  return isObject(owner.definitions) && isObject(owner.definitions.inputParameterSets)
+    ? owner.definitions.inputParameterSets : {};
+}
+
+/**
+ * The input names of a unit as the engine expands them (`DefinitionsExpander`):
+ * those of the sets it lists, then its own. An unknown set adds nothing;
+ * `ikanos-definitions-references` reports it.
+ */
+function inputsOf(unit, sets) {
+  const inputs = [];
+  if (isObject(unit) && Array.isArray(unit.inputParameterSets)) {
+    for (const setName of unit.inputParameterSets) {
+      if (typeof setName === "string" && has(sets, setName)) {
+        inputs.push(...names(sets[setName]));
       }
     }
   }
-  return found;
+  return [...inputs, ...names(isObject(unit) ? unit.inputParameters : undefined)];
+}
+
+/**
+ * Whether an MCP tool calls the consumed operation of its name, as
+ * `mcp-tool-inferred-call.js` and the engine (`InferredToolCallResolver`) read
+ * it: none of `call`, `steps`, `ref` or mock outputs (a map, or a list of
+ * static values only).
+ */
+function needsInferredCall(tool) {
+  if (tool.call !== undefined || tool.steps !== undefined || tool.ref !== undefined) {
+    return false;
+  }
+  const outputs = tool.outputParameters;
+  if (Array.isArray(outputs)) {
+    return !(outputs.length > 0 && outputs.every((o) => isObject(o)
+      && o.value !== undefined && o.mapping === undefined));
+  }
+  return !(isObject(outputs) && Object.keys(outputs).length > 0);
+}
+
+/**
+ * The consumed operation an MCP tool without `call` calls: `namespace.name`
+ * when exactly one consumed adapter has an operation (or an MCP tool) of that
+ * name, or null (`ikanos-mcp-tool-inferred-call` reports the others).
+ */
+function inferredCall(document, name) {
+  const namespaces = [];
+  const consumes = [...(Array.isArray(document.consumes) ? document.consumes : []),
+    ...(isObject(document.capability) && Array.isArray(document.capability.consumes)
+      ? document.capability.consumes : [])];
+  for (const adapter of consumes) {
+    if (!isObject(adapter) || typeof adapter.namespace !== "string") {
+      continue;
+    }
+    let found = false;
+    if (adapter.type === "mcp") {
+      found = entriesOf(adapter.tools).some(([toolName]) => toolName === name);
+    } else {
+      found = entriesOf(adapter.resources).some(([, resource]) => isObject(resource)
+        && entriesOf(resource.operations).some(([operation]) => operation === name));
+    }
+    if (found) {
+      namespaces.push(adapter.namespace);
+    }
+  }
+  return namespaces.length === 1 ? namespaces[0] + "." + name : null;
 }
 
 /** Whether a unit calls an operation itself: a `call`, no `steps` and no `ref`. */
@@ -354,6 +455,123 @@ function callOf(unit) {
     return { operation: unit.call.operation, with: unit.call.with };
   }
   return null;
+}
+
+// ── cache ──────────────────────────────────────────────────────────────────────
+
+/**
+ * The MCP resources whose results are `cacheScope: public` (declared on the
+ * resource, else on the adapter; `auto` is public unless the adapter
+ * authenticates or identifies its callers) and that reach a consumed adapter
+ * whose body has an `$onlyIf` on a caller claim: their content depends on the
+ * caller, so the engine refuses them when the capability loads.
+ */
+function checkCache(document, bodies, results) {
+  const claimed = new Set();
+  for (const body of bodies) {
+    const conditions = new Set();
+    collectConditions(body.body.data, conditions);
+    if ([...conditions].some((name) => CLAIM.test(name))) {
+      claimed.add(headOf(body.operation));
+    }
+  }
+  if (claimed.size === 0) {
+    return;
+  }
+  const flows = new Map();
+  for (const [aggregate] of aggregatesOf(document)) {
+    if (isObject(aggregate) && typeof aggregate.namespace === "string") {
+      for (const [name, flow] of entriesOf(aggregate.flows)) {
+        flows.set(aggregate.namespace + "." + name, flow);
+      }
+    }
+  }
+  for (const [server, path] of exposesOf(document)) {
+    if (!isObject(server) || server.type !== "mcp") {
+      continue;
+    }
+    for (const [name, resource] of entriesOf(server.resources)) {
+      if (!isObject(resource) || !isPublic(server, resource)) {
+        continue;
+      }
+      const namespace = reached(resource, flows).find((candidate) => claimed.has(candidate));
+      if (namespace !== undefined) {
+        const at = [...path, "resources", Array.isArray(server.resources)
+          ? server.resources.indexOf(resource) : name];
+        results.push({
+          message: "MCP resource '" + name + "' is cacheScope public, but it calls '" + namespace
+            + "', whose body has an " + ONLY_IF + " on a caller claim (auth.claims...), so its"
+            + " content depends on the caller. Declare cacheScope private",
+          path: has(resource, "cacheScope") ? [...at, "cacheScope"] : at,
+        });
+      }
+    }
+  }
+}
+
+/** Whether the results of an MCP resource are `cacheScope: public`, as `CacheHints` decides. */
+function isPublic(server, resource) {
+  let declared = "private";
+  if (resource.cacheScope !== undefined) {
+    declared = resource.cacheScope;
+  } else if (server.cacheScope !== undefined) {
+    declared = server.cacheScope;
+  }
+  if (declared !== "auto") {
+    return declared === "public";
+  }
+  const trust = isObject(server.trust) ? server.trust.mode : undefined;
+  return server.authentication === undefined && (trust === undefined || trust === "none");
+}
+
+/**
+ * The consumed namespaces a unit calls, through its `call` and the calls of its
+ * steps, and through the aggregate flows those reach, each flow read once.
+ */
+function reached(unit, flows) {
+  const namespaces = [];
+  const pending = callTargets(unit);
+  const visited = new Set();
+  while (pending.length > 0) {
+    const target = pending.shift();
+    if (visited.has(target)) {
+      continue;
+    }
+    visited.add(target);
+    if (flows.has(target)) {
+      pending.push(...callTargets(flows.get(target)));
+    } else {
+      namespaces.push(headOf(target));
+    }
+  }
+  return namespaces;
+}
+
+/** The operations or flows a unit's `call` and its steps' calls name. */
+function callTargets(unit) {
+  const targets = [];
+  if (!isObject(unit)) {
+    return targets;
+  }
+  const call = callOf(unit);
+  if (call !== null) {
+    targets.push(call.operation);
+  }
+  for (const [, step] of entriesOf(unit.steps)) {
+    if (isObject(step) && typeof step.call === "string") {
+      targets.push(step.call);
+    }
+  }
+  return targets;
+}
+
+/** `[name, value]` entries of a map, or of a list of items named by `name`. */
+function entriesOf(collection) {
+  if (Array.isArray(collection)) {
+    return collection.map((value, index) => [
+      isObject(value) && typeof value.name === "string" ? value.name : String(index), value]);
+  }
+  return isObject(collection) ? Object.entries(collection) : [];
 }
 
 /**
