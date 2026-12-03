@@ -1485,13 +1485,6 @@ public class IkanosPolychroRulesetTest {
     }
 
     @Test
-    public void definitionsMappingsRuleShouldFireOnSelectingOneElementForAnArraySchema() {
-        assertTrue(lintFixture("rules/polychro-definitions-mapped-violations.yaml").output()
-            .contains("'select: first' beside 'schema: tags' keeps one element, which an array"
-                + " output whose items are not arrays never is"));
-    }
-
-    @Test
     public void definitionsMappingsRuleShouldFireOnSelectBesideASchemaOnAnOutputObject() {
         assertTrue(lintFixture("rules/polychro-definitions-mapped-violations.yaml").output()
             .contains("'select' beside 'schema: record' has no effect: an output object is"

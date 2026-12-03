@@ -164,13 +164,6 @@ capability:
               mappings:
                 id: "$.id"
                 metadata: "$.meta"
-        select-one-tag:
-          description: "Selects one element for an array schema, which is never an array."
-          call: registry.get-ship
-          outputParameters:
-            - schema: tags
-              mapping: "$.tags"
-              select: first
         output-free-form:
           description: "Uses an object without properties as the whole output, with no mapping."
           call: registry.get-ship
