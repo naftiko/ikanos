@@ -85,7 +85,13 @@ public class CapabilityRuntime {
         try {
             capability.start();
             logger.info("Capability started successfully.");
+            // A stdio client that closes its end is done: exit, as MCP asks of a stdio server
+            capability.stdioEnded().thenRun(() -> {
+                logger.info("MCP stdio input closed; stopping.");
+                shutdownLatch.countDown();
+            });
             shutdownLatch.await();
+            stopOnce(capability, stopped);
         } catch (InterruptedException e) {
             Thread.currentThread().interrupt();
             stopOnce(capability, stopped);

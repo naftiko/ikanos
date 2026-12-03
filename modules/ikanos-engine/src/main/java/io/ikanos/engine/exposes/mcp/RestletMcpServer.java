@@ -307,14 +307,18 @@ final class RestletMcpServer {
      * @return the started connector, to stop before the adapter
      */
     static org.restlet.Server serveStdio(McpServerAdapter adapter, java.io.InputStream input,
-            java.io.OutputStream output) throws Exception {
+            java.io.OutputStream output, Runnable ended) throws Exception {
         registerStdioConnector();
+        // Restlet stops the stream when the connector ends: at the end of the input, once the
+        // requests in flight are answered, or when it is stopped
         org.restlet.util.StreamTransport stream = new org.restlet.util.StreamTransport(input,
                 output, () -> {
                     try {
                         input.close();
                     } catch (java.io.IOException e) {
                         // best effort: the read is released or the stop reports it
+                    } finally {
+                        ended.run();
                     }
                 });
         Context context = new Context();

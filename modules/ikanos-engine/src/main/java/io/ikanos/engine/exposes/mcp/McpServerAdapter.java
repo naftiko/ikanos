@@ -111,6 +111,10 @@ public class McpServerAdapter extends ServerAdapter {
     /** The Restlet server of the stdio connector, set when {@link #SERVER_PROPERTY} selects it. */
     private final AtomicReference<org.restlet.Server> stdioServer = new AtomicReference<>();
 
+    /** Completed when the stdio transport has ended: its input closed, its requests answered. */
+    private final java.util.concurrent.CompletableFuture<Void> stdioEnded =
+            new java.util.concurrent.CompletableFuture<>();
+
     /** The dispatcher of the stdio transport, which starts its handler on the streams then. */
     private final AtomicReference<ProtocolDispatcher> stdioDispatcher = new AtomicReference<>();
 
@@ -466,7 +470,7 @@ public class McpServerAdapter extends ServerAdapter {
      * Makes the stdio transport read and write these streams rather than stdin and stdout, for
      * the tests. Call it before {@link #start()}.
      */
-    void useStdioStreams(java.io.InputStream input, java.io.OutputStream output) {
+    public void useStdioStreams(java.io.InputStream input, java.io.OutputStream output) {
         stdioStreams.set(new Streams(input, output));
     }
 
@@ -793,13 +797,22 @@ public class McpServerAdapter extends ServerAdapter {
                 server.start();
                 stdioServer.set(RestletMcpServer.serveStdio(server,
                         streams != null ? streams.input() : System.in,
-                        streams != null ? streams.output() : System.out));
+                        streams != null ? streams.output() : System.out,
+                        () -> stdioEnded.complete(null)));
             } else {
                 if (streams != null) {
                     stdioHandler.set(new StdioJsonRpcHandler(stdioDispatcher.get(),
                             streams.input(), streams.output()));
                 }
-                Thread thread = new Thread(stdioHandler.get(), "mcp-stdio");
+                StdioJsonRpcHandler handler = stdioHandler.get();
+                Thread thread = new Thread(() -> {
+                    try {
+                        handler.run();
+                    } finally {
+                        // It answers one line at a time: its input ended, all are answered
+                        stdioEnded.complete(null);
+                    }
+                }, "mcp-stdio");
                 thread.setDaemon(true);
                 thread.start();
                 stdioThread.set(thread);
@@ -860,7 +873,12 @@ public class McpServerAdapter extends ServerAdapter {
             org.restlet.Server connector = stdioServer.getAndSet(null);
             if (connector != null) {
                 try {
-                    connector.stop();
+                    // A read of the real stdin may not be released by closing it, and Restlet
+                    // then joins its reader for 30 s: wait no longer than the default handler did
+                    stopWithin(() -> {
+                        connector.stop();
+                        return null;
+                    }, java.time.Duration.ofSeconds(5), "MCP stdio connector");
                 } catch (Exception e) {
                     // A read of the real stdin may not be released by closing it: the connector
                     // reports it after its timeout, and the adapter stops all the same
@@ -897,6 +915,16 @@ public class McpServerAdapter extends ServerAdapter {
             Context.getCurrentLogger().log(Level.INFO, "MCP Server stopped on "
                     + getMcpServerSpec().getAddress() + ":" + getMcpServerSpec().getPort());
         }
+    }
+
+    /**
+     * Completed when the stdio transport has ended, its input closed and the requests it read
+     * answered: MCP 2026-07-28 asks a stdio server to exit promptly then. Never completed on HTTP.
+     *
+     * @return the end of the stdio transport
+     */
+    public java.util.concurrent.CompletableFuture<Void> stdioEnded() {
+        return stdioEnded;
     }
 
     /**
