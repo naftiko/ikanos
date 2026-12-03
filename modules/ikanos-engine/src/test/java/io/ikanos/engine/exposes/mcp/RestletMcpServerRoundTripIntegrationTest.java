@@ -49,6 +49,8 @@ class RestletMcpServerRoundTripIntegrationTest {
             "{\"action\":\"accept\",\"content\":{\"confirmed\":true}}";
     private static final String READ = "shipyard://departures/note";
     private static final HttpClient CLIENT = HttpClient.newHttpClient();
+    /** The field a test adds to an error: the HTTP status it came with. */
+    private static final String HTTP_STATUS = "httpStatus";
 
     private static final String CAPABILITY = """
             ikanos: "%s"
@@ -240,6 +242,8 @@ class RestletMcpServerRoundTripIntegrationTest {
             JsonNode onDefault = servers.standard.call(arguments("VOY-1"), null, null, false);
 
             assertEquals(-32021, onRestlet.path("code").asInt(), onRestlet.toString());
+            // MCP 2026-07-28: a -32021 MUST be answered with 400 over HTTP
+            assertEquals(400, onRestlet.path(HTTP_STATUS).asInt(), onRestlet.toString());
             assertEquals(onDefault, onRestlet);
             assertEquals(servers.standard.read(null, null, false),
                     servers.restlet.read(null, null, false));
@@ -269,9 +273,13 @@ class RestletMcpServerRoundTripIntegrationTest {
         }
     }
 
-    /** The error of a state the server does not accept: invalid params, naming the state. */
+    /**
+     * The error of a state the server does not accept: invalid params, naming the state, with
+     * 400, as the default server answers -32602.
+     */
     private static void assertInvalidState(JsonNode error) {
         assertEquals(-32602, error.path("code").asInt(), error.toString());
+        assertEquals(400, error.path(HTTP_STATUS).asInt(), error.toString());
         assertTrue(error.path("message").asString().contains("requestState"), error.toString());
     }
 
@@ -334,6 +342,27 @@ class RestletMcpServerRoundTripIntegrationTest {
         // each server seals its own form: neither opens the other's
         assertInvalidState(replicaOpens(yaml, true, standardPort, fromDefault));
         assertInvalidState(replicaOpens(yaml, false, port, fromRestlet));
+    }
+
+    /**
+     * A replica whose capability changed, with the same sealing key, must not resume an old
+     * round: on the Restlet server the SDK's outer codec opens the state, and only Ikanos's inner
+     * seal checks the capability digest.
+     */
+    @Test
+    void aStateShouldNotBeOpenedByAReplicaWhoseCapabilityChanged() throws Exception {
+        String yaml = capability(KEYED);
+        String state;
+        int port;
+        try (Servers first = new Servers(yaml)) {
+            port = first.restlet.port;
+            state = first.restlet.call(arguments("VOY-1"), null, null, true)
+                    .path("requestState").asString();
+        }
+        String changed = yaml.replace("message: Confirm the departure?",
+                "message: Confirm the departure now?");
+
+        assertInvalidState(replicaOpens(changed, true, port, state));
     }
 
     /** What a replica started on the port answers when it is given the state to continue. */
@@ -477,10 +506,13 @@ class RestletMcpServerRoundTripIntegrationTest {
                     .header("Mcp-Name", name)
                     .POST(HttpRequest.BodyPublishers.ofString(JSON.writeValueAsString(request)))
                     .build();
-            JsonNode response = JSON.readTree(
-                    CLIENT.send(http, HttpResponse.BodyHandlers.ofString()).body());
+            HttpResponse<String> reply = CLIENT.send(http, HttpResponse.BodyHandlers.ofString());
+            JsonNode response = JSON.readTree(reply.body());
             if (response.has("error")) {
-                return response.path("error");
+                // The HTTP status goes with the error, so the comparisons of two servers cover it
+                ObjectNode error = (ObjectNode) response.path("error");
+                error.put(HTTP_STATUS, reply.statusCode());
+                return error;
             }
             ObjectNode result = (ObjectNode) response.path("result");
             result.remove("_meta");
