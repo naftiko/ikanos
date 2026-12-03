@@ -68,6 +68,9 @@ class McpOAuth2IntegrationTest {
     private static final ObjectMapper YAML_MAPPER = IkanosMappers.lenientYaml();
     private static final ObjectMapper JSON = IkanosMappers.lenientJson();
 
+    /** Whether this test's adapters run on the Restlet MCP server (#838). */
+    private boolean onRestlet;
+
     private static RSAKey rsaJWK;
     private static int mockAsPort;
     private static Server mockAsServer;
@@ -566,6 +569,99 @@ class McpOAuth2IntegrationTest {
             }
             assertTrue(upstream.requests().isEmpty(),
                     "#998: no empty identity may reach the upstream");
+        }
+    }
+
+    @Test
+    void restletServerShouldRefuseCallBeforeUpstreamWithInsufficientScope() throws Exception {
+        onRestlet = true;
+        try (RecordingUpstream upstream = new RecordingUpstream()) {
+            McpServerAdapter adapter = startOAuth2ServerWithAuthorization(upstream);
+            try {
+                HttpResponse<String> response = sendOnRestlet(adapter, tokenWithClaims(adapter,
+                        new JWTClaimsSet.Builder().claim("scope", "tools:read")
+                                .claim("roles", List.of("editor"))), "{}");
+
+                assertEquals(403, response.statusCode(), response.body());
+                String wwwAuth = response.headers().firstValue("WWW-Authenticate").orElse("");
+                assertTrue(wwwAuth.contains("error=\"insufficient_scope\""), wwwAuth);
+                assertTrue(wwwAuth.contains("tools:execute"), wwwAuth);
+            } finally {
+                adapter.stop();
+            }
+            assertTrue(upstream.requests().isEmpty(), "A refused call must not reach the upstream");
+        }
+    }
+
+    @Test
+    void restletServerShouldSendTheValidatedSubjectToTheConsumedApi() throws Exception {
+        onRestlet = true;
+        try (RecordingUpstream upstream = new RecordingUpstream()) {
+            McpServerAdapter adapter = startOAuth2ServerWithCallerIdentity(upstream);
+            try {
+                HttpResponse<String> response = sendOnRestlet(adapter,
+                        tokenFor(adapter, new JWTClaimsSet.Builder().subject("alice")), "{}");
+
+                assertEquals(200, response.statusCode(), response.body());
+                assertTrue(response.body().contains("shipped"), response.body());
+            } finally {
+                adapter.stop();
+            }
+            assertEquals(1, upstream.requests().size());
+            assertEquals("alice", upstream.requests().get(0).get("X-User-Id"));
+        }
+    }
+
+    @Test
+    void restletServerShouldRefuseANotificationOfATokenWithoutTheAdapterScope() throws Exception {
+        onRestlet = true;
+        try (RecordingUpstream upstream = new RecordingUpstream()) {
+            McpServerAdapter adapter = startOAuth2ServerWithAuthorization(upstream);
+            try (HttpClient client = HttpClient.newHttpClient()) {
+                String body = "{\"jsonrpc\":\"2.0\",\"method\":\"notifications/cancelled\","
+                        + "\"params\":{\"requestId\":7,"
+                        + "\"_meta\":{\"io.modelcontextprotocol/protocolVersion\":\""
+                        + ProtocolDispatcher.MCP_PROTOCOL_VERSION + "\"}}}";
+                HttpResponse<String> response = client.send(
+                        HttpRequest.newBuilder(URI.create(baseUrlFor(adapter)))
+                                .POST(HttpRequest.BodyPublishers.ofString(body))
+                                .header("Content-Type", "application/json")
+                                .header("Accept", "application/json, text/event-stream")
+                                .header("MCP-Protocol-Version",
+                                        ProtocolDispatcher.MCP_PROTOCOL_VERSION)
+                                .header("Mcp-Method", "notifications/cancelled")
+                                .header("Authorization", "Bearer " + tokenWithClaims(adapter,
+                                        new JWTClaimsSet.Builder().claim("scope", "other")))
+                                .build(), HttpResponse.BodyHandlers.ofString());
+
+                // As on the default server: the adapter's tools:read is required on every message
+                assertEquals(403, response.statusCode(), response.body());
+                assertTrue(response.headers().firstValue("WWW-Authenticate").orElse("")
+                        .contains("insufficient_scope"));
+            } finally {
+                adapter.stop();
+            }
+        }
+    }
+
+    /** An {@code order-status} call as a 2026-07-28 client sends it to the Restlet server. */
+    private static HttpResponse<String> sendOnRestlet(McpServerAdapter adapter, String token,
+            String arguments) throws Exception {
+        String body = "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/call\","
+                + "\"params\":{\"name\":\"order-status\",\"arguments\":" + arguments + ","
+                + "\"_meta\":{\"io.modelcontextprotocol/protocolVersion\":\""
+                + ProtocolDispatcher.MCP_PROTOCOL_VERSION + "\","
+                + "\"io.modelcontextprotocol/clientCapabilities\":{}}}}";
+        try (HttpClient client = HttpClient.newHttpClient()) {
+            return client.send(HttpRequest.newBuilder(URI.create(baseUrlFor(adapter)))
+                    .POST(HttpRequest.BodyPublishers.ofString(body))
+                    .header("Content-Type", "application/json")
+                    .header("Accept", "application/json, text/event-stream")
+                    .header("MCP-Protocol-Version", ProtocolDispatcher.MCP_PROTOCOL_VERSION)
+                    .header("Mcp-Method", "tools/call")
+                    .header("Mcp-Name", "order-status")
+                    .header("Authorization", "Bearer " + token)
+                    .build(), HttpResponse.BodyHandlers.ofString());
         }
     }
 
@@ -1138,8 +1234,8 @@ class McpOAuth2IntegrationTest {
 
     private McpServerAdapter startAdapter(String yaml) throws Exception {
         IkanosSpec spec = YAML_MAPPER.readValue(yaml, IkanosSpec.class);
-        Capability capability = new Capability(spec);
-        McpServerAdapter adapter = (McpServerAdapter) capability.getServerAdapters().get(0);
+        McpServerAdapter adapter = onRestlet ? RestletMcpServerIntegrationTest.build(spec, true)
+                : (McpServerAdapter) new Capability(spec).getServerAdapters().get(0);
         adapter.start();
         return adapter;
     }

@@ -87,6 +87,20 @@ public class McpServerAdapter extends ServerAdapter {
     static final java.time.Duration DRAIN_TIMEOUT = java.time.Duration.ofSeconds(30);
 
     /**
+     * The system property that selects the MCP Streamable HTTP server: {@value #RESTLET_SERVER}
+     * runs it on Restlet's {@code org.restlet.ext.mcp} ({@link RestletMcpServer}, experimental and
+     * partial, #838); any other value, or none, the default server.
+     */
+    public static final String SERVER_PROPERTY = "ikanos.mcp.server";
+
+    /** The {@link #SERVER_PROPERTY} value that selects the Restlet MCP server. */
+    public static final String RESTLET_SERVER = "restlet";
+
+    /** Restlet's MCP adapter, set when {@link #SERVER_PROPERTY} selects it over HTTP. */
+    private final AtomicReference<org.restlet.ext.mcp.McpServerAdapter> restletServer =
+            new AtomicReference<>();
+
+    /**
      * Stdio handler and thread — only initialized for stdio transport. Held in
      * {@link AtomicReference} so {@code start()} and {@code stop()} can publish/observe them
      * safely (see SonarQube {@code java:S3077}).
@@ -265,9 +279,18 @@ public class McpServerAdapter extends ServerAdapter {
         Context context = new Context();
         context.getAttributes().put("dispatcher", dispatcher);
 
-        Router router = new Router(context);
-        router.attachDefault(McpServerResource.class);
-        Restlet endpoint = limitRequestsInProgress(router);
+        Restlet mcp;
+        if (RESTLET_SERVER.equals(System.getProperty(SERVER_PROPERTY))) {
+            org.restlet.ext.mcp.McpServerAdapter server =
+                    RestletMcpServer.create(this, dispatcher, context);
+            this.restletServer.set(server);
+            mcp = server;
+        } else {
+            Router router = new Router(context);
+            router.attachDefault(McpServerResource.class);
+            mcp = router;
+        }
+        Restlet endpoint = limitRequestsInProgress(mcp);
 
         // Server card (SEP-2127): public by default, so it is routed ahead of the trusted peer
         // check and the authentication chain. With card.authenticated, only its CORS preflight
@@ -707,6 +730,12 @@ public class McpServerAdapter extends ServerAdapter {
         return toolLabels;
     }
 
+    /** @return whether Restlet's MCP server, when this adapter runs on it, is started */
+    boolean isRestletServerStarted() {
+        org.restlet.ext.mcp.McpServerAdapter server = restletServer.get();
+        return server != null && server.isStarted();
+    }
+
     @Override
     public void start() throws Exception {
         if (fileUploads != null) {
@@ -733,7 +762,25 @@ public class McpServerAdapter extends ServerAdapter {
             Context.getCurrentLogger().log(Level.INFO, "MCP Server started on stdio"
                     + " (namespace: " + getMcpServerSpec().getNamespace() + ")");
         } else {
-            super.start();
+            org.restlet.ext.mcp.McpServerAdapter server = restletServer.get();
+            if (server != null) {
+                // Started here too: on a shared listener super.start() leaves the chain alone.
+                server.start();
+            }
+            try {
+                super.start();
+            } catch (Exception | Error e) {
+                // Don't leave Restlet's adapter started, with its executors, when the listener
+                // can't start (e.g. its port is bound).
+                if (server != null) {
+                    try {
+                        server.stop();
+                    } catch (Exception stopFailure) {
+                        e.addSuppressed(stopFailure);
+                    }
+                }
+                throw e;
+            }
             System.out.println("MCP Server started on " + getMcpServerSpec().getAddress() + ":"
                     + getMcpServerSpec().getPort() + " (namespace: "
                     + getMcpServerSpec().getNamespace() + ")");
@@ -773,7 +820,14 @@ public class McpServerAdapter extends ServerAdapter {
                 Context.getCurrentLogger().log(Level.INFO, "MCP Server stopped on stdio");
             }
         } else {
-            super.stop();
+            org.restlet.ext.mcp.McpServerAdapter server = restletServer.get();
+            try {
+                super.stop();
+            } finally {
+                if (server != null) {
+                    server.stop();
+                }
+            }
             Context.getCurrentLogger().log(Level.INFO, "MCP Server stopped on "
                     + getMcpServerSpec().getAddress() + ":" + getMcpServerSpec().getPort());
         }
