@@ -298,6 +298,121 @@ class RestletMcpServerIntegrationTest {
         }
     }
 
+    /**
+     * A {@code subscriptions/listen} asking for resource updates gets an acknowledgment without
+     * {@code resourceSubscriptions}: Ikanos never sends {@code notifications/resources/updated},
+     * so it must not agree to send them.
+     */
+    @Test
+    void subscriptionsListenShouldNotAcknowledgeResourceSubscriptions() throws Exception {
+        McpServerAdapter onRestlet = start(RESOURCES, true);
+        try {
+            ObjectNode notifications = JSON.createObjectNode();
+            notifications.putArray("resourceSubscriptions")
+                    .add("data://databases/pre-release/schema");
+
+            JsonNode honoured = acknowledged(onRestlet, notifications).path("params")
+                    .path("notifications");
+
+            assertFalse(honoured.has("resourceSubscriptions"), "honoured: " + honoured);
+        } finally {
+            onRestlet.stop();
+        }
+    }
+
+    /** Both servers advertise the same capabilities for the same capability. */
+    @Test
+    void serverDiscoverShouldAdvertiseTheCapabilitiesOfTheDefaultServer() throws Exception {
+        McpServerAdapter onRestlet = start(RESOURCES, true);
+        McpServerAdapter onDefault = start(RESOURCES, false);
+        try {
+            JsonNode capabilities = result(onRestlet, "server/discover",
+                    JSON.createObjectNode(), null).path("capabilities");
+
+            assertEquals(result(onDefault, "server/discover", JSON.createObjectNode(), null)
+                    .path("capabilities"), capabilities);
+        } finally {
+            onRestlet.stop();
+            onDefault.stop();
+        }
+    }
+
+    /**
+     * Two resources with the same URI, or the same template, start on this server as on the
+     * default one, which serves the first declared: Restlet refuses a duplicate at start.
+     */
+    @Test
+    void startShouldKeepTheFirstOfTwoResourcesWithTheSameUri() throws Exception {
+        String yaml = Files.readString(Path.of(RESOURCES)).replace("    prompts:\n", """
+                      schema-copy:
+                        display: Schema Copy
+                        uri: data://databases/pre-release/schema
+                        description: The same URI under another name
+                        mimeType: text/plain
+                        call: mock-api.query-db
+                        with:
+                          datasource_id: test-db-id-123
+                      profile-copy:
+                        display: Profile Copy
+                        uri: data://users/{userId}/profile
+                        description: The same template under another name
+                        mimeType: text/plain
+                        call: mock-api.query-db
+                        with:
+                          datasource_id: '{{userId}}'
+                    prompts:
+                """);
+        McpServerAdapter onRestlet = startText(yaml, true);
+        McpServerAdapter onDefault = startText(yaml, false);
+        try {
+            JsonNode templates = result(onRestlet, "resources/templates/list",
+                    JSON.createObjectNode(), null).path("resourceTemplates");
+            JsonNode resources = result(onRestlet, "resources/list", JSON.createObjectNode(),
+                    null).path("resources");
+
+            assertEquals(1, templates.size(), "templates: " + templates);
+            assertEquals("User profile by ID", templates.get(0).path("description").asString());
+            assertEquals(1, resources.size(), "resources: " + resources);
+            assertEquals("application/json", resources.get(0).path("mimeType").asString());
+        } finally {
+            onRestlet.stop();
+            onDefault.stop();
+        }
+    }
+
+    /** The acknowledgment that opens a {@code subscriptions/listen} stream. */
+    private static JsonNode acknowledged(McpServerAdapter adapter, ObjectNode notifications)
+            throws Exception {
+        ObjectNode params = JSON.createObjectNode();
+        params.set("notifications", notifications);
+        ObjectNode meta = params.putObject("_meta");
+        meta.put("io.modelcontextprotocol/protocolVersion", VERSION);
+        meta.putObject("io.modelcontextprotocol/clientCapabilities");
+        ObjectNode request = JSON.createObjectNode().put("jsonrpc", "2.0").put("id", 1)
+                .put("method", "subscriptions/listen");
+        request.set("params", params);
+        HttpRequest http = HttpRequest
+                .newBuilder(URI.create("http://127.0.0.1:"
+                        + adapter.getMcpServerSpec().getPort() + "/"))
+                .header("Content-Type", "application/json")
+                .header("Accept", "application/json, text/event-stream")
+                .header("MCP-Protocol-Version", VERSION)
+                .header("Mcp-Method", "subscriptions/listen")
+                .timeout(java.time.Duration.ofSeconds(30))
+                .POST(HttpRequest.BodyPublishers.ofString(JSON.writeValueAsString(request)))
+                .build();
+        HttpResponse<java.util.stream.Stream<String>> response =
+                client.send(http, HttpResponse.BodyHandlers.ofLines());
+        try (java.util.stream.Stream<String> lines = response.body()) {
+            return lines.filter(line -> line.startsWith("data:"))
+                    .map(line -> JSON.readTree(line.substring("data:".length()).trim()))
+                    .filter(message -> "notifications/subscriptions/acknowledged"
+                            .equals(message.path("method").asString()))
+                    .findFirst()
+                    .orElseThrow(() -> new AssertionError("no acknowledgment"));
+        }
+    }
+
     @Test
     void resourcesListShouldMatchTheDefaultServer() throws Exception {
         assertListingsMatch(RESOURCES, "resources/list");
