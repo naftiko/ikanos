@@ -4,8 +4,8 @@ ikanos: "1.0.0-beta11"
 # adapter sends a bearer token over a plaintext http:// endpoint to a remote host,
 # which is neither a loopback address nor reached through a tunnel: the token
 # needs an https:// endpoint. run.sh checks that `ikanos serve` exits with the
-# refusal. scripts/lint-capabilities.sh skips this file, since the
-# ikanos-grpc-credential-plaintext rule reports the same refusal.
+# refusal. scripts/lint-capabilities.sh still lints this file, and reports the
+# ikanos-grpc-credential-plaintext rule, which flags the same refusal, as allowed.
 capability:
   binds:
   - namespace: "orders-env"

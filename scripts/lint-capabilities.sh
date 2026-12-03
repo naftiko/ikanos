@@ -34,13 +34,18 @@ INCLUDE='^(modules/(ikanos-docs/tutorial|ikanos-spec/src/main/resources/schemas|
 # - yaml-aliases/: YAML aliases, which Ikanos rejects on purpose (#923)
 # - ikanos-spec/src/test/resources/rules/: ruleset test fixtures, some must fail
 #   (checked by IkanosPolychroRulesetTest instead)
-# - consumed-grpc-plaintext-credential/: an e2e capability the engine must refuse at
-#   startup, which the ikanos-grpc-credential-plaintext rule reports on purpose
-EXCLUDE='(secrets|sample-users|/openapi/|/imports/|/capability-spurious-name\.yml$|/yaml-aliases/|^modules/ikanos-spec/src/test/resources/rules/|^\.github/e2e/resources/features/consumed-grpc-plaintext-credential/)'
+EXCLUDE='(secrets|sample-users|/openapi/|/imports/|/capability-spurious-name\.yml$|/yaml-aliases/|^modules/ikanos-spec/src/test/resources/rules/)'
 # Rules let through for the e2e capabilities, which are still linted against the schema and
 # every other rule. They are reported as ALLOWED and never fail the lint:
 # - ikanos-oauth2-https-authserver: the e2e Keycloak serves plain HTTP in CI, on purpose.
 E2E_ALLOWED_RULES='["ikanos-oauth2-https-authserver"]'
+# Rules let through for one e2e directory only, on top of E2E_ALLOWED_RULES. Its files are
+# still linted against the schema and every other rule:
+# - consumed-grpc-plaintext-credential/: the engine must refuse this capability at startup,
+#   which ikanos-grpc-credential-plaintext reports on purpose.
+E2E_FILE_ALLOWED_RULES='{
+  ".github/e2e/resources/features/consumed-grpc-plaintext-credential/": ["ikanos-grpc-credential-plaintext"]
+}'
 
 if ! TRACKED=$(git ls-files); then
   echo "Could not list the repository files with git." >&2
@@ -97,8 +102,11 @@ for f in $FILES; do
   fi
   allowed='[]'
   if [[ "$f" == .github/e2e/* ]]; then
-    allowed=$(jq --argjson rules "$E2E_ALLOWED_RULES" '[.[] | select(.code | IN($rules[]))]' <<<"$out")
-    out=$(jq --argjson rules "$E2E_ALLOWED_RULES" '[.[] | select(.code | IN($rules[]) | not)]' <<<"$out")
+    rules=$(jq -n --arg f "$f" --argjson common "$E2E_ALLOWED_RULES" \
+      --argjson per "$E2E_FILE_ALLOWED_RULES" \
+      '$common + [$per | to_entries[] | select(.key as $dir | $f | startswith($dir)) | .value[]]')
+    allowed=$(jq --argjson rules "$rules" '[.[] | select(.code | IN($rules[]))]' <<<"$out")
+    out=$(jq --argjson rules "$rules" '[.[] | select(.code | IN($rules[]) | not)]' <<<"$out")
   fi
   e=$(jq '[.[] | select(.severity == "error")] | length' <<<"$out")
   w=$(jq '[.[] | select(.severity != "error")] | length' <<<"$out")
