@@ -45,7 +45,7 @@ public class McpClientSpec extends ClientSpec {
     /** {@code discovery: verify} — list upstream tools at start and check declared ones exist. */
     public static final String DISCOVERY_VERIFY = "verify";
 
-    /** {@code discovery: off} — no start-up call. */
+    /** {@code discovery: off}: no start-up call; the first call discovers the upstream. */
     public static final String DISCOVERY_OFF = "off";
 
     private final AtomicReference<String> description = new AtomicReference<>();
