@@ -257,8 +257,34 @@ public class ToolHandler {
     }
 
     /**
+     * A tool that advertises an {@code outputSchema} MUST return conforming structured content
+     * (MCP 2026-07-28, {@code server/tools}): a successful result without any, because the upstream
+     * answered with no body or with a payload that is not a JSON object, becomes a tool execution
+     * error naming the cause, on both MCP servers, rather than an empty success (or, on the Restlet
+     * server, the SDK's {@code -32603} from its output check).
+     *
+     * @param toolName the invoked tool name
+     * @param result the tool result
+     * @return {@code result}, or the error result that replaces it
+     */
+    McpSchema.CallToolResult requireStructuredContent(String toolName,
+            McpSchema.CallToolResult result) {
+        if (getOutputContract(toolName) == null || Boolean.TRUE.equals(result.isError())
+                || result.structuredContent() != null) {
+            return result;
+        }
+        boolean noBody = result.content() == null || result.content().isEmpty()
+                || result.content().stream().allMatch(content ->
+                        content instanceof McpSchema.TextContent text
+                                && (text.text() == null || text.text().isEmpty()));
+        return textResult("Tool '" + toolName + "' declares an outputSchema, but "
+                + (noBody ? "the upstream answered with no body" : "its output is not a JSON object"),
+                true);
+    }
+
+    /**
      * Handle an MCP tool call.
-     * 
+     *
      * @param toolName the name of the tool to invoke
      * @param arguments the tool input arguments (from MCP CallToolRequest)
      * @return the tool result
@@ -287,6 +313,7 @@ public class ToolHandler {
                 result = errorResult("", "Caller claim or access token missing for tool '"
                         + toolName + "'", e);
             }
+            result = requireStructuredContent(toolName, result);
             if (result.isError() != null && result.isError()) {
                 status = "ERROR";
                 span.setStatus(io.opentelemetry.api.trace.StatusCode.ERROR, "tool returned error");

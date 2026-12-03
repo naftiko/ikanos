@@ -16,8 +16,12 @@ package io.ikanos.engine.exposes.mcp;
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
+import java.time.Duration;
 import java.util.Arrays;
+import java.util.concurrent.CountDownLatch;
 import javax.crypto.SecretKey;
 import org.junit.jupiter.api.Test;
 
@@ -48,5 +52,41 @@ class RestletMcpServerTest {
     void requestStateKeyShouldDifferForAnotherSealingKey() {
         assertFalse(Arrays.equals(RestletMcpServer.requestStateKey(McpRequestState.randomKey()),
                 RestletMcpServer.requestStateKey(McpRequestState.randomKey())));
+    }
+
+    /** A stop that ignores interruption must not hold the shutdown past the given bound. */
+    @Test
+    void stopWithinShouldStopWaitingAfterTheTimeout() throws Exception {
+        CountDownLatch release = new CountDownLatch(1);
+        long start = System.nanoTime();
+        try {
+            boolean ended = McpServerAdapter.stopWithin(() -> {
+                release.await();
+                return null;
+            }, Duration.ofMillis(200), "test");
+
+            assertFalse(ended);
+            assertTrue(Duration.ofNanos(System.nanoTime() - start).toSeconds() < 5,
+                    "stopWithin waited past its timeout");
+        } finally {
+            release.countDown();
+        }
+    }
+
+    @Test
+    void stopWithinShouldRethrowTheFailureOfAStopThatEnded() {
+        IllegalStateException failure = new IllegalStateException("cannot stop");
+
+        IllegalStateException thrown = assertThrows(IllegalStateException.class,
+                () -> McpServerAdapter.stopWithin(() -> {
+                    throw failure;
+                }, Duration.ofSeconds(5), "test"));
+
+        assertEquals(failure, thrown);
+    }
+
+    @Test
+    void stopWithinShouldSayAStopEndedInTime() throws Exception {
+        assertTrue(McpServerAdapter.stopWithin(() -> null, Duration.ofSeconds(5), "test"));
     }
 }

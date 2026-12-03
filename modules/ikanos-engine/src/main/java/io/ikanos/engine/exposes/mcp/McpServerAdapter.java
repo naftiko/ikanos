@@ -825,11 +825,54 @@ public class McpServerAdapter extends ServerAdapter {
                 super.stop();
             } finally {
                 if (server != null) {
-                    server.stop();
+                    // Restlet waits for running calls up to its request timeout, a day: give up
+                    // waiting after the drain timeout, as the default server does
+                    stopWithin(() -> {
+                        server.stop();
+                        return null;
+                    }, DRAIN_TIMEOUT, "Restlet MCP server");
                 }
             }
             Context.getCurrentLogger().log(Level.INFO, "MCP Server stopped on "
                     + getMcpServerSpec().getAddress() + ":" + getMcpServerSpec().getPort());
+        }
+    }
+
+    /**
+     * Runs a stop that may block, on a virtual thread, and waits for it at most {@code timeout}:
+     * past it the stop goes on in the background and a warning says so, so a call that ignores
+     * interruption can't hold the process's shutdown.
+     *
+     * @param stop the stop
+     * @param timeout how long to wait for it
+     * @param what what is stopped, for the warning
+     * @return whether the stop ended within {@code timeout}
+     * @throws Exception what the stop threw, when it ended within {@code timeout}
+     */
+    static boolean stopWithin(java.util.concurrent.Callable<?> stop, java.time.Duration timeout,
+            String what) throws Exception {
+        java.util.concurrent.CompletableFuture<Void> done =
+                new java.util.concurrent.CompletableFuture<>();
+        Thread.ofVirtual().name("mcp-stop").start(() -> {
+            try {
+                stop.call();
+                done.complete(null);
+            } catch (Throwable t) {
+                done.completeExceptionally(t);
+            }
+        });
+        try {
+            done.get(timeout.toMillis(), java.util.concurrent.TimeUnit.MILLISECONDS);
+            return true;
+        } catch (java.util.concurrent.TimeoutException e) {
+            Context.getCurrentLogger().log(Level.WARNING, what + " still stopping after "
+                    + timeout.toMillis() + " ms; no longer waiting for it");
+            return false;
+        } catch (java.util.concurrent.ExecutionException e) {
+            if (e.getCause() instanceof Exception cause) {
+                throw cause;
+            }
+            throw (Error) e.getCause();
         }
     }
 

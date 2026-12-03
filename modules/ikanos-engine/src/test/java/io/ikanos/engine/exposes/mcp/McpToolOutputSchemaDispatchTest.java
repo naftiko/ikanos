@@ -73,6 +73,9 @@ class McpToolOutputSchemaDispatchTest {
     /** Body served by the in-process upstream; a test may replace it before calling a tool. */
     private volatile String upstreamBody = SHIP_JSON;
 
+    /** Status served by the in-process upstream; 204 serves no body. */
+    private volatile Status upstreamStatus = Status.SUCCESS_OK;
+
     @BeforeEach
     void setUp() throws Exception {
         schemaVersion = VersionHelper.getSchemaVersion();
@@ -303,6 +306,42 @@ class McpToolOutputSchemaDispatchTest {
         assertEquals("IMO-9321483", result.path("structuredContent").path("imo").asString());
     }
 
+    @Test
+    void toolsCallShouldReturnAnErrorWhenAToolWithAnOutputSchemaGetsNoBody() throws Exception {
+        upstreamStatus = Status.SUCCESS_NO_CONTENT;
+
+        JsonNode result = toolsCall("get-ship");
+
+        assertTrue(result.path("isError").asBoolean(),
+                "a tool with an outputSchema must not succeed without structuredContent");
+        assertTrue(result.path("structuredContent").isMissingNode());
+        assertEquals("Tool 'get-ship' declares an outputSchema, but the upstream answered with"
+                + " no body", result.path("content").get(0).path("text").asString());
+    }
+
+    @Test
+    void requireStructuredContentShouldNameAPayloadThatIsNotAnObject() throws Exception {
+        ToolHandler tools = adapter().getToolHandler();
+
+        io.modelcontextprotocol.spec.McpSchema.CallToolResult result = tools
+                .requireStructuredContent("get-ship", ToolHandler.textResult("[1, 2]", false));
+
+        assertTrue(result.isError());
+        assertEquals("Tool 'get-ship' declares an outputSchema, but its output is not a JSON"
+                + " object", ((io.modelcontextprotocol.spec.McpSchema.TextContent) result.content()
+                        .get(0)).text());
+    }
+
+    @Test
+    void requireStructuredContentShouldKeepAResultOfAToolWithoutAnOutputSchema()
+            throws Exception {
+        io.modelcontextprotocol.spec.McpSchema.CallToolResult result =
+                ToolHandler.textResult("[1, 2]", false);
+
+        assertEquals(result, adapter().getToolHandler().requireStructuredContent("list-crew",
+                result));
+    }
+
     // ── Helpers ───────────────────────────────────────────────────────────────────────────────
 
     private JsonNode toolsList() throws Exception {
@@ -324,10 +363,14 @@ class McpToolOutputSchemaDispatchTest {
     }
 
     private ProtocolDispatcher dispatcher() throws Exception {
+        return new ProtocolDispatcher(adapter());
+    }
+
+    private McpServerAdapter adapter() throws Exception {
         ObjectMapper yaml = IkanosMappers.lenientYaml();
         IkanosSpec spec = yaml.readValue(capabilityYaml(), IkanosSpec.class);
         Capability capability = new Capability(spec);
-        return new ProtocolDispatcher((McpServerAdapter) capability.getServerAdapters().get(0));
+        return (McpServerAdapter) capability.getServerAdapters().get(0);
     }
 
     private static JsonNode findTool(JsonNode tools, String name) {
@@ -516,9 +559,11 @@ class McpToolOutputSchemaDispatchTest {
                 router.attach("/ships/{imo}", new Restlet() {
                     @Override
                     public void handle(Request request, Response response) {
-                        response.setStatus(Status.SUCCESS_OK);
-                        response.setEntity(
-                                new StringRepresentation(upstreamBody, MediaType.APPLICATION_JSON));
+                        response.setStatus(upstreamStatus);
+                        if (upstreamStatus.equals(Status.SUCCESS_OK)) {
+                            response.setEntity(new StringRepresentation(upstreamBody,
+                                    MediaType.APPLICATION_JSON));
+                        }
                     }
                 });
                 return router;
