@@ -1,6 +1,6 @@
 ikanos: "1.0.0-beta11"
 
-# A consumed MCP adapter on Restlet's MCP client, against a second Ikanos as the
+# A consumed MCP adapter, on Restlet's MCP client, against a second Ikanos as the
 # upstream (upstream.yml, started by run.sh). Only a journaled run, a task or an entry
 # that may ask, declares the tasks extension upstream: count-crew is a task flow here,
 # so its call reaches the upstream's task, which refuses a call without the extension.
