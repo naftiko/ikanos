@@ -55,6 +55,12 @@ public class AggregateFlow {
      */
     private static final ThreadLocal<Deque<String>> CALL_CHAIN = new ThreadLocal<>();
 
+    /**
+     * Shared by every mock flow's answer: a mapper is costly to build, and a Jackson 3 mapper
+     * cannot change once built (#919).
+     */
+    private static final ObjectMapper MAPPER = IkanosMappers.json();
+
     private final AggregateFlowSpec spec;
     private final OperationStepExecutor stepExecutor;
     private final String namespace;
@@ -192,8 +198,7 @@ public class AggregateFlow {
 
         // Mock mode
         if (!hasCall && !isOrchestrated) {
-            ObjectMapper mapper = IkanosMappers.json();
-            JsonNode mockRoot = Resolver.buildMockData(spec.getOutputParameters(), mapper, merged);
+            JsonNode mockRoot = Resolver.buildMockData(spec.getOutputParameters(), MAPPER, merged);
             return new FlowResult(null, null, mockRoot);
         }
 

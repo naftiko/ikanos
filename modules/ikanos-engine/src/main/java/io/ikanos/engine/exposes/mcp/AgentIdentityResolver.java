@@ -32,6 +32,7 @@ import io.ikanos.engine.exposes.OAuth2AuthenticationRestlet;
 import io.ikanos.engine.util.CidrRange;
 import io.ikanos.spec.exposes.mcp.McpTrustSpec;
 import io.ikanos.spec.util.IkanosMappers;
+import tools.jackson.databind.ObjectMapper;
 import tools.jackson.databind.node.ArrayNode;
 
 /**
@@ -62,6 +63,12 @@ public class AgentIdentityResolver {
 
     /** Characters an identity may contain (see {@link IdentityValues#PATTERN}). */
     static final Pattern IDENTITY_PATTERN = IdentityValues.PATTERN;
+
+    /**
+     * Shared by every request that resolves an owner: a mapper is costly to build, and a Jackson 3
+     * mapper cannot change once built (#919).
+     */
+    private static final ObjectMapper MAPPER = IkanosMappers.json();
 
     private final String mode;
     private final String identityHeader;
@@ -173,7 +180,7 @@ public class AgentIdentityResolver {
     }
 
     private static String owner(String namespace, String kind, String... parts) {
-        ArrayNode owner = IkanosMappers.json().createArrayNode().add(namespace).add(kind);
+        ArrayNode owner = MAPPER.createArrayNode().add(namespace).add(kind);
         for (String part : parts) {
             owner.add(part);
         }
