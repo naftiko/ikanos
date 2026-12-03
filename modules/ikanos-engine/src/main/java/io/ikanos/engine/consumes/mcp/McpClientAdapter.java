@@ -493,7 +493,9 @@ public class McpClientAdapter extends ClientAdapter {
     public void start() throws Exception {
         client.start();
         if (restletTransport != null) {
-            restletTransport.start();
+            // Started by the first call, unless discovery verifies the tools now: with
+            // discovery off, the upstream may be unreachable when the capability starts
+            restletTransport.open();
         }
         if (getMcpClientSpec().isDiscoveryVerify()) {
             verify(listTools());

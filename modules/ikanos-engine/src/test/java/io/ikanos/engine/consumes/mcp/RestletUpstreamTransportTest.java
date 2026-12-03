@@ -63,6 +63,13 @@ class RestletUpstreamTransportTest {
     /** When set, every request must carry this {@code Authorization}, or it gets a 401. */
     private volatile String requiredAuthorization;
 
+    /** The {@code traceparent} header and {@code _meta} entry of each {@code tools/call}. */
+    private final List<String> traceHeaders = new CopyOnWriteArrayList<>();
+    private final List<String> traceMeta = new CopyOnWriteArrayList<>();
+
+    /** Whether the upstream answers {@code tools/call} as an event stream. */
+    private volatile boolean eventStream;
+
     /** When set, a {@code tools/call} waits here until the others have arrived. */
     private volatile CountDownLatch rendezvous;
 
@@ -85,6 +92,12 @@ class RestletUpstreamTransportTest {
                     String method = rpc.path("method").asString();
                     String authorization = request.getHeaders().getFirstValue("Authorization");
                     seen.add(method + " " + (authorization == null ? "-" : authorization));
+                    if ("tools/call".equals(method)) {
+                        traceHeaders.add(String.valueOf(
+                                request.getHeaders().getFirstValue("traceparent")));
+                        traceMeta.add(rpc.path("params").path("_meta").path("traceparent")
+                                .asString("null"));
+                    }
                     if (requiredAuthorization != null
                             && !requiredAuthorization.equals(authorization)) {
                         response.setStatus(Status.CLIENT_ERROR_UNAUTHORIZED);
@@ -107,8 +120,15 @@ class RestletUpstreamTransportTest {
                                 "cacheScope":"private"}""";
                         default -> callAnswer;
                     };
-                    response.setEntity(new StringRepresentation("{\"jsonrpc\":\"2.0\",\"id\":"
-                            + rpc.path("id") + "," + body + "}", MediaType.APPLICATION_JSON));
+                    String message = "{\"jsonrpc\":\"2.0\",\"id\":" + rpc.path("id") + ","
+                            + body + "}";
+                    if (eventStream && "tools/call".equals(method)) {
+                        response.setEntity(new StringRepresentation("event: message\ndata: "
+                                + message + "\n\n", MediaType.TEXT_EVENT_STREAM));
+                    } else {
+                        response.setEntity(new StringRepresentation(message,
+                                MediaType.APPLICATION_JSON));
+                    }
                 } catch (Exception e) {
                     response.setStatus(Status.SERVER_ERROR_INTERNAL, e);
                 }
@@ -289,30 +309,131 @@ class RestletUpstreamTransportTest {
         assertEquals(0, rendezvous.getCount(), "both calls were in flight at once");
     }
 
-    /** The probe of the start carries a credential the bindings alone can render. */
+    /** The probe, sent by the first call, carries a credential the bindings alone render. */
     @Test
-    void startShouldSendAStaticCredentialToTheDiscoveryProbe() throws Exception {
+    void firstCallShouldSendAStaticCredentialToTheDiscoveryProbe() throws Exception {
         requiredAuthorization = "Bearer s3cret";
         seen.clear();
         McpClientAdapter authenticated = new McpClientAdapter(null, spec(port, "s3cret"));
 
         authenticated.start();
         try {
+            assertTrue(seen.isEmpty(), "discovery off: no request at start " + seen);
+            authenticated.prepare("get-invoice", Map.of("invoice-id", "1")).invoke();
             assertTrue(seen.contains("server/discover Bearer s3cret"), seen.toString());
         } finally {
             authenticated.stop();
         }
     }
 
-    /** A credential only a call fills is not sent to the probe, and the refusal fails the start. */
+    /**
+     * A credential only a call fills is not sent to the probe: the refusal fails that call, and
+     * is not kept, so the next call tries again.
+     */
     @Test
-    void startShouldFailWhenTheUpstreamRequiresACredentialOnlyACallFills() throws Exception {
+    void firstCallShouldFailWhenTheUpstreamRequiresACredentialOnlyACallFills()
+            throws Exception {
         requiredAuthorization = "Bearer s3cret";
         McpClientAdapter unauthenticated = new McpClientAdapter(null, spec(port));
+        unauthenticated.start();
+        try {
+            assertThrows(McpClientException.class, () -> unauthenticated
+                    .prepare("get-invoice", Map.of("invoice-id", "1", "token", "s3cret"))
+                    .invoke());
+            assertTrue(seen.contains("server/discover -"), seen.toString());
 
-        assertThrows(RuntimeException.class, unauthenticated::start);
-        assertTrue(seen.contains("server/discover -"), seen.toString());
-        unauthenticated.stop();
+            requiredAuthorization = null;
+            unauthenticated.prepare("get-invoice", Map.of("invoice-id", "1", "token", "s3cret"))
+                    .invoke();
+            assertTrue(calls().contains("tools/call Bearer s3cret"), seen.toString());
+        } finally {
+            unauthenticated.stop();
+        }
+    }
+
+    /**
+     * With {@code discovery: off}, an upstream down when the capability starts does not keep it
+     * from starting: the first call fails, and a later one succeeds once the upstream is up.
+     */
+    @Test
+    void startShouldNotReachAnUpstreamThatIsDownWithDiscoveryOff() throws Exception {
+        upstream.stop();
+        McpClientAdapter early = new McpClientAdapter(null, spec(port));
+
+        early.start();
+        try {
+            assertThrows(McpClientException.class, () -> early
+                    .prepare("get-invoice", Map.of("invoice-id", "1", "token", "t")).invoke());
+
+            upstream.start();
+            early.prepare("get-invoice", Map.of("invoice-id", "1", "token", "t")).invoke();
+            assertEquals(List.of("tools/call Bearer t"), calls());
+        } finally {
+            early.stop();
+        }
+    }
+
+    /** A result up to the engine's 10 MiB cap passes, as JSON or as an event stream. */
+    @Test
+    void callShouldAcceptAResultJustUnderTheSizeCap() throws Exception {
+        for (boolean stream : new boolean[] {false, true}) {
+            eventStream = stream;
+            callAnswer = answerOfSize(RestletUpstreamTransport.MAX_MESSAGE_BYTES - 1024);
+
+            adapter.prepare("get-invoice", Map.of("invoice-id", "1", "token", "t")).invoke();
+        }
+    }
+
+    /** A result past the engine's 10 MiB cap fails the call, as JSON or as an event stream. */
+    @Test
+    void callShouldFailPastTheSizeCap() throws Exception {
+        for (boolean stream : new boolean[] {false, true}) {
+            eventStream = stream;
+            callAnswer = answerOfSize(RestletUpstreamTransport.MAX_MESSAGE_BYTES + 1024);
+
+            assertThrows(McpClientException.class, () -> adapter
+                    .prepare("get-invoice", Map.of("invoice-id", "1", "token", "t")).invoke(),
+                    "event stream: " + stream);
+        }
+    }
+
+    /** A {@code tools/call} result of about {@code bytes} bytes. */
+    private static String answerOfSize(int bytes) {
+        return "\"result\":{\"content\":[],\"structuredContent\":{\"total\":42,\"padding\":\""
+                + "x".repeat(bytes) + "\"},\"resultType\":\"complete\"}";
+    }
+
+    /**
+     * The caller's trace context reaches the upstream in the {@code traceparent} header and in
+     * {@code params._meta}, though Restlet sends the request from its own worker.
+     */
+    @Test
+    void callShouldCarryTheCallersTraceContextInTheHeaderAndTheMeta() throws Exception {
+        io.ikanos.engine.observability.TelemetryBootstrap.init(
+                io.opentelemetry.sdk.OpenTelemetrySdk.builder()
+                        .setTracerProvider(io.ikanos.engine.observability.OtelTestFixtures
+                                .tracerProvider(io.opentelemetry.sdk.testing.exporter
+                                        .InMemorySpanExporter.create()))
+                        .setPropagators(io.ikanos.engine.observability.OtelTestFixtures
+                                .w3cPropagators())
+                        .build());
+        try {
+            io.opentelemetry.api.trace.Span span = io.ikanos.engine.observability
+                    .TelemetryBootstrap.get().getOpenTelemetry().getTracer("test")
+                    .spanBuilder("caller").startSpan();
+            String traceId = span.getSpanContext().getTraceId();
+            try (io.opentelemetry.context.Scope ignored = span.makeCurrent()) {
+                adapter.prepare("get-invoice", Map.of("invoice-id", "1", "token", "t")).invoke();
+            } finally {
+                span.end();
+            }
+
+            assertEquals(1, traceHeaders.size(), traceHeaders.toString());
+            assertTrue(traceHeaders.get(0).contains(traceId), traceHeaders.toString());
+            assertTrue(traceMeta.get(0).contains(traceId), traceMeta.toString());
+        } finally {
+            io.ikanos.engine.observability.TelemetryBootstrap.reset();
+        }
     }
 
     /** A stopped client refuses calls instead of sending them. */

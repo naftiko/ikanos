@@ -56,6 +56,10 @@ public final class RestletUpstreamTransport implements UpstreamTransport {
     private static final TextMapSetter<ObjectNode> META_SETTER =
             (carrier, key, value) -> carrier.put(key, value);
 
+    /** The largest message either way: the engine's 10 MiB cap, as the default transport's. */
+    static final int MAX_MESSAGE_BYTES =
+            (int) io.ikanos.engine.util.BinarySize.DEFAULT_MAX_BINARY_SIZE_BYTES;
+
     /** Reactor context key of the {@link CallState} of a call. */
     static final String CALL_STATE = "io.ikanos.mcp.call-state";
 
@@ -71,6 +75,8 @@ public final class RestletUpstreamTransport implements UpstreamTransport {
     private final Duration timeout;
     private org.restlet.ext.mcp.McpClientAdapter restlet;
     private McpAsyncClient modern;
+    /** Between {@link #open()} or {@link #start()} and {@link #stop()}: calls may connect. */
+    private boolean open;
 
     /**
      * @param client the Restlet connector, started by the adapter, not following redirects
@@ -96,15 +102,44 @@ public final class RestletUpstreamTransport implements UpstreamTransport {
         return endpoint;
     }
 
-    /** Starts the Restlet client: the connector must already be started. */
+    /**
+     * Lets calls start the Restlet client, on the first one, with no request now: an upstream
+     * with {@code discovery: off} may be unreachable when the capability starts. The connector
+     * must already be started.
+     */
+    public synchronized void open() {
+        open = true;
+    }
+
+    /**
+     * Starts the Restlet client now, which probes {@code server/discover}: the connector must
+     * already be started.
+     *
+     * @throws McpClientException when the upstream cannot be reached
+     */
     public synchronized void start() {
-        if (restlet != null) {
-            return;
+        open = true;
+        connected();
+    }
+
+    /**
+     * The started client, started now when no call started it yet. A start that fails is not
+     * kept: the next call tries again.
+     */
+    private synchronized McpAsyncClient connected() {
+        if (!open) {
+            throw new McpClientException("The Restlet MCP client for " + endpoint
+                    + " is not started");
+        }
+        if (modern != null) {
+            return modern;
         }
         org.restlet.ext.mcp.McpClientAdapter adapter =
                 new org.restlet.ext.mcp.McpClientAdapter(client, endpoint);
         adapter.setProtocolVersion(org.restlet.ext.mcp.McpProtocol.MODERN_VERSION);
         adapter.setRequestTimeout(timeout);
+        // The engine's cap on a message, as the default transport's, not Restlet's 1 MiB
+        adapter.setMaxMessageBytes(MAX_MESSAGE_BYTES);
         adapter.setCallCustomizer((request, context) -> {
             repeatable(request);
             CallState state = context.<CallState>getOrDefault(CALL_STATE, null);
@@ -122,9 +157,21 @@ public final class RestletUpstreamTransport implements UpstreamTransport {
                 OtelRestletBridge.injectContext(request);
             }
         });
-        adapter.start();
+        try {
+            adapter.start();
+        } catch (RuntimeException e) {
+            try {
+                adapter.stop();
+            } catch (RuntimeException stopFailure) {
+                e.addSuppressed(stopFailure);
+            }
+            Throwable cause = Exceptions.unwrap(e);
+            throw new McpClientException("The Restlet MCP client cannot start on " + endpoint
+                    + ": " + cause.getMessage(), cause);
+        }
         restlet = adapter;
         modern = adapter.getModernClient();
+        return modern;
     }
 
     /**
@@ -151,19 +198,12 @@ public final class RestletUpstreamTransport implements UpstreamTransport {
 
     /** Stops the Restlet client; the connector is the adapter's to stop. */
     public synchronized void stop() {
+        open = false;
         if (restlet != null) {
             restlet.stop();
             restlet = null;
             modern = null;
         }
-    }
-
-    private synchronized McpAsyncClient started() {
-        if (modern == null) {
-            throw new McpClientException("The Restlet MCP client for " + endpoint
-                    + " is not started");
-        }
-        return modern;
     }
 
     @Override
@@ -190,7 +230,7 @@ public final class RestletUpstreamTransport implements UpstreamTransport {
 
     private JsonNode list(ObjectNode params, Context context) {
         JsonNode cursor = params.get("cursor");
-        return result(started().tools()
+        return result(connected().tools()
                 .cursor(cursor == null || cursor.isNull() ? null : cursor.asString())
                 .meta(trace()).list().contextWrite(context).block(timeout));
     }
@@ -203,7 +243,7 @@ public final class RestletUpstreamTransport implements UpstreamTransport {
                     + " is not supported by the Restlet MCP client yet (#1256)");
         }
         Map<String, Object> arguments = JSON.convertValue(params.path("arguments"), MAP);
-        return result(started().tool(params.path("name").asString())
+        return result(connected().tool(params.path("name").asString())
                 .arguments(arguments == null ? Map.of() : arguments)
                 .meta(trace()).call().contextWrite(context).block(timeout));
     }
