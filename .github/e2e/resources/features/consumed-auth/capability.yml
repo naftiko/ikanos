@@ -246,15 +246,6 @@ capability:
       basic-bad-credentials:
         description: "Negative path — upstream rejects the basic credentials (401)"
         call: registry-basic-bad.list-ships
-        outputParameters:
-        - type: array
-          mapping: "$."
-          items:
-            type: object
-            properties:
-              imo:
-                type: string
-                mapping: "$.imo_number"
 
       # ── apikey ──
       apikey-header-list-ships:
@@ -328,12 +319,3 @@ capability:
       apikey-bad-key:
         description: "Negative path — upstream rejects the API key (401)"
         call: registry-apikey-bad.list-ships
-        outputParameters:
-        - type: array
-          mapping: "$."
-          items:
-            type: object
-            properties:
-              imo:
-                type: string
-                mapping: "$.imo_number"
