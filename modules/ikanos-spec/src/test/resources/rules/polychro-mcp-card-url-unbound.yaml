@@ -1,0 +1,61 @@
+# Polychro fixture — ikanos-mcp-card-binds-ref MUST FIRE (issue #1165).
+#
+# Three card urls the engine refuses to load: a placeholder no binding declares, one
+# that names the whole bind namespace, and a namespaced key the namespace does not declare.
+ikanos: "1.0.0-beta11"
+
+info:
+  display: "Server card urls"
+  description: "Fixture for the MCP server card url binds rule (issue #1165)."
+  version: "1.4.0"
+  publisher: "io.naftiko"
+
+capability:
+  binds:
+    - namespace: "deploy"
+      description: "Values injected at deploy time."
+      keys:
+        PUBLIC_MCP_URL: "public-mcp-url"
+  exposes:
+    - type: "mcp"
+      port: 3001
+      path: "/undeclared"
+      namespace: "undeclared-tools"
+      description: "A card url naming an undeclared key"
+      card:
+        url: "https://{{PUBLIC_HOST}}/mcp"
+      tools:
+        ping:
+          description: "Answer with ok to check the server is up."
+          outputParameters:
+            msg:
+              type: "string"
+              value: "ok"
+    - type: "mcp"
+      port: 3002
+      path: "/namespace"
+      namespace: "namespace-tools"
+      description: "A card url naming a whole bind namespace"
+      card:
+        url: "https://fleet.example.com/{{deploy}}"
+      tools:
+        ping:
+          description: "Answer with ok to check the server is up."
+          outputParameters:
+            msg:
+              type: "string"
+              value: "ok"
+    - type: "mcp"
+      port: 3003
+      path: "/namespaced"
+      namespace: "namespaced-tools"
+      description: "A card url naming a key its namespace lacks"
+      card:
+        url: "{{deploy.PUBLIC_URL}}"
+      tools:
+        ping:
+          description: "Answer with ok to check the server is up."
+          outputParameters:
+            msg:
+              type: "string"
+              value: "ok"

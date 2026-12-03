@@ -576,6 +576,23 @@ rules:
       functionOptions:
         check: url
 
+  ikanos-mcp-card-binds-ref:
+    message: "{{error}}"
+    description: >
+      A server card's `card.url` takes its value from `binds`: each placeholder
+      must be a plain variable naming one key declared in `capability.binds`,
+      such as `PUBLIC_MCP_URL` or `deploy.PUBLIC_MCP_URL` in double braces. The
+      engine refuses to load a section, an unescaped tag, a placeholder no binding
+      declares, or one that names a whole bind namespace, which would publish
+      every value it holds on the public card.
+    severity: error
+    recommended: true
+    given: "$"
+    then:
+      function: mcp-server-card
+      functionOptions:
+        check: url-binds
+
   ikanos-mcp-card-repository:
     message: "{{error}}"
     description: >

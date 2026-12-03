@@ -768,6 +768,16 @@ public class IkanosPolychroRulesetTest {
         }
     }
 
+    @ParameterizedTest
+    @ValueSource(strings = {"$.capability.exposes[0].card.url",
+        "$.capability.exposes[1].card.url", "$.capability.exposes[2].card.url"})
+    public void mcpCardBindsRefRuleShouldFireOnAPlaceholderNoBindDeclaresAsAKey(String path) {
+        // [0] an undeclared key, [1] the whole bind namespace, [2] a key its namespace lacks.
+        assertRuleFires("rules/polychro-mcp-card-url-unbound.yaml", "ikanos-mcp-card-binds-ref");
+        assertReportsAt("rules/polychro-mcp-card-url-unbound.yaml", "ikanos-mcp-card-binds-ref",
+            path);
+    }
+
     @Test
     public void mcpCardNameRuleShouldReportAtTheCard() {
         assertReportsAt("rules/polychro-mcp-card-violations.yaml", "ikanos-mcp-card-name",

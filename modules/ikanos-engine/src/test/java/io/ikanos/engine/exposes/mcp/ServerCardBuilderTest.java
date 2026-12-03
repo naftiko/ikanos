@@ -346,6 +346,44 @@ class ServerCardBuilderTest {
     }
 
     @ParameterizedTest
+    @ValueSource(strings = {"{{MCP_TOKEN}}", "https://{{MCP_TOKEN}}/mcp"})
+    void buildShouldNameTheTemplateNotTheBoundValueWhenACardUrlIsInvalid(String url) {
+        server.getCard().setUrl(url);
+
+        IllegalArgumentException e = assertThrows(IllegalArgumentException.class,
+                () -> ServerCardBuilder.build(server, info, VERSIONS,
+                        java.util.Map.of("MCP_TOKEN", "sk_live_" + SECRET), warnings::add));
+
+        assertTrue(e.getMessage().contains("'" + url + "'"), e.getMessage());
+        assertTrue(e.getMessage().contains("Check the binding it references."), e.getMessage());
+        assertFalse(e.getMessage().contains(SECRET), e.getMessage());
+    }
+
+    @Test
+    void buildShouldRefuseABoundCardUrlThatCarriesUserInformation() {
+        server.getCard().setUrl("{{PUBLIC_MCP_URL}}");
+
+        IllegalArgumentException e = assertThrows(IllegalArgumentException.class,
+                () -> ServerCardBuilder.build(server, info, VERSIONS, java.util.Map.of(
+                        "PUBLIC_MCP_URL", "https://svc:" + SECRET + "@mcp.internal.example/mcp"),
+                        warnings::add));
+
+        assertTrue(e.getMessage().contains("user information"), e.getMessage());
+        assertFalse(e.getMessage().contains(SECRET), e.getMessage());
+    }
+
+    @Test
+    void buildShouldRefuseALiteralCardUrlThatCarriesUserInformation() {
+        server.getCard().setUrl("https://svc:" + SECRET + "@mcp.internal.example/mcp");
+
+        IllegalArgumentException e = assertThrows(IllegalArgumentException.class,
+                () -> ServerCardBuilder.build(server, info, VERSIONS, warnings::add));
+
+        assertTrue(e.getMessage().contains("user information"), e.getMessage());
+        assertFalse(e.getMessage().contains(SECRET), e.getMessage());
+    }
+
+    @ParameterizedTest
     @ValueSource(strings = {"10.0.1.12", "0.0.0.0", "::"})
     void buildShouldNeverPublishTheBindAddress(String address) {
         server.setAddress(address);
