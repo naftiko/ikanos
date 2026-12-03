@@ -19,6 +19,8 @@
 #   KC_CLIENT_SECRET  Keycloak client secret (default: test-secret)
 #   MCP_SERVER_TOKEN  static fallback bearer token
 #   IKANOS_LIB_DIR    optional: directory of module jars mounted in /app/lib
+#   IKANOS_JAVA_OPTIONS  (optional) JVM options of the container, such as
+#                        -Dikanos.mcp.server=restlet
 
 MCP_VERSION="${MCP_VERSION:-2026-07-28}"
 
@@ -51,6 +53,7 @@ start_ikanos() {
     -v "${CAP_FILE}:/app/test.capability.yaml" \
     -v "${SECRETS_DIR}:/app/shared" \
     "${LIB_MOUNT[@]}" \
+    -e JDK_JAVA_OPTIONS="${IKANOS_JAVA_OPTIONS:-}" \
     "$IKANOS_IMAGE" \
     serve /app/test.capability.yaml
 }
@@ -72,7 +75,8 @@ _wait_for_mcp() {
         "method":"tools/list",
         "params": {
           "_meta": {
-            "io.modelcontextprotocol/protocolVersion": "'"$MCP_VERSION"'"
+            "io.modelcontextprotocol/protocolVersion": "'"$MCP_VERSION"'",
+            "io.modelcontextprotocol/clientCapabilities": {}
           }
         }
       }' \
@@ -206,7 +210,7 @@ run_mcp_test() {
     -H "MCP-Protocol-Version: $MCP_VERSION" \
     -H "Mcp-Method: tools/call" \
     -H "Mcp-Name: $TOOL" \
-    -d "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/call\",\"params\":{\"name\":\"$TOOL\",\"arguments\":$ARGS,\"_meta\":{\"io.modelcontextprotocol/protocolVersion\":\"$MCP_VERSION\"}}}" || true)
+    -d "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/call\",\"params\":{\"name\":\"$TOOL\",\"arguments\":$ARGS,\"_meta\":{\"io.modelcontextprotocol/protocolVersion\":\"$MCP_VERSION\",\"io.modelcontextprotocol/clientCapabilities\":{}}}}" || true)
 
   IS_ERROR=$(echo "$RESPONSE" | jq -r '.result.isError // false')
   DATA=$(echo "$RESPONSE" | jq -r '.result.content[0].text // empty')
@@ -259,7 +263,7 @@ run_auth_test() {
     -H "MCP-Protocol-Version: $MCP_VERSION" \
     -H "Mcp-Method: tools/call" \
     -H "Mcp-Name: $TOOL" \
-    -d "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/call\",\"params\":{\"name\":\"$TOOL\",\"arguments\":$ARGS,\"_meta\":{\"io.modelcontextprotocol/protocolVersion\":\"$MCP_VERSION\"}}}" || true)
+    -d "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/call\",\"params\":{\"name\":\"$TOOL\",\"arguments\":$ARGS,\"_meta\":{\"io.modelcontextprotocol/protocolVersion\":\"$MCP_VERSION\",\"io.modelcontextprotocol/clientCapabilities\":{}}}}" || true)
 
   if [ "$HTTP_STATUS" = "$EXPECTED_STATUS" ]; then
     echo "  PASS ✓ — $NAME (HTTP $HTTP_STATUS)"
@@ -289,7 +293,7 @@ run_mcp_expect_error() {
     -H "MCP-Protocol-Version: $MCP_VERSION" \
     -H "Mcp-Method: tools/call" \
     -H "Mcp-Name: $TOOL" \
-    -d "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/call\",\"params\":{\"name\":\"$TOOL\",\"arguments\":$ARGS,\"_meta\":{\"io.modelcontextprotocol/protocolVersion\":\"$MCP_VERSION\"}}}" || true)
+    -d "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/call\",\"params\":{\"name\":\"$TOOL\",\"arguments\":$ARGS,\"_meta\":{\"io.modelcontextprotocol/protocolVersion\":\"$MCP_VERSION\",\"io.modelcontextprotocol/clientCapabilities\":{}}}}" || true)
 
   IS_ERROR=$(echo "$RESPONSE" | jq -r '.result.isError // false')
   ERROR_TEXT=$(echo "$RESPONSE" | jq -r '.result.content[0].text // .error.message // empty')
