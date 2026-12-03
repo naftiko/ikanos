@@ -37,7 +37,7 @@ class EmbeddedToolCatalogTest {
     static final String YAML = """
             ikanos: "%s"
             info:
-              display: Catalog
+              title: Catalog
               description: Catalog test capability
             capability:
               consumes:
