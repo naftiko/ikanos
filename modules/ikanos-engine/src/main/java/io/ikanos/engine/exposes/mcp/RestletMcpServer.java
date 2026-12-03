@@ -311,30 +311,42 @@ final class RestletMcpServer {
     }
 
     /**
-     * Takes {@code subscribe} out of the {@code resources} capability of {@code server/discover}:
-     * Ikanos never broadcasts resource updates, so no client should wait for them.
-     *
-     * <p>TODO(Restlet M4, #1269): Restlet 3.0.0-m3 always advertises it. Delete this interceptor
-     * and call {@code setResourceSubscriptions(false)}, from restlet-framework-java#1751.</p>
-     */
-    /**
-     * Leaves {@code resourceSubscriptions} out of what a {@code subscriptions/listen} honours, so
-     * its acknowledgment doesn't promise updates Ikanos never sends (MCP 2026-07-28: the
-     * acknowledgment reflects the subset the server agreed to honour).
+     * Honours none of the {@code subscriptions/listen} fields MCP defines: Ikanos never sends
+     * resource updates, and its lists of tools, resources and prompts never change after start,
+     * so the acknowledgment must not promise them (MCP 2026-07-28: it reflects the subset the
+     * server agreed to honour). Extension fields, such as the tasks stream, stay.
      */
     static io.modelcontextprotocol.modern.server.SubscriptionRestriction withoutResourceUpdates() {
-        return (context, requested, honoured) -> Mono.just(
-                honoured.with(McpSchema.SubscriptionFilter.RESOURCE_SUBSCRIPTIONS, null));
+        return (context, requested, honoured) -> Mono.just(honoured
+                .with(McpSchema.SubscriptionFilter.RESOURCE_SUBSCRIPTIONS, null)
+                .with(McpSchema.SubscriptionFilter.TOOLS_LIST_CHANGED, null)
+                .with(McpSchema.SubscriptionFilter.RESOURCES_LIST_CHANGED, null)
+                .with(McpSchema.SubscriptionFilter.PROMPTS_LIST_CHANGED, null));
     }
 
+    /**
+     * Advertises the capabilities of the default server on {@code server/discover}: Restlet adds
+     * {@code listChanged} to tools, resources and prompts, and {@code subscribe} to resources,
+     * which Ikanos never notifies.
+     *
+     * <p>TODO(Restlet M4, #1269): Restlet 3.0.0-m3 always advertises {@code subscribe}; once
+     * {@code setResourceSubscriptions(false)} (restlet-framework-java#1751) is there, call it
+     * instead of removing that field here.</p>
+     */
     static McpInterceptor withoutResourceSubscriptions() {
         return (message, context, chain) -> chain.proceed(message, context).map(response -> {
             if (message instanceof JsonRpc.JSONRPCRequest request
                     && "server/discover".equals(request.method()) && response.error() == null
                     && response.result() != null) {
                 JsonNode result = JSON.valueToTree(response.result());
-                if (result.path("capabilities").path("resources") instanceof ObjectNode resources
-                        && resources.remove("subscribe") != null) {
+                boolean changed = false;
+                for (String feature : List.of("tools", "resources", "prompts")) {
+                    if (result.path("capabilities").path(feature) instanceof ObjectNode advertised) {
+                        changed |= advertised.remove("listChanged") != null;
+                        changed |= advertised.remove("subscribe") != null;
+                    }
+                }
+                if (changed) {
                     return JsonRpc.JSONRPCResponse.result(response.id(), result);
                 }
             }
