@@ -46,6 +46,7 @@ capability:
               what: weather-api.get-forecast
             - name: stop
               type: end
+              onlyIf: first.done
             - name: ask
               type: elicit
               message: Go on?

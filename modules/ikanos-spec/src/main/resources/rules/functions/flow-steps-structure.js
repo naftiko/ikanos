@@ -26,10 +26,18 @@
  *                       levels deep (warning).
  *   - "foreach-limit":  a `forEach` whose `items` reads an earlier step's
  *                       result with no `limit` (warning).
+ *   - "reserved-names": the name `outcome`, which the step outcomes
+ *                       (`outcome.<step>`) use, given to an input or a `with`
+ *                       key of a unit with steps (for a REST operation, an
+ *                       input of its resource too), or to a step; and a
+ *                       forEach `as` of `outcome` or `auth`.
+ *   - "unreachable":    the first step after an unguarded `end` of its list,
+ *                       which never runs (warning).
  *
  * Every `steps` list of a tool, a resource, an operation or a flow is walked,
  * and each nested list (a track, a `sequence`, a `do`, a path) with what holds
- * it. The CEL checks of guards (parsing, dashed names, outcomes, sibling reads
+ * it. As in the engine, the walk of a list stops at the step after an
+ * unguarded `end`: the steps that never run are not checked. The CEL checks of guards (parsing, dashed names, outcomes, sibling reads
  * through a guard) stay in the engine and `ikanos validate`, which parse CEL.
  */
 
@@ -37,6 +45,10 @@ const STEP_TYPES = new Set([
   "call", "lookup", "script", "elicit", "end", "parallel", "sequence", "forEach", "choice",
 ]);
 const MAX_NESTING = 3;
+/** The root of the step outcomes (outcome.<step>), which nothing else may be named. */
+const RESERVED_OUTCOME = "outcome";
+/** The root of the caller's claims, which a forEach item may not be named either. */
+const RESERVED_AUTH = "auth";
 
 function isObject(value) {
   return value !== null && typeof value === "object" && !Array.isArray(value);
@@ -142,12 +154,32 @@ function visit(steps, path, ctx, check, results, single) {
   });
   const trackOwners = new Map();
   const outputs = new Set(ctx.outputs);
-  steps.forEach((step, index) => {
+  let endedBy = null;
+  for (let index = 0; index < steps.length; index++) {
+    const step = steps[index];
     if (!isStep(step)) {
-      return;
+      continue;
     }
     const here = single !== undefined ? single : path.concat(index);
     const name = typeof step.name === "string" ? step.name : "(unnamed)";
+    if (endedBy !== null) {
+      // The engine warns once and checks nothing after an unguarded end: neither does this
+      if (check === "unreachable") {
+        results.push({
+          message: "Step '" + name + "' never runs: step '" + endedBy + "' before it always"
+            + " ends the flow. Guard that step with onlyIf.",
+          path: here,
+        });
+      }
+      break;
+    }
+    if (check === "reserved-names" && step.name === RESERVED_OUTCOME) {
+      results.push({
+        message: "Step '" + name + "' is named '" + RESERVED_OUTCOME + "', which is reserved"
+          + " for the outcomes of the steps (" + RESERVED_OUTCOME + ".<step>). Rename it.",
+        path: here.concat("name"),
+      });
+    }
     if (check === "sequence" && step.type === "sequence") {
       results.push({
         message: "Step '" + name + "' is a sequence, which is only allowed as a track of a"
@@ -217,8 +249,11 @@ function visit(steps, path, ctx, check, results, single) {
         }
       });
     }
+    if (step.type === "end" && (step.onlyIf === undefined || step.onlyIf === null)) {
+      endedBy = name;
+    }
     addName(outputs, step.name);
-  });
+  }
 }
 
 function visitTracks(parallel, here, stepNames, trackOwners, ctx, outputs, check, results) {
@@ -299,6 +334,15 @@ function visitForEach(forEach, here, ctx, outputs, check, results) {
       });
     }
   }
+  if (check === "reserved-names"
+      && (forEach.as === RESERVED_OUTCOME || forEach.as === RESERVED_AUTH)) {
+    results.push({
+      message: "Step '" + name + "' names its item '" + forEach.as + "', which is reserved ("
+        + RESERVED_OUTCOME + ".<step> for the outcomes, " + RESERVED_AUTH + " for the caller's"
+        + " claims). Choose another 'as'.",
+      path: here.concat("as"),
+    });
+  }
   const body = forEach.do;
   if (!isStep(body)) {
     return;
@@ -351,10 +395,43 @@ function checkSiblingReads(step, here, siblings, results) {
   }
 }
 
-/** The step lists of the document that no step holds: tools, resources, operations, flows. */
-function walk(node, path, check, results) {
+/**
+ * The inputs and `with` keys of a unit with steps that use the reserved name
+ * `outcome`, each with where it is: its own, and for a REST operation those
+ * of its resource.
+ */
+function reservedInputs(unit, path, resource, resourcePath) {
+  const found = [];
+  const inputsNamed = (inputs, at) => {
+    if (isObject(inputs) && Object.prototype.hasOwnProperty.call(inputs, RESERVED_OUTCOME)) {
+      found.push(at.concat(RESERVED_OUTCOME));
+    } else if (Array.isArray(inputs)) {
+      inputs.forEach((input, index) => {
+        if (isObject(input) && input.name === RESERVED_OUTCOME) {
+          found.push(at.concat(index, "name"));
+        }
+      });
+    }
+  };
+  inputsNamed(unit.inputParameters, path.concat("inputParameters"));
+  if (isObject(unit.with) && Object.prototype.hasOwnProperty.call(unit.with, RESERVED_OUTCOME)) {
+    found.push(path.concat("with", RESERVED_OUTCOME));
+  }
+  if (resource !== null) {
+    inputsNamed(resource.inputParameters, resourcePath.concat("inputParameters"));
+  }
+  return found;
+}
+
+/**
+ * The step lists of the document that no step holds: tools, resources,
+ * operations, flows. `resource` is the REST resource that holds the
+ * operations being walked, whose inputs its operations read too.
+ */
+function walk(node, path, check, results, resource, resourcePath) {
   if (Array.isArray(node)) {
-    node.forEach((item, index) => walk(item, path.concat(index), check, results));
+    node.forEach((item, index) => walk(item, path.concat(index), check, results, resource,
+      resourcePath));
     return;
   }
   if (!isObject(node) || isStep(node)) {
@@ -363,10 +440,22 @@ function walk(node, path, check, results) {
   for (const key of Object.keys(node)) {
     const value = node[key];
     if (key === "steps" && isStepList(value)) {
+      if (check === "reserved-names") {
+        reservedInputs(node, path, resource, resourcePath).forEach((at) => {
+          results.push({
+            message: "An input or a 'with' key of a unit with steps is named '"
+              + RESERVED_OUTCOME + "', which is reserved for the outcomes of the steps ("
+              + RESERVED_OUTCOME + ".<step>). Rename it.",
+            path: at,
+          });
+        });
+      }
       visit(value, path.concat(key), { depth: 0, noEnd: null, siblings: new Set(),
         outputs: new Set() }, check, results);
+    } else if (key === "operations") {
+      walk(value, path.concat(key), check, results, node, path);
     } else {
-      walk(value, path.concat(key), check, results);
+      walk(value, path.concat(key), check, results, resource, resourcePath);
     }
   }
 }
@@ -377,6 +466,6 @@ export default function flowStepsStructure(targetVal, options) {
   }
   const check = options && options.check;
   const results = [];
-  walk(targetVal, [], check, results);
+  walk(targetVal, [], check, results, null, null);
   return results;
 }

@@ -224,7 +224,11 @@ public class IkanosPolychroRulesetTest {
         "ikanos-steps-sequence-placement", "ikanos-steps-end-placement",
         "ikanos-steps-elicit-placement", "ikanos-steps-track-names",
         "ikanos-steps-track-sibling-reads", "ikanos-steps-nesting-depth",
-        "ikanos-foreach-limit");
+        "ikanos-foreach-limit", "ikanos-steps-reserved-names", "ikanos-steps-unreachable");
+    // The cases each rule description promises beyond the first fixture, one flow per rule
+    private static final String STEPS_STRUCTURE_MORE_VIOLATIONS =
+        "rules/polychro-flow-steps-structure-violations-more.yaml";
+    private static final String FLOWS = "$.capability.aggregates[0].flows.";
 
     /** The steps of the one flow of the structure fixtures. */
     private static final String STEPS = "$.capability.aggregates[0].flows.get-forecast.steps";
@@ -237,6 +241,65 @@ public class IkanosPolychroRulesetTest {
         assertEquals(1, lines.size(), "Expected one " + ruleId + " finding.\n" + result.output());
         assertTrue(lines.get(0).startsWith(path + "  "),
             "Expected the " + ruleId + " finding at " + path + ".\n" + result.output());
+    }
+
+    /** Assert that {@code ruleId} reports exactly one finding at each of {@code paths}. */
+    private void assertFiresOn(String fixturePath, String ruleId, List<String> paths) {
+        LintResult result = lintFixtureAtSeverity(fixturePath, "info");
+        List<String> found = result.output().lines()
+            .filter(line -> line.contains("  " + ruleId + "  "))
+            .map(line -> line.substring(0, line.indexOf("  ")))
+            .sorted().toList();
+        assertEquals(paths.stream().sorted().toList(), found,
+            "Unexpected " + ruleId + " findings.\n" + result.output());
+    }
+
+    @Test
+    public void endPlacementRuleShouldFireOnAnEndInADoAndInAChoicePathNestedInOne() {
+        assertFiresOn(STEPS_STRUCTURE_MORE_VIOLATIONS, "ikanos-steps-end-placement", List.of(
+            FLOWS + "placements.steps[1].do.steps[0].type",
+            FLOWS + "placements.steps[1].do.steps[2].then.steps[0].type"));
+    }
+
+    @Test
+    public void elicitPlacementRuleShouldFireOnAnElicitInADoAndInAChoicePath() {
+        // The elicit after the unguarded end of a top-level path never runs: as the engine,
+        // the rule does not check it
+        assertFiresOn(STEPS_STRUCTURE_MORE_VIOLATIONS, "ikanos-steps-elicit-placement", List.of(
+            FLOWS + "placements.steps[1].do.steps[1].type",
+            FLOWS + "placements.steps[1].do.steps[2].then.steps[1].type"));
+    }
+
+    @Test
+    public void trackNamesRuleShouldFireOnATrackNamedLikeATrackOfAnotherOrAnEnclosingGroup() {
+        assertFiresOn(STEPS_STRUCTURE_MORE_VIOLATIONS, "ikanos-steps-track-names", List.of(
+            FLOWS + "tracks.steps[1].tracks[0].name",
+            FLOWS + "tracks.steps[1].tracks[1].steps[0].tracks[0].name"));
+    }
+
+    @Test
+    public void trackSiblingReadsRuleShouldFireOnEachKindOfRead() {
+        assertFiresOn(STEPS_STRUCTURE_MORE_VIOLATIONS, "ikanos-steps-track-sibling-reads",
+            List.of(FLOWS + "reads.steps[1].tracks[1]", FLOWS + "reads.steps[1].tracks[2]",
+                FLOWS + "reads.steps[1].tracks[3]", FLOWS + "reads.steps[1].tracks[4]",
+                FLOWS + "reads.steps[1].tracks[5]"));
+    }
+
+    @Test
+    public void reservedNamesRuleShouldFireOnAnInputAWithKeyAStepOrAnItemNamedOutcome() {
+        assertFiresOn(STEPS_STRUCTURE_MORE_VIOLATIONS, "ikanos-steps-reserved-names", List.of(
+            FLOWS + "reserved.inputParameters.outcome",
+            FLOWS + "reserved.steps[0].name",
+            FLOWS + "reserved.steps[1].as",
+            FLOWS + "reserved.steps[2].as",
+            "$.capability.exposes[0].tools.forecast.with.outcome"));
+    }
+
+    @Test
+    public void unreachableRuleShouldWarnOnceOnTheFirstStepAfterAnUnguardedEnd() {
+        assertFiresOn(STEPS_STRUCTURE_MORE_VIOLATIONS, "ikanos-steps-unreachable", List.of(
+            FLOWS + "placements.steps[2].then.steps[1]",
+            FLOWS + "reserved.steps[4]"));
     }
 
     @Test
