@@ -107,14 +107,14 @@ final class RestletMcpServer {
     /** The request attribute that says whether its client renders MCP Apps views. */
     private static final String RENDERS_VIEWS = "io.ikanos.mcp.rendersViews";
 
-    /** JSON-RPC Invalid Request, as the default server answers a bad tool search mode. */
+    /** JSON-RPC Invalid Request, the answer to a bad tool search mode. */
     static final int INVALID_REQUEST = -32600;
 
     /** JSON-RPC Internal error. */
     static final int INTERNAL_ERROR = -32603;
 
     /**
-     * The longest a call may run. The default server bounds none; Restlet's adapter requires a
+     * The longest a call may run. Ikanos bounds none itself; Restlet's adapter requires a
      * bound, so this one is long enough never to cut a synchronous call short (a flow expected to
      * run longer is a task, answered with the task).
      */
@@ -145,8 +145,8 @@ final class RestletMcpServer {
         if (instructions != null) {
             server.setInstructions(instructions);
         }
-        // The default server bounds neither calls in progress (the chain's limit does, in front of
-        // both servers), nor the time of a call, nor the size of a message; allowedOrigins keeps
+        // Ikanos bounds neither the calls in progress here (the chain's limit does, in front of
+        // the adapter), nor the time of a call, nor the size of a message; allowedOrigins keeps
         // Restlet's empty default, a wire change #838 lists.
         server.setMaxConcurrentCalls(Integer.MAX_VALUE);
         server.setRequestTimeout(REQUEST_TIMEOUT);
@@ -160,8 +160,8 @@ final class RestletMcpServer {
         server.setResourceSubscriptions(false);
         server.getInterceptors().add(asTheDefaultServerAdvertises());
         server.setSubscriptionRestriction(withoutResourceUpdates());
-        // What the endpoint URL asks, read on every request as the default server does: Restlet
-        // answers tools/list itself, so the tag filter is a tool filter there
+        // What the endpoint URL asks, read on every request: Restlet answers tools/list itself,
+        // so the tag filter is a tool filter there
         ToolSearchCatalog catalog = adapter.getToolSearchCatalog();
         server.getInterceptors().add(requestContext(catalog));
         server.getToolFilters().add(toolFilter(servesDeferred(catalog) ? catalog : null,
@@ -176,32 +176,22 @@ final class RestletMcpServer {
         }
         registered.addAll(adapter.getTools());
         for (io.modelcontextprotocol.spec.McpSchema.Tool tool : registered) {
-            // Written as the default server lists it, the tool's title included
+            // Written by McpToolJson, the tool's title included
             McpSchema.Tool definition = mapper.convertValue(
                     McpToolJson.write(tool, adapter.getToolLabels(), JSON), McpSchema.Tool.class);
             server.getTools().add(McpBlocking.tool(McpSyncTool.of(definition,
                     (ctx, request) -> McpSyncResponse.result(
                             call(dispatcher, calls, mapper, request)))));
         }
-        // Completions (#1210): Restlet serves completion/complete itself, and refuses to register
-        // it as a method, so every prompt and template gets a completion handler that answers
-        // with CompletionCompleteHandler, only when a prompt argument or resource template
-        // declares completions, as the default server serves the method then only. Each prompt
-        // and template gets one, so a known one without completions gets an empty list, as on
-        // the default server; the authorization interceptor checks the requirement of the prompt
-        // or template the ref names (ProtocolDispatcher#requirementsFor).
-        McpAsyncCompletionHandler completions =
-                CompletionCompleteHandler.servesCompletions(adapter.getMcpServerSpec())
-                        ? completionHandler(dispatcher, mapper) : null;
-        // Resources, templates and prompts, listed from the JSON the default server's handlers
-        // write and read or rendered by its handlers: Ikanos picks which resource serves a URI
+        // Resources, templates and prompts, listed from the JSON Ikanos's list handlers write,
+        // and read or rendered by its handlers: Ikanos picks which resource serves a URI
         McpCallHandler reads = dispatcher.getMethodHandler(ResourcesReadHandler.METHOD_NAME);
         CacheHints hints = serverHints(adapter.getMcpServerSpec());
         McpAsyncResource read = McpBlocking.resource(McpSyncResource.of(
                 (ctx, request) -> McpSyncResponse.result(
                         read(dispatcher, reads, mapper, request, hints))));
         // Each URI and template once, the first declared, as ResourcesReadHandler picks it:
-        // Restlet refuses to start with a duplicate, which the default server serves
+        // Restlet refuses to start with a duplicate
         java.util.Set<String> uris = new java.util.HashSet<>();
         for (JsonNode resource : listed(dispatcher, ResourcesListHandler.METHOD_NAME,
                 "resources")) {
@@ -230,16 +220,15 @@ final class RestletMcpServer {
             server.getPrompts().add(completions != null
                     ? served.withCompletionHandler(completions) : served);
         }
-        // The adapter's cache hints on server/discover and every listing, as CacheDataAppender
-        // writes them on the default server
+        // The adapter's cache hints on server/discover and every listing (CacheHints.forServer)
         McpCacheHint hint = new McpCacheHint(hints.ttlMs(),
                 CacheScopes.PUBLIC.equals(hints.cacheScope()) ? McpSchema.CacheScope.PUBLIC
                         : McpSchema.CacheScope.PRIVATE);
         for (String method : McpCacheHint.METHODS) {
             server.setCacheHint(method, hint);
         }
-        // Skills (SEP-2640): the three methods of the extension, answered by the default server's
-        // handlers, and its advertisement
+        // Skills (SEP-2640): the three methods of the extension, answered by Ikanos's handlers,
+        // and its advertisement
         SkillHandler skills = adapter.getSkillHandler();
         if (skills != null && !skills.isEmpty()) {
             for (String method : List.of(SkillsListHandler.METHOD_NAME,
@@ -261,7 +250,7 @@ final class RestletMcpServer {
             server.setTaskStore(taskStore(dispatcher, mapper));
             server.getExtensions().put(McpTask.EXTENSION_ID, Map.of());
         }
-        // MCP Apps (SEP-1865): advertised when a tool links a ui:// view, as on the default server
+        // MCP Apps (SEP-1865): advertised when a tool links a ui:// view
         if (McpAppsMetadata.anyToolDeclaresUi(adapter.getMcpServerSpec().getTools().values())) {
             server.getExtensions().put(McpAppsMetadata.EXTENSION_ID, Map.of());
         }
@@ -302,8 +291,8 @@ final class RestletMcpServer {
     }
 
     /**
-     * The instructions {@code server/discover} gives on the default server: the adapter's
-     * description, plus where to find the skills.
+     * The instructions {@code server/discover} gives, as {@code ServerDiscoverHandler} writes
+     * them: the adapter's description, plus where to find the skills.
      */
     static String instructions(ProtocolDispatcher dispatcher) {
         ObjectNode body = JSON.createObjectNode().put("jsonrpc", ProtocolDispatcher.JSONRPC_VERSION)
@@ -318,7 +307,7 @@ final class RestletMcpServer {
     /**
      * Serves a Restlet MCP adapter on stdio: Restlet's stdio connector reads one message per line
      * of the input and writes the answers to the output, over the adapter's methods, tools and
-     * limits. Closing the input releases the read, as on the default server.
+     * limits. Closing the input releases the read.
      *
      * @param adapter Restlet's adapter, already started
      * @param input the protocol input, such as stdin
@@ -399,9 +388,8 @@ final class RestletMcpServer {
     }
 
     /**
-     * The store Restlet's {@code tasks/*} methods read and write, answered by the handlers of the
-     * default server, so a task is the same task, owned by the same principal, whichever server
-     * runs it. An unknown task, or one of another principal, is empty or {@code false}, which
+     * The store Restlet's {@code tasks/*} methods read and write, answered by Ikanos's task
+     * handlers, so a task keeps its owner, its journal and its errors. An unknown task, or one of another principal, is empty or {@code false}, which
      * Restlet answers as a task not found.
      */
     static McpTaskStore taskStore(ProtocolDispatcher dispatcher, McpJsonMapper mapper) {
@@ -447,8 +435,7 @@ final class RestletMcpServer {
 
     /**
      * Answers a method of an extension, such as {@code skills/list}, with the Ikanos handler as
-     * {@link #call} does, its complete result carrying the adapter's cache hints, as
-     * {@code CacheDataAppender} gives it on the default server.
+     * {@link #call} does, its complete result carrying the adapter's cache hints.
      */
     static McpJsonResult extension(ProtocolDispatcher dispatcher, McpCallHandler handler,
             String method, Map<String, Object> params, McpJsonMapper mapper, McpCacheHint hint) {
@@ -468,7 +455,7 @@ final class RestletMcpServer {
         return new CacheHints(Math.max(0, hints.ttlMs()), hints.cacheScope());
     }
 
-    /** The entries a list handler of the default server writes under {@code field}. */
+    /** The entries an Ikanos list handler writes under {@code field}. */
     static List<JsonNode> listed(ProtocolDispatcher dispatcher, String method, String field) {
         ObjectNode body = JSON.createObjectNode().put("jsonrpc", ProtocolDispatcher.JSONRPC_VERSION)
                 .put("id", 0).put("method", method);
@@ -483,7 +470,7 @@ final class RestletMcpServer {
         return entries;
     }
 
-    /** The name and version {@code server/discover} gives, as the default server's. */
+    /** The name and version {@code server/discover} gives: the capability's. */
     static McpSchema.Implementation serverInfo(
             io.ikanos.engine.exposes.mcp.McpServerAdapter adapter) {
         InfoSpec info = adapter.getCapability().getSpec().getInfo();
@@ -508,13 +495,13 @@ final class RestletMcpServer {
     }
 
     /**
-     * Refuses a request whose token falls short of what it calls requires, before the call, as
-     * the default server does: the OAuth2 restlet in front turns the denial into a 403 with the
+     * Refuses a request whose token falls short of what it calls requires, before the call: the
+     * OAuth2 restlet in front turns the denial into a 403 with the
      * {@code insufficient_scope} challenge (#999), whatever this server answers. A notification
-     * answers to the adapter's requirement, as on the default server, and gets no response. A
+     * answers to the adapter's requirement and gets no response. A
      * request without a credential, let through by {@code authentication.required: false}, may
      * only make the requests {@link ProtocolDispatcher#allowsAnonymous} accepts: any other gets
-     * the 401 challenge of the adapter's authentication, as on the default server (#1291).
+     * the 401 challenge of the adapter's authentication (#1291).
      */
     static McpInterceptor authorization(ProtocolDispatcher dispatcher) {
         return (message, context, chain) -> {
@@ -566,11 +553,13 @@ final class RestletMcpServer {
     }
 
     /**
-     * Advertises the capabilities of the default server on {@code server/discover}: Restlet adds
-     * {@code listChanged} to tools, resources and prompts, which Ikanos never notifies, as its
-     * lists are fixed at start, and has no switch for it. With resource subscriptions turned off,
-     * Restlet 3.0.0-m4 still writes {@code subscribe: false}, where the default server leaves the
-     * field out.
+     * Advertises only what Ikanos does on {@code server/discover}: Restlet adds
+     * {@code listChanged} to tools, resources and prompts, and {@code subscribe} to resources,
+     * which Ikanos never notifies.
+     *
+     * <p>TODO(Restlet M4, #1269): Restlet 3.0.0-m3 always advertises {@code subscribe}; once
+     * {@code setResourceSubscriptions(false)} (restlet-framework-java#1751) is there, call it
+     * instead of removing that field here.</p>
      */
     static McpInterceptor asTheDefaultServerAdvertises() {
         return (message, context, chain) -> chain.proceed(message, context).map(response -> {
@@ -595,8 +584,7 @@ final class RestletMcpServer {
 
     /**
      * Refuses a request whose endpoint URL selects an unknown tool search mode, whatever its
-     * method, as the default server does: a client configuration error is said loudly rather than
-     * answered with every tool.
+     * method: a client configuration error is said loudly rather than answered with every tool.
      */
     static McpInterceptor requestContext(ToolSearchCatalog catalog) {
         return (message, context, chain) -> {
@@ -710,8 +698,7 @@ final class RestletMcpServer {
 
     /**
      * Answers a {@code resources/read} with the Ikanos handler, as {@link #call} does, the
-     * adapter's cache hints added where the resource sets none, as {@code CacheDataAppender}
-     * does on the default server.
+     * adapter's cache hints added where the resource sets none.
      */
     static McpSchema.ReadResourceOutcome read(ProtocolDispatcher dispatcher,
             McpCallHandler reads, McpJsonMapper mapper, McpSchema.ReadResourceRequest request,
@@ -755,7 +742,7 @@ final class RestletMcpServer {
 
     /**
      * Runs an Ikanos method handler for an SDK request, within the request's span, identity,
-     * owner and caller claims, as the default server dispatches it.
+     * owner and caller claims ({@link ProtocolDispatcher#traced}).
      */
     static HandlerResult handle(ProtocolDispatcher dispatcher, McpCallHandler handler,
             String method, Object request, McpJsonMapper mapper) {
