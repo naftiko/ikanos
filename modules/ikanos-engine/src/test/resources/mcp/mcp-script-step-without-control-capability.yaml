@@ -21,7 +21,7 @@ capability:
             description: Speed in knots
             required: true
         steps:
-          estimate:
+          - name: estimate
             type: script
             language: javascript
             location: file:///SCRIPTS_LOCATION
