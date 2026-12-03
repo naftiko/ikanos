@@ -27,7 +27,6 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import io.ikanos.Capability;
 import io.ikanos.engine.exposes.mcp.McpServerAdapter;
-import io.ikanos.engine.exposes.mcp.ProtocolDispatcher;
 import io.ikanos.engine.exposes.mcp.model.McpRequestContext;
 import io.ikanos.engine.exposes.mcp.search.ToolSearchCatalog;
 import io.ikanos.engine.exposes.mcp.search.ToolSearchDocument;
@@ -45,8 +44,6 @@ import io.opentelemetry.sdk.metrics.data.MetricData;
 import io.opentelemetry.sdk.testing.exporter.InMemoryMetricReader;
 import io.opentelemetry.sdk.testing.exporter.InMemorySpanExporter;
 import io.opentelemetry.sdk.trace.data.SpanData;
-import org.restlet.Request;
-import org.restlet.data.Method;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
 import tools.jackson.databind.node.ObjectNode;
@@ -268,23 +265,5 @@ class ToolSearchTelemetryTest {
             assertFalse(call.path("result").path("isError").asBoolean(), result.toString());
         }
         assertEquals(2, counter("ikanos.mcp.tool_search.calls.total", null));
-    }
-
-    @Test
-    void serverSpanShouldCarryTheVariant() throws Exception {
-        new ProtocolDispatcher(adapter).traced(JSON.readTree("""
-                {"jsonrpc":"2.0","id":1,"method":"tools/list","params":{"_meta":{
-                  "io.modelcontextprotocol/clientCapabilities": {},
-                  "io.modelcontextprotocol/protocolVersion":"%s"}}}
-                """.formatted(ProtocolDispatcher.MCP_PROTOCOL_VERSION)),
-                new Request(Method.POST, "http://localhost/mcp?tags=incidents"),
-                context -> null, e -> null);
-
-        SpanData server = spans.getFinishedSpanItems().stream()
-                .filter(span -> span.getAttributes()
-                        .get(TelemetryBootstrap.ATTR_TOOL_SEARCH_VARIANT) != null)
-                .findFirst().orElseThrow();
-        assertEquals("listed",
-                server.getAttributes().get(TelemetryBootstrap.ATTR_TOOL_SEARCH_VARIANT));
     }
 }

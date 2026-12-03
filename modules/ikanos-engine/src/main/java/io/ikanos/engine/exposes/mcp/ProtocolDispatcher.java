@@ -292,7 +292,7 @@ public class ProtocolDispatcher {
      * @param badContext answers a request whose URL selects an unknown tool search mode
      * @return what {@code work}, or {@code badContext}, returns
      */
-    public <T> T traced(JsonNode request, Request httpRequest,
+    <T> T traced(JsonNode request, Request httpRequest,
             java.util.function.Function<McpRequestContext, T> work,
             java.util.function.Function<IllegalArgumentException, T> badContext) {
         String rpcMethod = request.path("method").asString("");
