@@ -11,7 +11,7 @@
  * or implied. See the License for the specific language governing permissions and limitations under
  * the License.
  */
-package io.ikanos.engine.scripting;
+package io.ikanos.script.groovy;
 
 import java.util.Set;
 import org.codehaus.groovy.ast.expr.ClassExpression;

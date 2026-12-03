@@ -72,6 +72,10 @@ flowchart BT
     approval[ikanos-tool-approval]
     embedded[ikanos-embedded]
     tck[ikanos-embedded-tck]
+    sgroovy[ikanos-script-groovy]
+    sgraal[ikanos-script-graalvm]
+    sjs[ikanos-script-js]
+    spy[ikanos-script-python]
     engine --> spec
     engine --> dcore
     engine --> approval
@@ -84,6 +88,10 @@ flowchart BT
     search --> engine
     embedded --> engine
     tck --> embedded
+    sgroovy --> engine
+    sgraal --> engine
+    sjs --> sgraal
+    spy --> sgraal
 ```
 
 | Module | What it owns |
@@ -100,6 +108,10 @@ flowchart BT
 | `modules/ikanos-embedded-tck` | The conformance cases every framework bridge runs (`EmbeddedBridgeConformanceTest`, through a small `EmbeddedBridge` adapter), with the fleet capability and its local upstream (`FleetFixture`). Its own tests run the cases against a plain-Java bridge over `EmbeddedToolCatalog`, so the engine's build proves them before any framework does. |
 | `modules/ikanos-tunnel-ziti` | An optional OpenZiti implementation of the reverse-tunnel SPI. It is discovered with `ServiceLoader` when the jar is on the classpath. |
 | `modules/ikanos-tool-search` | An optional Apache Lucene implementation of the MCP tool search SPI (`ToolSearchIndexFactory`, in `io.ikanos.engine.exposes.mcp.search`): an in-memory BM25 index over an endpoint's tools. It is discovered with `ServiceLoader` when the jar is on the classpath; neither the engine nor the CLI depends on it, so `ikanos.jar` carries no Lucene. Its `-all` jar bundles Lucene for the image's `/app/lib`. |
+| `modules/ikanos-script-groovy` | An optional `ScriptRuntime` for `language: groovy` script steps: a `GroovyShell` restricted by a `SecureASTCustomizer` and `GroovySandboxExpressionChecker`. Found with `ServiceLoader`. |
+| `modules/ikanos-script-graalvm` | An optional `ScriptRuntime` for every GraalVM language (`GraalScriptRuntime`): the polyglot API and the Truffle runtime, the context sandbox, the statement limit, the timeout watchdog and the conversion of guest values to JSON. It holds no language: it offers the languages that have both a `GraalLanguage` (its own SPI, found with `ServiceLoader`) and their GraalVM language jars on the class path. Community edition only: a Maven Enforcer rule bans `truffle-enterprise`. |
+| `modules/ikanos-script-js` | Adds JavaScript (GraalJS) to `ikanos-script-graalvm`: the `GraalLanguage` for `language: javascript` (or `js`) and the language jars. |
+| `modules/ikanos-script-python` | Adds Python (GraalPy) to `ikanos-script-graalvm`: the `GraalLanguage` for `language: python` and the language jars. It depends on `ikanos-script-graalvm`, never on `ikanos-script-js`. |
 | `modules/ikanos-docs` | No code. This document, the tutorial capabilities (`tutorial/`), demos, and test documentation. |
 | `modules/ikanos-coverage` | No code. Aggregates JaCoCo coverage across modules for the quality gate. |
 | `modules/ikanos-rules-tests` | Test code only, not published. Lints `ikanos-spec`'s ruleset fixtures with the Polychro library, in process. A module of its own because Polychro and `ikanos-spec` need incompatible versions of `json-schema-validator` (and GraalVM). |
@@ -122,7 +134,7 @@ All engine code lives under `io.ikanos`, in `modules/ikanos-engine/src/main/java
 | `io.ikanos.engine.consumes.tunnel` | The reverse-tunnel SPI (`Tunnel`) and its bootstrap. |
 | `io.ikanos.engine.util` | The orchestration core: `OperationStepExecutor` (runs calls and steps), `Resolver` (Mustache templates, parameter extraction, output mapping), `Converter` (non-JSON formats to JSON), `LookupExecutor`, `BindingResolver`, `Secrets` (renders and compares credentials, for server and client adapters alike), `FileLocations` (the `file:` locations of binds, skills, static MCP resources, file-based prompts and script steps: an absolute `file:///` URI, or `file:///./<path>` relative to the working directory). |
 | `io.ikanos.engine.aggregates` | Reusable domain flows (`Aggregate`, `AggregateFlow`), the load-time `ref` resolution (`AggregateRefResolver`), flow-to-flow calls (`FlowInvocation`, `FlowConsumedResult`) and their load-time checks (`FlowCallValidator`). |
-| `io.ikanos.engine.scripting` | `ScriptStepExecutor`: sandboxed script steps. |
+| `io.ikanos.engine.scripting` | `ScriptStepExecutor`, which decides whether a script step may run and prepares it, and the `ScriptRuntime` SPI that runs it, with `ScriptRuntimes` to find the runtimes. No scripting library: the runtimes are the optional `ikanos-script-*` modules. |
 | `io.ikanos.engine.step` | The embedding API: Java `StepHandler`s registered by step name. |
 | `io.ikanos.engine.imports` | Resolves `import` entries in `consumes`, `exposes`, `aggregates` and `binds` before anything else runs. |
 | `io.ikanos.engine.definitions` | `DefinitionsExpander`: expands the shared `definitions` of MCP adapters, REST adapters and aggregates (`inputParameterSets`, `schema:`) into the inline equivalent at load time. Also run by `ikanos validate` and `ikanos export openapi`. |
@@ -173,6 +185,7 @@ The spec version (`ikanos: "1.0.0-..."`) comes from the Maven build: `VersionHel
     11. **Plan the listeners** (`ServerHost.build`): group the HTTP adapters by address and port, resolve Mustache `hosts` entries from the bindings, and reject ambiguous mounts (see [Shared listeners](#shared-listeners)).
     12. **Discover and start tunnels** declared by `consumes` entries (`TunnelBootstrap.discoverAndStart`), and wait for them to be ready, with a timeout set by the caller.
     13. **Construct the client adapters**, one per `consumes` entry, handing each its tunnel if it has one.
+    14. **Check the script runtimes** (`ScriptRuntimes.validateDefault`): when scripting is permitted and the capability has a script step, the runtimes on the class path are loaded and each step's language (its own, or the control adapter's `defaultLanguage`) must have one, except for a step a registered `StepHandler` replaces, which never runs a script (`Capability.builder()` passes its handlers to the constructor so they are known here); otherwise startup fails and names the modules to add. A capability without script steps loads no scripting library.
 4. **Start**: client adapters first, then the shared listeners (`ServerHost.start`), then server adapters, so nothing accepts a request before it can call upstream. An MCP client adapter with `discovery: verify` lists the upstream tools here and fails startup if a declared tool or a required argument is missing.
 5. **Wait** until the JVM shuts down. A shutdown hook stops the capability once: server adapters first, then the shared listeners, then client adapters.
 
@@ -353,7 +366,9 @@ Inside the engine, **all structured data is JSON**: Jackson `JsonNode` for trees
 
 ### Scripting
 
-`ScriptStepExecutor` runs script steps in a sandbox: JavaScript and Python in a GraalVM polyglot context, Groovy in a `GroovyShell` restricted by a `SecureASTCustomizer` and `GroovySandboxExpressionChecker`. Every script runs with a timeout. Whether scripting is allowed, and for which languages, is decided in `ScriptStepExecutor` from the environment and the control adapter's settings, the control adapter taking precedence.
+`ScriptStepExecutor` decides whether a script step may run and prepares it: whether scripting is allowed, and for which languages, from the environment and the control adapter's settings, the control adapter taking precedence; the step's language and location, falling back on the control adapter's defaults; the statement limit and the timeout; the script and its dependencies, read through `SafePathResolver`; and the bindings the script reads as `context`. It then hands a `ScriptRun` to the `ScriptRuntime` of the language, found in `ScriptRuntimes`, and records the run in the control adapter's stats. `OperationStepExecutor` creates it on the first script step, with or without a control adapter.
+
+The engine holds no scripting library (#748). The runtimes are optional modules found with `ServiceLoader`, loaded the first time a capability with a script step loads or a script step runs: `ikanos-script-groovy` runs Groovy in a `GroovyShell` restricted by a `SecureASTCustomizer` and `GroovySandboxExpressionChecker`, with the timeout only (Groovy has no statement counter); `ikanos-script-graalvm` runs every GraalVM language in a context of its own, denied host access, I/O, threads, processes, environment and native access, limited in statements, and cancelled by a watchdog at the timeout. What differs between GraalVM languages (the language id and names, context options, how the bindings are injected and `result` is read) is a `GraalLanguage`, one per language module: `ikanos-script-js` and `ikanos-script-python`. Adding a GraalVM language is one more such module; the engine and the other modules do not change.
 
 ## Exposes: the server adapters
 
@@ -431,10 +446,11 @@ Metrics (`EngineMetrics`) are exposed in Prometheus format by the control port, 
 | A new **data format** | A `ConversionFormat` value and a converter in `Converter`. |
 | A new **tunnel transport** | Implement `Tunnel` in its own module and register it in `META-INF/services/io.ikanos.engine.consumes.tunnel.Tunnel`, like `ikanos-tunnel-ziti`. |
 | A new **MCP tool search** implementation | Implement `ToolSearchIndexFactory` in its own module and register it in `META-INF/services/io.ikanos.engine.exposes.mcp.search.ToolSearchIndexFactory`, like `ikanos-tool-search`. The engine takes the first provider it finds. |
+| A new **script language** | Implement `ScriptRuntime` in its own module and register it in `META-INF/services/io.ikanos.engine.scripting.ScriptRuntime`, like `ikanos-script-groovy`. For a GraalVM language, implement `GraalLanguage` instead and register it in `META-INF/services/io.ikanos.script.graalvm.GraalLanguage`, like `ikanos-script-js`. Add the language to the schema's script `language` enum and to `ScriptRuntimes.MODULES`, which names the modules in the error for a missing runtime. |
 | Custom Java logic, when **embedding** the engine | `Capability.builder()` with a `StepHandler` registered by step name. The handler replaces the step of that name. |
 | A tool call with the caller's identity, when **embedding** the engine | `AccessControl.check(adapter.requirementFor(toolName), claims)` before the call, then `CallerClaims.runAs(CallerClaims.of(claims), ...)` around `ToolHandler.handleToolCall`, with claims the application validated (#1126). `check` applies `authorization` only: when the adapter declares `authentication`, the application must itself refuse a caller without validated claims, since a `null` requirement passes whatever the claims. |
 
-**Extension directory.** The Docker image runs `java -cp "/app/ikanos.jar:/app/lib/*" io.ikanos.Cli`, not `java -jar`, so every jar in `/app/lib` joins the class path. An image built `FROM` the Ikanos image adds a JDBC driver, or a module registered through `META-INF/services`, by copying its jar there, with the jars of any runtime dependency that `ikanos.jar` does not already bundle; nothing in the engine changes. `ikanos-tunnel-ziti`, for example, is not shaded: it also needs the OpenZiti SDK (`org.openziti:ziti` and its own runtime dependencies), which the image does not contain. `ikanos-tool-search` instead publishes an `-all` jar that includes Lucene, so that one file is enough. The launchers that `docs/install.sh` and `docs/install.ps1` write still run `java -jar`, which ignores every other class-path entry, so the installed `ikanos` command has no extension directory; running `java -cp "jars/ikanos.jar:<folder>/*" io.ikanos.Cli` (`;` on Windows) by hand, from the installed version's folder and with the extra jars in a folder of their own (its `lib/` is the Java runtime's), gives the same behaviour as the image.
+**Extension directory.** The Docker image runs `java -cp "/app/ikanos.jar:/app/lib/*" io.ikanos.Cli`, not `java -jar`, so every jar in `/app/lib` joins the class path. An image built `FROM` the Ikanos image adds a JDBC driver, or a module registered through `META-INF/services`, by copying its jar there, with the jars of any runtime dependency that `ikanos.jar` does not already bundle; nothing in the engine changes. `ikanos-tunnel-ziti`, for example, is not shaded: it also needs the OpenZiti SDK (`org.openziti:ziti` and its own runtime dependencies), which the image does not contain. `ikanos-tool-search` instead publishes an `-all` jar that includes Lucene, so that one file is enough. Each `ikanos-script-*` module writes its jar and its runtime dependencies, unshaded, to its `target/lib`; the JavaScript and Python sets also hold `ikanos-script-graalvm` and the GraalVM runtime, so a jar two sets share has the same file name and is copied once. The Dockerfile's `scripting` target (`docker build --target scripting`) is the default image with the three sets in `/app/lib`; the default target, built without `--target`, has none. The launchers that `docs/install.sh` and `docs/install.ps1` write still run `java -jar`, which ignores every other class-path entry, so the installed `ikanos` command has no extension directory; running `java -cp "jars/ikanos.jar:<folder>/*" io.ikanos.Cli` (`;` on Windows) by hand, from the installed version's folder and with the extra jars in a folder of their own (its `lib/` is the Java runtime's), gives the same behaviour as the image.
 
 **Embedding in a Spring Boot 4.1 application: pin `json-path` `3.0.0`.** Output mappings (`Converter.jsonPathExtract`) use the `Jackson3JsonNodeJsonProvider` and `Jackson3MappingProvider` classes, which only exist in `com.jayway.jsonpath:json-path` `3.0.0` and later. Spring Boot 4.1's dependency management sets `json-path` to `2.10.0` and wins over the engine's transitive version, so every tool, operation or flow with a `mapping:` fails at runtime with `NoClassDefFoundError: com/jayway/jsonpath/spi/json/Jackson3JsonNodeJsonProvider`. Building the capability still succeeds; the first call fails. Applications that embed the engine on Spring Boot 4.1 must pin the version:
 

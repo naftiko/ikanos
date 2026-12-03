@@ -22,12 +22,17 @@ COPY modules/ikanos-cli ./modules/ikanos-cli
 COPY modules/ikanos-docs ./modules/ikanos-docs
 COPY modules/ikanos-tunnel-ziti ./modules/ikanos-tunnel-ziti
 COPY modules/ikanos-tool-search ./modules/ikanos-tool-search
+# The script runtimes (#748): not in ikanos.jar, built here for the scripting target below
+COPY modules/ikanos-script-groovy ./modules/ikanos-script-groovy
+COPY modules/ikanos-script-graalvm ./modules/ikanos-script-graalvm
+COPY modules/ikanos-script-js ./modules/ikanos-script-js
+COPY modules/ikanos-script-python ./modules/ikanos-script-python
 
 # Build the jar
 RUN mvn clean package -DskipTests
 
 # Stage 2: Create the runtime image
-FROM eclipse-temurin:25-jre-alpine
+FROM eclipse-temurin:25-jre-alpine AS runtime
 
 RUN apk upgrade --no-cache
 
@@ -51,3 +56,16 @@ RUN mkdir -p /app/lib
 # wildcard: the JVM does.
 ENTRYPOINT ["java", "-cp", "/app/ikanos.jar:/app/lib/*", "io.ikanos.Cli"]
 CMD ["serve"]
+
+# Optional target: the runtime image with every script runtime in /app/lib, for capabilities
+# with script steps (#748): docker build --target scripting -f deployment/Dockerfile .
+# The JavaScript and Python sets each hold the GraalVM runtime too: the jars they share have the
+# same file name and are written once. An image with fewer languages copies fewer sets.
+FROM runtime AS scripting
+COPY --from=build /app/modules/ikanos-script-groovy/target/lib/ /app/lib/
+COPY --from=build /app/modules/ikanos-script-js/target/lib/ /app/lib/
+COPY --from=build /app/modules/ikanos-script-python/target/lib/ /app/lib/
+
+# The default target, built when no --target is given: the runtime image, without script runtimes.
+# It must stay the last stage.
+FROM runtime AS default

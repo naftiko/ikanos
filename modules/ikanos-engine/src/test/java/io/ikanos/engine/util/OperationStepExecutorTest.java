@@ -326,15 +326,15 @@ public class OperationStepExecutorTest {
         OperationStepExecutor.StepExecutionResult result =
                 executor.executeSteps(Map.of(step.getName(), step), new HashMap<>());
 
+        // The engine tests run scripts on EchoScriptRuntime, which returns what it was handed
         JsonNode output = result.stepContext.getStepOutput("transform");
         assertNotNull(output);
-        assertEquals("hello", output.get("greeting").asString());
-        assertEquals(42, output.get("count").asInt());
+        assertEquals("simple-transform.js", output.get("main").asString());
     }
 
     /**
-     * The CLI jar leaves the scripting runtimes out (#748): a capability without a script step must
-     * not load them. The CLI e2e job ({@code run-tests}) guards the packaging itself.
+     * The script runtimes are optional modules (#748): a capability without a script step must
+     * not load them.
      */
     @Test
     void scriptExecutorShouldNotBeCreatedBeforeTheFirstScriptStep() {
@@ -359,28 +359,20 @@ public class OperationStepExecutorTest {
         OperationStepExecutor.StepExecutionResult result =
                 executor.executeSteps(Map.of(step.getName(), step), new HashMap<>());
 
-        assertEquals("hello", result.stepContext.getStepOutput("transform")
-                .get("greeting").asString());
+        assertEquals("simple-transform.js", result.stepContext.getStepOutput("transform")
+                .get("main").asString());
     }
 
     @Test
-    void scriptStepShouldApplyTheDefaultStatementLimitWhenNoControlPortDeclaresScripting() {
+    void scriptStepShouldGetTheDefaultStatementLimitWhenNoControlPortDeclaresScripting() {
         OperationStepExecutor executor = new OperationStepExecutor(capabilityWithoutControlPort());
         OperationStepScriptSpec step = new OperationStepScriptSpec(
-                "loop", "javascript", scriptsLocationUri(), "infinite-loop.js");
+                "transform", "javascript", scriptsLocationUri(), "simple-transform.js");
 
-        RuntimeException error = assertThrows(RuntimeException.class,
-                () -> executor.executeSteps(Map.of(step.getName(), step), new HashMap<>()));
+        OperationStepExecutor.StepExecutionResult result =
+                executor.executeSteps(Map.of(step.getName(), step), new HashMap<>());
 
-        assertTrue(messages(error).contains("exceeded the statement limit (100000)"),
-                "the step fails on the default statement limit: " + messages(error));
-    }
-
-    private static String messages(Throwable error) {
-        StringBuilder messages = new StringBuilder();
-        for (Throwable cause = error; cause != null; cause = cause.getCause()) {
-            messages.append(cause.getMessage()).append(" | ");
-        }
-        return messages.toString();
+        assertEquals(100_000, result.stepContext.getStepOutput("transform")
+                .get("statementLimit").asLong());
     }
 }

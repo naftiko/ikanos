@@ -159,10 +159,10 @@
             </plugin>
 
             <!-- Shade: ikanos.jar — executable CLI/runtime jar with engine. It is the jar of the jlink
-                 package and of the Docker image. The scripting runtimes (GraalVM Polyglot for JS and
-                 Python, Groovy) stay out of it to keep the package small: together they would add
-                 about 225 MB (shared Truffle/Polyglot 41, JS 26, Groovy 8, Python 150) to a jar of
-                 about 80 MB. Without them, a `type: script` step fails at runtime: see #748. -->
+                 package and of the Docker image. It holds no scripting runtime: the engine does not
+                 depend on one, and each comes from an optional ikanos-script-* module added to the
+                 class path (#748). Together they would add about 215 MB (the GraalVM runtime 16,
+                 GraalJS 45, GraalPy 148, Groovy 7) to a jar of about 80 MB. -->
             <plugin>
                 <groupId>org.apache.maven.plugins</groupId>
                 <artifactId>maven-shade-plugin</artifactId>
@@ -194,22 +194,6 @@
                                     </excludes>
                                 </filter>
                             </filters>
-                            <artifactSet>
-                                <excludes>
-                                    <exclude>org.graalvm.truffle:*</exclude>
-                                    <exclude>org.graalvm.polyglot:polyglot</exclude>
-                                    <exclude>org.graalvm.polyglot:js*</exclude>
-                                    <exclude>org.graalvm.polyglot:python*</exclude>
-                                    <exclude>org.graalvm.js:*</exclude>
-                                    <exclude>org.graalvm.python:*</exclude>
-                                    <exclude>org.graalvm.regex:*</exclude>
-                                    <exclude>org.graalvm.shadowed:*</exclude>
-                                    <exclude>org.graalvm.tools:*</exclude>
-                                    <exclude>org.graalvm.llvm:*</exclude>
-                                    <exclude>org.graalvm.sdk:*</exclude>
-                                    <exclude>org.apache.groovy:*</exclude>
-                                </excludes>
-                            </artifactSet>
                         </configuration>
                     </execution>
                 </executions>
