@@ -23,10 +23,17 @@
  *                    in the capability, with no `binds` placeholder, is warned too
  *   - repository:    a repository outside github.com, gitlab.com and bitbucket.org is
  *                    left off the card
+ *   - url-binds:     each placeholder of `card.url` must be a plain tag naming one key
+ *                    declared in `capability.binds` (`NAME` or `namespace.NAME`), never a
+ *                    whole bind namespace, as the engine refuses to load anything else
+ *
+ * Messages never quote a placeholder: the linter could read its double braces as one.
  */
 const NAME = /^[a-zA-Z0-9.-]+\/[a-zA-Z0-9._-]+$/;
 const VERSION_RANGE = /^\s*[\^~><=]|\|\||\s-\s|(^|\.)[xX*](\.|$)/;
 const FORGES = new Set(["github.com", "gitlab.com", "bitbucket.org"]);
+const TAG = /\{\{([\s\S]*?)\}\}/;
+const PLAIN_TAG = /^\s*(?:([A-Za-z_][A-Za-z0-9_-]*)\.)?([A-Za-z_][A-Za-z0-9_-]*)\s*$/;
 
 export default function mcpServerCard(targetVal, options) {
   if (!targetVal || typeof targetVal !== "object") {
@@ -34,15 +41,17 @@ export default function mcpServerCard(targetVal, options) {
   }
   const check = options && options.check;
   const info = targetVal.info && typeof targetVal.info === "object" ? targetVal.info : {};
+  const bindings = collectBindings(targetVal);
   const results = [];
-  scan(targetVal.exposes, ["exposes"], info, check, results);
+  scan(targetVal.exposes, ["exposes"], info, check, results, bindings);
   if (targetVal.capability && typeof targetVal.capability === "object") {
-    scan(targetVal.capability.exposes, ["capability", "exposes"], info, check, results);
+    scan(targetVal.capability.exposes, ["capability", "exposes"], info, check, results,
+      bindings);
   }
   return results;
 }
 
-function scan(exposes, basePath, info, check, results) {
+function scan(exposes, basePath, info, check, results, bindings) {
   if (!Array.isArray(exposes)) {
     return;
   }
@@ -147,10 +156,78 @@ function scan(exposes, basePath, info, check, results) {
         }
         return;
       }
+      case "url-binds": {
+        if (typeof card.url !== "string" || card.url.indexOf("{{") < 0) {
+          return;
+        }
+        const path = at("card", "url");
+        const tags = [];
+        const tagPattern = new RegExp(TAG.source, "g");
+        for (let m = tagPattern.exec(card.url); m !== null; m = tagPattern.exec(card.url)) {
+          tags.push(m);
+        }
+        const rest = card.url.replace(new RegExp(TAG.source, "g"), "");
+        if (rest.indexOf("{{") >= 0) {
+          report(ns + " card url holds an unclosed placeholder.", path);
+          return;
+        }
+        tags.forEach((tag, n) => {
+          const which = "placeholder " + (n + 1) + " of " + ns + " card url";
+          const match = tag[1].match(PLAIN_TAG);
+          if (!match) {
+            report(which + " is not a plain variable naming one binding key, such as"
+              + " PUBLIC_MCP_URL or deploy.PUBLIC_MCP_URL in double braces.", path);
+            return;
+          }
+          const bindNs = match[1];
+          const key = match[2];
+          if (bindNs !== undefined) {
+            const keys = bindings.byNamespace.get(bindNs);
+            if (!keys) {
+              report(which + " references binding namespace '" + bindNs + "' but no matching"
+                + " entry exists in 'capability.binds'.", path);
+            } else if (!keys.has(key)) {
+              report(which + " references key '" + key + "' on binding '" + bindNs + "', but"
+                + " that key is not declared. Add it to capability.binds[" + bindNs + "].keys.",
+                path);
+            }
+          } else if (!bindings.allKeys.has(key)) {
+            report(which + (bindings.byNamespace.has(key)
+              ? " names the whole bind namespace '" + key + "', which would publish every"
+                + " value it holds; name one of its keys, such as " + key + ".PUBLIC_MCP_URL."
+              : " references key '" + key + "', but no binding declares it. Add it to the"
+                + " keys of an entry in 'capability.binds'."), path);
+          }
+        });
+        return;
+      }
       default:
         return;
     }
   });
+}
+
+function collectBindings(doc) {
+  const result = { byNamespace: new Map(), allKeys: new Set() };
+  const binds = doc.capability && typeof doc.capability === "object"
+    ? doc.capability.binds : undefined;
+  if (!Array.isArray(binds)) {
+    return result;
+  }
+  for (const bind of binds) {
+    if (!bind || typeof bind !== "object" || typeof bind.namespace !== "string") {
+      continue;
+    }
+    const keys = result.byNamespace.get(bind.namespace) || new Set();
+    if (bind.keys && typeof bind.keys === "object") {
+      for (const k of Object.keys(bind.keys)) {
+        keys.add(k);
+        result.allKeys.add(k);
+      }
+    }
+    result.byNamespace.set(bind.namespace, keys);
+  }
+  return result;
 }
 
 /**

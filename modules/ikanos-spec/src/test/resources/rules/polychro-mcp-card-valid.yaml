@@ -12,6 +12,12 @@ info:
   repositoryUrl: "https://github.com/example/shipyard"
 
 capability:
+  binds:
+    - namespace: "deploy"
+      description: "Values injected at deploy time."
+      keys:
+        PUBLIC_MCP_URL: "public-mcp-url"
+        MCP_SERVER_TOKEN: "mcp-server-token"
   exposes:
     - type: "mcp"
       address: "0.0.0.0"

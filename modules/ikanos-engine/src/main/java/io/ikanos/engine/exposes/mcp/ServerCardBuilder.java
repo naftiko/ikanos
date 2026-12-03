@@ -186,8 +186,9 @@ public final class ServerCardBuilder {
     static String resolveFixedUrl(McpServerSpec server, McpServerCardSpec card,
             Map<String, Object> bindings) {
         if (card.getUrl() != null) {
-            return checkHttpUrl(server, "url", resolveFromBindings(server, card.getUrl(),
-                    bindings));
+            String template = card.getUrl();
+            return checkHttpUrl(server, "url", resolveFromBindings(server, template, bindings),
+                    template.contains("{{") ? template : null);
         }
         if (server.getAuthentication() instanceof OAuth2AuthenticationSpec oauth2
                 && oauth2.getResource() != null) {
@@ -432,17 +433,17 @@ public final class ServerCardBuilder {
     }
 
     /**
-     * Resolve the placeholders of {@code card.url}, such as {@code {{PUBLIC_MCP_URL}}}, from the
-     * capability's bindings, once, when the card is built: a deployment injects the public URL,
-     * which the capability never writes. An unbound placeholder fails the load.
-     */
-    /**
      * A text whose every tag is a plain variable, such as {@code {{PUBLIC_MCP_URL}}}: no section,
      * no unescaped tag, and no {@code {{.}}}, which would render every binding.
      */
     private static final Pattern PLAIN_TAGS = Pattern.compile(
             "(?:[^{]|\\{(?!\\{)|\\{\\{\\s*[A-Za-z_][A-Za-z0-9_.-]*\\s*}})*");
 
+    /**
+     * Resolve the placeholders of {@code card.url}, such as {@code {{PUBLIC_MCP_URL}}}, from the
+     * capability's bindings, once, when the card is built: a deployment injects the public URL,
+     * which the capability never writes. An unbound placeholder fails the load.
+     */
     static String resolveFromBindings(McpServerSpec server, String url,
             Map<String, Object> bindings) {
         if (!url.contains("{{")) {
@@ -475,18 +476,43 @@ public final class ServerCardBuilder {
     }
 
     static String checkHttpUrl(McpServerSpec server, String field, String url) {
+        return checkHttpUrl(server, field, url, null);
+    }
+
+    /**
+     * Check that {@code url} is an absolute http or https URL with no user information, which a
+     * public card would publish. An error never quotes a value rendered from the bindings: it
+     * names {@code template}, the text the capability wrote, when the URL came from one, and it
+     * never quotes a URL that holds an {@code @}, which may carry a password.
+     */
+    static String checkHttpUrl(McpServerSpec server, String field, String url,
+            String template) {
+        URI uri = null;
         try {
-            URI uri = URI.create(url);
-            String scheme = uri.getScheme();
-            if (uri.getHost() != null && scheme != null
-                    && ("http".equalsIgnoreCase(scheme) || "https".equalsIgnoreCase(scheme))) {
-                return url;
-            }
+            uri = URI.create(url);
         } catch (IllegalArgumentException e) {
             // reported below
         }
-        throw new IllegalArgumentException(where(server) + " card " + field + " '" + url
-                + "' is not an absolute http or https URL.");
+        String authority = uri != null ? uri.getRawAuthority() : null;
+        if (authority != null && authority.contains("@")) {
+            throw new IllegalArgumentException(where(server) + " card " + field
+                    + (template != null ? " '" + template + "' renders a URL that" : "")
+                    + " carries user information; a server card is public, so it may not."
+                    + (template != null ? " Check the binding it references." : ""));
+        }
+        String scheme = uri != null ? uri.getScheme() : null;
+        if (uri != null && uri.getHost() != null && scheme != null
+                && ("http".equalsIgnoreCase(scheme) || "https".equalsIgnoreCase(scheme))) {
+            return url;
+        }
+        if (template != null) {
+            throw new IllegalArgumentException(where(server) + " card " + field + " '" + template
+                    + "' does not render an absolute http or https URL. Check the binding it"
+                    + " references.");
+        }
+        throw new IllegalArgumentException(where(server) + " card " + field
+                + (url.contains("@") ? "" : " '" + url + "'")
+                + " is not an absolute http or https URL.");
     }
 
     /** A strong entity tag: the base64url SHA-256 of the card's bytes. */
