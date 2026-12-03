@@ -272,7 +272,30 @@ public class ProtocolDispatcher {
             return new DispatchResult(buildJsonRpcError(null, INVALID_REQUEST.getCode(),
                     "Invalid Request: request body is missing"), INVALID_REQUEST);
         }
+        return traced(request, httpRequest, context -> dispatch(request, context), e ->
+                // An unknown ?toolSearch= value is a client configuration error: say so loudly
+                // rather than silently listing every tool. A notification still gets no answer.
+                isNotification(request) ? new DispatchResult((ObjectNode) null)
+                        : new DispatchResult(buildJsonRpcError(request.get("id"),
+                                INVALID_REQUEST.getCode(), "Invalid Request: " + e.getMessage()),
+                                INVALID_REQUEST));
+    }
 
+    /**
+     * Runs {@code work} for one JSON-RPC request within its SERVER span, as both MCP servers do:
+     * the W3C trace context comes from the request's {@code params._meta}, else from the HTTP
+     * {@code traceparent} header; the MDC carries the span, the span the agent identity, and
+     * {@link McpCallContext} the owner of state bound to the caller (requestState, tasks).
+     *
+     * @param request the parsed JSON-RPC request
+     * @param httpRequest the inbound HTTP request, or {@code null} on stdio
+     * @param work runs the request with what it asks of the endpoint beyond its body
+     * @param badContext answers a request whose URL selects an unknown tool search mode
+     * @return what {@code work}, or {@code badContext}, returns
+     */
+    <T> T traced(JsonNode request, Request httpRequest,
+            java.util.function.Function<McpRequestContext, T> work,
+            java.util.function.Function<IllegalArgumentException, T> badContext) {
         String rpcMethod = request.path("method").asString("");
         Context extractedContext = (httpRequest != null)
                 ? McpMetaTraceContextBridge.extractContext(request, httpRequest)
@@ -289,19 +312,14 @@ public class ProtocolDispatcher {
             try {
                 context = McpRequestContext.from(httpRequest, toolSearchCatalog);
             } catch (IllegalArgumentException e) {
-                // An unknown ?toolSearch= value is a client configuration error: say so loudly
-                // rather than silently listing every tool. A notification still gets no answer.
-                return isNotification(request) ? new DispatchResult((ObjectNode) null)
-                        : new DispatchResult(buildJsonRpcError(request.get("id"),
-                                INVALID_REQUEST.getCode(), "Invalid Request: " + e.getMessage()),
-                                INVALID_REQUEST);
+                return badContext.apply(e);
             }
             // The variant on every server span shows the fleet mix and per-variant cost.
             span.setAttribute(TelemetryBootstrap.ATTR_TOOL_SEARCH_VARIANT, context.mode().value());
             // State bound to the caller (requestState, tasks) reads the owner from here. It
             // comes from the authentication, not from the audit identity, which trust may turn off.
             String owner = AgentIdentityResolver.ownerOf(namespace, httpRequest, identity);
-            return McpCallContext.as(owner, () -> dispatch(request, context));
+            return McpCallContext.as(owner, () -> work.apply(context));
         } catch (Exception e) {
             TelemetryBootstrap.recordError(span, e);
             throw e;
