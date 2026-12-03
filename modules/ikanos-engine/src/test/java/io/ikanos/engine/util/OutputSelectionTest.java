@@ -150,6 +150,21 @@ class OutputSelectionTest {
     }
 
     @Test
+    void resolveExposedOutputMappingsShouldReturnTheListOneSelectedMatchHolds() throws Exception {
+        OutputParameterSpec members = spec("array",
+                "$.groups[?(@.name == {{group}})].members", "single");
+        OutputParameterSpec item = new OutputParameterSpec();
+        item.setType("string");
+        members.setItems(item);
+
+        JsonNode value = Resolver.resolveExposedOutputMappings(members, MAPPER.readTree("""
+                {"groups": [{"name": "a", "members": ["x", "y"]},
+                  {"name": "b", "members": ["z"]}]}"""), MAPPER, Map.of("group", "a"));
+
+        assertEquals(List.of("x", "y"), MAPPER.convertValue(value, List.class));
+    }
+
+    @Test
     void extractShouldKeepTheFirstAndLastMatches() throws Exception {
         String mapping = "$.invoices[?(@.total > 15)].number";
 
