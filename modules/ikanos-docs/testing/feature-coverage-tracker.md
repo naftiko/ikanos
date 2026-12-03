@@ -122,7 +122,7 @@ delivery). The follow-up sub-issues (family A / B) are the actionable test outpu
 | 2 | Mock mode (`MockOutputParameter`) | SHIPPED | JVM | no dedicated design doc | `Step1ShipyardMcpClientIntegrationTest` (in-process boot). The ITD *Capability Mocking & Resolution Policies* design doc describes a broader future `scenarios`/`resolution` model, not this shipped base-spec primitive. |
 | 3 | Consumed HTTP + output shaping | SHIPPED | JVM | no dedicated design doc | Steps 2–7 (in-process boot, Microcks backend). Base-spec primitive. |
 | 4 | Consumed auth — bearer | SHIPPED | JVM | no dedicated design doc | `Step3ShipyardMcpClientIntegrationTest`. Base-spec auth scheme. |
-| 5 | Consumed auth — basic / apikey / digest | SHIPPED | PACKAGE | no dedicated design doc | Basic and apikey (header, query, raw `Authorization`) are covered by the nightly `consumed-auth` feature (`.github/e2e/resources/features/consumed-auth/`): the engine image runs against Microcks behind an authenticating proxy (`authgw`), each scheme as a correct / wrong-credentials pair. **Digest is not covered**: the engine does not answer the 401 digest challenge yet, so those tests wait for that fix. Base-spec auth schemes. |
+| 5 | Consumed auth — basic / apikey / digest | SHIPPED | PACKAGE | no dedicated design doc | Basic and apikey (header, query, raw `Authorization`) are covered by the nightly `consumed-auth` feature (`.github/e2e/resources/features/consumed-auth/`): the engine image runs against Microcks behind an authenticating proxy (`authgw`), each scheme as a correct / wrong-credentials pair. **Digest is not covered**: the engine does not answer the 401 digest challenge yet, so those tests wait for that fix ([#1129](https://github.com/naftiko/ikanos/issues/1129)). Base-spec auth schemes. |
 | 6 | Request body — JSON | SHIPPED | JVM | no dedicated design doc | `Step6ShipyardMcpClientIntegrationTest` (write operations). Base-spec primitive. |
 | 7 | Request body — form-urlencoded / multipart / text / raw | SHIPPED | NONE | no dedicated design doc | No end-user test sends these content types. Base-spec primitives. |
 | 8 | Multi-step orchestration (call + lookup) | SHIPPED | JVM | no dedicated design doc | `Step7ShipyardMcpClientIntegrationTest`. Base-spec orchestration steps. |
@@ -198,7 +198,7 @@ backend are reusable as-is — only the **launch path** changes from in-process 
 - **CLI serve** (#24): already exercised at package level by the nightly package regression guards — the same subprocess pattern is the PACKAGE vector to reuse for the other adapters.
 - **MCP resources / prompts** (#21/#22): extend a fixture with `resources:` / `prompts:`; launch; call `resources/*` / `prompts/*`.
 - **Request body variants** (#7): add a Microcks operation accepting `x-www-form-urlencoded`; launch a capability that posts to it.
-- **Consumed auth digest** (#5): basic and apikey are covered; digest waits for the engine to answer the 401 challenge, then add its tests back to the `consumed-auth` feature.
+- **Consumed auth digest** (#5): basic and apikey are covered; digest waits for the engine to answer the 401 challenge ([#1129](https://github.com/naftiko/ikanos/issues/1129)), then add its tests back to the `consumed-auth` feature.
 
 ---
 
