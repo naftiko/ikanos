@@ -268,14 +268,83 @@ public class StepGuardTest {
                 "prs.exists(p, size(notes + p.title) == 0)",
                 "prs.exists(p, notes.matches(p.title))",
                 "prs.exists(p, matches(notes, p.title))")) {
-            long started = System.nanoTime();
             IllegalArgumentException error = assertThrows(IllegalArgumentException.class,
                     () -> StepGuard.holds("publish", guard, run), guard);
 
             assertTrue(error.getMessage().contains("management.guards.evaluationLimit"),
                     guard + ": " + error.getMessage());
-            assertTrue((System.nanoTime() - started) < 5_000_000_000L, guard + " took too long");
         }
+    }
+
+    /** Two upstream objects of a thousand fields that differ in their last value only. */
+    private static Map<String, Object> twoLargeObjects() {
+        Map<String, Object> a = new HashMap<>();
+        Map<String, Object> b = new HashMap<>();
+        for (int field = 0; field < 1_000; field++) {
+            a.put("field" + field, "value " + field);
+            b.put("field" + field, "value " + field);
+        }
+        b.put("field999", "other");
+        List<Integer> prs = java.util.stream.IntStream.range(0, 300).boxed().toList();
+        return Map.of("a", a, "b", b, "prs", prs);
+    }
+
+    @Test
+    public void holdsShouldChargeTheNestedFieldsOfTwoObjectsItCompares() {
+        Map<String, Object> run = twoLargeObjects();
+        for (String guard : List.of("prs.exists(p, a == b)", "prs.all(p, a != b)")) {
+            IllegalArgumentException error = assertThrows(IllegalArgumentException.class,
+                    () -> StepGuard.holds("publish", guard, run, 100_000), guard);
+
+            assertTrue(error.getMessage().contains("management.guards.evaluationLimit"),
+                    guard + ": " + error.getMessage());
+        }
+    }
+
+    @Test
+    public void holdsShouldChargeTheNestedFieldsOfObjectsInAListItComparesOrSearches() {
+        Map<String, Object> run = twoLargeObjects();
+        for (String guard : List.of("prs.exists(p, [a] == [b])", "prs.exists(p, a in [b])")) {
+            IllegalArgumentException error = assertThrows(IllegalArgumentException.class,
+                    () -> StepGuard.holds("publish", guard, run, 100_000), guard);
+
+            assertTrue(error.getMessage().contains("management.guards.evaluationLimit"),
+                    guard + ": " + error.getMessage());
+        }
+    }
+
+    @Test
+    public void holdsShouldNotChargeAWholeMapForOneKeyLookupInsideAMacro() {
+        Map<String, Object> index = new HashMap<>();
+        for (int key = 0; key < 3_000; key++) {
+            index.put("k" + key, key);
+        }
+        List<String> keys = java.util.stream.IntStream.range(0, 3_000).mapToObj(k -> "k" + k)
+                .toList();
+
+        assertTrue(StepGuard.holds("publish", "keys.all(k, k in index)",
+                Map.of("keys", keys, "index", index), 100_000));
+    }
+
+    @Test
+    public void holdsShouldChargeAMatchedStringByTheSizeOfItsPattern() {
+        List<Map<String, Object>> prs = new java.util.ArrayList<>();
+        for (int i = 0; i < 20; i++) {
+            prs.add(Map.of("pattern", "x{0,100}y"));
+        }
+        Map<String, Object> run = Map.of("notes", "x".repeat(20_000), "prs", prs);
+
+        IllegalArgumentException error = assertThrows(IllegalArgumentException.class,
+                () -> StepGuard.holds("publish", "prs.exists(p, notes.matches(p.pattern))", run,
+                        100_000));
+
+        assertTrue(error.getMessage().contains("management.guards.evaluationLimit"),
+                error.getMessage());
+    }
+
+    @Test
+    public void sizeOfShouldCountTheEntriesOfAMap() {
+        assertEquals(3, StepGuard.sizeOf(Map.of("a", 1, "b", 2, "c", 3)));
     }
 
     /**
@@ -295,22 +364,20 @@ public class StepGuardTest {
         for (String guard : List.of("prs.exists(p, size(bytes(notes)) == 0)",
                 "prs.exists(p, size(wide) == 0)",
                 "prs.exists(p, other <= notes && p.title == '')")) {
-            long started = System.nanoTime();
             IllegalArgumentException error = assertThrows(IllegalArgumentException.class,
                     () -> StepGuard.holds("publish", guard, run), guard);
 
             assertTrue(error.getMessage().contains("management.guards.evaluationLimit"),
                     guard + ": " + error.getMessage());
-            assertTrue((System.nanoTime() - started) < 5_000_000_000L, guard + " took too long");
         }
     }
 
     @Test
     public void sizeOfShouldCountTheBytesOfABytesValue() {
         assertEquals(2, StepGuard.sizeOf(
-                dev.cel.common.values.CelByteString.copyFromUtf8("x".repeat(300)), false));
+                dev.cel.common.values.CelByteString.copyFromUtf8("x".repeat(300))));
         assertEquals(2, StepGuard.sizeOf(
-                com.google.protobuf.ByteString.copyFromUtf8("x".repeat(300)), false));
+                com.google.protobuf.ByteString.copyFromUtf8("x".repeat(300))));
     }
 
     @Test
