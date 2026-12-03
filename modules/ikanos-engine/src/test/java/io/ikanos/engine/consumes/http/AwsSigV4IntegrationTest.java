@@ -789,11 +789,11 @@ public class AwsSigV4IntegrationTest {
                             auth("execute-api").stripTrailing());
             capability = new Capability(
                     IkanosMappers.lenientYaml().readValue(yaml, IkanosSpec.class));
-            // The Restlet MCP client discovers the upstream when it starts, so the signed
-            // request meets the redirect there, or on the first call if discovery is deferred
+            // The Restlet MCP client starts on the first call (discovery: off), so the
+            // capability starts, and the signed discovery of that call meets the redirect
+            capability.start();
             Exception error = null;
             try {
-                capability.start();
                 ClientAdapter tools = capability.getClientAdapters().get(0);
                 tools.prepare("echo", new HashMap<>()).invoke();
             } catch (Exception e) {
