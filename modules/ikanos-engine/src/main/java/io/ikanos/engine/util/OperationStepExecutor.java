@@ -874,6 +874,7 @@ public class OperationStepExecutor {
                 }
                 resultArray.add(augmented);
             }
+            requireBounded(resultArray);
             return resultArray;
         }
 
@@ -895,10 +896,23 @@ public class OperationStepExecutor {
         }
 
         if (!projected.isEmpty()) {
+            requireBounded(projected);
             return projected;
         }
 
         return unnamed != null ? unnamed : rawOutput;
+    }
+
+    /**
+     * Fails a consumed output projection that would serialize past the bound: later steps
+     * convert it whole into the run's parameters.
+     */
+    private static void requireBounded(JsonNode projected) {
+        try {
+            MappedOutputSize.require(projected, "The projected output of the step");
+        } catch (IOException e) {
+            throw new java.io.UncheckedIOException(e);
+        }
     }
 
     /**
@@ -1092,6 +1106,8 @@ public class OperationStepExecutor {
         if (result.isEmpty()) {
             return null;
         }
+        // Before shaping copies it: entries can place one value under many targets
+        MappedOutputSize.require(result, "The result of the step mappings");
 
         return mapper.writeValueAsString(
                 Resolver.shapeStepOutput(outputParameters, result, mapper));
@@ -1239,6 +1255,7 @@ public class OperationStepExecutor {
         for (OutputParameterSpec outputParam : outputParameters) {
             JsonNode mapped = Resolver.resolveExposedOutputMappings(outputParam, root, mapper);
             if (mapped != null && !(mapped instanceof NullNode)) {
+                MappedOutputSize.require(mapped, "The mapped output");
                 return mapper.writeValueAsString(mapped);
             }
         }

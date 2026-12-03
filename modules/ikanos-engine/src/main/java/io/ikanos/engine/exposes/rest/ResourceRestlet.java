@@ -44,6 +44,7 @@ import io.ikanos.engine.observability.OtelRestletBridge;
 import io.ikanos.engine.observability.TelemetryBootstrap;
 import io.ikanos.engine.util.CallerClaimMissingException;
 import io.ikanos.engine.util.OperationStepExecutor;
+import io.ikanos.engine.util.MappedOutputSize;
 import io.ikanos.engine.util.Resolver;
 import io.ikanos.engine.util.Secrets;
 import io.ikanos.spec.InputParameterSpec;
@@ -1332,6 +1333,7 @@ public class ResourceRestlet extends Restlet {
                         Resolver.resolveExposedOutputMappings(outputParameter, root, mapper);
 
                 if (mapped != null && !(mapped instanceof NullNode)) {
+                    MappedOutputSize.require(mapped, "The mapped output");
                     return mapper.writeValueAsString(mapped);
                 }
             }
