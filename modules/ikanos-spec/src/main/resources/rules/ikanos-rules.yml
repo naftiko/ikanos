@@ -207,6 +207,37 @@ rules:
       functionOptions:
         check: foreach-limit
 
+  ikanos-steps-reserved-names:
+    message: "The name `outcome` is reserved for the step outcomes."
+    description: >
+      Guards read the outcome of each step under `outcome.<step>`. An input
+      or a `with` key named `outcome` of a tool, a resource, an operation or a
+      flow with steps (for a REST operation, an input of its resource too), or
+      a step named `outcome`, would hide the outcomes; a forEach `as` of
+      `outcome` or `auth` (the caller's claims) would too. The engine refuses
+      them when the capability loads.
+    severity: error
+    recommended: true
+    given: "$"
+    then:
+      function: flow-steps-structure
+      functionOptions:
+        check: reserved-names
+
+  ikanos-steps-unreachable:
+    message: "Steps after an unguarded `end` never run."
+    description: >
+      An `end` step with no `onlyIf` always ends the flow, so the steps after
+      it in its list never run. Guard the `end` with `onlyIf`, or remove the
+      steps after it. The engine warns too.
+    severity: warn
+    recommended: true
+    given: "$"
+    then:
+      function: flow-steps-structure
+      functionOptions:
+        check: unreachable
+
   ikanos-consumes-baseuri-no-trailing-slash:
     message: "The `consumes.baseUri` should not have a trailing slash."
     description: >

@@ -76,6 +76,16 @@ capability:
           do:
             type: call
             what: weather-api.get-forecast
+        - name: stop-if-empty
+          type: end
+          onlyIf: stations.empty
+        - name: each-region
+          type: forEach
+          items: station_ids
+          as: region-id
+          do:
+            type: call
+            what: weather-api.get-forecast
         - name: stop-early
           type: choice
           if: forecast.empty
