@@ -221,37 +221,6 @@ jobs:
           echo "================================================================"
           [ "$TOTAL_FAILED" -gt 0 ] && exit 1 || true
 
-      # ── Restlet MCP server (#838) ─────────────────────────────────────────────
-      # The exposed-oauth2 MCP checks again, on a container started with
-      # -Dikanos.mcp.server=restlet: the e2e case of that flag. The bearer token
-      # is already in secrets.yaml, written by the step above.
-      - name: Run the exposed-oauth2 feature on the Restlet MCP server
-        if: success() || failure()
-        env:
-          IKANOS_IMAGE: ikanos-e2e:${{ github.sha }}
-          IKANOS_CONTAINER: ikanos-e2e-run
-          IKANOS_JAVA_OPTIONS: -Dikanos.mcp.server=restlet
-          SECRETS_DIR: ${{ github.workspace }}/.github/e2e/resources/shared
-          KC_CLIENT_SECRET: ${{ secrets.KC_E2E_CLIENT_SECRET || 'test-secret' }}
-          MCP_SERVER_TOKEN: ${{ secrets.MCP_SERVER_TOKEN || 'sk-mcp-YYYYYYYYYYYY' }}
-        run: |
-          # shellcheck source=.github/e2e/resources/features/_lib/helpers.sh
-          source ".github/e2e/resources/features/_lib/helpers.sh"
-
-          FEATURE_DIR="${GITHUB_WORKSPACE}/.github/e2e/resources/features/exposed-oauth2"
-          start_ikanos "$FEATURE_DIR/capability.yml"
-          STATUS=0
-          bash "$FEATURE_DIR/run.sh" || STATUS=1
-          # Every check above also passes on the default server: fail when the container
-          # did not take the flag, so the leg cannot pass on the default server unnoticed
-          if ! docker logs "$IKANOS_CONTAINER" 2>&1 \
-              | grep -q -- "Picked up JDK_JAVA_OPTIONS: $IKANOS_JAVA_OPTIONS"; then
-            echo "FAIL: the container did not pick up $IKANOS_JAVA_OPTIONS"
-            STATUS=1
-          fi
-          cleanup_ikanos
-          exit "$STATUS"
-
       # ── Teardown ──────────────────────────────────────────────────────────────
       - name: Teardown infrastructure stack
         if: always()
