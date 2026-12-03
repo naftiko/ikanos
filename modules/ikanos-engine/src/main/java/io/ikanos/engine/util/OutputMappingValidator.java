@@ -188,9 +188,10 @@ public final class OutputMappingValidator {
                 for (InputParameterSpec input : tool.getInputParameters()) {
                     inputs.add(input.getName());
                 }
-                addKeys(inputs, tool.getWith());
-                // A ref tool without inputs of its own takes the flow's, unknown here
+                // A ref tool that declares no inputs of its own takes the flow's, unknown here,
+                // whatever its 'with' sets (RefInputs.ownOrFlow)
                 boolean checkNames = tool.getRef() == null || !inputs.isEmpty();
+                addKeys(inputs, tool.getWith());
                 outputs(tool.getOutputParameters(), adapter + ", tool '" + tool.getName() + "'",
                         inputs, checkNames);
             }
@@ -219,8 +220,9 @@ public final class OutputMappingValidator {
                     for (InputParameterSpec input : operation.getInputParameters()) {
                         inputs.add(input.getName());
                     }
-                    addKeys(inputs, operation.getWith());
+                    // Same rule as RefInputs.forRestOperation: 'with' does not stop inheriting
                     boolean checkNames = operation.getRef() == null || !inputs.isEmpty();
+                    addKeys(inputs, operation.getWith());
                     outputs(operation.getOutputParameters(), adapter + ", operation '"
                             + operation.getName() + "'", inputs, checkNames);
                 }
