@@ -149,7 +149,11 @@ final class JdbcDatabase implements AutoCloseable {
         String description = "PostgreSQL store at " + withoutQuery(url);
         HikariConfig config = new HikariConfig();
         config.setDriverClassName("org.postgresql.Driver");
-        config.setJdbcUrl(url);
+        // The driver gets the URL without its query, whose parameters (a password among them)
+        // become driver properties: pgjdbc logs a URL it cannot parse whole, and every URL at
+        // FINE, so no query value may be in it.
+        config.setJdbcUrl(withoutQuery(url));
+        queryParameters(url).forEach(config::addDataSourceProperty);
         if (user != null && !user.isBlank()) {
             config.setUsername(user);
         }
@@ -193,6 +197,35 @@ final class JdbcDatabase implements AutoCloseable {
     static String withoutQuery(String url) {
         int query = url.indexOf('?');
         return query < 0 ? url : url.substring(0, query);
+    }
+
+    /**
+     * The query parameters of {@code url}, decoded as pgjdbc decodes them, in their order; a
+     * parameter given twice keeps its last value, as in pgjdbc.
+     */
+    static java.util.Map<String, String> queryParameters(String url) {
+        java.util.Map<String, String> parameters = new java.util.LinkedHashMap<>();
+        int query = url.indexOf('?');
+        if (query < 0) {
+            return parameters;
+        }
+        for (String pair : url.substring(query + 1).split("&")) {
+            if (pair.isEmpty()) {
+                continue;
+            }
+            int eq = pair.indexOf('=');
+            String key = eq < 0 ? pair : pair.substring(0, eq);
+            String value = eq < 0 ? "" : pair.substring(eq + 1);
+            try {
+                parameters.put(key, java.net.URLDecoder.decode(value,
+                        java.nio.charset.StandardCharsets.UTF_8));
+            } catch (IllegalArgumentException e) {
+                // The decoder's message quotes the value, which may be a password.
+                throw new IllegalArgumentException("The postgres store url has a malformed %"
+                        + " escape in the value of its query parameter '" + key + "'");
+            }
+        }
+        return parameters;
     }
 
     /**

@@ -383,6 +383,79 @@ class PostgresStoresTest extends StoreConformanceTest {
     }
 
     @Test
+    void openShouldKeepAQueryPasswordOutOfTheDriverLogs() {
+        // pgjdbc logs a URL it cannot parse whole at WARNING, and every URL at FINE.
+        java.util.logging.Logger driver = java.util.logging.Logger.getLogger("org.postgresql");
+        List<java.util.logging.LogRecord> records =
+                java.util.Collections.synchronizedList(new ArrayList<>());
+        java.util.logging.Handler handler = new java.util.logging.Handler() {
+            @Override
+            public void publish(java.util.logging.LogRecord record) {
+                records.add(record);
+            }
+
+            @Override
+            public void flush() {
+            }
+
+            @Override
+            public void close() {
+            }
+        };
+        handler.setLevel(java.util.logging.Level.ALL);
+        java.util.logging.Level level = driver.getLevel();
+        driver.setLevel(java.util.logging.Level.ALL);
+        driver.addHandler(handler);
+        try {
+            for (String url : List.of("jdbc:postgresql://127.0.0.1:1?user=ikanos&password=s3cretG",
+                    "jdbc:postgresql://127.0.0.1:1/ikanos/?password=s3cretG")) {
+                RuntimeException e = assertThrows(RuntimeException.class,
+                        () -> PostgresStoreProvider.openStores(url, null, null, clock), url);
+
+                assertTrue(!e.getMessage().contains("s3cretG"), e.getMessage());
+            }
+        } finally {
+            driver.removeHandler(handler);
+            driver.setLevel(level);
+        }
+
+        java.util.logging.SimpleFormatter formatter = new java.util.logging.SimpleFormatter();
+        synchronized (records) {
+            assertTrue(!records.isEmpty(), "the driver logs nothing, so this test proves nothing");
+            for (java.util.logging.LogRecord record : records) {
+                String text = formatter.format(record);
+                assertTrue(!text.contains("s3cretG"), text);
+            }
+        }
+    }
+
+    @Test
+    void openShouldPassTheQueryOfTheUrlToTheDriver() {
+        // The query moves to driver properties: a user given there still reaches the server.
+        Stores replica = PostgresStoreProvider.openStores(url, null, null, clock);
+        replicas.add(replica);
+
+        assertTrue(replica.journal().read(ID).isEmpty());
+    }
+
+    @Test
+    void queryParametersShouldBeDecodedAsTheDriverDecodesThem() {
+        assertEquals(java.util.Map.of("user", "u@x", "ssl", "", "password", "a b/c"),
+                JdbcDatabase.queryParameters(
+                        "jdbc:postgresql://host/db?user=u%40x&ssl&password=a+b%2Fc&"));
+        assertTrue(JdbcDatabase.queryParameters("jdbc:postgresql://host/db").isEmpty());
+    }
+
+    @Test
+    void queryParametersShouldNotQuoteAValueWithAMalformedEscape() {
+        IllegalArgumentException e = assertThrows(IllegalArgumentException.class,
+                () -> JdbcDatabase.queryParameters("jdbc:postgresql://host/db?password=s3%zzH"));
+
+        assertTrue(e.getMessage().contains("'password'") && !e.getMessage().contains("zzH"),
+                e.getMessage());
+    }
+
+    @Test
     void userInfoShouldBeAssumedWhereverTheUrlHoldsAnAt() {
         assertTrue(JdbcDatabase.hasUserInfo("jdbc:postgresql://u:p@host/db"));
         assertTrue(JdbcDatabase.hasUserInfo("jdbc:postgresql://u@host:5432/db?x=1"));
