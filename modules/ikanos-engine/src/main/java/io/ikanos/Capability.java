@@ -434,6 +434,23 @@ public class Capability {
         return McpRequestState.parseKey(resolved);
     }
 
+    /**
+     * Completed when the stdio transport of an MCP adapter has ended, its input closed: the
+     * process should then exit (MCP 2026-07-28, stdio). Never completed without a stdio adapter.
+     *
+     * @return the end of the first stdio transport to end
+     */
+    public java.util.concurrent.CompletableFuture<Void> stdioEnded() {
+        java.util.concurrent.CompletableFuture<?>[] ends = getServerAdapters().stream()
+                .filter(adapter -> adapter instanceof io.ikanos.engine.exposes.mcp.McpServerAdapter
+                        mcp && mcp.getMcpServerSpec().isStdio())
+                .map(adapter -> ((io.ikanos.engine.exposes.mcp.McpServerAdapter) adapter)
+                        .stdioEnded())
+                .toArray(java.util.concurrent.CompletableFuture[]::new);
+        return ends.length == 0 ? new java.util.concurrent.CompletableFuture<>()
+                : java.util.concurrent.CompletableFuture.anyOf(ends).thenApply(end -> null);
+    }
+
     public List<ServerAdapter> getServerAdapters() {
         return serverAdapters.get();
     }
