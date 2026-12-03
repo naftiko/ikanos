@@ -35,6 +35,13 @@ env:
 jobs:
   sep-2640:
     runs-on: ubuntu-latest
+    # Both MCP servers: the default one, and Restlet's behind its flag (#838), whose leg is
+    # also the e2e case of the Skills it serves
+    strategy:
+      fail-fast: false
+      matrix:
+        server: [default, restlet]
+    name: sep-2640 (${{ matrix.server }} server)
 
     steps:
     - name: Checkout repository
@@ -50,6 +57,8 @@ jobs:
       run: mvn package -DskipTests -q
 
     - name: Start the fixture server
+      env:
+        JAVA_TOOL_OPTIONS: ${{ matrix.server == 'restlet' && '-Dikanos.mcp.server=restlet' || '' }}
       run: |
         java -jar modules/ikanos-cli/target/ikanos.jar serve "$FIXTURE" > server.log 2>&1 &
         for i in {1..30}; do
