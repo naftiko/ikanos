@@ -240,6 +240,7 @@ final class RestletMcpServer {
         // Tasks (SEP-2663): Restlet serves tasks/*, over a store that asks Ikanos's handlers,
         // which keep the principal that owns a task; a task tool's call answers with the task
         if (adapter.servesTasks()) {
+            server.getInterceptors().add(tasksNeedTheExtension());
             server.setTaskStore(taskStore(dispatcher, mapper));
             server.getExtensions().put(McpTask.EXTENSION_ID, Map.of());
         }
@@ -300,6 +301,37 @@ final class RestletMcpServer {
      */
     static <T> T asCaller(McpRequestContext context, Callable<T> work) throws Exception {
         return context.withRestletLocals(work);
+    }
+
+    /** The methods of a task that only a client declaring the tasks extension may call. */
+    static final java.util.Set<String> TASK_METHODS =
+            java.util.Set.of("tasks/get", "tasks/update", "tasks/cancel");
+
+    /** JSON-RPC Missing required client capability (MCP 2026-07-28). */
+    static final int MISSING_REQUIRED_CLIENT_CAPABILITY = -32021;
+
+    /**
+     * Refuses {@code tasks/get}, {@code tasks/update} and {@code tasks/cancel} from a client
+     * whose {@code clientCapabilities} do not declare the tasks extension, with {@code -32021}
+     * naming it in {@code data.requiredCapabilities}, as the Tasks extension asks (ext-tasks,
+     * Protocol Errors).
+     */
+    static McpInterceptor tasksNeedTheExtension() {
+        return (message, context, chain) -> {
+            if (message instanceof JsonRpc.JSONRPCRequest request
+                    && TASK_METHODS.contains(request.method())
+                    && !RequestClientCapabilities.from(request.params() == null ? null
+                            : JSON.valueToTree(request.params())).supportsTasks()) {
+                Map<String, Object> required = Map.of("extensions",
+                        Map.of(RequestClientCapabilities.TASKS_EXTENSION, Map.of()));
+                return Mono.just(JsonRpc.JSONRPCResponse.error(request.id(),
+                        new JsonRpc.JSONRPCResponse.JSONRPCError(
+                                MISSING_REQUIRED_CLIENT_CAPABILITY,
+                                request.method() + " needs the tasks extension",
+                                Map.of("requiredCapabilities", required))));
+            }
+            return chain.proceed(message, context);
+        };
     }
 
     /**
