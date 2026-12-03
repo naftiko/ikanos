@@ -34,7 +34,8 @@ capability:
         outputParameters:
           report: { type: string, value: "$.report" }
   aggregates:
-  - namespace: ops
+  - display: "Operations"
+    namespace: ops
     flows:
       confirm-up:
         description: "Confirm a departure through the upstream, which asks the caller."
