@@ -109,7 +109,7 @@ public final class FleetFixture implements AutoCloseable {
         return """
                 ikanos: "%1$s"
                 info:
-                  display: Fleet %2$s
+                  title: Fleet %2$s
                   description: Conformance capability for ikanos-embedded bridges
                 capability:
                   consumes:
