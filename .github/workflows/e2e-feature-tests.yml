@@ -125,12 +125,20 @@ jobs:
       # ── Optional modules ──────────────────────────────────────────────────────
       # The ikanos-client-* adapters are not in the image: an operator adds their
       # -all jar to /app/lib. Build the gRPC one from this commit, in the same
-      # Maven image as the Dockerfile, for the features that consume gRPC.
+      # Maven image as the Dockerfile, for the features that consume gRPC. The
+      # image is read from the Dockerfile's build stage, so a JDK move there
+      # moves this build too.
       - name: Build the ikanos-client-grpc module from this commit
         run: |
+          BUILD_IMAGE=$(sed -n 's/^FROM \(maven:[^ ]*\) AS build$/\1/p' deployment/Dockerfile)
+          if [ -z "$BUILD_IMAGE" ]; then
+            echo "No 'FROM maven:<tag> AS build' line in deployment/Dockerfile." >&2
+            exit 1
+          fi
+          echo "Building with ${BUILD_IMAGE}"
           docker run --rm \
             -v "${GITHUB_WORKSPACE}:/src" -w /src \
-            maven:3.9.15-eclipse-temurin-25 \
+            "${BUILD_IMAGE}" \
             mvn -B -q -pl modules/ikanos-client-grpc -am package \
               -DskipTests -Djacoco.skip=true -Dmaven.javadoc.skip=true -Dmaven.source.skip=true
           mkdir -p "${RUNNER_TEMP}/ikanos-lib"
