@@ -27,7 +27,8 @@ import tools.jackson.databind.JsonNode;
  * copy of it, grows with every reference. {@link #require} measures that form before anything
  * copies or serializes it, each node once, and fails the call past
  * {@link BinarySize#DEFAULT_MAX_BINARY_SIZE_BYTES}, the bound a consumed MCP response is held
- * to.</p>
+ * to, when the result repeats its nodes: more than twice the size of its distinct nodes. A large
+ * upstream answer mapped once is not refused.</p>
  */
 public final class MappedOutputSize {
 
@@ -50,11 +51,38 @@ public final class MappedOutputSize {
 
     static void require(JsonNode result, String what, long max) throws IOException {
         long size = sizeOf(result, new IdentityHashMap<>(), max + 1);
-        if (size > max) {
+        // A large answer mapped once (or twice) is not an amplification: only a result that
+        // repeats its own nodes more than that is refused
+        if (size > max && size > 2 * distinctSizeOf(result,
+                java.util.Collections.newSetFromMap(new IdentityHashMap<>()))) {
             throw new IOException(what + " would be more than " + max + " characters: its"
                     + " mappings place the same values under too many targets. Map fewer"
                     + " targets, or select a smaller value");
         }
+    }
+
+    /**
+     * About how many characters the distinct nodes of {@code node} serialize to: each container
+     * counted once, however often the tree references it.
+     */
+    static long distinctSizeOf(JsonNode node, java.util.Set<JsonNode> seen) {
+        if (node == null || !node.isContainer()) {
+            return sizeOf(node, Map.of(), Long.MAX_VALUE);
+        }
+        if (!seen.add(node)) {
+            return 0;
+        }
+        long total = 2;
+        if (node.isObject()) {
+            for (Map.Entry<String, JsonNode> member : node.properties()) {
+                total += member.getKey().length() + 4 + distinctSizeOf(member.getValue(), seen);
+            }
+        } else {
+            for (JsonNode element : node) {
+                total += 1 + distinctSizeOf(element, seen);
+            }
+        }
+        return total;
     }
 
     /**
