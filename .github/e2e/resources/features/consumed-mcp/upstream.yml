@@ -1,0 +1,74 @@
+ikanos: "1.0.0-beta11"
+
+# The upstream MCP server of the consumed-mcp feature: a second Ikanos, which run.sh
+# starts before the consumer (capability.yml). It answers a plain call, asks a question
+# (an elicit step) and runs a tool as a task, the three paths of a consumed MCP adapter.
+info:
+  display: "Harbor upstream"
+  description: "Upstream MCP server of the consumed-mcp e2e feature."
+capability:
+  aggregates:
+  - namespace: harbor
+    flows:
+      greet:
+        description: "Greet a captain by name."
+        inputParameters:
+          name:
+            type: string
+            description: "Captain to greet."
+        outputParameters:
+          message:
+            type: string
+            value: "Ahoy, {{name}}!"
+      confirm-departure:
+        description: "Ask the duty officer to confirm a departure."
+        steps:
+          confirm:
+            type: elicit
+            message: "Confirm the departure?"
+            fields:
+              confirmed:
+                type: boolean
+                description: "Whether the departure is confirmed."
+        mappings:
+        - target: confirmed
+          value: $.confirm.confirmed
+        outputParameters:
+          confirmed:
+            type: boolean
+      count-crew:
+        description: "Count the crew of a ship, as a task."
+        semantics:
+          interaction:
+            mode: task
+        inputParameters:
+          ship:
+            type: string
+            description: "Ship whose crew is counted."
+        outputParameters:
+          report:
+            type: string
+            value: "Crew of {{ship}} counted"
+  exposes:
+  - type: mcp
+    address: "0.0.0.0"
+    port: 3006
+    namespace: harbor-upstream
+    description: "Harbor operations, called by the consumer of the consumed-mcp feature."
+    tools:
+      greet:
+        description: "Greet a captain by name."
+        hints: { readOnly: true }
+        ref: harbor.greet
+      confirm-departure:
+        description: "Ask the duty officer to confirm a departure."
+        ref: harbor.confirm-departure
+      count-crew:
+        description: "Count the crew of a ship, as a task."
+        hints: { readOnly: true }
+        ref: harbor.count-crew
+  - type: control
+    address: "localhost"
+    port: 9106
+    durability:
+      mode: memory
