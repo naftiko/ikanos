@@ -102,7 +102,8 @@ class RestletMcpServerIntegrationTest {
         JsonNode result = call(restlet, "hello", arguments);
 
         assertFalse(result.path("isError").asBoolean(), "tool call failed: " + result);
-        assertFalse(result.isEmpty(), "empty result: " + result);
+        assertEquals("Hello, Ada!", JSON.readTree(result.path("content").path(0).path("text")
+                .asString()).path("message").asString(), "result: " + result);
     }
 
     @Test
@@ -111,7 +112,10 @@ class RestletMcpServerIntegrationTest {
 
         JsonNode result = call(restlet, "echo-owner", arguments);
 
-        assertFalse(result.isEmpty(), "empty result: " + result);
+        assertFalse(result.path("isError").asBoolean(), "tool call failed: " + result);
+        assertEquals(JSON.readTree("{\"owner\":\"naftiko\"}"),
+                JSON.readTree(result.path("content").path(0).path("text").asString()),
+                "result: " + result);
     }
 
     /**
@@ -458,14 +462,36 @@ class RestletMcpServerIntegrationTest {
     void skillsGetAndDirectoryReadShouldAnswerForEachSkillUri() throws Exception {
         McpServerAdapter adapter = startText(skills());
         try {
+            // skills/get takes a skill's SKILL.md; resources/directory/read a skill or a directory
+            String[][] served = {{"skills/get", FLEET_OPS + "/SKILL.md"},
+                {"resources/directory/read", FLEET_OPS},
+                {"resources/directory/read", FLEET_OPS + "/templates"}};
+            for (String[] request : served) {
+                ObjectNode params = JSON.createObjectNode().put("uri", request[1]);
+
+                JsonNode result = result(adapter, request[0], params.deepCopy(), null);
+
+                assertFalse(result.has("code"), request[0] + " " + request[1] + ": " + result);
+                assertFalse(result.isEmpty(), request[0] + " " + request[1] + ": " + result);
+            }
+        } finally {
+            adapter.stop();
+        }
+    }
+
+    /** An unknown skill, and a URI that climbs out of one, get {@code -32602}, never content. */
+    @Test
+    void skillsGetAndDirectoryReadShouldRefuseAnUnknownOrEscapingSkillUri() throws Exception {
+        McpServerAdapter adapter = startText(skills());
+        try {
             for (String method : new String[] {"skills/get", "resources/directory/read"}) {
-                for (String uri : new String[] {FLEET_OPS + "/SKILL.md", FLEET_OPS,
-                        FLEET_OPS + "/templates", "skill://nothing", "skill://fleet-ops/../x"}) {
+                for (String uri : new String[] {"skill://nothing", "skill://fleet-ops/../x"}) {
                     ObjectNode params = JSON.createObjectNode().put("uri", uri);
 
                     JsonNode result = result(adapter, method, params.deepCopy(), null);
 
-                    assertFalse(result.isEmpty(), method + " " + uri + ": " + result);
+                    assertEquals(-32602, result.path("code").asInt(),
+                            method + " " + uri + ": " + result);
                 }
             }
         } finally {
