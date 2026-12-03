@@ -17,6 +17,7 @@ import java.math.BigDecimal;
 import java.math.BigInteger;
 import java.util.ArrayList;
 import java.util.HashMap;
+import java.util.IdentityHashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -215,20 +216,23 @@ public final class StepGuard {
 
     /**
      * Counts the work of an evaluation and stops it past the limit: one for each sub-expression
-     * evaluated, each iteration of a macro included, plus the length of each list that an
-     * {@code in} or {@code +} walks in one step, the shorter length of the two lists that
-     * {@code ==} or {@code !=} compares, and the length of each string or bytes operand of any
-     * function or operator, the shorter of two compared (one item per 256 characters, one per
-     * 16 for the string a pattern is matched against). Reading a field of a map walks nothing,
-     * the logical operators and {@code ?:} read no string, and a macro's iterations already
-     * count, so none is charged more.
+     * evaluated, each iteration of a macro included, plus what an operator walks in one step:
+     * the length of each list, map or string that {@code +} or a string function reads, the
+     * deep size (see {@link #deepSizeOf}) of the smaller of two values a comparison compares, of
+     * the list an {@code in} searches, or of its needle when it searches a map, the length of
+     * each string or bytes operand of any other function or operator, and for {@code matches}
+     * the length of the string times the program of the pattern. Reading a field of a map walks
+     * nothing, the logical operators and {@code ?:} read no string, and a macro's iterations
+     * already count, so none is charged more.
      */
     private static final class Budget implements CelEvaluationListener {
         private final String label;
         private final long limit;
         private final Map<Long, GuardIdentifiers.Walked> walked;
-        /** The length of the first operand of each comparison under way, by comparison id. */
-        private final Map<Long, Long> compared = new HashMap<>();
+        /** The first operand of each call under way charged with its second, by call id. */
+        private final Map<Long, Object> firsts = new HashMap<>();
+        /** The deep size of each list and map met, by identity, as a value is read many times. */
+        private final Map<Object, Long> deepSizes = new IdentityHashMap<>();
         private long used;
 
         Budget(String label, long limit, Map<Long, GuardIdentifiers.Walked> walked) {
@@ -239,7 +243,8 @@ public final class StepGuard {
 
         @Override
         public void callback(CelExpr expr, Object result) {
-            used += 1 + charge(expr.id(), result);
+            long charge = 1 + charge(expr.id(), result);
+            used = used > Long.MAX_VALUE - charge ? Long.MAX_VALUE : used + charge;
             if (used > limit) {
                 throw new BudgetExceeded(new IllegalArgumentException(label
                         + " evaluated more than " + limit + " sub-expressions and items, the limit"
@@ -249,60 +254,158 @@ public final class StepGuard {
             }
         }
 
-        /**
-         * The items an operand costs: the length of its list or string, or for a comparison
-         * the shorter of the two.
-         */
+        /** The items an operand costs, charged for a pair once its second operand is known. */
         private long charge(long id, Object result) {
             GuardIdentifiers.Walked walk = walked.get(id);
             if (walk == null) {
                 return 0;
             }
-            long size = walk.textOnly() ? textSizeOf(result, false)
-                    : sizeOf(result, walk.heavy());
-            if (walk.alone() || walk.heavy()) {
-                return size;
+            if (walk.alone()) {
+                return walk.charge() == GuardIdentifiers.Charge.TEXT ? textSizeOf(result)
+                        : sizeOf(result);
             }
-            if (walk.left()) {
-                compared.put(walk.comparison(), size);
+            if (walk.first()) {
+                firsts.put(walk.call(), result);
                 return 0;
             }
-            Long left = compared.remove(walk.comparison());
-            return left == null ? 0 : Math.min(left, size);
+            if (!firsts.containsKey(walk.call())) {
+                return 0;
+            }
+            Object first = firsts.remove(walk.call());
+            return switch (walk.charge()) {
+                case COMPARED -> Math.min(deepSizeOf(first, deepSizes, cap()),
+                        deepSizeOf(result, deepSizes, cap()));
+                case SEARCHED -> result instanceof Map<?, ?>
+                        ? deepSizeOf(first, deepSizes, cap())
+                        : deepSizeOf(result, deepSizes, cap());
+                case MATCHED -> matchSizeOf(first, result) + textSizeOf(result);
+                default -> 0;
+            };
+        }
+
+        /** No deep size needs counting past the limit, which it already exceeds. */
+        private long cap() {
+            return limit == Long.MAX_VALUE ? limit : limit + 1;
         }
     }
 
     /** Characters of a string that cost one item, so reading a long string once stays cheap. */
     static final int CHARS_PER_ITEM = 256;
-    /** Characters of a string a regular expression is matched against that cost one item. */
-    static final int MATCHED_CHARS_PER_ITEM = 16;
+    /**
+     * Characters a regular expression is matched against, times the instructions of its compiled
+     * program, that cost one item: matching runs the program over each character.
+     */
+    static final int MATCH_STEPS_PER_ITEM = 256;
+    /** The fewest instructions a pattern is charged, so a match costs one item per 16 characters. */
+    static final int MIN_PROGRAM_SIZE = 16;
+
+    /** The compiled program size of each pattern met, by pattern. */
+    private static final Map<String, Integer> PROGRAM_SIZES = new ConcurrentHashMap<>();
 
     /**
-     * The items a value costs to walk: the length of a list, or the length of a string or of
-     * bytes in units of {@link #CHARS_PER_ITEM} ({@link #MATCHED_CHARS_PER_ITEM} when
-     * {@code heavy}), rounded up; 0 for any other value.
+     * The items a value costs to walk: the length of a list or a map, or the length of a string
+     * or of bytes in units of {@link #CHARS_PER_ITEM}, rounded up; 0 for any other value.
      */
-    static long sizeOf(Object value, boolean heavy) {
+    static long sizeOf(Object value) {
         if (value instanceof java.util.Collection<?> items) {
             return items.size();
         }
-        return textSizeOf(value, heavy);
+        if (value instanceof Map<?, ?> map) {
+            return map.size();
+        }
+        return textSizeOf(value);
     }
 
     /** The items a string or bytes value costs to read, as {@link #sizeOf}; 0 for others. */
-    static long textSizeOf(Object value, boolean heavy) {
-        long length;
+    static long textSizeOf(Object value) {
+        long length = textLengthOf(value);
+        return (length + CHARS_PER_ITEM - 1) / CHARS_PER_ITEM;
+    }
+
+    private static long textLengthOf(Object value) {
         if (value instanceof String text) {
-            length = text.length();
+            return text.length();
         } else if (value instanceof CelByteString bytes) {
-            length = bytes.size();
+            return bytes.size();
         } else if (value instanceof ByteString bytes) {
-            length = bytes.size();
-        } else {
-            return 0;
+            return bytes.size();
         }
-        long unit = heavy ? MATCHED_CHARS_PER_ITEM : CHARS_PER_ITEM;
-        return (length + unit - 1) / unit;
+        return 0;
+    }
+
+    /**
+     * The items a value costs to compare or hash whole: for a list, one per item plus the deep
+     * size of each; for a map, one per entry plus the deep size of each key and value; for a
+     * string or bytes, its {@link #textSizeOf}; 0 for any other value. Counting stops at
+     * {@code cap}, and each list and map is counted once, in {@code known}.
+     */
+    static long deepSizeOf(Object value, Map<Object, Long> known, long cap) {
+        if (!(value instanceof java.util.Collection<?>) && !(value instanceof Map<?, ?>)) {
+            return Math.min(textSizeOf(value), cap);
+        }
+        Long size = known.get(value);
+        if (size != null) {
+            return size;
+        }
+        long total;
+        if (value instanceof java.util.Collection<?> items) {
+            total = items.size();
+            for (Object item : items) {
+                if (total >= cap) {
+                    break;
+                }
+                total += deepSizeOf(item, known, cap);
+            }
+        } else {
+            Map<?, ?> map = (Map<?, ?>) value;
+            total = map.size();
+            for (Map.Entry<?, ?> entry : map.entrySet()) {
+                if (total >= cap) {
+                    break;
+                }
+                total += deepSizeOf(entry.getKey(), known, cap) + deepSizeOf(entry.getValue(), known,
+                        cap);
+            }
+        }
+        total = Math.min(total, cap);
+        known.put(value, total);
+        return total;
+    }
+
+    /**
+     * The items matching a regular expression against a string costs: its length times the
+     * instructions of the pattern's compiled program (at least {@link #MIN_PROGRAM_SIZE}), in
+     * units of {@link #MATCH_STEPS_PER_ITEM}, rounded up.
+     */
+    static long matchSizeOf(Object text, Object pattern) {
+        long program = pattern instanceof String regex ? programSizeOf(regex) : MIN_PROGRAM_SIZE;
+        // a length and a program size both fit an int: their product fits a long
+        long steps = textLengthOf(text) * program;
+        return (steps + MATCH_STEPS_PER_ITEM - 1) / MATCH_STEPS_PER_ITEM;
+    }
+
+    /**
+     * The instructions of a pattern's compiled program, as CEL compiles it (re2j), at least
+     * {@link #MIN_PROGRAM_SIZE}; a pattern that does not compile, which CEL refuses next, costs
+     * the least.
+     */
+    static int programSizeOf(String pattern) {
+        Integer known = PROGRAM_SIZES.get(pattern);
+        if (known != null) {
+            return known;
+        }
+        int size;
+        try {
+            size = Math.max(MIN_PROGRAM_SIZE,
+                    com.google.re2j.Pattern.compile(pattern).programSize());
+        } catch (RuntimeException e) {
+            size = MIN_PROGRAM_SIZE;
+        }
+        if (PROGRAM_SIZES.size() >= CACHE_LIMIT) {
+            PROGRAM_SIZES.clear();
+        }
+        PROGRAM_SIZES.put(pattern, size);
+        return size;
     }
 
     /** Stops an evaluation past its budget, carrying the failure to report. */
