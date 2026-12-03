@@ -87,6 +87,15 @@ class RestletUpstreamTransportTest {
             "taskId":"t1","status":"working","createdAt":"2026-01-01T00:00:00Z",\
             "lastUpdatedAt":"2026-01-01T00:00:00Z","ttlMs":60000,"pollIntervalMs":250""";
 
+    /** When set, how the upstream answers {@code tools/list}, instead of its one tool. */
+    private volatile String listAnswer;
+
+    /**
+     * When set, the {@code Mcp-Param-*} header a {@code tools/call} must carry, or it is refused
+     * with {@code HeaderMismatch} ({@code -32020}), as a tool that mirrors an argument requires.
+     */
+    private volatile String requiredParamHeader;
+
     /** How the upstream answers {@code tools/call}: a {@code result} or an {@code error}. */
     private volatile String callAnswer = """
             "result":{"content":[],"structuredContent":{"total":42},"resultType":"complete"}""";
@@ -122,6 +131,15 @@ class RestletUpstreamTransportTest {
                     } else if (method.startsWith("tasks/")) {
                         lastTaskRequest = rpc.path("params");
                     }
+                    String paramHeader = requiredParamHeader;
+                    if (paramHeader != null && "tools/call".equals(method)
+                            && request.getHeaders().getFirstValue(paramHeader, true) == null) {
+                        response.setStatus(Status.CLIENT_ERROR_BAD_REQUEST);
+                        response.setEntity(new StringRepresentation("{\"jsonrpc\":\"2.0\",\"id\":"
+                                + rpc.path("id") + ",\"error\":{\"code\":-32020,\"message\":"
+                                + "\"Missing " + paramHeader + "\"}}", MediaType.APPLICATION_JSON));
+                        return;
+                    }
                     CountDownLatch waiting = rendezvous;
                     if (waiting != null && "tools/call".equals(method)) {
                         waiting.countDown();
@@ -132,7 +150,7 @@ class RestletUpstreamTransportTest {
                                 "result":{"supportedVersions":["2026-07-28"],"capabilities":\
                                 {"tools":{}},"serverInfo":{"name":"up","version":"1"},\
                                 "resultType":"complete","ttlMs":0,"cacheScope":"private"}""";
-                        case "tools/list" -> """
+                        case "tools/list" -> listAnswer != null ? listAnswer : """
                                 "result":{"tools":[{"name":"get-invoice","inputSchema":\
                                 {"type":"object","properties":{"invoice-id":{"type":"string"}},\
                                 "required":["invoice-id"]}}],"resultType":"complete","ttlMs":0,\
@@ -384,6 +402,56 @@ class RestletUpstreamTransportTest {
         assertTrue(declared.has("elicitation"), lastCall.toString());
         assertTrue(declared.path("extensions").has("io.modelcontextprotocol/tasks"),
                 lastCall.toString());
+    }
+
+    /**
+     * A journaled call refused with {@code HeaderMismatch} lists the tools again and is sent once
+     * more with the headers the new definition asks for: the definition kept from an earlier call
+     * may predate an {@code x-mcp-header} annotation the upstream added since.
+     */
+    @Test
+    void callShouldListAgainAndRetryWhenAJournaledCallGetsHeaderMismatch() {
+        callAnswer = "\"result\":{\"resultType\":\"task\"," + TASK + "}";
+        RestletUpstreamTransport transport = (RestletUpstreamTransport) adapter.transport();
+        tools.jackson.databind.node.ObjectNode params = IkanosMappers.json().createObjectNode();
+        params.put("name", "get-invoice");
+        params.putObject("arguments").put("invoice-id", "inv-7");
+        params.putObject("_meta").putObject(McpStreamableHttpTransport.META_CLIENT_CAPABILITIES)
+                .putObject("extensions").putObject("io.modelcontextprotocol/tasks");
+        transport.call("tools/call", "get-invoice", params, Map.of("token", "t"));
+        listAnswer = """
+                "result":{"tools":[{"name":"get-invoice","inputSchema":{"type":"object",\
+                "properties":{"invoice-id":{"type":"string","x-mcp-header":"Invoice"}},\
+                "required":["invoice-id"]}}],"resultType":"complete","ttlMs":0,\
+                "cacheScope":"private"}""";
+        requiredParamHeader = "Mcp-Param-Invoice";
+
+        JsonNode result =
+                transport.call("tools/call", "get-invoice", params, Map.of("token", "t"));
+
+        assertEquals("task", result.path("resultType").asString());
+        assertEquals(2, seen.stream().filter(line -> line.startsWith("tools/list")).count(),
+                "the tools were listed again after the refusal: " + seen);
+        assertEquals(3, calls().size(), "the refused call was sent once more: " + seen);
+    }
+
+    /** A journaled call still refused after the tools are listed again fails, with no loop. */
+    @Test
+    void callShouldFailWhenAJournaledCallGetsHeaderMismatchAgainAfterTheRetry() {
+        callAnswer = "\"result\":{\"resultType\":\"task\"," + TASK + "}";
+        requiredParamHeader = "Mcp-Param-Invoice";
+        RestletUpstreamTransport transport = (RestletUpstreamTransport) adapter.transport();
+        tools.jackson.databind.node.ObjectNode params = IkanosMappers.json().createObjectNode();
+        params.put("name", "get-invoice");
+        params.putObject("arguments").put("invoice-id", "inv-7");
+        params.putObject("_meta").putObject(McpStreamableHttpTransport.META_CLIENT_CAPABILITIES)
+                .putObject("extensions").putObject("io.modelcontextprotocol/tasks");
+
+        McpClientException error = assertThrows(McpClientException.class,
+                () -> transport.call("tools/call", "get-invoice", params, Map.of("token", "t")));
+
+        assertTrue(error.getMessage().contains("Missing Mcp-Param-Invoice"), error.getMessage());
+        assertEquals(2, calls().size(), "one retry only: " + seen);
     }
 
     /** The state of a task is read, answered and cancelled with the credential of each call. */

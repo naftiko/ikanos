@@ -116,10 +116,12 @@ public final class RestletUpstreamTransport implements UpstreamTransport {
      */
     private boolean stopped = true;
     /**
-     * The definitions of the upstream's tools, read when a task call needs one, and kept for the
-     * life of the transport: what a task call takes from one, the arguments a tool mirrors in
-     * headers, is the tool's shape, as the {@code outputSchema} that discovery caches at start. A
-     * tool the upstream does not list is kept as absent.
+     * The definitions of the upstream's tools, read when a task call needs one, and kept: what a
+     * task call takes from one, the arguments a tool mirrors in headers, is the tool's shape, as
+     * the {@code outputSchema} that discovery caches at start. A tool the upstream does not list is
+     * kept as absent. A call the upstream refuses with {@code HeaderMismatch} drops the tool's
+     * entry, lists the tools again and is retried once, so a tool that gained or changed an
+     * {@code x-mcp-header} annotation since is called with the headers it now asks for.
      */
     private final Map<String, Optional<McpSchema.Tool>> definitions = new ConcurrentHashMap<>();
 
@@ -442,8 +444,26 @@ public final class RestletUpstreamTransport implements UpstreamTransport {
                 requestState != null && requestState.isString() ? requestState.asString() : null,
                 trace());
         McpTasksClient tasksClient = asks ? askingTasks() : tasksStarted();
-        return result(tasksClient.callTool(request, definition(name, context))
-                .contextWrite(context).block(timeout));
+        try {
+            return result(tasksClient.callTool(request, definition(name, context))
+                    .contextWrite(context).block(timeout));
+        } catch (RuntimeException e) {
+            if (!isHeaderMismatch(e)) {
+                throw e;
+            }
+            // The definition kept may predate an x-mcp-header annotation of the tool: as the
+            // Streamable HTTP transport asks of a client, list the tools again and retry once
+            definitions.remove(name);
+            return result(tasksClient.callTool(request, definition(name, context))
+                    .contextWrite(context).block(timeout));
+        }
+    }
+
+    /** Whether the upstream refused a request with {@code HeaderMismatch} ({@code -32020}). */
+    static boolean isHeaderMismatch(Throwable error) {
+        return Exceptions.unwrap(error) instanceof io.modelcontextprotocol.modern.McpException mcp
+                && mcp.error() != null
+                && Integer.valueOf(McpSchema.ErrorCodes.HEADER_MISMATCH).equals(mcp.error().code());
     }
 
     /** {@code tasks/get}, {@code tasks/update} and {@code tasks/cancel} of an upstream task. */
@@ -469,7 +489,8 @@ public final class RestletUpstreamTransport implements UpstreamTransport {
 
     /**
      * The definition of a tool, which the tasks client reads the {@code x-mcp-header} arguments
-     * from: listed once, then kept. A tool the upstream does not list has none.
+     * from: listed once, then kept until a call gets {@code HeaderMismatch}. A tool the upstream
+     * does not list has none.
      */
     private McpSchema.Tool definition(String name, Context context) {
         Optional<McpSchema.Tool> known = definitions.get(name);
