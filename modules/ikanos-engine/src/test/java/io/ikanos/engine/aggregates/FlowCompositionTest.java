@@ -691,9 +691,9 @@ class FlowCompositionTest {
                         refuse:
                           description: Calls an operation whose client refuses after preparing
                           steps:
-                            refuse:
+                            - name: refuse
                               type: call
-                              call: canned.refuse
+                              what: canned.refuse
                     - namespace: alias
                       flows:
                         read:
@@ -704,9 +704,9 @@ class FlowCompositionTest {
                         daily:
                           description: Calls the inner flow from a step
                           steps:
-                            read:
+                            - name: read
                               type: call
-                              call: files.read
+                              what: files.read
                   exposes:
                     - type: mcp
                       address: localhost
