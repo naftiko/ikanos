@@ -39,6 +39,7 @@ import tools.jackson.databind.node.ObjectNode;
  * {@code ?toolSearch=deferred} lists the two meta-tools and the pinned tools, and the meta-tools
  * search the others and call them.
  */
+@SuppressWarnings("unchecked")
 class RestletToolSearchParityIntegrationTest {
 
     private static final String CATALOG = McpToolSearchIntegrationTest.CATALOG;
@@ -194,6 +195,91 @@ class RestletToolSearchParityIntegrationTest {
         assertEquals(search[1], search[0]);
         assertEquals(-32602, call[0].path("code").asInt(), call[0].toString());
         assertEquals(call[1], call[0]);
+    }
+
+    /**
+     * The stdio variant with {@code mode: deferred} (design {@code mcp-tool-search.md} §11.2): on
+     * stdio there is no URL, so the adapter's mode applies; {@code tools/list} gives the
+     * meta-tools then the pinned tools, and {@code search-tools} and a {@code call-tool} batch
+     * answer as on the default server.
+     */
+    @Test
+    void deferredModeShouldBeServedOverStdioLikeTheDefaultServer() throws Exception {
+        ObjectNode[] requests = {
+            stdioRequest(1, "tools/list", JSON.createObjectNode()),
+            stdioRequest(2, "tools/call", JSON.createObjectNode().put("name", "search-tools")
+                    .set("arguments", query("deployment"))),
+            stdioRequest(3, "tools/call", JSON.createObjectNode().put("name", "call-tool")
+                    .set("arguments", batch("get-status-page", "get-status-page")))};
+        java.util.Map<Integer, JsonNode>[] answers = new java.util.Map[2];
+        boolean[] kinds = {true, false};
+        for (int i = 0; i < 2; i++) {
+            answers[i] = overStdio(kinds[i], requests);
+        }
+
+        assertEquals(List.of("search-tools", "call-tool", "delete-namespace", "cancel-subscription",
+                "rotate-api-key"), names(answers[0].get(1).path("tools")));
+        assertFalse(answers[0].get(2).path("isError").asBoolean(), answers[0].get(2).toString());
+        assertEquals(2, answers[0].get(3).path("structuredContent").path("results").size(),
+                answers[0].get(3).toString());
+        for (int id = 1; id <= 3; id++) {
+            assertEquals(answers[1].get(id), answers[0].get(id), "request " + id);
+        }
+    }
+
+    /** A request of a client that declares no capability, as one stdio line. */
+    private static ObjectNode stdioRequest(int id, String method, ObjectNode params) {
+        ObjectNode meta = params.putObject("_meta");
+        meta.put("io.modelcontextprotocol/protocolVersion", "2026-07-28");
+        meta.putObject("io.modelcontextprotocol/clientCapabilities");
+        ObjectNode request = JSON.createObjectNode().put("jsonrpc", "2.0").put("id", id)
+                .put("method", method);
+        request.set("params", params);
+        return request;
+    }
+
+    /**
+     * The results by request ID, without {@code _meta}, of requests piped to the catalog served
+     * over stdio in deferred mode, read once the input has ended and every request is answered.
+     */
+    private static java.util.Map<Integer, JsonNode> overStdio(boolean onRestlet,
+            ObjectNode... requests) throws Exception {
+        IkanosSpec spec = IkanosMappers.lenientYaml().readValue(new File(CATALOG),
+                IkanosSpec.class);
+        McpServerSpec serverSpec = (McpServerSpec) spec.getCapability().getExposes().getFirst();
+        serverSpec.setTransport("stdio");
+        McpToolSearchSpec toolSearch = new McpToolSearchSpec();
+        toolSearch.setMode("deferred");
+        serverSpec.setToolSearch(toolSearch);
+        StringBuilder input = new StringBuilder();
+        for (ObjectNode request : requests) {
+            input.append(JSON.writeValueAsString(request)).append('\n');
+        }
+        java.io.ByteArrayOutputStream output = new java.io.ByteArrayOutputStream();
+        io.ikanos.engine.exposes.mcp.McpServerAdapter adapter =
+                McpTestServer.adapterOf(new io.ikanos.Capability(spec), onRestlet);
+        adapter.useStdioStreams(new java.io.ByteArrayInputStream(
+                input.toString().getBytes(java.nio.charset.StandardCharsets.UTF_8)), output);
+        adapter.start();
+        try {
+            adapter.stdioEnded().get(30, java.util.concurrent.TimeUnit.SECONDS);
+        } finally {
+            adapter.stop();
+        }
+        java.util.Map<Integer, JsonNode> results = new java.util.HashMap<>();
+        for (String line : output.toString(java.nio.charset.StandardCharsets.UTF_8).split("\n")) {
+            if (line.isBlank()) {
+                continue;
+            }
+            JsonNode response = JSON.readTree(line);
+            JsonNode result = response.has("error") ? response.path("error")
+                    : response.path("result");
+            if (result instanceof ObjectNode object) {
+                object.remove("_meta");
+            }
+            results.put(response.path("id").asInt(), result);
+        }
+        return results;
     }
 
     @Test
