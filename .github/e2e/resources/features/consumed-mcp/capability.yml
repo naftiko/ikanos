@@ -1,0 +1,81 @@
+ikanos: "1.0.0-beta11"
+
+# A consumed MCP adapter on Restlet's MCP client, against a second Ikanos as the
+# upstream (upstream.yml, started by run.sh). The durable mode journals every call, so
+# the client declares the tasks extension and serves an upstream task.
+info:
+  display: "Harbor consumer"
+  description: "Consumes the harbor upstream over MCP, for the consumed-mcp e2e feature."
+capability:
+  consumes:
+  - type: mcp
+    namespace: harbor
+    description: "The harbor upstream, another Ikanos."
+    endpoint: "http://localhost:3006/"
+    discovery: off
+    tools:
+      greet:
+        description: "Greet a captain by name."
+        hints: { readOnly: true }
+        inputParameters:
+          name: { type: string, description: "Captain to greet.", required: true }
+        outputParameters:
+          message: { type: string, value: "$.message" }
+      confirm-departure:
+        description: "Ask the duty officer to confirm a departure."
+        mayElicit: true
+        outputParameters:
+          confirmed: { type: boolean, value: "$.confirmed" }
+      count-crew:
+        description: "Count the crew of a ship, as a task."
+        hints: { readOnly: true }
+        inputParameters:
+          ship: { type: string, description: "Ship whose crew is counted.", required: true }
+        outputParameters:
+          report: { type: string, value: "$.report" }
+  aggregates:
+  - namespace: ops
+    flows:
+      confirm-up:
+        description: "Confirm a departure through the upstream, which asks the caller."
+        steps:
+          ask:
+            type: call
+            call: harbor.confirm-departure
+        mappings:
+        - target: confirmed
+          value: $.ask.confirmed
+        outputParameters:
+          confirmed:
+            type: boolean
+  exposes:
+  - type: mcp
+    address: "0.0.0.0"
+    port: 3001
+    namespace: harbor-consumer
+    description: "Harbor tools served through the harbor upstream."
+    tools:
+      greet:
+        description: "Greet a captain by name, through the upstream."
+        hints: { readOnly: true }
+        call: harbor.greet
+        inputParameters:
+          name: { type: string, required: true, description: "Captain to greet." }
+        with:
+          name: "{{name}}"
+      confirm-up:
+        description: "Confirm a departure through the upstream, which asks the caller."
+        ref: ops.confirm-up
+      count-crew:
+        description: "Count the crew of a ship, through the upstream's task."
+        hints: { readOnly: true }
+        call: harbor.count-crew
+        inputParameters:
+          ship: { type: string, required: true, description: "Ship whose crew is counted." }
+        with:
+          ship: "{{ship}}"
+  - type: control
+    address: "localhost"
+    port: 9101
+    durability:
+      mode: memory
