@@ -108,8 +108,9 @@ class RestletMcpServerIntegrationTest {
 
     /**
      * Arguments that break the tool's {@code inputSchema} are a tool error the model can act on,
-     * as MCP asks since {@code 2025-11-25}: the SDK checks them before the call. The default
-     * server answers -32602 instead, a wire change #838 lists.
+     * as MCP asks since {@code 2025-11-25}, on both servers: the SDK checks them before the call
+     * on Restlet's, Ikanos's handler on the default one. Only the message differs (the SDK's
+     * {@code Invalid arguments: ...} against {@code Invalid arguments for <tool>: ...}).
      */
     @Test
     void toolsCallShouldAnswerAToolErrorWhenArgumentsBreakTheInputSchema() throws Exception {
@@ -117,10 +118,91 @@ class RestletMcpServerIntegrationTest {
         arguments.putArray("name").add("a").add("b");
 
         JsonNode result = call(restlet, "hello", arguments);
+        JsonNode standardResult = call(standard, "hello", arguments);
 
         assertTrue(result.path("isError").asBoolean(), "expected a tool error: " + result);
         assertTrue(result.path("content").toString().contains("/name"),
                 "the error names the input: " + result);
+        assertEquals(standardResult.path("isError"), result.path("isError"),
+                "the default server answers a tool error too: " + standardResult);
+    }
+
+    /**
+     * A tool with an {@code outputSchema} whose upstream answers 2xx with no body is a tool error
+     * on both servers (MCP 2026-07-28, {@code server/tools}), not the SDK's {@code -32603} from its
+     * output check.
+     */
+    @Test
+    void toolsCallShouldMatchTheDefaultServerWhenAToolWithAnOutputSchemaGetsNoBody()
+            throws Exception {
+        org.restlet.Component upstream = noContentUpstream();
+        upstream.start();
+        int upstreamPort = upstream.getServers().getFirst().getEphemeralPort();
+        McpServerAdapter onRestlet = start(IkanosMappers.lenientYaml()
+                .readValue(outputSchemaCapability(upstreamPort), IkanosSpec.class), true);
+        McpServerAdapter onStandard = start(IkanosMappers.lenientYaml()
+                .readValue(outputSchemaCapability(upstreamPort), IkanosSpec.class), false);
+        try {
+            ObjectNode arguments = JSON.createObjectNode().put("id", "42");
+
+            JsonNode result = call(onRestlet, "get-item", arguments);
+
+            assertTrue(result.path("isError").asBoolean(), "expected a tool error: " + result);
+            assertEquals(call(onStandard, "get-item", arguments), result);
+        } finally {
+            onRestlet.stop();
+            onStandard.stop();
+            upstream.stop();
+        }
+    }
+
+    /** A request without {@code clientCapabilities} in {@code _meta} gets -32602 and 400 here. */
+    @Test
+    void requestsShouldNeedClientCapabilitiesOnTheRestletServerOnly() throws Exception {
+        ObjectNode meta = JSON.createObjectNode().put("io.modelcontextprotocol/protocolVersion",
+                VERSION);
+
+        HttpResponse<String> response = post(restlet, "", "tools/list", meta, null,
+                "application/json, text/event-stream");
+        HttpResponse<String> standardResponse = post(standard, "", "tools/list", meta.deepCopy(),
+                null, "application/json, text/event-stream");
+
+        assertEquals(400, response.statusCode(), response.body());
+        assertEquals(-32602, JSON.readTree(response.body()).path("error").path("code").asInt());
+        assertEquals(200, standardResponse.statusCode(), standardResponse.body());
+    }
+
+    /** {@code Accept} must list both {@code application/json} and {@code text/event-stream}. */
+    @Test
+    void requestsShouldNeedBothMediaTypesInAcceptOnTheRestletServer() throws Exception {
+        HttpResponse<String> response = post(restlet, "", "tools/list", clientMeta(), null,
+                "application/json");
+
+        assertEquals(406, response.statusCode(), response.body());
+    }
+
+    /** An unsupported version gets -32022, whose {@code data.supported} lists the legacy one. */
+    @Test
+    void anUnsupportedVersionShouldListTheLegacyVersionOnTheRestletServer() throws Exception {
+        ObjectNode meta = clientMeta().put("io.modelcontextprotocol/protocolVersion",
+                "1999-01-01");
+
+        JsonNode error = JSON.readTree(post(restlet, "", "tools/list", meta, null,
+                "application/json, text/event-stream").body()).path("error");
+
+        assertEquals(-32022, error.path("code").asInt(), "error: " + error);
+        assertTrue(error.path("data").path("supported").toString().contains("2025-11-25"),
+                "error: " + error);
+    }
+
+    /** Restlet gives {@code tools/list} its own cache hints. */
+    @Test
+    void toolsListShouldCarryRestletsCacheHints() throws Exception {
+        JsonNode result = send(restlet, "tools/list", JSON.createObjectNode(), null)
+                .path("result");
+
+        assertEquals(0, result.path("ttlMs").asInt(-1), "result: " + result);
+        assertEquals("private", result.path("cacheScope").asString(), "result: " + result);
     }
 
     @Test
@@ -226,9 +308,30 @@ class RestletMcpServerIntegrationTest {
 
     private static JsonNode send(McpServerAdapter adapter, String query, String method,
             ObjectNode params, String name) throws Exception {
-        ObjectNode meta = params.putObject("_meta");
+        params.set("_meta", clientMeta());
+        return JSON.readTree(post(adapter, query, method, params, name,
+                "application/json, text/event-stream").body());
+    }
+
+    /** The {@code _meta} of a 2026-07-28 client that declares no capability. */
+    private static ObjectNode clientMeta() {
+        ObjectNode meta = JSON.createObjectNode();
         meta.put("io.modelcontextprotocol/protocolVersion", VERSION);
         meta.putObject("io.modelcontextprotocol/clientCapabilities");
+        return meta;
+    }
+
+    /**
+     * Posts a request: {@code paramsOrMeta} is its {@code params} when it holds {@code _meta},
+     * else the {@code _meta} of empty params.
+     */
+    private static HttpResponse<String> post(McpServerAdapter adapter, String query,
+            String method, ObjectNode paramsOrMeta, String name, String accept) throws Exception {
+        ObjectNode params = paramsOrMeta;
+        if (!paramsOrMeta.has("_meta")) {
+            params = JSON.createObjectNode();
+            params.set("_meta", paramsOrMeta);
+        }
         ObjectNode request = JSON.createObjectNode().put("jsonrpc", "2.0").put("id", 1)
                 .put("method", method);
         request.set("params", params);
@@ -236,15 +339,70 @@ class RestletMcpServerIntegrationTest {
         HttpRequest.Builder http = HttpRequest
                 .newBuilder(URI.create("http://127.0.0.1:" + spec.getPort() + "/" + query))
                 .header("Content-Type", "application/json")
-                .header("Accept", "application/json, text/event-stream")
-                .header("MCP-Protocol-Version", VERSION).header("Mcp-Method", method)
+                .header("Accept", accept)
+                .header("MCP-Protocol-Version", params.path("_meta")
+                        .path("io.modelcontextprotocol/protocolVersion").asString(VERSION))
+                .header("Mcp-Method", method)
                 .POST(HttpRequest.BodyPublishers.ofString(JSON.writeValueAsString(request)));
         if (name != null) {
             http.header("Mcp-Name", name);
         }
-        HttpResponse<String> response =
-                client.send(http.build(), HttpResponse.BodyHandlers.ofString());
-        return JSON.readTree(response.body());
+        return client.send(http.build(), HttpResponse.BodyHandlers.ofString());
+    }
+
+    /** An upstream that answers every request with 204 and no body. */
+    private static org.restlet.Component noContentUpstream() {
+        org.restlet.Component component = new org.restlet.Component();
+        component.getServers().add(org.restlet.data.Protocol.HTTP, "127.0.0.1", 0);
+        component.getDefaultHost().attach(new org.restlet.Restlet() {
+            @Override
+            public void handle(org.restlet.Request request, org.restlet.Response response) {
+                response.setStatus(org.restlet.data.Status.SUCCESS_NO_CONTENT);
+            }
+        });
+        return component;
+    }
+
+    /** A capability with a consumed {@code call} tool that advertises an outputSchema. */
+    private static String outputSchemaCapability(int upstreamPort) {
+        return """
+                ikanos: "%s"
+                capability:
+                  consumes:
+                  - namespace: items
+                    type: http
+                    baseUri: http://127.0.0.1:%d
+                    resources:
+                      item:
+                        path: /items/{{id}}
+                        operations:
+                          get-item:
+                            method: GET
+                            inputParameters:
+                              id:
+                                in: path
+                  exposes:
+                  - type: mcp
+                    transport: http
+                    port: 0
+                    namespace: items-mcp
+                    tools:
+                      get-item:
+                        description: Get an item
+                        inputParameters:
+                          id:
+                            type: string
+                            required: true
+                        call: items.get-item
+                        with:
+                          id: "{{id}}"
+                        outputParameters:
+                        - type: object
+                          properties:
+                            name:
+                              type: string
+                              mapping: "$.name"
+                """.formatted(io.ikanos.spec.util.VersionHelper.getSchemaVersion(), upstreamPort);
     }
 
     /** A listener that can't bind must not leave Restlet's adapter started, with its executors. */
@@ -277,8 +435,12 @@ class RestletMcpServerIntegrationTest {
 
     private static McpServerAdapter start(String capability, boolean onRestlet)
             throws Exception {
-        IkanosSpec spec = IkanosMappers.lenientYaml().readValue(new File(capability),
-                IkanosSpec.class);
+        return start(IkanosMappers.lenientYaml().readValue(new File(capability),
+                IkanosSpec.class), onRestlet);
+    }
+
+    private static McpServerAdapter start(IkanosSpec spec, boolean onRestlet)
+            throws Exception {
         McpServerSpec serverSpec = (McpServerSpec) spec.getCapability().getExposes().getFirst();
         serverSpec.setPort(freePort());
         serverSpec.setAddress("127.0.0.1");
