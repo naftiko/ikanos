@@ -3804,7 +3804,7 @@
     },
     "ConsumesMcp": {
       "type": "object",
-      "description": "Inline MCP server adapter. Declares a curated subset of an upstream MCP server's tools, callable from steps exactly like a consumed HTTP operation (`call: namespace.tool`).\n\n**When to use** \u2014 Compose a right-sized upstream MCP capability (for example another Ikanos capability's `exposes: type: mcp` surface) without bypassing its tool contract.\n**Execution model** \u2014 Stateless Streamable HTTP, MCP `2026-07-28`: one `tools/call` JSON-RPC POST per invocation, no `initialize` handshake and no session. The response document is `structuredContent` when present, otherwise the single text content (parsed as JSON when possible). Upstream tool descriptions and annotations are never forwarded to any exposed surface.\n**See also** \u2014 `ConsumesHttp`, `McpTool`.",
+      "description": "Inline MCP server adapter. Declares a curated subset of an upstream MCP server's tools, callable from steps exactly like a consumed HTTP operation (`call: namespace.tool`).\n\n**When to use** \u2014 Compose a right-sized upstream MCP capability (for example another Ikanos capability's `exposes: type: mcp` surface) without bypassing its tool contract.\n**Execution model** \u2014 Stateless Streamable HTTP, MCP `2026-07-28`: one `tools/call` JSON-RPC POST per round, no `initialize` handshake and no session. The client calls `server/discover` once, on the first call (at start-up with `discovery: verify`), so the upstream must implement it and list `2026-07-28`; a call that may run as a task also reads the tool's definition with `tools/list` first. Redirects are not followed, a message is capped at 10 MiB and a call at 30 s. The response document is `structuredContent` when present, otherwise the single text content (parsed as JSON when possible). Upstream tool descriptions and annotations are never forwarded to any exposed surface.\n**See also** \u2014 `ConsumesHttp`, `McpTool`.",
       "properties": {
         "namespace": {
           "$ref": "#/$defs/IdentifierKebab",
@@ -3838,7 +3838,7 @@
             false
           ],
           "default": "verify",
-          "description": "`verify` (default): at start-up, list upstream tools and fail if a declared tool or a required upstream argument is missing; cache the advertised `outputSchema` for output validation. `off`: no start-up call, no output validation. YAML 1.1 reads a bare `off` as boolean `false`, so `false` is accepted as an alias of `off`."
+          "description": "`verify` (default): at start-up, list upstream tools and fail if a declared tool or a required upstream argument is missing; cache the advertised `outputSchema` for output validation. `off`: no start-up call (the first call discovers the upstream), no output validation. YAML 1.1 reads a bare `off` as boolean `false`, so `false` is accepted as an alias of `off`."
         },
         "tools": {
           "type": "object",
