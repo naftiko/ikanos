@@ -164,6 +164,13 @@ capability:
               mappings:
                 id: "$.id"
                 metadata: "$.meta"
+        select-one-tag:
+          description: "Keeps one element of a filter for an array output."
+          call: registry.get-ship
+          outputParameters:
+            - schema: tags
+              mapping: "$.tags[?(@ == 'blue')]"
+              select: first
         output-free-form:
           description: "Uses an object without properties as the whole output, with no mapping."
           call: registry.get-ship

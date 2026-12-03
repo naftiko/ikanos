@@ -102,6 +102,53 @@ public final class OutputSelection {
     }
 
     /**
+     * Whether the last segment of a mapping is a filter ({@code [?(...)]}) or a wildcard
+     * ({@code [*]}, {@code .*}): its matches are the elements of a list, so keeping one of them
+     * never gives a list. A mapping that reads further ({@code [?(...)].members}) can.
+     *
+     * @param mapping the mapping as written (may be {@code null})
+     */
+    public static boolean endsWithElementSelector(String mapping) {
+        if (mapping == null) {
+            return false;
+        }
+        String path = mapping.strip();
+        if (path.endsWith(".*")) {
+            return true;
+        }
+        if (!path.endsWith("]")) {
+            return false;
+        }
+        // Find where the last top-level bracket opens, outside quoted strings
+        int depth = 0;
+        int open = -1;
+        char quote = 0;
+        for (int i = 0; i < path.length(); i++) {
+            char c = path.charAt(i);
+            if (quote != 0) {
+                if (c == '\\') {
+                    i++;
+                } else if (c == quote) {
+                    quote = 0;
+                }
+            } else if (c == '\'' || c == '"') {
+                quote = c;
+            } else if (c == '[') {
+                if (depth++ == 0) {
+                    open = i;
+                }
+            } else if (c == ']' && depth > 0) {
+                depth--;
+            }
+        }
+        if (open < 0 || depth != 0) {
+            return false;
+        }
+        String inside = path.substring(open + 1, path.length() - 1).strip();
+        return inside.equals("*") || inside.startsWith("?");
+    }
+
+    /**
      * Whether an output, or any output below it, selects by {@code select} or reads an input.
      * Such an output that resolves to nothing answers {@code null}, never the raw upstream
      * response: that would hand the caller every record and field the selection keeps out.

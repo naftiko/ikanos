@@ -39,6 +39,7 @@ capability:
                     fullName: { type: string }
               tags: { type: array, items: { type: string } }
           record: { type: object }
+          names: { type: array, items: { type: string } }
       tools:
         find-ship:
           description: "Returns the registry record of the one vessel whose IMO number matches."
@@ -48,6 +49,15 @@ capability:
           outputParameters:
             - schema: record
               mapping: "$.ships[?(@.imo_number == {{imo}})]"
+              select: single
+        find-crew-names:
+          description: "Returns the crew names of the one vessel whose IMO number matches."
+          inputParameters:
+            imo: { type: string, description: "IMO number of the vessel." }
+          call: registry.list-ships
+          outputParameters:
+            - schema: names
+              mapping: "$.ships[?(@.imo_number == {{imo}})].crew_names"
               select: single
         get-ship:
           description: "Returns the IMO number, tonnage and crew of one registered vessel."

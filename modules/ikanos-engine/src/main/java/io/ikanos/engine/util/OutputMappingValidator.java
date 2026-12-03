@@ -51,6 +51,9 @@ import io.ikanos.spec.exposes.rest.RestServerSpec;
  *   <li>{@code select} or an input placeholder on an output object with properties, or on
  *       object items, which the runtime reads from the root or from each element, never
  *       through their mapping;</li>
+ *   <li>{@code select: first}, {@code last} or {@code single} on an array output whose mapping
+ *       ends with a filter or a wildcard: the match it keeps is one element of the list, never
+ *       a list, so the output would always be {@code null};</li>
  *   <li>an input placeholder in the output of a consumed operation, which has no caller.</li>
  * </ul>
  *
@@ -258,6 +261,16 @@ public final class OutputMappingValidator {
                         + " mapping, so its 'select' and input placeholders have no effect. Move"
                         + " the object under a property, whose mapping selects it, or drop its"
                         + " properties to return the selected object as it is.");
+            }
+            String select = output.getSelect();
+            if ("array".equalsIgnoreCase(output.getType()) && select != null
+                    && !"all".equals(select)
+                    && OutputSelection.endsWithElementSelector(mapping)) {
+                errors.add(location + ": 'select: " + select + "' on an array output keeps one"
+                        + " match of mapping '" + mapping + "', which ends with a filter or a"
+                        + " wildcard: its matches are the list's elements, not lists, so the"
+                        + " output is always null. Use 'select: all' for the list of matches, or"
+                        + " type object or a scalar type for one element.");
             }
             if (mapping != null) {
                 warnings.addAll(JsonPathInputs.findWarnings(mapping, location));

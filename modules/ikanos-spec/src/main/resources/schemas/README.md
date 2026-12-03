@@ -117,6 +117,9 @@ These rules are not covered there yet:
   `mapping`: `select` or a placeholder there fails the load. An output with `select` or a
   placeholder that resolves to nothing answers `null`, never the raw upstream response. Without `select`, a `string`, `number`, `boolean` or
   `object` output whose filter, wildcard or deep scan matches one element takes that element.
+  On an `array` output, `first`, `last` and `single` keep one match, which must itself be a list
+  (`$.groups[?(@.name == {{group}})].members`): the load refuses them on a mapping that ends with
+  a filter or a wildcard, whose matches are the list's elements.
 - An output `object` without `properties` returns what its `mapping` selects.
 
 ## Validating a capability
