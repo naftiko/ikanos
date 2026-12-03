@@ -270,6 +270,26 @@ class McpClientAdapterTest {
         assertNotNull(adapter("").prepare("get-invoice", Map.of("invoice-id", "1")));
     }
 
+    /**
+     * A call sends the tool's declared arguments only: a parameter the tool does not declare, and
+     * the one the credential is rendered from, stay with Ikanos, so neither reaches the upstream.
+     */
+    @Test
+    void toolsCallShouldSendTheDeclaredArgumentsOnly() throws Exception {
+        toolsCall = params -> complete("{\"amount\":{\"total\":3}}");
+
+        startedAdapter("").prepare("get-invoice",
+                Map.of("invoice-id", "INV-1", "token", "s3cret", "undeclared", "x")).invoke();
+
+        Seen call = received("tools/call").get(0);
+        JsonNode arguments = call.params().path("arguments");
+        assertEquals("INV-1", arguments.path("invoice-id").asString(), arguments.toString());
+        assertFalse(arguments.has("undeclared"), arguments.toString());
+        assertFalse(arguments.has("token"), "the credential parameter: " + arguments);
+        assertFalse(arguments.has("locale"), "an optional argument left out: " + arguments);
+        assertEquals("Bearer s3cret", call.authorization(), "the credential went as a header");
+    }
+
     /** #979: a consumed tool's input default is sent when the calling step leaves it out. */
     @Test
     void toolsCallShouldSendInputDefaultWhenArgumentIsAbsent() throws Exception {
