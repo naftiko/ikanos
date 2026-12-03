@@ -244,6 +244,19 @@ class OutputSelectionTest {
     }
 
     @Test
+    void endsWithElementSelectorShouldTellAFilterOrWildcardFromAPathThatReadsFurther() {
+        assertTrue(OutputSelection.endsWithElementSelector("$.items[?(@.code == {{c}})]"));
+        assertTrue(OutputSelection.endsWithElementSelector("$.items[ ?(@.code == ']')] "));
+        assertTrue(OutputSelection.endsWithElementSelector("$.items[*]"));
+        assertTrue(OutputSelection.endsWithElementSelector("$.items.*"));
+        assertTrue(!OutputSelection.endsWithElementSelector("$.groups[?(@.n == 'a')].members"));
+        assertTrue(!OutputSelection.endsWithElementSelector("$.items[0]"));
+        assertTrue(!OutputSelection.endsWithElementSelector("$['a[?(b)]']"));
+        assertTrue(!OutputSelection.endsWithElementSelector("$..members"));
+        assertTrue(!OutputSelection.endsWithElementSelector(null));
+    }
+
+    @Test
     void findCompileErrorShouldReportAnInvalidPath() {
         assertTrue(Converter.findCompileError("$.a[?(@.b == )]") != null);
     }

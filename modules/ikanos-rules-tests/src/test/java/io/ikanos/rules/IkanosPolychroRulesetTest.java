@@ -1492,6 +1492,14 @@ public class IkanosPolychroRulesetTest {
     }
 
     @Test
+    public void definitionsMappingsRuleShouldFireOnSelectingOneElementOfAFilterForAnArray() {
+        String output = lintFixture("rules/polychro-definitions-mapped-violations.yaml").output();
+        assertTrue(output.lines().anyMatch(line -> line.contains("select-one-tag")
+                && line.contains("'select: first' beside 'schema: tags' keeps one match of a"
+                    + " mapping that ends with a filter or a wildcard")), output);
+    }
+
+    @Test
     public void definitionsMappingsRuleShouldFireOnAnOutputObjectWithoutProperties() {
         assertTrue(lintFixture("rules/polychro-definitions-mapped-violations.yaml").output()
             .contains("'schema: meta' is an object without properties, which as an output"

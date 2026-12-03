@@ -542,6 +542,47 @@ function addressable(name) {
  * Keys a mapped output takes beside `schema:`, as the engine's check. `$ref` is reported on
  * its own, by `walkMapped`.
  */
+// Whether the last segment of a mapping is a filter ([?(...)]) or a wildcard ([*], .*), as the
+// engine's OutputSelection.endsWithElementSelector reads it
+function endsWithElementSelector(mapping) {
+  if (typeof mapping !== "string") {
+    return false;
+  }
+  const path = mapping.trim();
+  if (path.endsWith(".*")) {
+    return true;
+  }
+  if (!path.endsWith("]")) {
+    return false;
+  }
+  let depth = 0;
+  let open = -1;
+  let quote = null;
+  for (let i = 0; i < path.length; i++) {
+    const c = path[i];
+    if (quote !== null) {
+      if (c === "\\") {
+        i++;
+      } else if (c === quote) {
+        quote = null;
+      }
+    } else if (c === "'" || c === '"') {
+      quote = c;
+    } else if (c === "[") {
+      if (depth++ === 0) {
+        open = i;
+      }
+    } else if (c === "]" && depth > 0) {
+      depth--;
+    }
+  }
+  if (open < 0 || depth !== 0) {
+    return false;
+  }
+  const inside = path.substring(open + 1, path.length - 1).trim();
+  return inside === "*" || inside.startsWith("?");
+}
+
 const BESIDE_MAPPED_SCHEMA = ["schema", "name", "$ref", "mappings", "mapping", "select"];
 
 /**
@@ -793,6 +834,16 @@ function checkBinding(model, node, path, position, results, budget) {
   }
   const root = rootOf(model, name);
   const object = isObject(root) && root.type === "object";
+  if (["first", "last", "single"].includes(node.select) && isObject(root)
+      && root.type === "array" && endsWithElementSelector(node.mapping)) {
+    // As the engine's output mapping check: one element of the list is never a list
+    results.push({
+      message: "'select: " + node.select + "' beside " + prefix.trim() + " keeps one match of"
+        + " a mapping that ends with a filter or a wildcard: its matches are the list's"
+        + " elements, not lists, so the output is always null. Use 'select: all'.",
+      path: path.concat("select"),
+    });
+  }
   if (position === "top" && object && !withProperties(root)
       && typeof node.mapping !== "string") {
     results.push({
