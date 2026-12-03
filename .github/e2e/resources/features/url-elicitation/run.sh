@@ -40,10 +40,15 @@ fi
 
 assert_ready mcp "$PORT" "$TOKEN"
 
+# The HTTP status of the last call_tool, which runs in a subshell.
+STATUS_FILE=$(mktemp)
+trap 'rm -f "$STATUS_FILE"' EXIT
+
 # call_tool PARAMS_JSON ELICITATION_CAPABILITY_JSON
 # Sends tools/call for $TOOL with PARAMS_JSON (an object holding at least
 # "arguments"), declaring ELICITATION_CAPABILITY_JSON as the request's
-# elicitation capability, and prints the JSON-RPC response.
+# elicitation capability, prints the JSON-RPC response and writes the HTTP
+# status to $STATUS_FILE.
 call_tool() {
   local PARAMS="$1" ELICITATION="$2"
   local BODY
@@ -53,14 +58,17 @@ call_tool() {
       params: ($params + {name: $tool, _meta: {
         "io.modelcontextprotocol/protocolVersion": $version,
         "io.modelcontextprotocol/clientCapabilities": {elicitation: $elicitation}}})}')
+  local OUT
   # See run_mcp_test for why `|| true` is required here.
-  curl -s "http://localhost:$PORT" \
+  OUT=$(curl -s -w '\n%{http_code}' "http://localhost:$PORT" \
     -H "Content-Type: application/json" \
     -H "Authorization: Bearer $TOKEN" \
     -H "MCP-Protocol-Version: $MCP_VERSION" \
     -H "Mcp-Method: tools/call" \
     -H "Mcp-Name: $TOOL" \
-    -d "$BODY" || true
+    -d "$BODY" || true)
+  printf '%s' "${OUT##*$'\n'}" > "$STATUS_FILE"
+  printf '%s\n' "${OUT%$'\n'*}"
 }
 
 # check NAME RESPONSE JQ_VALIDATIONS...
@@ -82,10 +90,15 @@ check() {
 }
 
 # ── 1. A client that declares form mode only cannot be sent to a page ────────
+# The spec answers a -32021 over HTTP with 400 Bad Request.
 FORM_ONLY=$(call_tool '{"arguments":{}}' '{}')
+FORM_ONLY_STATUS=$(cat "$STATUS_FILE")
 check "url-elicitation-form-only-client-32021" "$FORM_ONLY" \
   '.error.code == -32021' \
   '.error.data.requiredCapabilities.elicitation | has("url")'
+check "url-elicitation-form-only-client-http-400" \
+  "$(jq -cn --arg status "$FORM_ONLY_STATUS" '{status: $status}')" \
+  '.status == "400"'
 
 # ── 2. The first call asks with a URL request ─────────────────────────────────
 ASKED=$(call_tool '{"arguments":{}}' '{"url":{}}')
@@ -93,6 +106,7 @@ check "url-elicitation-asks-with-a-url" "$ASKED" \
   '.result.resultType == "input_required"' \
   ".result.inputRequests[\"$KEY\"].params.mode == \"url\"" \
   ".result.inputRequests[\"$KEY\"].params.url | test(\"^https://registry\\\\.shipyard\\\\.naftiko\\\\.io/confirm\\\\?ref=[A-Za-z0-9_-]+$\")" \
+  ".result.inputRequests[\"$KEY\"].params.message | type == \"string\" and length > 0" \
   ".result.inputRequests[\"$KEY\"].params | has(\"requestedSchema\") | not" \
   '.result.requestState | type == "string"'
 
