@@ -147,6 +147,7 @@ final class RestletMcpServer {
         server.setRequestStateKey(requestStateKey(adapter.getCapability().getSealingKey()));
         server.getInterceptors().add(authorization(dispatcher));
         server.getInterceptors().add(withoutResourceSubscriptions());
+        server.setSubscriptionRestriction(withoutResourceUpdates());
         // What the endpoint URL asks, read on every request as the default server does: Restlet
         // answers tools/list itself, so the tag filter is a tool filter there
         ToolSearchCatalog catalog = adapter.getToolSearchCatalog();
@@ -169,17 +170,25 @@ final class RestletMcpServer {
         McpAsyncResource read = McpBlocking.resource(McpSyncResource.of(
                 (ctx, request) -> McpSyncResponse.result(
                         read(dispatcher, reads, mapper, request, hints))));
+        // Each URI and template once, the first declared, as ResourcesReadHandler picks it:
+        // Restlet refuses to start with a duplicate, which the default server serves
+        java.util.Set<String> uris = new java.util.HashSet<>();
         for (JsonNode resource : listed(dispatcher, ResourcesListHandler.METHOD_NAME,
                 "resources")) {
-            server.getResources().add(new McpResource(
-                    mapper.convertValue(JSON.treeToValue(resource, Map.class),
-                            McpSchema.Resource.class), read));
+            if (uris.add(resource.path("uri").asString())) {
+                server.getResources().add(new McpResource(
+                        mapper.convertValue(JSON.treeToValue(resource, Map.class),
+                                McpSchema.Resource.class), read));
+            }
         }
+        java.util.Set<String> templates = new java.util.HashSet<>();
         for (JsonNode template : listed(dispatcher, ResourcesTemplatesListHandler.METHOD_NAME,
                 "resourceTemplates")) {
-            server.getResourceTemplates().add(new McpResourceTemplate(
-                    mapper.convertValue(JSON.treeToValue(template, Map.class),
-                            McpSchema.ResourceTemplate.class), read));
+            if (templates.add(template.path("uriTemplate").asString())) {
+                server.getResourceTemplates().add(new McpResourceTemplate(
+                        mapper.convertValue(JSON.treeToValue(template, Map.class),
+                                McpSchema.ResourceTemplate.class), read));
+            }
         }
         McpCallHandler gets = dispatcher.getMethodHandler(PromptsGetHandler.METHOD_NAME);
         for (JsonNode prompt : listed(dispatcher, PromptsListHandler.METHOD_NAME, "prompts")) {
@@ -306,10 +315,18 @@ final class RestletMcpServer {
      * Ikanos never broadcasts resource updates, so no client should wait for them.
      *
      * <p>TODO(Restlet M4, #1269): Restlet 3.0.0-m3 always advertises it. Delete this interceptor
-     * and call {@code setResourceSubscriptions(false)}, from restlet-framework-java#1751, which
-     * also answers a {@code subscriptions/listen} asking for resource updates as for any field
-     * the server doesn't honour, as this interceptor cannot.</p>
+     * and call {@code setResourceSubscriptions(false)}, from restlet-framework-java#1751.</p>
      */
+    /**
+     * Leaves {@code resourceSubscriptions} out of what a {@code subscriptions/listen} honours, so
+     * its acknowledgment doesn't promise updates Ikanos never sends (MCP 2026-07-28: the
+     * acknowledgment reflects the subset the server agreed to honour).
+     */
+    static io.modelcontextprotocol.modern.server.SubscriptionRestriction withoutResourceUpdates() {
+        return (context, requested, honoured) -> Mono.just(
+                honoured.with(McpSchema.SubscriptionFilter.RESOURCE_SUBSCRIPTIONS, null));
+    }
+
     static McpInterceptor withoutResourceSubscriptions() {
         return (message, context, chain) -> chain.proceed(message, context).map(response -> {
             if (message instanceof JsonRpc.JSONRPCRequest request
