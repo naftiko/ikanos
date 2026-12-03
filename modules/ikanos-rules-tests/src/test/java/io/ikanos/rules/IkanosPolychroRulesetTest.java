@@ -1088,9 +1088,23 @@ public class IkanosPolychroRulesetTest {
     @Test
     public void bodyOnlyIfAmbiguousRuleShouldFireForANameThatMatchesTwoInputs() {
         LintResult result = lintFixture("rules/polychro-body-markers-violations.yaml");
-        assertEquals(1, findings(result, "ikanos-body-onlyif-ambiguous"), result.output());
+        assertEquals(3, findings(result, "ikanos-body-onlyif-ambiguous"),
+            "Expected is_admin, is_lead (a tool with no call) and is_retired (inputs from a"
+                + " set).\n" + result.output());
         assertTrue(result.output().contains("'is_admin' matches more than one name"
             + " (is-admin, is_admin)"), result.output());
+        assertTrue(result.output().contains("'is_lead' matches more than one name"
+            + " (is-lead, is_lead)"), result.output());
+        assertTrue(result.output().contains("'is_retired' matches more than one name"
+            + " (is-retired, is_retired)"), result.output());
+    }
+
+    @Test
+    public void bodyOnlyIfClaimsCachePublicRuleShouldFireForAPublicResourceReachingAClaim() {
+        LintResult result = lintFixture("rules/polychro-body-markers-violations.yaml");
+        assertEquals(2, findings(result, "ikanos-body-onlyif-claims-cache-public"),
+            "Expected the resource that calls registry.roster and the one that reaches it"
+                + " through a flow.\n" + result.output());
     }
 
     @Test

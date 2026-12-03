@@ -3,8 +3,13 @@
 #   placeholder, a dashed input in kebab case, $keep: false, a $first beside
 #   another member, an empty $first, a $first variant that is not an object, a
 #   variant after a fallback, and a form field named $onlyIf;
-#   ikanos-body-onlyif-ambiguous (1): is_admin, for the inputs is_admin and is-admin;
-#   ikanos-body-onlyif-unknown-input (1): silent, which assign-crew does not declare.
+#   ikanos-body-onlyif-ambiguous (3): is_admin, for the inputs is_admin and is-admin;
+#   is_lead, for the inputs of promote, a tool with no call that calls the
+#   operation of its name; is_retired, for the inputs of the set retire lists;
+#   ikanos-body-onlyif-unknown-input (1): silent, which assign-crew does not declare;
+#   ikanos-body-onlyif-claims-cache-public (2): the public resources roster and
+#   fleet-roster, which reach the roster body's $onlyIf on a caller claim, the
+#   second through a step that calls a flow.
 ikanos: "1.0.0-beta11"
 info:
   display: "Body marker rules — violations"
@@ -58,6 +63,34 @@ capability:
                   ship: "{{imo}}"
                   admin: { $onlyIf: is_admin, scope: all }
                   quiet: { $onlyIf: silent, mode: quiet }
+            promote:
+              method: POST
+              description: "Promotes a crew member."
+              body:
+                type: json
+                data:
+                  lead: { $onlyIf: is_lead, rank: captain }
+            retire:
+              method: POST
+              description: "Retires a crew member."
+              body:
+                type: json
+                data:
+                  pension: { $onlyIf: is_retired, plan: full }
+            roster:
+              method: POST
+              description: "Lists the crew."
+              body:
+                type: json
+                data:
+                  mine: { $onlyIf: auth.claims.sub, owner: "{{auth.claims.sub}}" }
+  aggregates:
+    - namespace: crew-flows
+      description: "Crew flows."
+      flows:
+        roster:
+          description: "Lists the crew."
+          call: registry.roster
   exposes:
     - type: mcp
       namespace: crew-tools
@@ -71,3 +104,31 @@ capability:
             imo: { type: string, description: "IMO number of the ship." }
             is_admin: { type: boolean, description: "Admin assignment." }
             is-admin: { type: boolean, description: "Legacy admin flag." }
+        promote:
+          description: "Promotes a crew member: no call, so it calls registry.promote."
+          inputParameters:
+            is_lead: { type: boolean, description: "Lead promotion." }
+            is-lead: { type: boolean, description: "Legacy lead flag." }
+        retire:
+          description: "Retires a crew member."
+          call: registry.retire
+          inputParameterSets: [retire-flags]
+      definitions:
+        inputParameterSets:
+          retire-flags:
+            is_retired: { type: boolean, description: "Retired." }
+            is-retired: { type: boolean, description: "Legacy retired flag." }
+      resources:
+        roster:
+          display: "Roster"
+          uri: "data://roster"
+          description: "The crew."
+          cacheScope: public
+          call: registry.roster
+        fleet-roster:
+          display: "Fleet roster"
+          uri: "data://fleet-roster"
+          description: "The crew, through a flow."
+          cacheScope: public
+          steps:
+            list: { type: call, call: crew-flows.roster }
