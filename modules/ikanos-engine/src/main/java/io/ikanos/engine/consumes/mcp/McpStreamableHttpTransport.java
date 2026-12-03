@@ -151,6 +151,11 @@ public class McpStreamableHttpTransport implements UpstreamTransport {
         meta.put(META_PROTOCOL_VERSION, PROTOCOL_VERSION);
         declareClientCapabilities(meta, withCredential
                 && McpClientCredentialsExtension.declaredBy(authentication));
+        if (method.startsWith("tasks/")) {
+            // A task method needs the tasks extension, else the upstream answers -32021
+            meta.withObjectProperty(META_CLIENT_CAPABILITIES).withObjectProperty("extensions")
+                    .putObject("io.modelcontextprotocol/tasks");
+        }
         TelemetryBootstrap.get().getOpenTelemetry().getPropagators().getTextMapPropagator()
                 .inject(OtelRestletBridge.currentContext(), meta, META_SETTER);
 

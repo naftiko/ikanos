@@ -369,6 +369,30 @@ class McpClientAdapterTest {
                 + " so it must declare no capability, but got " + capabilities);
     }
 
+    /**
+     * {@code tasks/get}, {@code tasks/update} and {@code tasks/cancel} declare the tasks extension:
+     * an upstream refuses them with {@code -32021} otherwise (ext-tasks, Protocol Errors).
+     */
+    @Test
+    void taskMethodsShouldDeclareTheTasksExtensionInMeta() throws Exception {
+        StubClient client = new StubClient();
+        client.answer = req -> json(200, rpcResult(req, "{\"resultType\":\"complete\"}"));
+        UpstreamTransport transport = adapter(client, "").transport();
+
+        for (String method : new String[] {"tasks/get", "tasks/update", "tasks/cancel"}) {
+            transport.call(method, "t1", JSON.createObjectNode().put("taskId", "t1"), Map.of(),
+                    false);
+        }
+
+        for (String body : client.bodies) {
+            JsonNode capabilities = JSON.readTree(body).path("params").path("_meta")
+                    .path(McpStreamableHttpTransport.META_CLIENT_CAPABILITIES);
+            assertTrue(capabilities.path("extensions").has("io.modelcontextprotocol/tasks"),
+                    body);
+        }
+        assertEquals(3, client.bodies.size());
+    }
+
     @Test
     void structuredContentShouldBeTheResponseDocument() throws Exception {
         StubClient client = new StubClient();
