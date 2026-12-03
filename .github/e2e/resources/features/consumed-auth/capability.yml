@@ -1,4 +1,4 @@
-ikanos: "1.0.0-beta10"
+ikanos: "1.0.0-beta11"
 
 # Consumed-side auth (basic, apikey): does Ikanos send the credentials it was
 # configured with? The upstream is Microcks behind the authgw proxy (see
