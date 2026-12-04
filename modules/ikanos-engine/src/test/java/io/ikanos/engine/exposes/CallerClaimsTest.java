@@ -323,6 +323,24 @@ class CallerClaimsTest {
     }
 
     @Test
+    void bodyOnlyIfShouldLetTheObjectReadTheNamespacedClaimItGuards() {
+        // The guarded claim is optional inside its object: sent with the claim, left out without
+        Map<String, Object> data = Map.of("admin", Map.of(
+                "$onlyIf", "auth.claims.https://example.com/role",
+                "role", "{{auth.claims.https://example.com/role}}"));
+        Map<String, Object> withRole = new HashMap<>();
+        CallerClaims.putInto(withRole, rootOf(new JWTClaimsSet.Builder()
+                .claim("https://example.com/role", "editor").build()));
+        Map<String, Object> withoutRole = new HashMap<>();
+        CallerClaims.putInto(withoutRole, rootOf(new JWTClaimsSet.Builder()
+                .claim("sub", "alice").build()));
+
+        assertEquals("{\"admin\":{\"role\":\"editor\"}}",
+                Resolver.resolveJsonData(data, withRole).toString());
+        assertEquals("{}", Resolver.resolveJsonData(data, withoutRole).toString());
+    }
+
+    @Test
     void ofShouldAcceptANamespacedClaimHoldingNestedObjects() {
         Map<String, Object> root = rootOf(new JWTClaimsSet.Builder()
                 .claim("https://example.com/profile",

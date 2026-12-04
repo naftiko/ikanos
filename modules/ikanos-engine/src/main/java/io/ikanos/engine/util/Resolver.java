@@ -1264,25 +1264,63 @@ public class Resolver {
      * every string value and every {@code $onlyIf} name (#998). Called on data that is left out,
      * so a missing claim fails the call whether or not its member is sent. An {@code $onlyIf}
      * name is checked as when its object is sent: a claim the validated token lacks would leave
-     * the object out, so only a request without a validated token fails (#1132).
+     * the object out, so only a request without a validated token fails (#1132). For the same
+     * reason, the claim an {@code $onlyIf} names is optional inside its object: a key or a
+     * string there may read it while the validated token lacks it, as a step skipped by its
+     * guard never evaluates its own {@code with}. Every other claim is still checked.
      */
     static void requireCallerValuesIn(Object data, Map<String, Object> parameters) {
+        requireCallerValuesIn(data, parameters, Set.of());
+    }
+
+    /**
+     * @param guarded the canonical names of the caller claims that an {@code $onlyIf} of an
+     *        enclosing object, or of {@code data} itself, names
+     */
+    private static void requireCallerValuesIn(Object data, Map<String, Object> parameters,
+            Set<String> guarded) {
         if (data instanceof Map<?, ?> map) {
+            Set<String> inside = guarded;
+            if (map.get(JsonBodyMarkers.ONLY_IF) instanceof String name && isCallerClaims(name)) {
+                inside = new HashSet<>(guarded);
+                inside.add(canonicalName(name));
+            }
             for (Map.Entry<?, ?> entry : map.entrySet()) {
                 String key = String.valueOf(entry.getKey());
                 if (JsonBodyMarkers.ONLY_IF.equals(key) && entry.getValue() instanceof String name) {
                     JsonBodyMarkers.requireCallerValues(name, parameters);
                 } else {
-                    requireCallerValues(key, parameters);
-                    requireCallerValuesIn(entry.getValue(), parameters);
+                    requireCallerValuesExcept(key, parameters, inside);
+                    requireCallerValuesIn(entry.getValue(), parameters, inside);
                 }
             }
         } else if (data instanceof java.util.Collection<?> items) {
             for (Object item : items) {
-                requireCallerValuesIn(item, parameters);
+                requireCallerValuesIn(item, parameters, guarded);
             }
         } else if (data instanceof String text) {
-            requireCallerValues(text, parameters);
+            requireCallerValuesExcept(text, parameters, guarded);
+        }
+    }
+
+    /**
+     * {@link #requireCallerValues}, except that a claim of {@code guarded} the validated token
+     * lacks does not fail the call. A request with no validated token still fails.
+     */
+    private static void requireCallerValuesExcept(String template,
+            Map<String, Object> parameters, Set<String> guarded) {
+        try {
+            requireCallerValues(template, parameters);
+        } catch (CallerClaimMissingException e) {
+            if (guarded.isEmpty() || parameters == null
+                    || !(parameters.get(CALLER_ROOT) instanceof CallerRoot)) {
+                throw e;
+            }
+            List<String> missing = e.getReferences().stream()
+                    .filter(reference -> !guarded.contains(reference)).toList();
+            if (!missing.isEmpty()) {
+                throw new CallerClaimMissingException(missing);
+            }
         }
     }
 

@@ -62,8 +62,12 @@ These rules are not covered there yet:
     (`auth.claims.https://example.com/role`). A claim the validated token does not carry
     leaves the object out, as an absent value skips a step guard, while a request with no
     validated token fails the call, wherever the `$onlyIf` is, in data that is sent or left out.
-    A claim that a placeholder or a key reads inside an object or a `$first` variant that is
-    left out fails the call when it is missing, and an MCP resource whose body has such an `$onlyIf` cannot be `cacheScope: public`.
+    Inside an object guarded by such an `$onlyIf`, nested objects included, a placeholder or a
+    key may read the claim it names (`admin: {$onlyIf: auth.claims.role, role:
+    "{{auth.claims.role}}"}`): it is left out with its object. Any other claim that a
+    placeholder or a key reads inside an object or a `$first` variant that is left out fails the
+    call when it is missing, and an MCP resource whose body has such an `$onlyIf` cannot be
+    `cacheScope: public`.
     An `$onlyIf` on an input shapes the body but is no access control, since the caller decides
     whether the input is present: gate a part of the body on identity with a claim.
   - `{$first: [variants]}` as a value takes the first variant object whose `$onlyIf` holds, or
