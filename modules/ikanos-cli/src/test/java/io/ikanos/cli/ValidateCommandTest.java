@@ -16,6 +16,7 @@ package io.ikanos.cli;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import java.io.ByteArrayOutputStream;
@@ -1558,6 +1559,28 @@ public class ValidateCommandTest {
         assertTrue(err.contains("Path: $.capability.exposes[0].tools.hello.display"), err);
         assertFalse(err.contains("must be valid to one and only one schema"),
                 "The generic schema mismatch should be gone: " + err);
+    }
+
+    @Test
+    public void callShouldWarnAboutAGuardedLastStepWithoutMappings() throws Exception {
+        Path yaml = guardedStepCapability("auth.claims.sub");
+        String mapped = Files.readString(yaml);
+        String unmapped = mapped.replace("""
+                          mappings:
+                            - target: "items"
+                              value: "$.fetch"
+                          outputParameters:
+                            items:
+                              type: "array"
+                """, "");
+        assertNotEquals(mapped, unmapped, "the fixture must lose its mappings");
+        Files.writeString(yaml, unmapped);
+
+        int exitCode = new CommandLine(new ValidateCommand()).execute(yaml.toString());
+
+        String out = outCapture.toString();
+        assertEquals(0, exitCode, errCapture.toString());
+        assertTrue(out.contains("The last step 'fetch' of MCP tool 'list' has an onlyIf"), out);
     }
 
     @Test

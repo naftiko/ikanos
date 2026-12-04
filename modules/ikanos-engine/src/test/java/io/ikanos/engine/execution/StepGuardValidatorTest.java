@@ -27,8 +27,15 @@ public class StepGuardValidatorTest {
 
     private static final String IKANOS = VersionHelper.getSchemaVersion();
 
-    /** A flow with one input, {@code order}, a {@code with} value and the given steps. */
+    /**
+     * A flow with one input, {@code order}, a {@code with} value, the given steps and
+     * {@code mappings}, so a skipped last step does not decide its answer.
+     */
     private static IkanosSpec flow(String steps) {
+        return flow(steps, true);
+    }
+
+    private static IkanosSpec flow(String steps, boolean mapped) {
         return IkanosMappers.lenientYaml().readValue("""
                 ikanos: "%s"
                 capability:
@@ -43,10 +50,96 @@ public class StepGuardValidatorTest {
                               description: The order
                           with:
                             channel: email
+                %s
                           steps:
                 %s
-                """.formatted(IKANOS, steps.indent(12)), IkanosSpec.class);
+                """.formatted(IKANOS, mapped ? """
+                          mappings:
+                            - target: sent
+                              value: "$.alert"
+                """.stripTrailing() : "", steps.indent(12)), IkanosSpec.class);
     }
+
+    @Test
+    void findWarningsShouldReportAGuardedLastStepOfAFlowWithoutMappings() {
+        List<String> warnings = StepGuardValidator.findWarnings(flow("""
+                - name: update
+                  type: call
+                  what: shop.update-order
+                - name: alert
+                  type: call
+                  what: notify.send
+                  onlyIf: "order.status == 'overdue'"
+                """, false));
+
+        assertEquals(1, warnings.size(), warnings.toString());
+        assertTrue(warnings.get(0).contains("The last step 'alert' of flow 'billing.remind'"
+                + " has an onlyIf and the flow has no mappings")
+                && warnings.get(0).contains("the result of the last step that ran"),
+                warnings.get(0));
+    }
+
+    @Test
+    void findWarningsShouldAcceptAGuardedLastStepOfAFlowWithMappings() {
+        List<String> warnings = StepGuardValidator.findWarnings(flow("""
+                - name: alert
+                  type: call
+                  what: notify.send
+                  onlyIf: "order.status == 'overdue'"
+                """));
+
+        assertTrue(warnings.isEmpty(), warnings.toString());
+    }
+
+    @Test
+    void findWarningsShouldAcceptAGuardedStepThatIsNotTheLast() {
+        List<String> warnings = StepGuardValidator.findWarnings(flow("""
+                - name: alert
+                  type: call
+                  what: notify.send
+                  onlyIf: "order.status == 'overdue'"
+                - name: update
+                  type: call
+                  what: shop.update-order
+                """, false));
+
+        assertTrue(warnings.isEmpty(), warnings.toString());
+    }
+
+    @Test
+    void findWarningsShouldReportAGuardedLastStepOfAToolWithoutMappings() {
+        IkanosSpec spec = IkanosMappers.lenientYaml().readValue("""
+                ikanos: "%s"
+                capability:
+                  exposes:
+                    - type: mcp
+                      port: 0
+                      namespace: billing-mcp
+                      description: Billing tools
+                      tools:
+                        remind:
+                          description: Remind the customer
+                          inputParameters:
+                            overdue:
+                              type: boolean
+                              description: Whether the order is overdue
+                          steps:
+                            - name: update
+                              type: call
+                              what: shop.update-order
+                            - name: alert
+                              type: call
+                              what: notify.send
+                              onlyIf: overdue
+                """.formatted(IKANOS), IkanosSpec.class);
+
+        List<String> warnings = StepGuardValidator.findWarnings(spec);
+
+        assertEquals(1, warnings.size(), warnings.toString());
+        assertTrue(warnings.get(0).contains("The last step 'alert' of MCP tool 'remind'"),
+                warnings.get(0));
+    }
+
 
     @Test
     void findErrorsShouldReportAGuardThatDoesNotParse() {
