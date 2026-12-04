@@ -1723,14 +1723,15 @@ rules:
   ikanos-mcp-dns-rebinding-public-address:
     message: "{{error}}"
     description: >
-      An HTTP MCP adapter that listens beyond loopback (`0.0.0.0`, a LAN or public address)
-      and declares no `allowedHosts` accepts any `Host` header. Every adapter checks a
-      present `Origin` by default (loopback origins, its own address and its `hosts`, or
-      `allowedOrigins`), but a browser sends no `Origin` on a same-origin GET, so a web page
-      whose name resolves to the adapter's address (DNS rebinding) can still read what the
-      adapter serves on GET, such as its server card. Declare `allowedHosts` with the names
-      clients use. An adapter bound to loopback accepts only loopback `Host` values by
-      default.
+      An HTTP MCP adapter that listens beyond loopback (`0.0.0.0`, a LAN or public address),
+      declares no `allowedHosts`, and serves something private on GET: download links
+      (`files`) or a server card restricted to its callers (`card.authenticated: true`). It
+      accepts any `Host`, and a browser sends no `Origin` on a same-origin GET, so a web page
+      whose name resolves to the adapter's address (DNS rebinding) could read them through a
+      visitor's browser. Declare `allowedHosts` with the names clients use. Other adapters are
+      not flagged: GET answers 405 without `files`, a public card is served to every origin
+      anyway, and the default `Origin` check refuses a rebound POST. An adapter bound to
+      loopback accepts only loopback `Host` values by default.
     severity: warn
     recommended: true
     given:

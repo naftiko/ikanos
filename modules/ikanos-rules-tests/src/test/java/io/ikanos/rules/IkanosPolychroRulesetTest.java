@@ -416,9 +416,31 @@ public class IkanosPolychroRulesetTest {
     // ────────────────────────────────────────────────────────────────
 
     @Test
-    public void mcpDnsRebindingRuleShouldFireWhenAdapterListensBeyondLoopbackWithoutAllowlist() {
-        assertReportsAt("rules/polychro-mcp-dns-rebinding-public-address.yaml",
+    public void mcpDnsRebindingRuleShouldFireWhenAPublicAdapterServesDownloadLinks() {
+        assertReportsAt("rules/polychro-mcp-dns-rebinding-files.yaml",
             "ikanos-mcp-dns-rebinding-public-address", "$.capability.exposes[0].address");
+    }
+
+    @Test
+    public void mcpDnsRebindingRuleShouldFireWhenAPublicAdapterServesARestrictedCard() {
+        assertReportsAt("rules/polychro-mcp-dns-rebinding-restricted-card.yaml",
+            "ikanos-mcp-dns-rebinding-public-address", "$.capability.exposes[0].address");
+    }
+
+    @Test
+    public void mcpDnsRebindingRuleShouldNotFireWhenAPublicAdapterServesNothingOnGet() {
+        // GET answers 405 without files, and the default Origin check refuses a rebound POST.
+        LintResult result = lintFixture("rules/polychro-mcp-dns-rebinding-plain-tools.yaml");
+        assertFalse(result.output().contains("ikanos-mcp-dns-rebinding-public-address"),
+            result.output());
+    }
+
+    @Test
+    public void mcpDnsRebindingRuleShouldNotFireWhenAdapterWithDownloadsDeclaresAllowedHosts() {
+        LintResult result =
+            lintFixture("rules/polychro-mcp-dns-rebinding-files-allowlisted.yaml");
+        assertFalse(result.output().contains("ikanos-mcp-dns-rebinding-public-address"),
+            result.output());
     }
 
     @Test
@@ -447,7 +469,7 @@ public class IkanosPolychroRulesetTest {
 
     @Test
     public void mcpDnsRebindingRuleShouldFireWhenOnlyAllowedOriginsIsDeclared() {
-        // Origin is checked by default; beyond loopback, Host is not without allowedHosts.
+        // allowedOrigins does not protect a GET download: a browser sends no Origin there.
         assertReportsAt("rules/polychro-mcp-dns-rebinding-origins-only.yaml",
             "ikanos-mcp-dns-rebinding-public-address", "$.capability.exposes[0].address");
     }

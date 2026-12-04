@@ -1,12 +1,15 @@
 /**
  * Polychro rule function: mcp-dns-rebinding
  *
- * Flags an HTTP MCP adapter that listens beyond loopback and declares no `allowedHosts` (issue
- * #1209). The engine checks a present `Origin` on every adapter by default, but beyond loopback
- * it accepts any `Host` unless `allowedHosts` is declared, and a browser sends no `Origin` on a
- * same-origin GET: a web page whose name resolves to the adapter's address (DNS rebinding) can
- * still read what the adapter serves on GET, such as its server card. An adapter bound to
- * loopback accepts only loopback `Host` values by default.
+ * Flags an HTTP MCP adapter that listens beyond loopback, declares no `allowedHosts`, and serves
+ * something private on GET: download links (`files`) or a server card restricted to its callers
+ * (`card.authenticated: true`) (issue #1209). Beyond loopback the engine accepts any `Host`
+ * unless `allowedHosts` is declared, and a browser sends no `Origin` on a same-origin GET, so a
+ * web page whose name resolves to the adapter's address (DNS rebinding) could read those through
+ * a visitor's browser. Nothing else is at stake: the MCP endpoint answers GET with 405 without
+ * `files`, a public card is served to every origin anyway, and the default `Origin` check
+ * refuses a rebound POST. An adapter bound to loopback accepts only loopback `Host` values by
+ * default.
  *
  * With `functionOptions.check: ipv6-literals`, it flags instead each `allowedHosts` or
  * `allowedOrigins` entry whose bracketed host is not an IPv6 address, such as `[1:2]`: the
@@ -30,12 +33,22 @@ export default function mcpDnsRebinding(adapter, options) {
   if (isLoopbackAddress(adapter.address)) {
     return;
   }
+  const served = [];
+  if (adapter.files !== undefined && adapter.files !== null) {
+    served.push("download links ('files')");
+  }
+  if (adapter.card && typeof adapter.card === "object" && adapter.card.authenticated === true) {
+    served.push("a server card restricted to its callers ('card.authenticated')");
+  }
+  if (served.length === 0) {
+    return;
+  }
   return [
     {
-      message: `MCP adapter listens on '${adapter.address}' and accepts any Host: Origin is `
-        + "checked by default, but a browser sends none on a same-origin GET, so a web page can "
-        + "still read what the adapter serves on GET through a visitor's browser (DNS "
-        + "rebinding). Declare 'allowedHosts' with the names clients use.",
+      message: `MCP adapter listens on '${adapter.address}', accepts any Host, and serves `
+        + `${served.join(" and ")} on GET, where a browser sends no Origin: a web page whose `
+        + "name resolves to the adapter's address (DNS rebinding) could read them through a "
+        + "visitor's browser. Declare 'allowedHosts' with the names clients use.",
       path: ["address"],
     },
   ];
