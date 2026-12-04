@@ -7,6 +7,7 @@ ikanos: "1.0.0-beta11"
 capability:
   aggregates:
   - namespace: departure
+    title: "Departure"
     flows:
       clear-for-departure:
         description: "Ask the duty officer to clear a voyage for departure"
@@ -44,7 +45,7 @@ capability:
     description: "Shipyard operations that run as tasks"
     tools:
       clear-for-departure:
-        description: "Clear a voyage for departure"
+        description: "Ask the duty officer whether a voyage may leave, and return the answer once given"
         ref: departure.clear-for-departure
   - type: control
     address: localhost
