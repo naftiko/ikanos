@@ -490,6 +490,12 @@ public class ResourceHandler {
         String mapped = responseText.isEmpty()
                 ? null
                 : stepExecutor.mapResult(found, spec.getOutputParameters());
+        if (mapped == null && spec.getCall() != null && spec.getSteps().isEmpty()
+                && (spec.getOutputParameters() == null || spec.getOutputParameters().isEmpty())) {
+            // Without its own outputParameters, a direct call reads the consumed operation's
+            // outputParameters, as a step would (#1321)
+            mapped = stepExecutor.mapOperationOutput(found);
+        }
         return mapped != null ? mapped : responseText;
     }
 

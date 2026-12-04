@@ -339,6 +339,8 @@ In the code, the same decision is made in three places: `ToolHandler`, `Resource
 
 Each step gets its own span and step metric. Its output is added to the parameters under the step's name, which is how later steps and templates read it.
 
+A consumed operation's own `outputParameters` shape what reads its result, the same way for a step and for a direct `call:` (#1321). A call step stores the projection `OperationStepExecutor.resolveStepOutput` makes (each named parameter under its name; an array root keeps its elements and adds the named fields to each), so templates read `{{step-name.userid}}`. A direct `call:` from an MCP tool, an MCP resource or a REST operation, or from a single-call flow that a tool or REST operation references with `ref`, applies its own `outputParameters` first; when it declares none, `OperationStepExecutor.mapOperationOutput` returns the operation's projection, and only when the operation declares none either is the raw document returned. The fallback maps a successful, non-binary body only: an upstream error body is answered unmapped, as before. A tool or resource with `steps` still returns the last consumed result unmapped when it declares no `mappings`.
+
 A call step whose upstream response is not 2xx, or that gets no response, stops the sequence: `failIfUnsuccessful` throws a `StepFailedException` naming the step, and the remaining steps do not run. A single `call:` is held to the same rule. Each adapter turns that exception into its own error, the same for every mode (see [Errors](#errors)).
 
 ### Parameters and templates

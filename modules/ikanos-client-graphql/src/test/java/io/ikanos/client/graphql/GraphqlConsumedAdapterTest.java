@@ -56,8 +56,14 @@ import io.opentelemetry.api.trace.TraceState;
 import io.opentelemetry.api.trace.propagation.W3CTraceContextPropagator;
 import io.opentelemetry.context.Scope;
 import io.opentelemetry.context.propagation.ContextPropagators;
+import io.ikanos.Capability;
 import io.ikanos.engine.consumes.ClientAdapterRegistry;
 import io.ikanos.engine.consumes.ConsumedResult;
+import io.ikanos.engine.exposes.mcp.ToolHandler;
+import io.ikanos.spec.IkanosSpec;
+import io.ikanos.spec.exposes.mcp.McpServerSpec;
+import io.ikanos.spec.util.VersionHelper;
+import io.modelcontextprotocol.spec.McpSchema;
 import io.ikanos.engine.observability.TelemetryBootstrap;
 import io.ikanos.spec.consumes.ClientSpec;
 import io.ikanos.spec.consumes.graphql.GraphqlClientSpec;
@@ -625,5 +631,92 @@ class GraphqlConsumedAdapterTest {
         } finally {
             adapter.stop();
         }
+    }
+
+    /** An MCP tool over a GraphQL operation that declares output parameters (#1321). */
+    private static Capability issueCapability() throws Exception {
+        IkanosSpec spec = IkanosMappers.yaml().readValue("""
+                ikanos: "%s"
+                capability:
+                  consumes:
+                    - type: graphql
+                      namespace: tracker
+                      endpoint: "http://localhost:%d/graphql"
+                      operations:
+                        get-issue:
+                          description: One issue.
+                          document: |
+                            query Issue($id: String!) { issue(id: $id) { id title state priority } }
+                          inputParameters:
+                            id: { type: string, required: true, description: Issue id. }
+                          outputParameters:
+                            title: { type: string, value: $.issue.title }
+                            state: { type: string, value: $.issue.state }
+                        get-raw-issue:
+                          description: One issue, unmapped.
+                          document: |
+                            query Issue($id: String!) { issue(id: $id) { id title } }
+                          inputParameters:
+                            id: { type: string, required: true, description: Issue id. }
+                  exposes:
+                    - type: mcp
+                      namespace: tracker-mcp
+                      port: 0
+                      tools:
+                        operation-output:
+                          description: The operation's output parameters.
+                          call: tracker.get-issue
+                          inputParameters:
+                            id: { type: string, required: true, description: Issue id. }
+                        own-output:
+                          description: The tool's own output parameters.
+                          call: tracker.get-issue
+                          inputParameters:
+                            id: { type: string, required: true, description: Issue id. }
+                          outputParameters:
+                            - type: string
+                              mapping: $.issue.id
+                        raw-output:
+                          description: No output parameters anywhere.
+                          call: tracker.get-raw-issue
+                          inputParameters:
+                            id: { type: string, required: true, description: Issue id. }
+                """.formatted(VersionHelper.getSchemaVersion(), port), IkanosSpec.class);
+        return new Capability(spec);
+    }
+
+    private static JsonNode toolOutput(String tool) throws Exception {
+        Capability capability = issueCapability();
+        McpServerSpec mcp =
+                (McpServerSpec) capability.getSpec().getCapability().getExposes().get(0);
+        capability.getClientAdapters().get(0).start();
+        try {
+            McpSchema.CallToolResult result = new ToolHandler(capability, mcp.getTools())
+                    .handleToolCall(tool, Map.of("id", "7"));
+            assertFalse(result.isError(), String.valueOf(result));
+            return IkanosMappers.json()
+                    .readTree(((McpSchema.TextContent) result.content().get(0)).text());
+        } finally {
+            capability.getClientAdapters().get(0).stop();
+        }
+    }
+
+    @Test
+    void directToolCallShouldApplyTheOperationOutputParameters() throws Exception {
+        assertEquals(IkanosMappers.json().readTree("""
+                {"title": "Bug 7", "state": "open"}
+                """), toolOutput("operation-output"));
+    }
+
+    @Test
+    void directToolCallShouldPreferTheToolOutputParameters() throws Exception {
+        assertEquals("7", toolOutput("own-output").asString());
+    }
+
+    @Test
+    void directToolCallShouldReturnTheRawDataWithoutOutputParameters() throws Exception {
+        assertEquals(IkanosMappers.json().readTree("""
+                {"issue": {"id": "7", "title": "Bug 7"}}
+                """), toolOutput("raw-output"));
     }
 }
