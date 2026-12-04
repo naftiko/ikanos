@@ -1,8 +1,10 @@
 ---
-# Spectral fixture — ikanos-authorization-anonymous MUST FIRE.
+# Spectral fixture — ikanos-authorization-anonymous and ikanos-oauth2-scopes-not-enforced MUST FIRE.
 #
 # - tool 'search-products' is anonymous on an adapter whose authentication is required (issue #1291)
 # - prompt 'assistant' sets 'access' on an adapter without authentication
+# - adapter 'guest-mcp' lists oauth2 scopes that no authorization requires: its only one
+#   is an 'access' (ikanos-oauth2-scopes-not-enforced)
 ikanos: "1.0.0-beta11"
 
 info:
@@ -50,3 +52,21 @@ capability:
           template:
             - role: "user"
               content: "Help"
+    - type: "mcp"
+      port: 8082
+      namespace: "guest-mcp"
+      description: "Lists scopes but only opens tools to guests."
+      authentication:
+        type: "oauth2"
+        authorizationServerUri: "https://idp.example.org/realms/guest"
+        resource: "https://guest.example.org/mcp"
+        scopes: ["catalog.read"]
+        required: false
+      tools:
+        browse:
+          description: "Browses the catalog."
+          authorization:
+            access: "anonymous"
+          outputParameters:
+            - type: "string"
+              value: "browsed"

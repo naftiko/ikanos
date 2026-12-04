@@ -19,9 +19,10 @@
  *   `scopes` or `claims`, and `required: false` outside an MCP adapter.
  * - `scopes`: every scope an `authorization` lists must be one the adapter recognizes, in
  *   `authentication.scopes`, so Protected Resource Metadata and the OpenAPI export advertise it.
- * - `unenforced`: an `oauth2` adapter lists `scopes` but declares no `authorization`. The scopes are
- *   only the ones it recognizes and are not required on any call, which an older capability may
- *   have relied on.
+ * - `unenforced`: an `oauth2` adapter lists `scopes` but no `authorization` requires a scope or a
+ *   claim (none at all, or only `access` ones). The scopes are only the ones it recognizes and are
+ *   not required on any call, which an older capability may have relied on. Twin of
+ *   `AccessControl.unenforcedScopesWarning` in the engine.
  * - `resource-endpoint`: an MCP adapter's `authentication.resource` path is neither the adapter's
  *   `path` nor a parent of it. Clients that follow MCP authorization, such as Claude with
  *   enterprise-managed authorization, then bind their tokens to the endpoint URL and the adapter
@@ -61,11 +62,12 @@ function checkAdapter(adapter, adapterPath, check) {
 
   if (check === "unenforced") {
     const scopes = isOAuth2 && authentication.scopes;
-    if (Array.isArray(scopes) && scopes.length > 0 && declared.length === 0) {
+    if (Array.isArray(scopes) && scopes.length > 0
+        && !declared.some(({ authorization }) => requiresClaims(authorization))) {
       return [{
         message: "'authentication.scopes' only lists the scopes this adapter recognizes: no call "
           + "requires them. Add 'authorization' to the adapter, a resource, an operation or a tool "
-          + "to require scopes or claims.",
+          + "that requires scopes or claims ('access' alone requires neither).",
         path: [...adapterPath, "authentication", "scopes"],
       }];
     }
