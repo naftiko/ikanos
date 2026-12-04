@@ -11,21 +11,13 @@
 # extension, pending scenarios) are run and reported by tier-check but never gate the job.
 server:
   # --- Tools ---------------------------------------------------------------------------------
-  # No image content: an MCP tool returns text or structured content only.
-  - tools-call-image:tools-call-image
-  # No audio content.
-  - tools-call-audio:tools-call-audio
-  # No embedded resource content in a tool result.
-  - tools-call-embedded-resource:tools-call-embedded-resource
-  # No mixed text, image and resource content in one tool result.
+  # No mixed content: a tool result is text or structured content, or a single image, audio
+  # or embedded-resource block from a binary upstream, never several kinds at once.
   - tools-call-mixed-content:tools-call-mixed-content
   # No notifications/progress from a running tool.
   - tools-call-with-progress:tools-call-with-progress
 
   # --- Resources -----------------------------------------------------------------------------
-  # A static resource serves the files under a base URI, never one file at an exact URI, and no
-  # dynamic resource returns a blob without a binary upstream.
-  - resources-read-binary:resources-read-binary
   # The resource-not-found error has no data.uri (a SHOULD).
   - sep-2164-resource-not-found:sep-2164-data-uri
 
