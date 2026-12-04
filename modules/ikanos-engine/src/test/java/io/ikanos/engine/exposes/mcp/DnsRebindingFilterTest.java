@@ -32,7 +32,10 @@ class DnsRebindingFilterTest {
     private final AtomicLong clock = new AtomicLong();
 
     private DnsRebindingFilter filter() {
-        McpServerSpec spec = new McpServerSpec("localhost", 3000, "rebinding", null);
+        return filter(new McpServerSpec("localhost", 3000, "rebinding", null));
+    }
+
+    private DnsRebindingFilter filter(McpServerSpec spec) {
         Restlet next = new Restlet() {
             @Override
             public void handle(Request request, Response response) {
@@ -75,5 +78,34 @@ class DnsRebindingFilterTest {
         DnsRebindingFilter filter = filter();
         assertEquals(Status.SUCCESS_OK, send(filter, "localhost:3000").getStatus());
         assertEquals(0, filter.suppressedWarnings());
+    }
+
+    @Test
+    void reasonShouldNameTheOriginDefaultAndItsFixesBeyondLoopback() {
+        String reason = filter(new McpServerSpec("0.0.0.0", 3000, "rebinding", null))
+                .reason("Origin");
+        assertTrue(reason.contains("the adapter's address or one of its hosts"), reason);
+        assertTrue(reason.contains("'hosts'") && reason.contains("'allowedOrigins'"), reason);
+    }
+
+    @Test
+    void reasonShouldNameTheDeclaredListWhenAllowedOriginsIsDeclared() {
+        McpServerSpec spec = new McpServerSpec("0.0.0.0", 3000, "rebinding", null);
+        spec.setAllowedOrigins(List.of("https://claude.ai"));
+        assertEquals("not in allowedOrigins", filter(spec).reason("Origin"));
+    }
+
+    @Test
+    void reasonShouldNameTheHostDefaultAndItsFixesOnLoopback() {
+        String reason = filter().reason("Host");
+        assertTrue(reason.contains("the default on a loopback adapter"), reason);
+        assertTrue(reason.contains("'hosts'") && reason.contains("'allowedHosts'"), reason);
+    }
+
+    @Test
+    void reasonShouldNameTheDeclaredListWhenAllowedHostsIsDeclared() {
+        McpServerSpec spec = new McpServerSpec("localhost", 3000, "rebinding", null);
+        spec.setAllowedHosts(List.of("mcp.example.org"));
+        assertEquals("not in allowedHosts", filter(spec).reason("Host"));
     }
 }
