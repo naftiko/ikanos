@@ -477,6 +477,41 @@ public class ConverterTest {
     }
 
     @Test
+    public void convertHtmlToJsonShouldNotReadAOneColumnSectionRowBelowAGroupedHeaderAsALevel()
+            throws Exception {
+        String html = """
+                <table>
+                  <tr><th>Name</th><th colspan="2">Contact</th></tr>
+                  <tr><th>Team A</th></tr>
+                  <tr><td>Bob</td><td>x</td><td>y</td></tr>
+                </table>
+                """;
+
+        JsonNode root = Converter.convertHtmlToJson(new StringReader(html), null);
+
+        JsonNode row = root.get("tables").get(0).get(0);
+        assertEquals("Bob", row.get("Name").asString());
+        assertEquals("x", row.get("Contact").asString());
+        assertEquals("y", row.get("Contact 2").asString());
+    }
+
+    @Test
+    public void convertHtmlToJsonShouldBoundTheLengthOfAHeaderNameAWideCellRepeats()
+            throws Exception {
+        String html = "<table><tr><th colspan=\"1000\">" + "a".repeat(100_000)
+                + "</th></tr><tr><td>1</td></tr></table>";
+
+        JsonNode root = assertTimeoutPreemptively(Duration.ofSeconds(10),
+                () -> Converter.convertHtmlToJson(new StringReader(html), null));
+
+        JsonNode row = root.get("tables").get(0).get(0);
+        assertEquals(1000, row.size());
+        for (String name : row.propertyNames()) {
+            assertTrue(name.length() <= 1024 + " 1000".length(), "header name too long");
+        }
+    }
+
+    @Test
     public void convertHtmlToJsonShouldBoundTheColumnsThatWideHeaderCellsName() throws Exception {
         String html = "<table><tr>" + "<th colspan=\"1000\">x</th>".repeat(20)
                 + "</tr><tr><td>1</td></tr></table>";

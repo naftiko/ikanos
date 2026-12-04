@@ -112,6 +112,13 @@ public class Converter {
      */
     private static final int MAX_HEADER_LEVELS = 8;
 
+    /**
+     * Upper bound on the length of a column name read from a table header: a cell spanning many
+     * columns names each of them, so its text must not be copied whole into every key of every
+     * row.
+     */
+    private static final int MAX_HEADER_NAME_LENGTH = 1024;
+
     /** Convert various formats to JSON */
     public static JsonNode convertToJson(String format, String schema, Representation entity)
             throws IOException {
@@ -640,9 +647,10 @@ public class Converter {
      *       that are not read yet;</li>
      *   <li>the row is made of {@code th} cells, beside blank corner {@code td} cells at most: a
      *       {@code td} with text is a row label, not a column name;</li>
-     *   <li>each of its cells sits inside one cell of the level above: a full-width row such as
-     *       {@code Europe} under {@code Country | Sales} opens a section of the body, it does not
-     *       break {@code Sales} down;</li>
+     *   <li>each of its cells with text sits under one cell of the level above that spans several
+     *       columns, the group it breaks down: a row such as {@code Europe} spanning
+     *       {@code Country | Sales}, or {@code Team A} under {@code Name} alone, opens a section of
+     *       the body instead;</li>
      *   <li>fewer than {@code MAX_HEADER_LEVELS} levels are read, since every level adds to the
      *       name of every column below it.</li>
      * </ul>
@@ -716,8 +724,8 @@ public class Converter {
         /**
          * Lay the row out below the levels read so far.
          *
-         * @param mustNest whether each of the row's cells must sit inside one cell of the level
-         *     above; when one does not, the row is left out and the grid is unchanged
+         * @param mustNest whether each of the row's cells with text must sit under one group cell
+         *     of the level above; when one does not, the row is left out and the grid is unchanged
          * @return whether the row was added
          */
         boolean add(Element row, boolean mustNest) {
@@ -737,7 +745,8 @@ public class Converter {
                 int columnSpan = Math.min(spanOf(cell, "colspan"), MAX_MERGED_CELL_SPAN - column);
                 int rowSpan = spanOf(cell, "rowspan");
 
-                if (mustNest && !sitsInOneCell(above, column, columnSpan)) {
+                if (mustNest && !cell.text().isBlank()
+                        && !sitsUnderAGroup(above, column, columnSpan)) {
                     return false;
                 }
 
@@ -787,21 +796,35 @@ public class Converter {
             return column;
         }
 
-        private static boolean sitsInOneCell(List<Element> above, int column, int columnSpan) {
-            Element first = column < above.size() ? above.get(column) : null;
+        /**
+         * Whether the columns from {@code column} on, {@code columnSpan} of them, all sit under one
+         * cell of the level above that spans several columns: the group this cell breaks down.
+         */
+        private static boolean sitsUnderAGroup(List<Element> above, int column, int columnSpan) {
+            if (column >= above.size()) {
+                return false;
+            }
+
+            Element group = above.get(column);
             for (int i = 1; i < columnSpan; i++) {
-                Element next = column + i < above.size() ? above.get(column + i) : null;
-                if (next != first) {
+                if (column + i >= above.size() || above.get(column + i) != group) {
                     return false;
                 }
             }
-            return true;
+
+            int groupWidth = 0;
+            for (Element cell : above) {
+                if (cell == group) {
+                    groupWidth++;
+                }
+            }
+            return groupWidth > 1;
         }
 
         /**
          * One name per column: the text of the cells that cover it, from the topmost level down,
-         * joined with a space. A cell spanning several levels is named once, and a blank cell
-         * adds nothing.
+         * joined with a space. A cell spanning several levels is named once, a blank cell adds
+         * nothing, and a name is cut at {@code MAX_HEADER_NAME_LENGTH} characters.
          *
          * <p>A flat table keeps its single level as it is, so {@code Name|Price|Stock} stays three
          * names. A grouped one carries both levels, so the quarter under a {@code Sales} group
@@ -821,16 +844,22 @@ public class Converter {
                 for (List<Element> row : rows) {
                     Element cell = column < row.size() ? row.get(column) : null;
                     if (cell != null && cell != previous) {
-                        String text = texts.computeIfAbsent(cell, c -> c.text().trim());
+                        String text = texts.computeIfAbsent(cell,
+                                c -> capHeaderName(c.text().trim()));
                         if (!text.isEmpty()) {
                             levels.add(text);
                         }
                     }
                     previous = cell;
                 }
-                names.add(String.join(" ", levels));
+                names.add(capHeaderName(String.join(" ", levels)));
             }
             return names;
+        }
+
+        private static String capHeaderName(String name) {
+            return name.length() <= MAX_HEADER_NAME_LENGTH ? name
+                    : name.substring(0, MAX_HEADER_NAME_LENGTH).trim();
         }
     }
 
