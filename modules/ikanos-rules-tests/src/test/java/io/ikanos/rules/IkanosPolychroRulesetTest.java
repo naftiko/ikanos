@@ -587,6 +587,31 @@ public class IkanosPolychroRulesetTest {
             "$.capability.exposes[0].trust.trustedNetworks[0]");
     }
 
+    // ────────────────────────────────────────────────────────────────
+    // MCP DNS rebinding rule (#1209)
+    // ────────────────────────────────────────────────────────────────
+
+    @Test
+    public void mcpDnsRebindingRuleShouldFireWhenAdapterListensBeyondLoopbackWithoutAllowlist() {
+        assertReportsAt("rules/polychro-mcp-dns-rebinding-public-address.yaml",
+            "ikanos-mcp-dns-rebinding-public-address", "$.capability.exposes[0].address");
+    }
+
+    @Test
+    public void mcpDnsRebindingRuleShouldNotFireWhenAdapterDeclaresAnAllowlist() {
+        LintResult result = lintFixtureAtSeverity(
+            "rules/polychro-mcp-dns-rebinding-allowlisted.yaml", "info");
+        assertEquals(0, result.exitCode(), result.output());
+    }
+
+    @Test
+    public void mcpDnsRebindingRuleShouldNotFireWhenAdapterListensOnLoopback() {
+        LintResult result = lintFixture("rules/polychro-mcp-dns-rebinding-loopback.yaml");
+        assertFalse(result.output().contains("ikanos-mcp-dns-rebinding-public-address"),
+            "Expected an adapter on the default loopback address not to be flagged.\n"
+                + result.output());
+    }
+
     @Test
     public void mcpTrustRulesShouldNotFailOnScopedNetworks() {
         LintResult result = lintFixtureAtSeverity("rules/polychro-mcp-trust-networks-scoped.yaml",
