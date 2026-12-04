@@ -75,11 +75,11 @@ class FlowUploadSpecTest {
         return """
                 ikanos: "%s"
                 info:
-                  display: "Uploads"
+                  title: "Uploads"
                   description: "Presigned upload test"
                 capability:
                   aggregates:
-                    - display: "Documents"
+                    - title: "Documents"
                       namespace: "documents"
                       flows:
                         import-scan:
