@@ -8,7 +8,7 @@
 #     (`public-client`), and an MCP adapter without tokenEndpoint (`discovered`)
 ikanos: "1.0.0-beta11"
 info:
-  display: "Consumed oauth2 engine rules — violations"
+  title: "Consumed oauth2 engine rules — violations"
   description: "Fixture that uses oauth2 variables no binding gives and options not supported yet."
 capability:
   binds:
