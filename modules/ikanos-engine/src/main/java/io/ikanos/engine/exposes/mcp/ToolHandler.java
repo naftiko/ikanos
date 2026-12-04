@@ -443,7 +443,7 @@ public class ToolHandler {
                     }
                 }
 
-                return buildToolResult(toolSpec, stepResult.lastResult, parameters);
+                return buildToolResult(toolSpec, stepResult.lastResult, parameters, false);
             }
 
             found = stepExecutor.execute(toolSpec.getCall(), toolSpec.getSteps(), parameters,
@@ -458,7 +458,7 @@ public class ToolHandler {
         }
 
         // Map the response to MCP CallToolResult
-        return buildToolResult(toolSpec, found, parameters);
+        return buildToolResult(toolSpec, found, parameters, true);
     }
 
     /**
@@ -531,7 +531,12 @@ public class ToolHandler {
                 return mappedResult(toolName, result.mappedOutput, false, source);
             }
 
-            return buildToolResult(toolSpec, result.lastResult, parameters);
+            // A single-call flow that shapes no output passes its operation's result through:
+            // the operation's outputParameters then apply, as on a direct call (#1321)
+            boolean singleCall = fn.getCall() != null
+                    && (fn.getSteps() == null || fn.getSteps().isEmpty())
+                    && (fn.getOutputParameters() == null || fn.getOutputParameters().isEmpty());
+            return buildToolResult(toolSpec, result.lastResult, parameters, singleCall);
         } catch (FileInputs.InvalidFileException e) {
             // A file the flow refused: an error result, as when the tool checks it itself
             return textResult(e.getMessage(), true);
@@ -623,10 +628,18 @@ public class ToolHandler {
     /**
      * Build an MCP CallToolResult from a consumed result.
      *
+     * <p>The tool's own {@code outputParameters} win. Without them, a direct call
+     * ({@code directCall}) returns the consumed operation's {@code outputParameters} applied to
+     * the upstream document, as a step would get them (#1321). Otherwise the raw document is
+     * returned.</p>
+     *
      * @param parameters the tool's inputs, which the placeholders of its output mappings read
+     * @param directCall whether {@code found} is the result of a single direct {@code call:},
+     *                   rather than the last result of a sequence of steps
      */
     private McpSchema.CallToolResult buildToolResult(McpServerToolSpec toolSpec,
-            ConsumedResult found, Map<String, Object> parameters) throws IOException {
+            ConsumedResult found, Map<String, Object> parameters, boolean directCall)
+            throws IOException {
 
         if (found == null) {
             return textResult("No response received: no matching client adapter found", true);
@@ -666,6 +679,8 @@ public class ToolHandler {
         // select: single output that matches no element, or several, answers an error (#1104).
         // An upstream error is never run through a selecting output: it would answer "no match"
         // or null in place of the error, so the error body is returned as it is.
+        boolean ownOutput = toolSpec.getOutputParameters() != null
+                && !toolSpec.getOutputParameters().isEmpty();
         boolean selectsFromError = isError && toolSpec.getOutputParameters() != null
                 && toolSpec.getOutputParameters().stream()
                         .anyMatch(OutputSelection::isSelective);
@@ -686,6 +701,15 @@ public class ToolHandler {
         }
         if (mapped != null) {
             return mappedResult(toolSpec.getName(), mapped, isError,
+                    McpToolOutputSchema.Source.CALL);
+        }
+
+        // Otherwise a direct call gets the consumed operation's outputParameters (#1321)
+        String operationOutput = !ownOutput && directCall
+                ? stepExecutor.mapOperationOutput(found)
+                : null;
+        if (operationOutput != null) {
+            return mappedResult(toolSpec.getName(), operationOutput, false,
                     McpToolOutputSchema.Source.CALL);
         }
 

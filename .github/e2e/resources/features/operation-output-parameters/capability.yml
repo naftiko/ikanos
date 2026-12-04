@@ -1,0 +1,116 @@
+ikanos: "1.0.0-beta11"
+
+# A direct call: applies the consumed operation's own outputParameters when the
+# exposing tool or REST operation declares none (#1321). The Microcks mock of
+# get-ship answers imo_number, vessel_name, vessel_type, flag_code and
+# operational_status, so run.sh can tell the mapped output from the raw one.
+capability:
+  binds:
+  - namespace: "registry-env"
+    description: "Maritime Registry API credentials and config."
+    location: "file:///app/shared/secrets.yaml"
+    keys:
+      REGISTRY_TOKEN: "registry-bearer-token"
+  - namespace: "bearer-env"
+    description: "Static bearer token for the MCP surface."
+    location: "file:///app/shared/secrets.yaml"
+    keys:
+      MCP_BEARER_TOKEN: "mcp-server-token"
+  consumes:
+  - namespace: registry
+    type: http
+    description: "Maritime Registry API (Microcks mock)."
+    baseUri: "http://localhost:8080/rest/naftiko-shipyard-maritime-registry-api/1.0.0-alpha2"
+    authentication:
+      type: bearer
+      token: "{{REGISTRY_TOKEN}}"
+    resources:
+      ship:
+        path: "/ships/{{imo_number}}"
+        description: "One ship."
+        operations:
+          get-ship:
+            method: GET
+            description: "Retrieve a ship, reduced to its IMO number and name."
+            inputParameters:
+              imo_number:
+                in: path
+            outputParameters:
+              imo:
+                type: string
+                value: "$.imo_number"
+              name:
+                type: string
+                value: "$.vessel_name"
+          get-raw-ship:
+            method: GET
+            description: "Retrieve a ship as the registry answers it."
+            inputParameters:
+              imo_number:
+                in: path
+  exposes:
+  - type: mcp
+    address: "0.0.0.0"
+    port: 3001
+    namespace: ship-tools
+    authentication:
+      type: bearer
+      token: "{{MCP_BEARER_TOKEN}}"
+    description: "Ship tools"
+    tools:
+      get-ship:
+        description: "Retrieve a ship's IMO number and name"
+        inputParameters:
+          imo:
+            type: string
+            required: true
+            description: "IMO number of the ship"
+        call: registry.get-ship
+        with:
+          imo_number: ship-tools.imo
+      get-ship-flag:
+        description: "Retrieve a ship's flag"
+        inputParameters:
+          imo:
+            type: string
+            required: true
+            description: "IMO number of the ship"
+        call: registry.get-ship
+        with:
+          imo_number: ship-tools.imo
+        outputParameters:
+        - type: object
+          properties:
+            flag:
+              type: string
+              mapping: "$.flag_code"
+      get-raw-ship:
+        description: "Retrieve a ship as the registry answers it"
+        inputParameters:
+          imo:
+            type: string
+            required: true
+            description: "IMO number of the ship"
+        call: registry.get-raw-ship
+        with:
+          imo_number: ship-tools.imo
+  - type: rest
+    address: "0.0.0.0"
+    port: 3002
+    namespace: ship-api
+    resources:
+      ship:
+        path: "/ships/{{imo}}"
+        description: "One ship."
+        operations:
+          get-ship:
+            method: GET
+            description: "Retrieve a ship's IMO number and name."
+            inputParameters:
+              imo:
+                in: path
+                type: string
+                description: "IMO number of the ship."
+            call: registry.get-ship
+            with:
+              imo_number: ship-api.imo
