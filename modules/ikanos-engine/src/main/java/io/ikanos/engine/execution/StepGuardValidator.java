@@ -49,6 +49,11 @@ import io.ikanos.spec.util.OperationStepSpec;
  * <li>A CEL guard that subtracts names which, joined by {@code -}, name something the step can
  * see ({@code get-ship.count > 0} when a step is named {@code get-ship}) is a <b>warning</b>: CEL
  * reads the dash as minus, and the name is written {@code get_ship}.</li>
+ * <li>A guard on the last step of a tool, a REST operation or a flow that has no
+ * {@code mappings} is a <b>warning</b>: with no mappings, the answer is the result of the last
+ * step that ran, so a skipped last step answers the result of the step before it. That is
+ * intended when the guarded step only has a side effect, and {@code mappings} choose the answer
+ * otherwise. An MCP resource has no {@code mappings}, so it is not checked.</li>
  * </ul>
  */
 public final class StepGuardValidator {
@@ -58,9 +63,14 @@ public final class StepGuardValidator {
     private StepGuardValidator() {
     }
 
-    /** One step list and what its steps can read before the first step runs. */
+    /**
+     * One step list and what its steps can read before the first step runs.
+     *
+     * @param unmapped whether the unit can declare {@code mappings} and declares none, so its
+     *        answer is the result of its last step that ran
+     */
     private record Container(String where, Map<String, OperationStepSpec> steps,
-            Set<String> names) {
+            Set<String> names, boolean unmapped) {
     }
 
     /**
@@ -88,10 +98,23 @@ public final class StepGuardValidator {
         return errors;
     }
 
-    /** The guards that name a variable their step cannot see. */
+    /**
+     * The guards that name a variable their step cannot see, and the guarded last steps of units
+     * with no {@code mappings}.
+     */
     public static List<String> findWarnings(IkanosSpec spec) {
         List<String> warnings = new ArrayList<>();
         for (Container container : containers(spec)) {
+            OperationStepSpec last = null;
+            for (OperationStepSpec step : container.steps().values()) {
+                last = step;
+            }
+            if (container.unmapped() && last != null && last.getOnlyIf() != null) {
+                warnings.add("The last step '" + last.getName() + "' of " + container.where()
+                        + " has an onlyIf and the " + kind(container.where()) + " has no"
+                        + " mappings: when the step is skipped, the answer is the result of the"
+                        + " last step that ran. Declare mappings to choose the answer.");
+            }
             Set<String> visible = new HashSet<>(container.names());
             for (OperationStepSpec step : container.steps().values()) {
                 if (step.getOnlyIf() != null && StepGuard.parseError(step.getOnlyIf()) == null) {
@@ -150,7 +173,8 @@ public final class StepGuardValidator {
                             : flow.getValue().getInputParameters().values(),
                             flow.getValue().getWith());
                     add(containers, "flow '" + aggregate.getNamespace() + "." + flow.getKey()
-                            + "'", flow.getValue().getSteps(), names);
+                            + "'", flow.getValue().getSteps(), names,
+                            isEmpty(flow.getValue().getMappings()));
                 }
             }
         }
@@ -161,7 +185,8 @@ public final class StepGuardValidator {
         if (mcp.getTools() != null) {
             for (Map.Entry<String, McpServerToolSpec> tool : mcp.getTools().entrySet()) {
                 add(containers, "MCP tool '" + tool.getKey() + "'", tool.getValue().getSteps(),
-                        names(tool.getValue().getInputParameters(), tool.getValue().getWith()));
+                        names(tool.getValue().getInputParameters(), tool.getValue().getWith()),
+                        isEmpty(tool.getValue().getMappings()));
             }
         }
         if (mcp.getResources() != null) {
@@ -176,7 +201,7 @@ public final class StepGuardValidator {
                     }
                 }
                 add(containers, "MCP resource '" + resource.getKey() + "'",
-                        resource.getValue().getSteps(), names);
+                        resource.getValue().getSteps(), names, false);
             }
         }
     }
@@ -193,16 +218,27 @@ public final class StepGuardValidator {
                 Set<String> names = names(operation.getInputParameters(), operation.getWith());
                 names.addAll(names(resource.getInputParameters(), null));
                 add(containers, "REST operation '" + operation.getMethod() + " "
-                        + resource.getPath() + "'", operation.getSteps(), names);
+                        + resource.getPath() + "'", operation.getSteps(), names,
+                        isEmpty(operation.getMappings()));
             }
         }
     }
 
     private static void add(List<Container> containers, String where,
-            Map<String, OperationStepSpec> steps, Set<String> names) {
+            Map<String, OperationStepSpec> steps, Set<String> names, boolean unmapped) {
         if (steps != null && !steps.isEmpty()) {
-            containers.add(new Container(where, steps, names));
+            containers.add(new Container(where, steps, names, unmapped));
         }
+    }
+
+    private static boolean isEmpty(Collection<?> mappings) {
+        return mappings == null || mappings.isEmpty();
+    }
+
+    /** The kind of unit {@code where} names: tool, operation or flow. */
+    private static String kind(String where) {
+        return where.startsWith("MCP tool") ? "tool"
+                : where.startsWith("REST operation") ? "operation" : "flow";
     }
 
     /** Input and {@code with} names, with the alias of each dashed name, and the caller root. */
