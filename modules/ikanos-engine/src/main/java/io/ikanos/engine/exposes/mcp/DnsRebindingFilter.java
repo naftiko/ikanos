@@ -15,6 +15,7 @@ package io.ikanos.engine.exposes.mcp;
 
 import static io.ikanos.engine.util.JsonRpcResponseBuilder.buildJsonRpcError;
 import java.util.function.LongSupplier;
+import java.util.function.Predicate;
 import java.util.logging.Level;
 import org.restlet.Context;
 import org.restlet.Request;
@@ -34,32 +35,46 @@ import org.restlet.routing.Filter;
  * is a JSON-RPC error with a {@code null} id, as the MCP SDKs answer. The warning is a
  * {@link RateLimitedWarning}, so callers cannot flood the log, and it shows the refused value only
  * once sanitized.
+ *
+ * <p>On the server card's path only {@code Host} is checked: the card is served to every origin
+ * ({@code Access-Control-Allow-Origin: *}) so that registries and browser clients can read it,
+ * and an {@code Origin} check there would refuse exactly those readers without stopping a rebound
+ * request, whose {@code Host} is the attacker's name.
  */
 class DnsRebindingFilter extends Filter {
 
     /** JSON-RPC implementation-defined server error, as the MCP SDKs use for this refusal. */
     static final int SERVER_ERROR = -32000;
 
+    static final long WARNING_INTERVAL_MILLIS = RateLimitedWarning.INTERVAL_MILLIS;
+
     private static final int MAX_LOGGED_LENGTH = 100;
 
     private final HostOriginPolicy policy;
     private final String namespace;
     private final RateLimitedWarning warning;
+    private final Predicate<String> anyOrigin;
 
-    DnsRebindingFilter(Context context, HostOriginPolicy policy, String namespace, Restlet next) {
-        this(context, policy, namespace, next, new RateLimitedWarning());
+    /**
+     * @param anyOrigin the paths served to every origin (the server card's), where only
+     *        {@code Host} is checked
+     */
+    DnsRebindingFilter(Context context, HostOriginPolicy policy, String namespace,
+            Predicate<String> anyOrigin, Restlet next) {
+        this(context, policy, namespace, anyOrigin, next, new RateLimitedWarning());
     }
 
     DnsRebindingFilter(Context context, HostOriginPolicy policy, String namespace, Restlet next,
             LongSupplier clock) {
-        this(context, policy, namespace, next, new RateLimitedWarning(clock));
+        this(context, policy, namespace, path -> false, next, new RateLimitedWarning(clock));
     }
 
     private DnsRebindingFilter(Context context, HostOriginPolicy policy, String namespace,
-            Restlet next, RateLimitedWarning warning) {
+            Predicate<String> anyOrigin, Restlet next, RateLimitedWarning warning) {
         super(context, next);
         this.policy = policy;
         this.namespace = namespace;
+        this.anyOrigin = anyOrigin;
         this.warning = warning;
     }
 
@@ -71,6 +86,10 @@ class DnsRebindingFilter extends Filter {
             if (!policy.acceptsHost(host)) {
                 return refuse(response, "Host", hosts.length > 1 ? "(several)" : host);
             }
+        }
+        if (anyOrigin.test(request.getResourceRef() != null
+                ? request.getResourceRef().getPath() : null)) {
+            return CONTINUE;
         }
         String[] origins = request.getHeaders().getValuesArray("Origin", true);
         if (origins.length > 1) {
@@ -122,5 +141,10 @@ class DnsRebindingFilter extends Filter {
     /** @see RateLimitedWarning#shouldWarn(long) */
     boolean shouldWarn(long now) {
         return warning.shouldWarn(now);
+    }
+
+    /** @return refusals whose warning was suppressed since the last one logged. */
+    long suppressedWarnings() {
+        return warning.suppressed();
     }
 }
