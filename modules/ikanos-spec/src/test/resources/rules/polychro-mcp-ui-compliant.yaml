@@ -27,14 +27,16 @@ capability:
           uri: ui://weather/forecast
           location: file:///opt/capabilities/weather/ui/forecast
           mimeType: text/html;profile=mcp-app
-          ui:
-            prefersBorder: true
+          meta:
+            ui:
+              prefersBorder: true
       tools:
         get-forecast:
           description: Seven-day forecast.
           call: weather-api.get-forecast
-          ui:
-            resourceUri: ui://weather/forecast/index.html
+          meta:
+            ui:
+              resourceUri: ui://weather/forecast/index.html
           outputParameters:
             - type: array
               mapping: $.daily
