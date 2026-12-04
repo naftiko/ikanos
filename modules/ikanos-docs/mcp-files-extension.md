@@ -928,14 +928,14 @@ aggregates:
         inputParameters:
           objectId: { type: "string", required: true }
         steps:
-          exists:
+          - name: exists
             type: "call"                       # fails the flow when the object is missing
-            call: "storage.head-object"
+            what: "storage.head-object"
             with:
               key: "scans/{{auth.claims.sub}}/{{objectId}}"
-          import:
+          - name: import
             type: "call"
-            call: "records.import-from-storage"
+            what: "records.import-from-storage"
             with:
               key: "scans/{{auth.claims.sub}}/{{objectId}}"
 

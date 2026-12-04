@@ -57,7 +57,7 @@ class ElicitUrlModeSchemaValidationTest {
                         url: "https://billing.example.com/setup?ref={{elicitation.id}}"
                         check:
                           type: call
-                          call: payments.get-setup-status
+                          what: payments.get-setup-status
                           with:
                             ref: "{{elicitation.id}}"
                         outputParameters:
@@ -89,7 +89,7 @@ class ElicitUrlModeSchemaValidationTest {
                       add-payment-method:
                         description: Ask the customer to add a payment method.
                         steps:
-                          payment:
+                          - name: payment
                             %s
                   exposes:
                   - type: mcp

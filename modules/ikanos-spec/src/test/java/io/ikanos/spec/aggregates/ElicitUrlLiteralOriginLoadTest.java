@@ -43,14 +43,14 @@ class ElicitUrlLiteralOriginLoadTest {
                         pay:
                           description: Add a payment method
                           steps:
-                            payment:
+                            - name: payment
                               type: elicit
                               mode: url
                               message: Add a payment method.
                               url: "%s"
                               check:
                                 type: call
-                                call: payments.get-setup-status
+                                what: payments.get-setup-status
                               outputParameters:
                                 paymentMethodId:
                                   type: string

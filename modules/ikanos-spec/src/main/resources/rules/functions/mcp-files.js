@@ -11,7 +11,7 @@
  *                     tools, and the input parameter sets of their `definitions`;
  *   - "target-https": a consumed HTTP operation that a flow's `upload.presign` or
  *                     `upload.verify` calls, or that an MCP tool with `download`
- *                     calls (its `call`, its `call` steps, or those of the flow it
+ *                     calls (its `call`, the `what` of its `call` steps, or those of the flow it
  *                     `ref`s), or that a REST operation with `download` calls (the
  *                     same way), has a `baseUri` that is neither `https` nor `http` on
  *                     a loopback host. Its answer carries the presigned URL or the
@@ -320,15 +320,15 @@ function restDownloads(model) {
   return found;
 }
 
-/** The `call` of a unit and of its `call` steps, with their paths. */
+/** The `call` of a unit and the `what` of its `call` steps, with their paths. */
 function callsOf(unit, path) {
   const calls = [];
   if (typeof unit.call === "string") {
     calls.push({ call: unit.call, callPath: [...path, "call"] });
   }
   for (const [stepKey, step] of entries(unit.steps)) {
-    if (step && step.type === "call" && typeof step.call === "string") {
-      calls.push({ call: step.call, callPath: [...path, "steps", stepKey, "call"] });
+    if (step && step.type === "call" && typeof step.what === "string") {
+      calls.push({ call: step.what, callPath: [...path, "steps", stepKey, "what"] });
     }
   }
   return calls;
@@ -638,7 +638,7 @@ function mayAsk(unit, asks) {
   return hasElicit(unit.steps, asks);
 }
 
-/** Whether a node holds a step that asks: `type: elicit`, or a `call` to one that may ask. */
+/** Whether a node holds a step that asks: `type: elicit`, or a `call` step whose `what` may ask. */
 function hasElicit(node, asks) {
   if (!node || typeof node !== "object") {
     return false;
@@ -646,7 +646,7 @@ function hasElicit(node, asks) {
   if (node.type === "elicit") {
     return true;
   }
-  if (node.type === "call" && typeof node.call === "string" && asks.has(node.call)) {
+  if (node.type === "call" && typeof node.what === "string" && asks.has(node.what)) {
     return true;
   }
   return entries(node).some(([, value]) => hasElicit(value, asks));

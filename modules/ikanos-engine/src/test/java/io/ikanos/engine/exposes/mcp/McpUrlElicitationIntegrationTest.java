@@ -82,35 +82,35 @@ class McpUrlElicitationIntegrationTest {
                       create-paid-project:
                         description: Create a project once the customer has added a payment method.
                         steps:
-                          payment:
+                          - name: payment
                             type: elicit
                             mode: url
                             message: Add a payment method to create a paid project.
                             url: "https://billing.example.com/setup?ref={{elicitation.id}}"
                             check:
                               type: call
-                              call: payments.get-setup-status
+                              what: payments.get-setup-status
                               with:
                                 ref: "{{elicitation.id}}"
                             outputParameters:
                               paymentMethodId:
                                 type: string
-                          create:
+                          - name: create
                             type: call
-                            call: payments.create-project
+                            what: payments.create-project
                             with:
                               paymentMethodId: "{{payment.paymentMethodId}}"
                       broken-check:
                         description: A payment step whose check fails upstream.
                         steps:
-                          payment:
+                          - name: payment
                             type: elicit
                             mode: url
                             message: Add a payment method.
                             url: "https://billing.example.com/setup?ref={{elicitation.id}}"
                             check:
                               type: call
-                              call: payments.get-broken-status
+                              what: payments.get-broken-status
                               with:
                                 ref: "{{elicitation.id}}"
                             outputParameters:
@@ -119,7 +119,7 @@ class McpUrlElicitationIntegrationTest {
                       ask-for-ref:
                         description: A flow that asks its caller, called as a check.
                         steps:
-                          confirm:
+                          - name: confirm
                             type: elicit
                             message: Confirm the reference?
                             fields:
@@ -128,14 +128,14 @@ class McpUrlElicitationIntegrationTest {
                       asking-check:
                         description: A payment step whose check asks its caller for input.
                         steps:
-                          payment:
+                          - name: payment
                             type: elicit
                             mode: url
                             message: Add a payment method.
                             url: "https://billing.example.com/setup?ref={{elicitation.id}}"
                             check:
                               type: call
-                              call: billing.ask-for-ref
+                              what: billing.ask-for-ref
                               with:
                                 ref: "{{elicitation.id}}"
                             outputParameters:
@@ -144,7 +144,7 @@ class McpUrlElicitationIntegrationTest {
                       confirm-only:
                         description: Ask the caller to confirm in a form.
                         steps:
-                          confirm:
+                          - name: confirm
                             type: elicit
                             message: Create the project?
                             fields:
@@ -174,14 +174,14 @@ class McpUrlElicitationIntegrationTest {
                         uri: billing://payment
                         description: The payment method, once the customer added one.
                         steps:
-                          payment:
+                          - name: payment
                             type: elicit
                             mode: url
                             message: Add a payment method.
                             url: "https://billing.example.com/setup?ref={{elicitation.id}}"
                             check:
                               type: call
-                              call: payments.get-setup-status
+                              what: payments.get-setup-status
                               with:
                                 ref: "{{elicitation.id}}"
                             outputParameters:
