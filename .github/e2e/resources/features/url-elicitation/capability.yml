@@ -48,7 +48,7 @@ capability:
                 in: header
   aggregates:
   - namespace: registration
-    display: "Ship registration"
+    title: "Ship registration"
     flows:
       register-ship:
         description: "Register a ship once its owner has confirmed it on the registry page"

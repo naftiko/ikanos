@@ -57,7 +57,7 @@ class McpUrlElicitationIntegrationTest {
         return """
                 ikanos: "%s"
                 info:
-                  display: "Paid projects"
+                  title: "Paid projects"
                   description: "URL mode elicitation integration test"
                 capability:
                   consumes:

@@ -60,7 +60,7 @@ class McpUrlElicitationRoundsIntegrationTest {
         return """
                 ikanos: "%s"
                 info:
-                  display: "Paid projects"
+                  title: "Paid projects"
                   description: "URL mode elicitation over several rounds"
                 capability:
                   consumes:

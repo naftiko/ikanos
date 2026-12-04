@@ -1,6 +1,6 @@
 ikanos: 1.0.0-beta11
 info:
-  display: URL mode question violations
+  title: URL mode question violations
   description: >-
     Negative fixture: a URL mode elicit step over plain http, one whose host is read from a value, another whose URL
     reads the caller's claims and a binding, and a form step that asks for an API key.
@@ -21,7 +21,7 @@ capability:
           get-setup-status:
             method: GET
   aggregates:
-  - display: billing flows
+  - title: billing flows
     namespace: billing
     flows:
       insecure-page:
