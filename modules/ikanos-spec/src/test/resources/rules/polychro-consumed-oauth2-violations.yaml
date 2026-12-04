@@ -4,7 +4,7 @@
 #       real host is evil.com (HTTP and MCP adapters)
 ikanos: "1.0.0-beta11"
 info:
-  display: "Consumed oauth2 rules — violations"
+  title: "Consumed oauth2 rules — violations"
   description: "Fixture that violates each consumed oauth2 Polychro rule."
 capability:
   consumes:
