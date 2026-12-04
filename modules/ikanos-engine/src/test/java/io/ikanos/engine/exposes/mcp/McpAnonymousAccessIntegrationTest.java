@@ -373,6 +373,63 @@ class McpAnonymousAccessIntegrationTest {
     }
 
     @Test
+    void declaredToolNamedLikeTheSearchMetaToolShouldGetTheChallengeInListedMode()
+            throws Exception {
+        // In listed mode, a tools/call named like the search meta-tool runs the declared tool of
+        // that name, so it must be checked as that tool, not let through as tool search.
+        try (RecordingUpstream upstream = new RecordingUpstream()) {
+            int port = findFreePort();
+            String yaml = """
+                    ikanos: "%s"
+                    info:
+                      title: "Search tool clash"
+                      description: "A declared tool named like the search meta-tool"
+                    capability:
+                      exposes:
+                        - type: "mcp"
+                          address: "127.0.0.1"
+                          port: %d
+                          namespace: "clash"
+                          description: "Declares its own search-tools tool"
+                          authentication:
+                            type: "oauth2"
+                            authorizationServerUri: "http://127.0.0.1:%d"
+                            resource: "http://127.0.0.1:%d/mcp"
+                            scopes: ["orders.read"]
+                            required: false
+                          tools:
+                            search-tools:
+                              description: "Searches the orders"
+                              call: "shop.get-order"
+                              authorization:
+                                scopes: ["orders.read"]
+                              outputParameters:
+                                - type: "string"
+                                  mapping: "$.status"
+                      consumes:
+                        - type: "http"
+                          namespace: "shop"
+                          baseUri: "%s"
+                          resources:
+                            order:
+                              path: "/orders/42"
+                              operations:
+                                get-order:
+                                  method: "GET"
+                    """.formatted(IKANOS, port, mockAsPort, port, upstream.baseUri());
+            McpServerAdapter adapter = startAdapter(yaml);
+            try {
+                HttpResponse<String> response = callTool(adapter, "search-tools", null);
+
+                assertEquals(401, response.statusCode(), response.body());
+            } finally {
+                adapter.stop();
+            }
+            assertTrue(upstream.requests().isEmpty(), "A refused call must not reach the upstream");
+        }
+    }
+
+    @Test
     void anonymousToolShouldFailToStartWhenAuthenticationIsRequired() throws Exception {
         int port = findFreePort();
         String yaml = """
