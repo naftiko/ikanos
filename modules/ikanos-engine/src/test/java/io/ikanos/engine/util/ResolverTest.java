@@ -1809,10 +1809,14 @@ public class ResolverTest {
     void resolveJsonDataShouldLeaveOutAnObjectReadingTheClaimItsOwnOnlyIfGuards() {
         // A claim named by an enclosing $onlyIf is optional inside that object, as a step
         // skipped by its guard never evaluates its own 'with'
+        // Ordered maps: the expected JSON below compares the members in this order
+        Map<String, Object> admin = new LinkedHashMap<>();
+        admin.put("$onlyIf", "auth.claims.role");
+        admin.put("role", "{{auth.claims.role}}");
+        admin.put("{{auth.claims.role}}-scope", "all");
         Map<String, Object> data = new LinkedHashMap<>();
         data.put("name", "{{id}}");
-        data.put("admin", Map.of("$onlyIf", "auth.claims.role", "role", "{{auth.claims.role}}",
-                "{{auth.claims.role}}-scope", "all"));
+        data.put("admin", admin);
 
         assertEquals("{\"name\":\"42\"}",
                 Resolver.resolveJsonData(data, callerParameters(Map.of("sub", "alice")))
