@@ -227,7 +227,7 @@ public class ResourceHandler {
             String mimeType) {
         return new ResourceDescriptor(uri, spec.getName(),
                 spec.getTitle() != null ? spec.getTitle() : spec.getName(),
-                spec.getDescription(), mimeType, McpAppsMetadata.resourceMeta(spec.getUi()));
+                spec.getDescription(), mimeType, McpAppsMetadata.resourceMeta(spec.getMeta()));
     }
 
     /**
@@ -236,7 +236,7 @@ public class ResourceHandler {
      */
     private static List<ResourceContent> withResourceMeta(McpServerResourceSpec spec,
             List<ResourceContent> contents) {
-        Map<String, Object> meta = McpAppsMetadata.resourceMeta(spec.getUi());
+        Map<String, Object> meta = McpAppsMetadata.resourceMeta(spec.getMeta());
         if (meta == null) {
             return contents;
         }
