@@ -159,6 +159,18 @@ class DnsRebindingIntegrationTest {
     }
 
     @Test
+    void hostWithoutPortShouldMatchAnHttpsEntryBehindATlsProxy() throws Exception {
+        // A TLS proxy forwards "Host: mcp.example.org" to the plain HTTP connector.
+        start("""
+                address: "localhost"
+                allowedHosts: ["mcp.example.org:443"]
+                """);
+
+        assertEquals(200, discover("mcp.example.org", null, null).status());
+        assertEquals(403, discover("mcp.example.org:8443", null, null).status());
+    }
+
+    @Test
     void allowedOriginsShouldReplaceTheLoopbackDefault() throws Exception {
         start("""
                 address: "localhost"

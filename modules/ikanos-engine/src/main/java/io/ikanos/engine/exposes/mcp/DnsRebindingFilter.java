@@ -21,7 +21,6 @@ import org.restlet.Request;
 import org.restlet.Response;
 import org.restlet.Restlet;
 import org.restlet.data.MediaType;
-import org.restlet.data.Protocol;
 import org.restlet.data.Status;
 import org.restlet.routing.Filter;
 
@@ -69,7 +68,7 @@ class DnsRebindingFilter extends Filter {
         if (policy.checksHost()) {
             String[] hosts = request.getHeaders().getValuesArray("Host", true);
             String host = hosts.length == 1 ? hosts[0] : null;
-            if (!policy.acceptsHost(host, defaultPort(request))) {
+            if (!policy.acceptsHost(host)) {
                 return refuse(response, "Host", hosts.length > 1 ? "(several)" : host);
             }
         }
@@ -97,12 +96,6 @@ class DnsRebindingFilter extends Filter {
                 "Forbidden: " + header + " header not allowed").toString(),
                 MediaType.APPLICATION_JSON);
         return STOP;
-    }
-
-    /** The port a {@code Host} without one stands for: that of the request's scheme. */
-    private static int defaultPort(Request request) {
-        Protocol protocol = request.getProtocol();
-        return protocol != null && protocol.getDefaultPort() > 0 ? protocol.getDefaultPort() : 80;
     }
 
     /**
