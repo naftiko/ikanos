@@ -1,7 +1,8 @@
 ---
 # Polychro fixture — ikanos-mcp-dns-rebinding-public-address MUST NOT FIRE.
 #
-# The adapter listens on loopback (no address: localhost), protected by default.
+# The adapter listens on loopback (no address: localhost), protected by default,
+# even though it serves download links (files) on GET.
 ikanos: "1.0.0-beta11"
 
 info:
@@ -12,6 +13,9 @@ capability:
   exposes:
     - type: "mcp"
       port: 3001
+      files:
+        downloads:
+          inlineThreshold: "1MiB"
       namespace: "rebinding-mcp"
       description: "MCP server used by the DNS rebinding rule fixtures."
       tools:

@@ -1,7 +1,8 @@
 ---
 # Polychro fixture — ikanos-mcp-dns-rebinding-public-address MUST NOT FIRE.
 #
-# The adapter listens on ::ffff:7f00:1, IPv4-mapped 127.0.0.1, which the engine reads as loopback.
+# The adapter listens on ::ffff:7f00:1, IPv4-mapped 127.0.0.1, which the engine reads as loopback,
+# even though it serves download links (files) on GET.
 ikanos: "1.0.0-beta11"
 
 info:
@@ -13,6 +14,9 @@ capability:
     - type: "mcp"
       address: "::ffff:7f00:1"
       port: 3001
+      files:
+        downloads:
+          inlineThreshold: "1MiB"
       namespace: "rebinding-mcp"
       description: "MCP server used by the DNS rebinding rule fixtures."
       tools:
