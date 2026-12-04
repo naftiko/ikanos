@@ -15,6 +15,7 @@ package io.ikanos.engine.consumes.sql;
 
 import java.net.URLDecoder;
 import java.nio.charset.StandardCharsets;
+import java.util.LinkedHashMap;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
@@ -157,6 +158,50 @@ final class JdbcUrl {
                     + " sets driver property '" + property.trim()
                     + "', which can load classes, read local files or run scripts; it is refused");
         }
+    }
+
+    /**
+     * @param url a JDBC URL
+     * @return the URL without its query string ({@code ?…})
+     */
+    static String withoutQuery(String url) {
+        int query = url.indexOf('?');
+        return query < 0 ? url : url.substring(0, query);
+    }
+
+    /**
+     * The query parameters of a pgjdbc URL, read as pgjdbc reads them: split at {@code &} and
+     * the first {@code =}, a key without {@code =} has an empty value, values are URL-decoded,
+     * and a key given twice keeps its last value.
+     *
+     * @param namespace the consumes namespace, for error messages
+     * @param url a JDBC URL
+     * @return the parameters in their order, empty when the URL has no query
+     * @throws IllegalArgumentException when a value holds a malformed {@code %} escape; the
+     *     message names the key, never the value, which may be a secret
+     */
+    static Map<String, String> queryParameters(String namespace, String url) {
+        Map<String, String> parameters = new LinkedHashMap<>();
+        int query = url.indexOf('?');
+        if (query < 0) {
+            return parameters;
+        }
+        for (String pair : url.substring(query + 1).split("&")) {
+            if (pair.isEmpty()) {
+                continue;
+            }
+            int eq = pair.indexOf('=');
+            String key = eq < 0 ? pair : pair.substring(0, eq);
+            String value = eq < 0 ? "" : pair.substring(eq + 1);
+            try {
+                parameters.put(key, URLDecoder.decode(value, StandardCharsets.UTF_8));
+            } catch (IllegalArgumentException malformed) {
+                throw new IllegalArgumentException("consumes '" + namespace
+                        + "' connection.url has a malformed % escape in the value of its query"
+                        + " parameter '" + key + "'");
+            }
+        }
+        return parameters;
     }
 
     /**

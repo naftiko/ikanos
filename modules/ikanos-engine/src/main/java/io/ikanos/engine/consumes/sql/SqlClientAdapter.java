@@ -136,6 +136,8 @@ public class SqlClientAdapter extends ClientAdapter {
     private final String username;
     private final String password;
     private final Map<String, String> properties;
+    /** The query parameters of a pgjdbc URL, handed to the driver as properties. */
+    private final Map<String, String> urlQuery;
     private final Map<String, Procedure> procedures;
     private volatile HikariDataSource pool;
 
@@ -160,6 +162,10 @@ public class SqlClientAdapter extends ClientAdapter {
                 namespace, "connection.properties." + key, value, bindings)));
         this.properties = Collections.unmodifiableMap(resolved);
         this.jdbcUrl = JdbcUrl.check(namespace, url, properties);
+        this.urlQuery = "postgresql".equals(jdbcUrl.system())
+                ? Collections.unmodifiableMap(JdbcUrl.queryParameters(namespace,
+                        JdbcUrl.withoutUserInfo(url).url()))
+                : Map.of();
         this.procedures = Collections.unmodifiableMap(buildProcedures(spec,
                 jdbcUrl.dialect()));
     }
@@ -1016,7 +1022,9 @@ public class SqlClientAdapter extends ClientAdapter {
         // the driver as the user and password properties instead. A connection.username or
         // connection.password set in the capability wins over the URL's.
         JdbcUrl.WithoutUserInfo split = JdbcUrl.withoutUserInfo(url);
-        config.setJdbcUrl(split.url());
+        // pgjdbc gets the URL without its query, whose values (a password among them) may be
+        // secrets: the query goes to it as properties, which it reads alike.
+        config.setJdbcUrl(urlQuery.isEmpty() ? split.url() : JdbcUrl.withoutQuery(split.url()));
         String user = username != null ? username : split.user();
         String secret = password != null ? password : split.password();
         if (user != null) {
@@ -1030,6 +1038,8 @@ public class SqlClientAdapter extends ClientAdapter {
             config.setDriverClassName(connection.getDriverClassName());
         }
         properties.forEach(config::addDataSourceProperty);
+        // Added last: a query value wins over connection.properties, as it did in the URL.
+        urlQuery.forEach(config::addDataSourceProperty);
         if ("postgresql".equals(jdbcUrl.system()) && !setsProperty(connection, "readOnlyMode")) {
             // pgjdbc ignores setReadOnly(true) in autocommit unless readOnlyMode is always
             config.addDataSourceProperty("readOnlyMode", "always");
