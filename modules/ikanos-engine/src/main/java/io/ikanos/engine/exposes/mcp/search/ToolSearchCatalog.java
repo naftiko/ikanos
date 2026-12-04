@@ -363,7 +363,9 @@ public final class ToolSearchCatalog {
                                 "description", "Full definitions of the matching tools, best"
                                         + " first, in the shape of tools/list entries. A tool"
                                         + " whose call requires OAuth scopes also lists them in"
-                                        + " requiredScopes: request them before calling it."),
+                                        + " requiredScopes: before calling it, request them in"
+                                        + " addition to the scopes already granted, which other"
+                                        + " tools and this search may still need."),
                         "hint", orderedMap("type", "string",
                                 "description", "Present when no tool matched: how to search"
                                         + " again.")),
