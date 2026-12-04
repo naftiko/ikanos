@@ -80,13 +80,18 @@ jobs:
       id: server
       run: |
         # The binary upstream of the fixture: its files/ directory, served over HTTP
-        python3 -m http.server 3103 --bind 127.0.0.1           --directory "$(dirname "$FIXTURE")/files" > files-server.log 2>&1 &
+        python3 -m http.server 3103 --bind 127.0.0.1 --directory "$(dirname "$FIXTURE")/files" > files-server.log 2>&1 &
         java -jar modules/ikanos-cli/target/ikanos.jar serve "$FIXTURE" > server.log 2>&1 &
+        pid=$!
         # Wait for every adapter: the MCP tools call the fixture's own REST adapter
         for i in {1..60}; do
           if grep -q "Capability started successfully" server.log; then
             echo "Server is ready"
             exit 0
+          fi
+          # Report a crash at startup right away instead of waiting out the loop
+          if ! kill -0 "$pid" 2>/dev/null; then
+            break
           fi
           sleep 1
         done
