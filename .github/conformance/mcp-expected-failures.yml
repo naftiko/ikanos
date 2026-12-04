@@ -54,9 +54,6 @@ server:
   - server-stateless:sep-2575-server-no-log-without-loglevel
 
   # --- Input requests (SEP-2322) ---------------------------------------------------------------
-  # An input request is keyed by the path of its elicit step (steps/user-name), and step names
-  # are kebab-case: the suite expects the key user_name. #1306
-  - input-required-result-basic-elicitation:sep-2322-elicitation-incomplete
   # No sampling/createMessage input request: Ikanos does not support sampling. #1211
   - input-required-result-basic-sampling:sep-2322-sampling-incomplete
   # No roots/list input request. #1211
@@ -69,7 +66,3 @@ server:
   # A client declaring sampling but not elicitation gets -32021 instead of a sampling request.
   # #1211
   - input-required-result-capability-check:sep-2322-respect-client-capabilities
-  # inputResponses with an extra key don't complete the call (a SHOULD): the answer the suite
-  # sends under user_name is not the one awaited under steps/user-name, so the call asks again.
-  # #1320
-  - input-required-result-ignore-extra-params:sep-2322-ignore-unexpected-params

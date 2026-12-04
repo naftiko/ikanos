@@ -1,0 +1,47 @@
+ikanos: 1.0.0-beta11
+info:
+  title: Elicit request keys unique per entry
+  description: >-
+    Compliant fixture: each entry asks under a requestKey once, two entries
+    may share one, and a step without a requestKey keeps its path key.
+capability:
+  aggregates:
+  - title: crew flows
+    namespace: crew
+    flows:
+      ask-name:
+        description: Asks the crew member's name
+        steps:
+          user-name:
+            type: elicit
+            requestKey: user_name
+            message: What is your name?
+            fields:
+              name:
+                type: string
+  exposes:
+  - type: mcp
+    address: localhost
+    port: 9318
+    namespace: crew-desk
+    description: Crew desk
+    tools:
+      greet:
+        description: Asks for a name, then a rank
+        steps:
+          user-name:
+            type: elicit
+            requestKey: user_name
+            message: What is your name?
+            fields:
+              name:
+                type: string
+          rank:
+            type: elicit
+            message: What is your rank?
+            fields:
+              rank:
+                type: string
+      greet-through-a-flow:
+        description: Asks for a name through the flow
+        ref: crew.ask-name

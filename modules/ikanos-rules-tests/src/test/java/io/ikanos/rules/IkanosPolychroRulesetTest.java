@@ -2096,6 +2096,25 @@ public class IkanosPolychroRulesetTest {
     }
 
     @Test
+    public void elicitRequestKeyRuleShouldFireOnAKeyAnEntryCanAskUnderTwice() {
+        // #1306: a tool with two steps under one key, and an operation calling the flow twice.
+        LintResult result = lintFixture("rules/polychro-elicit-request-key-violations.yaml");
+        assertEquals(List.of(
+                "$.capability.exposes[0].tools.greet-twice",
+                "$.capability.exposes[1].resources.names.operations.ask-names"),
+            result.output().lines()
+                .filter(line -> line.contains("ikanos-elicit-request-key-unique"))
+                .map(line -> line.substring(0, line.indexOf("  "))).sorted().toList(),
+            result.output());
+    }
+
+    @Test
+    public void elicitRequestKeyRuleShouldNotFireWhenEachEntryAsksUnderAKeyOnce() {
+        LintResult result = lintFixture("rules/polychro-elicit-request-key-compliant.yaml");
+        assertEquals(0, findings(result, "ikanos-elicit-request-key-unique"), result.output());
+    }
+
+    @Test
     public void elicitSafetyRuleShouldCountACallToAConsumedToolThatMayAsk() {
         assertRuleFires("rules/polychro-durability-upstream-elicit.yaml",
             "ikanos-elicit-after-unsafe-requires-durability");
