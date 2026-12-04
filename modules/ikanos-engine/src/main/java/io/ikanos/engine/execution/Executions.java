@@ -17,6 +17,8 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.atomic.AtomicLong;
+import java.util.function.Predicate;
+import java.util.function.Supplier;
 import io.ikanos.durable.ActionFailedException;
 import io.ikanos.durable.ActionOutcome;
 import io.ikanos.durable.Command;
@@ -95,11 +97,10 @@ public final class Executions {
                 // A task: each step is journaled, and one recorded by an earlier run is restored.
                 ExecutionId id = scope.nextExecutionId();
                 // An answer under a requestKey goes to the step's first visit this execution's
-                // journal has no answer for.
-                ExecutionView journal = scope.runner().view(id);
+                // journal has no answer for. The journal is read only for such an answer.
                 result = scope.runNested(
                         new ExecutionRequest(id, null, ExecutionInputs.current(tree,
-                                path -> journal.update(path).isPresent()), null),
+                                answered(() -> scope.runner().view(id))), null),
                         interpreter, request -> {
                             // Shutting down: stop before this action, leaving it to the next
                             // process.
@@ -160,6 +161,24 @@ public final class Executions {
                     .toList(), carry);
         }
         throw rethrowable(run, result);
+    }
+
+    /**
+     * Whether a journal holds an answer for a path. The journal is read on the first question
+     * only, and once: a run with no answer under a {@code requestKey} never reads it.
+     */
+    static Predicate<NodePath> answered(Supplier<ExecutionView> journal) {
+        return new Predicate<>() {
+            private ExecutionView view;
+
+            @Override
+            public boolean test(NodePath path) {
+                if (view == null) {
+                    view = journal.get();
+                }
+                return view.update(path).isPresent();
+            }
+        };
     }
 
     /** The visit of {@code node} that {@code awaited} names: 1 for the node's own path. */
