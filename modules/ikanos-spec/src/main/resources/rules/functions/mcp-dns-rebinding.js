@@ -1,22 +1,30 @@
 /**
  * Polychro rule function: mcp-dns-rebinding
  *
- * Flags an HTTP MCP adapter that listens beyond loopback and declares neither `allowedHosts`
- * nor `allowedOrigins` (issue #1209). Such an adapter accepts any `Host` and `Origin`, so a web
- * page whose name resolves to the adapter's address can call it from a visitor's browser (DNS
- * rebinding). An adapter bound to loopback is protected by default: the engine then accepts
- * only loopback `Host` and `Origin` values.
+ * Flags an HTTP MCP adapter that listens beyond loopback and declares no `allowedHosts` (issue
+ * #1209). The engine checks a present `Origin` on every adapter by default, but beyond loopback
+ * it accepts any `Host` unless `allowedHosts` is declared, and a browser sends no `Origin` on a
+ * same-origin GET: a web page whose name resolves to the adapter's address (DNS rebinding) can
+ * still read what the adapter serves on GET, such as its server card. An adapter bound to
+ * loopback accepts only loopback `Host` values by default.
+ *
+ * With `functionOptions.check: ipv6-literals`, it flags instead each `allowedHosts` or
+ * `allowedOrigins` entry whose bracketed host is not an IPv6 address, such as `[1:2]`: the
+ * schema pattern lets any hex, colon and dot through, and the engine refuses it at startup.
  *
  * Addresses are read as the engine reads them (`HostOriginPolicy.isLoopback`) and as the
  * `mcp-trust-networks` function does: an omitted address is localhost, and a host name other
  * than `localhost` is never loopback. Polychro loads each function file on its own, so the
  * parsing is copied below rather than imported.
  */
-export default function mcpDnsRebinding(adapter) {
+export default function mcpDnsRebinding(adapter, options) {
   if (!adapter || typeof adapter !== "object" || adapter.transport === "stdio") {
     return;
   }
-  if (adapter.allowedHosts !== undefined || adapter.allowedOrigins !== undefined) {
+  if (options && options.check === "ipv6-literals") {
+    return invalidIpv6Literals(adapter);
+  }
+  if (adapter.allowedHosts !== undefined) {
     return;
   }
   if (isLoopbackAddress(adapter.address)) {
@@ -24,13 +32,35 @@ export default function mcpDnsRebinding(adapter) {
   }
   return [
     {
-      message: `MCP adapter listens on '${adapter.address}' and accepts any Host and Origin, `
-        + "so a web page can reach it through a visitor's browser (DNS rebinding). Declare "
-        + "'allowedHosts' with the names clients use, and 'allowedOrigins' with the origins of "
-        + "browser-based clients.",
+      message: `MCP adapter listens on '${adapter.address}' and accepts any Host: Origin is `
+        + "checked by default, but a browser sends none on a same-origin GET, so a web page can "
+        + "still read what the adapter serves on GET through a visitor's browser (DNS "
+        + "rebinding). Declare 'allowedHosts' with the names clients use.",
       path: ["address"],
     },
   ];
+}
+
+/** Entries of either list whose `[...]` host does not parse as an IPv6 address. */
+function invalidIpv6Literals(adapter) {
+  const results = [];
+  for (const field of ["allowedHosts", "allowedOrigins"]) {
+    const entries = adapter[field];
+    if (!Array.isArray(entries)) {
+      continue;
+    }
+    entries.forEach((entry, index) => {
+      const match = typeof entry === "string" ? /\[([^\]]*)\]/.exec(entry) : null;
+      if (match && ipv6Bits(match[1]) === null) {
+        results.push({
+          message: `'${entry}' in '${field}' is not an IPv6 address in brackets, so the `
+            + "engine refuses it at startup. Write a full IPv6 address, such as '[::1]'.",
+          path: [field, index],
+        });
+      }
+    });
+  }
+  return results;
 }
 
 // Copied from mcp-trust-networks.js: Polychro loads each function file on its own, and a
