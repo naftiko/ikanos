@@ -239,6 +239,24 @@ rules:
       functionOptions:
         check: unreachable
 
+  ikanos-steps-guarded-last-step:
+    message: "A guarded last step of a unit with no `mappings` answers the step before it when skipped."
+    description: >
+      With no `mappings`, a tool, a REST operation or a flow answers the
+      result of its last step that ran. When its last step has an `onlyIf`
+      that does not hold, the answer is the result of the step before it.
+      That is intended when the guarded step only has a side effect, such as
+      an alert after an update; otherwise, declare `mappings` to choose the
+      answer. A guarded `end` and an MCP resource, which has no `mappings`,
+      are not reported. The engine warns too.
+    severity: warn
+    recommended: true
+    given: "$"
+    then:
+      function: flow-steps-structure
+      functionOptions:
+        check: guarded-last-step
+
   ikanos-consumes-baseuri-no-trailing-slash:
     message: "The `consumes.baseUri` should not have a trailing slash."
     description: >
