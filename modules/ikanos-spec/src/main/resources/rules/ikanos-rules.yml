@@ -43,6 +43,7 @@ functions:
   - flow-calls
   - mcp-tool-inferred-call
   - mcp-trust-networks
+  - mcp-dns-rebinding
   - shared-listener-mounts
   - cache-hints
   - exposes-hosts-binds-ref
@@ -1718,6 +1719,23 @@ rules:
       function: mcp-trust-networks
       functionOptions:
         check: loopback
+
+  ikanos-mcp-dns-rebinding-public-address:
+    message: "{{error}}"
+    description: >
+      An HTTP MCP adapter that listens beyond loopback (`0.0.0.0`, a LAN or public address)
+      and declares neither `allowedHosts` nor `allowedOrigins` accepts any `Host` and
+      `Origin` header, so a web page whose name resolves to its address can call it from a
+      visitor's browser (DNS rebinding). Declare `allowedHosts` with the names clients use,
+      and `allowedOrigins` with the origins of browser-based clients. An adapter bound to
+      loopback accepts only loopback values by default.
+    severity: warn
+    recommended: true
+    given:
+      - "$.capability.exposes[?(@.type == 'mcp')]"
+      - "$.exposes[?(@.type == 'mcp')]"
+    then:
+      function: mcp-dns-rebinding
 
   # ────────────────────────────────────────────────────────────────
   # 4. CONTROL PORT

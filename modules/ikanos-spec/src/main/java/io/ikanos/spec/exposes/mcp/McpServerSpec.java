@@ -15,6 +15,7 @@ package io.ikanos.spec.exposes.mcp;
 
 import java.util.Collections;
 import java.util.LinkedHashMap;
+import java.util.List;
 import java.util.Map;
 import java.util.concurrent.atomic.AtomicReference;
 import tools.jackson.databind.ValueDeserializer;
@@ -61,6 +62,14 @@ public class McpServerSpec extends ServerSpec {
 
     @JsonInclude(JsonInclude.Include.NON_NULL)
     private final AtomicReference<McpTrustSpec> trust = new AtomicReference<>();
+
+    /** Host header values this adapter accepts (#1209); {@code null} keeps the default. */
+    @JsonInclude(JsonInclude.Include.NON_NULL)
+    private final AtomicReference<List<String>> allowedHosts = new AtomicReference<>();
+
+    /** Origin header values this adapter accepts (#1209); {@code null} keeps the default. */
+    @JsonInclude(JsonInclude.Include.NON_NULL)
+    private final AtomicReference<List<String>> allowedOrigins = new AtomicReference<>();
 
     /** Shared input parameter sets and schemas, visible to this namespace only (#910). */
     @JsonInclude(JsonInclude.Include.NON_NULL)
@@ -177,6 +186,33 @@ public class McpServerSpec extends ServerSpec {
 
     public void setTrust(McpTrustSpec trust) {
         this.trust.set(trust);
+    }
+
+    /**
+     * @return the {@code Host} header values this adapter accepts, or {@code null} when none are
+     *         declared: an adapter bound to loopback then accepts only loopback names, any other
+     *         adapter accepts any value (DNS rebinding protection, #1209)
+     */
+    public List<String> getAllowedHosts() {
+        return allowedHosts.get();
+    }
+
+    public void setAllowedHosts(List<String> allowedHosts) {
+        this.allowedHosts.set(allowedHosts != null ? List.copyOf(allowedHosts) : null);
+    }
+
+    /**
+     * @return the {@code Origin} header values this adapter accepts, or {@code null} when none
+     *         are declared: an adapter bound to loopback then accepts only loopback origins, any
+     *         other adapter accepts any value. A request without {@code Origin} is never refused
+     *         for it (DNS rebinding protection, #1209)
+     */
+    public List<String> getAllowedOrigins() {
+        return allowedOrigins.get();
+    }
+
+    public void setAllowedOrigins(List<String> allowedOrigins) {
+        this.allowedOrigins.set(allowedOrigins != null ? List.copyOf(allowedOrigins) : null);
     }
 
     /**
