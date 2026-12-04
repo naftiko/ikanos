@@ -831,6 +831,13 @@ public class IkanosPolychroRulesetTest {
             result.output());
     }
 
+    @Test
+    public void scopesNotEnforcedRuleShouldFireWhenEveryAuthorizationIsAnAccessOnly() {
+        // As AccessControl.unenforcedScopesWarning: 'access' alone requires no scope.
+        assertRuleFires("rules/polychro-authorization-anonymous-violations.yaml",
+            "ikanos-oauth2-scopes-not-enforced");
+    }
+
     // ────────────────────────────────────────────────────────────────
     // MCP Apps rules (SEP-1865)
     // ────────────────────────────────────────────────────────────────

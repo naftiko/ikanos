@@ -30,6 +30,7 @@ import org.restlet.Request;
 import org.restlet.data.Method;
 import com.nimbusds.jwt.JWTClaimsSet;
 import io.ikanos.engine.LogCapture;
+import io.ikanos.engine.exposes.AccessControl;
 import io.ikanos.engine.exposes.OAuth2AuthenticationRestlet;
 import io.ikanos.spec.exposes.mcp.McpTrustSpec;
 
@@ -294,6 +295,27 @@ class AgentIdentityResolverTest {
         assertEquals("[\"shipyard\",\"forwarded\",\"alice\"]", owner);
         assertNotEquals(ownerOf(null, subject(null, "alice")), owner);
         assertNotEquals(ownerOf(null, null), owner);
+    }
+
+    @Test
+    void anAnonymousRequestShouldNotShareTheOwnerOfACredentialHolder() {
+        // Under bearer and apikey, a caller with the shared credential names no one: a guest let
+        // through without it (#1291) must not read back that caller's tasks.
+        Request guest = request("10.0.3.7");
+        AccessControl.markAnonymous(guest);
+
+        assertEquals("[\"shipyard\",\"guest\"]", ownerOf(null, guest));
+        assertNotEquals(ownerOf(null, request("10.0.3.7")), ownerOf(null, guest));
+    }
+
+    @Test
+    void anAnonymousRequestShouldNotClaimAForwardedIdentity() {
+        // A guest carries no credential, so a forwarded identity it sends vouches for nothing.
+        Request guest = request("10.0.3.7");
+        guest.getHeaders().add("X-Agent-Id", "alice");
+        AccessControl.markAnonymous(guest);
+
+        assertEquals("[\"shipyard\",\"guest\"]", ownerOf(forwarded(), guest));
     }
 
     @Test

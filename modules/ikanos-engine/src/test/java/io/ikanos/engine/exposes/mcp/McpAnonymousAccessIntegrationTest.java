@@ -430,6 +430,77 @@ class McpAnonymousAccessIntegrationTest {
     }
 
     @Test
+    void guestShouldNotReadBackATaskStartedWithTheSharedCredential() throws Exception {
+        // Under apikey the key names no caller, so its holder and a guest used to share one owner.
+        int port = findFreePort();
+        String yaml = """
+                ikanos: "%s"
+                info:
+                  title: "Guest tasks"
+                  description: "An anonymous task tool behind a static key"
+                capability:
+                  aggregates:
+                  - namespace: "departure"
+                    flows:
+                      clear:
+                        description: "Clears a voyage."
+                        semantics:
+                          interaction:
+                            mode: task
+                        outputParameters:
+                          status:
+                            type: string
+                            value: cleared
+                  exposes:
+                    - type: "mcp"
+                      address: "127.0.0.1"
+                      port: %d
+                      namespace: "guest-tasks"
+                      description: "One anonymous task tool"
+                      authentication:
+                        type: "apikey"
+                        key: "X-MCP-Key"
+                        value: "abc-key-456"
+                        required: false
+                      authorization:
+                        access: "anonymous"
+                      tools:
+                        clear:
+                          description: "Clears a voyage."
+                          ref: "departure.clear"
+                    - type: "control"
+                      address: "127.0.0.1"
+                      port: 0
+                      durability:
+                        mode: memory
+                  consumes: []
+                """.formatted(IKANOS, port);
+        McpServerAdapter adapter = startAdapter(yaml);
+        try {
+            String tasks = ",\"io.modelcontextprotocol/clientCapabilities\":{\"extensions\":"
+                    + "{\"io.modelcontextprotocol/tasks\":{}}}";
+            HttpResponse<String> created = sendRaw(adapter, "tools/call", "clear",
+                    "{\"name\":\"clear\",\"arguments\":{}}", "X-MCP-Key", "abc-key-456", tasks);
+            String taskId = JSON.readTree(created.body()).path("result").path("taskId")
+                    .asString();
+            assertFalse(taskId.isEmpty(), created.body());
+            String get = "{\"taskId\":\"" + taskId + "\"}";
+
+            HttpResponse<String> holder = sendRaw(adapter, "tasks/get", taskId, get,
+                    "X-MCP-Key", "abc-key-456", tasks);
+            HttpResponse<String> guest = sendRaw(adapter, "tasks/get", taskId, get, null, null,
+                    tasks);
+
+            assertEquals(taskId, JSON.readTree(holder.body()).path("result").path("taskId")
+                    .asString(), holder.body());
+            assertTrue(JSON.readTree(guest.body()).path("result").path("taskId").isMissingNode(),
+                    guest.body());
+        } finally {
+            adapter.stop();
+        }
+    }
+
+    @Test
     void anonymousToolShouldFailToStartWhenAuthenticationIsRequired() throws Exception {
         int port = findFreePort();
         String yaml = """
@@ -723,8 +794,15 @@ class McpAnonymousAccessIntegrationTest {
      */
     private static HttpResponse<String> sendRaw(McpServerAdapter adapter, String method,
             String name, String params, String header, String value) throws Exception {
+        return sendRaw(adapter, method, name, params, header, value, "");
+    }
+
+    /** Sends a request whose {@code _meta} also carries {@code extraMeta}, JSON members. */
+    private static HttpResponse<String> sendRaw(McpServerAdapter adapter, String method,
+            String name, String params, String header, String value, String extraMeta)
+            throws Exception {
         String meta = "\"_meta\":{\"io.modelcontextprotocol/protocolVersion\":\""
-                + ProtocolDispatcher.MCP_PROTOCOL_VERSION + "\"}";
+                + ProtocolDispatcher.MCP_PROTOCOL_VERSION + "\"" + extraMeta + "}";
         String withMeta = "{}".equals(params) ? "{" + meta + "}"
                 : params.substring(0, params.length() - 1) + "," + meta + "}";
         String body = "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"" + method + "\",\"params\":"
