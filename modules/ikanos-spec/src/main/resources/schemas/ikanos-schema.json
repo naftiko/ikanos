@@ -5184,7 +5184,7 @@
       ]
     },
     "ConsumedAuthentication": {
-      "description": "Credential sent on every request to a consumed API (on `ConsumesHttp`, `ConsumesMcp`, `ConsumesGrpc`, `ConsumesGraphql` and `ConsumesSmithy`): `basic`, `apikey`, `bearer`, `digest` or `awsSigV4` (AWS Signature Version 4, which only applies to outgoing requests), the types the engine can send. `ConsumesHttp` and `ConsumesMcp` also accept `oauth2` (see `ConsumedHttpAuthentication`).",
+      "description": "Credential sent on every request to a consumed API (on `ConsumesHttp`, `ConsumesMcp`, `ConsumesGrpc`, `ConsumesGraphql` and `ConsumesSmithy`): `basic`, `apikey`, `bearer`, `digest` or `awsSigV4` (AWS Signature Version 4, which only applies to outgoing requests), the types the engine can send. Every consumed type but SQL also accepts `oauth2` (see `ConsumedHttpAuthentication`).",
       "oneOf": [
         {
           "$ref": "#/$defs/AuthBasic"
@@ -5204,7 +5204,7 @@
       ]
     },
     "ConsumedHttpAuthentication": {
-      "description": "Credential sent on every request of a consumed HTTP or MCP adapter (`ConsumesHttp`, `ConsumesMcp`): any `ConsumedAuthentication` type, plus `oauth2`, an access token the engine fetches from an authorization server and renews on its own.",
+      "description": "Credential sent on every request of a consumed adapter that speaks HTTP or HTTP/2 (`ConsumesHttp`, `ConsumesMcp`, `ConsumesGrpc`, `ConsumesGraphql`, `ConsumesSmithy`), within the limits each one sets: any `ConsumedAuthentication` type, plus `oauth2`, an access token the engine fetches from an authorization server and renews on its own.",
       "oneOf": [
         {
           "$ref": "#/$defs/ConsumedAuthentication"
@@ -5221,7 +5221,7 @@
     },
     "ConsumedOAuth2": {
       "type": "object",
-      "description": "OAuth 2.0 client authentication for a consumed HTTP or MCP adapter. The engine requests an access token from the authorization server's token endpoint, sends it as `Authorization: Bearer` on every request, shares it between concurrent calls, and renews it before it expires. One token per adapter: it never depends on who is calling. Not the exposed `oauth2`, which validates the tokens callers send. Secrets come from `binds` only, and tokens are kept in memory only. The rules that tie fields together (what each `clientAuthentication` method needs, the `refreshToken` grant, the reserved `tokenRequestParameters`, `tokenEndpoint` on `ConsumesHttp`) are Polychro rules, checked by `ikanos validate`.",
+      "description": "OAuth 2.0 client authentication for a consumed HTTP, MCP, gRPC, GraphQL or Smithy adapter. The engine requests an access token from the authorization server's token endpoint, sends it as `Authorization: Bearer` on every request, shares it between concurrent calls, and renews it before it expires. One token per adapter: it never depends on who is calling. Not the exposed `oauth2`, which validates the tokens callers send. Secrets come from `binds` only, and tokens are kept in memory only. The rules that tie fields together (what each `clientAuthentication` method needs, the `refreshToken` grant, the reserved `tokenRequestParameters`, `tokenEndpoint` outside `ConsumesMcp`) are Polychro rules, checked by `ikanos validate`.",
       "properties": {
         "type": {
           "type": "string",
@@ -5238,7 +5238,7 @@
         "tokenEndpoint": {
           "type": "string",
           "pattern": "^(https?://.+|\\{\\{[A-Za-z0-9_.-]+\\}\\})$",
-          "description": "Token endpoint of the authorization server. HTTPS, or HTTP on a loopback address for tests. Placeholders are resolved from `binds`, never from call parameters. Required on `ConsumesHttp`. Optional on `ConsumesMcp`: when left out, the token endpoint is found through the MCP server's Protected Resource Metadata (RFC 9728) and the authorization server's metadata, which must be served over HTTPS, and `issuer` is required. Declare `tokenEndpoint` for an authorization server on a loopback address (a gateway or a sidecar): it is not discovered."
+          "description": "Token endpoint of the authorization server. HTTPS, or HTTP on a loopback address for tests. Placeholders are resolved from `binds`, never from call parameters. Required on every consumed type but `ConsumesMcp`. Optional on `ConsumesMcp`: when left out, the token endpoint is found through the MCP server's Protected Resource Metadata (RFC 9728) and the authorization server's metadata, which must be served over HTTPS, and `issuer` is required. Declare `tokenEndpoint` for an authorization server on a loopback address (a gateway or a sidecar): it is not discovered."
         },
         "issuer": {
           "type": "string",
@@ -5305,7 +5305,7 @@
         "resource": {
           "type": "string",
           "pattern": "^https?://.+",
-          "description": "`ConsumesMcp` only: resource indicator (RFC 8707) sent in every token request. Defaults to the MCP server's canonical URI, taken from `endpoint`. On `ConsumesHttp`, send `resource` or `audience` through `tokenRequestParameters`."
+          "description": "`ConsumesMcp` only: resource indicator (RFC 8707) sent in every token request. Defaults to the MCP server's canonical URI, taken from `endpoint`. On the other consumed types, send `resource` or `audience` through `tokenRequestParameters`."
         },
         "tokenRequestParameters": {
           "type": "object",
@@ -6012,7 +6012,7 @@
           "description": "Fully qualified service name, `io.example.orders.v1.OrderService`."
         },
         "authentication": {
-          "$ref": "#/$defs/ConsumedAuthentication",
+          "$ref": "#/$defs/ConsumedHttpAuthentication",
           "not": {
             "anyOf": [
               {
@@ -6044,7 +6044,7 @@
               }
             ]
           },
-          "description": "Credential sent as gRPC metadata on every call: `basic`, `bearer`, or `apikey` in a header. Refused over a plaintext `http://` endpoint unless it is a loopback address or a `tunnel` is set; so is a static `Authorization`, `Proxy-Authorization` or `Cookie` header input, and a static header input whose value comes from a binding."
+          "description": "Credential sent as gRPC metadata on every call: `basic`, `bearer`, `apikey` in a header, or `oauth2` (the token travels as `Authorization: Bearer` call credentials, renewed and the call retried once when the service answers `UNAUTHENTICATED`). Refused over a plaintext `http://` endpoint unless it is a loopback address or a `tunnel` is set; so is a static `Authorization`, `Proxy-Authorization` or `Cookie` header input, and a static header input whose value comes from a binding."
         },
         "tunnel": {
           "$ref": "#/$defs/TunnelConfig",
@@ -6165,8 +6165,8 @@
           "description": "Local GraphQL SDL file: a relative path, or a relative `file:` URI (`file:///./contracts/x`), inside the directory of the capability file; an absolute path, a `..` that leaves that directory and a symbolic link pointing outside it are refused. With it, every document is validated when the capability loads."
         },
         "authentication": {
-          "$ref": "#/$defs/ConsumedAuthentication",
-          "description": "Credential sent on every request."
+          "$ref": "#/$defs/ConsumedHttpAuthentication",
+          "description": "Credential sent on every request. With `oauth2`, a `401`, or a `200` whose `errors` carry `extensions.code: UNAUTHENTICATED` with no data, renews the token and sends the document once more."
         },
         "tunnel": {
           "$ref": "#/$defs/TunnelConfig",
@@ -6387,7 +6387,7 @@
           "description": "Protocol trait shape ID, `aws.protocols#restJson1`. Required when the service declares several."
         },
         "authentication": {
-          "$ref": "#/$defs/ConsumedAuthentication",
+          "$ref": "#/$defs/ConsumedHttpAuthentication",
           "not": {
             "anyOf": [
               {
@@ -6418,7 +6418,7 @@
               }
             ]
           },
-          "description": "Credential sent on every request: `basic`, `bearer`, `apikey` in a header, or `awsSigV4`."
+          "description": "Credential sent on every request: `basic`, `bearer`, `apikey` in a header, `awsSigV4`, or `oauth2`."
         },
         "tunnel": {
           "$ref": "#/$defs/TunnelConfig",

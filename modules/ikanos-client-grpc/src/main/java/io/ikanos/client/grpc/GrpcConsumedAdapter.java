@@ -28,6 +28,7 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
+import java.util.concurrent.Executor;
 import java.util.concurrent.TimeUnit;
 import com.google.protobuf.DescriptorProtos.FileDescriptorProto;
 import com.google.protobuf.DescriptorProtos.FileDescriptorSet;
@@ -42,10 +43,12 @@ import com.google.protobuf.Descriptors.ServiceDescriptor;
 import com.google.protobuf.DynamicMessage;
 import com.google.protobuf.InvalidProtocolBufferException;
 import com.google.protobuf.util.JsonFormat;
+import io.grpc.CallCredentials;
 import io.grpc.CallOptions;
 import io.grpc.Channel;
 import io.grpc.ClientCall;
 import io.grpc.ClientInterceptor;
+import io.grpc.Deadline;
 import io.grpc.ForwardingClientCall;
 import io.grpc.Metadata;
 import io.grpc.Status;
@@ -73,7 +76,10 @@ import io.ikanos.engine.consumes.contract.ContractInvocation;
 import io.ikanos.engine.consumes.contract.ContractRequest;
 import io.ikanos.engine.consumes.contract.ContractResult;
 import io.ikanos.engine.consumes.contract.UnionChoices;
+import io.ikanos.engine.consumes.oauth2.CallerKey;
+import io.ikanos.engine.consumes.oauth2.OAuth2TokenManager;
 import io.ikanos.engine.consumes.tunnel.Tunnel;
+import io.ikanos.engine.observability.TelemetryBootstrap;
 import io.ikanos.spec.InputParameterSpec;
 import io.ikanos.spec.consumes.grpc.GrpcClientSpec;
 import io.ikanos.spec.consumes.grpc.GrpcProcedureSpec;
@@ -98,6 +104,13 @@ import io.ikanos.spec.util.IkanosMappers;
  * host is a loopback address or reached through a {@code tunnel}. A tunneled endpoint's host
  * name is never resolved: grpc-java is given a placeholder address, and each request is routed on
  * the host name, so through the tunnel; an {@code https://} endpoint through a tunnel is refused.</p>
+ *
+ * <p>With {@code oauth2}, each call carries the adapter's current access token as
+ * {@code Authorization: Bearer} through gRPC {@link CallCredentials}, and the token requests go
+ * through an HTTP client of their own, with the tunnel routes of the channel's
+ * ({@link #initTokenManager}). A call answered {@code UNAUTHENTICATED} renews the token and runs
+ * once more, as a consumed HTTP adapter does on a {@code 401} (#1218): a unary request is a
+ * message in memory, so it can always be sent again.</p>
  */
 public class GrpcConsumedAdapter extends ContractClientAdapter {
 
@@ -138,6 +151,10 @@ public class GrpcConsumedAdapter extends ContractClientAdapter {
     /** A message printed as a JSON object of any keys: like a {@code map<string, Value>}. */
     static final String STRUCT = "google.protobuf.Struct";
 
+    /** The metadata key of the bearer token of an {@code oauth2} adapter. */
+    static final Metadata.Key<String> AUTHORIZATION =
+            Metadata.Key.of("authorization", Metadata.ASCII_STRING_MARSHALLER);
+
     /** One procedure, ready to call. */
     record Procedure(String name, GrpcProcedureSpec spec, MethodDescriptor method,
             io.grpc.MethodDescriptor<DynamicMessage, DynamicMessage> call,
@@ -176,6 +193,7 @@ public class GrpcConsumedAdapter extends ContractClientAdapter {
         if (spec.getAuthentication() != null) {
             credentialHeaders();
         }
+        initTokenManager(this.endpoint, channelContext());
         Map<String, FileDescriptor> files = loadDescriptors(spec.getDescriptorSet());
         this.service = findService(files, spec.getService());
         JsonFormat.TypeRegistry types = typeRegistry(files.values());
@@ -449,19 +467,18 @@ public class GrpcConsumedAdapter extends ContractClientAdapter {
         if (restletClient != null) {
             return;
         }
-        Context context = new Context();
-        // ext.grpc requires HTTP/2 with prior knowledge, and redirects left to grpc-java
-        context.getParameters().set("httpClientTransportMode", "HTTP2");
-        context.getParameters().set("followRedirects", "false");
-        Client created = newRestletClient(endpoint, context, List.of(secure ? Protocol.HTTPS : Protocol.HTTP));
+        Client created = newRestletClient(endpoint, channelContext(),
+                List.of(secure ? Protocol.HTTPS : Protocol.HTTP));
         GrpcClientAdapter adapter;
         try {
+            startTokenClient();
             created.start();
             adapter = newChannelAdapter(created);
             adapter.start();
         } catch (Exception e) {
             try {
                 created.stop();
+                stopTokenClient();
             } catch (Exception suppressed) {
                 e.addSuppressed(suppressed);
             }
@@ -469,6 +486,17 @@ public class GrpcConsumedAdapter extends ContractClientAdapter {
         }
         this.restletClient = created;
         this.channelAdapter = adapter;
+    }
+
+    /**
+     * @return a new context of the channel's Restlet client: ext.grpc requires HTTP/2 with prior
+     *         knowledge, and redirects are left to grpc-java
+     */
+    Context channelContext() {
+        Context context = new Context();
+        context.getParameters().set("httpClientTransportMode", "HTTP2");
+        context.getParameters().set("followRedirects", "false");
+        return context;
     }
 
     /** @return the channel adapter on {@code client}, configured and not started */
@@ -569,13 +597,21 @@ public class GrpcConsumedAdapter extends ContractClientAdapter {
                 adapter.stop();
             }
         } finally {
-            if (created != null) {
-                created.stop();
+            try {
+                if (created != null) {
+                    created.stop();
+                }
+            } finally {
+                stopTokenClient();
             }
         }
     }
 
-    /** Sends the static headers, the credential and the trace context as metadata. */
+    /**
+     * Sends the static headers, the credential and the trace context as metadata. With
+     * {@code oauth2}, the token is added by the call's {@link BearerCredentials}, and owns
+     * {@code authorization}: no static header sends another.
+     */
     final class HeadersInterceptor implements ClientInterceptor {
         @Override
         public <Q, S> ClientCall<Q, S> interceptCall(io.grpc.MethodDescriptor<Q, S> method,
@@ -585,11 +621,56 @@ public class GrpcConsumedAdapter extends ContractClientAdapter {
                 @Override
                 public void start(Listener<S> listener, Metadata headers) {
                     put(headers, staticHeaders());
+                    if (getTokenManager() != null) {
+                        headers.removeAll(AUTHORIZATION);
+                    }
                     put(headers, credentialHeaders());
                     put(headers, traceHeaders());
                     super.start(listener, headers);
                 }
             };
+        }
+    }
+
+    /**
+     * The call credentials of one call of an {@code oauth2} adapter: the adapter's current access
+     * token, as {@code authorization: Bearer}, taken when the call starts. It keeps the token it
+     * sent, which a renewal after {@code UNAUTHENTICATED} names as the refused one. When no token
+     * can be obtained, the call fails with {@code UNAUTHENTICATED} caused by the
+     * {@link io.ikanos.engine.consumes.oauth2.TokenUnavailableException}, and is not sent.
+     */
+    static final class BearerCredentials extends CallCredentials {
+
+        private final OAuth2TokenManager tokens;
+        private volatile String sent;
+
+        BearerCredentials(OAuth2TokenManager tokens) {
+            this.tokens = tokens;
+        }
+
+        /** @return the token this call sent, or {@code null} before it got one */
+        String sent() {
+            return sent;
+        }
+
+        @Override
+        public void applyRequestMetadata(RequestInfo info, Executor executor,
+                MetadataApplier applier) {
+            // The token request may block: never on the transport's thread
+            executor.execute(() -> {
+                String token;
+                try {
+                    token = tokens.token(CallerKey.SERVICE);
+                } catch (RuntimeException e) {
+                    applier.fail(Status.UNAUTHENTICATED.withDescription(
+                            "No access token for '" + tokens.getNamespace() + "'").withCause(e));
+                    return;
+                }
+                sent = token;
+                Metadata headers = new Metadata();
+                headers.put(AUTHORIZATION, "Bearer " + token);
+                applier.apply(headers);
+            });
         }
     }
 
@@ -777,20 +858,55 @@ public class GrpcConsumedAdapter extends ContractClientAdapter {
         }
     }
 
+    /**
+     * Runs a call, within {@code timeoutMs}. With {@code oauth2}, a call answered
+     * {@code UNAUTHENTICATED} renews the token and runs once more, within what remains of the
+     * same deadline, unless a refusal renewed the token a moment ago; a second
+     * {@code UNAUTHENTICATED} is an upstream failure, as any status.
+     *
+     * @throws io.ikanos.engine.consumes.oauth2.TokenUnavailableException when no token can be
+     *         obtained: the call is not sent
+     */
     ConsumedResult execute(Procedure procedure, DynamicMessage request) throws IOException {
         GrpcClientAdapter adapter = channelAdapter;
         if (adapter == null) {
             throw new IllegalStateException(where() + " is not started");
         }
+        Deadline deadline = Deadline.after(procedure.spec().timeoutMillis(),
+                TimeUnit.MILLISECONDS);
+        OAuth2TokenManager tokens = getTokenManager();
+        BearerCredentials credentials = tokens != null ? new BearerCredentials(tokens) : null;
         try {
-            DynamicMessage response = ClientCalls.blockingUnaryCall(adapter.getChannel(),
-                    procedure.call(), CallOptions.DEFAULT.withDeadlineAfter(
-                            procedure.spec().timeoutMillis(), TimeUnit.MILLISECONDS),
-                    request);
-            return print(procedure, response);
+            return print(procedure, call(adapter, procedure, request, deadline, credentials));
         } catch (StatusRuntimeException e) {
+            rethrowTokenUnavailable(e);
+            String refused = credentials != null
+                    && e.getStatus().getCode() == Status.Code.UNAUTHENTICATED
+                            ? credentials.sent() : null;
+            String renewed = refused != null ? tokens.renew(CallerKey.SERVICE, refused) : null;
+            if (renewed == null) {
+                return failure(procedure.view(), e.getStatus(), e);
+            }
+        }
+        TelemetryBootstrap.get().getMetrics().recordOAuth2RetryOn401(getNamespace());
+        try {
+            return print(procedure, call(adapter, procedure, request, deadline,
+                    new BearerCredentials(tokens)));
+        } catch (StatusRuntimeException e) {
+            rethrowTokenUnavailable(e);
             return failure(procedure.view(), e.getStatus(), e);
         }
+    }
+
+    /** One unary call, with the call credentials of an {@code oauth2} adapter, if any. */
+    static DynamicMessage call(GrpcClientAdapter adapter, Procedure procedure,
+            DynamicMessage request, Deadline deadline, CallCredentials credentials) {
+        CallOptions options = CallOptions.DEFAULT.withDeadline(deadline);
+        if (credentials != null) {
+            options = options.withCallCredentials(credentials);
+        }
+        return ClientCalls.blockingUnaryCall(adapter.getChannel(), procedure.call(), options,
+                request);
     }
 
     /**
