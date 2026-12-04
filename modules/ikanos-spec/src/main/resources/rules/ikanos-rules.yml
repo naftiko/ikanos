@@ -949,6 +949,23 @@ rules:
       functionOptions:
         check: resource-endpoint
 
+  ikanos-oauth2-machine-clients-mcp:
+    message: "{{error}}"
+    description: >
+      `authentication.machineClients` tells machine clients, which get their
+      token with the OAuth `client_credentials` grant, that they may call the
+      adapter: an MCP adapter over HTTP lists the OAuth Client Credentials
+      extension (`io.modelcontextprotocol/oauth-client-credentials`) in its
+      `server/discover` result. On any other adapter, or on the stdio
+      transport, it has no effect.
+    severity: warn
+    recommended: true
+    given: "$"
+    then:
+      function: exposes-authorization
+      functionOptions:
+        check: machine-clients
+
   ikanos-exposes-mounts-distinct:
     message: >-
       {{error}}

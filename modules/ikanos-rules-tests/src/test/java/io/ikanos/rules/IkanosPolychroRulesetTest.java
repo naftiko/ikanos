@@ -672,6 +672,27 @@ public class IkanosPolychroRulesetTest {
     }
 
     @Test
+    public void machineClientsRuleShouldWarnOnARestAdapterAndOnStdio() {
+        LintResult result = lintFixture("rules/polychro-oauth2-machine-clients-violations.yaml");
+        assertTrue(result.output().lines().anyMatch(line ->
+                line.contains("ikanos-oauth2-machine-clients-mcp")
+                    && line.contains("a 'rest' adapter")),
+            result.output());
+        assertTrue(result.output().lines().anyMatch(line ->
+                line.contains("ikanos-oauth2-machine-clients-mcp")
+                    && line.contains("the stdio transport")),
+            result.output());
+    }
+
+    @Test
+    public void machineClientsRuleShouldNotFireOnAnHttpMcpAdapterOrWhenFalse() {
+        LintResult result = lintFixture("rules/polychro-oauth2-machine-clients-compliant.yaml");
+        assertEquals(0, result.exitCode(), result.output());
+        assertFalse(result.output().contains("ikanos-oauth2-machine-clients-mcp"),
+            result.output());
+    }
+
+    @Test
     public void oauth2ScopesNotEnforcedRuleShouldWarnWhenNoAuthorizationIsDeclared() {
         LintResult result = lintFixture("rules/polychro-authorization-violations.yaml");
         assertTrue(result.output().contains("ikanos-oauth2-scopes-not-enforced"),
