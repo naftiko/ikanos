@@ -18,6 +18,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 
+import com.fasterxml.jackson.annotation.JsonIgnore;
 import com.fasterxml.jackson.annotation.JsonInclude;
 
 /**
@@ -26,11 +27,22 @@ import com.fasterxml.jackson.annotation.JsonInclude;
  * <p>What the caller's validated OAuth 2.1 token must carry to reach an exposed adapter, resource,
  * operation or tool: every listed scope, and for each listed claim one of its allowed values. The
  * nearest level wins: a tool's or an operation's requirement replaces the broader ones.</p>
+ *
+ * <p>On an MCP adapter, {@code access} also says whether a caller without a credential may make
+ * the call (#1291): {@value #ANONYMOUS}, or {@value #AUTHENTICATED}, the default, which a block
+ * that lists scopes or claims implies.</p>
  */
 public class AuthorizationSpec {
 
+    /** {@code access} of a call a caller without a credential may make. */
+    public static final String ANONYMOUS = "anonymous";
+
+    /** {@code access} of a call that needs a validated credential, the default. */
+    public static final String AUTHENTICATED = "authenticated";
+
     private volatile List<String> scopes = List.of();
     private volatile Map<String, List<String>> claims = Map.of();
+    private volatile String access;
 
     public AuthorizationSpec() {}
 
@@ -70,6 +82,31 @@ public class AuthorizationSpec {
     @JsonInclude(JsonInclude.Include.NON_EMPTY)
     public Map<String, List<String>> getClaims() {
         return claims;
+    }
+
+    /**
+     * @return {@value #ANONYMOUS}, {@value #AUTHENTICATED}, or {@code null} when this block does not
+     *         say, which means {@value #AUTHENTICATED}
+     */
+    @JsonInclude(JsonInclude.Include.NON_NULL)
+    public String getAccess() {
+        return access;
+    }
+
+    public void setAccess(String access) {
+        this.access = access;
+    }
+
+    /** @return whether a caller without a credential may make the call this block applies to. */
+    @JsonIgnore
+    public boolean isAnonymous() {
+        return ANONYMOUS.equals(access);
+    }
+
+    /** @return whether this block requires any scope or claim of the caller's token. */
+    @JsonIgnore
+    public boolean requiresClaims() {
+        return !scopes.isEmpty() || !claims.isEmpty();
     }
 
     public void setClaims(Map<String, List<String>> claims) {

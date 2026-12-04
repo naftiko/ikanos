@@ -713,6 +713,28 @@ public class McpServerAdapter extends ServerAdapter {
         return AccessControl.effective(getMcpServerSpec(), toolHandler.toolSpec(toolName));
     }
 
+    /**
+     * The requirement a {@code resources/read} of {@code uri} must meet: the {@code authorization}
+     * of the resource that serves it, as {@link ResourceHandler#find} picks it, else the adapter's.
+     *
+     * @return the requirement, or {@code null} when nothing is required
+     */
+    public AuthorizationSpec resourceRequirementFor(String uri) {
+        return AccessControl.effectiveForResource(getMcpServerSpec(),
+                resourceHandler != null ? resourceHandler.find(uri) : null);
+    }
+
+    /**
+     * The requirement a {@code prompts/get} of {@code name} must meet: the prompt's
+     * {@code authorization}, else the adapter's.
+     *
+     * @return the requirement, or {@code null} when nothing is required
+     */
+    public AuthorizationSpec promptRequirementFor(String name) {
+        return AccessControl.effectiveForPrompt(getMcpServerSpec(),
+                promptHandler != null ? promptHandler.find(name) : null);
+    }
+
     public ResourceHandler getResourceHandler() {
         return resourceHandler;
     }
