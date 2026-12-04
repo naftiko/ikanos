@@ -106,15 +106,30 @@ class DnsRebindingFilter extends Filter {
         long dropped = warning.acquire();
         if (dropped >= 0) {
             Context.getCurrentLogger().log(Level.WARNING, "Refused MCP request with " + header
-                    + " '" + sanitize(value) + "' (namespace: " + namespace + "): not in allowed"
-                    + header + "s, or not a loopback value on a loopback adapter (DNS rebinding"
-                    + " protection); " + dropped + " more refusals since the last warning");
+                    + " '" + sanitize(value) + "' (namespace: " + namespace + "): "
+                    + reason(header) + " (DNS rebinding protection); " + dropped
+                    + " more refusals since the last warning");
         }
         response.setStatus(Status.CLIENT_ERROR_FORBIDDEN);
         response.setEntity(buildJsonRpcError(null, SERVER_ERROR,
                 "Forbidden: " + header + " header not allowed").toString(),
                 MediaType.APPLICATION_JSON);
         return STOP;
+    }
+
+    /** Why a value of {@code header} was refused, and how to accept it. */
+    String reason(String header) {
+        boolean origin = "Origin".equals(header);
+        if (origin ? policy.declaresOrigins() : policy.declaresHosts()) {
+            return "not in allowed" + header + "s";
+        }
+        return origin
+                ? "not an http or https origin on localhost, 127.0.0.1, [::1], the adapter's"
+                        + " address or one of its hosts, the default; add the name to 'hosts'"
+                        + " or declare 'allowedOrigins'"
+                : "not localhost, 127.0.0.1, [::1], the adapter's address or one of its hosts,"
+                        + " the default on a loopback adapter; add the name to 'hosts' or"
+                        + " declare 'allowedHosts'";
     }
 
     /**
