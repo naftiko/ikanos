@@ -23,11 +23,6 @@ server:
   - sep-2164-resource-not-found:sep-2164-data-uri
 
   # --- Prompts -------------------------------------------------------------------------------
-  # Prompt names are kebab-case in the schema, so the suite's snake_case names can't be
-  # declared (the fixture serves test-simple-prompt and test-prompt-with-arguments instead).
-  # #1305
-  - prompts-get-simple:prompts-get-simple
-  - prompts-get-with-args:prompts-get-with-args
   # Prompt messages are text only: no embedded resource, no image. #1212
   - prompts-get-embedded-resource:prompts-get-embedded-resource
   - prompts-get-with-image:prompts-get-with-image
