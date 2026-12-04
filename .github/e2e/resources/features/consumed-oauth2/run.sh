@@ -79,7 +79,7 @@ fi
 # succeeds with a renewed token: the adapter fetched and sent its token from the client module in
 # /app/lib, recognised the GraphQL refusal, renewed the token and sent the document once more.
 run_mcp_test "graphql-token-renewed-after-refusal" "whoami-graphql" "$PORT" "{}" "unused" \
-  'type == "object"' '.sub | length > 0' '.renewed == true'
+  'type == "object"' '.whoami.sub | length > 0' '.whoami.renewed == true'
 GQL_STATS=$(curl -s "http://localhost:3006/stats" || true)
 echo ""
 echo "  Test: graphql-one-refusal-one-answer  (upstream stats)"

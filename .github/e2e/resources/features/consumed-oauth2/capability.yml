@@ -140,9 +140,6 @@ capability:
       whoami:
         description: "Who the adapter's token is, and whether it was renewed after the refusal"
         document: "query { whoami { sub renewed } }"
-        outputParameters:
-          sub: { type: string, value: "$.whoami.sub" }
-          renewed: { type: boolean, value: "$.whoami.renewed" }
   # The same API, with a token endpoint where nothing listens: no token can be obtained, so a
   # call answers 503 with Retry-After, and never reaches the API.
   - namespace: kc-graphql-down
@@ -158,8 +155,6 @@ capability:
       whoami:
         description: "Who the adapter's token is"
         document: "query { whoami { sub renewed } }"
-        outputParameters:
-          sub: { type: string, value: "$.whoami.sub" }
   exposes:
   - type: rest
     address: "0.0.0.0"
