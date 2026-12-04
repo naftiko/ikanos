@@ -15,12 +15,15 @@ package io.ikanos.engine.execution;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 
+import java.util.LinkedHashMap;
 import java.util.Map;
 import java.util.concurrent.atomic.AtomicReference;
 
 import org.junit.jupiter.api.Test;
 
 import io.ikanos.durable.NodePath;
+import io.ikanos.spec.util.OperationStepElicitSpec;
+import io.ikanos.spec.util.OperationStepSpec;
 
 /**
  * Answers to {@code elicit} steps, addressed by the full path of calling steps so that two called
@@ -59,6 +62,57 @@ class ExecutionInputsTest {
     @Test
     void aTopLevelQuestionShouldKeepItsOwnPath() {
         assertEquals(CONFIRM, ExecutionInputs.qualify(CONFIRM));
+    }
+
+    private static ExecutionTree keyed(String requestKey) {
+        Map<String, OperationStepSpec> steps = new LinkedHashMap<>();
+        OperationStepElicitSpec step = new OperationStepElicitSpec("confirm", null,
+                Map.of("ok", Map.of("type", "boolean")));
+        step.setRequestKey(requestKey);
+        steps.put("confirm", step);
+        return ExecutionTree.compile(steps, null);
+    }
+
+    @Test
+    void keyOfShouldBeTheRequestKeyAsWrittenAtAnyDepth() throws Exception {
+        StepNode node = keyed("user_name").nodes().get(0);
+
+        NodePath key = ExecutionInputs.with(Map.of(),
+                () -> ExecutionInputs.within(ExecutionInputs.capture(), CREW,
+                        () -> ExecutionInputs.keyOf(node, node.path())));
+
+        assertEquals(new NodePath("user_name"), key);
+    }
+
+    @Test
+    void keyOfShouldBeTheQualifiedPathWithoutARequestKey() throws Exception {
+        StepNode node = keyed(null).nodes().get(0);
+
+        NodePath key = ExecutionInputs.with(Map.of(),
+                () -> ExecutionInputs.within(ExecutionInputs.capture(), CREW,
+                        () -> ExecutionInputs.keyOf(node, node.path())));
+
+        assertEquals(new NodePath("steps/crew/steps/confirm"), key);
+    }
+
+    @Test
+    void currentShouldHandAnAnswerUnderTheRequestKeyToTheStepPath() throws Exception {
+        Map<NodePath, Object> answers = Map.of(new NodePath("user_name"), "yes",
+                new NodePath("steps/crew/steps/confirm"), "by-path");
+
+        Map<NodePath, Object> seen = ExecutionInputs.with(answers,
+                () -> ExecutionInputs.within(ExecutionInputs.capture(), CREW,
+                        () -> ExecutionInputs.current(keyed("user_name"))));
+
+        assertEquals(Map.of(CONFIRM, "yes"), seen);
+    }
+
+    @Test
+    void currentShouldIgnoreAnAnswerUnderThePathOfAStepWithARequestKey() throws Exception {
+        Map<NodePath, Object> seen = ExecutionInputs.with(Map.of(CONFIRM, "by-path"),
+                () -> ExecutionInputs.current(keyed("user_name")));
+
+        assertEquals(Map.of(), seen);
     }
 
     @Test
