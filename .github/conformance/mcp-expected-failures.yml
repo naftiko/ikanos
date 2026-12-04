@@ -66,3 +66,6 @@ server:
   # A client declaring sampling but not elicitation gets -32021 instead of a sampling request.
   # #1211
   - input-required-result-capability-check:sep-2322-respect-client-capabilities
+  # inputResponses sent on a first call, without a requestState, are not read (a SHOULD): the
+  # answers a call takes are the ones its sealed state lists as pending, so the call asks.
+  - input-required-result-ignore-extra-params:sep-2322-ignore-unexpected-params
