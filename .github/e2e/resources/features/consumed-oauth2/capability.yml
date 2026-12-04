@@ -122,7 +122,56 @@ capability:
       list-ships:
         description: "List ships through the upstream MCP server."
         hints: { readOnly: true }
+  # A GraphQL API (#1295, graphql-upstream.py, started by prepare.sh) that accepts a token only
+  # when Keycloak's userinfo does, and refuses the first one it accepts the GraphQL way (200, no
+  # data, UNAUTHENTICATED): the adapter sends its token, then renews it and sends the document
+  # once more. Needs the ikanos-client-graphql module, which the workflow puts in /app/lib.
+  - namespace: kc-graphql
+    type: graphql
+    endpoint: "http://localhost:3006/graphql"
+    authentication:
+      type: oauth2
+      grant: clientCredentials
+      tokenEndpoint: "http://localhost:8180/realms/e2e-test/protocol/openid-connect/token"
+      clientId: "ikanos-e2e"
+      clientSecret: "{{KC_SECRET}}"
+      scopes: [ "openid" ]
+    operations:
+      whoami:
+        description: "Who the adapter's token is, and whether it was renewed after the refusal"
+        document: "query { whoami { sub renewed } }"
+        outputParameters:
+          sub: { type: string, value: "$.whoami.sub" }
+          renewed: { type: boolean, value: "$.whoami.renewed" }
+  # The same API, with a token endpoint where nothing listens: no token can be obtained, so a
+  # call answers 503 with Retry-After, and never reaches the API.
+  - namespace: kc-graphql-down
+    type: graphql
+    endpoint: "http://localhost:3006/graphql"
+    authentication:
+      type: oauth2
+      grant: clientCredentials
+      tokenEndpoint: "http://localhost:8199/realms/e2e-test/protocol/openid-connect/token"
+      clientId: "ikanos-e2e"
+      clientSecret: "{{KC_SECRET}}"
+    operations:
+      whoami:
+        description: "Who the adapter's token is"
+        document: "query { whoami { sub renewed } }"
+        outputParameters:
+          sub: { type: string, value: "$.whoami.sub" }
   exposes:
+  - type: rest
+    address: "0.0.0.0"
+    port: 3005
+    namespace: consumed-oauth2-api
+    resources:
+      graphql-down-whoami:
+        path: "/graphql-down/whoami"
+        operations:
+          whoami-graphql-down:
+            method: GET
+            call: kc-graphql-down.whoami
   - type: mcp
     address: "0.0.0.0"
     port: 3003
@@ -171,3 +220,6 @@ capability:
       list-ships-discovered:
         description: "Ships listed by the upstream MCP server, its authorization server discovered"
         call: upstream-mcp-discovery.list-ships
+      whoami-graphql:
+        description: "Who the GraphQL adapter's token is"
+        call: kc-graphql.whoami
