@@ -45,7 +45,7 @@ class CapabilityPlacementTest {
         return """
                 ikanos: "%s"
                 info:
-                  display: Placement
+                  title: Placement
                   description: A local-mode capability
                 capability:
                   exposes:
