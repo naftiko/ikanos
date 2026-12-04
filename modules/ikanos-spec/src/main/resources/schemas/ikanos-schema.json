@@ -1697,7 +1697,7 @@
           "items": {
             "type": "string",
             "pattern": "^(\\*|(\\*\\.)?[A-Za-z0-9]([A-Za-z0-9-]{0,61}[A-Za-z0-9])?(\\.[A-Za-z0-9]([A-Za-z0-9-]{0,61}[A-Za-z0-9])?)*(:[0-9]{1,5})?|\\[[0-9A-Fa-f:.]+\\](:[0-9]{1,5})?)$",
-            "description": "A `Host` header value: a host name or IP address, IPv6 in brackets (`[::1]`), optionally with a port (`mcp.acme.com:8443`); without a port it matches any port. One leading wildcard label (`*.acme.com`) matches one label, as in `hosts`. `*` accepts any value."
+            "description": "A `Host` header value: a host name or IP address, IPv6 in brackets (`[::1]`), optionally with a port (`mcp.acme.com:8443`); without a port it matches any port. A request `Host` without a port, as a browser sends on its scheme's default port, matches an entry on port 80 or 443: behind a TLS proxy the adapter cannot tell which scheme the client used. One leading wildcard label (`*.acme.com`) matches one label, as in `hosts`. `*` accepts any value."
           },
           "minItems": 1,
           "uniqueItems": true,

@@ -46,19 +46,19 @@ class HostOriginPolicyTest {
     @ValueSource(strings = {"localhost", "localhost:3000", "LOCALHOST:8080", "127.0.0.1",
         "127.0.0.1:3000", "[::1]", "[::1]:3000", "[0:0:0:0:0:0:0:1]:3000"})
     void loopbackDefaultShouldAcceptLoopbackHostOnAnyPort(String host) {
-        assertTrue(loopbackDefault().acceptsHost(host, 80), host);
+        assertTrue(loopbackDefault().acceptsHost(host), host);
     }
 
     @ParameterizedTest
     @ValueSource(strings = {"evil.example.com", "evil.example.com:3000", "localhost.evil.com",
         "127.0.0.2", "10.0.0.1", "", "localhost:abc", "[::1"})
     void loopbackDefaultShouldRefuseOtherHost(String host) {
-        assertFalse(loopbackDefault().acceptsHost(host, 80), host);
+        assertFalse(loopbackDefault().acceptsHost(host), host);
     }
 
     @Test
     void loopbackDefaultShouldRefuseAMissingHost() {
-        assertFalse(loopbackDefault().acceptsHost(null, 80));
+        assertFalse(loopbackDefault().acceptsHost(null));
     }
 
     @Test
@@ -86,11 +86,25 @@ class HostOriginPolicyTest {
         HostOriginPolicy policy = policy("127.0.0.5", null, null,
                 List.of("mcp.example.test", "*.tenants.test"));
 
-        assertTrue(policy.acceptsHost("127.0.0.5:3000", 80));
-        assertTrue(policy.acceptsHost("mcp.example.test", 80));
-        assertTrue(policy.acceptsHost("t1.tenants.test", 80));
-        assertFalse(policy.acceptsHost("a.b.tenants.test", 80));
+        assertTrue(policy.acceptsHost("127.0.0.5:3000"));
+        assertTrue(policy.acceptsHost("mcp.example.test"));
+        assertTrue(policy.acceptsHost("t1.tenants.test"));
+        assertFalse(policy.acceptsHost("a.b.tenants.test"));
         assertTrue(policy.acceptsOrigin("https://mcp.example.test"));
+    }
+
+    @Test
+    void wildcardHostShouldRefuseANameThatOnlyEndsLikeTheDomain() {
+        HostOriginPolicy policy = policy("localhost", List.of("*.tenants.test"), null, List.of());
+
+        assertFalse(policy.acceptsHost("eviltenants.test"));
+    }
+
+    @Test
+    void wildcardHostShouldRefuseTheBareDomain() {
+        HostOriginPolicy policy = policy("localhost", List.of("*.tenants.test"), null, List.of());
+
+        assertFalse(policy.acceptsHost("tenants.test"));
     }
 
     @Test
@@ -98,9 +112,9 @@ class HostOriginPolicyTest {
         HostOriginPolicy policy = policy("localhost", List.of("mcp.example.org:8443"), null,
                 List.of());
 
-        assertTrue(policy.acceptsHost("mcp.example.org:8443", 80));
-        assertFalse(policy.acceptsHost("mcp.example.org", 80));
-        assertFalse(policy.acceptsHost("localhost", 80));
+        assertTrue(policy.acceptsHost("mcp.example.org:8443"));
+        assertFalse(policy.acceptsHost("mcp.example.org:443"));
+        assertFalse(policy.acceptsHost("localhost"));
         // Origin keeps its own default.
         assertTrue(policy.acceptsOrigin("http://localhost:6274"));
         assertFalse(policy.acceptsOrigin("https://mcp.example.org:8443"));
@@ -111,15 +125,41 @@ class HostOriginPolicyTest {
         HostOriginPolicy policy = policy("localhost", List.of("mcp.example.org"), null,
                 List.of());
 
-        assertTrue(policy.acceptsHost("mcp.example.org:1234", 80));
+        assertTrue(policy.acceptsHost("mcp.example.org:1234"));
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"mcp.example.org:80", "mcp.example.org:443"})
+    void hostWithoutPortShouldMatchAnEntryOnADefaultPort(String entry) {
+        // Behind a TLS proxy the connector sees plain HTTP: the browser's scheme is unknown.
+        HostOriginPolicy policy = policy("localhost", List.of(entry), null, List.of());
+
+        assertTrue(policy.acceptsHost("mcp.example.org"), entry);
     }
 
     @Test
-    void allowedHostsEntryWithPortShouldMatchAHostWithoutPortOnTheSchemePort() {
-        HostOriginPolicy policy = policy("localhost", List.of("mcp.example.org:80"), null,
+    void hostWithoutPortShouldNotMatchAnEntryOnAnotherPort() {
+        HostOriginPolicy policy = policy("localhost", List.of("mcp.example.org:8443"), null,
                 List.of());
 
-        assertTrue(policy.acceptsHost("mcp.example.org", 80));
+        assertFalse(policy.acceptsHost("mcp.example.org"));
+    }
+
+    @Test
+    void hostWithAPortShouldMatchOnlyThatPortOfAnEntry() {
+        HostOriginPolicy policy = policy("localhost", List.of("mcp.example.org:443"), null,
+                List.of());
+
+        assertTrue(policy.acceptsHost("mcp.example.org:443"));
+        assertFalse(policy.acceptsHost("mcp.example.org:80"));
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"[999.1.1.1]", "[999.1.1.1]:3000", "[ad.de]", "[1.2.3]"})
+    void bracketedValueThatIsNotAnIpLiteralShouldBeRefusedWithoutALookup(String host) {
+        // Parsed with InetAddress.ofLiteral: getByName would have resolved these as names.
+        assertNull(HostOriginPolicy.parseHost(host, HostOriginPolicy.NO_PORT), host);
+        assertFalse(loopbackDefault().acceptsHost(host), host);
     }
 
     @Test
@@ -132,15 +172,15 @@ class HostOriginPolicyTest {
         assertFalse(policy.acceptsOrigin("http://claude.ai"));
         assertFalse(policy.acceptsOrigin("http://localhost:6274"));
         // Host keeps its own default.
-        assertTrue(policy.acceptsHost("localhost", 80));
+        assertTrue(policy.acceptsHost("localhost"));
     }
 
     @Test
     void wildcardShouldAcceptAnyValue() {
         HostOriginPolicy policy = policy("localhost", List.of("*"), List.of("*"), List.of());
 
-        assertTrue(policy.acceptsHost("evil.example.com", 80));
-        assertTrue(policy.acceptsHost(null, 80));
+        assertTrue(policy.acceptsHost("evil.example.com"));
+        assertTrue(policy.acceptsHost(null));
         assertTrue(policy.acceptsOrigin("null"));
     }
 
@@ -156,14 +196,14 @@ class HostOriginPolicyTest {
                 List.of());
 
         assertNotNull(policy);
-        assertTrue(policy.acceptsHost("anything.example.com", 80));
+        assertTrue(policy.acceptsHost("anything.example.com"));
         assertTrue(policy.acceptsOrigin("https://claude.ai"));
         assertFalse(policy.acceptsOrigin("http://localhost:6274"));
     }
 
     @ParameterizedTest
     @ValueSource(strings = {"localhost", "LocalHost", "127.0.0.1", "127.1.2.3", "::1", "[::1]",
-        "0:0:0:0:0:0:0:1", "::ffff:127.0.0.1"})
+        "0:0:0:0:0:0:0:1", "::ffff:127.0.0.1", "::ffff:7f00:1"})
     void isLoopbackShouldRecognizeLoopbackAddresses(String address) {
         assertTrue(HostOriginPolicy.isLoopback(address), address);
     }
