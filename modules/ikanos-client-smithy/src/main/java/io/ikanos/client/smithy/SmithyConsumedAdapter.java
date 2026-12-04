@@ -633,6 +633,10 @@ public class SmithyConsumedAdapter extends ContractClientAdapter {
             headers.putAll(credentialHeaders());
         }
         headers.putAll(staticHeaders());
+        if (getTokenManager() != null) {
+            // The oauth2 token owns Authorization: a static one would be written over it
+            headers.keySet().removeIf("Authorization"::equalsIgnoreCase);
+        }
         headers.putAll(traceHeaders());
         CallHeaders call = new CallHeaders(headers);
         int timeout = operation.spec().timeoutMillis();
