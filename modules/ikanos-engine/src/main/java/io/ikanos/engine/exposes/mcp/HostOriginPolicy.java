@@ -97,10 +97,13 @@ final class HostOriginPolicy {
     private final List<Origin> origins;
     /** For the loopback default only: the hosts whose http and https origins are accepted. */
     private final List<HostEntry> originHosts;
+    /** Whether {@code allowedHosts} is declared, rather than the loopback default applied. */
+    private final boolean hostsDeclared;
 
-    private HostOriginPolicy(List<HostEntry> hosts, List<Origin> origins,
+    private HostOriginPolicy(List<HostEntry> hosts, boolean hostsDeclared, List<Origin> origins,
             List<HostEntry> originHosts) {
         this.hosts = hosts;
+        this.hostsDeclared = hostsDeclared;
         this.origins = origins;
         this.originHosts = originHosts;
     }
@@ -140,7 +143,7 @@ final class HostOriginPolicy {
             originHosts = defaults;
         }
         return new HostOriginPolicy(hosts == null ? null : List.copyOf(hosts),
-                origins, originHosts == null ? null : List.copyOf(originHosts));
+                allowedHosts != null, origins, originHosts == null ? null : List.copyOf(originHosts));
     }
 
     /**
@@ -176,6 +179,16 @@ final class HostOriginPolicy {
                     && originHosts.stream().anyMatch(entry -> entry.matches(host));
         }
         return origins.contains(actual);
+    }
+
+    /** @return whether {@code allowedHosts} replaces the default */
+    boolean declaresHosts() {
+        return hostsDeclared;
+    }
+
+    /** @return whether {@code allowedOrigins} replaces the default */
+    boolean declaresOrigins() {
+        return originHosts == null;
     }
 
     /** @return whether this policy checks {@code Host} */
