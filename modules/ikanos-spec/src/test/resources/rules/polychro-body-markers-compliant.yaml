@@ -6,7 +6,7 @@
 #   operation that calls the operation; a caller with steps, which is not checked.
 ikanos: "1.0.0-beta11"
 info:
-  display: "Body marker rules — compliant"
+  title: "Body marker rules — compliant"
   description: "Fixture that satisfies every structured JSON body marker rule."
 capability:
   consumes:
@@ -81,7 +81,7 @@ capability:
             team: { type: string, description: "Crew team." }
       resources:
         voyages:
-          display: "Voyages"
+          title: "Voyages"
           uri: "data://voyages"
           description: "The caller's voyages: private, as the body reads a caller claim."
           cacheScope: private

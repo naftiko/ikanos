@@ -270,7 +270,7 @@ class McpCallerClaimsCacheScopeTest {
                             value: "hi"
                     resources:
                       report:
-                        display: "Report"
+                        title: "Report"
                         uri: "data://report"
                         description: "The report"
                         cacheScope: public

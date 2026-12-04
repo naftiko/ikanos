@@ -12,7 +12,7 @@
 #   second through a step that calls a flow.
 ikanos: "1.0.0-beta11"
 info:
-  display: "Body marker rules — violations"
+  title: "Body marker rules — violations"
   description: "Fixture that breaks every structured JSON body marker rule."
 capability:
   consumes:
@@ -120,13 +120,13 @@ capability:
             is-retired: { type: boolean, description: "Legacy retired flag." }
       resources:
         roster:
-          display: "Roster"
+          title: "Roster"
           uri: "data://roster"
           description: "The crew."
           cacheScope: public
           call: registry.roster
         fleet-roster:
-          display: "Fleet roster"
+          title: "Fleet roster"
           uri: "data://fleet-roster"
           description: "The crew, through a flow."
           cacheScope: public
