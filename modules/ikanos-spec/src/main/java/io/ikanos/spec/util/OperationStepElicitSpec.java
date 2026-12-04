@@ -47,6 +47,7 @@ public class OperationStepElicitSpec extends OperationStepSpec {
     public static final String URL = "url";
 
     private volatile String message;
+    private volatile String requestKey;
     private volatile Map<String, Object> fields;
     private volatile String mode;
     private volatile String url;
@@ -74,6 +75,20 @@ public class OperationStepElicitSpec extends OperationStepSpec {
 
     public void setMessage(String message) {
         this.message = message;
+    }
+
+    /**
+     * The key of the step's input request, as the caller sees it in {@code inputRequests} and
+     * answers under it in {@code inputResponses}; {@code null} for the default, the step's path
+     * ({@code steps/<name>}, under the path of the steps calling its flow). Unique among the
+     * input requests one exposed entry can make, at any depth.
+     */
+    public String getRequestKey() {
+        return requestKey;
+    }
+
+    public void setRequestKey(String requestKey) {
+        this.requestKey = requestKey;
     }
 
     /**

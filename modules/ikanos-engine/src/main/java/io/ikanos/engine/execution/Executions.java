@@ -23,6 +23,7 @@ import io.ikanos.durable.Command;
 import io.ikanos.durable.ExecutionId;
 import io.ikanos.durable.ExecutionRequest;
 import io.ikanos.durable.ExecutionResult;
+import io.ikanos.durable.ExecutionView;
 import io.ikanos.durable.NodePath;
 import io.ikanos.durable.Runner;
 import io.ikanos.durable.core.DirectRunner;
@@ -86,14 +87,19 @@ public final class Executions {
         try {
             if (scope == null) {
                 result = DIRECT.run(
-                        new ExecutionRequest(nextId(), null, ExecutionInputs.current(), null),
+                        new ExecutionRequest(nextId(), null,
+                                ExecutionInputs.current(tree, null), null),
                         interpreter, request -> ExecutionInputs.within(inputs, request.path(),
                                 () -> runNode(request.action(), run, nodeRunner)));
             } else {
                 // A task: each step is journaled, and one recorded by an earlier run is restored.
                 ExecutionId id = scope.nextExecutionId();
+                // An answer under a requestKey goes to the step's first visit this execution's
+                // journal has no answer for.
+                ExecutionView journal = scope.runner().view(id);
                 result = scope.runNested(
-                        new ExecutionRequest(id, null, ExecutionInputs.current(), null),
+                        new ExecutionRequest(id, null, ExecutionInputs.current(tree,
+                                path -> journal.update(path).isPresent()), null),
                         interpreter, request -> {
                             // Shutting down: stop before this action, leaving it to the next
                             // process.
@@ -126,11 +132,11 @@ public final class Executions {
         }
         if (result instanceof ExecutionResult.Suspended suspended) {
             // Only elicit steps await an update: the caller must answer them, under the full
-            // path of the steps that called this run. Each message is rendered now, from the
-            // inputs and the outputs of the steps that ran before it. A URL mode step's URL is
-            // rendered too, with the id of its question, the same on every visit.
-            // The URL steps already found done travel with the questions, so a later round
-            // restores them instead of deciding again.
+            // path of the steps that called this run, or the step's requestKey. Each message is
+            // rendered now, from the inputs and the outputs of the steps that ran before it. A
+            // URL mode step's URL is rendered too, with the id of its question, the same on every
+            // visit. The URL steps already found done travel with the questions, so a later
+            // round restores them instead of deciding again.
             Map<String, JsonNode> carry = finished(run);
             throw new InputRequiredException(suspended.awaiting().stream()
                     .map(await -> {
@@ -148,7 +154,7 @@ public final class Executions {
                                     carry);
                         }
                         return new InputRequiredException.Question(
-                                ExecutionInputs.qualify(await.path()).value(), step, null,
+                                ExecutionInputs.keyOf(node, await.path()).value(), step, null,
                                 Elicitation.message(step, parameters), url);
                     })
                     .toList(), carry);

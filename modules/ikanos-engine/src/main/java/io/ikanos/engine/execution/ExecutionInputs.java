@@ -19,6 +19,7 @@ import java.util.concurrent.Callable;
 import java.util.concurrent.ConcurrentHashMap;
 import tools.jackson.databind.JsonNode;
 import io.ikanos.durable.NodePath;
+import io.ikanos.spec.util.OperationStepElicitSpec;
 
 /**
  * The caller's answers to {@code elicit} steps, available to every run started by the current
@@ -31,6 +32,10 @@ import io.ikanos.durable.NodePath;
  * therefore asked apart, and an answer to one never answers the other. Each run sees its own
  * answers under its local paths ({@link #current()}) and reports its questions under the full
  * path ({@link #qualify(NodePath)}).</p>
+ *
+ * <p>An {@code elicit} step that declares a {@code requestKey} is asked, and answered, under that
+ * key as written, at any depth ({@link #keyOf}, {@link #current(ExecutionTree)}): the load
+ * refuses two such steps one exposed entry could reach with the same key.</p>
  */
 public final class ExecutionInputs {
 
@@ -121,10 +126,52 @@ public final class ExecutionInputs {
         return local;
     }
 
+    /**
+     * The answers addressed to the run of {@code tree}, keyed by its local paths: those of
+     * {@link #current()}, except that an {@code elicit} step declaring a {@code requestKey} is
+     * answered under that key, wherever the run is, and never under its path.
+     */
+    static Map<NodePath, Object> current(ExecutionTree tree) {
+        Map<NodePath, Object> local = current();
+        Map<NodePath, Object> answers = capture().answers();
+        Map<NodePath, Object> addressed = null;
+        for (StepNode node : tree.nodes()) {
+            String requestKey = requestKeyOf(node);
+            if (requestKey == null) {
+                continue;
+            }
+            if (addressed == null) {
+                addressed = new LinkedHashMap<>(local);
+            }
+            addressed.remove(node.path());
+            Object answer = answers.get(new NodePath(requestKey));
+            if (answer != null) {
+                addressed.put(node.path(), answer);
+            }
+        }
+        return addressed != null ? addressed : local;
+    }
+
     /** The key under which the caller is asked for the {@code elicit} step at {@code path}. */
     static NodePath qualify(NodePath path) {
         NodePath caller = capture().caller();
         return caller == null ? path : new NodePath(caller.value() + "/" + path.value());
+    }
+
+    /**
+     * The key under which the caller is asked for the {@code elicit} step {@code node}, awaited
+     * at {@code awaited}: its {@code requestKey} as written when it declares one, else its path
+     * under the path of the calling steps ({@link #qualify}).
+     */
+    static NodePath keyOf(StepNode node, NodePath awaited) {
+        String requestKey = requestKeyOf(node);
+        return requestKey != null ? new NodePath(requestKey) : qualify(awaited);
+    }
+
+    private static String requestKeyOf(StepNode node) {
+        return node.kind() == StepNode.Kind.ELICIT
+                && node.step() instanceof OperationStepElicitSpec elicit
+                        ? elicit.getRequestKey() : null;
     }
 
     private static <T> T run(Snapshot snapshot, Callable<T> work) throws Exception {

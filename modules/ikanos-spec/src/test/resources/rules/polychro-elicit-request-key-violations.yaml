@@ -1,0 +1,68 @@
+ikanos: 1.0.0-beta11
+info:
+  title: Elicit request keys an entry can ask under twice
+  description: >-
+    Negative fixture: an MCP tool whose two elicit steps share a requestKey,
+    and a REST operation that calls the flow declaring one twice. Each answer
+    would answer the other question.
+capability:
+  aggregates:
+  - title: crew flows
+    namespace: crew
+    flows:
+      ask-name:
+        description: Asks the crew member's name
+        steps:
+          user-name:
+            type: elicit
+            requestKey: user_name
+            message: What is your name?
+            fields:
+              name:
+                type: string
+      ask-name-twice:
+        description: Asks the name of two crew members through the same flow
+        steps:
+          first:
+            type: call
+            call: crew.ask-name
+          second:
+            type: call
+            call: crew.ask-name
+  exposes:
+  - type: mcp
+    address: localhost
+    port: 9318
+    namespace: crew-desk
+    description: Crew desk
+    tools:
+      greet-twice:
+        description: Asks for a name twice under one key
+        steps:
+          first:
+            type: elicit
+            requestKey: user_name
+            message: What is your name?
+            fields:
+              name:
+                type: string
+          second:
+            type: elicit
+            requestKey: user_name
+            message: What is your colleague's name?
+            fields:
+              name:
+                type: string
+  - type: rest
+    address: localhost
+    port: 9319
+    namespace: crew-api
+    resources:
+      names:
+        path: /names
+        description: Crew names
+        operations:
+          ask-names:
+            method: POST
+            description: Asks the name of two crew members
+            ref: crew.ask-name-twice

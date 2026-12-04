@@ -144,6 +144,8 @@ capability:
           steps:
             user-name:
               type: "elicit"
+              # The suite asks, and answers, under the key user_name.
+              requestKey: "user_name"
               message: "What is your name?"
               fields:
                 name:
