@@ -1,0 +1,127 @@
+name: MCP conformance
+
+# Runs the official MCP conformance suite against an Ikanos MCP server serving the
+# "everything" fixture in modules/ikanos-engine/src/test/resources/conformance/everything/.
+#
+# - The server scenarios the 2026-07-28 revision requires are checked against the
+#   expected-failures baseline in .github/conformance/. The job fails on a failure the
+#   baseline doesn't list (a regression) and on a listed check that now passes (a stale
+#   baseline: remove the line).
+# - tier-check runs the same scenarios and publishes its scorecard in the job summary,
+#   so the Tier 1 gap is visible on every run. It is a report, not a gate.
+#
+# The SEP-2640 skills scenarios stay in mcp-skills-conformance.yml: they are an
+# extension, outside the requirement set, and that workflow requires them all to pass.
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'modules/ikanos-engine/src/main/java/io/ikanos/engine/exposes/mcp/**'
+      - 'modules/ikanos-engine/src/test/resources/conformance/everything/**'
+      - 'modules/ikanos-spec/src/main/**'
+      - 'modules/ikanos-cli/src/main/**'
+      - '**/pom.xml'
+      - '.github/conformance/mcp-expected-failures.yml'
+      - '.github/workflows/mcp-conformance.yml'
+  pull_request:
+    paths:
+      - 'modules/ikanos-engine/src/main/java/io/ikanos/engine/exposes/mcp/**'
+      - 'modules/ikanos-engine/src/test/resources/conformance/everything/**'
+      - 'modules/ikanos-spec/src/main/**'
+      - 'modules/ikanos-cli/src/main/**'
+      - '**/pom.xml'
+      - '.github/conformance/mcp-expected-failures.yml'
+      - '.github/workflows/mcp-conformance.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  # tier-check reads the repository's labels, issues and releases for its triage checks
+  issues: read
+
+env:
+  # Pinned: the suite's checks change between releases.
+  CONFORMANCE_VERSION: 0.2.0-alpha.12
+  # The frozen requirement set the scenarios are scored against.
+  REQUIREMENTS: 2026-07-28
+  FIXTURE: modules/ikanos-engine/src/test/resources/conformance/everything/capability.yml
+  BASELINE: .github/conformance/mcp-expected-failures.yml
+  SERVER_URL: http://localhost:3100
+
+jobs:
+  tier-check:
+    runs-on: ubuntu-latest
+
+    steps:
+    - name: Checkout repository
+      uses: actions/checkout@v7
+
+    - name: Set up Java
+      uses: actions/setup-java@v5
+      with:
+        distribution: temurin
+        java-version: 25
+
+    - name: Build project
+      run: mvn package -DskipTests -q
+
+    - name: Start the fixture server
+      id: server
+      run: |
+        java -jar modules/ikanos-cli/target/ikanos.jar serve "$FIXTURE" > server.log 2>&1 &
+        # Wait for every adapter: the MCP tools call the fixture's own REST adapter
+        for i in {1..60}; do
+          if grep -q "Capability started successfully" server.log; then
+            echo "Server is ready"
+            exit 0
+          fi
+          sleep 1
+        done
+        echo "Server failed to start"
+        cat server.log
+        exit 1
+
+    - name: Check the server scenarios against the baseline
+      run: |
+        set -o pipefail
+        npx --yes "@modelcontextprotocol/conformance@$CONFORMANCE_VERSION" server \
+          --url "$SERVER_URL" --requirements "$REQUIREMENTS" \
+          --expected-failures "$BASELINE" -o conformance-results | tee baseline.log
+
+    - name: Publish the tier-check scorecard
+      if: always() && steps.server.outcome == 'success'
+      env:
+        GITHUB_TOKEN: ${{ github.token }}
+      run: |
+        # tier-check exits 1 while any scored scenario fails: that is the gap it reports,
+        # and the baseline step above is the gate. Fail only when it produced no scorecard.
+        status=0
+        npx --yes "@modelcontextprotocol/conformance@$CONFORMANCE_VERSION" tier-check \
+          --repo "$GITHUB_REPOSITORY" --conformance-server-url "$SERVER_URL" \
+          --requirements "$REQUIREMENTS" --output markdown > tier-check.md || status=$?
+        if [ ! -s tier-check.md ]; then
+          echo "tier-check produced no scorecard (exit $status)"
+          exit 1
+        fi
+        {
+          cat tier-check.md
+          echo
+          echo "## Expected-failures baseline"
+          echo
+          echo '```'
+          # The per-scenario summary and the baseline verdict, without color codes
+          sed -n '/=== SUMMARY ===/,$p' baseline.log | sed 's/\x1b\[[0-9;]*m//g'
+          echo '```'
+        } >> "$GITHUB_STEP_SUMMARY"
+
+    - name: Upload the conformance results
+      if: always() && steps.server.outcome == 'success'
+      uses: actions/upload-artifact@v7
+      with:
+        name: mcp-conformance-results
+        path: conformance-results/
+        if-no-files-found: ignore
+
+    - name: Server log
+      if: always()
+      run: cat server.log
