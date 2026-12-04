@@ -1753,23 +1753,23 @@
           "type": "array",
           "items": {
             "type": "string",
-            "pattern": "^(\\*|(\\*\\.)?[A-Za-z0-9]([A-Za-z0-9-]{0,61}[A-Za-z0-9])?(\\.[A-Za-z0-9]([A-Za-z0-9-]{0,61}[A-Za-z0-9])?)*(:[0-9]{1,5})?|\\[[0-9A-Fa-f:.]+\\](:[0-9]{1,5})?)$",
+            "pattern": "^(\\*|(\\*\\.)?[A-Za-z0-9]([A-Za-z0-9-]{0,61}[A-Za-z0-9])?(\\.[A-Za-z0-9]([A-Za-z0-9-]{0,61}[A-Za-z0-9])?)*(:(6553[0-5]|655[0-2][0-9]|65[0-4][0-9]{2}|6[0-4][0-9]{3}|[1-5][0-9]{4}|[0-9]{1,4}))?|\\[[0-9A-Fa-f:.]+\\](:(6553[0-5]|655[0-2][0-9]|65[0-4][0-9]{2}|6[0-4][0-9]{3}|[1-5][0-9]{4}|[0-9]{1,4}))?)$",
             "description": "A `Host` header value: a host name or IP address, IPv6 in brackets (`[::1]`), optionally with a port (`mcp.acme.com:8443`); without a port it matches any port. A request `Host` without a port, as a browser sends on its scheme's default port, matches an entry on port 80 or 443: behind a TLS proxy the adapter cannot tell which scheme the client used. One leading wildcard label (`*.acme.com`) matches one label, as in `hosts`. `*` accepts any value."
           },
           "minItems": 1,
           "uniqueItems": true,
-          "description": "`Host` header values this adapter accepts, against DNS rebinding: a request with any other `Host` is refused with HTTP 403 before authentication, on every path of the adapter (the MCP endpoint and the OAuth protected resource metadata alike). Omitted: an adapter bound to loopback (`localhost`, 127.0.0.0/8, `::1`, the default address) accepts only `localhost`, `127.0.0.1`, `[::1]`, its own address and its `hosts`, on any port; an adapter bound to any other address accepts any `Host`. Declared, the list replaces that default. Behind a reverse proxy on the same machine, list the public host name the proxy forwards. Not allowed with `transport: stdio`."
+          "description": "`Host` header values this adapter accepts, against DNS rebinding: a request with any other `Host` is refused with HTTP 403 before authentication, on every path of the adapter (the MCP endpoint, the server card and the OAuth protected resource metadata alike). Omitted: an adapter bound to loopback (`localhost`, 127.0.0.0/8, `::1`, the default address) accepts only `localhost`, `127.0.0.1`, `[::1]`, its own address and its `hosts`, on any port; an adapter bound to any other address accepts any `Host`. Declared, the list replaces that default. Behind a reverse proxy on the same machine, list the public host name the proxy forwards. Not allowed with `transport: stdio`."
         },
         "allowedOrigins": {
           "type": "array",
           "items": {
             "type": "string",
-            "pattern": "^(\\*|[A-Za-z][A-Za-z0-9+.-]*://([A-Za-z0-9]([A-Za-z0-9-]{0,61}[A-Za-z0-9])?(\\.[A-Za-z0-9]([A-Za-z0-9-]{0,61}[A-Za-z0-9])?)*|\\[[0-9A-Fa-f:.]+\\])(:[0-9]{1,5})?)$",
+            "pattern": "^(\\*|[A-Za-z][A-Za-z0-9+.-]*://([A-Za-z0-9]([A-Za-z0-9-]{0,61}[A-Za-z0-9])?(\\.[A-Za-z0-9]([A-Za-z0-9-]{0,61}[A-Za-z0-9])?)*|\\[[0-9A-Fa-f:.]+\\])(:(6553[0-5]|655[0-2][0-9]|65[0-4][0-9]{2}|6[0-4][0-9]{3}|[1-5][0-9]{4}|[0-9]{1,4}))?)$",
             "description": "An origin, `scheme://host[:port]` without a path (`https://claude.ai`), matched exactly, the scheme's default port included. `*` accepts any value."
           },
           "minItems": 1,
           "uniqueItems": true,
-          "description": "`Origin` header values this adapter accepts, against DNS rebinding: a request that carries any other `Origin` is refused with HTTP 403 before authentication, on every path of the adapter. A request without `Origin`, as sent by most non-browser clients, is never refused for it. Omitted: an adapter bound to loopback accepts only `http` and `https` origins on `localhost`, `127.0.0.1`, `[::1]`, its own address and its `hosts`, on any port; an adapter bound to any other address accepts any `Origin`. Declared, the list replaces that default. List the origins of the browser-based MCP clients that call this adapter. Not allowed with `transport: stdio`."
+          "description": "`Origin` header values this adapter accepts, against DNS rebinding: a request that carries any other `Origin` is refused with HTTP 403 before authentication, on every path of the adapter but the server card, which is served to every origin. A request without `Origin`, as sent by most non-browser clients, is never refused for it. Omitted: every adapter, whatever its `address`, accepts only `http` and `https` origins on `localhost`, `127.0.0.1`, `[::1]`, its own address and its `hosts`, on any port, as the MCP transport spec asks servers to validate `Origin` on every connection; the MCP endpoint serves no CORS, so a page on another origin could not use it anyway. Declared, the list replaces that default. List the origins of the browser-based MCP clients that call this adapter. Not allowed with `transport: stdio`."
         },
         "definitions": {
           "$ref": "#/$defs/Definitions",

@@ -622,6 +622,57 @@ public class IkanosPolychroRulesetTest {
     }
 
     @Test
+    public void mcpDnsRebindingRuleShouldFireWhenOnlyAllowedOriginsIsDeclared() {
+        // Origin is checked by default; beyond loopback, Host is not without allowedHosts.
+        assertReportsAt("rules/polychro-mcp-dns-rebinding-origins-only.yaml",
+            "ikanos-mcp-dns-rebinding-public-address", "$.capability.exposes[0].address");
+    }
+
+    @Test
+    public void mcpIpv6LiteralRuleShouldFireOnABracketedHostThatIsNotIpv6() {
+        assertReportsAt("rules/polychro-mcp-allowed-hosts-ipv6-invalid.yaml",
+            "ikanos-mcp-allowed-hosts-ipv6-literal",
+            "$.capability.exposes[0].allowedHosts[1]");
+        assertReportsAt("rules/polychro-mcp-allowed-hosts-ipv6-invalid.yaml",
+            "ikanos-mcp-allowed-hosts-ipv6-literal",
+            "$.capability.exposes[0].allowedOrigins[1]");
+    }
+
+    @Test
+    public void mcpIpv6LiteralRuleShouldNotFireOnValidIpv6Entries() {
+        LintResult result = lintFixture("rules/polychro-mcp-dns-rebinding-allowlisted.yaml");
+        assertFalse(result.output().contains("ikanos-mcp-allowed-hosts-ipv6-literal"),
+            result.output());
+    }
+
+    /**
+     * {@code mcp-dns-rebinding.js} carries a copy of the address parsing of
+     * {@code mcp-trust-networks.js}, since Polychro loads each function file on its own: both
+     * rules must read an address the same way.
+     */
+    @ParameterizedTest
+    @ValueSource(strings = {"isLoopbackAddress", "samePrefix", "isIpv4Mapped", "ipv4Bits",
+        "ipv6Bits", "groupOf"})
+    public void copiedAddressParsingShouldMatchTheTrustNetworksFunction(String name)
+            throws IOException {
+        Path functions = specModule().resolve("src/main/resources/rules/functions");
+        String trust = Files.readString(functions.resolve("mcp-trust-networks.js"));
+        String rebinding = Files.readString(functions.resolve("mcp-dns-rebinding.js"));
+
+        assertEquals(functionSource(trust, name), functionSource(rebinding, name), name);
+    }
+
+    /** The source of a top-level JavaScript function, from its keyword to its closing brace. */
+    private static String functionSource(String source, String name) {
+        String normalized = source.replace("\r\n", "\n");
+        int start = normalized.indexOf("\nfunction " + name + "(");
+        assertTrue(start >= 0, "function " + name + " not found");
+        int end = normalized.indexOf("\n}\n", start);
+        assertTrue(end >= 0, "end of function " + name + " not found");
+        return normalized.substring(start + 1, end + 2);
+    }
+
+    @Test
     public void mcpTrustRulesShouldNotFailOnScopedNetworks() {
         LintResult result = lintFixtureAtSeverity("rules/polychro-mcp-trust-networks-scoped.yaml",
             "info");
