@@ -3,7 +3,7 @@
 #     from a binding (the engine checks it at load), or a literal header over plaintext http://
 ikanos: "1.0.0-beta11"
 info:
-  display: "Consumed gRPC rules - compliant"
+  title: "Consumed gRPC rules - compliant"
   description: "Fixture that complies with each consumed gRPC Polychro rule."
 capability:
   consumes:

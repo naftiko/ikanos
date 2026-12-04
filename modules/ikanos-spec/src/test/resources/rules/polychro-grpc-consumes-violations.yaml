@@ -5,7 +5,7 @@
 #     comes from a binding, and behind a userinfo bypass whose real host is evil.com
 ikanos: "1.0.0-beta11"
 info:
-  display: "Consumed gRPC rules - violations"
+  title: "Consumed gRPC rules - violations"
   description: "Fixture that violates each consumed gRPC Polychro rule."
 capability:
   consumes:
