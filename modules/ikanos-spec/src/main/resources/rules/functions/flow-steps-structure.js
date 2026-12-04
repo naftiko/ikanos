@@ -424,6 +424,29 @@ function reservedInputs(unit, path, resource, resourcePath) {
 }
 
 /**
+ * With no mappings, a tool, a REST operation or a flow answers the result of
+ * its last step that ran, so a skipped last step answers the result of the
+ * step before it. Reports the `onlyIf` of such a last step, as
+ * StepGuardValidator does, but not that of an `end` (it answers what the
+ * steps before it gathered, run or skipped), nor in an MCP resource (its `uri`
+ * tells it apart), which has no mappings to choose its answer.
+ */
+function guardedLastStep(unit, steps, path, results) {
+  const last = steps[steps.length - 1];
+  const mapped = Array.isArray(unit.mappings) && unit.mappings.length > 0;
+  if (mapped || typeof unit.uri === "string" || !isStep(last) || last.type === "end"
+      || last.onlyIf === undefined || last.onlyIf === null) {
+    return;
+  }
+  results.push({
+    message: "The last step '" + (last.name || "(unnamed)") + "' has an onlyIf and its unit has"
+      + " no mappings: when the step is skipped, the answer is the result of the last step"
+      + " that ran. Declare mappings to choose the answer.",
+    path: path.concat(steps.length - 1, "onlyIf"),
+  });
+}
+
+/**
  * The step lists of the document that no step holds: tools, resources,
  * operations, flows. `resource` is the REST resource that holds the
  * operations being walked, whose inputs its operations read too.
@@ -449,6 +472,9 @@ function walk(node, path, check, results, resource, resourcePath) {
             path: at,
           });
         });
+      }
+      if (check === "guarded-last-step") {
+        guardedLastStep(node, value, path.concat(key), results);
       }
       visit(value, path.concat(key), { depth: 0, noEnd: null, siblings: new Set(),
         outputs: new Set() }, check, results);

@@ -224,7 +224,8 @@ public class IkanosPolychroRulesetTest {
         "ikanos-steps-sequence-placement", "ikanos-steps-end-placement",
         "ikanos-steps-elicit-placement", "ikanos-steps-track-names",
         "ikanos-steps-track-sibling-reads", "ikanos-steps-nesting-depth",
-        "ikanos-foreach-limit", "ikanos-steps-reserved-names", "ikanos-steps-unreachable");
+        "ikanos-foreach-limit", "ikanos-steps-reserved-names", "ikanos-steps-unreachable",
+        "ikanos-steps-guarded-last-step");
     // The cases each rule description promises beyond the first fixture, one flow per rule
     private static final String STEPS_STRUCTURE_MORE_VIOLATIONS =
         "rules/polychro-flow-steps-structure-violations-more.yaml";
@@ -300,6 +301,14 @@ public class IkanosPolychroRulesetTest {
         assertFiresOn(STEPS_STRUCTURE_MORE_VIOLATIONS, "ikanos-steps-unreachable", List.of(
             FLOWS + "placements.steps[2].then.steps[1]",
             FLOWS + "reserved.steps[4]"));
+    }
+
+    @Test
+    public void guardedLastStepRuleShouldWarnOnlyOnAUnitThatHasNoMappingsToChooseItsAnswer() {
+        // Not on a guarded end, a unit with mappings, nor an MCP resource, which has no mappings
+        assertFiresOn(STEPS_STRUCTURE_MORE_VIOLATIONS, "ikanos-steps-guarded-last-step",
+            List.of(FLOWS + "last-guard.steps[1].onlyIf",
+                "$.capability.exposes[0].tools.alert.steps[1].onlyIf"));
     }
 
     @Test

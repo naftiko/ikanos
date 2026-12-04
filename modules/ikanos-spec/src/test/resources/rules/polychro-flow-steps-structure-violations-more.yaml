@@ -215,6 +215,41 @@ capability:
         outputParameters:
           summary:
             type: string
+      last-guard:
+        description: A guarded last step and no mappings, so a skip answers the update
+        steps:
+        - name: update
+          type: call
+          what: weather-api.get-forecast
+        - name: alert
+          type: call
+          what: weather-api.list-stations
+          onlyIf: update.severe
+      last-end:
+        description: A guarded end answers what the steps before it gathered, run or skipped
+        steps:
+        - name: update
+          type: call
+          what: weather-api.get-forecast
+        - name: done
+          type: end
+          onlyIf: update.severe
+      last-mapped:
+        description: Mappings choose the answer
+        steps:
+        - name: update
+          type: call
+          what: weather-api.get-forecast
+        - name: alert
+          type: call
+          what: weather-api.list-stations
+          onlyIf: update.severe
+        mappings:
+        - target: summary
+          value: $.update.summary
+        outputParameters:
+          summary:
+            type: string
   exposes:
   - type: mcp
     address: localhost
@@ -230,3 +265,25 @@ capability:
         - name: run
           type: call
           what: weather-api.get-forecast
+      alert:
+        description: A tool with a guarded last step and no mappings
+        steps:
+        - name: update
+          type: call
+          what: weather-api.get-forecast
+        - name: alert
+          type: call
+          what: weather-api.list-stations
+          onlyIf: update.severe
+    resources:
+      latest:
+        uri: weather://latest
+        description: A resource has no mappings, so it is not checked
+        steps:
+        - name: update
+          type: call
+          what: weather-api.get-forecast
+        - name: alert
+          type: call
+          what: weather-api.list-stations
+          onlyIf: update.severe
