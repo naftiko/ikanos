@@ -57,7 +57,7 @@ class RestFileDownloadsSpecTest {
         return """
                 ikanos: "%s"
                 info:
-                  display: "Files"
+                  title: "Files"
                   description: "REST files test"
                 capability:
                   consumes:
