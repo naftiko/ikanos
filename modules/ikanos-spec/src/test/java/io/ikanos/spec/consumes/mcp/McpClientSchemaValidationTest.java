@@ -63,7 +63,7 @@ class McpClientSchemaValidationTest {
         return """
                 ikanos: "%s"
                 info:
-                  display: "MCP client"
+                  title: "MCP client"
                   description: "MCP client schema test"
                 capability:
                   consumes:
@@ -94,6 +94,36 @@ class McpClientSchemaValidationTest {
     private static McpClientSpec runtime(String yaml) throws Exception {
         IkanosSpec spec = YAML.readValue(yaml, IkanosSpec.class);
         return (McpClientSpec) spec.getCapability().getConsumes().get(0);
+    }
+
+    @Test
+    void consumedToolInputWithoutDescriptionShouldPassSchemaValidation() throws Exception {
+        // The exposed tool's input carries the description MCP clients see
+        String yaml = capability("off", "off").replace("""
+                          validateOutput: off
+                """, """
+                          validateOutput: off
+                          inputParameters:
+                            invoice-id: { type: string, required: true }
+                            lines:
+                              type: array
+                              items: { type: object, properties: { sku: { type: string } } }
+                """);
+
+        assertTrue(validate(yaml).isEmpty(), validate(yaml).toString());
+    }
+
+    @Test
+    void consumedToolInputShouldStillRefuseUnknownKeys() throws Exception {
+        String yaml = capability("off", "off").replace("""
+                          validateOutput: off
+                """, """
+                          validateOutput: off
+                          inputParameters:
+                            invoice-id: { type: string, wireName: id }
+                """);
+
+        assertFalse(validate(yaml).isEmpty(), "wireName is not a key of a consumed MCP tool input");
     }
 
     @Test

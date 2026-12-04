@@ -13,8 +13,13 @@
  */
 package io.ikanos.spec.exposes.rest;
 
+import java.util.Collections;
+import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.concurrent.CopyOnWriteArrayList;
+
+import com.fasterxml.jackson.annotation.JsonInclude;
 
 /**
  * Specification Element for forwarding trusted headers
@@ -25,6 +30,10 @@ public class RestServerForwardSpec {
 
     private final List<String> trustedHeaders;
 
+    private final List<String> trustedResponseHeaders;
+    private final Map<String, IdentityHeaderSpec> identityHeaders =
+            Collections.synchronizedMap(new LinkedHashMap<>());
+
     public RestServerForwardSpec() {
         this(null);
     }
@@ -32,6 +41,7 @@ public class RestServerForwardSpec {
     public RestServerForwardSpec(String targetNamespace) {
         this.targetNamespace = targetNamespace;
         this.trustedHeaders = new CopyOnWriteArrayList<>();
+        this.trustedResponseHeaders = new CopyOnWriteArrayList<>();
     }
 
     public String getTargetNamespace() {
@@ -44,6 +54,32 @@ public class RestServerForwardSpec {
 
     public List<String> getTrustedHeaders() {
         return trustedHeaders;
+    }
+
+    /**
+     * @return the upstream response headers, beyond the standard ones relayed by default, that
+     *         are relayed to the caller
+     */
+    public List<String> getTrustedResponseHeaders() {
+        return trustedResponseHeaders;
+    }
+
+    /**
+     * @return the headers the engine sets from the caller's validated claims, keyed by header name,
+     *         in declaration order (#998). Never {@code null}.
+     */
+    @JsonInclude(JsonInclude.Include.NON_EMPTY)
+    public Map<String, IdentityHeaderSpec> getIdentityHeaders() {
+        return identityHeaders;
+    }
+
+    public void setIdentityHeaders(Map<String, IdentityHeaderSpec> identityHeaders) {
+        synchronized (this.identityHeaders) {
+            this.identityHeaders.clear();
+            if (identityHeaders != null) {
+                this.identityHeaders.putAll(identityHeaders);
+            }
+        }
     }
 
 }

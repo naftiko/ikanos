@@ -65,6 +65,17 @@ public class InputParameterDeserializer extends ValueDeserializer<InputParameter
             spec.setWireName(node.get("wireName").asString());
         }
 
+        if (node.has("sqlType")) {
+            spec.setSqlType(node.get("sqlType").asString());
+        }
+
+        // 1.5 is not a position: only an exactly integral number is read, so the missing
+        // position is reported rather than truncated to 1
+        if (node.has("position") && node.get("position").canConvertToInt()
+                && node.get("position").canConvertToExactIntegral()) {
+            spec.setPosition(node.get("position").asInt());
+        }
+
         if (node.has("style")) {
             spec.setStyle(node.get("style").asString());
         }
@@ -79,6 +90,17 @@ public class InputParameterDeserializer extends ValueDeserializer<InputParameter
 
         if (node.has("description")) {
             spec.setDescription(node.get("description").asString());
+        }
+
+        // A shared schema reference (#910). A JSON Schema `$ref` is kept in its own field, so
+        // that the definitions expander rejects it by its presence (alone or beside `schema`)
+        // instead of the engine silently ignoring it: Ikanos references a schema by its bare
+        // name, with `schema:`.
+        if (node.has("schema")) {
+            spec.setSchema(node.get("schema").asString());
+        }
+        if (node.has("$ref")) {
+            spec.setJsonSchemaRef(node.get("$ref").asString());
         }
 
         // Handle nested "items" array for array types
@@ -143,6 +165,15 @@ public class InputParameterDeserializer extends ValueDeserializer<InputParameter
             }
         }
 
+        // Handle "examples" array: scalar values kept as text, like "enum", and emitted with the
+        // input's type in the MCP inputSchema
+        if (node.has("examples")) {
+            JsonNode examplesNode = node.get("examples");
+            if (examplesNode.isArray()) {
+                examplesNode.forEach(item -> spec.getExamples().add(item.asString()));
+            }
+        }
+
         // MCP tool input schemas: object-level required list, format and bounds
         if (node.has("requiredProperties") && node.get("requiredProperties").isArray()) {
             node.get("requiredProperties").forEach(item -> spec.getRequired().add(item.asString()));
@@ -162,6 +193,12 @@ public class InputParameterDeserializer extends ValueDeserializer<InputParameter
 
         if (node.has("additionalProperties") && node.get("additionalProperties").isBoolean()) {
             spec.setAdditionalProperties(node.get("additionalProperties").asBoolean());
+        }
+
+        // MCP tool input default (#979): kept as a JSON tree so it keeps its JSON type. A null
+        // default has no effect, so it is left unset.
+        if (node.hasNonNull("default")) {
+            spec.setDefaultValue(node.get("default").deepCopy());
         }
 
         // Handle numeric properties

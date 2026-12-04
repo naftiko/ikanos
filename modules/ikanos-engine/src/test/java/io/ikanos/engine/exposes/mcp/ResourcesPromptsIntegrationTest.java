@@ -29,7 +29,9 @@ import io.ikanos.spec.exposes.mcp.McpServerToolSpec;
 import io.ikanos.spec.util.VersionHelper;
 
 import java.io.File;
+import java.util.List;
 import java.util.Map;
+import io.ikanos.spec.OutputParameterSpec;
 import io.ikanos.spec.util.IkanosMappers;
 
 /**
@@ -92,7 +94,7 @@ public class ResourcesPromptsIntegrationTest {
                 .orElseThrow(() -> new AssertionError("database-schema resource not found"));
 
         assertEquals("database-schema", dbSchema.getName());
-        assertEquals("Database Schema", dbSchema.getDisplay());
+        assertEquals("Database Schema", dbSchema.getTitle());
         assertEquals("data://databases/pre-release/schema", dbSchema.getUri());
         assertTrue(dbSchema.getDescription().contains("pre-release participants database"));
         assertEquals("application/json", dbSchema.getMimeType());
@@ -110,7 +112,7 @@ public class ResourcesPromptsIntegrationTest {
                 .findFirst()
                 .orElseThrow(() -> new AssertionError("user-profile resource not found"));
 
-        assertEquals("User Profile", userProfile.getDisplay());
+        assertEquals("User Profile", userProfile.getTitle());
         assertEquals("data://users/{userId}/profile", userProfile.getUri());
         assertTrue(userProfile.isTemplate(), "URI with {param} should be a template");
         assertFalse(userProfile.isStatic(), "Dynamic resource should not be static");
@@ -132,7 +134,7 @@ public class ResourcesPromptsIntegrationTest {
                 .findFirst()
                 .orElseThrow(() -> new AssertionError("participant-outreach prompt not found"));
 
-        assertEquals("Participant Outreach", outreach.getDisplay());
+        assertEquals("Participant Outreach", outreach.getTitle());
         assertTrue(outreach.getDescription().contains("pre-release participants"));
         assertFalse(outreach.isFileBased(), "Inline prompt should not be file-based");
         assertEquals(2, outreach.getArguments().size(), "Should have 2 arguments");
@@ -173,7 +175,7 @@ public class ResourcesPromptsIntegrationTest {
         McpServerSpec spec = adapter.getMcpServerSpec();
         McpServerToolSpec tool = spec.getTools().values().iterator().next();
 
-        assertEquals("Query Database", tool.getDisplay(), "Tool label should be deserialized");
+        assertEquals("Query Database", tool.getTitle(), "Tool label should be deserialized");
     }
 
     // ── Handler wiring ────────────────────────────────────────────────────────────────────────────
@@ -193,6 +195,7 @@ public class ResourcesPromptsIntegrationTest {
         McpServerToolSpec tool = new McpServerToolSpec();
         tool.setName("ping");
         tool.setDescription("Minimal tool");
+        tool.setOutputParameters(List.of(pong()));
 
         McpServerSpec serverSpec = new McpServerSpec("localhost", 0, "minimal-mcp", null);
         serverSpec.getTools().put(tool.getName(), tool);
@@ -225,6 +228,7 @@ public class ResourcesPromptsIntegrationTest {
         McpServerToolSpec validTool = new McpServerToolSpec();
         validTool.setName("ping");
         validTool.setDescription("Minimal tool");
+        validTool.setOutputParameters(List.of(pong()));
 
         McpServerToolSpec nullNameTool = new McpServerToolSpec();
         nullNameTool.setDescription("Malformed tool with null name");
@@ -653,5 +657,14 @@ public class ResourcesPromptsIntegrationTest {
         return dispatcher.dispatch(request).responseBody();
     }
 
+    /**
+     * A static output, so a minimal tool is a mock: a tool without call, steps or mock outputs
+     * would call a consumed operation named like it (#988), and these capabilities consume none.
+     */
+    private static OutputParameterSpec pong() {
+        OutputParameterSpec output = new OutputParameterSpec();
+        output.setType("string");
+        output.setValue("pong");
+        return output;
+    }
 }
-

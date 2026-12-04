@@ -17,11 +17,13 @@ import java.util.Collections;
 import java.util.LinkedHashMap;
 import java.util.Map;
 import java.util.concurrent.atomic.AtomicReference;
+import com.fasterxml.jackson.annotation.JsonIgnore;
 import com.fasterxml.jackson.annotation.JsonInclude;
 import tools.jackson.databind.ValueDeserializer;
 import tools.jackson.databind.annotation.JsonDeserialize;
 import io.ikanos.spec.consumes.ClientSpec;
 import io.ikanos.spec.consumes.http.AuthenticationSpec;
+import io.ikanos.spec.consumes.http.ConsumedAuthenticationDeserializer;
 
 /**
  * Consumed MCP server specification ({@code consumes: type: mcp}).
@@ -88,6 +90,7 @@ public class McpClientSpec extends ClientSpec {
         return authentication.get();
     }
 
+    @JsonDeserialize(using = ConsumedAuthenticationDeserializer.class)
     public void setAuthentication(AuthenticationSpec authentication) {
         this.authentication.set(authentication);
     }
@@ -106,16 +109,11 @@ public class McpClientSpec extends ClientSpec {
      * Jackson then hands the setter {@code "false"}. Map those back to the documented values.
      */
     static String normalize(String value, String defaultValue) {
-        if (value == null) {
-            return defaultValue;
-        }
-        if ("false".equalsIgnoreCase(value) || "no".equalsIgnoreCase(value)) {
-            return DISCOVERY_OFF;
-        }
-        return value;
+        return normalizeOff(value, defaultValue);
     }
 
     /** @return {@code true} when the adapter must verify declared tools against the upstream */
+    @JsonIgnore
     public boolean isDiscoveryVerify() {
         return !DISCOVERY_OFF.equalsIgnoreCase(getDiscovery());
     }

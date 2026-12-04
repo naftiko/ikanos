@@ -1,0 +1,194 @@
+/**
+ * Copyright 2025-2026 Naftiko
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License"); you may not use this file except
+ * in compliance with the License. You may obtain a copy of the License at
+ *
+ * http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software distributed under the License
+ * is distributed on an "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express
+ * or implied. See the License for the specific language governing permissions and limitations under
+ * the License.
+ */
+package io.ikanos.engine.consumes.http;
+
+import java.util.ArrayList;
+import java.util.List;
+import java.util.Map;
+import java.util.Set;
+import io.ikanos.engine.consumes.oauth2.ClientAssertionKeys;
+import io.ikanos.engine.util.Resolver;
+import io.ikanos.engine.util.SecureUris;
+import io.ikanos.spec.IkanosSpec;
+import io.ikanos.spec.consumes.ClientSpec;
+import io.ikanos.spec.consumes.http.AuthenticationSpec;
+import io.ikanos.spec.consumes.http.ConsumedOAuth2AuthenticationSpec;
+import io.ikanos.spec.consumes.http.HttpClientSpec;
+import io.ikanos.spec.consumes.mcp.McpClientSpec;
+
+/**
+ * Load-time checks of a consumed {@code oauth2} authentication (#260). The schema enforces most
+ * of them, but the engine loads a capability without checking the schema, and code can build a
+ * spec. A capability that fails one refuses to load, rather than failing every call.
+ */
+public final class ConsumedOAuth2Checks {
+
+    /** Token request fields the engine sends itself, never taken from a parameter. */
+    static final Set<String> RESERVED_PARAMETERS = Set.of("grant_type", "client_id",
+            "client_secret", "client_assertion", "client_assertion_type", "scope",
+            "refresh_token");
+
+    /** The algorithms of a {@code privateKeyJwt} client assertion. */
+    static final Set<String> SIGNING_ALGORITHMS = Set.of("RS256", "RS384", "ES256", "ES384");
+
+    private ConsumedOAuth2Checks() {
+    }
+
+    /**
+     * What keeps this engine from sending an {@code oauth2} credential for {@code client}, or
+     * {@code null} when it can.
+     *
+     * @param client         the consumed adapter
+     * @param authentication its authentication, of type {@code oauth2}
+     * @return a message naming the problem, never a value; or {@code null}
+     */
+    static String unsupported(ClientSpec client, AuthenticationSpec authentication) {
+        boolean mcp = client instanceof McpClientSpec;
+        if (!(client instanceof HttpClientSpec) && !mcp) {
+            return "oauth2 authentication is only supported on consumes type http and mcp";
+        }
+        if (!(authentication instanceof ConsumedOAuth2AuthenticationSpec oauth2)) {
+            return "this oauth2 authentication is the exposed form, which validates callers'"
+                    + " tokens; a consumed adapter needs grant, tokenEndpoint and clientId";
+        }
+        if (isBlank(oauth2.getGrant()) || isBlank(oauth2.getClientId())) {
+            return "an oauth2 credential needs a grant and a clientId";
+        }
+        boolean refresh =
+                ConsumedOAuth2AuthenticationSpec.GRANT_REFRESH_TOKEN.equals(oauth2.getGrant());
+        if (refresh && isBlank(oauth2.getRefreshToken())) {
+            return "the refreshToken grant needs a refreshToken";
+        }
+        if (refresh && !isBindsReference(oauth2.getRefreshToken())) {
+            // As the schema's SecretString: the token is never written in the capability
+            return "refreshToken must be exactly one binds reference, such as"
+                    + " {{secrets.REFRESH_TOKEN}}";
+        }
+        if (!refresh && !isBlank(oauth2.getRefreshToken())) {
+            return "a refreshToken is only for the refreshToken grant";
+        }
+        if (!refresh
+                && !ConsumedOAuth2AuthenticationSpec.GRANT_CLIENT_CREDENTIALS.equals(oauth2.getGrant())) {
+            return "unknown oauth2 grant '" + oauth2.getGrant()
+                    + "': use clientCredentials or refreshToken";
+        }
+        String method = oauth2.effectiveClientAuthentication();
+        if (ConsumedOAuth2AuthenticationSpec.PRIVATE_KEY_JWT.equals(method)) {
+            if (isBlank(oauth2.getPrivateKey())) {
+                return "clientAuthentication privateKeyJwt needs a privateKey";
+            }
+            if (!SIGNING_ALGORITHMS.contains(oauth2.getSigningAlgorithm())) {
+                return "clientAuthentication privateKeyJwt needs a signingAlgorithm: RS256,"
+                        + " RS384, ES256 or ES384";
+            }
+        } else if (ConsumedOAuth2AuthenticationSpec.NONE.equals(method)) {
+            if (!refresh) {
+                return "clientAuthentication none is only for the refreshToken grant";
+            }
+            if (!isBlank(oauth2.getClientSecret()) || !isBlank(oauth2.getPrivateKey())) {
+                return "clientAuthentication none sends no clientSecret or privateKey";
+            }
+        } else if (!ConsumedOAuth2AuthenticationSpec.CLIENT_SECRET_BASIC.equals(method)
+                && !ConsumedOAuth2AuthenticationSpec.CLIENT_SECRET_POST.equals(method)) {
+            return "unknown clientAuthentication '" + method + "'";
+        } else if (isBlank(oauth2.getClientSecret())) {
+            return "clientAuthentication " + method + " needs a clientSecret";
+        }
+        if (isBlank(oauth2.getTokenEndpoint())) {
+            return mcp
+                    ? "finding the token endpoint through the MCP server's metadata is not"
+                            + " supported yet (#1220): set tokenEndpoint"
+                    : "an oauth2 credential needs a tokenEndpoint";
+        }
+        if (!mcp && oauth2.getResource() != null) {
+            return "resource is for consumes type mcp; send it through tokenRequestParameters";
+        }
+        if (oauth2.getPropagation() != null && !ConsumedOAuth2AuthenticationSpec
+                .PROPAGATION_SERVICE.equals(oauth2.getPropagation())) {
+            return "propagation '" + oauth2.getPropagation()
+                    + "' is not supported: only service, one token per adapter";
+        }
+        if (oauth2.getTokenRequestParameters() != null) {
+            for (String name : oauth2.getTokenRequestParameters().keySet()) {
+                if (RESERVED_PARAMETERS.contains(name) || (mcp && "resource".equals(name))) {
+                    return "tokenRequestParameters cannot set '" + name
+                            + "', which the engine sends itself";
+                }
+            }
+        }
+        return null;
+    }
+
+    /**
+     * Finds the consumed {@code oauth2} credentials that the bindings alone cannot render, and
+     * the token endpoints that resolve to plain HTTP outside the loopback interface. The token is
+     * shared by every caller of the adapter, so its fields render from the bindings only, never
+     * from call parameters or the caller's claims: unlike other credentials, an unbound variable
+     * is an error, not a warning.
+     *
+     * @param spec     the capability spec, may be null
+     * @param bindings the capability's bindings, may be null
+     * @return one message per problem, naming the field and its variables, never a value
+     */
+    public static List<String> findBindingErrors(IkanosSpec spec, Map<String, Object> bindings) {
+        List<String> errors = new ArrayList<>();
+        for (ClientSpec client : ConsumedAuthentication.consumedClients(spec)) {
+            AuthenticationSpec authentication = client instanceof HttpClientSpec http
+                    ? http.getAuthentication()
+                    : client instanceof McpClientSpec mcp ? mcp.getAuthentication() : null;
+            if (!(authentication instanceof ConsumedOAuth2AuthenticationSpec oauth2)) {
+                continue;
+            }
+            String where = client.getNamespace() + " authentication";
+            ConsumedAuthentication.credentials(oauth2, where).forEach((field, template) -> {
+                List<String> unbound = Resolver.emptyVariables(template, bindings);
+                if (!unbound.isEmpty()) {
+                    errors.add(field + " uses " + String.join(", ", unbound)
+                            + ", which no binding gives a value: an oauth2 credential renders"
+                            + " from bindings only");
+                }
+            });
+            String key = oauth2.getPrivateKey();
+            if (key != null && SIGNING_ALGORITHMS.contains(oauth2.getSigningAlgorithm())
+                    && Resolver.emptyVariables(key, bindings).isEmpty()
+                    && Resolver.namespaceVariables(key, bindings).isEmpty()) {
+                // Read at load, so a wrong key fails the capability, not every call (#1102)
+                try {
+                    ClientAssertionKeys.read(Resolver.resolveMustacheTemplate(key, bindings),
+                            oauth2.getSigningAlgorithm());
+                } catch (IllegalArgumentException e) {
+                    errors.add(where + " private key: " + e.getMessage());
+                }
+            }
+            String endpoint = oauth2.getTokenEndpoint();
+            if (endpoint != null && Resolver.emptyVariables(endpoint, bindings).isEmpty()
+                    && Resolver.namespaceVariables(endpoint, bindings).isEmpty()
+                    && !SecureUris.isHttpsOrLoopback(
+                            Resolver.resolveMustacheTemplate(endpoint, bindings))) {
+                errors.add(where + " token endpoint must resolve to an https:// URI unless it"
+                        + " targets localhost");
+            }
+        }
+        return errors;
+    }
+
+    /** Whether {@code value} is exactly one {@code binds} reference, as {@code SecretString}. */
+    public static boolean isBindsReference(String value) {
+        return value != null && value.matches("\\{\\{[A-Za-z0-9_.-]+\\}\\}");
+    }
+
+    private static boolean isBlank(String value) {
+        return value == null || value.isBlank();
+    }
+}

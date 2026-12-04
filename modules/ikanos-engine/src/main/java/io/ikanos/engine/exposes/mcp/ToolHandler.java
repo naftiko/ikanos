@@ -23,7 +23,9 @@ import java.util.Map;
 import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
 import org.restlet.Context;
+import org.restlet.data.Status;
 import io.modelcontextprotocol.spec.McpSchema;
+import io.ikanos.engine.exposes.CallerClaims;
 import io.ikanos.engine.exposes.ErrorReference;
 import io.ikanos.Capability;
 import io.ikanos.engine.aggregates.AggregateFlow;
@@ -31,16 +33,23 @@ import io.ikanos.engine.aggregates.FlowResult;
 import io.ikanos.engine.consumes.ConsumedResult;
 import io.ikanos.engine.consumes.Outcome;
 import io.ikanos.engine.observability.TelemetryBootstrap;
+import io.ikanos.engine.consumes.oauth2.TokenUnavailableException;
+import io.ikanos.engine.util.CallerClaimMissingException;
+import io.ikanos.engine.util.InputDefaults;
 import io.ikanos.engine.util.OperationStepExecutor;
 import io.ikanos.engine.util.Resolver;
+import io.ikanos.spec.InputParameterSpec;
+import io.ikanos.spec.aggregates.RefInputs;
 import io.ikanos.spec.exposes.mcp.McpServerToolSpec;
 import io.opentelemetry.api.trace.Span;
 import io.opentelemetry.context.Scope;
 import tools.jackson.core.type.TypeReference;
 import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.DeserializationFeature;
 import tools.jackson.databind.ObjectMapper;
 import tools.jackson.core.JacksonException;
 import io.ikanos.spec.util.IkanosMappers;
+import io.ikanos.engine.execution.InputRequiredException;
 
 /**
  * Handles MCP tool calls by delegating to consumed HTTP operations.
@@ -52,6 +61,10 @@ import io.ikanos.spec.util.IkanosMappers;
 public class ToolHandler {
 
     private static final ObjectMapper JSON = IkanosMappers.json();
+    /** Reads mapped output into structuredContent so its decimals, such as SQL NUMERICs, stay exact. */
+    private static final ObjectMapper EXACT_JSON = IkanosMappers.jsonBuilder()
+            .enable(DeserializationFeature.USE_BIG_DECIMAL_FOR_FLOATS)
+            .build();
 
     private final Capability capability;
     private final Map<String, McpServerToolSpec> toolSpecs;
@@ -72,6 +85,13 @@ public class ToolHandler {
      */
     private final String maxBinarySize;
 
+    /**
+     * Per-tool input parameters, keyed by tool name: the tool's own, or the aggregate flow's when
+     * the tool declares none. {@code tools/list} advertises them and {@code tools/call} keeps only
+     * the arguments they declare, so the two cannot disagree.
+     */
+    private final Map<String, List<InputParameterSpec>> inputParameters;
+
     public ToolHandler(Capability capability, Map<String, McpServerToolSpec> tools) {
         this(capability, tools, null);
     }
@@ -86,6 +106,7 @@ public class ToolHandler {
         this.capability = capability;
         this.toolSpecs = new ConcurrentHashMap<>();
         this.outputContracts = new ConcurrentHashMap<>();
+        this.inputParameters = new ConcurrentHashMap<>();
         this.stepExecutor = new OperationStepExecutor(capability, exposeNamespace);
         this.exposeNamespace = exposeNamespace;
         this.maxBinarySize = maxBinarySize;
@@ -98,6 +119,7 @@ public class ToolHandler {
                     continue;
                 }
                 toolSpecs.put(tool.getName(), tool);
+                inputParameters.put(tool.getName(), resolveInputParameters(tool));
                 McpToolOutputSchema.Contract contract =
                         McpToolOutputSchema.resolve(tool, capability);
                 if (contract != null) {
@@ -105,6 +127,22 @@ public class ToolHandler {
                 }
             }
         }
+    }
+
+    private List<InputParameterSpec> resolveInputParameters(McpServerToolSpec tool) {
+        return RefInputs.ownOrFlow(tool.getInputParameters(), tool.getRef(),
+                () -> capability.lookupFlow(tool.getRef()).getInputParameters());
+    }
+
+    /**
+     * Return the input parameters of a tool: its own, or its aggregate flow's when it declares
+     * none.
+     *
+     * @param toolName the tool name
+     * @return the input parameters, empty when there are none or the tool is unknown
+     */
+    List<InputParameterSpec> getInputParameters(String toolName) {
+        return toolName != null ? inputParameters.getOrDefault(toolName, List.of()) : List.of();
     }
 
     /**
@@ -166,11 +204,11 @@ public class ToolHandler {
             return null;
         }
         try {
-            JsonNode node = JSON.readTree(mapped);
+            JsonNode node = EXACT_JSON.readTree(mapped);
             if (node == null || !node.isObject()) {
                 return null;
             }
-            return JSON.convertValue(node, new TypeReference<Map<String, Object>>() {});
+            return EXACT_JSON.convertValue(node, new TypeReference<Map<String, Object>>() {});
         } catch (JacksonException | IllegalArgumentException e) {
             Context.getCurrentLogger().log(Level.FINE,
                     "Mapped output of tool '" + toolName + "' is not a JSON object", e);
@@ -192,8 +230,23 @@ public class ToolHandler {
         Span span = telemetry.startToolHandlerSpan(toolName);
         long startNanos = System.nanoTime();
         String status = "OK";
-        try (Scope scope = span.makeCurrent()) {
-            McpSchema.CallToolResult result = doHandleToolCall(toolName, arguments);
+        try (Scope scope = span.makeCurrent();
+                OperationStepExecutor.UpstreamErrorBodies keep =
+                        OperationStepExecutor.keepUpstreamErrorBodies()) {
+            McpSchema.CallToolResult result;
+            try {
+                result = doHandleToolCall(toolName, arguments);
+            } catch (Exception e) {
+                // A claim the caller's token does not carry (#998), found by a step, a flow or
+                // the tool's 'with': an error result naming it, never a protocol error
+                // So is a consumed oauth2 adapter that could not get an access token (#260)
+                if (CallerClaimMissingException.find(e) == null
+                        && TokenUnavailableException.find(e) == null) {
+                    throw e;
+                }
+                result = errorResult("", "Caller claim or access token missing for tool '"
+                        + toolName + "'", e);
+            }
             if (result.isError() != null && result.isError()) {
                 status = "ERROR";
                 span.setStatus(io.opentelemetry.api.trace.StatusCode.ERROR, "tool returned error");
@@ -213,13 +266,38 @@ public class ToolHandler {
         }
     }
 
+    /**
+     * @return the tool {@link #handleToolCall} runs for this name, or {@code null} when it knows
+     *         none: found by the tool's name, which is not always its key in the adapter's map
+     */
+    McpServerToolSpec toolSpec(String toolName) {
+        return toolName == null ? null : toolSpecs.get(toolName);
+    }
+
     McpSchema.CallToolResult doHandleToolCall(String toolName, Map<String, Object> arguments)
             throws Exception {
 
         McpServerToolSpec toolSpec = toolSpecs.get(toolName);
         if (toolSpec == null) {
-            throw new IllegalArgumentException("Unknown tool: " + toolName);
+            throw new UnknownToolException(toolName);
         }
+
+        // Keep only the declared arguments: an undeclared one could replace a value the
+        // operator provides, such as an environment parameter.
+        arguments = declaredArguments(toolName, arguments);
+
+        // Use the declared default of an input the caller left out or passed as null (#979), so
+        // the type check, 'with', templates and bodies below all see it.
+        arguments = InputDefaults.apply(getInputParameters(toolName), arguments);
+
+        // Check the arguments against their declared types before any template sees them.
+        arguments = checkArgumentTypes(toolName, arguments);
+
+        // The caller's validated claims, for {{auth.claims...}} templates (#998), put among the
+        // arguments so the tool's 'with' can read them too. Taken from the request the transport
+        // is dispatching, never from an argument.
+        arguments = arguments != null ? new HashMap<>(arguments) : new HashMap<>();
+        CallerClaims.putInto(arguments, CallerClaims.current());
 
         // Merge arguments with tool-level 'with' parameters.
         // 'with' values are Mustache templates resolved against the tool arguments,
@@ -283,11 +361,10 @@ public class ToolHandler {
 
             found = stepExecutor.execute(toolSpec.getCall(), toolSpec.getSteps(), parameters,
                     "Tool '" + toolName + "'");
-        } catch (IllegalArgumentException e) {
+        } catch (IllegalArgumentException | InputRequiredException e) {
             throw e;
         } catch (OperationStepExecutor.StepFailedException e) {
-            return errorResult("An upstream call failed",
-                    "Step failed for tool '" + toolName + "'", e);
+            return stepFailedResult(e, "Step failed for tool '" + toolName + "'");
         } catch (Exception e) {
             return errorResult("Error during consumed call",
                     "Error during consumed call for tool '" + toolName + "'", e);
@@ -295,6 +372,52 @@ public class ToolHandler {
 
         // Map the response to MCP CallToolResult
         return buildToolResult(toolSpec, found);
+    }
+
+    /**
+     * Keep the arguments declared by the tool's input parameters (see
+     * {@link #getInputParameters}) and drop the others. An undeclared argument used to reach the
+     * consumed call and replace a value with the same name that the operator provides, such as
+     * an {@code in: environment} parameter (GHSA-23xc-9c84-r6qv).
+     */
+    private Map<String, Object> declaredArguments(String toolName,
+            Map<String, Object> arguments) {
+        if (arguments == null || arguments.isEmpty()) {
+            return arguments;
+        }
+        Map<String, Object> kept = new HashMap<>();
+        for (InputParameterSpec param : getInputParameters(toolName)) {
+            if (arguments.containsKey(param.getName())) {
+                kept.put(param.getName(), arguments.get(param.getName()));
+            }
+        }
+        return kept;
+    }
+
+    /**
+     * Check each argument against the declared type of its input parameter (tool-level, or the
+     * aggregate flow's when the tool declares none), the same way the REST adapter does. A
+     * structured JSON body keeps a placeholder's JSON type, so an object passed for a string
+     * parameter would otherwise reach the upstream as an object (GHSA-6359-rp48-m9j6).
+     *
+     * @return the arguments to use, with numbers and booleans written as text for a declared
+     *         {@code string}
+     * @throws IllegalArgumentException when an argument does not match its declared type
+     */
+    private Map<String, Object> checkArgumentTypes(String toolName,
+            Map<String, Object> arguments) {
+        List<InputParameterSpec> declared = getInputParameters(toolName);
+        if (arguments == null || declared.isEmpty()) {
+            return arguments;
+        }
+        Map<String, Object> checked = new HashMap<>(arguments);
+        for (InputParameterSpec param : declared) {
+            if (checked.containsKey(param.getName())) {
+                checked.put(param.getName(),
+                        Resolver.requireDeclaredInputType(param, checked.get(param.getName())));
+            }
+        }
+        return checked;
     }
 
     /**
@@ -322,11 +445,11 @@ public class ToolHandler {
             }
 
             return buildToolResult(toolSpec, result.lastResult);
-        } catch (IllegalArgumentException e) {
+        } catch (IllegalArgumentException | InputRequiredException e) {
             throw e;
         } catch (OperationStepExecutor.StepFailedException e) {
-            return errorResult("An upstream call failed",
-                    "Aggregate flow step failed for tool '" + toolName + "'", e);
+            return stepFailedResult(e,
+                    "Aggregate flow step failed for tool '" + toolName + "'");
         } catch (Exception e) {
             return errorResult("Error during aggregate function call",
                     "Error during aggregate function call for tool '" + toolName + "'", e);
@@ -353,8 +476,42 @@ public class ToolHandler {
      */
     private static McpSchema.CallToolResult errorResult(String publicMessage, String logContext,
             Throwable cause) {
+        // A template read a claim the caller's token does not carry (#998): say which, whatever
+        // the step that found it, rather than report an upstream failure.
+        CallerClaimMissingException missing = CallerClaimMissingException.find(cause);
+        if (missing != null) {
+            String reference = ErrorReference.record(Level.INFO, logContext, missing);
+            return textResult(ErrorReference.withReference(missing.getMessage(), reference), true);
+        }
+        // A consumed oauth2 adapter could not get an access token (#260): name the adapter, so
+        // the agent can tell an outage from a refusal; the API itself was never called
+        TokenUnavailableException unavailable = TokenUnavailableException.find(cause);
+        if (unavailable != null) {
+            String reference = ErrorReference.record(Level.WARNING, logContext, unavailable);
+            return textResult(ErrorReference.withReference(unavailable.getMessage()
+                    + "; retry in " + unavailable.getRetryAfterSeconds() + " s", reference), true);
+        }
         String ref = ErrorReference.record(Level.WARNING, logContext, cause);
         return textResult(ErrorReference.withReference(publicMessage, ref), true);
+    }
+
+    /**
+     * The result of a tool whose step failed. An upstream HTTP error gives the agent the same
+     * answer as a {@code call:}: an error result with the upstream body, so it can tell an expired
+     * key from a missing scope or a rate limit (#925, #879). No answer at all is reported with an
+     * error reference, the cause staying in the log (#873).
+     */
+    static McpSchema.CallToolResult stepFailedResult(
+            OperationStepExecutor.StepFailedException e, String logContext) {
+        int status = e.getStatusCode();
+        if (ConsumedResult.noResponseReceived(status)) {
+            return errorResult("An upstream call failed", logContext, e);
+        }
+        if (e.getUpstreamBody() == null || e.getUpstreamBody().isEmpty()) {
+            return textResult("No response entity received (HTTP " + status + " "
+                    + Status.valueOf(status).getReasonPhrase() + ")", true);
+        }
+        return textResult(e.getUpstreamBody(), true);
     }
 
     /**

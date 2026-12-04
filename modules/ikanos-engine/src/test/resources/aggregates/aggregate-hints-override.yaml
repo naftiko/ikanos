@@ -1,6 +1,6 @@
-ikanos: 1.0.0-beta9
+ikanos: 1.0.0-beta11
 info:
-  display: Aggregate Hints Override Test
+  title: Aggregate Hints Override Test
   description: Test capability for semantics-to-hints derivation with override
   tags:
   - Test
@@ -9,7 +9,7 @@ info:
   modified: '2026-04-03'
 capability:
   aggregates:
-  - display: Data
+  - title: Data
     namespace: data
     flows:
       read-items:
@@ -29,6 +29,7 @@ capability:
         inputParameters:
           item-id:
             type: string
+            required: true
             description: ID of the item to delete
         call: mock-api.delete-item
         with:
@@ -41,7 +42,7 @@ capability:
     description: MCP server testing hints derivation with override.
     tools:
       read-items:
-        description: Read all items.
+        description: Read all items from the data store.
         ref: data.read-items
       read-items-open:
         description: Read items with openWorld hint.

@@ -1,0 +1,93 @@
+ikanos: "1.0.0-beta11"
+
+# Structured JSON body markers (#1132): the tool builds the body of a consumed
+# POST from $first and $onlyIf, and the Microcks mock of create-voyage echoes
+# the members it receives (shipImo, departurePort, arrivalPort), so run.sh can
+# tell which variant the engine sent.
+capability:
+  binds:
+  - namespace: "registry-env"
+    description: "Maritime Registry API credentials and config."
+    location: "file:///app/shared/secrets.yaml"
+    keys:
+      REGISTRY_TOKEN: "registry-bearer-token"
+      REGISTRY_VERSION: "registry-api-version"
+  - namespace: "bearer-env"
+    description: "Static bearer token for the MCP surface."
+    location: "file:///app/shared/secrets.yaml"
+    keys:
+      MCP_BEARER_TOKEN: "mcp-server-token"
+  consumes:
+  - namespace: registry
+    type: http
+    description: "Maritime Registry API (Microcks mock)."
+    baseUri: "http://localhost:8080/rest/naftiko-shipyard-maritime-registry-api/1.0.0-alpha2"
+    authentication:
+      type: bearer
+      token: "{{REGISTRY_TOKEN}}"
+    inputParameters:
+      Registry-Version:
+        in: header
+        value: "{{REGISTRY_VERSION}}"
+    resources:
+      voyages:
+        path: "/voyages"
+        description: "Voyage planning."
+        operations:
+          create-voyage:
+            method: POST
+            description: "Plans a voyage."
+            body:
+              type: json
+              # The whole body is a choice: the first variant when a destination
+              # is given, the fallback otherwise. Inside the first one, the
+              # escort object is sent only when the voyage is urgent.
+              data:
+                $first:
+                - $onlyIf: destination
+                  shipImo: "{{imo}}"
+                  departurePort: "Oslo"
+                  arrivalPort: "{{destination}}"
+                  escort: { $onlyIf: urgent, level: "high" }
+                - shipImo: "{{imo}}"
+                  departurePort: "Oslo"
+                  arrivalPort: "To be assigned"
+  exposes:
+  - type: mcp
+    address: "0.0.0.0"
+    port: 3001
+    namespace: voyage-tools
+    authentication:
+      type: bearer
+      token: "{{MCP_BEARER_TOKEN}}"
+    description: "Voyage planning tools"
+    tools:
+      plan-voyage:
+        description: "Plan a voyage for a ship, to a destination port when one is known"
+        inputParameters:
+          imo:
+            type: string
+            required: true
+            description: "IMO number of the ship"
+          destination:
+            type: string
+            description: "Arrival port; left unassigned when absent"
+          urgent:
+            type: boolean
+            description: "Ask for an escort"
+        call: registry.create-voyage
+        outputParameters:
+        - type: object
+          properties:
+            voyageId:
+              type: string
+              mapping: "$.voyageId"
+            shipImo:
+              type: string
+              mapping: "$.shipImo"
+            departurePort:
+              type: string
+              mapping: "$.departurePort"
+            arrivalPort:
+              type: string
+              mapping: "$.arrivalPort"

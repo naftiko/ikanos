@@ -14,10 +14,10 @@
 #   - exposes rest: responses contract + responseBinary shorthand
 #   - exposes mcp: adapter-level maxBinarySize, resource `binary: true`
 # Runtime byte handling lands in Phases 1+.
-ikanos: "1.0.0-beta9"
+ikanos: "1.0.0-beta11"
 
 info:
-  display: "Photo library (binary content example)"
+  title: "Photo library (binary content example)"
   description: >
     Fetch original-resolution photo bytes from an upstream library API and
     expose them through REST and MCP using a single binary consumed operation.
@@ -35,7 +35,7 @@ capability:
       resources:
         photos:
           description: "Photo binary resource."
-          path: "/photos/{id}/binary"
+          path: "/photos/{{id}}/binary"
           operations:
             download-photo:
               method: "GET"
@@ -43,12 +43,9 @@ capability:
               outputRawFormat: "binary"
               outputMediaType: "image/jpeg"
               maxBinarySize: "5MiB"
-              inputParameters:
-                id:
-                  in: "path"
 
   aggregates:
-    - display: "Photos"
+    - title: "Photos"
       namespace: "photos"
       flows:
         get-photo:
@@ -122,18 +119,26 @@ capability:
       namespace: "photos-mcp"
       description: "Photo library MCP server exposing image tools and resources."
       maxBinarySize: "25MiB"
+      # Cache hints (MCP 2026-07-28): lists, and reads of resources that set none, may be reused
+      # for 5 minutes by any caller
+      ttlMs: 300000
+      cacheScope: "public"
       tools:
         get-photo:
-          display: "Get photo"
+          title: "Get photo"
           description: "Download the original-resolution bytes of a photo by id."
           ref: "photos.get-photo"
       resources:
         photo-bytes:
-          display: "Photo bytes"
+          title: "Photo bytes"
           uri: "photos://library/{id}/bytes"
           description: "Original-resolution bytes of a photo."
           mimeType: "image/jpeg"
           binary: true
+          # The bytes of a photo never change once uploaded: reads may be reused for a day, by any
+          # caller. Set cacheScope: "private" on a resource whose content depends on the caller.
+          ttlMs: 86400000
+          cacheScope: "public"
           call: "photo-library.download-photo"
           with:
             id: "{id}"

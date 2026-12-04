@@ -1,0 +1,76 @@
+# Fixture: ikanos-mcp-oauth2-resource-endpoint MUST NOT FIRE (issue #1153).
+#
+# - root-mcp: `resource` is a root URL, a parent of the endpoint `/mcp`.
+# - same-mcp: `resource` is the endpoint itself.
+# - audience-mcp: an explicit `audience` is set, so `resource` is not checked.
+# - mounted-mcp: no `path`, so it answers on any path.
+ikanos: "1.0.0-beta11"
+
+info:
+  title: "MCP resource endpoint - compliant"
+  description: "Positive fixture: OAuth2 resources that are the MCP endpoint or a parent of it."
+
+capability:
+  aggregates:
+    - namespace: "billing"
+      title: "Billing"
+      flows:
+        read-invoice:
+          description: "Reads an invoice."
+          outputParameters:
+            status:
+              type: "string"
+              value: "paid"
+  exposes:
+    - type: "mcp"
+      port: 8080
+      path: "/mcp"
+      namespace: "root-mcp"
+      description: "Billing tools."
+      authentication:
+        type: "oauth2"
+        authorizationServerUri: "https://idp.example.org/realms/app"
+        resource: "https://app.example.org"
+      tools:
+        read-invoice:
+          description: "Reads an invoice."
+          ref: "billing.read-invoice"
+    - type: "mcp"
+      port: 8081
+      path: "/mcp"
+      namespace: "same-mcp"
+      description: "Billing tools."
+      authentication:
+        type: "oauth2"
+        authorizationServerUri: "https://idp.example.org/realms/app"
+        resource: "https://app.example.org/mcp/"
+      tools:
+        read-invoice:
+          description: "Reads an invoice."
+          ref: "billing.read-invoice"
+    - type: "mcp"
+      port: 8082
+      path: "/mcp"
+      namespace: "audience-mcp"
+      description: "Billing tools."
+      authentication:
+        type: "oauth2"
+        authorizationServerUri: "https://idp.example.org/realms/app"
+        resource: "https://app.example.org/other"
+        audience: "billing"
+      tools:
+        read-invoice:
+          description: "Reads an invoice."
+          ref: "billing.read-invoice"
+    - type: "mcp"
+      port: 8083
+      namespace: "mounted-mcp"
+      description: "Billing tools."
+      authentication:
+        type: "oauth2"
+        authorizationServerUri: "https://idp.example.org/realms/app"
+        resource: "https://app.example.org/other"
+      tools:
+        read-invoice:
+          description: "Reads an invoice."
+          ref: "billing.read-invoice"

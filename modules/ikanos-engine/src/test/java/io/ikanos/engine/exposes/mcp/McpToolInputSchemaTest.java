@@ -47,6 +47,7 @@ class McpToolInputSchemaTest {
         JsonNode schema = schemaOf("""
                 - name: id
                   type: string
+                  required: true
                   description: "Identifier."
                 - name: limit
                   type: integer
@@ -61,6 +62,32 @@ class McpToolInputSchemaTest {
                    "limit":{"type":"integer","description":"Limit."}},
                  "required":["id"]}
                 """), schema);
+    }
+
+    @Test
+    void forParametersShouldLeaveInputOutOfRequiredWhenRequiredIsNotDeclared() throws Exception {
+        JsonNode schema = schemaOf("""
+                - name: team
+                  type: string
+                  description: "Team key."
+                """);
+
+        assertFalse(schema.has("required"), "#977: an input is optional by default");
+    }
+
+    @Test
+    void forParametersShouldListInputInRequiredWhenRequiredIsTrue() throws Exception {
+        JsonNode schema = schemaOf("""
+                - name: id
+                  type: string
+                  required: true
+                  description: "Issue ID."
+                - name: cursor
+                  type: string
+                  description: "Cursor of the next page."
+                """);
+
+        assertEquals(JSON.readTree("[\"id\"]"), schema.path("required"));
     }
 
     @Test
@@ -144,6 +171,82 @@ class McpToolInputSchemaTest {
     }
 
     @Test
+    void forParametersShouldEmitExamplesWithTheParameterType() throws Exception {
+        JsonNode schema = schemaOf("""
+                - name: severity
+                  type: string
+                  description: "Severity."
+                  examples: [sev2]
+                - name: page_size
+                  type: integer
+                  description: "Page size."
+                  examples: [25, 50]
+                - name: urgent
+                  type: boolean
+                  description: "Urgent."
+                  examples: [true]
+                """).path("properties");
+
+        assertEquals("[\"sev2\"]", JSON.writeValueAsString(schema.path("severity").path("examples")));
+        assertEquals("[25,50]", JSON.writeValueAsString(schema.path("page_size").path("examples")));
+        assertEquals("[true]", JSON.writeValueAsString(schema.path("urgent").path("examples")));
+    }
+
+    @Test
+    void forParametersShouldEmitIntegralDecimalExamplesAsIntegers() throws Exception {
+        JsonNode schema = schemaOf("""
+                - name: page_size
+                  type: integer
+                  description: "Page size."
+                  examples: [25.0, 50]
+                """).path("properties");
+
+        // 25.0 is the integer 25, as default: 25.0 is an integer default. A fractional example
+        // such as 2.5 never gets here: the capability refuses to load (InputDefaults).
+        assertEquals("[25,50]",
+                JSON.writeValueAsString(schema.path("page_size").path("examples")));
+    }
+
+    @Test
+    void forParametersShouldEmitExamplesBesideADefault() throws Exception {
+        JsonNode limit = schemaOf("""
+                - name: limit
+                  type: integer
+                  description: "Page size."
+                  default: 20
+                  examples: [50]
+                """).path("properties").path("limit");
+
+        assertEquals(JSON.readTree("20"), limit.path("default"));
+        assertEquals("[50]", JSON.writeValueAsString(limit.path("examples")));
+    }
+
+    @Test
+    void forParametersShouldEmitExamplesOnNestedProperties() throws Exception {
+        JsonNode schema = schemaOf("""
+                - name: labels
+                  type: object
+                  description: "Labels."
+                  properties:
+                    team: { type: string, examples: [payments] }
+                """);
+
+        assertEquals(JSON.readTree("[\"payments\"]"), schema.path("properties").path("labels")
+                .path("properties").path("team").path("examples"));
+    }
+
+    @Test
+    void forParametersShouldOmitExamplesWhenNoneAreDeclared() throws Exception {
+        JsonNode schema = schemaOf("""
+                - name: severity
+                  type: string
+                  description: "Severity."
+                """);
+
+        assertFalse(schema.path("properties").path("severity").has("examples"));
+    }
+
+    @Test
     void forParametersShouldEmitArrayOfStrings() throws Exception {
         JsonNode schema = schemaOf("""
                 - name: tags
@@ -154,5 +257,56 @@ class McpToolInputSchemaTest {
 
         assertEquals(JSON.readTree("{\"type\":\"string\",\"enum\":[\"a\",\"b\"]}"),
                 schema.path("properties").path("tags").path("items"));
+    }
+
+    @Test
+    void forParametersShouldAdvertiseDefaultWithItsJsonType() throws Exception {
+        JsonNode properties = schemaOf("""
+                - name: period
+                  type: string
+                  description: "Period."
+                  required: false
+                  default: LAST_90DAYS
+                - name: size
+                  type: integer
+                  description: "Page size."
+                  required: false
+                  default: 200
+                - name: draft
+                  type: boolean
+                  description: "Draft."
+                  required: false
+                  default: true
+                - name: tags
+                  type: array
+                  description: "Tags."
+                  required: false
+                  items: { type: string }
+                  default: [a, b]
+                - name: filter
+                  type: object
+                  description: "Filter."
+                  required: false
+                  default: { status: open }
+                """).path("properties");
+
+        assertEquals(JSON.readTree("\"LAST_90DAYS\""), properties.path("period").path("default"));
+        assertEquals(JSON.readTree("200"), properties.path("size").path("default"));
+        assertEquals(JSON.readTree("true"), properties.path("draft").path("default"));
+        assertEquals(JSON.readTree("[\"a\",\"b\"]"), properties.path("tags").path("default"));
+        assertEquals(JSON.readTree("{\"status\":\"open\"}"),
+                properties.path("filter").path("default"));
+    }
+
+    @Test
+    void forParametersShouldNotAdvertiseDefaultWhenNoneIsDeclared() throws Exception {
+        JsonNode properties = schemaOf("""
+                - name: size
+                  type: integer
+                  description: "Page size."
+                  required: false
+                """).path("properties");
+
+        assertFalse(properties.path("size").has("default"), properties.toString());
     }
 }

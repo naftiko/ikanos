@@ -20,6 +20,8 @@ import java.net.URI;
 import java.util.ArrayList;
 import java.util.HashSet;
 import java.util.Iterator;
+import java.util.Locale;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -43,11 +45,20 @@ import io.ikanos.engine.consumes.ConsumedInvocation;
 import io.ikanos.engine.consumes.ConsumedOperationView;
 import io.ikanos.engine.consumes.ConsumedResult;
 import io.ikanos.engine.consumes.http.ConsumedAuthentication;
+import io.ikanos.engine.consumes.http.HttpClientAdapter;
+import io.ikanos.engine.consumes.http.IkanosHttpClientHelper;
+import io.ikanos.engine.consumes.oauth2.OAuth2TokenManager;
+import io.ikanos.engine.util.SecureUris;
+import io.ikanos.engine.util.InputDefaults;
+import io.ikanos.engine.util.CallerRoot;
+import io.ikanos.engine.util.Resolver;
 import io.ikanos.spec.InputParameterSpec;
+import io.ikanos.spec.consumes.http.ConsumedOAuth2AuthenticationSpec;
 import io.ikanos.spec.consumes.mcp.McpClientSpec;
 import io.ikanos.spec.consumes.mcp.McpClientToolSpec;
 import io.opentelemetry.api.trace.Span;
 import io.ikanos.spec.util.IkanosMappers;
+import io.ikanos.engine.exposes.mcp.model.McpResultType;
 import tools.jackson.core.JacksonException;
 
 /**
@@ -60,8 +71,9 @@ import tools.jackson.core.JacksonException;
  *   <li><b>Request</b> — {@code params.arguments} holds the tool's declared
  *       {@code inputParameters}, taken from the call parameters by argument name.</li>
  *   <li><b>Response</b> — {@code structuredContent} first; else exactly one text block, parsed as
- *       JSON when possible; anything else fails. {@code isError}, a JSON-RPC error, and a
- *       {@code resultType} other than {@code complete} fail the call.</li>
+ *       JSON when possible; anything else fails. {@code isError} and a JSON-RPC error fail the call. An upstream
+ *       task is waited on inside a journaled run, and an upstream's questions pass through
+ *       when the tool declares {@code mayElicit: true} ({@link UpstreamCall}).</li>
  *   <li><b>Discovery</b> — with {@code discovery: verify}, {@link #start()} lists upstream tools,
  *       fails on a missing tool, an undeclared upstream argument, or an unmet required argument,
  *       and caches each {@code outputSchema} for validation. Upstream schemas are untrusted: only
@@ -94,7 +106,18 @@ public class McpClientAdapter extends ClientAdapter {
     private final Map<String, Schema> outputSchemas = new ConcurrentHashMap<>();
 
     public McpClientAdapter(Capability capability, McpClientSpec spec) {
-        this(capability, spec, new Client(List.of(HTTP, HTTPS)));
+        this(capability, spec, newClient(spec));
+    }
+
+    /**
+     * The client of an adapter. It runs on {@link IkanosHttpClientHelper}, which honors
+     * {@link IkanosHttpClientHelper#NO_REDIRECTS}: a token request must not follow a redirect to
+     * another origin with its credentials (#260).
+     */
+    static Client newClient(McpClientSpec spec) {
+        IkanosHttpClientHelper.ensureRegistered();
+        return new Client(ConsumedAuthentication.clientContext(spec.getAuthentication()),
+                List.of(HTTP, HTTPS), HttpClientAdapter.HTTP_CLIENT_HELPER_CLASS_NAME);
     }
 
     /** Constructor with an injectable Restlet client, for tests. */
@@ -107,8 +130,49 @@ public class McpClientAdapter extends ClientAdapter {
         this.client = client;
         this.endpoint = resolveEndpoint(spec.getNamespace(), spec.getEndpoint(),
                 capability != null ? capability.getBindings() : null);
+        OAuth2TokenManager tokens =
+                spec.getAuthentication() instanceof ConsumedOAuth2AuthenticationSpec oauth2
+                        ? new OAuth2TokenManager(spec.getNamespace(), oauth2,
+                                capability != null ? capability.getBindings() : null,
+                                oauth2.getResource() != null ? oauth2.getResource()
+                                        : canonicalResource(endpoint),
+                                client)
+                        : null;
         this.transport = new McpStreamableHttpTransport(client, endpoint,
-                spec.getAuthentication());
+                spec.getAuthentication(), tokens);
+    }
+
+    /**
+     * The MCP server's canonical URI, sent as the RFC 8707 {@code resource} of every token
+     * request when {@code resource} is left out (#260): the endpoint with a lowercase scheme and
+     * host, no query, no fragment and no trailing slash, as the MCP authorization spec defines it
+     * (RFC 8707 §2: a resource indicator "SHOULD NOT include a query component").
+     *
+     * @param endpoint the resolved endpoint
+     * @return the canonical URI, or the endpoint unchanged when it does not parse
+     */
+    static String canonicalResource(String endpoint) {
+        URI uri;
+        try {
+            uri = URI.create(endpoint);
+        } catch (IllegalArgumentException e) {
+            return endpoint;
+        }
+        if (uri.getScheme() == null || uri.getHost() == null) {
+            return endpoint;
+        }
+        StringBuilder canonical = new StringBuilder()
+                .append(uri.getScheme().toLowerCase(Locale.ROOT)).append("://")
+                .append(uri.getHost().toLowerCase(Locale.ROOT));
+        if (uri.getPort() != -1) {
+            canonical.append(':').append(uri.getPort());
+        }
+        String path = uri.getRawPath() == null ? "" : uri.getRawPath();
+        while (path.endsWith("/")) {
+            path = path.substring(0, path.length() - 1);
+        }
+        canonical.append(path);
+        return canonical.toString();
     }
 
     /**
@@ -132,13 +196,7 @@ public class McpClientAdapter extends ClientAdapter {
     }
 
     private static boolean isHttpsOrLoopback(String uri) {
-        URI parsed = URI.create(uri);
-        if ("https".equalsIgnoreCase(parsed.getScheme())) {
-            return true;
-        }
-        String host = parsed.getHost();
-        return "localhost".equalsIgnoreCase(host) || "127.0.0.1".equals(host)
-                || "[::1]".equals(host);
+        return SecureUris.isHttpsOrLoopback(uri);
     }
 
     public McpClientSpec getMcpClientSpec() {
@@ -157,15 +215,33 @@ public class McpClientAdapter extends ClientAdapter {
         return outputSchemas.get(toolName);
     }
 
+    /**
+     * Only declared tools are callable ({@link #prepare(String, Map)}), so a {@code call:} to any
+     * other tool name is rejected when the capability loads (#827).
+     */
+    @Override
+    public boolean declaresOperation(String operationName) {
+        return getMcpClientSpec().getTools().containsKey(operationName);
+    }
+
     @Override
     public ConsumedInvocation prepare(String operationName, Map<String, Object> parameters) {
         McpClientToolSpec tool = getMcpClientSpec().getTools().get(operationName);
         if (tool == null) {
             return null;
         }
+        // The declared defaults when the calling step leaves an argument out (#979), applied
+        // before anything reads the parameters: the arguments and the credential templates see
+        // the same values
+        Map<String, Object> effective = InputDefaults.apply(tool.getInputParameters(), parameters);
         ObjectNode arguments = JSON.createObjectNode();
         for (InputParameterSpec param : tool.getInputParameters()) {
-            Object value = parameters != null ? parameters.get(param.getName()) : null;
+            Object value = effective != null ? effective.get(param.getName()) : null;
+            if (value instanceof CallerRoot) {
+                // The caller root is no call parameter: sent as an argument, it would hand every
+                // claim of the token upstream (#998)
+                value = null;
+            }
             if (value == null) {
                 if (param.isRequired()) {
                     throw new IllegalArgumentException("Missing required argument '"
@@ -177,24 +253,99 @@ public class McpClientAdapter extends ClientAdapter {
             arguments.set(param.getName(), JSON.valueToTree(value));
         }
         ConsumedOperationView view = ConsumedOperationView.of(tool, null, null);
-        Map<String, Object> templates = ConsumedAuthentication.withBindings(parameters,
+        Map<String, Object> templates = ConsumedAuthentication.withBindings(effective,
                 getCapability() != null ? getCapability().getBindings() : null);
         return new McpInvocation(this, operationName, arguments, view, templates);
+    }
+
+    /**
+     * The invocation parameters this upstream's credential templates use, such as a
+     * {@code {{token}}} taken from a step's input, sealed for this adapter
+     * ({@link SealedCredentials}): journaled with an upstream task, they let a cancel with no
+     * worker left authenticate. Bindings are left out, as they resolve again.
+     *
+     * @param templates the invocation's template parameters, merged with the bindings
+     * @return the sealed parameters, or {@code null} when the credentials use none
+     */
+    String sealCredentials(Map<String, Object> templates) {
+        Capability capability = getCapability();
+        if (capability == null || templates == null) {
+            return null;
+        }
+        Map<String, Object> bindings =
+                capability.getBindings() != null ? capability.getBindings() : Map.of();
+        Map<String, Object> used = new LinkedHashMap<>();
+        for (String template : ConsumedAuthentication
+                .credentials(getMcpClientSpec().getAuthentication(), "").values()) {
+            // Every name the template may read, inside a section too ({{#auth}}{{token}}{{/auth}}).
+            for (String name : Resolver.referencedNames(template)) {
+                if (!bindings.containsKey(name) && templates.get(name) != null) {
+                    used.put(name, templates.get(name));
+                    if (templates.get(name) instanceof CallerRoot) {
+                        // Opened, it is a plain map: say it was the caller root (#998)
+                        used.put(SEALED_CALLER_ROOT, Boolean.TRUE);
+                    }
+                }
+            }
+        }
+        return used.isEmpty() ? null
+                : SealedCredentials.seal(capability.getSealingKey(), getNamespace(), used);
+    }
+
+    /**
+     * Key of the sealed parameters that says the {@link Resolver#CALLER_ROOT} entry was the
+     * engine's {@link CallerRoot}. It is no template name, so no template reads it, and only the
+     * engine seals it: the sealed parameters are authenticated under the capability's key.
+     */
+    static final String SEALED_CALLER_ROOT = "@callerRoot";
+
+    /**
+     * Opens what {@link #sealCredentials} sealed, with the caller root a {@link CallerRoot} again,
+     * so a credential that reads {@code {{auth.claims...}}} authenticates the cancel as it did the
+     * call (#998). Only the sealed mark makes it one: an input named {@code auth} stays a map.
+     */
+    @SuppressWarnings("unchecked")
+    private Map<String, Object> openCredentials(Capability capability, String credentials) {
+        Map<String, Object> parameters =
+                SealedCredentials.open(capability.getSealingKey(), getNamespace(), credentials);
+        // Only a map read from the payload holds the mark; one that failed to open is Map.of()
+        if (parameters != null && parameters.containsKey(SEALED_CALLER_ROOT)
+                && Boolean.TRUE.equals(parameters.remove(SEALED_CALLER_ROOT))
+                && parameters.get(Resolver.CALLER_ROOT) instanceof Map<?, ?> root) {
+            parameters.put(Resolver.CALLER_ROOT, new CallerRoot((Map<String, Object>) root));
+        }
+        return parameters;
+    }
+
+    /**
+     * Cancels a task of this upstream, best effort: it may have ended, or be unreachable, and
+     * either way nothing more can be done.
+     *
+     * @param credentials the invocation parameters its credentials use, as
+     *        {@link #sealCredentials} sealed them, or {@code null}: the bindings alone then
+     */
+    void cancelTask(String taskId, String credentials) {
+        Capability capability = getCapability();
+        Map<String, Object> parameters = credentials == null || capability == null ? null
+                : openCredentials(capability, credentials);
+        Map<String, Object> templates = ConsumedAuthentication.withBindings(parameters,
+                capability != null ? capability.getBindings() : null);
+        ObjectNode params = JSON.createObjectNode();
+        params.put("taskId", taskId);
+        try {
+            transport.call("tasks/cancel", taskId, params, templates);
+        } catch (RuntimeException e) {
+            // Ended or unreachable: nothing more to do.
+        }
     }
 
     /** Execute {@code tools/call} and select the response body. Called inside the client span. */
     ConsumedResult callTool(String toolName, ObjectNode arguments, ConsumedOperationView view,
             Map<String, Object> templates) {
-        ObjectNode params = JSON.createObjectNode();
-        params.put("name", toolName);
-        params.set("arguments", arguments);
-        JsonNode result = transport.call("tools/call", toolName, params, templates);
-
-        String resultType = result.path("resultType").asString("complete");
-        if (!"complete".equals(resultType)) {
-            throw new McpClientException("Upstream MCP tool " + getNamespace() + "." + toolName
-                    + " requested '" + resultType + "'; not supported in v1");
-        }
+        McpClientToolSpec tool = getMcpClientSpec().getTools().get(toolName);
+        // A task or a question from the upstream is handled there; what comes back is complete.
+        JsonNode result = new UpstreamCall(this, transport, toolName, arguments, templates,
+                tool != null && tool.mayElicit()).run();
         if (result.path("isError").asBoolean(false)) {
             throw new McpClientException("Upstream MCP tool " + getNamespace() + "." + toolName
                     + " reported an error: " + firstText(result));

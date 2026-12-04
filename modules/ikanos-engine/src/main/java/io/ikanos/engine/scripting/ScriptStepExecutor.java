@@ -100,7 +100,10 @@ public class ScriptStepExecutor {
     private static final boolean SCRIPTING_PERMITTED =
             !"false".equalsIgnoreCase(System.getenv("IKANOS_SCRIPTING"));
 
-    private final ObjectMapper mapper = IkanosMappers.json();
+    /** Shared by the instances and by {@link #putStepOutputs}: a mapper is costly to build. */
+    private static final ObjectMapper MAPPER = IkanosMappers.json();
+
+    private final ObjectMapper mapper = MAPPER;
     private final java.util.concurrent.atomic.AtomicReference<ScriptingManagementSpec> scriptingSpec =
             new java.util.concurrent.atomic.AtomicReference<>();
 
@@ -496,29 +499,50 @@ public class ScriptStepExecutor {
             bindings.putAll(runtimeParameters);
         }
 
-        // Add step outputs (converted to plain Java objects)
-        if (stepContext != null) {
-            for (Map.Entry<String, JsonNode> entry : stepContext.getAllStepOutputs().entrySet()) {
-                bindings.put(entry.getKey(), mapper.convertValue(entry.getValue(), Object.class));
-            }
-        }
-
-        // Apply 'with' overrides (Mustache-resolved; a whole-value placeholder keeps its type).
-        // An absent value is still bound as rendered text, so a script can read every key.
-        if (with != null) {
-            for (Map.Entry<String, Object> entry : with.entrySet()) {
-                Object rawValue = entry.getValue();
-                if (rawValue instanceof String rawStringValue) {
-                    Object resolved = Resolver.resolveValue(rawStringValue, bindings);
-                    bindings.put(entry.getKey(), resolved != null ? resolved
-                            : Resolver.resolveMustacheTemplate(rawStringValue, bindings));
-                } else {
-                    bindings.put(entry.getKey(), rawValue);
-                }
-            }
-        }
-
+        putStepOutputs(bindings, stepContext);
+        applyWith(with, bindings);
         return bindings;
+    }
+
+    /**
+     * Binds the output of every earlier step, lookups included, by step name, converted to plain
+     * Java objects.
+     *
+     * @param bindings    the values to write into
+     * @param stepContext the execution context holding the step outputs; may be null (no-op)
+     */
+    public static void putStepOutputs(Map<String, Object> bindings,
+            StepExecutionContext stepContext) {
+        if (stepContext == null) {
+            return;
+        }
+        for (Map.Entry<String, JsonNode> entry : stepContext.getAllStepOutputs().entrySet()) {
+            bindings.put(entry.getKey(), MAPPER.convertValue(entry.getValue(), Object.class));
+        }
+    }
+
+    /**
+     * Applies a script step's {@code with} values over {@code bindings}: Mustache-resolved
+     * against {@code bindings}, a whole-value placeholder keeping its type. An absent value is
+     * still bound as rendered text, so a script can read every key.
+     *
+     * @param with     the step's {@code with} block; may be null (no-op)
+     * @param bindings the values to resolve against and to write into
+     */
+    public static void applyWith(Map<String, Object> with, Map<String, Object> bindings) {
+        if (with == null) {
+            return;
+        }
+        for (Map.Entry<String, Object> entry : with.entrySet()) {
+            Object rawValue = entry.getValue();
+            if (rawValue instanceof String rawStringValue) {
+                Object resolved = Resolver.resolveValue(rawStringValue, bindings);
+                bindings.put(entry.getKey(), resolved != null ? resolved
+                        : Resolver.resolveMustacheTemplate(rawStringValue, bindings));
+            } else {
+                bindings.put(entry.getKey(), rawValue);
+            }
+        }
     }
 
     private String readScript(String locationUri, String relativePath, String stepName) {

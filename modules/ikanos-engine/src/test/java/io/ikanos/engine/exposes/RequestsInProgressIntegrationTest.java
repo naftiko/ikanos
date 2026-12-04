@@ -44,6 +44,7 @@ import io.ikanos.Capability;
 import io.ikanos.spec.IkanosSpec;
 import io.ikanos.spec.util.IkanosMappers;
 import io.ikanos.spec.util.VersionHelper;
+import io.ikanos.utils.TestUtils;
 
 /**
  * A capability past its {@code maxRequestsInProgress} refuses the excess with a 503, keeps
@@ -65,9 +66,10 @@ class RequestsInProgressIntegrationTest {
 
     @BeforeEach
     void startCapability() throws Exception {
-        int upstreamPort = freePort();
-        restPort = freePort();
-        controlPort = freePort();
+        int[] ports = TestUtils.freePorts(3);
+        int upstreamPort = ports[0];
+        restPort = ports[1];
+        controlPort = ports[2];
         upstream = slowUpstream(upstreamPort);
         upstream.start();
         capability = capabilityFromYaml(yaml(upstreamPort, restPort, controlPort, "maxRequestsInProgress: 2"));
@@ -133,7 +135,8 @@ class RequestsInProgressIntegrationTest {
 
     @Test
     void adapterShouldDefaultTo16RequestsPerCpu() throws Exception {
-        Capability unset = capabilityFromYaml(yaml(freePort(), freePort(), freePort(), ""));
+        int[] ports = TestUtils.freePorts(3);
+        Capability unset = capabilityFromYaml(yaml(ports[0], ports[1], ports[2], ""));
 
         assertEquals(ServerAdapter.DEFAULT_REQUESTS_IN_PROGRESS_PER_CPU
                 * Runtime.getRuntime().availableProcessors(),
@@ -141,19 +144,20 @@ class RequestsInProgressIntegrationTest {
     }
 
     @Test
-    void adapterShouldGetEnoughJettyThreadsForALimitAbove200() throws Exception {
-        Capability large = capabilityFromYaml(yaml(freePort(), freePort(), freePort(),
+    void adapterShouldNotCapItsCallsWithAThreadPool() throws Exception {
+        int[] ports = TestUtils.freePorts(3);
+        Capability large = capabilityFromYaml(yaml(ports[0], ports[1], ports[2],
                 "maxRequestsInProgress: 300"));
-        Capability small = capabilityFromYaml(yaml(freePort(), freePort(), freePort(),
-                "maxRequestsInProgress: 4"));
+        org.restlet.Server server = large.getServerAdapters().get(0).getServer();
 
-        assertEquals("350", maxThreads(large.getServerAdapters().get(0).getServer()));
-        assertEquals(null, maxThreads(small.getServerAdapters().get(0).getServer()),
-                "below Restlet's default of 200 threads, it is left as it is");
+        assertEquals(null, maxThreads(server),
+                "#920: calls run on virtual threads, no pool to size above the limit");
+        assertEquals(null, server.getContext().getParameters().getFirstValue("threadPool.virtual"),
+                "the Netty connector's default, virtual threads, is kept");
     }
 
     @Test
-    void sharedListenerShouldGetEnoughJettyThreadsForAllItsAdapters() throws Exception {
+    void sharedListenerShouldNotCapItsCallsWithAThreadPool() throws Exception {
         int port = freePort();
         Capability shared = capabilityFromYaml("""
                 ikanos: "%s"
@@ -192,17 +196,18 @@ class RequestsInProgressIntegrationTest {
                   consumes: []
                 """.formatted(IKANOS, port, port));
 
-        assertEquals("300",
+        assertEquals(null,
                 maxThreads(shared.getServerHost().getSharedListeners().get(0).server()));
     }
 
     @Test
     void requestsRefusedByAuthenticationShouldNotTakeASlot() throws Exception {
-        int upstreamPort = freePort();
-        int port = freePort();
+        int[] ports = TestUtils.freePorts(3);
+        int upstreamPort = ports[0];
+        int port = ports[1];
         Component secured = slowUpstream(upstreamPort);
         secured.start();
-        Capability withKey = capabilityFromYaml(yaml(upstreamPort, port, freePort(), """
+        Capability withKey = capabilityFromYaml(yaml(upstreamPort, port, ports[2], """
                 maxRequestsInProgress: 1
                       authentication:
                         type: apikey
@@ -259,6 +264,38 @@ class RequestsInProgressIntegrationTest {
                 """.formatted(IKANOS, freePort()));
 
         assertEquals(3, mcp.getServerAdapters().get(0).getRequestsInProgressLimit());
+    }
+
+    @Test
+    void sideLimitShouldCarryItsOwnAdapterTypeInMetrics() throws Exception {
+        Capability mcp = capabilityFromYaml("""
+                ikanos: "%s"
+                info:
+                  version: "1.0.0"
+                  publisher: "io.example"
+                capability:
+                  exposes:
+                    - type: mcp
+                      address: "localhost"
+                      port: %d
+                      namespace: demo
+                      description: "Demo"
+                      card: {}
+                      tools:
+                        hello:
+                          description: "Say hello"
+                          outputParameters:
+                            - type: string
+                              value: "hi"
+                  consumes: []
+                """.formatted(IKANOS, freePort()));
+
+        Restlet side = mcp.getServerAdapters().get(0)
+                .limitSideRequestsInProgress(1, "server-card", new Restlet() {});
+
+        RequestsInProgressFilter filter = assertInstanceOf(RequestsInProgressFilter.class, side);
+        assertEquals("mcp/server-card", filter.getAdapterType(),
+                "card requests must not count as load on the MCP endpoint");
     }
 
     private HttpRequest keyed(int port, String key) {

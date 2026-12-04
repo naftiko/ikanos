@@ -83,6 +83,21 @@ public class Converter {
     private static final Logger logger = LoggerFactory.getLogger(Converter.class);
 
     /**
+     * Shared by every conversion and JSONPath read: a mapper is costly to build, with a cold
+     * serializer cache, and a Jackson 3 mapper cannot change once built (#919).
+     */
+    private static final ObjectMapper MAPPER = IkanosMappers.json();
+
+    /**
+     * The JSONPath configuration every read uses, built once from {@link #MAPPER}: it is
+     * thread-safe, and building one per field read was most of the CPU and garbage of reshaping a
+     * large answer (#919).
+     */
+    private static final Configuration JSON_PATH = Configuration.builder()
+            .jsonProvider(new Jackson3JsonNodeJsonProvider(MAPPER))
+            .mappingProvider(new Jackson3MappingProvider(MAPPER)).build();
+
+    /**
      * Upper bound on a single {@code colspan}/{@code rowspan}, so that an oversized attribute cannot
      * make the grid allocate a large number of cells before it is clamped to the header count.
      */
@@ -183,7 +198,7 @@ public class Converter {
             case PSV -> Converter.convertDelimitedToJson(body, '|');
             case HTML -> Converter.convertHtmlToJson(body, schema);
             case MARKDOWN -> Converter.convertMarkdownToJson(body, schema);
-            case JSON -> IkanosMappers.json().readTree(body);
+            case JSON -> MAPPER.readTree(body);
             case PROTOBUF, AVRO -> throw new IOException(fmt.display
                     + " format cannot be converted from a text string; "
                     + "use the Representation-based overload instead");
@@ -251,7 +266,7 @@ public class Converter {
         MappingIterator<JsonNode> it =
                 csvMapper.readerFor(JsonNode.class).with(schema).readValues(reader);
 
-        ObjectMapper mapper = IkanosMappers.json();
+        ObjectMapper mapper = MAPPER;
         ArrayNode arr = mapper.createArrayNode();
 
         while (it.hasNext()) {
@@ -284,7 +299,7 @@ public class Converter {
      */
     public static JsonNode convertHtmlToJson(Reader htmlReader, String cssSelector)
             throws IOException {
-        ObjectMapper mapper = IkanosMappers.json();
+        ObjectMapper mapper = MAPPER;
         ObjectNode result = mapper.createObjectNode();
         ArrayNode tables = mapper.createArrayNode();
 
@@ -329,7 +344,7 @@ public class Converter {
      */
     public static JsonNode convertMarkdownToJson(Reader markdownReader, String sectionFilter)
             throws IOException {
-        ObjectMapper mapper = IkanosMappers.json();
+        ObjectMapper mapper = MAPPER;
         ObjectNode result = mapper.createObjectNode();
 
         String markdown = readFully(markdownReader).replace("\r\n", "\n");
@@ -479,7 +494,7 @@ public class Converter {
 
             String s = node.asString();
             if (s.codePointCount(0, s.length()) > max) {
-                return IkanosMappers.json().getNodeFactory()
+                return MAPPER.getNodeFactory()
                         .stringNode(s.substring(0, s.offsetByCodePoints(0, max)));
             }
         }
@@ -521,11 +536,7 @@ public class Converter {
         }
 
         try {
-            ObjectMapper mapper = IkanosMappers.json();
-            Configuration config =
-                    Configuration.builder().jsonProvider(new Jackson3JsonNodeJsonProvider(mapper))
-                            .mappingProvider(new Jackson3MappingProvider(mapper)).build();
-            return JsonPath.using(config).parse(root).read(m, JsonNode.class);
+            return JsonPath.using(JSON_PATH).parse(root).read(m, JsonNode.class);
         } catch (PathNotFoundException pnfe) {
             return MissingNode.getInstance();
         } catch (Exception e) {
@@ -536,11 +547,7 @@ public class Converter {
 
                 if (!fixedMapping.equals(m)) {
                     try {
-                        ObjectMapper mapper = IkanosMappers.json();
-                        Configuration config = Configuration.builder()
-                                .jsonProvider(new Jackson3JsonNodeJsonProvider(mapper))
-                                .mappingProvider(new Jackson3MappingProvider(mapper)).build();
-                        return JsonPath.using(config).parse(root).read(fixedMapping,
+                        return JsonPath.using(JSON_PATH).parse(root).read(fixedMapping,
                                 JsonNode.class);
                     } catch (Exception e2) {
                         logger.debug("JSONPath bracket-notation retry also failed for path '{}': {}", fixedMapping, e2.getMessage(), e2);

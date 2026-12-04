@@ -19,8 +19,8 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.atomic.AtomicReference;
-import java.util.regex.Matcher;
-import java.util.regex.Pattern;
+
+import com.samskivert.mustache.Mustache;
 
 import io.ikanos.Capability;
 import io.ikanos.engine.Adapter;
@@ -44,9 +44,6 @@ public abstract class ClientAdapter extends Adapter {
     private final AtomicReference<Capability> capability = new AtomicReference<>();
 
     private final AtomicReference<ClientSpec> spec = new AtomicReference<>();
-
-    private static final Pattern PLACEHOLDER =
-            Pattern.compile("\\{\\{\\{?\\s*([^{}#^/!&>=]+?)\\s*\\}?\\}\\}");
 
     public ClientAdapter(Capability capability, ClientSpec spec) {
         this.capability.set(capability);
@@ -74,21 +71,7 @@ public abstract class ClientAdapter extends Adapter {
         if (uri == null || !uri.contains("{{")) {
             return uri;
         }
-        Map<String, Object> scope = bindings != null ? bindings : Map.of();
-        String resolved = Resolver.resolveMustacheTemplate(uri, scope);
-        List<String> missing = new ArrayList<>();
-        Matcher placeholder = PLACEHOLDER.matcher(uri);
-        while (placeholder.find()) {
-            String name = placeholder.group(1).trim();
-            if (!scope.containsKey(name) && !missing.contains(name)) {
-                missing.add(name);
-            }
-        }
-        if (!missing.isEmpty() || resolved.contains("{{")) {
-            throw new IllegalArgumentException("consumes '" + namespace + "' " + field
-                    + " references unbound variables " + missing
-                    + ". Declare them in a binds entry.");
-        }
+        String resolved = resolveFromBindings(namespace, field, uri, bindings);
         try {
             URI parsed = new URI(resolved);
             String scheme = parsed.getScheme();
@@ -103,6 +86,135 @@ public abstract class ClientAdapter extends Adapter {
                     + " does not resolve to a valid URI");
         }
         return resolved;
+    }
+
+    /**
+     * Resolve a consumed connection value (a URI, a JDBC URL, a database user or password)
+     * against the capability bindings, once, when the adapter is built. Call parameters are never
+     * used, so a caller cannot choose the upstream or its credentials. A value without
+     * placeholders is returned unchanged.
+     *
+     * @param namespace the consumes namespace, for error messages
+     * @param field the field name, for error messages
+     * @param value the value as written, may be null
+     * @param bindings the capability bindings, may be null
+     * @return the resolved value
+     * @throws IllegalArgumentException when the template is malformed, a placeholder is not
+     *     bound or names a whole bind namespace. The resolved value is not
+     *     echoed, as it may come from a secret store.
+     */
+    protected static String resolveFromBindings(String namespace, String field, String value,
+            Map<String, Object> bindings) {
+        if (value == null || !value.contains("{{")) {
+            return value;
+        }
+        // Parsed as rendering parses it, so a section ({{#PORT}}:{{PORT}}{{/PORT}}) or an
+        // unescaped tag ({{&HOST}}) is accepted. The resolved value is never searched: a bound
+        // secret may itself contain "{{".
+        String error = Resolver.templateError(value);
+        if (error == null && hasUnclosedTag(value)) {
+            error = "unclosed tag";
+        }
+        if (error != null) {
+            throw new IllegalArgumentException("consumes '" + namespace + "' " + field
+                    + " is not a valid template: " + error);
+        }
+        Map<String, Object> scope = bindings != null ? bindings : Map.of();
+        // Looked up as Mustache does, so {{secrets.PORT}} is found under its namespace (#942).
+        // A variable inside a section is optional, as when it renders.
+        List<String> missing = Resolver.unresolvedVariables(value, scope);
+        if (!missing.isEmpty()) {
+            throw new IllegalArgumentException("consumes '" + namespace + "' " + field
+                    + " references unbound variables " + missing
+                    + ". Declare them in a binds entry.");
+        }
+        // A whole bind namespace would render every value it holds, as in {{secrets}} (#1064),
+        // and so would a section opened on one, as in {{#secrets}}{{.}}{{/secrets}}
+        List<String> namespaces = new ArrayList<>(Resolver.namespaceVariables(value, scope));
+        for (String section : namespaceSections(value, scope)) {
+            if (!namespaces.contains(section)) {
+                namespaces.add(section);
+            }
+        }
+        if (!namespaces.isEmpty()) {
+            throw new IllegalArgumentException("consumes '" + namespace + "' " + field + " "
+                    + Resolver.describeNamespaceVariables(namespaces));
+        }
+        return Resolver.resolveMustacheTemplate(value, scope);
+    }
+
+    /**
+     * The sections, nested ones included, opened on a whole bind namespace: inside one,
+     * {@code {{.}}} renders every value the namespace holds. An inverted section renders nothing
+     * of its value, so it is not listed.
+     */
+    private static List<String> namespaceSections(String template, Map<String, Object> scope) {
+        List<String> found = new ArrayList<>();
+        Resolver.compileTemplate(template).visit(new Mustache.Visitor() {
+            @Override
+            public void visitText(String text) {
+                // literal text opens no section
+            }
+
+            @Override
+            public void visitVariable(String name) {
+                // a variable, checked by namespaceVariables
+            }
+
+            @Override
+            public boolean visitInclude(String name) {
+                return false;
+            }
+
+            @Override
+            public boolean visitSection(String name) {
+                if (Resolver.lookupVariable(name, scope) instanceof Map && !found.contains(name)) {
+                    found.add(name);
+                }
+                return true;
+            }
+
+            @Override
+            public boolean visitInvertedSection(String name) {
+                return true;
+            }
+        });
+        return found;
+    }
+
+    /**
+     * JMustache keeps an unclosed tag, such as {@code {{DB_PASSWORD}, as literal text, so it
+     * compiles. A "{{" left in the template's text, sections included, is such a tag.
+     */
+    private static boolean hasUnclosedTag(String template) {
+        boolean[] found = new boolean[1];
+        Resolver.compileTemplate(template).visit(new Mustache.Visitor() {
+            @Override
+            public void visitText(String text) {
+                found[0] |= text.contains("{{");
+            }
+
+            @Override
+            public void visitVariable(String name) {
+                // a closed tag
+            }
+
+            @Override
+            public boolean visitInclude(String name) {
+                return false;
+            }
+
+            @Override
+            public boolean visitSection(String name) {
+                return true;
+            }
+
+            @Override
+            public boolean visitInvertedSection(String name) {
+                return true;
+            }
+        });
+        return found[0];
     }
 
     public Capability getCapability() {
@@ -153,6 +265,18 @@ public abstract class ClientAdapter extends Adapter {
      */
     public boolean declaresOperation(String operationName) {
         return true;
+    }
+
+    /**
+     * Whether calling an operation may write upstream, so that an exposed entry advertised as
+     * read-only must not reach it. {@code false} by default: only adapters that know which
+     * operations write (SQL, and the contract-described adapters) answer {@code true}.
+     *
+     * @param operationName the operation's call name
+     * @return whether the operation writes
+     */
+    public boolean isWriteOperation(String operationName) {
+        return false;
     }
 
 }

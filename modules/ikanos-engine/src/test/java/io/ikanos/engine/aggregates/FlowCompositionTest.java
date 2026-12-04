@@ -34,6 +34,17 @@ import tools.jackson.databind.ObjectMapper;
 import io.ikanos.Capability;
 import io.ikanos.engine.consumes.fake.FakeClientAdapter;
 import io.ikanos.engine.exposes.mcp.McpServerAdapter;
+import org.restlet.Request;
+import org.restlet.Response;
+import org.restlet.data.Method;
+import io.ikanos.engine.exposes.mcp.handler.ToolsCallHandler;
+import io.ikanos.engine.exposes.mcp.model.HandlerFailureResult;
+import io.ikanos.engine.exposes.mcp.model.HandlerResult;
+import io.ikanos.engine.exposes.mcp.model.HandlerSuccessResult;
+import io.ikanos.engine.exposes.mcp.model.JsonRpcError;
+import io.ikanos.engine.exposes.rest.ResourceRestlet;
+import io.ikanos.engine.exposes.rest.RestServerAdapter;
+import io.ikanos.spec.exposes.rest.RestServerSpec;
 import io.ikanos.engine.util.OperationStepExecutor;
 import io.ikanos.spec.IkanosSpec;
 import io.ikanos.spec.util.VersionHelper;
@@ -55,6 +66,7 @@ class FlowCompositionTest {
     @BeforeEach
     void setUp() {
         FakeClientAdapter.CALLS.clear();
+        FakeClientAdapter.ILLEGAL_ARGUMENT_ON_INVOKE.clear();
     }
 
     private static Capability capability(String capabilityBody) throws Exception {
@@ -409,6 +421,38 @@ class FlowCompositionTest {
     }
 
     @Test
+    void exposedToolStepCallingAFlowShouldRunTheFlow() throws Exception {
+        // #828: only the tool's own call: may not name a flow. A call step may, as on an MCP
+        // resource, which has no ref; the lint checks the tool's hints against the flow instead.
+        String exposes = MCP_EXPOSES.replace("ref: payments.checkout", """
+                steps:
+                            pay:
+                              type: call
+                              call: payments.checkout
+                              with:
+                                amount: shop-mcp.amount
+                          inputParameters:
+                            amount:
+                              type: number
+                              description: Amount
+                          mappings:
+                            - target: payment-id
+                              value: $.pay.payment-id
+                          outputParameters:
+                            payment-id:
+                              type: string""");
+        Capability capability = capability(cannedConsumes(200) + shimAggregates() + exposes);
+        McpServerAdapter mcp = (McpServerAdapter) capability.getServerAdapters().get(0);
+
+        McpSchema.CallToolResult result =
+                mcp.getToolHandler().handleToolCall("checkout", Map.of("amount", 9));
+
+        assertFalse(Boolean.TRUE.equals(result.isError()), String.valueOf(result));
+        assertEquals(1, FakeClientAdapter.CALLS.size(), "the flow reached the upstream once");
+        assertEquals(9, FakeClientAdapter.CALLS.get(0).get("amount"));
+    }
+
+    @Test
     void exposedToolDeclaringCallNextToRefShouldFailAtLoad() {
         String exposes = MCP_EXPOSES.replace("ref: payments.checkout",
                 "ref: payments.checkout\n          call: canned.echo");
@@ -607,5 +651,212 @@ class FlowCompositionTest {
                 () -> executor.findClientRequestFor("stripe", "refund", Map.of()));
 
         assertEquals("Aggregate namespace 'stripe' has no flow 'refund'", error.getMessage());
+    }
+
+    /**
+     * An MCP tool with a required argument, a flow calling it without that argument, a flow
+     * calling that flow from a step, and an MCP tool exposing each flow (#829).
+     */
+    private static String missingArgumentCapability() {
+        return """
+                  consumes:
+                    - type: mcp
+                      namespace: fs
+                      description: File server
+                      endpoint: https://files.example.com/mcp
+                      discovery: "off"
+                      tools:
+                        files.read:
+                          description: Read a file
+                          inputParameters:
+                            path:
+                              type: string
+                              required: true
+                              description: File path
+                    - type: fake
+                      namespace: canned
+                      operations:
+                        refuse:
+                          outputParameters: []
+                      responses:
+                        refuse: '{"ok":true}'
+                  aggregates:
+                    - namespace: files
+                      flows:
+                        read:
+                          description: Calls the tool without its required argument
+                          call: fs.files.read
+                    - namespace: plain
+                      flows:
+                        refuse:
+                          description: Calls an operation whose client refuses after preparing
+                          steps:
+                            refuse:
+                              type: call
+                              call: canned.refuse
+                    - namespace: alias
+                      flows:
+                        read:
+                          description: Calls the inner flow with a flow-level call
+                          call: files.read
+                    - namespace: reports
+                      flows:
+                        daily:
+                          description: Calls the inner flow from a step
+                          steps:
+                            read:
+                              type: call
+                              call: files.read
+                  exposes:
+                    - type: mcp
+                      address: localhost
+                      port: 0
+                      namespace: reports-mcp
+                      tools:
+                        daily:
+                          description: Calls the inner flow from a step
+                          ref: reports.daily
+                        read:
+                          description: Calls the tool without its required argument
+                          ref: files.read
+                        refuse:
+                          description: Calls an operation whose client refuses after preparing
+                          ref: plain.refuse
+                    - type: rest
+                      address: localhost
+                      port: 0
+                      namespace: reports-rest
+                      resources:
+                        daily:
+                          path: /daily
+                          description: Calls the inner flow from a step
+                          operations:
+                            get-daily:
+                              method: GET
+                              ref: reports.daily
+                        read:
+                          path: /read
+                          description: Calls the tool without its required argument
+                          operations:
+                            get-read:
+                              method: GET
+                              ref: files.read
+                        refuse:
+                          path: /refuse
+                          description: Calls an operation whose client refuses after preparing
+                          operations:
+                            get-refuse:
+                              method: GET
+                              ref: plain.refuse
+                """;
+    }
+
+    /** A GET through the REST adapter's restlet for {@code path}, as a client's request. */
+    private static Response restGet(Capability capability, String path) {
+        RestServerAdapter adapter = (RestServerAdapter) capability.getServerAdapters().get(1);
+        RestServerSpec spec = (RestServerSpec) adapter.getSpec();
+        ResourceRestlet restlet = new ResourceRestlet(capability, spec, spec.getResources().values()
+                .stream().filter(resource -> path.equals(resource.getPath())).findFirst().orElseThrow());
+        Request request = new Request(Method.GET, "http://localhost" + path);
+        Response response = new Response(request);
+        restlet.handle(request, response);
+        return response;
+    }
+
+    @Test
+    void missingArgumentInsideACalledFlowShouldStayABadRequest() throws Exception {
+        Capability capability = capability(missingArgumentCapability());
+
+        IllegalArgumentException direct = assertThrows(IllegalArgumentException.class,
+                () -> capability.lookupFlow("files.read").execute(Map.of()));
+        IllegalArgumentException nested = assertThrows(IllegalArgumentException.class,
+                () -> capability.lookupFlow("reports.daily").execute(Map.of()));
+
+        IllegalArgumentException aliased = assertThrows(IllegalArgumentException.class,
+                () -> capability.lookupFlow("alias.read").execute(Map.of()));
+
+        assertTrue(aliased.getMessage().contains("Missing required argument 'path'"),
+                aliased.getMessage());
+        assertTrue(direct.getMessage().contains("Missing required argument 'path'"),
+                direct.getMessage());
+        assertTrue(nested.getMessage().contains("Missing required argument 'path'"),
+                nested.getMessage());
+    }
+
+    @Test
+    void missingArgumentInsideACalledFlowShouldBeA400OverRest() throws Exception {
+        Capability capability = capability(missingArgumentCapability());
+
+        assertEquals(400, restGet(capability, "/read").getStatus().getCode());
+        assertEquals(400, restGet(capability, "/daily").getStatus().getCode());
+    }
+
+    /**
+     * The MCP tools specification counts an input validation error as a tool execution error: a
+     * tool result with {@code isError: true} that carries the message, so the model can correct
+     * itself, never a JSON-RPC error. The same whether the tool or a flow it calls raised it.
+     */
+    @Test
+    void missingArgumentInsideACalledFlowShouldBeAToolErrorOverMcp() throws Exception {
+        Capability capability = capability(missingArgumentCapability());
+        McpServerAdapter mcp = (McpServerAdapter) capability.getServerAdapters().get(0);
+
+        for (String tool : List.of("read", "daily")) {
+            JsonNode result = ToolsCallHandler.callTool(mcp, tool, Map.of());
+
+            assertTrue(result.path("isError").asBoolean(), tool + ": " + result);
+            String text = result.path("content").get(0).path("text").asString();
+            assertTrue(text.startsWith("Invalid arguments for " + tool + ": "), text);
+            assertTrue(text.contains("Missing required argument 'path'"), text);
+        }
+    }
+
+    /**
+     * Through {@code tools/call} itself: a bad argument is a tool result, while an unknown tool
+     * stays a JSON-RPC invalid params error, as the specification keeps it for protocol errors.
+     */
+    @Test
+    void toolsCallShouldAnswerABadArgumentAsAToolResultAndAnUnknownToolAsAnError()
+            throws Exception {
+        Capability capability = capability(missingArgumentCapability());
+        McpServerAdapter mcp = (McpServerAdapter) capability.getServerAdapters().get(0);
+        ToolsCallHandler handler = new ToolsCallHandler(mcp, List.of(), List.of(), List.of());
+
+        HandlerResult nested = handler.handle(JSON.readTree("""
+                {"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"daily","arguments":{}}}
+                """));
+        HandlerResult unknown = handler.handle(JSON.readTree("""
+                {"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"nope","arguments":{}}}
+                """));
+
+        JsonNode result = assertInstanceOf(HandlerSuccessResult.class, nested).result();
+        assertTrue(result.path("isError").asBoolean(), result.toString());
+        assertTrue(result.path("content").get(0).path("text").asString()
+                .contains("Missing required argument 'path'"), result.toString());
+        assertEquals(JsonRpcError.INVALID_PARAMS,
+                assertInstanceOf(HandlerFailureResult.class, unknown).rpcError());
+    }
+
+    /**
+     * A consumed operation was prepared before invoke(): an IllegalArgumentException its client
+     * raises then is not the caller's input, and stays a server error.
+     */
+    @Test
+    void illegalArgumentFromAConsumedOperationShouldStayAServerError() throws Exception {
+        Capability capability = capability(missingArgumentCapability());
+        McpServerAdapter mcp = (McpServerAdapter) capability.getServerAdapters().get(0);
+        FakeClientAdapter.ILLEGAL_ARGUMENT_ON_INVOKE.add("refuse");
+
+        IllegalStateException error = assertThrows(IllegalStateException.class,
+                () -> capability.lookupFlow("plain.refuse").execute(Map.of()));
+        JsonNode result = ToolsCallHandler.callTool(mcp, "refuse", Map.of());
+
+        assertInstanceOf(IllegalArgumentException.class, error.getCause());
+        assertEquals(500, restGet(capability, "/refuse").getStatus().getCode());
+        assertTrue(result.path("isError").asBoolean(), result.toString());
+        String text = result.path("content").get(0).path("text").asString();
+        assertFalse(text.startsWith("Invalid arguments"), text);
+        assertTrue(text.contains("(reference: "), "a generic error with a reference: " + text);
+        assertFalse(text.contains("refused the call"), "a server error keeps its detail in the log");
     }
 }

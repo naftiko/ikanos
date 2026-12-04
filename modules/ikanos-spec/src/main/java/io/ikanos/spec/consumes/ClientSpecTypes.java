@@ -20,12 +20,16 @@ import java.util.ServiceLoader;
 import java.util.Set;
 import io.ikanos.spec.consumes.http.HttpClientSpec;
 import io.ikanos.spec.consumes.mcp.McpClientSpec;
+import io.ikanos.spec.consumes.graphql.GraphqlClientSpec;
+import io.ikanos.spec.consumes.grpc.GrpcClientSpec;
+import io.ikanos.spec.consumes.smithy.SmithyClientSpec;
+import io.ikanos.spec.consumes.sql.SqlClientSpec;
 
 /**
  * Registry of {@code consumes} types known to the spec module.
  *
- * <p>{@code http} and {@code mcp} are core types, registered statically so that the native CLI
- * never depends on service discovery to load them. Additional types are discovered once, lazily,
+ * <p>{@code http}, {@code mcp} and {@code sql} are core types, registered statically so that
+ * loading them never depends on service discovery. Additional types are discovered once, lazily,
  * through {@link ClientSpecType} providers. A provider that claims an already registered type is
  * rejected.</p>
  */
@@ -36,6 +40,18 @@ public final class ClientSpecTypes {
 
     /** The built-in consumed MCP type. */
     public static final String MCP = McpClientSpec.TYPE;
+
+    /** The built-in consumed SQL (JDBC) type. */
+    public static final String SQL = SqlClientSpec.TYPE;
+
+    /** The built-in consumed gRPC type; its runtime is the optional ikanos-client-grpc module. */
+    public static final String GRPC = GrpcClientSpec.TYPE;
+
+    /** The built-in consumed GraphQL type; its runtime is the optional ikanos-client-graphql. */
+    public static final String GRAPHQL = GraphqlClientSpec.TYPE;
+
+    /** The built-in consumed Smithy type; its runtime is the optional ikanos-client-smithy. */
+    public static final String SMITHY = SmithyClientSpec.TYPE;
 
     private static volatile Map<String, Class<? extends ClientSpec>> registry;
 
@@ -81,6 +97,10 @@ public final class ClientSpecTypes {
         Map<String, Class<? extends ClientSpec>> map = new LinkedHashMap<>();
         map.put(HTTP, HttpClientSpec.class);
         map.put(MCP, McpClientSpec.class);
+        map.put(SQL, SqlClientSpec.class);
+        map.put(GRPC, GrpcClientSpec.class);
+        map.put(GRAPHQL, GraphqlClientSpec.class);
+        map.put(SMITHY, SmithyClientSpec.class);
         for (ClientSpecType provider : providers) {
             String type = provider.type();
             if (type == null || type.isBlank()) {

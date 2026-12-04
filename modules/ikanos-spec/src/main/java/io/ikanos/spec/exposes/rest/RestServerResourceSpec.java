@@ -15,13 +15,16 @@ package io.ikanos.spec.exposes.rest;
 
 import java.util.Collections;
 import java.util.LinkedHashMap;
+import java.util.List;
 import java.util.Map;
+import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.atomic.AtomicReference;
 
 import com.fasterxml.jackson.annotation.JsonInclude;
 import tools.jackson.databind.annotation.JsonDeserialize;
 
 import io.ikanos.spec.ResourceSpec;
+import io.ikanos.spec.exposes.AuthorizationSpec;
 
 /**
  * API Resource Specification Element.
@@ -39,6 +42,11 @@ public class RestServerResourceSpec extends ResourceSpec {
 
     private final AtomicReference<RestServerForwardSpec> forward = new AtomicReference<>();
 
+    /** Names of the input parameter sets of the adapter's {@code definitions} (#1000). */
+    private final CopyOnWriteArrayList<String> inputParameterSets = new CopyOnWriteArrayList<>();
+
+    private final AtomicReference<AuthorizationSpec> authorization = new AtomicReference<>();
+
     public RestServerResourceSpec() {
         this(null, null, null, null, null);
     }
@@ -47,8 +55,8 @@ public class RestServerResourceSpec extends ResourceSpec {
         this(path, null, null, null, null);
     }
 
-    public RestServerResourceSpec(String path, String name, String display, String description, RestServerForwardSpec forward) {
-        super(path, name, display, description);
+    public RestServerResourceSpec(String path, String name, String title, String description, RestServerForwardSpec forward) {
+        super(path, name, title, description);
         this.forward.set(forward);
     }
 
@@ -70,4 +78,29 @@ public class RestServerResourceSpec extends ResourceSpec {
 
     public RestServerForwardSpec getForward() { return forward.get(); }
     public void setForward(RestServerForwardSpec forward) { this.forward.set(forward); }
+
+    /**
+     * @return the names of the input parameter sets of the adapter's {@code definitions} this
+     *         resource uses, applied in order before its own {@code inputParameters}, which its
+     *         operations inherit. Empty once the definitions are expanded (#1000).
+     */
+    @JsonInclude(JsonInclude.Include.NON_EMPTY)
+    public List<String> getInputParameterSets() { return inputParameterSets; }
+    public void setInputParameterSets(List<String> sets) {
+        this.inputParameterSets.clear();
+        if (sets != null) this.inputParameterSets.addAll(sets);
+    }
+
+    /**
+     * @return the scopes or claims a call must carry ({@code authorization}), or {@code null} when
+     *         this level declares none.
+     */
+    @JsonInclude(JsonInclude.Include.NON_NULL)
+    public AuthorizationSpec getAuthorization() {
+        return authorization.get();
+    }
+
+    public void setAuthorization(AuthorizationSpec authorization) {
+        this.authorization.set(authorization);
+    }
 }

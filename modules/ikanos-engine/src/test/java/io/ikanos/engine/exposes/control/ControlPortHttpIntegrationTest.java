@@ -20,7 +20,6 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 import java.io.IOException;
 import java.io.OutputStream;
 import java.net.InetSocketAddress;
-import java.net.ServerSocket;
 import java.net.URI;
 import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
@@ -41,6 +40,7 @@ import io.ikanos.engine.observability.TelemetryBootstrap;
 import io.ikanos.spec.IkanosSpec;
 import io.ikanos.spec.util.IkanosMappers;
 import io.ikanos.spec.util.VersionHelper;
+import io.ikanos.utils.TestUtils;
 
 /**
  * End-to-end tests of the control port over real HTTP (issue #608): a capability is started
@@ -54,7 +54,7 @@ import io.ikanos.spec.util.VersionHelper;
 class ControlPortHttpIntegrationTest {
 
     private static final ObjectMapper JSON = new ObjectMapper();
-    private static final String DISPLAY = "Control Port HTTP Test";
+    private static final String TITLE = "Control Port HTTP Test";
 
     private final HttpClient client =
             HttpClient.newBuilder().connectTimeout(Duration.ofSeconds(5)).build();
@@ -132,11 +132,12 @@ class ControlPortHttpIntegrationTest {
         assertEquals(200, response.statusCode(), response.body());
         assertJson(response);
         JsonNode body = JSON.readTree(response.body());
-        assertEquals(DISPLAY, body.path("capability").path("display").asString());
+        assertEquals(TITLE, body.path("capability").path("title").asString());
         assertEquals(VersionHelper.getSchemaVersion(),
                 body.path("capability").path("specVersion").asString());
         assertFalse(body.path("engine").path("version").asString().isEmpty(), response.body());
-        assertFalse(body.path("engine").path("native").asBoolean(), response.body());
+        // #914: there is no native binary any more, so the engine no longer reports one
+        assertTrue(body.path("engine").path("native").isMissingNode(), response.body());
         assertTrue(body.path("uptime").asString().startsWith("PT"), response.body());
         assertEquals("inactive", body.path("otel").path("status").asString());
         assertEquals("started", adapter(body, "rest").path("state").asString());
@@ -171,7 +172,7 @@ class ControlPortHttpIntegrationTest {
     @Test
     void metricsShouldExposePrometheusTextForRealTrafficWhenTelemetryIsActive()
             throws Exception {
-        TelemetryBootstrap.init("ikanos-" + DISPLAY);
+        TelemetryBootstrap.init("ikanos-" + TITLE);
         start(new Setup().withRest());
         assertEquals(200, callRest().statusCode());
 
@@ -189,7 +190,7 @@ class ControlPortHttpIntegrationTest {
 
     @Test
     void tracesShouldListAndDetailARealRequestWhenTelemetryIsActive() throws Exception {
-        TelemetryBootstrap.init("ikanos-" + DISPLAY);
+        TelemetryBootstrap.init("ikanos-" + TITLE);
         start(new Setup().withRest());
         assertEquals(200, callRest().statusCode());
 
@@ -263,11 +264,15 @@ class ControlPortHttpIntegrationTest {
     }
 
     private void start(Setup setup) throws Exception {
-        controlPort = freePort();
+        // The upstream binds port 0 first: started after freePorts(2), it could be handed one of
+        // the two ports just closed, and the capability would then fail to bind.
+        int upstreamPort = setup.rest ? startUpstream() : 0;
+        int[] ports = TestUtils.freePorts(2);
+        controlPort = ports[0];
         StringBuilder yaml = new StringBuilder("""
                 ikanos: "%s"
                 info:
-                  display: "%s"
+                  title: "%s"
                 capability:
                   exposes:
                     - type: "control"
@@ -276,7 +281,7 @@ class ControlPortHttpIntegrationTest {
                       management:
                         health: %b
                         info: %b
-                """.formatted(VersionHelper.getSchemaVersion(), DISPLAY, controlPort,
+                """.formatted(VersionHelper.getSchemaVersion(), TITLE, controlPort,
                 setup.health, setup.info));
         if (setup.observabilityDisabled) {
             yaml.append("""
@@ -285,8 +290,7 @@ class ControlPortHttpIntegrationTest {
                     """);
         }
         if (setup.rest) {
-            int upstreamPort = startUpstream();
-            restPort = freePort();
+            restPort = ports[1];
             yaml.append("""
                         - type: "rest"
                           address: "localhost"
@@ -387,11 +391,5 @@ class ControlPortHttpIntegrationTest {
             }
         }
         throw new AssertionError("No '" + type + "' server adapter");
-    }
-
-    private static int freePort() throws IOException {
-        try (ServerSocket socket = new ServerSocket(0)) {
-            return socket.getLocalPort();
-        }
     }
 }

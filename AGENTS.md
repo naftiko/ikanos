@@ -4,7 +4,7 @@
 
 **Ikanos** is the engine for [Spec-Driven Integration](https://shipyard.naftiko.io/docs/1.0.0-alpha3/concepts/spec-driven-integration/). Capabilities are declared entirely in YAML — no Java required. The framework parses them and exposes them via MCP, SKILL, or REST servers.
 
-- **Language**: Java 21, Maven build system (multi-module: `ikanos-spec`, `ikanos-engine`, `ikanos-cli`, `ikanos-docs`)
+- **Language**: Java 25, Maven build system (multi-module: `ikanos-spec`, `ikanos-engine`, `ikanos-cli`, `ikanos-docs`)
 - **Specification**: `modules/ikanos-spec/src/main/resources/schemas/ikanos-schema.json` — keep this as first-class citizen in your context
 - **Shipyard**: https://shipyard.naftiko.io/docs/1.0.0-alpha3/ikanos/ (Specification, Tutorials, Use Cases, FAQ)
 
@@ -70,7 +70,7 @@ tightened wording lives there; this is a working copy so the rules are actually 
 All commands must be run from the repository root (`ikanos/`).
 
 ```bash
-# Run unit tests (standard local workflow — requires JDK 21)
+# Run unit tests (standard local workflow — requires JDK 25)
 mvn clean test --no-transfer-progress
 
 # Run a single module's tests after a clean (must also build upstream modules it depends on)
@@ -83,8 +83,9 @@ mvn clean test -pl modules/ikanos-spec,modules/ikanos-engine -am --no-transfer-p
 # Build Docker image (Maven runs inside Docker — no local Maven needed)
 docker build -f deployment/Dockerfile -t ikanos .
 
-# Build native CLI binary (requires GraalVM 21 — triggered by version tags in CI)
-mvn -B clean package -Pnative -pl modules/ikanos-cli -am
+# Build the CLI jar (modules/ikanos-cli/target/ikanos.jar); CI packages it with a jlink JRE through
+# JReleaser (jreleaser.yml, publish-cli-packages.yml), installed by docs/install.sh and docs/install.ps1
+mvn -B clean package -DskipTests -pl modules/ikanos-cli -am
 
 # Pre-PR validation (Windows)
 .\scripts\pr-check-wind.ps1
@@ -95,12 +96,12 @@ bash ./scripts/pr-check-mac-linux.sh
 
 ## Local Bootstrap
 
-Before contributing, ensure your local environment has at least JDK 21 and Maven.
+Before contributing, ensure your local environment has at least JDK 25 and Maven.
 
-**Required:** JDK 21, Maven 3.9+
+**Required:** JDK 25, Maven 3.9+
 
 ```bash
-java -version    # must be 21+
+java -version    # must be 25+
 mvn -version     # must be 3.9+
 ```
 
@@ -206,6 +207,12 @@ Example: a PR-review agent writes findings to `/memories/repo/pr-review-<PR>.md`
 
 **`exposes`/`consumes` adapters — and any other repeated mechanism across the engine (Mustache resolution, JSONPath extraction, header handling, etc.) — are instances of the same rule.** This engine has several small resolution mechanisms that recur in more than one place, not only across `exposes` vs `consumes`. Before adding or fixing such a mechanism anywhere, grep for other implementations of the same concept first — factor a shared helper by default, specialize only when a real difference forces it; and when fixing a bug in one implementation, check the others for the same defect before closing. Full rationale: `agents-shared/context/engineering.md` (golden-repo-naftiko), "factor by default, specialize by exception" — not restated here. (Instance: #482/#654, the same secret-resolution mechanism reimplemented independently on the `exposes` and `consumes` sides.)
 
+## Vulnerability Findings
+
+Findings reported on `main` by the nightly (Trivy, Gitleaks) follow the
+[Vulnerability Remediation Cadence](https://github.com/naftiko/golden-repo-naftiko/blob/main/agents-shared/context/engineering.md#vulnerability-remediation-cadence):
+deadline per severity and how to accept a finding in `.trivyignore`. It is not restated here.
+
 ## Test Writing Rules
 
 When writing or generating tests, follow these rules:
@@ -241,7 +248,10 @@ When designing or modifying a Capability:
 - When renaming a consumed field for a lookup `match`, also add a `ConsumedOutputParameter` on the consumed operation to map the raw field name to a kebab-case name — otherwise the lookup has nothing to match against
 - Use `aggregates` to define reusable domain flows when the same operation is exposed through multiple adapters (REST and MCP) — this follows the DDD Aggregate pattern: one definition, multiple projections
 - Declare `semantics` (safe, idempotent, cacheable) on aggregate flows to describe domain behavior — the engine derives MCP `hints` automatically
-- Override only adapter-specific fields when using `ref` (e.g., `method` for REST, `hints` for MCP) — let the rest be inherited from the flow
+- Override only adapter-specific fields when using `ref` (e.g., `method` for REST, `hints` for MCP) — let the rest be inherited from the flow, inputs included: an MCP tool or a REST operation that declares no `inputParameters` (nor, for REST, its resource) takes the flow's (on REST, an input named in the resource path goes in the path, the others in the query for `GET`/`DELETE`/`HEAD` and in the JSON body otherwise); declare inputs only to replace them
+- Declare inputs and shapes that several MCP tools, REST resources or operations (or flows) repeat once, in the `definitions` of their adapter (or aggregate), and reuse them with `inputParameterSets: [names]` and `schema: name` — they are expanded at load time, so `tools/list` and the REST contract stay the inline equivalent (on a REST adapter, `schema:` goes in outputs only: REST inputs are flat). In a mapped (call-mode) output, bind the schema with `mappings`, one JSONPath per path the runtime reads (`specs.tonnage`, `crew[].fullName`), each the `mapping` that node would carry inline: every scalar, array and object without properties must be bound, but never object items (`crew[]` when the items are objects with properties) nor anything below the items of nested arrays, which the runtime never reads and the load rejects; a schema with nothing to bind (a scalar, an array of scalars, an object without properties) takes `mapping` alone
+- Declare the hints most tools share (e.g. `readOnly: true`) once in the MCP exposes block's `hints`, and give a tool only the hint fields that differ — each field resolves from the tool's `hints`, then the flow's `semantics` (for `ref`), then the server's `hints`; a tool that declares `destructive: true` without `readOnly` resolves `readOnly` to `false`
+- Keep an MCP adapter's `toolSearch` at `mode: listed` unless most of its clients have no tool search of their own: a client opts into deferred mode with `?toolSearch=deferred` on the endpoint URL (it needs the `ikanos-tool-search` module). For deferred mode, give the adapter a `description`, tag its tools (the search meta-tool names the tag categories), and pin the three to five tools most calls need with `alwaysListed`
 
 **Don't:**
 - Expose an `inputParameter` that is not used in any step
@@ -250,7 +260,8 @@ When designing or modifying a Capability:
 - Set a type property for `inputParameter` in a rest consumes bloc
 - Use an `integer` type instead of a `number` type for `outputParameters` in a mcp exposes bloc
 - Bind two `exposes` adapters (e.g. `skill` and `rest`) to the same port without telling them apart: give each a distinct `path` (such as `/api` and `/mcp`) or `hosts`, and never nest one `path` in another
-- Describe an array or object MCP tool input in prose or as a JSON string — declare `items`, `properties` and `requiredProperties` on `McpToolInputParameter` instead (a bounded JSON Schema subset, also `enum`, `format`, `minimum`, `maximum`, `additionalProperties`); the parameter-level `required` stays a boolean, while inside `items`/`properties` `required` is the list of required property names
+- Describe an array or object MCP tool input in prose or as a JSON string — declare `items`, `properties` and `requiredProperties` on `McpToolInputParameter` instead (a bounded JSON Schema subset, also `enum`, `examples`, `format`, `minimum`, `maximum`, `additionalProperties`, and `default` on the parameter itself; `examples` are scalar values, so an object or array input carries them on its `properties` or `items`); the parameter-level `required` stays a boolean (default `false`: an MCP tool or aggregate flow input is optional unless it says `required: true`), while inside `items`/`properties` `required` is the list of required property names
+- Write a fallback value for an optional MCP tool input as a Mustache idiom (`{{#x}}{{x}}{{/x}}{{^x}}fallback{{/x}}`) in the consumed templates — declare `default` on the `McpToolInputParameter` instead, with the input's JSON type: it is advertised in the tool's `inputSchema` and applied before `call`, `steps` or `ref` run
 - Use YAML list syntax (`- type: object`) for `items` in `MappedOutputParameterArray` — `items` is a single `MappedOutputParameter` object, not an array
 - Use snake_case identifiers where the schema expects `IdentifierKebab` (e.g. `match`, `name`, `namespace`) — use kebab-case
 - Use `operation` instead of `call` in steps — `operation` is not a valid property in `OperationStepCall`, only `call` is

@@ -1,0 +1,34 @@
+# Fixture: ikanos-mcp-oauth2-resource-endpoint MUST FIRE (issue #1153).
+#
+# - billing-mcp: `resource` names another path than the endpoint `/mcp` or a parent of it.
+ikanos: "1.0.0-beta11"
+
+info:
+  title: "MCP resource endpoint - violations"
+  description: "Negative fixture: an OAuth2 resource that is not the MCP endpoint or a parent of it."
+
+capability:
+  aggregates:
+    - namespace: "billing"
+      title: "Billing"
+      flows:
+        read-invoice:
+          description: "Reads an invoice."
+          outputParameters:
+            status:
+              type: "string"
+              value: "paid"
+  exposes:
+    - type: "mcp"
+      port: 8080
+      path: "/mcp"
+      namespace: "billing-mcp"
+      description: "Billing tools."
+      authentication:
+        type: "oauth2"
+        authorizationServerUri: "https://idp.example.org/realms/app"
+        resource: "https://app.example.org/billing"
+      tools:
+        read-invoice:
+          description: "Reads an invoice."
+          ref: "billing.read-invoice"

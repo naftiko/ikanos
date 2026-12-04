@@ -1,0 +1,56 @@
+ikanos: 1.0.0-beta11
+info:
+  title: Elicit mode shape violations
+  description: >-
+    Negative fixture: a URL mode elicit step without a check and with fields, and a form step that
+    declares a url and has no fields.
+capability:
+  consumes:
+  - type: http
+    namespace: payments
+    description: Payments API
+    baseUri: https://payments.example.com
+    resources:
+      setups:
+        path: /setups/{{ref}}
+        operations:
+          get-setup-status:
+            method: GET
+  aggregates:
+  - title: billing flows
+    namespace: billing
+    flows:
+      url-with-fields:
+        description: A URL mode step that lacks its check and asks for fields
+        steps:
+          payment:
+            type: elicit
+            mode: url
+            message: Add a payment method.
+            url: "https://billing.example.com/setup?ref={{elicitation.id}}"
+            fields:
+              note:
+                type: string
+            outputParameters:
+              paymentMethodId:
+                type: string
+      form-with-url:
+        description: A form step that declares a url and no fields
+        steps:
+          name:
+            type: elicit
+            message: Confirm your name.
+            url: "https://billing.example.com/name"
+  exposes:
+  - type: mcp
+    address: localhost
+    port: 9319
+    namespace: billing-mcp
+    description: Billing tools
+    tools:
+      url-with-fields:
+        description: A URL mode step that lacks its check and asks for fields
+        ref: billing.url-with-fields
+      form-with-url:
+        description: A form step that declares a url and no fields
+        ref: billing.form-with-url

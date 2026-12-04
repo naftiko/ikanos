@@ -13,6 +13,7 @@
  */
 package io.ikanos.spec.exposes.mcp;
 
+import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -21,6 +22,7 @@ import java.io.InputStream;
 import java.util.List;
 
 import org.junit.jupiter.api.BeforeAll;
+import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 
 import com.networknt.schema.Error;
@@ -58,7 +60,7 @@ class McpToolInputSchemaValidationTest {
         String yaml = """
                 ikanos: "%s"
                 info:
-                  display: "Nested inputs"
+                  title: "Nested inputs"
                   description: "Nested MCP tool input schema test"
                 capability:
                   consumes:
@@ -150,6 +152,76 @@ class McpToolInputSchemaValidationTest {
     }
 
     @Test
+    void schemaShouldAcceptExamplesOnParametersAndNestedProperties() throws Exception {
+        List<Error> errors = validateTool("""
+                severity:
+                  type: "string"
+                  description: "Severity."
+                  enum: ["sev1", "sev2"]
+                  examples: ["sev2"]
+                page_size:
+                  type: "integer"
+                  description: "Page size."
+                  examples: [25]
+                labels:
+                  type: "object"
+                  description: "Labels."
+                  properties:
+                    team: { type: "string", examples: ["payments"] }
+                    urgent: { type: "boolean", examples: [true] }
+                """);
+        assertTrue(errors.isEmpty(), "Expected no errors, got: " + errors);
+    }
+
+    @Test
+    @DisplayName("The shipped example capability-mcp-tool-input-examples.yml validates")
+    void schemaShouldAcceptTheShippedInputExamplesCapability() throws Exception {
+        JsonNode document;
+        try (InputStream in = getClass().getClassLoader()
+                .getResourceAsStream("schemas/examples/capability-mcp-tool-input-examples.yml")) {
+            assertNotNull(in, "the shipped example must be on the classpath");
+            document = YAML.readTree(in);
+        }
+        List<Error> errors = schema.validate(document);
+        assertTrue(errors.isEmpty(), "Expected no errors, got: " + errors);
+    }
+
+    @Test
+    void schemaShouldAcceptExamplesBesideADefault() throws Exception {
+        List<Error> errors = validateTool("""
+                limit:
+                  type: "integer"
+                  description: "Page size."
+                  default: 20
+                  examples: [50]
+                """);
+        assertTrue(errors.isEmpty(), "Expected no errors, got: " + errors);
+    }
+
+    @Test
+    void schemaShouldRejectAnObjectExample() throws Exception {
+        List<Error> errors = validateTool("""
+                labels:
+                  type: "object"
+                  description: "Labels."
+                  examples:
+                    - team: "payments"
+                """);
+        assertFalse(errors.isEmpty(), "Examples are scalar values; object examples go on properties");
+    }
+
+    @Test
+    void schemaShouldRejectAnEmptyExamplesList() throws Exception {
+        List<Error> errors = validateTool("""
+                severity:
+                  type: "string"
+                  description: "Severity."
+                  examples: []
+                """);
+        assertFalse(errors.isEmpty(), "An examples list holds at least one value");
+    }
+
+    @Test
     void schemaShouldRejectRequiredArrayAtParameterLevel() throws Exception {
         List<Error> errors = validateTool("""
                 customer:
@@ -191,6 +263,57 @@ class McpToolInputSchemaValidationTest {
     }
 
     @Test
+    void schemaShouldAcceptDefaultOfEveryJsonTypeOnToolParameter() throws Exception {
+        List<Error> errors = validateTool("""
+                period:
+                  type: "string"
+                  description: "Period."
+                  required: false
+                  default: "LAST_90DAYS"
+                size:
+                  type: "integer"
+                  description: "Page size."
+                  required: false
+                  default: 200
+                ratio:
+                  type: "number"
+                  description: "Ratio."
+                  required: false
+                  default: 0.5
+                draft:
+                  type: "boolean"
+                  description: "Draft."
+                  required: false
+                  default: false
+                tags:
+                  type: "array"
+                  description: "Tags."
+                  required: false
+                  items: { type: "string" }
+                  default: ["a", "b"]
+                filter:
+                  type: "object"
+                  description: "Filter."
+                  required: false
+                  default: { status: "open" }
+                """);
+        assertTrue(errors.isEmpty(), "#979: expected no errors, got: " + errors);
+    }
+
+    @Test
+    void schemaShouldRejectDefaultInsideNestedSchema() throws Exception {
+        List<Error> errors = validateTool("""
+                filter:
+                  type: "object"
+                  description: "Filter."
+                  properties:
+                    status: { type: "string", default: "open" }
+                """);
+        assertFalse(errors.isEmpty(),
+                "#979: default applies to a whole tool argument only, not to a nested property");
+    }
+
+    @Test
     void schemaShouldRejectItemsWrittenAsList() throws Exception {
         List<Error> errors = validateTool("""
                 tags:
@@ -207,11 +330,11 @@ class McpToolInputSchemaValidationTest {
         String yaml = """
                 ikanos: "%s"
                 info:
-                  display: "Nested inputs"
+                  title: "Nested inputs"
                   description: "Nested inputs on an aggregate flow"
                 capability:
                   aggregates:
-                    - display: "Billing"
+                    - title: "Billing"
                       namespace: "billing-domain"
                       flows:
                         create-invoice:
@@ -243,6 +366,86 @@ class McpToolInputSchemaValidationTest {
                       tools:
                         create-invoice:
                           ref: "billing-domain.create-invoice"
+                """.formatted(IKANOS);
+        List<Error> errors = schema.validate(YAML.readTree(yaml));
+        assertTrue(errors.isEmpty(), "Expected no errors, got: " + errors);
+    }
+
+    @Test
+    void schemaShouldAcceptToolInputWithoutType() throws Exception {
+        List<Error> errors = validateTool("""
+                owner:
+                  description: "Repository owner."
+                """);
+        assertTrue(errors.isEmpty(), "type defaults to string (#986), got: " + errors);
+    }
+
+    @Test
+    void schemaShouldDeclareStringAsDefaultToolInputType() throws Exception {
+        try (InputStream in = McpToolInputSchemaValidationTest.class.getClassLoader()
+                .getResourceAsStream("schemas/ikanos-schema.json")) {
+            JsonNode parameter = JSON.readTree(in).path("$defs").path("McpToolInputParameterBase");
+            assertEquals("string", parameter.path("properties").path("type").path("default")
+                    .asString());
+        }
+    }
+
+    @Test
+    void schemaShouldStillRequireDescriptionOnToolInputWithoutType() throws Exception {
+        List<Error> errors = validateTool("""
+                owner:
+                  required: false
+                """);
+        assertFalse(errors.isEmpty(), "description stays required");
+    }
+
+    @Test
+    void schemaShouldStillRequireTypeInsideNestedSchema() throws Exception {
+        List<Error> errors = validateTool("""
+                fees:
+                  type: "array"
+                  description: "Fees."
+                  items:
+                    description: "A fee."
+                """);
+        assertFalse(errors.isEmpty(), "A nested schema is copied as written and keeps its type");
+    }
+
+    @Test
+    void schemaShouldAcceptUntypedInputsOnAggregateFlowAndConsumedMcpTool() throws Exception {
+        String yaml = """
+                ikanos: "%s"
+                info:
+                  title: "Untyped inputs"
+                  description: "Inputs without type on a flow and a consumed MCP tool"
+                capability:
+                  aggregates:
+                    - title: "Search"
+                      namespace: "search-domain"
+                      flows:
+                        search:
+                          description: "Search upstream."
+                          call: "upstream.search"
+                          inputParameters:
+                            query:
+                              description: "Search text."
+                  consumes:
+                    - type: "mcp"
+                      namespace: "upstream"
+                      endpoint: "https://mcp.upstream.test/mcp"
+                      tools:
+                        search:
+                          description: "Search upstream."
+                          inputParameters:
+                            query:
+                              description: "Search text."
+                  exposes:
+                    - type: "mcp"
+                      namespace: "search-mcp"
+                      port: 3001
+                      tools:
+                        search:
+                          ref: "search-domain.search"
                 """.formatted(IKANOS);
         List<Error> errors = schema.validate(YAML.readTree(yaml));
         assertTrue(errors.isEmpty(), "Expected no errors, got: " + errors);

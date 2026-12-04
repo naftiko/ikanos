@@ -13,11 +13,12 @@
 # helpers.sh — shared utilities sourced by every feature run.sh
 #
 # Expected env vars set by the workflow before sourcing:
-#   IKANOS_IMAGE      ghcr.io/naftiko/ikanos:latest
+#   IKANOS_IMAGE      engine image built from the checked-out commit (ikanos-e2e:<sha>)
 #   IKANOS_CONTAINER  container name (unique per feature run)
 #   SECRETS_DIR       absolute path to .github/e2e/resources/shared
 #   KC_CLIENT_SECRET  Keycloak client secret (default: test-secret)
 #   MCP_SERVER_TOKEN  static fallback bearer token
+#   IKANOS_LIB_DIR    optional: directory of module jars mounted in /app/lib
 
 MCP_VERSION="${MCP_VERSION:-2026-07-28}"
 
@@ -36,14 +37,20 @@ cleanup_ikanos() {
 # Starts the Ikanos container. All exposed ports are reachable on the host
 # immediately via --network host — no -p mapping needed.
 # Follow with one assert_ready call per exposed surface.
+#
+# When IKANOS_LIB_DIR is set, its jars (the optional ikanos-client-* modules) are
+# mounted in /app/lib, which the image puts on the class path.
 start_ikanos() {
   local CAP_FILE="$1"
+  local LIB_MOUNT=()
+  if [ -n "${IKANOS_LIB_DIR:-}" ]; then LIB_MOUNT=(-v "${IKANOS_LIB_DIR}:/app/lib:ro"); fi
   cleanup_ikanos
   docker run -d \
     --name "$IKANOS_CONTAINER" \
     --network host \
     -v "${CAP_FILE}:/app/test.capability.yaml" \
     -v "${SECRETS_DIR}:/app/shared" \
+    "${LIB_MOUNT[@]}" \
     "$IKANOS_IMAGE" \
     serve /app/test.capability.yaml
 }
@@ -59,7 +66,16 @@ _wait_for_mcp() {
       -H "Authorization: Bearer $TOKEN" \
       -H "MCP-Protocol-Version: $MCP_VERSION" \
       -H "Mcp-Method: tools/list" \
-      -d "{\"jsonrpc\":\"2.0\",\"id\":0,\"method\":\"tools/list\",\"params\":{\"_meta\":{\"io.modelcontextprotocol/protocolVersion\":\"$MCP_VERSION\"}}}" \
+      -d '{
+        "jsonrpc":"2.0",
+        "id":0,
+        "method":"tools/list",
+        "params": {
+          "_meta": {
+            "io.modelcontextprotocol/protocolVersion": "'"$MCP_VERSION"'"
+          }
+        }
+      }' \
       2>/dev/null || true)
     if echo "$RESP" | jq -e '.result.tools' > /dev/null 2>&1; then
       echo "  MCP server is ready on port $PORT"; return 0
@@ -116,6 +132,46 @@ assert_ready() {
     cleanup_ikanos
     exit 1
   fi
+}
+
+# assert_refused NAME EXPECTED_MESSAGE
+# For a capability the engine must refuse at load: waits up to 60 s for the
+# container started by start_ikanos to exit, then passes when it exited with a
+# non-zero status and its output contains EXPECTED_MESSAGE (a fixed string).
+# Increments PASSED/FAILED; a container still running counts as a failure.
+assert_refused() {
+  local NAME="$1" EXPECTED="$2"
+
+  echo ""
+  echo "  Test: $NAME  (type: refused at startup)"
+
+  local STATUS="" LOGS
+  for j in $(seq 1 30); do
+    if [ "$(docker inspect -f '{{.State.Running}}' "$IKANOS_CONTAINER" 2>/dev/null)" = "false" ]; then
+      STATUS=$(docker inspect -f '{{.State.ExitCode}}' "$IKANOS_CONTAINER")
+      break
+    fi
+    sleep 2
+  done
+  LOGS=$(docker logs "$IKANOS_CONTAINER" 2>&1 || true)
+
+  if [ -z "$STATUS" ]; then
+    echo "  FAIL ✗ — the capability was not refused: ikanos is still running"
+    echo "$LOGS" | tail -n 20 | sed 's/^/    /'
+    FAILED=$((FAILED + 1)); return
+  fi
+  if [ "$STATUS" = "0" ]; then
+    echo "  FAIL ✗ — ikanos exited with status 0, expected a refusal"
+    echo "$LOGS" | tail -n 20 | sed 's/^/    /'
+    FAILED=$((FAILED + 1)); return
+  fi
+  if ! echo "$LOGS" | grep -qF -- "$EXPECTED"; then
+    echo "  FAIL ✗ — ikanos exited with status $STATUS without the expected refusal: $EXPECTED"
+    echo "$LOGS" | tail -n 20 | sed 's/^/    /'
+    FAILED=$((FAILED + 1)); return
+  fi
+  echo "  PASS ✓ — $NAME (exit $STATUS)"
+  PASSED=$((PASSED + 1))
 }
 
 # ── OAuth2 token minting ───────────────────────────────────────────────────────
@@ -212,6 +268,47 @@ run_auth_test() {
     echo "  FAIL ✗ — expected HTTP $EXPECTED_STATUS, got $HTTP_STATUS"
     FAILED=$((FAILED + 1))
   fi
+}
+
+# run_mcp_expect_error NAME TOOL PORT ARGS TOKEN [EXPECTED_SUBSTRING]
+# Asserts tools/call came back as an error (result.isError or a JSON-RPC error),
+# for negative paths where the upstream rejects the credentials Ikanos sends.
+# EXPECTED_SUBSTRING (optional) must appear in the error text, so the test only
+# passes when the upstream rejection is the cause.
+run_mcp_expect_error() {
+  local NAME="$1" TOOL="$2" PORT="$3" ARGS="$4" TOKEN="$5" EXPECTED="${6:-}"
+
+  echo ""
+  echo "  Test: $NAME  (type: mcp, expecting an error, tool: $TOOL, port: $PORT)"
+
+  # See run_mcp_test for why `|| true` is required here.
+  local RESPONSE IS_ERROR ERROR_TEXT
+  RESPONSE=$(curl -s "http://localhost:$PORT" \
+    -H "Content-Type: application/json" \
+    -H "Authorization: Bearer $TOKEN" \
+    -H "MCP-Protocol-Version: $MCP_VERSION" \
+    -H "Mcp-Method: tools/call" \
+    -H "Mcp-Name: $TOOL" \
+    -d "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/call\",\"params\":{\"name\":\"$TOOL\",\"arguments\":$ARGS,\"_meta\":{\"io.modelcontextprotocol/protocolVersion\":\"$MCP_VERSION\"}}}" || true)
+
+  IS_ERROR=$(echo "$RESPONSE" | jq -r '.result.isError // false')
+  ERROR_TEXT=$(echo "$RESPONSE" | jq -r '.result.content[0].text // .error.message // empty')
+
+  if [ "$IS_ERROR" != "true" ] && ! echo "$RESPONSE" | jq -e '.error' > /dev/null 2>&1; then
+    echo "  FAIL ✗ — expected an error, got a successful result"
+    echo "    Response: $(echo "$RESPONSE" | jq -c '.result // .')"
+    FAILED=$((FAILED + 1)); return
+  fi
+
+  if [ -n "$EXPECTED" ] && ! echo "$ERROR_TEXT" | grep -qF "$EXPECTED"; then
+    echo "  FAIL ✗ — error does not mention '$EXPECTED'"
+    echo "    Error: $ERROR_TEXT"
+    FAILED=$((FAILED + 1)); return
+  fi
+
+  echo "  PASS ✓ — $NAME (upstream rejection surfaced as an error)"
+  echo "    Error: $ERROR_TEXT"
+  PASSED=$((PASSED + 1))
 }
 
 # run_rest_test NAME METHOD PORT PATH BODY TOKEN EXPECTED_STATUS [JQ_VALIDATIONS...]

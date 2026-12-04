@@ -1,7 +1,7 @@
 # yaml-language-server: $schema=ruleset-schema.json
 # Ikanos Polychro Ruleset v0.6
 #
-# A Spectral ruleset adapted to the Ikanos Specification v0.6.
+# The Polychro ruleset of the Ikanos Specification.
 #
 # IMPORTANT:
 # - This ruleset intentionally avoids duplicating constraints already enforced
@@ -11,7 +11,10 @@
 #   `consumes`, `exposes`, `aggregates`, `binds`), and import directives.
 #
 # Usage:
-#   npx @stoplight/spectral-cli lint my-capability.yml --ruleset ikanos-rules.yml
+#   polychro lint --schema ikanos-schema.json --ruleset ikanos-rules.yml my-capability.yml
+#
+# Custom functions (functions/*.js) are called as `function(input, options)`; the
+# `path` of each result is relative to the node the rule targets.
 #
 # Rules are organized into six categories:
 #   1. Structure & consistency      — validate cross-object constraints not covered by schema
@@ -20,6 +23,7 @@
 #   4. Control port                 — control adapter constraints
 #   5. Script steps                 — script step defaults
 #   6. Imports                      — unified import directive validation (§11 of blueprint)
+#   7. Cache hints                  — ttlMs / cacheScope / ttlFromUpstream against the spec
 
 extends: []
 
@@ -28,17 +32,32 @@ functionsDir: ./functions
 functions:
   - unique-namespaces
   - aggregate-semantics-consistency
-  - aggregate-function-unique
   - control-port-validation
   - script-defaults-required
   - standalone-no-imports
+  - capability-no-root-sections
   - import-alias-unique
   - tunnel-identity-binds-ref
   - mcp-ui-view-mime-type
   - flow-calls
+  - mcp-tool-inferred-call
   - mcp-trust-networks
   - shared-listener-mounts
+  - cache-hints
   - exposes-hosts-binds-ref
+  - definitions
+  - durability
+  - exposes-authorization
+  - mcp-tool-input-examples
+  - mcp-tool-search
+  - mcp-tool-description
+  - sql-procedures
+  - elicit-url
+  - consumed-oauth2
+  - secure-uri
+  - grpc-consumed-endpoint
+  - body-markers
+  - mcp-server-card
 
 rules:
 
@@ -49,9 +68,9 @@ rules:
   ikanos-namespaces-unique:
     message: "Namespaces must be globally unique across all adapters, aggregates and bindings."
     description: >
-      The same namespace must not be reused across root `consumes`,
-      `capability.consumes`, `capability.exposes`, `capability.aggregates`,
-      root `binds`, and `capability.binds`. Imported entries are checked under
+      The same namespace must not be reused across `capability.consumes`,
+      `capability.exposes`, `capability.aggregates` and `capability.binds`, nor
+      within the root section of a standalone file. Imported entries are checked under
       their effective namespace (the `as` alias, or the `import` name).
       This prevents ambiguous routing, reference resolution, and
       variable resolution: `call: namespace.name` resolves against both
@@ -79,10 +98,10 @@ rules:
         notMatch: "/$"
 
   ikanos-consumed-resource-no-query-in-path:
-    message: "Consumed resource `path` must not contain a query string. Use `inputParameters` with `in: query` instead."
+    message: "Consumed resource `path` must not contain a query string. Use `queryParameters` or `inputParameters` with `in: query` instead."
     description: >
-      Query parameters belong in the inputParameters array with in: query,
-      not in the path string.
+      Query parameters belong in the queryParameters list of names, or in
+      inputParameters with in: query, not in the path string.
     severity: warn
     recommended: true
     given:
@@ -188,7 +207,11 @@ rules:
     description: >
       `ref` derives the exposed unit's description, MCP hints, and input and
       output schemas from the flow. A `call:` to a flow would bypass all of
-      that, so the engine rejects it at startup.
+      that, so the engine rejects it at startup. This covers the unit's own
+      `call:` only: a `call` step may name a flow, which is how an MCP
+      resource (it has no `ref`) reaches one, and
+      `ikanos-flow-call-semantics-conservative` checks the hints of an MCP
+      tool whose steps do.
     severity: error
     recommended: true
     given: "$"
@@ -197,8 +220,22 @@ rules:
       functionOptions:
         check: exposes
 
+  ikanos-mcp-tool-inferred-call:
+    message: "{{error}}"
+    description: >
+      An MCP tool that declares none of `call`, `steps`, `ref` or mock
+      `outputParameters` calls the consumed operation with the same name as
+      the tool (an HTTP operation or a consumed MCP tool). Exactly one consumed
+      namespace must have one; with none or several, the engine rejects the
+      capability at startup. Add `call:` to the tool to name the operation.
+    severity: error
+    recommended: true
+    given: "$"
+    then:
+      function: mcp-tool-inferred-call
+
   ikanos-flow-call-semantics-conservative:
-    message: "A flow's semantics must not be less conservative than the targets it calls."
+    message: "A flow's semantics, or an MCP tool's hints, must not be less conservative than the targets it calls."
     description: >
       A flow that declares `safe: true` or `idempotent: true` must only call
       targets that are too: other flows (by their effective semantics),
@@ -206,7 +243,10 @@ rules:
       (by their method, per RFC 9110). Otherwise the flow would publish
       read-only or idempotent MCP hints that do not hold. Calls into an
       imported consumes namespace are not checked: the imported document is
-      out of reach of a single-document lint.
+      out of reach of a single-document lint. The same holds for an exposed
+      MCP tool whose `call` steps reach flows: if its hints resolve to
+      `readOnly: true` (its own, or its server's), every such flow must be
+      effectively safe; if they resolve to `idempotent: true`, idempotent.
     severity: error
     recommended: true
     given: "$"
@@ -214,6 +254,221 @@ rules:
       function: flow-calls
       functionOptions:
         check: semantics
+
+  ikanos-definitions-reference-exists:
+    message: "{{error}}"
+    description: >
+      `inputParameterSets: [name]` on an MCP tool, a REST resource or operation,
+      or an aggregate flow must name an input parameter set, and `schema: name`
+      (on an input, inside a schema, or in an orchestrated or mapped output)
+      must name a schema, declared in the `definitions` of the same MCP adapter, REST
+      adapter or aggregate. Definitions are local: a tool or an operation cannot
+      use an aggregate's definitions (it reaches a flow through `ref`). The
+      engine rejects the capability at startup otherwise.
+    severity: error
+    recommended: true
+    given: "$"
+    then:
+      function: definitions
+      functionOptions:
+        check: references
+
+  ikanos-definitions-set-conflict:
+    message: "{{error}}"
+    description: >
+      The input parameter sets of one tool, REST resource or operation, or flow
+      must not declare the same input: which one would win is not obvious. Keep
+      the input in one set, or declare it on the unit, where it replaces the
+      set's entry whole.
+    severity: error
+    recommended: true
+    given: "$"
+    then:
+      function: definitions
+      functionOptions:
+        check: conflicts
+
+  ikanos-definitions-schema-no-cycle:
+    message: "{{error}}"
+    description: >
+      A schema may use another schema, but schemas must not reference each
+      other in a cycle: definitions are expanded into their inline equivalent at
+      load time, and a cycle has none.
+    severity: error
+    recommended: true
+    given: "$"
+    then:
+      function: definitions
+      functionOptions:
+        check: cycles
+
+  ikanos-definitions-unused:
+    message: "{{error}}"
+    description: >
+      An input parameter set or schema that no tool, REST resource or
+      operation, or flow of its namespace uses, directly or through another definition, is dead weight: remove it
+      or use it.
+    severity: warn
+    recommended: true
+    given: "$"
+    then:
+      function: definitions
+      functionOptions:
+        check: unused
+
+  ikanos-definitions-output-keywords:
+    message: "{{error}}"
+    description: >
+      A schema used in an orchestrated (steps) output gives the output only its
+      `type` (`integer` becomes `number`), its `properties`, and its `items`
+      when they are objects with properties; in a mapped (call-mode) output, its
+      `type`, `properties` and `items` of any type. Its input-only keywords
+      (`description`, `enum`, `format`, `minimum`, `maximum`, `required`,
+      `additionalProperties`) are not carried: this note flags them where the
+      schema is used, so that the drop is never silent.
+    severity: info
+    recommended: true
+    given: "$"
+    then:
+      function: definitions
+      functionOptions:
+        check: outputKeywords
+
+  ikanos-definitions-mappings:
+    message: "{{error}}"
+    description: >
+      `schema: name` in a mapped (call-mode) output must be bound by `mappings`:
+      a path in the schema (property names joined by `.`, `[]` for an array's
+      items) for every scalar, array and object without properties, each to a
+      JSONPath, which is the `mapping` that node carries once expanded. A path
+      the schema does not have, a binding the runtime never reads (object
+      items, below nested arrays, a `mapping` beside `schema:` on an output
+      object), a key beside `schema:` other than `mappings` and `mapping`, a
+      property name containing `.`, `[` or `]`, `mappings` without
+      `schema:`, and `schema:` or `mappings` in a mock output or an MCP
+      resource output are
+      errors too. The engine rejects the capability at startup otherwise.
+    severity: error
+    recommended: true
+    given: "$"
+    then:
+      function: definitions
+      functionOptions:
+        check: mappings
+
+  ikanos-task-mode-requires-durability:
+    message: "A flow in task mode needs a durability mode on the control port."
+    description: >
+      `semantics.interaction.mode: task` lets an MCP client receive a task
+      handle and poll for the result. The task must be kept somewhere, so the
+      capability needs `durability: { mode: memory }` (or above) on its
+      control port. Under `none`, the engine answers every call inline.
+    severity: error
+    recommended: true
+    given: "$"
+    then:
+      function: durability
+      functionOptions:
+        check: task-mode
+
+  ikanos-elicit-after-unsafe-requires-durability:
+    message: "An `elicit` step after a call that is not read-only needs a durability mode."
+    description: >
+      Under the `none` durability mode, an answer to an `elicit` step replays
+      the steps from the start with the answers collected so far (a stateless
+      multi round-trip request). Every call before the question therefore runs
+      again on each answer, which is only harmless when it is read-only: a
+      consumed HTTP operation with a safe method, a consumed MCP tool with
+      `hints.readOnly: true`, a SQL procedure without `readOnly: false`, or a
+      flow with `semantics.safe: true`. Declare a
+      durability mode, or ask the question before the first write.
+    severity: error
+    recommended: true
+    given: "$"
+    then:
+      function: durability
+      functionOptions:
+        check: elicit-safety
+
+  ikanos-sealing-key-must-bind:
+    message: "{{error}}"
+    description: >
+      The sealing key protects the state handed to clients, such as an MCP
+      `requestState`. A key written into the capability ends up in source
+      control. Write a single Mustache expression naming a binding key, such as
+      `{{IKANOS_SEALING_KEY}}` or `{{secrets.IKANOS_SEALING_KEY}}`, and declare
+      that key in `capability.binds`. A literal key still loads, which keeps a quick local
+      test possible.
+    severity: warn
+    recommended: true
+    given: "$"
+    then:
+      function: durability
+      functionOptions:
+        check: sealing-key-binds
+
+  ikanos-store-password-must-bind:
+    message: "{{error}}"
+    description: >
+      The password of a shared durability store, such as the PostgreSQL
+      database of the `distributed` mode, gives access to every execution the
+      capability keeps. A password written into the capability ends up in
+      source control. Write a single Mustache expression naming a binding key,
+      such as `{{DURABLE_DB_PASSWORD}}`, and declare that key in
+      `capability.binds`.
+    severity: warn
+    recommended: true
+    given: "$"
+    then:
+      function: durability
+      functionOptions:
+        check: store-password-binds
+
+  ikanos-distributed-requires-sealing-key:
+    message: "{{error}}"
+    description: >
+      Under the `distributed` durability mode, a client's next request may land
+      on another replica, which must open the state the first one sealed, such
+      as an MCP `requestState`. Without `durability.sealingKey`, each replica
+      draws its own random key and rejects the others' state. Declare one key,
+      referenced from `capability.binds`, that every replica shares.
+    severity: error
+    recommended: true
+    given: "$"
+    then:
+      function: durability
+      functionOptions:
+        check: distributed-sealing-key
+
+  ikanos-durability-store-type-matches-mode:
+    message: "{{error}}"
+    description: >
+      Each durability mode has its own store: `memory` keeps executions in
+      `memory`, `local` in an embedded `h2` file, `distributed` in a `postgres`
+      database. A `durability.store.type` naming another store cannot serve the
+      mode; leave it out to use the mode's own.
+    severity: error
+    recommended: true
+    given: "$"
+    then:
+      function: durability
+      functionOptions:
+        check: mode-store-type
+
+  ikanos-distributed-requires-store-url:
+    message: "{{error}}"
+    description: >
+      Under the `distributed` durability mode, replicas keep their executions in
+      one PostgreSQL database. Declare `durability.store` with the `url` of that
+      database (`jdbc:postgresql://host:5432/database`), referenced from
+      `capability.binds`.
+    severity: error
+    recommended: true
+    given: "$"
+    then:
+      function: durability
+      functionOptions:
+        check: distributed-store
 
   ikanos-mcp-auth-stdio-conflict:
     message: "MCP `authentication` should not be set when `transport` is `stdio`."
@@ -227,6 +482,130 @@ rules:
     then:
       field: "authentication"
       function: falsy
+
+  ikanos-mcp-card-name:
+    message: "{{error}}"
+    description: >
+      An MCP Server Card (SEP-2127) is named in reverse-DNS form with exactly one
+      slash. The engine builds it as `<info.publisher>/<namespace>` unless the card
+      sets `name`, and refuses to load a card with neither.
+    severity: error
+    recommended: true
+    given: "$"
+    then:
+      function: mcp-server-card
+      functionOptions:
+        check: name
+
+  ikanos-mcp-card-version:
+    message: "{{error}}"
+    description: >
+      A server card publishes one exact version, from `card.version` or
+      `info.version`, also returned as `serverInfo.version`. The engine refuses to
+      load a card with no version, one over 255 characters, or a range such as
+      `^1.2.3`.
+    severity: error
+    recommended: true
+    given: "$"
+    then:
+      function: mcp-server-card
+      functionOptions:
+        check: version
+
+  ikanos-mcp-card-title:
+    message: "{{error}}"
+    description: >
+      A server card title is 1 to 100 characters. The engine takes `info.title`
+      unless the card sets `title`, and refuses to load a blank or longer one; the
+      schema does not limit `info.title`, so set a shorter `card.title`.
+    severity: error
+    recommended: true
+    given: "$"
+    then:
+      function: mcp-server-card
+      functionOptions:
+        check: title
+
+  ikanos-mcp-card-description:
+    message: "{{error}}"
+    description: >
+      A server card description is at most 100 characters. The engine takes the
+      exposes entry's `description` unless the card sets one, and refuses to load a
+      longer one rather than truncate it.
+    severity: error
+    recommended: true
+    given: "$"
+    then:
+      function: mcp-server-card
+      functionOptions:
+        check: description
+
+  ikanos-mcp-card-authenticated:
+    message: "{{error}}"
+    description: >
+      `card.authenticated: true` puts the server card behind the adapter's
+      `authentication`, or behind the trusted peer check in `trust` mode
+      `forwarded`. Without either, it has no effect and the card stays public.
+    severity: warn
+    recommended: true
+    given: "$"
+    then:
+      function: mcp-server-card
+      functionOptions:
+        check: authenticated
+
+  ikanos-mcp-card-url:
+    message: "{{error}}"
+    description: >
+      A server card's remote URL follows each request: the scheme and `Host` the
+      engine receives. On an adapter that listens beyond loopback, that is usually
+      a proxy in front, which may rewrite `Host` (nginx's default
+      `proxy_set_header Host $proxy_host` gives `http://127.0.0.1:3001/mcp`, internal
+      topology that SEP-2127 forbids in a public card) or terminate TLS (the card
+      then advertises `http://`). Declare `trust: forwarded`, so the gateway's
+      `X-Forwarded-Proto` and `X-Forwarded-Host` are used, or `authentication:
+      oauth2`, whose `resource` is then the URL. Only as a last resort, override
+      it with `card.url`, whose value comes from `binds`, injected at deploy time
+      (`card.url: "{{PUBLIC_MCP_URL}}"`): a URL written in the capability pins
+      every deployment to one host, so it is warned too.
+    severity: warn
+    recommended: true
+    given: "$"
+    then:
+      function: mcp-server-card
+      functionOptions:
+        check: url
+
+  ikanos-mcp-card-binds-ref:
+    message: "{{error}}"
+    description: >
+      A server card's `card.url` takes its value from `binds`: each placeholder
+      must be a plain variable naming one key declared in `capability.binds`,
+      such as `PUBLIC_MCP_URL` or `deploy.PUBLIC_MCP_URL` in double braces. The
+      engine refuses to load a section, an unescaped tag, a placeholder no binding
+      declares, or one that names a whole bind namespace, which would publish
+      every value it holds on the public card.
+    severity: error
+    recommended: true
+    given: "$"
+    then:
+      function: mcp-server-card
+      functionOptions:
+        check: url-binds
+
+  ikanos-mcp-card-repository:
+    message: "{{error}}"
+    description: >
+      A server card's `repository` needs a `source` the engine infers from the
+      host: github.com, gitlab.com or bitbucket.org. A repository elsewhere is left
+      off the card.
+    severity: warn
+    recommended: true
+    given: "$"
+    then:
+      function: mcp-server-card
+      functionOptions:
+        check: repository
 
   ikanos-oauth2-https-authserver:
     message: "OAuth2 `authorizationServerUri` must use the `https://` scheme."
@@ -259,15 +638,81 @@ rules:
   ikanos-oauth2-scopes-defined:
     message: "OAuth2 authentication should define `scopes` for scope challenge support."
     description: >
-      Defining scopes enables the server to include scope information in
-      WWW-Authenticate challenges and Protected Resource Metadata, improving
-      client interoperability.
+      Defining scopes advertises them in Protected Resource Metadata
+      (`scopes_supported`) and in the OpenAPI export, improving client
+      interoperability. An `authorization` block may only ask for scopes listed here.
     severity: warn
     recommended: true
     given: "$.capability.exposes[*].authentication[?(@.type == 'oauth2')]"
     then:
       field: "scopes"
       function: truthy
+
+  ikanos-authorization-oauth2:
+    message: "{{error}}"
+    description: >
+      An `authorization` block (on an adapter, a REST resource or operation, or an MCP
+      tool) is checked against the claims of the OAuth 2.1 token the adapter
+      validated. It needs `authentication: oauth2` on the adapter, and cannot be
+      used on the MCP stdio transport, which carries no token. The engine refuses
+      to start on the same problems.
+    severity: error
+    recommended: true
+    given: "$"
+    then:
+      function: exposes-authorization
+      functionOptions:
+        check: oauth2
+
+  ikanos-authorization-scopes-declared:
+    message: "{{error}}"
+    description: >
+      Every scope listed in an `authorization` block must be one the adapter
+      recognizes, listed in `authentication.scopes`, so that Protected Resource
+      Metadata (`scopes_supported`) and the OpenAPI export advertise it. The
+      engine refuses to start otherwise.
+    severity: error
+    recommended: true
+    given: "$"
+    then:
+      function: exposes-authorization
+      functionOptions:
+        check: scopes
+
+  ikanos-oauth2-scopes-not-enforced:
+    message: "{{error}}"
+    description: >
+      `authentication.scopes` lists the scopes an OAuth 2.1 adapter recognizes;
+      a token does not need them to be accepted. Scopes and claims are required
+      with `authorization`, on the adapter or per resource, operation or tool. Up to
+      1.0.0-beta9 the engine required every listed scope on every call, so an
+      adapter that lists scopes without any `authorization` may have relied on it.
+    severity: warn
+    recommended: true
+    given: "$"
+    then:
+      function: exposes-authorization
+      functionOptions:
+        check: unenforced
+
+  ikanos-mcp-oauth2-resource-endpoint:
+    message: "{{error}}"
+    description: >
+      Clients that follow MCP authorization, such as Claude with
+      enterprise-managed authorization, ask for a token bound to the Protected
+      Resource Metadata `resource` only when it is the MCP endpoint's URL or a
+      parent of it, and to the endpoint's URL otherwise. The adapter checks the
+      token's audience against `resource` (unless `audience` is set), so a
+      `resource` path that is neither the endpoint's `path` nor a parent of it
+      refuses every such token. Not checked for an adapter without `path` or at
+      `path: /`, with an explicit `audience`, or on stdio.
+    severity: warn
+    recommended: true
+    given: "$"
+    then:
+      function: exposes-authorization
+      functionOptions:
+        check: resource-endpoint
 
   ikanos-exposes-mounts-distinct:
     message: >-
@@ -293,7 +738,7 @@ rules:
       `{{CUSTOM_DOMAIN}}` or `{{deploy.CUSTOM_DOMAIN}}`) is resolved from the
       bindings when the capability starts, so a deployment can inject its
       custom domain. The referenced key, and namespace when given, must be
-      declared in `binds` or `capability.binds`. The engine checks the resolved
+      declared in `capability.binds`. The engine checks the resolved
       host name at startup.
     severity: error
     recommended: true
@@ -317,8 +762,28 @@ rules:
       field: "tags"
       function: truthy
 
+  ikanos-mcp-tool-input-examples:
+    message: "{{error}}"
+    description: >
+      An MCP tool input's `examples` are advertised to models as JSON Schema
+      `examples` in the tool's inputSchema, so a wrong example teaches the model
+      to send a wrong argument. Each example must be a valid value of its input:
+      a number for `number`, an integer for `integer`, `true` or `false` for
+      `boolean`, and one of the `enum` values when the input declares them. An
+      object or array input takes no examples of its own: give them on its
+      `properties` or `items`. The engine refuses to load such a capability, and
+      `ikanos validate` fails on it; this rule reports the same examples earlier.
+      It also asks to quote two kinds of examples that the engine accepts but
+      that a YAML linter cannot read exactly: a number on a string input, and an
+      integer beyond 2^53.
+    severity: warn
+    recommended: true
+    given: "$"
+    then:
+      function: mcp-tool-input-examples
+
   ikanos-mcp-consumes-endpoint-https:
-    message: "A consumed MCP `endpoint` must use `https://` unless it targets localhost."
+    message: "{{error}}"
     description: >
       Consumed MCP servers receive tool arguments and an upstream credential on every
       call. Plain HTTP is only acceptable for a local upstream (development, sidecar).
@@ -326,13 +791,110 @@ rules:
       when the capability loads, since its value is not known at lint time.
     severity: error
     recommended: true
-    given:
-      - "$.consumes[?(@.type == 'mcp')].endpoint"
-      - "$.capability.consumes[?(@.type == 'mcp')].endpoint"
+    given: "$"
     then:
-      function: pattern
+      function: secure-uri
       functionOptions:
-        match: "^(https://|http://(localhost|127\\.0\\.0\\.1|\\[::1\\])(:[0-9]+)?(/|$)|\\{\\{[A-Za-z0-9_.-]+\\}\\}$)"
+        check: mcp-endpoint
+
+  ikanos-consumed-oauth2-token-endpoint-https:
+    message: "{{error}}"
+    description: >
+      The token request carries the client secret, the signed client assertion or the
+      refresh token, and its response the access token. Plain HTTP is only acceptable
+      for a local authorization server (tests, a sidecar). A token endpoint taken whole
+      from a binding (`{{TOKEN_ENDPOINT}}`) is checked by the engine when the capability
+      loads, since its value is not known at lint time. The check is shared with
+      `ikanos-mcp-consumes-endpoint-https` (function `secure-uri`).
+    severity: error
+    recommended: true
+    given: "$"
+    then:
+      function: secure-uri
+      functionOptions:
+        check: oauth2-token-endpoint
+
+  ikanos-consumed-oauth2-client-authentication-fields:
+    message: "{{error}}"
+    description: >
+      The fields a consumed oauth2 needs depend on how the client proves its identity.
+      `clientSecretBasic` and `clientSecretPost` need `clientSecret` and take no
+      `privateKey`; `privateKeyJwt` needs `privateKey` (with `signingAlgorithm`) and takes
+      no `clientSecret`; `none` is for the `refreshToken` grant and takes neither. With
+      `clientAuthentication` left out, give exactly one of `clientSecret` and
+      `privateKey`. `refreshToken` goes with `grant: refreshToken`, and only with it.
+    severity: error
+    recommended: true
+    given: "$"
+    then:
+      function: consumed-oauth2
+      functionOptions:
+        check: client-authentication
+
+  ikanos-consumed-oauth2-reserved-parameters:
+    message: "{{error}}"
+    description: >
+      `tokenRequestParameters` adds form fields to the token request. It cannot name a
+      field the grant or the client authentication sends itself (`grant_type`,
+      `client_id`, `client_secret`, `client_assertion`, `client_assertion_type`, `scope`,
+      `refresh_token`), nor `resource` on a consumed MCP adapter, which has its own
+      `resource` field.
+    severity: error
+    recommended: true
+    given: "$"
+    then:
+      function: consumed-oauth2
+      functionOptions:
+        check: reserved-parameters
+
+  ikanos-consumed-oauth2-token-endpoint-required-for-http:
+    message: "{{error}}"
+    description: >
+      A consumed HTTP adapter needs a `tokenEndpoint`, since it has no Protected Resource
+      Metadata to discover it from, and takes no `resource` field (send `resource` or
+      `audience` through `tokenRequestParameters`). Only a consumed MCP adapter can leave
+      `tokenEndpoint` out.
+    severity: error
+    recommended: true
+    given: "$"
+    then:
+      function: consumed-oauth2
+      functionOptions:
+        check: token-endpoint
+
+  ikanos-consumed-oauth2-binds-reference:
+    message: "{{error}}"
+    description: >
+      The access token of a consumed oauth2 is shared by every caller of the adapter, so
+      its fields (`tokenEndpoint`, `clientId`, `clientSecret`, `privateKey`,
+      `refreshToken`, `keyId`, `assertionAudience` and the values of
+      `tokenRequestParameters`) render from `capability.binds` only: never from a call
+      parameter or a caller claim such as `auth.claims.sub`. Every variable must be a
+      key of a binding, written bare or with its namespace. The engine refuses to load a
+      capability that uses another.
+    severity: error
+    recommended: true
+    given: "$"
+    then:
+      function: consumed-oauth2
+      functionOptions:
+        check: binds-reference
+
+  ikanos-consumed-oauth2-not-yet-supported:
+    message: "{{error}}"
+    description: >
+      Temporary rule: the schema accepts consumed oauth2 options that this engine does
+      not support yet, and refuses to load a capability that uses one. It lists them so
+      that `ikanos validate` fails earlier, instead of the capability failing to start.
+      The last pull request of the consumed oauth2 stack (#1220, a consumed MCP adapter
+      without `tokenEndpoint`) removes the option it adds, and the rule with it.
+    severity: error
+    recommended: true
+    given: "$"
+    then:
+      function: consumed-oauth2
+      functionOptions:
+        check: not-yet-supported
 
   ikanos-mcp-consumed-tool-hints:
     message: "Each consumed MCP tool should declare `hints`."
@@ -348,6 +910,303 @@ rules:
     then:
       field: "hints"
       function: truthy
+
+  # Consumed gRPC services (consumes type grpc)
+
+  ikanos-grpc-https-through-tunnel:
+    message: "{{error}}"
+    description: >
+      A consumed gRPC `https://` endpoint cannot be reached through a `tunnel`
+      yet: the tunnel carries the plaintext `http://` hop only. The engine
+      refuses the capability when it loads; this rule reports the same refusal
+      earlier, in the editor and in CI through Polychro (`ikanos validate` does
+      not make this check). An endpoint taken whole from a binding is checked
+      by the engine only, since its value is not known at lint time.
+    severity: error
+    recommended: true
+    given: "$"
+    then:
+      function: grpc-consumed-endpoint
+      functionOptions:
+        check: tunnel-https
+
+  ikanos-grpc-credential-plaintext:
+    message: "{{error}}"
+    description: >
+      A consumed gRPC adapter must not send a credential (`authentication`, a
+      static `Authorization`, `Proxy-Authorization` or `Cookie` header, or a
+      header whose value comes from a binding) over a plaintext `http://`
+      endpoint to a host that is neither a loopback address nor reached through
+      a `tunnel`. Use an `https://` endpoint. The engine refuses the capability
+      when it loads; this rule reports the same refusal earlier, in the editor
+      and in CI through Polychro (`ikanos validate` does not make this check).
+      A host taken from a binding is checked by the engine only, since its
+      value is not known at lint time.
+    severity: error
+    recommended: true
+    given: "$"
+    then:
+      function: grpc-consumed-endpoint
+      functionOptions:
+        check: plaintext-credential
+
+  # Consumed SQL databases (consumes type sql)
+
+  ikanos-sql-no-inline-credentials:
+    message: "A consumed SQL `connection.username`, `connection.password` or `password` driver property must come from `binds`."
+    description: >
+      Database credentials written in the capability end up in version control
+      and in every copy of the file, whether in `connection.username`,
+      `connection.password` or a `password` / `pwd` entry of
+      `connection.properties`. Take them from a `binds` entry
+      (`{{DB_USER}}`, `{{DB_PASSWORD}}`), resolved once when the capability
+      loads.
+    severity: error
+    recommended: true
+    given:
+      - "$.consumes[?(@.type == 'sql')].connection.username"
+      - "$.consumes[?(@.type == 'sql')].connection.password"
+      - "$.capability.consumes[?(@.type == 'sql')].connection.username"
+      - "$.capability.consumes[?(@.type == 'sql')].connection.password"
+      - "$.consumes[?(@.type == 'sql')].connection.properties.password"
+      - "$.consumes[?(@.type == 'sql')].connection.properties.pwd"
+      - "$.capability.consumes[?(@.type == 'sql')].connection.properties.password"
+      - "$.capability.consumes[?(@.type == 'sql')].connection.properties.pwd"
+    then:
+      function: pattern
+      functionOptions:
+        match: "^\\{\\{[A-Za-z0-9_.-]+\\}\\}$"
+
+  ikanos-sql-no-url-credentials:
+    message: "A consumed SQL `connection.url` must not carry a password: use `connection.password`."
+    description: >
+      A password in the JDBC URL (`//user:secret@host`, `password=secret`)
+      ends up in version control and in every copy of the file. Bind the whole
+      URL (`{{JDBC_URL}}`), or move the password to `connection.password`
+      bound from `binds`.
+    severity: error
+    recommended: true
+    given:
+      - "$.consumes[?(@.type == 'sql')].connection.url"
+      - "$.capability.consumes[?(@.type == 'sql')].connection.url"
+    then:
+      function: pattern
+      functionOptions:
+        # No /.../i literal: Polychro compiles the pattern as written, so letters
+        # match in either case through character classes
+        notMatch: "(^|[?&;:(,])\\s*([Pp][Aa][Ss][Ss][Ww][Oo][Rr][Dd]|[Pp][Ww][Dd])\\s*=(?!\\s*\\{\\{)|//[^/@?;]*:[^/@?;{]+@|:[Tt][Hh][Ii][Nn]:[^@/:{]+/[^@{]+@"
+
+  ikanos-sql-statement-read-only:
+    message: "A SQL procedure `statement` must read (SELECT, WITH or VALUES) unless it declares `readOnly: false`."
+    description: >
+      A SQL procedure reads unless it says otherwise. The engine refuses, when
+      the capability loads, a statement without `readOnly: false` that does not
+      start with SELECT, WITH or VALUES, or that writes anyway (a
+      data-modifying CTE, SELECT ... INTO). This rule surfaces the first case
+      in the editor.
+    severity: error
+    recommended: true
+    # Every procedure is targeted and the condition is in the schema: `procedures` is a
+    # map, and Polychro applies a JSONPath filter (`[?(...)]`) to array elements only.
+    given:
+      - "$.consumes[?(@.type == 'sql')].procedures.*"
+      - "$.capability.consumes[?(@.type == 'sql')].procedures.*"
+    then:
+      function: schema
+      functionOptions:
+        schema:
+          if:
+            required: ["statement"]
+            not:
+              required: ["readOnly"]
+              properties:
+                readOnly: { const: false }
+          then:
+            properties:
+              statement:
+                # No /.../i literal: letters match in either case through character classes
+                pattern: "^(\\s|\\(|--[^\\n]*\\n|#[^\\n]*\\n|/\\*[\\s\\S]*?\\*/)*([Ss][Ee][Ll][Ee][Cc][Tt]|[Ww][Ii][Tt][Hh]|[Vv][Aa][Ll][Uu][Ee][Ss])\\b"
+
+  ikanos-sql-write-statement:
+    message: "A SQL write `statement` must be INSERT, UPDATE, DELETE or MERGE (or a WITH that runs one)."
+    description: >
+      `readOnly: false` lets a statement change rows, never the schema: DDL,
+      TRUNCATE, grants and maintenance are refused when the capability loads,
+      and so are UPDATE and DELETE without WHERE. A stored procedure is called
+      through `storedProcedure`, not a CALL statement.
+    severity: error
+    recommended: true
+    # Every procedure is targeted and the condition is in the schema: `procedures` is a
+    # map, and Polychro applies a JSONPath filter (`[?(...)]`) to array elements only.
+    given:
+      - "$.consumes[?(@.type == 'sql')].procedures.*"
+      - "$.capability.consumes[?(@.type == 'sql')].procedures.*"
+    then:
+      function: schema
+      functionOptions:
+        schema:
+          if:
+            required: ["statement", "readOnly"]
+            properties:
+              readOnly: { const: false }
+          then:
+            properties:
+              statement:
+                # No /.../i literal: letters match in either case through character classes
+                pattern: "^(\\s|--[^\\n]*\\n|#[^\\n]*\\n|/\\*[\\s\\S]*?\\*/)*([Ii][Nn][Ss][Ee][Rr][Tt]|[Uu][Pp][Dd][Aa][Tt][Ee]|[Dd][Ee][Ll][Ee][Tt][Ee]|[Mm][Ee][Rr][Gg][Ee]|[Ww][Ii][Tt][Hh])\\b"
+
+  ikanos-sql-write-exposure:
+    message: "{{error}}"
+    description: >
+      A SQL procedure with `readOnly: false` changes data. An exposed MCP tool
+      that reaches it must not claim `hints.readOnly: true`, nor inherit it
+      from the `hints` of its MCP exposes block, an MCP resource must not
+      reach it, a REST operation that reaches it must not use GET or
+      HEAD, and an aggregate flow that reaches it must not declare
+      `semantics.safe: true`: agents and clients rely on those claims to call
+      without asking. A target reaches a procedure through its `call`, its
+      steps, its `ref`, and the flows those name, followed transitively.
+      The engine also refuses to load an MCP tool that resolves
+      `readOnly: true`, declared or inherited, and reaches a write.
+    severity: error
+    recommended: true
+    given: "$"
+    then:
+      function: sql-procedures
+      functionOptions:
+        check: exposure
+
+  ikanos-sql-placeholders-bound:
+    message: "{{error}}"
+    description: >
+      Every `{{name}}` placeholder in a SQL procedure `statement` must name a
+      declared input, and every input must be used. A placeholder must stand
+      outside string literals and quoted identifiers, where it would not be
+      bound. A statement holds the database's own SQL only: no JDBC escape
+      (`{fn ...}`, `{d '...'}`, `{call ...}`), no `?` marker (outside
+      PostgreSQL, where `?` is a JSONB operator) and, on Oracle, no `:name`
+      marker. The engine binds each placeholder itself, and refuses all of
+      these when the capability loads.
+    severity: error
+    recommended: true
+    given: "$"
+    then:
+      function: sql-procedures
+      functionOptions:
+        check: placeholders
+
+  ikanos-sql-stored-procedure-read-only:
+    message: "A SQL `storedProcedure` must declare `readOnly`."
+    description: >
+      The engine cannot see inside a stored procedure, so it cannot tell whether
+      a call changes data. `readOnly: true` is the author's statement that it
+      does not; the engine refuses a stored procedure without the field when
+      the capability loads.
+    severity: error
+    recommended: true
+    # Every procedure is targeted and the condition is in the schema: `procedures` is a
+    # map, and Polychro applies a JSONPath filter (`[?(...)]`) to array elements only.
+    given:
+      - "$.consumes[?(@.type == 'sql')].procedures.*"
+      - "$.capability.consumes[?(@.type == 'sql')].procedures.*"
+    then:
+      function: schema
+      functionOptions:
+        schema:
+          if:
+            required: ["storedProcedure"]
+          then:
+            required: ["readOnly"]
+
+  ikanos-sql-stored-procedure-parameters:
+    message: "{{error}}"
+    description: >
+      A stored procedure binds its arguments by position: every input declares
+      a `position`, and positions across `inputParameters` and `outParameters`
+      are unique and contiguous from 1. An `INOUT` parameter takes the same
+      position in both. `outParameters` only apply to a `storedProcedure`.
+    severity: error
+    recommended: true
+    given: "$"
+    then:
+      function: sql-procedures
+      functionOptions:
+        check: positions
+
+  # Structured JSON body markers (#1132): the engine refuses these when the
+  # capability loads and in `ikanos validate`
+
+  ikanos-body-markers:
+    message: "{{error}}"
+    description: >
+      The `$onlyIf`, `$first` and `$keep` markers of a consumed body's inline
+      `data` are well formed: `$onlyIf` names an input or a caller claim
+      (`auth.claims.<name>`) without braces, a dashed input in snake_case
+      (`is_admin` for `is-admin`), and is not on the root object; `$keep` is
+      `true`; an object whose `$first` is a list has no other member, and its
+      variants are objects, none after a variant without `$onlyIf`, which would
+      never be used. A `formUrlEncoded` body has no field named like a marker.
+      Write `$$onlyIf`, `$$first` or `$$keep` to send a member of that name.
+    severity: error
+    recommended: true
+    given: "$"
+    then:
+      function: body-markers
+      functionOptions:
+        check: markers
+
+  ikanos-body-onlyif-ambiguous:
+    message: "{{error}}"
+    description: >
+      A body `$onlyIf` names a dashed input in snake_case, so `is_admin` could
+      read both an input `is_admin` and an input `is-admin` of a tool, REST
+      operation or flow that calls the operation. Rename one of them: the engine
+      refuses such a name rather than pick one.
+    severity: error
+    recommended: true
+    given: "$"
+    then:
+      function: body-markers
+      functionOptions:
+        check: ambiguous
+
+  ikanos-body-onlyif-unknown-input:
+    message: "{{error}}"
+    description: >
+      A body `$onlyIf` should name an input of each tool, REST operation or flow
+      that calls the operation (its inputs, its `with` keys, or the inputs of the
+      consumed operation): otherwise the object is never sent from that caller,
+      most likely a misspelled name. A tool with no `call` calls the consumed
+      operation of its name, and the inputs of the `inputParameterSets` a
+      caller lists count, as the engine expands them. Dotted names (step
+      outputs, bindings, caller claims) and callers with `steps` or `ref` are
+      not checked.
+    severity: warn
+    recommended: true
+    given: "$"
+    then:
+      function: body-markers
+      functionOptions:
+        check: unknown
+
+  ikanos-body-onlyif-claims-cache-public:
+    message: "{{error}}"
+    description: >
+      A body `$onlyIf` on a caller claim (`auth.claims.<name>`) makes the
+      content depend on the caller. An MCP resource whose results are
+      `cacheScope: public` (declared, or `auto` on an adapter that neither
+      authenticates nor identifies its callers) must not call such a consumed
+      adapter, directly, through its steps or through the aggregate flows they
+      call: a shared cache would hand one caller's content to another. The
+      engine refuses it when the capability loads. Declare `cacheScope:
+      private`.
+    severity: error
+    recommended: true
+    given: "$"
+    then:
+      function: body-markers
+      functionOptions:
+        check: cache
 
   # MCP Apps (SEP-1865) — interactive ui:// views linked from exposed MCP tools
 
@@ -372,12 +1231,20 @@ rules:
       to render.
     severity: warn
     recommended: true
+    # Every tool is targeted and the condition is in the schema: `tools` is a map, and
+    # Polychro applies a JSONPath filter (`[?(...)]`) to array elements only. On a map,
+    # it tests the map itself, so `tools[?(@.ui)]` selected nothing.
     given:
-      - "$.capability.exposes[?(@.type == 'mcp')].tools[?(@.ui)]"
-      - "$.exposes[?(@.type == 'mcp')].tools[?(@.ui)]"
+      - "$.capability.exposes[?(@.type == 'mcp')].tools.*"
+      - "$.exposes[?(@.type == 'mcp')].tools.*"
     then:
-      field: "outputParameters"
-      function: truthy
+      function: schema
+      functionOptions:
+        schema:
+          if:
+            required: ["ui"]
+          then:
+            required: ["outputParameters"]
 
   ikanos-mcp-ui-connect-domains-empty:
     message: "This MCP Apps view declares `csp.connectDomains`, so it can reach origins outside the capability."
@@ -397,6 +1264,170 @@ rules:
         max: 0
 
   # Agent Skills over MCP (SEP-2640) — skills served by an exposed MCP adapter
+
+  ikanos-mcp-tool-search-reserved-names:
+    message: "{{error}}"
+    description: >
+      An MCP adapter that declares `toolSearch` advertises two meta-tools in
+      deferred mode, `search-tools` and `call-tool` unless renamed. A tool with
+      one of those names would be shadowed, so the engine refuses to load.
+    severity: error
+    recommended: true
+    given: "$"
+    then:
+      function: mcp-tool-search
+      functionOptions:
+        check: reservedNames
+
+  ikanos-mcp-tool-search-implicit-reserved-names:
+    message: "{{error}}"
+    description: >
+      Without a `toolSearch` block, clients may still select deferred mode with
+      `?toolSearch=deferred`. A tool named `search-tools` or `call-tool` blocks
+      that: the engine loads the capability but disables tool search for clients.
+    severity: warn
+    recommended: true
+    given: "$"
+    then:
+      function: mcp-tool-search
+      functionOptions:
+        check: implicitReservedNames
+
+  ikanos-mcp-tool-search-lookalike-names:
+    message: "{{error}}"
+    description: >
+      Tool names may use underscores, so a tool can be named `search_tools` or
+      `call_tool`. Models confuse such a tool with the meta-tools of deferred
+      mode, and with the tool search tools of other MCP frameworks.
+    severity: warn
+    recommended: true
+    given: "$"
+    then:
+      function: mcp-tool-search
+      functionOptions:
+        check: lookalikeNames
+
+  ikanos-mcp-tool-search-always-listed-exists:
+    message: "{{error}}"
+    description: >
+      Each `toolSearch.alwaysListed` entry must name a tool of the same MCP
+      adapter. The engine refuses to load otherwise; this rule surfaces the
+      typo in the editor.
+    severity: error
+    recommended: true
+    given: "$"
+    then:
+      function: mcp-tool-search
+      functionOptions:
+        check: alwaysListedExists
+
+  ikanos-mcp-tool-search-always-listed-size:
+    message: "{{error}}"
+    description: >
+      Pinned tools are sent on every request in deferred mode. Keep
+      `alwaysListed` to the three to five tools most calls need.
+    severity: warn
+    recommended: true
+    given: "$"
+    then:
+      function: mcp-tool-search
+      functionOptions:
+        check: alwaysListedSize
+
+  ikanos-mcp-tool-search-description:
+    message: "{{error}}"
+    description: >
+      The search meta-tool's description is generated from the server
+      `description` and the tool tags, so the model knows what it can find
+      without listing the tools. Deferred mode needs that description.
+    severity: warn
+    recommended: true
+    given: "$"
+    then:
+      function: mcp-tool-search
+      functionOptions:
+        check: description
+
+  ikanos-mcp-tool-search-small-catalog:
+    message: "{{error}}"
+    description: >
+      Deferred mode trades tool definitions for a search round trip. Below ten
+      tools, the definitions usually cost less than the extra request.
+    severity: warn
+    recommended: true
+    given: "$"
+    then:
+      function: mcp-tool-search
+      functionOptions:
+        check: smallCatalog
+
+  # MCP tool descriptions: what the model and tool search tell tools apart by
+
+  ikanos-mcp-tool-description:
+    message: "{{error}}"
+    description: >
+      A tool's description is how the model tells what it does. A listed tool
+      with a blank description, or a `ref` tool whose flow has none, leaves the
+      model only the name. Tools pinned with `toolSearch.alwaysListed` count as
+      listed. Only `toolSearch.mode: deferred` raises it to an error (see
+      ikanos-mcp-tool-description-deferred): a client may still select deferred
+      mode with `?toolSearch=deferred` on any adapter where `clientSelectable` is
+      not false, and search then finds the tool by its name only.
+    severity: warn
+    recommended: true
+    given: "$"
+    then:
+      function: mcp-tool-description
+      functionOptions:
+        check: missing
+
+  ikanos-mcp-tool-description-deferred:
+    message: "{{error}}"
+    description: >
+      In deferred mode, search finds tools mostly through their descriptions.
+      A tool without one can only be found by its name. Reported instead of
+      ikanos-mcp-tool-description on the tools that deferred tool search hides
+      (those not pinned with `alwaysListed`).
+    severity: error
+    recommended: true
+    given: "$"
+    then:
+      function: mcp-tool-description
+      functionOptions:
+        check: deferredMissing
+
+  ikanos-mcp-tool-description-restates-name:
+    message: "{{error}}"
+    description: >
+      A description that only repeats the tool name ("sync_application syncs
+      application") adds nothing for the model or for tool search. Fires when,
+      once the name's words and filler words are removed, fewer than two words
+      are left. A description a `ref` tool inherits from its flow is checked
+      against the tool's name, under which tools/list sends it. Skipped for
+      Chinese and Japanese, which do not separate words with spaces. A heuristic, so it stays a warning in deferred mode too: an
+      error would let a false positive fail the build.
+    severity: warn
+    recommended: true
+    given: "$"
+    then:
+      function: mcp-tool-description
+      functionOptions:
+        check: restatesName
+
+  ikanos-mcp-tool-description-similar:
+    message: "{{error}}"
+    description: >
+      Two tools of the same adapter whose descriptions share 80% or more of
+      their words are ranked side by side by tool search, and the model can
+      call one for the other. Fires on the second tool of the pair. A heuristic,
+      so it stays a warning in deferred mode too.
+    severity: warn
+    recommended: true
+    given: "$"
+    then:
+      function: mcp-tool-description
+      functionOptions:
+        check: similar
 
   ikanos-mcp-skill-allowed-tools:
     message: "`allowed-tools` is a request, not a grant: hosts ignore it for skills served over MCP unless the user approves it."
@@ -541,6 +1572,114 @@ rules:
       functionOptions:
         notMatch: "example\\.com"
 
+  ikanos-elicit-url-https:
+    message: "{{error}}"
+    description: >
+      A URL mode `elicit` step sends the caller to a page to complete a step out
+      of band, such as connecting an account or entering a payment method. The
+      page must be served over `https://`; the engine refuses any other URL,
+      except plain `http://` for a local host (`localhost`, `127.0.0.1`,
+      `[::1]`), which is accepted in every environment and meant for
+      development.
+    severity: error
+    recommended: true
+    given: "$"
+    then:
+      function: elicit-url
+      functionOptions:
+        check: https
+
+  ikanos-elicit-url-literal-origin:
+    message: "{{error}}"
+    description: >
+      The scheme and the host (with its port) of a URL mode `elicit` step's `url`
+      must be written in the template: a value there, such as
+      `https://{{tenant_host}}/setup`, could send the user to a page of an
+      attacker's choice, since tool arguments may be steered by prompt injection
+      and step outputs come from upstreams. The engine refuses the capability at
+      load for the same reason. Values are accepted after the host, in the path
+      and the query, where they are percent-encoded.
+    severity: error
+    recommended: true
+    given: "$"
+    then:
+      function: elicit-url
+      functionOptions:
+        check: literal-origin
+
+  ikanos-elicit-mode-shape:
+    message: "{{error}}"
+    description: >
+      An `elicit` step has the shape of its mode. `url` mode requires `url`,
+      `check` and `outputParameters` and takes no `fields`; `form` mode (the
+      default) requires `fields` and takes none of `url`, `check` and
+      `outputParameters`. The engine refuses the capability at load for the
+      same reason, and `ikanos validate` reports it.
+    severity: error
+    recommended: true
+    given: "$"
+    then:
+      function: elicit-url
+      functionOptions:
+        check: mode-shape
+
+  ikanos-elicit-url-no-sensitive:
+    message: "{{error}}"
+    description: >
+      The URL of a URL mode `elicit` step is shown to the user, logged and may be
+      shared, so it must not carry credentials, personal data or a
+      pre-authenticated token. Do not read the caller's claims (`{{auth...}}`)
+      or a binding in it: carry `{{elicitation.id}}` instead and let the page sign
+      the user in. The id does not identify the caller: bind the interaction to
+      the caller in the step's `check` (see `ikanos-elicit-url-check-binds-caller`).
+    severity: error
+    recommended: true
+    given: "$"
+    then:
+      function: elicit-url
+      functionOptions:
+        check: no-sensitive
+
+  ikanos-elicit-url-check-binds-caller:
+    message: "{{error}}"
+    description: >
+      Anyone who has the URL of a URL mode `elicit` step can complete the
+      interaction under its `{{elicitation.id}}`, so the id alone does not tell
+      that the user who completed it is the caller who was asked. The step's
+      `check` should carry the caller's subject next to the id, such as
+      `user: "{{auth.claims.sub}}"`, and the upstream should return nothing when
+      another user completed the interaction: otherwise a caller who forwards the
+      URL gets the result of whoever completed it, such as their payment method.
+      `auth.claims` exists only on an adapter declared with
+      `authentication: oauth2`, so the binding needs it on every adapter that
+      exposes the flow; without it the check fails closed, every call failing with
+      a missing claim. On an adapter with another authentication (`bearer`, `basic`,
+      `apikey`) or none, bind the interaction to the user some other way, since the
+      id alone does not: the page must sign the user in and the upstream must
+      return the result only to the user who completed it. The MCP specification
+      requires the server to bind the interaction to the user identity.
+    severity: warn
+    recommended: true
+    given: "$"
+    then:
+      function: elicit-url
+      functionOptions:
+        check: check-binds-caller
+
+  ikanos-elicit-form-no-secrets:
+    message: "{{error}}"
+    description: >
+      The MCP specification forbids form mode elicitation for passwords, API
+      keys, tokens and payment credentials. Ask for them on a page with
+      `mode: url`, whose `check` reads the result once the user is done.
+    severity: warn
+    recommended: true
+    given: "$"
+    then:
+      function: elicit-url
+      functionOptions:
+        check: form-secrets
+
   ikanos-mcp-trust-network-too-broad:
     message: "{{error}}"
     description: >
@@ -629,7 +1768,7 @@ rules:
   # ────────────────────────────────────────────────────────────────
   # See blueprints/unified-import-mechanism.md §11 for the full rule catalog.
   # Cross-file reference integrity (§11.2) is enforced by the engine resolver,
-  # not by Spectral, because it requires file-system access.
+  # not by the ruleset, because it requires file-system access.
 
   # §11.1 — Import directive structure
 
@@ -710,6 +1849,19 @@ rules:
     then:
       function: standalone-no-imports
 
+  ikanos-capability-no-root-sections:
+    message: "{{error}}"
+    description: >
+      A capability document keeps its 'consumes', 'exposes', 'aggregates' and
+      'binds' under 'capability'. At the root, these sections are only valid in
+      standalone shared files, and the engine refuses to start a capability that
+      declares one. Bindings, for example, go under 'capability.binds'.
+    severity: error
+    recommended: true
+    given: "$"
+    then:
+      function: capability-no-root-sections
+
   # §11.4 — Section-specific: namespace required (importability)
 
   ikanos-exposes-namespace-required:
@@ -736,29 +1888,16 @@ rules:
       Without a namespace, an aggregate cannot be referenced by an import
       directive from another file. Applies to standalone source files
       (root-level 'aggregates' array) and to inline entries under
-      'capability.aggregates' that declare 'functions' (i.e. local
+      'capability.aggregates' that declare 'flows' (i.e. local
       definitions, not import entries — which have 'from' instead).
     severity: error
     recommended: true
     given:
       - "$.aggregates[*]"
-      - "$.capability.aggregates[?(@.functions)]"
+      - "$.capability.aggregates[?(@.flows)]"
     then:
       field: "namespace"
       function: truthy
-
-  ikanos-aggregates-unique-function-name:
-    message: "Aggregate function names must be unique within the same aggregate."
-    description: >
-      Duplicate function names within a single aggregate would cause ambiguous
-      'call' and 'ref' resolution. Applies to both standalone and capability documents.
-    severity: error
-    recommended: true
-    given:
-      - "$.aggregates[*].functions"
-      - "$.capability.aggregates[*].functions"
-    then:
-      function: aggregate-function-unique
 
   # Reverse Tunnel (blueprint: reverse-tunnel-private-network.md, Phase 1)
 
@@ -766,8 +1905,9 @@ rules:
     message: "tunnel.identity must reference a declared binding."
     description: >
       When a ConsumesHttp 'tunnel' uses Mustache references in 'identity'
-      (for example `{{secrets.ZITI_IDENTITY}}`), every referenced namespace and key
-      must be declared in the document's 'binds' or 'capability.binds' section.
+      (for example `{{ZITI_IDENTITY}}` or `{{secrets.ZITI_IDENTITY}}`), every
+      referenced key, and namespace when given, must be declared in the document's
+      'capability.binds' section.
       Bare filesystem paths are accepted but discouraged.
     severity: error
     recommended: true
@@ -814,3 +1954,39 @@ rules:
       function: pattern
       functionOptions:
         notMatch: "^https?://[^/]+\\.(com|net|org|io|co|app|dev|cloud|ai)(:|/|$)"
+
+  # Cache hints (MCP 2026-07-28 ttlMs/cacheScope, REST Cache-Control) — #1022
+
+  ikanos-cache-public-caller-dependent:
+    message: "{{error}}"
+    description: >
+      A `cacheScope: public` lets a shared cache serve a result to any caller. When
+      the adapter authenticates its callers (or, for MCP, identifies them through
+      `trust`), or a REST `GET` operation reads an input from outside the URL (a
+      header, or the body) that has no literal `value`, its own or one from its
+      `inputParameterSets`, the result may depend on who is calling. Only results that can be cached are reported: a positive `ttlMs`
+      (MCP's default is 0, REST sends no `Cache-Control` without one) or, on an MCP
+      resource, `ttlFromUpstream`. It can be intended, for a public catalogue behind
+      authentication, so this is a warning; `auto` derives the safe scope.
+    severity: warn
+    recommended: true
+    given: "$"
+    then:
+      function: cache-hints
+      functionOptions:
+        check: caller-dependent
+
+  ikanos-cache-ttl-from-upstream-no-effect:
+    message: "{{error}}"
+    description: >
+      `ttlFromUpstream` reads the TTL from the caching headers of a single HTTP
+      upstream answer. It has no effect on a static resource (`location`), a
+      resource with `steps`, or a resource that calls an MCP consumed adapter, which
+      sends no HTTP caching headers. Set `ttlMs` instead.
+    severity: warn
+    recommended: true
+    given: "$"
+    then:
+      function: cache-hints
+      functionOptions:
+        check: ttl-from-upstream-no-effect

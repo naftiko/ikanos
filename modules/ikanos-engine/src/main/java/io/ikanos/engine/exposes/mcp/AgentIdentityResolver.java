@@ -13,7 +13,11 @@
  */
 package io.ikanos.engine.exposes.mcp;
 
+import java.nio.charset.StandardCharsets;
+import java.security.MessageDigest;
+import java.security.NoSuchAlgorithmException;
 import java.util.ArrayList;
+import java.util.HexFormat;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
@@ -23,9 +27,13 @@ import java.util.regex.Pattern;
 import org.restlet.Context;
 import org.restlet.Request;
 import com.nimbusds.jwt.JWTClaimsSet;
+import io.ikanos.engine.exposes.IdentityValues;
 import io.ikanos.engine.exposes.OAuth2AuthenticationRestlet;
 import io.ikanos.engine.util.CidrRange;
 import io.ikanos.spec.exposes.mcp.McpTrustSpec;
+import io.ikanos.spec.util.IkanosMappers;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.ArrayNode;
 
 /**
  * Works out which agent sent an MCP request over Streamable HTTP, following the adapter's
@@ -51,14 +59,16 @@ import io.ikanos.spec.exposes.mcp.McpTrustSpec;
 public class AgentIdentityResolver {
 
     /** Longest identity recorded; longer values are dropped rather than truncated. */
-    static final int MAX_IDENTITY_LENGTH = 256;
+    static final int MAX_IDENTITY_LENGTH = IdentityValues.MAX_LENGTH;
+
+    /** Characters an identity may contain (see {@link IdentityValues#PATTERN}). */
+    static final Pattern IDENTITY_PATTERN = IdentityValues.PATTERN;
 
     /**
-     * Characters an identity may contain: enough for ids, emails, SPIFFE URIs and provider-prefixed
-     * subjects such as Auth0's {@code google-oauth2|123}, and nothing that can split a log line, a
-     * header or a list (no whitespace, quotes, commas or semicolons).
+     * Shared by every request that resolves an owner: a mapper is costly to build, and a Jackson 3
+     * mapper cannot change once built (#919).
      */
-    static final Pattern IDENTITY_PATTERN = Pattern.compile("[A-Za-z0-9._~:@/+=|-]+");
+    private static final ObjectMapper MAPPER = IkanosMappers.json();
 
     private final String mode;
     private final String identityHeader;
@@ -118,6 +128,74 @@ public class AgentIdentityResolver {
         };
     }
 
+    /**
+     * The principal that owns the state a request creates and reads back, such as a task or a
+     * multi round-trip {@code requestState}. Unlike {@link #resolve}, which serves the audit and
+     * follows the {@code trust} mode, it never depends on that mode for an authenticated caller: a
+     * request authenticated by OAuth2 is owned by its token's issuer and {@code sub}, or its issuer
+     * and {@code client_id} for a token without one, whatever the mode. A token that names
+     * neither is owned by the token itself, so only its holder reads the state back. Without a
+     * token it is the identity a trusted gateway forwarded, or nobody in particular, as under
+     * bearer and apikey authentication, whose one shared credential names no caller.
+     *
+     * <p>The owner is a JSON array of the adapter's namespace, the kind of principal and its
+     * parts, so no two kinds, issuers or adapters can name the same owner: a {@code sub} of one
+     * issuer never owns another's task, nor does a forwarded identity spelled like it.</p>
+     *
+     * <p>REST input requests bind their handles to the same owner, with no identity: a REST
+     * adapter declares no {@code trust}.</p>
+     *
+     * @param namespace the namespace of the adapter serving the request
+     * @param request the inbound HTTP request, or {@code null} on stdio
+     * @param identity what {@link #resolve} returned for it
+     */
+    public static String ownerOf(String namespace, Request request, Optional<AgentIdentity> identity) {
+        Object claims = request != null
+                ? request.getAttributes().get(OAuth2AuthenticationRestlet.VALIDATED_CLAIMS_ATTRIBUTE)
+                : null;
+        if (claims instanceof JWTClaimsSet claimsSet) {
+            String issuer = claimsSet.getIssuer();
+            String subject = claimsSet.getSubject();
+            if (subject != null && !subject.isBlank()) {
+                return owner(namespace, "sub", issuer, subject);
+            }
+            Object clientId = claimsSet.getClaim("client_id");
+            if (clientId instanceof String value && !value.isBlank()) {
+                return owner(namespace, "client_id", issuer, value);
+            }
+            // Bound to the token itself: its signature sets it apart from any other token.
+            Object token = request.getAttributes()
+                    .get(OAuth2AuthenticationRestlet.VALIDATED_TOKEN_ATTRIBUTE);
+            return owner(namespace, "token",
+                    sha256(token instanceof String raw ? raw : claimsSet.toString()));
+        }
+        return identity.filter(id -> AgentIdentity.SOURCE_FORWARDED.equals(id.source()))
+                .map(id -> owner(namespace, "forwarded", id.id()))
+                .orElseGet(() -> anonymousOwner(namespace));
+    }
+
+    /** The owner of a request to the adapter {@code namespace} that names no caller. */
+    static String anonymousOwner(String namespace) {
+        return owner(namespace, McpCallContext.ANONYMOUS);
+    }
+
+    private static String owner(String namespace, String kind, String... parts) {
+        ArrayNode owner = MAPPER.createArrayNode().add(namespace).add(kind);
+        for (String part : parts) {
+            owner.add(part);
+        }
+        return owner.toString();
+    }
+
+    private static String sha256(String value) {
+        try {
+            return HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256")
+                    .digest(value.getBytes(StandardCharsets.UTF_8)));
+        } catch (NoSuchAlgorithmException e) {
+            throw new IllegalStateException("SHA-256 is not available", e);
+        }
+    }
+
     Optional<AgentIdentity> resolveForwarded(Request request) {
         String peer = request.getClientInfo() != null ? request.getClientInfo().getAddress() : null;
         if (!isTrustedPeer(peer)) {
@@ -157,34 +235,14 @@ public class AgentIdentityResolver {
         return false;
     }
 
-    /**
-     * @return the trimmed value, or {@code null} when blank, too long, or containing a character
-     *         outside {@link #IDENTITY_PATTERN} (control characters included, so it cannot forge
-     *         log lines).
-     */
+    /** @see IdentityValues#sanitize(String) */
     static String sanitize(String value) {
-        if (value == null || value.trim().isEmpty() || rejectionOf(value) != null) {
-            return null;
-        }
-        return value.trim();
+        return IdentityValues.sanitize(value);
     }
 
-    /**
-     * @return why {@code value} cannot be recorded, or {@code null} when it can, or when it is
-     *         absent or blank (nothing was sent, so there is nothing to report).
-     */
+    /** @see IdentityValues#rejectionOf(String) */
     static String rejectionOf(String value) {
-        if (value == null) {
-            return null;
-        }
-        String trimmed = value.trim();
-        if (trimmed.length() > MAX_IDENTITY_LENGTH) {
-            return "longer than " + MAX_IDENTITY_LENGTH + " characters";
-        }
-        if (!trimmed.isEmpty() && !IDENTITY_PATTERN.matcher(trimmed).matches()) {
-            return "contains characters other than letters, digits and . _ ~ : @ / + = | -";
-        }
-        return null;
+        return IdentityValues.rejectionOf(value);
     }
 
     /**

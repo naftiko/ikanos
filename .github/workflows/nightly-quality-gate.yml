@@ -18,10 +18,12 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
 
-      - name: Set up JDK 21
+      - name: Set up JDK 25
         uses: actions/setup-java@v5
         with:
-          java-version: '21'
+          java-version: '25'
+          # The latest 25.x build, not the runner's cached one: the JDK the next release ships.
+          check-latest: true
           distribution: 'temurin'
           cache: maven
 
@@ -212,8 +214,8 @@ jobs:
             -v "${{ github.workspace }}:/usr/src" \
             sonarsource/sonar-scanner-cli \
             -Dsonar.projectKey=io.naftiko:ikanos \
-            -Dsonar.sources=modules/ikanos-spec/src/main/java,modules/ikanos-engine/src/main/java,modules/ikanos-cli/src/main/java \
-            -Dsonar.java.binaries=modules/ikanos-spec/target/classes,modules/ikanos-engine/target/classes,modules/ikanos-cli/target/classes \
+            -Dsonar.sources=modules/ikanos-spec/src/main/java,modules/ikanos-engine/src/main/java,modules/ikanos-cli/src/main/java,modules/ikanos-embedded/src/main/java,modules/ikanos-embedded-tck/src/main/java,modules/ikanos-durable-api/src/main/java,modules/ikanos-durable-core/src/main/java,modules/ikanos-durable-store-memory/src/main/java,modules/ikanos-durable-store-jdbc/src/main/java,modules/ikanos-tool-approval/src/main/java,modules/ikanos-tunnel-ziti/src/main/java,modules/ikanos-tool-search/src/main/java,modules/ikanos-client-graphql/src/main/java,modules/ikanos-client-grpc/src/main/java,modules/ikanos-client-smithy/src/main/java \
+            -Dsonar.java.binaries=modules/ikanos-spec/target/classes,modules/ikanos-engine/target/classes,modules/ikanos-cli/target/classes,modules/ikanos-embedded/target/classes,modules/ikanos-embedded-tck/target/classes,modules/ikanos-durable-api/target/classes,modules/ikanos-durable-core/target/classes,modules/ikanos-durable-store-memory/target/classes,modules/ikanos-durable-store-jdbc/target/classes,modules/ikanos-tool-approval/target/classes,modules/ikanos-tunnel-ziti/target/classes,modules/ikanos-tool-search/target/classes,modules/ikanos-client-graphql/target/classes,modules/ikanos-client-grpc/target/classes,modules/ikanos-client-smithy/target/classes \
             -Dsonar.coverage.jacoco.xmlReportPaths=modules/ikanos-coverage/target/site/jacoco-aggregate/jacoco.xml \
             -Dsonar.host.url=http://localhost:9000
 
@@ -515,24 +517,36 @@ jobs:
           write_badge "ikanos-trivy.json"        "trivy"         "$TRIVY_MSG"    "$TRIVY_COLOR"
           write_badge "ikanos-gitleaks.json"     "gitleaks"      "$LEAKS_MSG"    "$LEAKS_COLOR"
 
-      - name: Deploy badges to badges branch
+      - name: Upload badge artifact
         if: ${{ !cancelled() }}
-        uses: peaceiris/actions-gh-pages@v4
+        uses: actions/upload-artifact@v7
         with:
-          github_token: ${{ secrets.GITHUB_TOKEN }}
-          publish_dir: ./badges-output
-          publish_branch: badges
-          destination_dir: .
-          keep_files: true
-          user_name: 'github-actions[bot]'
-          user_email: 'github-actions[bot]@users.noreply.github.com'
+          name: badges-output
+          path: badges-output/
+          retention-days: 1
+
+  deploy-badges:
+    name: Deploy badges to badges branch
+    needs: test-and-analyze
+    if: ${{ !cancelled() }}
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Download badge artifact
+        uses: actions/download-artifact@v8
+        with:
+          name: badges-output
+          path: badges-output
+
+      - name: Deploy badges to badges branch
+        uses: naftiko/.github/.github/actions/deploy-badges@0350704a80b6163ae2b46862796952e69584374e # naftiko/.github#7
 
   integration-tests:
     uses: ./.github/workflows/validate-tuto-examples.yml
     secrets: inherit
 
   smoke-tests:
-    uses: ./.github/workflows/publish-cli-bin.yml
+    uses: ./.github/workflows/publish-cli-packages.yml
     secrets: inherit
 
   nightly-report:
@@ -559,105 +573,109 @@ jobs:
             echo "| Integration Tests | ${{ needs.integration-tests.result }} |" >> $GITHUB_STEP_SUMMARY
             echo "| CLI Smoke Tests | ${{ needs.smoke-tests.result }} |" >> $GITHUB_STEP_SUMMARY
             
-  notify-on-failure-or-vulnerabilities:
-      name: Slack notification on failure or vulnerability finding
-      needs:
-        - test-and-analyze
-        - integration-tests
-        - smoke-tests
-      # The CVE gate fails test-and-analyze, so `failure` covers findings and infrastructure errors.
-      if: |
-        always() && !startsWith(github.ref_name, 'dependabot/') && (
-          needs.test-and-analyze.result == 'failure' ||
-          needs.integration-tests.result == 'failure' ||
-          needs.smoke-tests.result == 'failure'
-        )
-      runs-on: ubuntu-latest
-      timeout-minutes: 5
-      permissions:
-        pull-requests: read
-      steps:
-        # Drafts are still tested nightly, but their failures no longer alert Slack.
-        - name: Detect draft pull request
-          id: draft
-          env:
-            GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-            REPO: ${{ github.repository }}
-            OWNER: ${{ github.repository_owner }}
-            BRANCH: ${{ github.ref_name }}
-          run: |
-            IS_DRAFT=$(gh api -X GET "repos/$REPO/pulls" \
-              -f head="$OWNER:$BRANCH" \
-              -f state=open \
-              --jq 'length > 0 and all(.[]; .draft)') || {
-              echo "::warning::Draft detection failed, notifying anyway"
-              IS_DRAFT=false
-            }
-            echo "is_draft=$IS_DRAFT" >> "$GITHUB_OUTPUT"
+  # The per-branch Slack notification below is disabled: CVE findings and nightly
+  # failures of every repository are now reported in a single daily digest posted by
+  # the "Nightly CVE digest" Claude routine (05:00 UTC, Monday to Friday).
+  # To restore per-branch alerts, uncomment this job.
+  # notify-on-failure-or-vulnerabilities:
+  #     name: Slack notification on failure or vulnerability finding
+  #     needs:
+  #       - test-and-analyze
+  #       - integration-tests
+  #       - smoke-tests
+  #     # The CVE gate fails test-and-analyze, so `failure` covers findings and infrastructure errors.
+  #     if: |
+  #       always() && !startsWith(github.ref_name, 'dependabot/') && (
+  #         needs.test-and-analyze.result == 'failure' ||
+  #         needs.integration-tests.result == 'failure' ||
+  #         needs.smoke-tests.result == 'failure'
+  #       )
+  #     runs-on: ubuntu-latest
+  #     timeout-minutes: 5
+  #     permissions:
+  #       pull-requests: read
+  #     steps:
+  #       # Drafts are still tested nightly, but their failures no longer alert Slack.
+  #       - name: Detect draft pull request
+  #         id: draft
+  #         env:
+  #           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+  #           REPO: ${{ github.repository }}
+  #           OWNER: ${{ github.repository_owner }}
+  #           BRANCH: ${{ github.ref_name }}
+  #         run: |
+  #           IS_DRAFT=$(gh api -X GET "repos/$REPO/pulls" \
+  #             -f head="$OWNER:$BRANCH" \
+  #             -f state=open \
+  #             --jq 'length > 0 and all(.[]; .draft)') || {
+  #             echo "::warning::Draft detection failed, notifying anyway"
+  #             IS_DRAFT=false
+  #           }
+  #           echo "is_draft=$IS_DRAFT" >> "$GITHUB_OUTPUT"
 
-        - name: Send Slack notification
-          if: steps.draft.outputs.is_draft != 'true'
-          env:
-            REPOSITORY: ${{ github.repository }}
-            BRANCH: ${{ github.ref_name }}
-            QUALITY_GATE_RESULT: ${{ needs.test-and-analyze.result }}
-            INTEGRATION_TESTS_RESULT: ${{ needs.integration-tests.result }}
-            SMOKE_TESTS_RESULT: ${{ needs.smoke-tests.result }}
-            TRIVY_CRITICAL: ${{ needs.test-and-analyze.outputs.trivy_critical }}
-            TRIVY_HIGH: ${{ needs.test-and-analyze.outputs.trivy_high }}
-            RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
-            SLACK_WEBHOOK_URL: ${{ secrets.SLACK_WEBHOOK_URL }}
-          run: |
-            if [ -z "$SLACK_WEBHOOK_URL" ]; then
-              echo "::error::SLACK_WEBHOOK_URL secret is not set: cannot deliver this notification."
-              exit 1
-            fi
+  #       - name: Send Slack notification
+  #         if: steps.draft.outputs.is_draft != 'true'
+  #         env:
+  #           REPOSITORY: ${{ github.repository }}
+  #           BRANCH: ${{ github.ref_name }}
+  #           QUALITY_GATE_RESULT: ${{ needs.test-and-analyze.result }}
+  #           INTEGRATION_TESTS_RESULT: ${{ needs.integration-tests.result }}
+  #           SMOKE_TESTS_RESULT: ${{ needs.smoke-tests.result }}
+  #           TRIVY_CRITICAL: ${{ needs.test-and-analyze.outputs.trivy_critical }}
+  #           TRIVY_HIGH: ${{ needs.test-and-analyze.outputs.trivy_high }}
+  #           RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+  #           SLACK_WEBHOOK_URL: ${{ secrets.SLACK_WEBHOOK_URL }}
+  #         run: |
+  #           if [ -z "$SLACK_WEBHOOK_URL" ]; then
+  #             echo "::error::SLACK_WEBHOOK_URL secret is not set: cannot deliver this notification."
+  #             exit 1
+  #           fi
 
-            if [ "${TRIVY_CRITICAL:-0}" -gt 0 ] || [ "${TRIVY_HIGH:-0}" -gt 0 ]; then
-              TEXT="❌ *Nightly Quality Gate: security findings*"
-            else
-              TEXT="❌ *Nightly Quality Gate failed*"
-            fi
-            COLOR="danger"
+  #           if [ "${TRIVY_CRITICAL:-0}" -gt 0 ] || [ "${TRIVY_HIGH:-0}" -gt 0 ]; then
+  #             TEXT="❌ *Nightly Quality Gate: security findings*"
+  #           else
+  #             TEXT="❌ *Nightly Quality Gate failed*"
+  #           fi
+  #           COLOR="danger"
 
-            # Context values (BRANCH may legally contain characters like `'` in a Git ref name) go through
-            # `env` and are encoded with jq --arg, never interpolated into the JSON literal or the shell.
-            PAYLOAD=$(jq -n \
-              --arg text "$TEXT" \
-              --arg color "$COLOR" \
-              --arg repository "$REPOSITORY" \
-              --arg branch "$BRANCH" \
-              --arg qualityGateResult "$QUALITY_GATE_RESULT" \
-              --arg integrationTestsResult "$INTEGRATION_TESTS_RESULT" \
-              --arg smokeTestsResult "$SMOKE_TESTS_RESULT" \
-              --arg trivyCritical "$TRIVY_CRITICAL" \
-              --arg trivyHigh "$TRIVY_HIGH" \
-              --arg runUrl "$RUN_URL" \
-              '{
-                text: $text,
-                attachments: [
-                  {
-                    color: $color,
-                    fallback: $text,
-                    fields: [
-                      { title: "Repository", value: $repository, short: true },
-                      { title: "Branch", value: $branch, short: true },
-                      { title: "Quality Gate", value: $qualityGateResult, short: true },
-                      { title: "Integration Tests", value: $integrationTestsResult, short: true },
-                      { title: "CLI Smoke Tests", value: $smokeTestsResult, short: true },
-                      { title: "Trivy Critical", value: $trivyCritical, short: true },
-                      { title: "Trivy High", value: $trivyHigh, short: true }
-                    ],
-                    actions: [
-                      { type: "button", name: "view_run", text: "View Run", url: $runUrl }
-                    ]
-                  }
-                ]
-              }')
+  #           # Context values (BRANCH may legally contain characters like `'` in a Git ref name) go through
+  #           # `env` and are encoded with jq --arg, never interpolated into the JSON literal or the shell.
+  #           PAYLOAD=$(jq -n \
+  #             --arg text "$TEXT" \
+  #             --arg color "$COLOR" \
+  #             --arg repository "$REPOSITORY" \
+  #             --arg branch "$BRANCH" \
+  #             --arg qualityGateResult "$QUALITY_GATE_RESULT" \
+  #             --arg integrationTestsResult "$INTEGRATION_TESTS_RESULT" \
+  #             --arg smokeTestsResult "$SMOKE_TESTS_RESULT" \
+  #             --arg trivyCritical "$TRIVY_CRITICAL" \
+  #             --arg trivyHigh "$TRIVY_HIGH" \
+  #             --arg runUrl "$RUN_URL" \
+  #             '{
+  #               text: $text,
+  #               attachments: [
+  #                 {
+  #                   color: $color,
+  #                   fallback: $text,
+  #                   fields: [
+  #                     { title: "Repository", value: $repository, short: true },
+  #                     { title: "Branch", value: $branch, short: true },
+  #                     { title: "Quality Gate", value: $qualityGateResult, short: true },
+  #                     { title: "Integration Tests", value: $integrationTestsResult, short: true },
+  #                     { title: "CLI Smoke Tests", value: $smokeTestsResult, short: true },
+  #                     { title: "Trivy Critical", value: $trivyCritical, short: true },
+  #                     { title: "Trivy High", value: $trivyHigh, short: true }
+  #                   ],
+  #                   actions: [
+  #                     { type: "button", name: "view_run", text: "View Run", url: $runUrl }
+  #                   ]
+  #                 }
+  #               ]
+  #             }')
 
-            # --fail-with-body makes curl exit non-zero on an HTTP 4xx/5xx response (and prints Slack's
-            # error body), so a rejected webhook fails the job instead of looking successful.
-            # --max-time bounds a stalled connection.
-            curl --fail-with-body --max-time 15 -sS -X POST "$SLACK_WEBHOOK_URL" \
-              -H "Content-Type: application/json" \
-              -d "$PAYLOAD"
+  #           # --fail-with-body makes curl exit non-zero on an HTTP 4xx/5xx response (and prints Slack's
+  #           # error body), so a rejected webhook fails the job instead of looking successful.
+  #           # --max-time bounds a stalled connection.
+  #           curl --fail-with-body --max-time 15 -sS -X POST "$SLACK_WEBHOOK_URL" \
+  #             -H "Content-Type: application/json" \
+  #             -d "$PAYLOAD"

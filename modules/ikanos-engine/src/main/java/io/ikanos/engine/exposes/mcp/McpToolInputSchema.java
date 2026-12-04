@@ -13,20 +13,23 @@
  */
 package io.ikanos.engine.exposes.mcp;
 
-import java.math.BigDecimal;
-import java.math.BigInteger;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 
+import io.ikanos.engine.util.InputDefaults;
 import io.ikanos.spec.InputParameterSpec;
+import io.ikanos.spec.util.IkanosMappers;
+import tools.jackson.databind.ObjectMapper;
 
 /**
  * Builds the JSON Schema advertised as a tool's {@code inputSchema} in {@code tools/list} from its
  * declared input parameters.
  */
 final class McpToolInputSchema {
+
+    private static final ObjectMapper JSON = IkanosMappers.json();
 
     private McpToolInputSchema() {}
 
@@ -36,7 +39,14 @@ final class McpToolInputSchema {
 
         if (inputParams != null) {
             for (InputParameterSpec param : inputParams) {
-                schemaProperties.put(param.getName(), propertySchema(param));
+                Map<String, Object> property = propertySchema(param);
+                // A default applies to a whole argument only (#979), so it is advertised at
+                // this level and never inside items or properties.
+                if (param.getDefaultValue() != null) {
+                    property.put("default", JSON.treeToValue(param.getDefaultValue(),
+                            Object.class));
+                }
+                schemaProperties.put(param.getName(), property);
                 if (param.isRequired()) {
                     required.add(param.getName());
                 }
@@ -63,11 +73,14 @@ final class McpToolInputSchema {
             property.put("description", param.getDescription());
         }
         if (!param.getEnumeration().isEmpty()) {
+            property.put("enum", param.typedEnumeration());
+        }
+        if (!param.getExamples().isEmpty()) {
             List<Object> values = new ArrayList<>();
-            for (String value : param.getEnumeration()) {
-                values.add(typedEnumValue(type, value));
+            for (String value : param.getExamples()) {
+                values.add(InputDefaults.typedExampleValue(type, value));
             }
-            property.put("enum", values);
+            property.put("examples", values);
         }
         if (param.getFormat() != null) {
             property.put("format", param.getFormat());
@@ -97,29 +110,5 @@ final class McpToolInputSchema {
             property.put("additionalProperties", param.getAdditionalProperties());
         }
         return property;
-    }
-
-    /**
-     * Enum values are stored as strings; emit them with the parameter's JSON type so that the
-     * advertised schema stays valid for number, integer and boolean parameters.
-     */
-    private static Object typedEnumValue(String type, String value) {
-        try {
-            switch (type) {
-                case "integer":
-                    return new BigInteger(value);
-                case "number":
-                    return new BigDecimal(value);
-                case "boolean":
-                    if ("true".equals(value) || "false".equals(value)) {
-                        return Boolean.valueOf(value);
-                    }
-                    return value;
-                default:
-                    return value;
-            }
-        } catch (NumberFormatException e) {
-            return value;
-        }
     }
 }

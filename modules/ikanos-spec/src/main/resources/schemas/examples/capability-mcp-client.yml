@@ -5,24 +5,31 @@
 # internal CRM API in an aggregate flow, and re-exposes the result as its own
 # MCP tool. The consumed tool key is the upstream tool name.
 #
+# The `get-invoice` and `get-account` tools declare no `call`: each calls the
+# consumed operation with its own name, `billing.get-invoice` (a consumed MCP
+# tool) and `crm.get-account` (an HTTP operation).
+#
 # Only stateless upstreams (MCP protocol 2026-07-28, no `initialize` and no
 # `Mcp-Session-Id`) are supported in phase 1. Consumed tool `hints` are
 # authored locally and never derived from the upstream's annotations.
-ikanos: "1.0.0-beta9"
+#
+# The `list-invoices` tool shows input defaults: an optional input with a
+# `default` is advertised in the tool's inputSchema, and the default is used
+# when a call leaves the input out.
+ikanos: "1.0.0-beta11"
 
 info:
-  display: "Collections — MCP client example"
+  title: "Collections — MCP client example"
   description: "Compose a vendor MCP tool with an internal CRM API and re-expose the result."
 
-binds:
-  - namespace: "secrets"
-    description: "Credentials for the vendor billing MCP server and the internal CRM."
-    location: "file:///./shared/secrets.yaml"
-    keys:
-      VENDOR_BILLING_TOKEN: "vendor-billing-token"
-      CRM_TOKEN: "crm-bearer-token"
-
 capability:
+  binds:
+    - namespace: "secrets"
+      description: "Credentials for the vendor billing MCP server and the internal CRM."
+      location: "file:///./shared/secrets.yaml"
+      keys:
+        VENDOR_BILLING_TOKEN: "vendor-billing-token"
+        CRM_TOKEN: "crm-bearer-token"
   consumes:
     - type: "mcp"
       namespace: "billing"
@@ -40,7 +47,8 @@ capability:
             idempotent: true
           inputParameters:
             invoice-id:
-              type: "string"
+              # No `type`: an MCP tool input defaults to `string`.
+              required: true
               description: "Invoice identifier."
           outputParameters:
             total:
@@ -49,6 +57,22 @@ capability:
             status:
               type: "string"
               value: "$.status"
+        list-invoices:
+          description: "List the invoices of one account, one page at a time."
+          hints:
+            readOnly: true
+            idempotent: true
+          inputParameters:
+            account-id:
+              type: "string"
+              description: "CRM account identifier."
+              required: true
+            status:
+              type: "string"
+              description: "Invoice status to list."
+            size:
+              type: "integer"
+              description: "Page size."
 
     - type: "http"
       namespace: "crm"
@@ -65,22 +89,19 @@ capability:
             get-account:
               method: "GET"
               description: "Retrieve one account."
-              inputParameters:
-                account-id:
-                  in: "path"
 
   aggregates:
-    - display: "Collections"
+    - title: "Collections"
       namespace: "collections"
       flows:
         account-exposure:
           description: "Invoice status and account owner for one customer."
           inputParameters:
             invoice-id:
-              type: "string"
+              required: true
               description: "Invoice identifier."
             account-id:
-              type: "string"
+              required: true
               description: "CRM account identifier."
           steps:
             inv:
@@ -116,3 +137,47 @@ capability:
         account-exposure:
           description: "Invoice status and account owner for one customer."
           ref: "collections.account-exposure"
+        get-invoice:
+          description: "Retrieve one invoice by its identifier: amount, due date and status."
+          hints:
+            readOnly: true
+          inputParameters:
+            invoice-id:
+              type: "string"
+              required: true
+              description: "Invoice identifier."
+        get-account:
+          description: "Retrieve one CRM account."
+          hints:
+            readOnly: true
+          inputParameters:
+            account-id:
+              type: "string"
+              required: true
+              description: "CRM account identifier."
+          outputParameters:
+            - type: "object"
+              mapping: "$"
+              properties:
+                owner:
+                  type: "string"
+                  mapping: "$.owner"
+        list-invoices:
+          description: "List the invoices of one CRM account, open and paid."
+          inputParameters:
+            account-id:
+              type: "string"
+              description: "CRM account identifier."
+              required: true
+            status:
+              type: "string"
+              description: "Invoice status to list."
+              enum: ["open", "paid", "void"]
+              default: "open"
+            size:
+              type: "integer"
+              description: "Page size."
+              minimum: 1
+              maximum: 200
+              default: 50
+          call: "billing.list-invoices"

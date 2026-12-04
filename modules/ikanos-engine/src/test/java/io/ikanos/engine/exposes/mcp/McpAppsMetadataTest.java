@@ -29,12 +29,17 @@ import java.util.Map;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
+import tools.jackson.databind.ObjectMapper;
+
+import io.ikanos.engine.exposes.mcp.model.RequestClientCapabilities;
 import io.ikanos.spec.exposes.mcp.McpResourceUiCspSpec;
 import io.ikanos.spec.exposes.mcp.McpResourceUiPermissionsSpec;
 import io.ikanos.spec.exposes.mcp.McpResourceUiSpec;
 import io.ikanos.spec.exposes.mcp.McpServerResourceSpec;
 import io.ikanos.spec.exposes.mcp.McpServerToolSpec;
 import io.ikanos.spec.exposes.mcp.McpToolUiSpec;
+import io.ikanos.spec.util.IkanosMappers;
+import io.modelcontextprotocol.spec.McpSchema;
 
 /**
  * Unit tests for {@link McpAppsMetadata}.
@@ -129,6 +134,79 @@ class McpAppsMetadataTest {
         assertFalse(McpAppsMetadata.isViewMimeType("text/html"));
         assertFalse(McpAppsMetadata.isViewMimeType("text/html;profile=other"));
         assertFalse(McpAppsMetadata.isViewMimeType("text/plain;profile=mcp-app"));
+    }
+
+    // ── isAppOnly ────────────────────────────────────────────────────────────────────────────────
+
+    @Test
+    void isAppOnlyShouldHoldWhenVisibilityLeavesOutModel() {
+        McpToolUiSpec ui = new McpToolUiSpec(VIEW_URI);
+        ui.setVisibility(List.of("app"));
+
+        assertTrue(McpAppsMetadata.isAppOnly(ui));
+    }
+
+    @Test
+    void isAppOnlyShouldNotHoldWhenVisibilityIsUnauthoredOrIncludesModel() {
+        McpToolUiSpec both = new McpToolUiSpec(VIEW_URI);
+        both.setVisibility(List.of("model", "app"));
+
+        assertFalse(McpAppsMetadata.isAppOnly((McpToolUiSpec) null));
+        assertFalse(McpAppsMetadata.isAppOnly(new McpToolUiSpec(VIEW_URI)));
+        assertFalse(McpAppsMetadata.isAppOnly(both));
+    }
+
+    @Test
+    void isAppOnlyShouldReadTheVisibilityOfAListedTool() {
+        McpSchema.Tool appOnly = McpSchema.Tool.builder("refresh", Map.of("type", "object"))
+                .meta(Map.of("ui", Map.of("resourceUri", VIEW_URI, "visibility", List.of("app"))))
+                .build();
+        McpSchema.Tool plain = McpSchema.Tool.builder("ping", Map.of("type", "object")).build();
+
+        assertTrue(McpAppsMetadata.isAppOnly(appOnly));
+        assertFalse(McpAppsMetadata.isAppOnly(plain));
+    }
+
+    // ── rendersViews ─────────────────────────────────────────────────────────────────────────────
+
+    @Test
+    void rendersViewsShouldHoldWhenTheRequestDeclaresTheUiExtensionWithTheViewType()
+            throws Exception {
+        assertTrue(McpAppsMetadata.rendersViews(capabilities(
+                "{\"extensions\":{\"io.modelcontextprotocol/ui\":"
+                        + "{\"mimeTypes\":[\"text/html;profile=mcp-app\"]}}}")));
+    }
+
+    @Test
+    void rendersViewsShouldNotHoldWhenTheUiExtensionListsNoMimeTypes() throws Exception {
+        assertFalse(McpAppsMetadata.rendersViews(capabilities(
+                "{\"extensions\":{\"io.modelcontextprotocol/ui\":{}}}")));
+    }
+
+    @Test
+    void rendersViewsShouldNotHoldWhenMimeTypesIsNotAnArray() throws Exception {
+        assertFalse(McpAppsMetadata.rendersViews(capabilities(
+                "{\"extensions\":{\"io.modelcontextprotocol/ui\":"
+                        + "{\"mimeTypes\":\"text/html;profile=mcp-app\"}}}")));
+    }
+
+    @Test
+    void rendersViewsShouldNotHoldWhenTheMimeTypesLackTheViewType() throws Exception {
+        assertFalse(McpAppsMetadata.rendersViews(capabilities(
+                "{\"extensions\":{\"io.modelcontextprotocol/ui\":{\"mimeTypes\":[\"text/html\"]}}}")));
+    }
+
+    @Test
+    void rendersViewsShouldNotHoldWhenTheRequestDeclaresNoUiExtension() throws Exception {
+        assertFalse(McpAppsMetadata.rendersViews(capabilities(
+                "{\"extensions\":{\"io.modelcontextprotocol/tasks\":{}}}")));
+        assertFalse(McpAppsMetadata.rendersViews(RequestClientCapabilities.from(null)));
+    }
+
+    private static RequestClientCapabilities capabilities(String json) throws Exception {
+        ObjectMapper mapper = IkanosMappers.json();
+        return RequestClientCapabilities.from(mapper.readTree(
+                "{\"_meta\":{\"io.modelcontextprotocol/clientCapabilities\":" + json + "}}"));
     }
 
     // ── validate ─────────────────────────────────────────────────────────────────────────────────

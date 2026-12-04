@@ -53,8 +53,36 @@
     </scm>
 
     <modules>
+        <!--
+          The durable execution engine (design: Execution & Resolution Model). Its API and
+          core depend on the JDK only and never on another Ikanos module; the enforcer rule
+          below (durable-modules-jdk-only) keeps it that way. Store modules carry their own
+          dependencies (H2 for ikanos-durable-store-jdbc) and are added only by the modes that
+          need them.
+        -->
+        <module>modules/ikanos-durable-api</module>
+        <module>modules/ikanos-durable-core</module>
+        <module>modules/ikanos-durable-store-memory</module>
+        <module>modules/ikanos-durable-store-jdbc</module>
+        <!--
+          The MCP tool approval rule (which tools need review before they run), shared by the
+          engine and the framework bridges. Depends on the JDK only (its own enforcer execution).
+        -->
+        <module>modules/ikanos-tool-approval</module>
         <module>modules/ikanos-spec</module>
+        <!--
+          Ruleset tests only: lints ikanos-spec's ruleset and fixtures with Polychro, in process.
+          A module of its own because Polychro and ikanos-spec need incompatible versions of
+          json-schema-validator. Not published.
+        -->
+        <module>modules/ikanos-rules-tests</module>
         <module>modules/ikanos-engine</module>
+        <!--
+          In-JVM tool execution for framework bridges (Spring AI, LangChain4j) and the
+          conformance kit they run. Neither ikanos-cli nor the image depends on them.
+        -->
+        <module>modules/ikanos-embedded</module>
+        <module>modules/ikanos-embedded-tck</module>
         <module>modules/ikanos-cli</module>
         <module>modules/ikanos-docs</module>
         <module>modules/ikanos-coverage</module>
@@ -62,24 +90,42 @@
           ikanos-tunnel-ziti is a reactor module so it compiles, tests, and releases with
           the rest of the build, but it is NOT a transitive dependency of ikanos-cli (the
           CLI only depends on ikanos-engine, which discovers Tunnel SPI providers at
-          runtime via java.util.ServiceLoader). Consequently:
-          - The "native" profile in modules/ikanos-cli/pom.xml shades only the CLI's transitive
-            dependencies into cli-native.jar, so ikanos-tunnel-ziti and the OpenZiti SDK
-            do not enter the GraalVM native-image step and cannot break it.
-          - A future deployment that DOES want OpenZiti inside the native binary would
-            need to add ikanos-tunnel-ziti as a runtime dependency of ikanos-cli AND
-            register the appropriate reflect-config.json / proxy-config.json under
-            META-INF/native-image/ for the OpenZiti SDK's reflective/proxy use sites.
+          runtime via java.util.ServiceLoader). So ikanos.jar, and the jlink package and
+          Docker image built from it, do not contain the OpenZiti SDK; a deployment that
+          wants it adds ikanos-tunnel-ziti as a runtime dependency of ikanos-cli.
         -->
         <module>modules/ikanos-tunnel-ziti</module>
+        <!--
+          ikanos-tool-search follows the same rule: a reactor module that implements the MCP
+          tool search SPI (ToolSearchIndexFactory) with Apache Lucene, found at runtime with
+          java.util.ServiceLoader. Neither ikanos-engine nor ikanos-cli depends on it, so
+          ikanos.jar and the Docker image carry no Lucene. An operator adds its -all jar to
+          the image's /app/lib; an embedding application adds it as a dependency.
+        -->
+        <module>modules/ikanos-tool-search</module>
+        <!--
+          The runtimes of the core consumes types grpc, graphql and smithy follow the same rule:
+          their spec classes are in ikanos-spec, so a capability validates without them, and each
+          adapter is a ClientAdapterFactory found with java.util.ServiceLoader. ikanos-engine and
+          ikanos-cli do not depend on them; an operator adds the -all jar to the image's /app/lib,
+          an embedding application adds the module as a dependency.
+        -->
+        <module>modules/ikanos-client-graphql</module>
+        <module>modules/ikanos-client-grpc</module>
+        <module>modules/ikanos-client-smithy</module>
     </modules>
 
     <properties>
-        <java.version>21</java.version>
-        <maven.compiler.source>21</maven.compiler.source>
-        <maven.compiler.target>21</maven.compiler.target>
+        <java.version>25</java.version>
+        <maven.compiler.source>25</maven.compiler.source>
+        <maven.compiler.target>25</maven.compiler.target>
         <project.build.sourceEncoding>UTF-8</project.build.sourceEncoding>
-        <restlet.version>3.0.0-m1</restlet.version>
+        <restlet.version>3.0.0-m3</restlet.version>
+        <!-- smithy-java of Restlet 3.0.0-m3's org.restlet.ext.smithy: the ikanos-client-smithy runtime -->
+        <smithy-java.version>1.8.0</smithy-java.version>
+        <!-- Same Netty as Restlet 3.0.0-m3, whose connectors and extensions are built on it -->
+        <netty.version>4.2.19.Final</netty.version>
+        <grpc.version>1.85.1</grpc.version>
         <jackson.version>3.2.3</jackson.version>
         <!-- Jackson 2 is still needed by swagger-parser, Avro and json-structure -->
         <jackson2.version>2.21.7</jackson2.version>
@@ -88,14 +134,23 @@
         <junit.jupiter.version>5.12.2</junit.jupiter.version>
         <assertj.version>3.27.7</assertj.version>
         <mockito.version>5.23.0</mockito.version>
-        <jacoco.version>0.8.13</jacoco.version>
+        <jacoco.version>0.8.14</jacoco.version>
         <slf4j.version>2.0.17</slf4j.version>
         <opentelemetry.version>1.67.0</opentelemetry.version>
-        <graalvm.polyglot.version>24.1.1</graalvm.polyglot.version>
-        <groovy.version>4.0.24</groovy.version>
-        <openziti.version>0.33.1</openziti.version>
+        <graalvm.polyglot.version>25.0.1</graalvm.polyglot.version>
+        <groovy.version>4.0.28</groovy.version>
+        <!-- Polychro runs ikanos-rules.yml in the ruleset tests; same version as the CI lint job -->
+        <polychro.version>1.0.0-beta7</polychro.version>
+        <openziti.version>0.35.0</openziti.version>
+        <lucene.version>10.6.0</lucene.version>
         <bouncycastle.version>1.85</bouncycastle.version>
-        <revision>1.0.0-beta9-SNAPSHOT</revision>
+        <!--
+          The H2 version of the local durability mode. Pinned: the H2 store records it in each
+          database and refuses a file written by another minor version (Execution & Resolution
+          Model 7.13.3). Change it only with a migration path for existing local stores.
+        -->
+        <h2.version>2.3.232</h2.version>
+        <revision>1.0.0-beta11-SNAPSHOT</revision>
         <!--
           JaCoCo coverage gate (Phase A of the 100 % coverage plan, epic #445).
           Each module's BUNDLE LINE / BRANCH coverage must stay >= these floors.
@@ -132,6 +187,62 @@
             <!-- Inter-module dependencies -->
             <dependency>
                 <groupId>io.ikanos</groupId>
+                <artifactId>ikanos-durable-api</artifactId>
+                <version>${project.version}</version>
+            </dependency>
+            <dependency>
+                <groupId>io.ikanos</groupId>
+                <artifactId>ikanos-durable-core</artifactId>
+                <version>${project.version}</version>
+            </dependency>
+            <dependency>
+                <groupId>io.ikanos</groupId>
+                <artifactId>ikanos-durable-store-memory</artifactId>
+                <version>${project.version}</version>
+            </dependency>
+            <dependency>
+                <groupId>io.ikanos</groupId>
+                <artifactId>ikanos-durable-store-jdbc</artifactId>
+                <version>${project.version}</version>
+            </dependency>
+            <dependency>
+                <groupId>io.ikanos</groupId>
+                <artifactId>ikanos-durable-api</artifactId>
+                <version>${project.version}</version>
+                <type>test-jar</type>
+                <scope>test</scope>
+            </dependency>
+            <dependency>
+                <groupId>com.h2database</groupId>
+                <artifactId>h2</artifactId>
+                <version>${h2.version}</version>
+            </dependency>
+            <!-- Store of the distributed durability mode (#1188): the driver ships with the store -->
+            <dependency>
+                <groupId>org.postgresql</groupId>
+                <artifactId>postgresql</artifactId>
+                <version>42.7.14</version>
+            </dependency>
+            <!-- Real PostgreSQL servers for the distributed store tests, without Docker -->
+            <dependency>
+                <groupId>io.zonky.test</groupId>
+                <artifactId>embedded-postgres</artifactId>
+                <version>2.2.2</version>
+            </dependency>
+            <dependency>
+                <groupId>io.zonky.test.postgres</groupId>
+                <artifactId>embedded-postgres-binaries-bom</artifactId>
+                <version>17.7.0</version>
+                <type>pom</type>
+                <scope>import</scope>
+            </dependency>
+            <dependency>
+                <groupId>io.ikanos</groupId>
+                <artifactId>ikanos-tool-approval</artifactId>
+                <version>${project.version}</version>
+            </dependency>
+            <dependency>
+                <groupId>io.ikanos</groupId>
                 <artifactId>ikanos-spec</artifactId>
                 <version>${project.version}</version>
             </dependency>
@@ -141,9 +252,39 @@
                 <version>${project.version}</version>
             </dependency>
             <dependency>
+                <groupId>io.ikanos</groupId>
+                <artifactId>ikanos-embedded</artifactId>
+                <version>${project.version}</version>
+            </dependency>
+            <dependency>
+                <groupId>io.ikanos</groupId>
+                <artifactId>ikanos-embedded-tck</artifactId>
+                <version>${project.version}</version>
+            </dependency>
+            <dependency>
+                <groupId>io.polychro</groupId>
+                <artifactId>polychro-core</artifactId>
+                <version>${polychro.version}</version>
+            </dependency>
+            <dependency>
+                <groupId>io.polychro</groupId>
+                <artifactId>polychro-ruleset-polyglot</artifactId>
+                <version>${polychro.version}</version>
+            </dependency>
+            <dependency>
                 <groupId>org.openziti</groupId>
                 <artifactId>ziti</artifactId>
                 <version>${openziti.version}</version>
+            </dependency>
+            <dependency>
+                <groupId>org.apache.lucene</groupId>
+                <artifactId>lucene-core</artifactId>
+                <version>${lucene.version}</version>
+            </dependency>
+            <dependency>
+                <groupId>org.apache.lucene</groupId>
+                <artifactId>lucene-analysis-common</artifactId>
+                <version>${lucene.version}</version>
             </dependency>
 
             <!-- BouncyCastle is pulled transitively by GraalPy (1.78.1) and OpenZiti (1.83) -->
@@ -180,6 +321,22 @@
                 <artifactId>jmustache</artifactId>
                 <version>1.16</version>
             </dependency>
+            <!-- SQL client adapter (consumes type sql): connection pool; drivers come from operators -->
+            <dependency>
+                <groupId>com.zaxxer</groupId>
+                <artifactId>HikariCP</artifactId>
+                <version>7.0.2</version>
+            </dependency>
+            <dependency>
+                <groupId>org.hsqldb</groupId>
+                <artifactId>hsqldb</artifactId>
+                <version>2.7.4</version>
+            </dependency>
+            <dependency>
+                <groupId>org.xerial</groupId>
+                <artifactId>sqlite-jdbc</artifactId>
+                <version>3.47.1.0</version>
+            </dependency>
             <dependency>
                 <groupId>com.googlecode.lanterna</groupId>
                 <artifactId>lanterna</artifactId>
@@ -211,6 +368,23 @@
                 <artifactId>protobuf-java</artifactId>
                 <version>4.29.3</version>
             </dependency>
+            <!-- JsonFormat, the proto3 JSON mapping of ikanos-client-grpc; same version -->
+            <dependency>
+                <groupId>com.google.protobuf</groupId>
+                <artifactId>protobuf-java-util</artifactId>
+                <version>4.29.3</version>
+            </dependency>
+            <!-- The grpc-java of Restlet 3.0.0-m3's org.restlet.ext.grpc -->
+            <dependency>
+                <groupId>io.grpc</groupId>
+                <artifactId>grpc-stub</artifactId>
+                <version>${grpc.version}</version>
+            </dependency>
+            <dependency>
+                <groupId>io.grpc</groupId>
+                <artifactId>grpc-netty-shaded</artifactId>
+                <version>${grpc.version}</version>
+            </dependency>
             <dependency>
                 <groupId>org.apache.avro</groupId>
                 <artifactId>avro</artifactId>
@@ -237,6 +411,33 @@
             <dependency>
                 <groupId>org.restlet</groupId>
                 <artifactId>org.restlet</artifactId>
+                <version>${restlet.version}</version>
+            </dependency>
+            <dependency>
+                <groupId>org.restlet</groupId>
+                <artifactId>org.restlet.ext.graphql</artifactId>
+                <version>${restlet.version}</version>
+            </dependency>
+            <dependency>
+                <groupId>org.restlet</groupId>
+                <artifactId>org.restlet.ext.grpc</artifactId>
+                <version>${restlet.version}</version>
+            </dependency>
+            <dependency>
+                <groupId>org.restlet</groupId>
+                <artifactId>org.restlet.ext.smithy</artifactId>
+                <version>${restlet.version}</version>
+            </dependency>
+            <dependency>
+                <groupId>io.netty</groupId>
+                <artifactId>netty-bom</artifactId>
+                <version>${netty.version}</version>
+                <type>pom</type>
+                <scope>import</scope>
+            </dependency>
+            <dependency>
+                <groupId>org.restlet</groupId>
+                <artifactId>org.restlet.ext.crypto</artifactId>
                 <version>${restlet.version}</version>
             </dependency>
             <dependency>
@@ -287,6 +488,11 @@
             <dependency>
                 <groupId>io.opentelemetry.instrumentation</groupId>
                 <artifactId>opentelemetry-logback-appender-1.0</artifactId>
+                <version>2.33.1-alpha</version>
+            </dependency>
+            <dependency>
+                <groupId>io.opentelemetry.instrumentation</groupId>
+                <artifactId>opentelemetry-runtime-telemetry</artifactId>
                 <version>2.33.1-alpha</version>
             </dependency>
             <dependency>
@@ -383,20 +589,73 @@
     <build>
         <pluginManagement>
             <plugins>
+                <!-- Plugins Maven binds by default, pinned to the Naftiko reference versions
+                     (golden-repo-naftiko java/versions.md) instead of the Maven release's defaults. -->
+                <plugin>
+                    <groupId>org.apache.maven.plugins</groupId>
+                    <artifactId>maven-resources-plugin</artifactId>
+                    <version>3.4.0</version>
+                </plugin>
+                <plugin>
+                    <groupId>org.apache.maven.plugins</groupId>
+                    <artifactId>maven-jar-plugin</artifactId>
+                    <version>3.4.2</version>
+                </plugin>
+                <plugin>
+                    <groupId>org.apache.maven.plugins</groupId>
+                    <artifactId>maven-install-plugin</artifactId>
+                    <version>3.1.4</version>
+                </plugin>
+
                 <plugin>
                     <groupId>org.apache.maven.plugins</groupId>
                     <artifactId>maven-compiler-plugin</artifactId>
-                    <version>3.13.0</version>
+                    <version>3.14.0</version>
                     <configuration>
-                        <source>21</source>
-                        <target>21</target>
+                        <release>${java.version}</release>
                     </configuration>
+                </plugin>
+
+                <plugin>
+                    <!--
+                        Applied by the ikanos-durable-* engine modules only. Their compile
+                        and runtime classpath may hold nothing but other ikanos-durable-*
+                        modules, so the engine stays JDK-only and free of Ikanos concepts.
+                        Test-scoped libraries (JUnit, AssertJ) are allowed.
+                    -->
+                    <groupId>org.apache.maven.plugins</groupId>
+                    <artifactId>maven-enforcer-plugin</artifactId>
+                    <version>3.5.0</version>
+                    <executions>
+                        <execution>
+                            <id>durable-modules-jdk-only</id>
+                            <goals>
+                                <goal>enforce</goal>
+                            </goals>
+                            <configuration>
+                                <rules>
+                                    <bannedDependencies>
+                                        <excludes>
+                                            <exclude>*:*:*:*:compile</exclude>
+                                            <exclude>*:*:*:*:runtime</exclude>
+                                            <exclude>*:*:*:*:provided</exclude>
+                                        </excludes>
+                                        <includes>
+                                            <include>io.ikanos:ikanos-durable-*</include>
+                                        </includes>
+                                        <searchTransitive>true</searchTransitive>
+                                        <message>ikanos-durable-* modules depend on the JDK and on other ikanos-durable-* modules only.</message>
+                                    </bannedDependencies>
+                                </rules>
+                            </configuration>
+                        </execution>
+                    </executions>
                 </plugin>
 
                 <plugin>
                     <groupId>org.apache.maven.plugins</groupId>
                     <artifactId>maven-surefire-plugin</artifactId>
-                    <version>3.2.5</version>
+                    <version>3.5.3</version>
                     <configuration>
                         <useModulePath>false</useModulePath>
                     </configuration>
@@ -460,7 +719,7 @@
                 <plugin>
                     <groupId>org.apache.maven.plugins</groupId>
                     <artifactId>maven-source-plugin</artifactId>
-                    <version>3.3.0</version>
+                    <version>3.3.1</version>
                     <executions>
                         <execution>
                             <id>attach-sources</id>
@@ -474,7 +733,7 @@
                 <plugin>
                     <groupId>org.apache.maven.plugins</groupId>
                     <artifactId>maven-javadoc-plugin</artifactId>
-                    <version>3.6.3</version>
+                    <version>3.11.2</version>
                     <executions>
                         <execution>
                             <id>attach-javadocs</id>
@@ -485,7 +744,7 @@
                     </executions>
                     <configuration>
                         <doclint>none</doclint>
-                        <source>21</source>
+                        <release>${java.version}</release>
                     </configuration>
                 </plugin>
                 <plugin>

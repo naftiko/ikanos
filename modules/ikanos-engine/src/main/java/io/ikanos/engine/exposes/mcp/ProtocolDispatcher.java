@@ -17,12 +17,20 @@ import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
 import tools.jackson.databind.node.ArrayNode;
 import tools.jackson.databind.node.ObjectNode;
+import io.ikanos.engine.exposes.AccessControl;
 import io.ikanos.engine.exposes.mcp.handler.McpCallHandler;
 import io.ikanos.engine.exposes.mcp.handler.McpCallHandlersFactory;
+import io.ikanos.engine.exposes.mcp.handler.TasksCancelHandler;
+import io.ikanos.engine.exposes.mcp.handler.TasksGetHandler;
+import io.ikanos.engine.exposes.mcp.handler.TasksUpdateHandler;
+import io.ikanos.engine.exposes.mcp.handler.ToolsCallHandler;
 import io.ikanos.engine.exposes.mcp.model.DispatchResult;
 import io.ikanos.engine.exposes.mcp.model.HandlerFailureResult;
 import io.ikanos.engine.exposes.mcp.model.HandlerSuccessResult;
 import io.ikanos.engine.exposes.mcp.model.HandlerResult;
+import io.ikanos.engine.exposes.mcp.model.McpRequestContext;
+import io.ikanos.engine.exposes.mcp.search.ToolSearchCatalog;
+import io.ikanos.engine.exposes.mcp.search.ToolSearchMode;
 import io.ikanos.engine.exposes.mcp.processor.DispatchPostProcessor;
 import io.ikanos.engine.exposes.mcp.processor.DispatchPreProcessor;
 import io.ikanos.engine.observability.McpMetaTraceContextBridge;
@@ -33,9 +41,14 @@ import io.opentelemetry.context.Context;
 import io.opentelemetry.context.Scope;
 import org.restlet.Request;
 
+import java.util.ArrayList;
+import java.util.Collections;
 import java.util.HashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
+import java.util.Set;
 import java.util.logging.Level;
 
 import static io.ikanos.engine.exposes.mcp.model.JsonRpcError.INTERNAL_ERROR;
@@ -43,6 +56,8 @@ import static io.ikanos.engine.exposes.mcp.model.JsonRpcError.INVALID_REQUEST;
 import static io.ikanos.engine.exposes.mcp.model.JsonRpcError.METHOD_NOT_FOUND;
 import static io.ikanos.engine.util.JsonRpcResponseBuilder.buildJsonRpcError;
 import static org.restlet.Context.getCurrentLogger;
+import io.ikanos.spec.exposes.AuthorizationSpec;
+import io.ikanos.spec.exposes.mcp.McpServerSpec;
 import io.ikanos.spec.util.IkanosMappers;
 
 /**
@@ -66,10 +81,19 @@ public class ProtocolDispatcher {
      */
     public static final List<String> SUPPORTED_PROTOCOL_VERSIONS = List.of(MCP_PROTOCOL_VERSION);
 
+    /** Methods that act on a task, which answer to the authorization of the task's tool. */
+    private static final Set<String> TASK_METHODS = Set.of(TasksGetHandler.METHOD_NAME,
+            TasksUpdateHandler.METHOD_NAME, TasksCancelHandler.METHOD_NAME);
+
     private final ObjectMapper mapper;
     private final Map<String, McpCallHandler> mcpHandlers = new HashMap<>();
     private final String capabilityName;
     private final AgentIdentityResolver identityResolver;
+    private final String namespace;
+    private final McpServerSpec serverSpec;
+    private final McpServerAdapter adapter;
+    private final Set<String> requiredScopes;
+    private final ToolSearchCatalog toolSearchCatalog;
 
     /**
      * Writes {@link #SUPPORTED_PROTOCOL_VERSIONS} into {@code node} as a JSON array named
@@ -93,22 +117,29 @@ public class ProtocolDispatcher {
     public ProtocolDispatcher(McpServerAdapter adapter) {
         this.mapper = IkanosMappers.json();
         this.capabilityName = resolveCapabilityName(adapter);
+        this.serverSpec = adapter.getMcpServerSpec();
+        this.adapter = adapter;
+        this.requiredScopes = serverSpec != null
+                ? AccessControl.requiredScopes(AccessControl.declaredIn(serverSpec)) : Set.of();
+        this.toolSearchCatalog = adapter.getToolSearchCatalog();
         this.identityResolver = new AgentIdentityResolver(
                 adapter.getMcpServerSpec() != null ? adapter.getMcpServerSpec().getTrust() : null);
+        this.namespace = adapter.getMcpServerSpec() != null
+                ? adapter.getMcpServerSpec().getNamespace() : null;
         for (McpCallHandler handler : McpCallHandlersFactory.createAll(adapter)) {
             mcpHandlers.put(handler.getMethodName(), handler);
         }
     }
 
     /**
-     * Resolves the capability's display name, or {@code null} when absent. Used to tag the
+     * Resolves the capability's title, or {@code null} when absent. Used to tag the
      * SERVER span created by each transport (Streamable HTTP reads it from the Restlet
      * {@code Context} attributes instead; stdio has no such context, so it reads it here).
      */
     private static String resolveCapabilityName(McpServerAdapter adapter) {
         if (adapter.getCapability().getSpec().getInfo() != null
-                && adapter.getCapability().getSpec().getInfo().getDisplay() != null) {
-            return adapter.getCapability().getSpec().getInfo().getDisplay();
+                && adapter.getCapability().getSpec().getInfo().getTitle() != null) {
+            return adapter.getCapability().getSpec().getInfo().getTitle();
         }
         return null;
     }
@@ -116,13 +147,37 @@ public class ProtocolDispatcher {
     /**
      * Dispatch a JSON-RPC request and return the dispatch result.
      *
+     * <p>A notification, a request object with {@code "jsonrpc":"2.0"}, a string {@code method}
+     * and no {@code id} member, gets no response: JSON-RPC forbids one, so the result has no body, which the Streamable
+     * HTTP transport answers with {@code 202 Accepted} (once its headers are valid) and stdio with
+     * nothing. A notification is never executed, even for a method that has a handler. Any other
+     * message without an {@code id}, such as a batch array or an object whose {@code jsonrpc} is
+     * missing or not {@code "2.0"}, is still answered with an error.</p>
+     *
      * @param request the parsed JSON-RPC request.
-     * @return the JSON-RPC response envelope + rpcError wrapped in a {@link DispatchResult}.
+     * @return the JSON-RPC response envelope + rpcError wrapped in a {@link DispatchResult}, with
+     *         no body for a notification.
      */
     public DispatchResult dispatch(JsonNode request) {
+        return dispatch(request, McpRequestContext.of(toolSearchCatalog));
+    }
+
+    /**
+     * Dispatch a JSON-RPC request with what the request asks of the endpoint beyond its body,
+     * such as a tag filter on the endpoint URL. Behaves as {@link #dispatch(JsonNode)} otherwise.
+     *
+     * @param request the parsed JSON-RPC request.
+     * @param context the request's context, handed to the method handler.
+     * @return the JSON-RPC response envelope + rpcError wrapped in a {@link DispatchResult}, with
+     *         no body for a notification.
+     */
+    public DispatchResult dispatch(JsonNode request, McpRequestContext context) {
         if (request == null) {
             return new DispatchResult(buildJsonRpcError(null, INVALID_REQUEST.getCode(),
                     "Invalid Request: request body is missing"), INVALID_REQUEST);
+        }
+        if (isNotification(request)) {
+            return new DispatchResult((ObjectNode) null);
         }
 
         try {
@@ -135,7 +190,7 @@ public class ProtocolDispatcher {
                     preProcessor.apply(request);
                 }
 
-                HandlerResult result = callHandler.handle(request);
+                HandlerResult result = callHandler.handle(request, context);
 
                 switch (result) {
                     case HandlerFailureResult failureResult -> {
@@ -172,6 +227,18 @@ public class ProtocolDispatcher {
     }
 
     /**
+     * Whether the message is a well-formed JSON-RPC 2.0 notification: an object declaring
+     * {@code "jsonrpc":"2.0"}, with a string {@code method} and no {@code id} member. A malformed
+     * envelope is not a notification, so it still reaches validation and gets an error.
+     */
+    private static boolean isNotification(JsonNode request) {
+        return request.isObject()
+                && JSONRPC_VERSION.equals(request.path("jsonrpc").asString(""))
+                && request.path("method").isString()
+                && !request.has("id");
+    }
+
+    /**
      * Dispatch a JSON-RPC request within a SERVER span, extracting W3C trace context from the
      * request's {@code params._meta} object (transport-agnostic carrier per the MCP
      * {@code 2026-07-28} revision) and, when supplied, falling back to the given HTTP
@@ -183,7 +250,8 @@ public class ProtocolDispatcher {
      *
      * @param request     the parsed JSON-RPC request.
      * @param httpRequest the inbound Restlet HTTP request, or {@code null} on stdio.
-     * @return the JSON-RPC response envelope + rpcError wrapped in a {@link DispatchResult}.
+     * @return the JSON-RPC response envelope + rpcError wrapped in a {@link DispatchResult}, with
+     *         no body for a notification (see {@link #dispatch(JsonNode)}).
      */
     public DispatchResult dispatchWithTracing(JsonNode request, Request httpRequest) {
         if (request == null) {
@@ -200,10 +268,26 @@ public class ProtocolDispatcher {
                 extractedContext, null, capabilityName);
         try (Scope scope = span.makeCurrent()) {
             TelemetryBootstrap.populateMdc(span);
-            identityResolver.resolve(httpRequest).ifPresent(identity ->
-                    TelemetryBootstrap.recordAgentIdentity(span, identity.id(), identity.source(),
-                            identity.actor()));
-            return dispatch(request);
+            Optional<AgentIdentity> identity = identityResolver.resolve(httpRequest);
+            identity.ifPresent(id -> TelemetryBootstrap.recordAgentIdentity(span, id.id(),
+                    id.source(), id.actor()));
+            McpRequestContext context;
+            try {
+                context = McpRequestContext.from(httpRequest, toolSearchCatalog);
+            } catch (IllegalArgumentException e) {
+                // An unknown ?toolSearch= value is a client configuration error: say so loudly
+                // rather than silently listing every tool. A notification still gets no answer.
+                return isNotification(request) ? new DispatchResult((ObjectNode) null)
+                        : new DispatchResult(buildJsonRpcError(request.get("id"),
+                                INVALID_REQUEST.getCode(), "Invalid Request: " + e.getMessage()),
+                                INVALID_REQUEST);
+            }
+            // The variant on every server span shows the fleet mix and per-variant cost.
+            span.setAttribute(TelemetryBootstrap.ATTR_TOOL_SEARCH_VARIANT, context.mode().value());
+            // State bound to the caller (requestState, tasks) reads the owner from here. It
+            // comes from the authentication, not from the audit identity, which trust may turn off.
+            String owner = AgentIdentityResolver.ownerOf(namespace, httpRequest, identity);
+            return McpCallContext.as(owner, () -> dispatch(request, context));
         } catch (Exception e) {
             TelemetryBootstrap.recordError(span, e);
             throw e;
@@ -211,6 +295,134 @@ public class ProtocolDispatcher {
             TelemetryBootstrap.clearMdc();
             TelemetryBootstrap.endSpan(span);
         }
+    }
+
+    /**
+     * Returns the scopes or claims the caller's token must carry for this JSON-RPC request
+     * (#999): for a {@code tools/call} of a tool that declares {@code authorization}, the tool's;
+     * otherwise the adapter's. Only the HTTP transport enforces it, as stdio carries no token.
+     *
+     * @param request the parsed JSON-RPC request
+     * @return the requirement, or {@code null} when none applies
+     */
+    AuthorizationSpec requirementFor(JsonNode request) {
+        return requirementFor(request, null);
+    }
+
+    /**
+     * Returns the scopes or claims the caller's token must carry for this JSON-RPC request, as
+     * {@link #requirementFor(JsonNode)} does, and also, for {@code tasks/get},
+     * {@code tasks/update} and {@code tasks/cancel} of a task the caller owns, the requirement
+     * of the tool that task runs: a token of the same owner that lost the tool's scopes or
+     * claims may not read, answer or cancel it. Another owner's task, or an unknown ID, gets the
+     * adapter's requirement, so the answer never tells whether that task exists.
+     *
+     * @param request the parsed JSON-RPC request
+     * @param httpRequest the inbound HTTP request, which names the task's owner
+     * @return the requirement, or {@code null} when none applies
+     */
+    AuthorizationSpec requirementFor(JsonNode request, Request httpRequest) {
+        if (serverSpec == null) {
+            return null;
+        }
+        String tool = null;
+        String method = request != null ? request.path("method").asString("") : "";
+        if (ToolsCallHandler.METHOD_NAME.equals(method)) {
+            tool = request.path("params").path("name").asString("");
+        } else if (httpRequest != null && TASK_METHODS.contains(method)) {
+            tool = taskToolName(request.path("params").path("taskId").asString(null), httpRequest);
+        }
+        // One lookup with the embedded check (#1126): the tool as ToolHandler registers it
+        return tool != null ? adapter.requirementFor(tool)
+                : AccessControl.effective(serverSpec, null);
+    }
+
+    /**
+     * Returns every requirement the caller's token must meet for this JSON-RPC request, in the
+     * order they are checked. Most requests have one, {@link #requirementFor(JsonNode, Request)}.
+     * A call of the call meta-tool in deferred mode runs other tools, so it gets the requirement
+     * of each tool it names, as a direct {@code tools/call} of that tool would: the meta-tool's
+     * name alone gives the adapter's requirement, and a token without a tool's scopes or claims
+     * could otherwise run that tool through the meta-tool. A name that is no tool gets the
+     * adapter's requirement, as a direct call of an unknown tool does, and so does a batch the
+     * meta-tool refuses as a whole (no calls, or more than {@code maxToolCalls}).
+     *
+     * @param request the parsed JSON-RPC request
+     * @param httpRequest the inbound HTTP request, which selects the tool search mode
+     * @return the requirements, without duplicates; a {@code null} element requires nothing
+     */
+    List<AuthorizationSpec> requirementsFor(JsonNode request, Request httpRequest) {
+        List<String> targets = callToolTargets(request, httpRequest);
+        if (targets == null) {
+            return Collections.singletonList(requirementFor(request, httpRequest));
+        }
+        Set<AuthorizationSpec> requirements = new LinkedHashSet<>();
+        if (targets.isEmpty()) {
+            requirements.add(AccessControl.effective(serverSpec, null));
+        }
+        for (String name : targets) {
+            requirements.add(adapter.requirementFor(name));
+        }
+        return new ArrayList<>(requirements);
+    }
+
+    /**
+     * The names of the tools a call of the call meta-tool runs, as {@code ToolsCallHandler}
+     * reads them, or {@code null} when the request is not such a call: another method or tool,
+     * listed mode, or an unknown {@code ?toolSearch=} value, which dispatch refuses. The list is
+     * empty when the meta-tool refuses the batch as a whole.
+     */
+    private List<String> callToolTargets(JsonNode request, Request httpRequest) {
+        if (serverSpec == null || toolSearchCatalog == null || request == null
+                || !ToolsCallHandler.METHOD_NAME.equals(request.path("method").asString(""))) {
+            return null;
+        }
+        JsonNode params = request.path("params");
+        if (!toolSearchCatalog.isCallTool(params.path("name").asString(""))) {
+            return null;
+        }
+        try {
+            if (McpRequestContext.from(httpRequest, toolSearchCatalog).mode()
+                    != ToolSearchMode.DEFERRED) {
+                return null;
+            }
+        } catch (IllegalArgumentException e) {
+            return null;
+        }
+        JsonNode calls = params.path("arguments").path("calls");
+        List<String> names = new ArrayList<>();
+        if (calls.isArray() && calls.size() <= toolSearchCatalog.maxToolCalls()) {
+            for (JsonNode call : calls) {
+                names.add(call.path("name").isString() ? call.path("name").asString() : "");
+            }
+        }
+        return names;
+    }
+
+    /**
+     * Every scope the adapter or one of its tools requires. A challenge for missing scopes also
+     * asks for the ones the token holds among them, as MCP's Scope Challenge Handling asks.
+     */
+    Set<String> requiredScopes() {
+        return requiredScopes;
+    }
+
+    /**
+     * The name of the tool a task of the caller runs, or {@code null} for an unknown or foreign
+     * task.
+     */
+    private String taskToolName(String taskId, Request httpRequest) {
+        McpTaskService tasks = adapter.getTaskService();
+        if (tasks == null || taskId == null) {
+            return null;
+        }
+        // The owner the task was created under: from the token under oauth2, as in dispatch
+        String owner = AgentIdentityResolver.ownerOf(namespace, httpRequest, Optional.empty());
+        String prefix = "mcp:" + namespace + "/";
+        return tasks.entryOf(taskId, owner)
+                .filter(entry -> entry.startsWith(prefix))
+                .map(entry -> entry.substring(prefix.length()))
+                .orElse(null);
     }
 
     /**

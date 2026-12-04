@@ -15,6 +15,7 @@ package io.ikanos.spec;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 import java.io.StringWriter;
 import org.junit.jupiter.api.Test;
 import tools.jackson.core.JsonGenerator;
@@ -95,6 +96,29 @@ class InputParameterSerializerTest {
     }
 
     @Test
+    void serializeShouldWriteDefaultWithItsJsonType() throws Exception {
+        InputParameterSpec spec = new InputParameterSpec();
+        spec.setName("flag");
+        spec.setType("boolean");
+        spec.setDefaultValue(objectMapper.readTree("true"));
+
+        JsonNode node = objectMapper.readTree(objectMapper.writeValueAsString(spec));
+
+        assertTrue(node.path("default").isBoolean(), node.toString());
+    }
+
+    @Test
+    void serializeShouldOmitDefaultWhenUnset() throws Exception {
+        InputParameterSpec spec = new InputParameterSpec();
+        spec.setName("flag");
+        spec.setType("boolean");
+
+        JsonNode node = objectMapper.readTree(objectMapper.writeValueAsString(spec));
+
+        assertFalse(node.has("default"), node.toString());
+    }
+
+    @Test
     void serializeShouldWriteNullWhenSpecIsNull() throws Exception {
         InputParameterSerializer serializer = new InputParameterSerializer();
         StringWriter writer = new StringWriter();
@@ -172,5 +196,32 @@ class InputParameterSerializerTest {
         assertEquals("item", meta.path("items").get(0).path("name").asString());
         assertEquals("val", meta.path("values").path("name").asString());
         assertEquals("string", meta.path("properties").path("child").path("type").asString());
+    }
+
+    @Test
+    void serializeShouldWriteRequiredFalseForAnOptionalParameterWithoutProperties()
+            throws Exception {
+        InputParameterSpec spec = new InputParameterSpec();
+        spec.setName("page");
+        spec.setType("integer");
+        spec.setRequired(false);
+
+        JsonNode json = objectMapper.readTree(objectMapper.writeValueAsString(spec));
+
+        assertFalse(json.get("required").asBoolean(true),
+                "an import copies the entry through YAML, so required: false must be written");
+        assertFalse(json.has("requiredProperties"));
+    }
+
+    @Test
+    void serializeShouldNotWriteRequiredForARequiredParameterWithoutProperties()
+            throws Exception {
+        InputParameterSpec spec = new InputParameterSpec();
+        spec.setName("imo");
+        spec.setType("string");
+
+        JsonNode json = objectMapper.readTree(objectMapper.writeValueAsString(spec));
+
+        assertFalse(json.has("required"), "required is the default and stays implicit");
     }
 }

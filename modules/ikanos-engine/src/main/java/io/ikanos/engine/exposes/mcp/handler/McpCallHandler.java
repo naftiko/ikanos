@@ -18,11 +18,36 @@ import tools.jackson.databind.ObjectMapper;
 import io.ikanos.engine.exposes.mcp.McpServerAdapter;
 import io.ikanos.engine.exposes.mcp.model.HandlerResult;
 import io.ikanos.engine.exposes.mcp.model.McpHeader;
+import io.ikanos.engine.exposes.mcp.model.McpRequestContext;
 import io.ikanos.engine.exposes.mcp.processor.DispatchPostProcessor;
 import io.ikanos.engine.exposes.mcp.processor.DispatchPreProcessor;
 
+import java.util.ArrayList;
+import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Map;
+import java.util.Set;
+import java.util.TreeSet;
+import java.util.function.Supplier;
+import io.ikanos.engine.exposes.mcp.InputRequests;
+import tools.jackson.databind.node.ObjectNode;
+import io.ikanos.durable.ExecutionId;
+import io.ikanos.durable.NodePath;
+import io.ikanos.engine.execution.ExecutionInputs;
+import io.ikanos.engine.execution.InputRequiredException;
+import io.ikanos.engine.exposes.mcp.McpCallContext;
+import io.ikanos.engine.exposes.mcp.McpRequestState;
+import io.ikanos.engine.exposes.mcp.InlineRounds;
+import io.ikanos.engine.exposes.mcp.McpTaskService;
+import io.ikanos.engine.exposes.mcp.model.HandlerFailureResult;
+import io.ikanos.engine.exposes.mcp.model.HandlerSuccessResult;
+import io.ikanos.engine.exposes.mcp.model.McpResultType;
+import io.ikanos.engine.exposes.mcp.model.RequestClientCapabilities;
 import io.ikanos.spec.util.IkanosMappers;
+import io.ikanos.spec.util.OperationStepElicitSpec;
+
+import static io.ikanos.engine.exposes.mcp.model.JsonRpcError.MISSING_REQUIRED_CLIENT_CAPABILITY;
+import static io.ikanos.engine.util.JsonRpcResponseBuilder.buildJsonRpcError;
 
 /**
  * A common base class for all MCP handlers.
@@ -53,6 +78,19 @@ public abstract class McpCallHandler {
     public abstract HandlerResult handle(JsonNode requestBody);
 
     /**
+     * Handles an MCP call with what the request asks of the endpoint beyond its body, such as a
+     * tag filter on the endpoint URL. Handlers that ignore the context keep the default, which
+     * delegates to {@link #handle(JsonNode)}.
+     * @param requestBody the JsonRpc request's body.
+     * @param context the request's context; {@link McpRequestContext#DEFAULT} when it asks for
+     *        nothing.
+     * @return the handler's result.
+     */
+    public HandlerResult handle(JsonNode requestBody, McpRequestContext context) {
+        return handle(requestBody);
+    }
+
+    /**
      * Get the list of headers that are required by this handler.
      * @return the list of headers required by this handler.
      */
@@ -76,6 +114,224 @@ public abstract class McpCallHandler {
      */
     public List<DispatchPostProcessor> getPostProcessors() {
         return postProcessors;
+    }
+
+    /**
+     * Runs one round of a multi round-trip request (MCP {@code 2026-07-28}). Answers collected in
+     * earlier rounds travel in the sealed {@code requestState}, this round's in
+     * {@code inputResponses}; both are made available to {@code elicit} steps while {@code run}
+     * executes. When a step still asks for input, the result is an {@code InputRequiredResult},
+     * or a {@code -32021} error when the request did not declare the elicitation capability.
+     *
+     * @param label     what is asked for, for the error message (e.g. {@code "Tool 'x'"})
+     * @param name      the tool name or resource URI, bound into the request state
+     * @param arguments the request arguments, bound into the request state; may be {@code null}
+     * @throws IllegalArgumentException when the presented request state fails verification
+     * @throws Exception what {@code run} throws, other than a request for input
+     */
+    protected HandlerResult inRounds(JsonNode idNode, JsonNode params, String label, String name,
+            JsonNode arguments, Supplier<ObjectNode> run) throws Exception {
+        String principal = McpCallContext.principal();
+        String digest = McpRequestState.digest(getMethodName(), name, arguments);
+        McpTaskService journal = adapter.getTaskService();
+        if (journal != null && mayAsk(name)) {
+            // Durable: resume a journaled execution instead of replaying the steps (§7.9).
+            return inJournaledRounds(journal, idNode, params, label, name, arguments, run,
+                    principal, digest);
+        }
+        McpRequestState.Content state = openState(params, principal, digest);
+        ObjectNode answers = collectAnswers(params, state);
+        ObjectNode carried = state != null ? state.carried().deepCopy()
+                : MAPPER.createObjectNode();
+        try {
+            return new HandlerSuccessResult(ExecutionInputs.replaying(byPath(answers),
+                    byPath(carried), run::get));
+        } catch (InputRequiredException e) {
+            // Only a mode the client declared may be sent, whoever asks: a step or an upstream.
+            HandlerResult missing = missingElicitationModes(idNode, params, label, e.modes());
+            if (missing != null) {
+                return missing;
+            }
+            return new HandlerSuccessResult(
+                    inputRequired(e, answers, carried, principal, digest));
+        }
+    }
+
+    /**
+     * Whether the entry named {@code name} may ask its caller for input. Only such entries run
+     * journal-backed in a durable mode, so a call that never asks costs no execution.
+     */
+    protected boolean mayAsk(String name) {
+        return false;
+    }
+
+    /**
+     * The elicitation modes the entry named {@code name} may ask its caller in, {@code form}
+     * and {@code url}; empty when it cannot ask.
+     */
+    protected Set<String> askModes(String name) {
+        return Set.of();
+    }
+
+    /**
+     * A {@code -32021} error when the request does not declare every elicitation mode in
+     * {@code modes}, or {@code null} when it does. A server must not send a client a mode it did
+     * not declare, and an empty {@code elicitation: {}} declares form only. The error names the
+     * modes missing: as an empty {@code elicitation} when only form is and the client declares no
+     * elicitation at all, as before, and by name otherwise, so a client that declares only
+     * {@code url} reads that it lacks {@code form}.
+     *
+     * @param modes the modes to be asked in; when empty, form, the mode of any question
+     */
+    protected HandlerResult missingElicitationModes(JsonNode idNode, JsonNode params,
+            String label, Set<String> modes) {
+        RequestClientCapabilities capabilities = RequestClientCapabilities.from(params);
+        Set<String> missing = new TreeSet<>();
+        for (String mode : modes.isEmpty() ? Set.of(OperationStepElicitSpec.FORM) : modes) {
+            if (!capabilities.supportsElicitation(mode)) {
+                missing.add(mode);
+            }
+        }
+        if (missing.isEmpty()) {
+            return null;
+        }
+        ObjectNode required = MAPPER.createObjectNode();
+        ObjectNode elicitation = required.putObject("elicitation");
+        boolean formOnly = missing.equals(Set.of(OperationStepElicitSpec.FORM));
+        if (!formOnly || capabilities.supportsElicitation()) {
+            missing.forEach(elicitation::putObject);
+        }
+        String message;
+        if (missing.contains(OperationStepElicitSpec.URL)) {
+            message = label + " asks for input in URL mode; it needs the elicitation capability"
+                    + " with url";
+        } else if (capabilities.supportsElicitation()) {
+            message = label + " asks for input in form mode; it needs the elicitation capability"
+                    + " with form";
+        } else {
+            message = label + " asks for input; it needs the elicitation capability";
+        }
+        return missingCapability(idNode, message, required);
+    }
+
+    /**
+     * One round of a journal-backed multi round-trip request: the first round starts a hidden
+     * execution, and the sealed {@code requestState} names it, so each retry delivers its
+     * {@code inputResponses} and resumes it. Steps already journaled, a write before the question
+     * included, are restored, not run again.
+     */
+    private HandlerResult inJournaledRounds(McpTaskService journal, JsonNode idNode,
+            JsonNode params, String label, String name, JsonNode arguments,
+            Supplier<ObjectNode> run, String principal, String digest) throws Exception {
+        // Checked before any step runs, as for a task: a -32021 carries no state, so a write
+        // before the question would be journaled under an execution no retry could name, and
+        // run again by the retry that declares the capability. Every mode the entry may ask in
+        // is required.
+        HandlerResult missing = missingElicitationModes(idNode, params, label, askModes(name));
+        if (missing != null) {
+            return missing;
+        }
+        ExecutionId executionId = null;
+        int round = 0;
+        String token = params.path("requestState").asString(null);
+        if (token != null && !token.isEmpty()) {
+            McpRequestState.Content state =
+                    adapter.getRequestState().open(token, principal, digest);
+            if (state.executionId() == null) {
+                throw new IllegalArgumentException(
+                        "requestState belongs to a call that replays its steps");
+            }
+            executionId = new ExecutionId(state.executionId());
+            round = state.round();
+        }
+        String entry = "mrtr:" + adapter.getMcpServerSpec().getNamespace() + "/"
+                + getMethodName() + "/" + name;
+        InlineRounds.Round outcome = journal.inRounds(entry, principal, arguments, executionId,
+                round, params.get("inputResponses"), run::get);
+        if (outcome.result() != null) {
+            return new HandlerSuccessResult(outcome.result());
+        }
+        ObjectNode result = MAPPER.createObjectNode();
+        result.put(McpResultType.FIELD, McpResultType.INPUT_REQUIRED.wireValue());
+        result.set("inputRequests", outcome.questions());
+        List<String> pending = new ArrayList<>();
+        outcome.questions().propertyNames().forEach(pending::add);
+        result.put("requestState", adapter.getRequestState().seal(principal, digest,
+                MAPPER.createObjectNode(), pending, outcome.executionId().value(),
+                outcome.round(), null, outcome.expiresAt()));
+        return new HandlerSuccessResult(result);
+    }
+
+    /**
+     * Answers carried by the sealed {@code requestState}, plus this round's {@code inputResponses}
+     * for keys that are outstanding. Responses to other keys are ignored, as MRTR requires.
+     *
+     * @throws IllegalArgumentException when the state fails verification
+     */
+    ObjectNode collectAnswers(JsonNode params, McpRequestState.Content state) {
+        if (state == null) {
+            return MAPPER.createObjectNode();
+        }
+        ObjectNode answers = state.answers().deepCopy();
+        JsonNode responses = params.path("inputResponses");
+        for (String key : state.pending()) {
+            if (responses.has(key)) {
+                answers.set(key, responses.get(key));
+            }
+        }
+        return answers;
+    }
+
+    /**
+     * The sealed {@code requestState} the request presents, or {@code null} without one.
+     *
+     * @throws IllegalArgumentException when the state fails verification
+     */
+    private McpRequestState.Content openState(JsonNode params, String principal,
+            String digest) {
+        String token = params.path("requestState").asString(null);
+        return token == null || token.isEmpty() ? null
+                : adapter.getRequestState().open(token, principal, digest);
+    }
+
+    private static Map<NodePath, Object> byPath(ObjectNode values) {
+        Map<NodePath, Object> byPath = new LinkedHashMap<>();
+        values.properties().forEach(e -> byPath.put(new NodePath(e.getKey()), e.getValue()));
+        return byPath;
+    }
+
+    /** The {@code InputRequiredResult} for the questions a run stopped at. */
+    ObjectNode inputRequired(InputRequiredException e, ObjectNode answers, ObjectNode carried,
+            String principal, String digest) {
+        ObjectNode result = MAPPER.createObjectNode();
+        result.put(McpResultType.FIELD, McpResultType.INPUT_REQUIRED.wireValue());
+        result.set("inputRequests", InputRequests.of(e));
+        List<String> pending = new ArrayList<>();
+        for (InputRequiredException.Question question : e.questions()) {
+            pending.add(question.key());
+        }
+        // A key asked again, as by an upstream that rejected its answer, is open again: its old
+        // answer is dropped, so a retry without a new one never replays it for the new question.
+        answers.remove(pending);
+        // A URL mode step asked again keeps only its latest answer, so the state does not grow
+        // with each round.
+        answers.remove(e.droppedAnswers());
+        // State a replay needs, such as an upstream's requestState, travels apart from the
+        // answers: an upstream question keyed like it never overwrites it.
+        e.carry().forEach(carried::set);
+        result.put("requestState", adapter.getRequestState().sealReplay(principal, digest,
+                answers, carried, pending, null));
+        return result;
+    }
+
+    /** A {@code -32021} error naming the client capabilities this request needs. */
+    protected HandlerResult missingCapability(JsonNode idNode, String message,
+            ObjectNode required) {
+        ObjectNode data = MAPPER.createObjectNode();
+        data.set("requiredCapabilities", required);
+        return new HandlerFailureResult(MISSING_REQUIRED_CLIENT_CAPABILITY,
+                buildJsonRpcError(idNode, MISSING_REQUIRED_CLIENT_CAPABILITY.getCode(), message,
+                        data));
     }
 
     /**

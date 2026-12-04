@@ -15,9 +15,9 @@ package io.ikanos.engine.consumes.http;
 
 import java.util.List;
 import java.util.function.Function;
-import org.eclipse.jetty.client.HttpClient;
-import org.eclipse.jetty.client.WWWAuthenticationProtocolHandler;
 import org.restlet.Client;
+import org.restlet.Request;
+import org.restlet.Response;
 import org.restlet.engine.Engine;
 import org.restlet.engine.connector.ConnectorHelper;
 
@@ -25,19 +25,35 @@ import org.restlet.engine.connector.ConnectorHelper;
  * Restlet {@link org.restlet.engine.connector.HttpClientHelper} subclass used by every consumed
  * HTTP adapter.
  *
- * <p>It removes Jetty's {@link WWWAuthenticationProtocolHandler} once the Jetty client has
- * started. Ikanos sends credentials itself and never registers a Jetty {@code Authentication},
- * so that handler has nothing to answer a challenge with. It does, however, fail every
- * {@code 401} that comes without a {@code WWW-Authenticate} header ("Authentication challenge
- * without WWW-Authenticate header"), which Restlet then reports as {@code 1002 Internal
- * Connector Error} with no body. Many APIs answer {@code 401} that way, with the explanation
- * in a JSON body, so without this the agent never sees why the call failed (#925).</p>
+ * <p>On Restlet 3.0.0-m1 it worked around two behaviors of the Jetty connector: Jetty's
+ * {@code WWWAuthenticationProtocolHandler} turned a {@code 401} without {@code WWW-Authenticate}
+ * into a {@code 1002} with no body (#925), and Jetty sent every entity chunked, even of a known
+ * size (#954). Restlet 3.0.0-m2's Netty connector does neither: a {@code 401} reaches the caller
+ * with its body, and an entity of known size is sent with {@code Content-Length}.</p>
+ *
+ * <p>What remains is {@link #NO_REDIRECTS}: the Netty connector follows redirects of synchronous
+ * calls for the whole client ({@code followRedirects}), and forward mode needs to turn that off
+ * for one request.</p>
  *
  * <p>Restlet instantiates this class reflectively from its name, see
  * {@link HttpClientAdapter#HTTP_CLIENT_HELPER_CLASS_NAME}, but only among the helpers registered
  * with its {@link Engine}: {@link #ensureRegistered()} registers it.</p>
  */
 public class IkanosHttpClientHelper extends org.restlet.engine.connector.HttpClientHelper {
+
+    /**
+     * Request attribute that, set to {@link Boolean#TRUE}, makes the client return a redirect
+     * as is instead of following it. Forward mode sets it, so the caller gets the upstream
+     * {@code 3xx} with its {@code Location} relayed by the forward rules, instead of the gateway
+     * following it to wherever it points (#1002).
+     */
+    public static final String NO_REDIRECTS = "io.ikanos.engine.noRedirects";
+
+    /**
+     * Set while {@link #handle} serves a request carrying {@link #NO_REDIRECTS}: the connector
+     * reads {@link #isFollowRedirects()} on the calling thread when it starts the exchange.
+     */
+    private static final ThreadLocal<Boolean> NO_FOLLOW = new ThreadLocal<>();
 
     /**
      * Restlet calls this constructor reflectively when it resolves the helper class name.
@@ -54,7 +70,7 @@ public class IkanosHttpClientHelper extends org.restlet.engine.connector.HttpCli
      * it. It is appended after the default helpers, so a client that names no helper class still
      * gets the default one.
      */
-    static void ensureRegistered() {
+    public static void ensureRegistered() {
         ensureRegistered(IkanosHttpClientHelper.class, IkanosHttpClientHelper::new);
     }
 
@@ -78,22 +94,27 @@ public class IkanosHttpClientHelper extends org.restlet.engine.connector.HttpCli
     }
 
     /**
-     * Starts the Jetty client, then removes the protocol handlers that Jetty installs on start
-     * and that Ikanos does not use.
+     * Handles a call, without following redirects when {@code request} carries
+     * {@link #NO_REDIRECTS}. The client follows them otherwise (Restlet's {@code followRedirects}
+     * defaults to {@code true}, and an {@code awsSigV4} adapter turns it off for the whole
+     * client).
      */
     @Override
-    public void start() throws Exception {
-        super.start();
-        removeUnusedProtocolHandlers(getHttpClient());
+    public void handle(Request request, Response response) {
+        if (!Boolean.TRUE.equals(request.getAttributes().get(NO_REDIRECTS))) {
+            super.handle(request, response);
+            return;
+        }
+        NO_FOLLOW.set(Boolean.TRUE);
+        try {
+            super.handle(request, response);
+        } finally {
+            NO_FOLLOW.remove();
+        }
     }
 
-    /**
-     * Package-private for testing. Removes Jetty's WWW authentication handler, so that a
-     * {@code 401} reaches Ikanos as a regular response with its body.
-     */
-    static void removeUnusedProtocolHandlers(HttpClient httpClient) {
-        if (httpClient != null) {
-            httpClient.getProtocolHandlers().remove(WWWAuthenticationProtocolHandler.NAME);
-        }
+    @Override
+    public boolean isFollowRedirects() {
+        return NO_FOLLOW.get() == null && super.isFollowRedirects();
     }
 }

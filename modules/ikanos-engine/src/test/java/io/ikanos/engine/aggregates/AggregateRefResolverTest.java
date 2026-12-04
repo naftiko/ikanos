@@ -17,6 +17,7 @@ import static org.junit.jupiter.api.Assertions.*;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import java.util.HashMap;
+import java.util.LinkedHashMap;
 import java.util.Map;
 import io.ikanos.spec.aggregates.AggregateFlowSpec;
 import io.ikanos.spec.aggregates.AggregateSpec;
@@ -50,7 +51,7 @@ public class AggregateRefResolverTest {
         CapabilitySpec cap = new CapabilitySpec();
         AggregateSpec agg = new AggregateSpec();
         agg.setNamespace("forecast");
-        agg.setDisplay("Forecast");
+        agg.setTitle("Forecast");
 
         AggregateFlowSpec fn = new AggregateFlowSpec();
         fn.setName("get-forecast");
@@ -78,7 +79,7 @@ public class AggregateRefResolverTest {
 
         AggregateSpec agg = new AggregateSpec();
         agg.setNamespace("data");
-        agg.setDisplay("Data");
+        agg.setTitle("Data");
         AggregateFlowSpec fn1 = new AggregateFlowSpec();
         fn1.setName("read");
         fn1.setDescription("Read1");
@@ -291,8 +292,8 @@ public class AggregateRefResolverTest {
     void resolveMcpToolRefShouldRejectStepsNextToRef() {
         McpServerToolSpec tool = new McpServerToolSpec("list-other", null, "List other");
         tool.setRef("data.get-data");
-        tool.setSteps(Map.of("list",
-                new OperationStepCallSpec("list", "mock-api.list-other")));
+        tool.setSteps(new LinkedHashMap<>(Map.of("list",
+                new OperationStepCallSpec("list", "mock-api.list-other"))));
 
         IllegalArgumentException e = assertThrows(IllegalArgumentException.class,
                 () -> resolver.resolveMcpToolRef(tool, flowMapWithCall()));
@@ -335,8 +336,8 @@ public class AggregateRefResolverTest {
         RestServerOperationSpec op = new RestServerOperationSpec();
         op.setName("list-other");
         op.setRef("data.get-data");
-        op.setSteps(Map.of("list",
-                new OperationStepCallSpec("list", "mock-api.list-other")));
+        op.setSteps(new LinkedHashMap<>(Map.of("list",
+                new OperationStepCallSpec("list", "mock-api.list-other"))));
 
         IllegalArgumentException e = assertThrows(IllegalArgumentException.class,
                 () -> resolver.resolveRestOperationRef(op, flowMapWithCall()));
@@ -477,6 +478,18 @@ public class AggregateRefResolverTest {
         assertEquals(true, result.getOpenWorld()); // from explicit
     }
 
+    @Test
+    void mergeHintsShouldResolveReadOnlyFalseWhenExplicitDeclaresOnlyDestructive() {
+        // Flow semantics safe: true derive readOnly: true; the tool's own destructive: true wins.
+        McpToolHintsSpec derived = new McpToolHintsSpec(true, false, null, null);
+        McpToolHintsSpec explicit = new McpToolHintsSpec(null, true, null, null);
+
+        McpToolHintsSpec result = resolver.mergeHints(derived, explicit);
+
+        assertEquals(false, result.getReadOnly());
+        assertEquals(true, result.getDestructive());
+    }
+
     // ── resolve (full pipeline) ──
 
     @Test
@@ -528,6 +541,36 @@ public class AggregateRefResolverTest {
         assertEquals(true, tool.getHints().getOpenWorld());
     }
 
+    @Test
+    void resolvedToolHintsShouldPreferToolThenSemanticsThenServerWhenToolUsesRef() {
+        // semantics safe: false, idempotent: true -> readOnly: false, idempotent: true
+        McpToolHintsSpec toolHints = new McpToolHintsSpec(null, true, null, null);
+        IkanosSpec spec = buildSpecWithMcpRef(new SemanticsSpec(false, true, null), toolHints);
+        McpServerSpec mcpSpec = (McpServerSpec) spec.getCapability().getExposes().get(0);
+        mcpSpec.setHints(new McpToolHintsSpec(true, false, false, true));
+
+        resolver.resolve(spec);
+        McpToolHintsSpec resolved = mcpSpec.resolveToolHints(mcpSpec.getTools().get("read"));
+
+        assertEquals(false, resolved.getReadOnly(), "semantics win over the server");
+        assertEquals(true, resolved.getDestructive(), "the tool wins over the server");
+        assertEquals(true, resolved.getIdempotent(), "semantics win over the server");
+        assertEquals(true, resolved.getOpenWorld(), "the server fills what nothing else sets");
+    }
+
+    @Test
+    void resolveShouldLeaveServerHintsUnchangedWhenToolUsesRef() {
+        IkanosSpec spec = buildSpecWithMcpRef(new SemanticsSpec(false, true, null), null);
+        McpServerSpec mcpSpec = (McpServerSpec) spec.getCapability().getExposes().get(0);
+        mcpSpec.setHints(new McpToolHintsSpec(true, null, null, true));
+
+        resolver.resolve(spec);
+        mcpSpec.resolveToolHints(mcpSpec.getTools().get("read"));
+
+        assertEquals(true, mcpSpec.getHints().getReadOnly());
+        assertNull(mcpSpec.getHints().getIdempotent());
+    }
+
     // ── helpers ──
 
     private IkanosSpec buildSpecWithMcpRef(SemanticsSpec semantics,
@@ -536,7 +579,7 @@ public class AggregateRefResolverTest {
 
         AggregateSpec agg = new AggregateSpec();
         agg.setNamespace("data");
-        agg.setDisplay("Data");
+        agg.setTitle("Data");
         AggregateFlowSpec fn = new AggregateFlowSpec();
         fn.setName("read");
         fn.setDescription("Read data");

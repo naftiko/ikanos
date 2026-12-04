@@ -18,8 +18,10 @@ import java.util.LinkedHashMap;
 import java.util.Map;
 import java.util.concurrent.atomic.AtomicReference;
 import tools.jackson.databind.ValueDeserializer;
+import com.fasterxml.jackson.annotation.JsonIgnore;
 import com.fasterxml.jackson.annotation.JsonInclude;
 import tools.jackson.databind.annotation.JsonDeserialize;
+import io.ikanos.spec.DefinitionsSpec;
 import io.ikanos.spec.exposes.ServerSpec;
 
 /**
@@ -31,7 +33,10 @@ import io.ikanos.spec.exposes.ServerSpec;
  *   <li>{@code http} (default) — Streamable HTTP via Restlet, for networked deployments</li>
  *   <li>{@code stdio} — stdin/stdout JSON-RPC, for local IDE development</li>
  * </ul>
- * Tools, resources, prompts and skills are keyed by their name (kebab-case identifier).</p>
+ * Tools, resources, prompts and skills are keyed by their name. Resource and prompt names are
+ * kebab-case identifiers, skill names follow the Agent Skills format (lowercase kebab-case), and
+ * tool names also accept underscores, so a capability can keep the snake_case names of the MCP
+ * server it re-implements.</p>
  */
 @JsonDeserialize(using = ValueDeserializer.None.class)
 public class McpServerSpec extends ServerSpec {
@@ -56,6 +61,20 @@ public class McpServerSpec extends ServerSpec {
 
     @JsonInclude(JsonInclude.Include.NON_NULL)
     private final AtomicReference<McpTrustSpec> trust = new AtomicReference<>();
+
+    /** Shared input parameter sets and schemas, visible to this namespace only (#910). */
+    @JsonInclude(JsonInclude.Include.NON_NULL)
+    private final AtomicReference<DefinitionsSpec> definitions = new AtomicReference<>();
+
+    @JsonInclude(JsonInclude.Include.NON_NULL)
+    private final AtomicReference<McpToolHintsSpec> hints = new AtomicReference<>();
+
+    @JsonInclude(JsonInclude.Include.NON_NULL)
+    private final AtomicReference<McpToolSearchSpec> toolSearch = new AtomicReference<>();
+
+    /** MCP Server Card (SEP-2127): served when declared, even empty. */
+    @JsonInclude(JsonInclude.Include.NON_NULL)
+    private final AtomicReference<McpServerCardSpec> card = new AtomicReference<>();
 
     @JsonInclude(JsonInclude.Include.NON_EMPTY)
     @JsonDeserialize(using = McpServerToolMapDeserializer.class)
@@ -95,6 +114,7 @@ public class McpServerSpec extends ServerSpec {
         this.transport = transport;
     }
 
+    @JsonIgnore
     public boolean isStdio() {
         return "stdio".equals(getTransport());
     }
@@ -153,6 +173,68 @@ public class McpServerSpec extends ServerSpec {
 
     public void setTrust(McpTrustSpec trust) {
         this.trust.set(trust);
+    }
+
+    /**
+     * @return the shared definitions of this namespace, or {@code null} when none are declared.
+     *         Expanded at load time into the tools (or flows) that use them (#910).
+     */
+    public DefinitionsSpec getDefinitions() {
+        return definitions.get();
+    }
+
+    public void setDefinitions(DefinitionsSpec definitions) {
+        this.definitions.set(definitions);
+    }
+
+    /**
+     * @return the default {@code hints} of every tool of this server, or {@code null} when none
+     *         are declared
+     */
+    public McpToolHintsSpec getHints() {
+        return hints.get();
+    }
+
+    public void setHints(McpToolHintsSpec hints) {
+        this.hints.set(hints);
+    }
+
+    /**
+     * @return how this server advertises its tools (listed or deferred), or {@code null} when the
+     *         block is omitted, which means {@code listed} with client selection allowed
+     */
+    public McpToolSearchSpec getToolSearch() {
+        return toolSearch.get();
+    }
+
+    public void setToolSearch(McpToolSearchSpec toolSearch) {
+        this.toolSearch.set(toolSearch);
+    }
+
+    /**
+     * @return the MCP Server Card block, or {@code null} when the server publishes no card
+     */
+    public McpServerCardSpec getCard() {
+        return card.get();
+    }
+
+    public void setCard(McpServerCardSpec card) {
+        this.card.set(card);
+    }
+
+    /**
+     * Resolve the hints a tool advertises. Each field comes from the tool's own {@code hints},
+     * else from the server's {@code hints}. For a tool with {@code ref}, the engine has already
+     * merged the hints derived from the flow's {@code semantics} under the tool's own hints, so
+     * the order is: tool, then semantics, then server. A tool that declares {@code destructive:
+     * true} without its own {@code readOnly} resolves {@code readOnly} to {@code false}, so it is
+     * never advertised as read-only (see {@link McpToolHintsSpec#merge}). The tool spec is left
+     * unchanged.
+     *
+     * @return the resolved hints, or {@code null} when neither the tool nor the server declares any
+     */
+    public McpToolHintsSpec resolveToolHints(McpServerToolSpec tool) {
+        return McpToolHintsSpec.merge(getHints(), tool.getHints());
     }
 
     public Map<String, McpServerToolSpec> getTools() {

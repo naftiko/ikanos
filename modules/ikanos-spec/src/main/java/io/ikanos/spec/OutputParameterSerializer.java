@@ -51,7 +51,9 @@ public class OutputParameterSerializer extends ValueSerializer<OutputParameterSp
             node.put("type", spec.getType());
         }
 
-        if (spec.getMapping() != null) {
+        // Beside `schema`, the siblings below hold `mapping` as declared: writing it as `value`
+        // would add a key that the definitions expander rejects beside `schema` on the copy.
+        if (spec.getMapping() != null && spec.getSchema() == null) {
             // Spec alignment:
             // - ConsumedOutputParameter (named) uses "value"
             // - Mapped output parameters use "mapping"
@@ -62,8 +64,9 @@ public class OutputParameterSerializer extends ValueSerializer<OutputParameterSp
             }
         }
 
-        // Static runtime value (MappedOutputParameter)
-        if (spec.getValue() != null && (spec.getName() == null || spec.getName().isBlank())) {
+        // Static runtime value (MappedOutputParameter, or a named mock output). A named
+        // parameter writes its mapping as "value" above: one key cannot hold both.
+        if (spec.getValue() != null && !node.has("value")) {
             node.put("value", spec.getValue());
         }
 
@@ -77,6 +80,23 @@ public class OutputParameterSerializer extends ValueSerializer<OutputParameterSp
 
         if (spec.getDescription() != null) {
             node.put("description", spec.getDescription());
+        }
+
+        if (spec.getSchema() != null) {
+            node.put("schema", spec.getSchema());
+            // Kept so that a copy (imports deep-copy through the serializers) is still rejected.
+            spec.getSchemaSiblings().forEach(node::set);
+        }
+
+        // Beside `schema`, the siblings above already hold them as declared
+        if (!spec.getMappings().isEmpty() && !node.has("mappings")) {
+            ObjectNode mappings = node.putObject("mappings");
+            spec.getMappings().forEach(mappings::put);
+        }
+
+        // Kept so that a copy (imports deep-copy through the serializers) is still rejected.
+        if (spec.getJsonSchemaRef() != null) {
+            node.put("$ref", spec.getJsonSchemaRef());
         }
 
         // Write numeric fields
@@ -191,6 +211,23 @@ public class OutputParameterSerializer extends ValueSerializer<OutputParameterSp
 
         if (spec.getDescription() != null) {
             node.put("description", spec.getDescription());
+        }
+
+        if (spec.getSchema() != null) {
+            node.put("schema", spec.getSchema());
+            // Kept so that a copy (imports deep-copy through the serializers) is still rejected.
+            spec.getSchemaSiblings().forEach(node::set);
+        }
+
+        // Beside `schema`, the siblings above already hold them as declared
+        if (!spec.getMappings().isEmpty() && !node.has("mappings")) {
+            ObjectNode mappings = node.putObject("mappings");
+            spec.getMappings().forEach(mappings::put);
+        }
+
+        // Kept so that a copy (imports deep-copy through the serializers) is still rejected.
+        if (spec.getJsonSchemaRef() != null) {
+            node.put("$ref", spec.getJsonSchemaRef());
         }
 
         if (spec.getPrecision() != null) {

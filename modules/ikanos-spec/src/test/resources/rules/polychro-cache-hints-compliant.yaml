@@ -1,0 +1,189 @@
+# Polychro fixture — cache hint rules MUST NOT FIRE (#1022): the same shapes as
+# polychro-cache-hints-violations.yaml, with scopes left to auto or private, public
+# only where nothing depends on the caller (`trust: none`, an input with a literal
+# `value`, a set's header input replaced whole by an own query input) or nothing
+# is cached (no REST ttlMs, MCP's default ttlMs of 0), and ttlFromUpstream only on
+# a single HTTP call.
+ikanos: "1.0.0-beta11"
+info:
+  title: "Cache hints compliant"
+  description: "Capability whose cache settings match what it declares."
+capability:
+  consumes:
+    - type: "http"
+      namespace: "shop"
+      description: "Shop API."
+      baseUri: "https://shop.example.org/v1"
+      resources:
+        items:
+          path: "/items"
+          operations:
+            list-items:
+              method: "GET"
+  exposes:
+    - type: "rest"
+      port: 8080
+      namespace: "shop-rest"
+      ttlMs: 60000
+      cacheScope: "auto"
+      authentication:
+        type: "bearer"
+        token: "{{API_TOKEN}}"
+      resources:
+        items:
+          path: "/items"
+          description: "Items for the caller's tenant."
+          operations:
+            list-items:
+              method: "GET"
+              description: "List items."
+              cacheScope: "private"
+              inputParameters:
+                tenant:
+                  in: "header"
+                  type: "string"
+              call: "shop.list-items"
+    - type: "rest"
+      port: 8082
+      namespace: "catalog-rest"
+      ttlMs: 300000
+      cacheScope: "public"
+      resources:
+        catalog:
+          path: "/catalog/{{category}}"
+          description: "Public catalogue."
+          operations:
+            list-catalog:
+              method: "GET"
+              description: "List the catalogue."
+              inputParameters:
+                category:
+                  in: "path"
+                  type: "string"
+                page:
+                  in: "query"
+                  type: "string"
+              call: "shop.list-items"
+            add-to-catalog:
+              method: "POST"
+              description: "Add to the catalogue; writes never get Cache-Control."
+              inputParameters:
+                item:
+                  type: "string"
+              call: "shop.list-items"
+    - type: "rest"
+      port: 8083
+      namespace: "uncached-rest"
+      cacheScope: "public"
+      resources:
+        offers:
+          path: "/offers"
+          description: "No ttlMs, so no Cache-Control is sent."
+          operations:
+            list-offers:
+              method: "GET"
+              description: "List offers."
+              inputParameters:
+                tenant:
+                  in: "header"
+                  type: "string"
+              call: "shop.list-items"
+    - type: "mcp"
+      port: 8081
+      namespace: "shop-mcp"
+      description: "Shop MCP server."
+      ttlMs: 60000
+      cacheScope: "auto"
+      authentication:
+        type: "bearer"
+        token: "{{MCP_TOKEN}}"
+      tools:
+        hello:
+          description: "Say hello to the caller."
+          outputParameters:
+            msg:
+              type: "string"
+              value: "hi"
+      resources:
+        rates:
+          title: "Rates"
+          uri: "data://rates"
+          description: "Rates from one HTTP call."
+          ttlFromUpstream: true
+          call: "shop.list-items"
+    - type: "rest"
+      port: 8084
+      namespace: "fixed-tenant-rest"
+      ttlMs: 60000
+      cacheScope: "public"
+      resources:
+        offers:
+          path: "/fixed-offers"
+          description: "A header input with a literal value never reads the request."
+          operations:
+            list-fixed-offers:
+              method: "GET"
+              description: "List offers for a fixed tenant."
+              inputParameters:
+                tenant:
+                  in: "header"
+                  type: "string"
+                  value: "acme"
+              call: "shop.list-items"
+    - type: "rest"
+      port: 8087
+      namespace: "query-tenant-rest"
+      ttlMs: 60000
+      cacheScope: "public"
+      definitions:
+        inputParameterSets:
+          tenant:
+            tenant:
+              in: "header"
+              type: "string"
+              description: "The caller's tenant."
+      resources:
+        coupons:
+          path: "/tenant-coupons"
+          description: "The set's header input is replaced whole by a query input."
+          inputParameterSets: ["tenant"]
+          inputParameters:
+            tenant:
+              in: "query"
+              type: "string"
+              description: "The tenant, part of the URL."
+          operations:
+            list-tenant-coupons:
+              method: "GET"
+              description: "List coupons of a tenant."
+              call: "shop.list-items"
+    - type: "mcp"
+      port: 8085
+      namespace: "open-mcp"
+      description: "MCP server that records no agent identity."
+      ttlMs: 60000
+      cacheScope: "public"
+      trust:
+        mode: "none"
+      tools:
+        hello:
+          description: "Say hello to the caller."
+          outputParameters:
+            msg:
+              type: "string"
+              value: "hi"
+    - type: "mcp"
+      port: 8086
+      namespace: "uncached-mcp"
+      description: "Authenticated, but no ttlMs: MCP's default of 0 caches nothing."
+      cacheScope: "public"
+      authentication:
+        type: "bearer"
+        token: "{{MCP_TOKEN}}"
+      tools:
+        hello:
+          description: "Say hello to the caller."
+          outputParameters:
+            msg:
+              type: "string"
+              value: "hi"

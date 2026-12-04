@@ -14,9 +14,13 @@
 package io.ikanos.engine.util;
 
 import java.io.IOException;
+import java.io.Reader;
+import java.nio.charset.StandardCharsets;
 import java.util.HashMap;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.atomic.AtomicReference;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import tools.jackson.core.JacksonException;
@@ -35,17 +39,28 @@ import io.ikanos.engine.consumes.ClientAdapter;
 import io.ikanos.engine.consumes.ConsumedInvocation;
 import io.ikanos.engine.consumes.ConsumedOperationView;
 import io.ikanos.engine.consumes.ConsumedResult;
+import io.ikanos.engine.consumes.http.StandardRequestHeaders;
+import io.ikanos.engine.execution.Elicitation;
+import io.ikanos.engine.execution.ExecutionTree;
+import io.ikanos.engine.execution.Executions;
+import io.ikanos.engine.execution.InputDeclinedException;
+import io.ikanos.engine.execution.InputRequiredException;
+import io.ikanos.engine.execution.InteractionPendingException;
+import io.ikanos.engine.execution.StepNode;
+import io.ikanos.engine.execution.StepRun;
 import io.ikanos.engine.observability.TelemetryBootstrap;
 import io.ikanos.engine.scripting.ScriptStepExecutor;
 import io.ikanos.engine.step.StepHandlerRegistry;
 import io.ikanos.spec.InputParameterSpec;
 import io.ikanos.spec.OutputParameterSpec;
 import io.ikanos.spec.exposes.ServerCallSpec;
+import io.ikanos.spec.exposes.control.ScriptingManagementSpec;
 import io.ikanos.spec.exposes.rest.RestServerOperationSpec;
 import io.ikanos.spec.exposes.rest.RestServerResourceSpec;
 import io.ikanos.spec.exposes.rest.RestServerSpec;
 import io.ikanos.spec.util.OperationStepSpec;
 import io.ikanos.spec.util.OperationStepCallSpec;
+import io.ikanos.spec.util.OperationStepElicitSpec;
 import io.ikanos.spec.util.OperationStepLookupSpec;
 import io.ikanos.spec.scripting.OperationStepScriptSpec;
 import io.ikanos.spec.util.StepOutputMappingSpec;
@@ -69,7 +84,17 @@ public class OperationStepExecutor {
 
     private final Capability capability;
     private final ObjectMapper mapper;
-    private ScriptStepExecutor scriptExecutor;
+    /**
+     * The control adapter's {@code management.scripting}, or {@code null} when none declares it:
+     * script steps then run with the engine defaults (#1148).
+     */
+    private final ScriptingManagementSpec scriptingSpec;
+    /**
+     * Runs script steps. Created on the first script step, not here: the scripting runtimes are
+     * optional (the CLI jar leaves GraalVM Polyglot out, #748), and loading them for a capability
+     * without a script step would fail it.
+     */
+    private final AtomicReference<ScriptStepExecutor> scriptExecutor = new AtomicReference<>();
     /**
      * Namespace used to resolve {@code namespace.param} references in {@code with:} when a caller
      * does not pass one explicitly. Fixed at construction: an executor shared by several aggregate
@@ -85,14 +110,32 @@ public class OperationStepExecutor {
         this.capability = capability;
         this.mapper = IkanosMappers.json();
         this.exposeNamespace = exposeNamespace;
-        if (capability != null && capability.getScriptingSpec() != null) {
-            this.scriptExecutor = new ScriptStepExecutor();
-            this.scriptExecutor.setScriptingSpec(capability.getScriptingSpec());
-        }
+        this.scriptingSpec = (capability != null) ? capability.getScriptingSpec() : null;
     }
 
+    /**
+     * Returns the script executor, creating it on first use with the capability's scripting
+     * spec, or with the engine defaults when it has none.
+     */
     ScriptStepExecutor getScriptExecutor() {
-        return scriptExecutor;
+        ScriptStepExecutor executor = scriptExecutor.get();
+        if (executor == null) {
+            // Under a lock, so that concurrent first script steps build a single executor
+            synchronized (scriptExecutor) {
+                executor = scriptExecutor.get();
+                if (executor == null) {
+                    executor = new ScriptStepExecutor();
+                    executor.setScriptingSpec(scriptingSpec);
+                    scriptExecutor.set(executor);
+                }
+            }
+        }
+        return executor;
+    }
+
+    /** Whether the script executor exists yet, without creating it. */
+    boolean isScriptExecutorCreated() {
+        return scriptExecutor.get() != null;
     }
 
     /**
@@ -102,13 +145,30 @@ public class OperationStepExecutor {
     public Map<String, Object> resolveInputParametersFromRequest(Request request,
             RestServerSpec serverSpec, RestServerResourceSpec resourceSpec,
             RestServerOperationSpec serverOp) {
+        return resolveInputParametersFromRequest(request, serverSpec, resourceSpec, serverOp,
+                List.of());
+    }
+
+    /**
+     * Same as {@link #resolveInputParametersFromRequest(Request, RestServerSpec,
+     * RestServerResourceSpec, RestServerOperationSpec)}, plus the inputs a {@code ref} operation
+     * inherits from its aggregate flow, already placed in the request
+     * ({@link io.ikanos.spec.aggregates.RefInputs#forRestOperation}). They are resolved last.
+     */
+    public Map<String, Object> resolveInputParametersFromRequest(Request request,
+            RestServerSpec serverSpec, RestServerResourceSpec resourceSpec,
+            RestServerOperationSpec serverOp, List<InputParameterSpec> inheritedInputs) {
         Map<String, Object> params = new HashMap<>();
         JsonNode tmpRoot = null;
 
-        // Read request body once (may be null)
+        // Read request body once (may be null). A request with no Content-Length and
+        // "Connection: close" gets an empty entity of unknown size, so not isEmpty(), whose reader
+        // is null: that is no body either (issue #897).
         try {
-            if ((request.getEntity() != null) && !request.getEntity().isEmpty()) {
-                tmpRoot = mapper.readTree(request.getEntity().getReader());
+            Reader body = (request.getEntity() != null) && !request.getEntity().isEmpty()
+                    ? request.getEntity().getReader() : null;
+            if (body != null) {
+                tmpRoot = mapper.readTree(body);
             }
         } catch (JacksonException | IOException e) {
             logger.debug("Request body is not valid JSON; treating as absent", e);
@@ -128,9 +188,14 @@ public class OperationStepExecutor {
             }
         }
 
-        // Resource-level input parameters
+        // Resource-level input parameters, except those the operation declares again: the
+        // operation's declaration wins, as in the OpenAPI export, so a value is never checked
+        // against a type the operation replaced
         if (resourceSpec != null && resourceSpec.getInputParameters() != null) {
             for (InputParameterSpec spec : resourceSpec.getInputParameters()) {
+                if (redeclares(serverOp, spec)) {
+                    continue;
+                }
                 Object v = Resolver.resolveInputParameterFromRequest(spec, request, root, mapper);
                 if (v != null) {
                     params.put(spec.getName(), v);
@@ -148,7 +213,44 @@ public class OperationStepExecutor {
             }
         }
 
+        // Inputs inherited from the aggregate flow, when the operation and its resource declare
+        // none (#1039)
+        if (inheritedInputs != null) {
+            for (InputParameterSpec spec : inheritedInputs) {
+                Object v = Resolver.resolveInputParameterFromRequest(spec, request, root, mapper);
+                if (v != null) {
+                    params.put(spec.getName(), v);
+                }
+            }
+            // Their defaults apply now, as for an MCP tool's arguments, so that the operation's
+            // with mappings read them too
+            params = InputDefaults.apply(inheritedInputs, params);
+        }
+
         return params;
+    }
+
+    /**
+     * Whether an operation declares an input of the same name and location as a resource input,
+     * which it then replaces. An input without {@code in} is read from the query.
+     */
+    private static boolean redeclares(RestServerOperationSpec serverOp,
+            InputParameterSpec resourceInput) {
+        if (serverOp == null || serverOp.getInputParameters() == null) {
+            return false;
+        }
+        String in = locationOf(resourceInput);
+        for (InputParameterSpec own : serverOp.getInputParameters()) {
+            if (own.getName() != null && own.getName().equals(resourceInput.getName())
+                    && locationOf(own).equals(in)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private static String locationOf(InputParameterSpec input) {
+        return input.getIn() != null ? input.getIn() : "query";
     }
 
     /**
@@ -180,237 +282,399 @@ public class OperationStepExecutor {
      */
     public StepExecutionResult executeSteps(Map<String, OperationStepSpec> steps,
             Map<String, Object> baseParameters, String namespace) {
-        ConsumedResult lastResult = null;
-        StepExecutionContext stepContext = new StepExecutionContext();
-        Map<String, Object> runtimeParameters = new HashMap<>();
-
-        if (baseParameters != null) {
-            runtimeParameters.putAll(baseParameters);
-        }
-
+        StepRun run = new StepRun(baseParameters);
         if (steps == null || steps.isEmpty()) {
-            return new StepExecutionResult(lastResult, stepContext);
+            return new StepExecutionResult(null, run.stepContext());
         }
 
         StepHandlerRegistry registry = capability != null
             ? capability.getStepHandlerRegistry() : null;
 
-        int stepIndex = 0;
-        for (OperationStepSpec step : steps.values()) {
-            // Check step handler registry before normal dispatch
-            if (registry != null && step.getName() != null && registry.has(step.getName())) {
+        // The steps compile to an execution tree, walked by the Interpreter: the same path every
+        // flow and exposed operation takes, whatever its durability mode.
+        Executions.runSteps(ExecutionTree.compile(steps, registry), run,
+                (node, current) -> runStep(node, current, namespace, registry));
+        return new StepExecutionResult(run.lastResult(), run.stepContext());
+    }
+
+    /**
+     * Run one step of a sequence and record its output in {@code run}.
+     *
+     * @return the step's JSON output, or {@code null} when it has none
+     */
+    JsonNode runStep(StepNode node, StepRun run, String namespace, StepHandlerRegistry registry) {
+        OperationStepSpec step = node.step();
+        int stepIndex = node.index();
+        Map<String, Object> runtimeParameters = run.runtimeParameters();
+        StepExecutionContext stepContext = run.stepContext();
+
+        if (node.kind() == StepNode.Kind.HANDLER) {
+            TelemetryBootstrap telemetry = TelemetryBootstrap.get();
+            Span stepSpan = telemetry.startStepCallSpan(
+                    stepIndex, "handler:" + step.getName(), namespace);
+            long handlerStartNanos = System.nanoTime();
+            try (Scope stepScope = stepSpan.makeCurrent()) {
+                // The handler sees the parameters the step it replaces would have received, its
+                // own copy, so its 'with' values do not become parameters of later steps (#1149).
+                Map<String, Object> handlerParameters = new HashMap<>(runtimeParameters);
+                Map<String, Object> withValues =
+                        resolveHandlerWith(step, handlerParameters, stepContext, namespace);
+                JsonNode handlerResult = registry.executeHandler(
+                        step.getName(), handlerParameters, stepContext, withValues);
+                if (handlerResult != null) {
+                    stepContext.storeStepOutput(step.getName(), handlerResult);
+                    addStepOutputToParameters(
+                            runtimeParameters, step.getName(), handlerResult);
+                }
+                return handlerResult;
+            } catch (Exception e) {
+                TelemetryBootstrap.recordError(stepSpan, e);
+                throw e instanceof IllegalStateException
+                        ? (IllegalStateException) e
+                        : new IllegalStateException(
+                                "Step handler failed for step: " + step.getName(), e);
+            } finally {
+                double handlerDurationSec =
+                        (System.nanoTime() - handlerStartNanos) / 1_000_000_000.0;
+                telemetry.getMetrics().recordStep(
+                        "handler", namespace, handlerDurationSec);
+                TelemetryBootstrap.endSpan(stepSpan);
+            }
+        }
+
+        switch (step) {
+            case OperationStepCallSpec callStep -> {
                 TelemetryBootstrap telemetry = TelemetryBootstrap.get();
-                Span stepSpan = telemetry.startStepCallSpan(
-                        stepIndex, "handler:" + step.getName(), namespace);
-                long handlerStartNanos = System.nanoTime();
+                Span stepSpan = telemetry
+                        .startStepCallSpan(stepIndex, callStep.getCall(), namespace);
+                long stepStartNanos = System.nanoTime();
                 try (Scope stepScope = stepSpan.makeCurrent()) {
-                    Map<String, Object> withValues = null;
-                    if (step instanceof OperationStepCallSpec callSpec) {
-                        withValues = callSpec.getWith();
-                        if (withValues != null) {
-                            Map<String, Object> resolved = new HashMap<>(withValues);
-                            mergeWithParameters(resolved, runtimeParameters, namespace);
-                            withValues = resolved;
+                    // The previous call step's result is replaced here and nothing reads it
+                    // afterwards: its JSON output, if any, is already in the step context.
+                    // A binary body was never read, so release it explicitly rather than
+                    // leaving the upstream entity open. Harmless for an already-read body.
+                    if (run.lastResult() != null) {
+                        run.lastResult().release();
+                        run.setLastResult(null);
+                    }
+
+                    ConsumedInvocation invocation =
+                            executeCallStep(callStep, runtimeParameters, namespace);
+
+                    if (invocation == null) {
+                        throw new IllegalArgumentException("Invalid call format: "
+                                + (callStep.getCall() != null ? callStep.getCall() : "null"));
+                    }
+
+                    ConsumedResult lastResult;
+                    try {
+                        lastResult = invocation.invoke();
+                    } catch (StepFailedException e) {
+                        // A step failed inside a called flow: fail this step too, naming
+                        // the chain so the error says where the failure came from.
+                        throw e.calledFrom(callStep.getName(), callStep.getCall());
+                    } catch (FlowCallDepthExceededException | InputRequiredException
+                            | InputDeclinedException e) {
+                        // A called flow that pauses on its caller pauses this flow too, and a
+                        // question its caller declined ends this flow as declined.
+                        throw e;
+                    } catch (StandardRequestHeaders.InvalidPreconditionException e) {
+                        // Bad input raised inside a called flow stays bad input (#1001)
+                        throw e;
+                    } catch (IllegalArgumentException e) {
+                        // A called flow prepares its own calls inside invoke(), so a missing or
+                        // invalid argument there is the caller's bad input, as it is when this
+                        // step calls the operation directly (#829). A consumed operation was
+                        // prepared before invoke(): what it raises stays a server error.
+                        if (invocation instanceof FlowInvocation) {
+                            throw e;
+                        }
+                        throw new IllegalStateException(
+                                "Error while handling a consumed call", e);
+                    } catch (Exception e) {
+                        throw new IllegalStateException(
+                                "Error while handling a consumed call", e);
+                    }
+                    run.setLastResult(lastResult);
+
+                    // #739: a non-2xx response fails the whole sequence. Without this, the
+                    // error body became the step output and later steps ran with it.
+                    failIfUnsuccessful(callStep.getName(), lastResult);
+
+                    // Store call output for lookup references when response is valid JSON.
+                    // text() memoizes the body so exposers can still read or forward it.
+                    // Binary bodies are never JSON, and reading them as text would replace
+                    // the original bytes with a decoded string, so they are skipped. A
+                    // native tree (SQL rows) is read as is: reparsing its text would round
+                    // its decimals.
+                    if (lastResult.hasBody() && !lastResult.operation().isBinary()) {
+                        try {
+                            JsonNode rawOutput = stepDocument(lastResult);
+                            if (rawOutput != null) {
+                                JsonNode stepOutput =
+                                        resolveStepOutput(lastResult.operation(), rawOutput);
+                                stepContext.storeStepOutput(callStep.getName(), stepOutput);
+                                addStepOutputToParameters(runtimeParameters,
+                                        callStep.getName(), stepOutput);
+                                return stepOutput;
+                            }
+                        } catch (JacksonException | IOException ignoreJsonParseError) {
+                            logger.debug("Step output is not JSON; skipping lookup index update", ignoreJsonParseError);
                         }
                     }
-                    JsonNode handlerResult = registry.executeHandler(
-                            step.getName(), runtimeParameters, stepContext, withValues);
-                    if (handlerResult != null) {
-                        stepContext.storeStepOutput(step.getName(), handlerResult);
-                        addStepOutputToParameters(
-                                runtimeParameters, step.getName(), handlerResult);
-                    }
+                    return null;
                 } catch (Exception e) {
                     TelemetryBootstrap.recordError(stepSpan, e);
-                    throw e instanceof IllegalStateException
-                            ? (IllegalStateException) e
-                            : new IllegalStateException(
-                                    "Step handler failed for step: " + step.getName(), e);
+                    throw e;
                 } finally {
-                    double handlerDurationSec =
-                            (System.nanoTime() - handlerStartNanos) / 1_000_000_000.0;
+                    double stepDurationSec =
+                            (System.nanoTime() - stepStartNanos) / 1_000_000_000.0;
                     telemetry.getMetrics().recordStep(
-                            "handler", namespace, handlerDurationSec);
+                            "call", namespace, stepDurationSec);
                     TelemetryBootstrap.endSpan(stepSpan);
                 }
-                continue;
             }
+            case OperationStepLookupSpec lookupStep -> {
+                TelemetryBootstrap lookupTelemetry = TelemetryBootstrap.get();
+                Span stepSpan = lookupTelemetry
+                        .startStepLookupSpan(stepIndex, lookupStep.getMatch());
+                long lookupStartNanos = System.nanoTime();
+                try (Scope stepScope = stepSpan.makeCurrent()) {
+                    JsonNode indexData = stepContext.getStepOutput(lookupStep.getIndex());
 
-            switch (step) {
-                case OperationStepCallSpec callStep -> {
-                    TelemetryBootstrap telemetry = TelemetryBootstrap.get();
-                    Span stepSpan = telemetry
-                            .startStepCallSpan(stepIndex, callStep.getCall(), namespace);
-                    long stepStartNanos = System.nanoTime();
-                    try (Scope stepScope = stepSpan.makeCurrent()) {
-                        // The previous call step's result is replaced here and nothing reads it
-                        // afterwards: its JSON output, if any, is already in the step context.
-                        // A binary body was never read, so release it explicitly rather than
-                        // leaving the upstream entity open. Harmless for an already-read body.
-                        if (lastResult != null) {
-                            lastResult.release();
-                            lastResult = null;
-                        }
+                    if (indexData == null) {
+                        throw new IllegalArgumentException(
+                                "Lookup step references non-existent step: "
+                                        + lookupStep.getIndex());
+                    }
 
-                        ConsumedInvocation invocation =
-                                executeCallStep(callStep, runtimeParameters, namespace);
+                    String resolvedLookupValue = Resolver.resolveMustacheTemplate(
+                            lookupStep.getLookupValue(), runtimeParameters);
 
-                        if (invocation == null) {
-                            throw new IllegalArgumentException("Invalid call format: "
-                                    + (callStep.getCall() != null ? callStep.getCall() : "null"));
-                        }
+                    // Resolve lookup value from step context (JsonPath) when applicable
+                    JsonNode lookupValueNode = resolveJsonPathFromStepContext(
+                            lookupStep.getLookupValue(), stepContext);
 
-                        try {
-                            lastResult = invocation.invoke();
-                        } catch (StepFailedException e) {
-                            // A step failed inside a called flow: fail this step too, naming
-                            // the chain so the error says where the failure came from.
-                            throw e.calledFrom(callStep.getName(), callStep.getCall());
-                        } catch (FlowCallDepthExceededException e) {
-                            throw e;
-                        } catch (Exception e) {
-                            throw new IllegalStateException(
-                                    "Error while handling a consumed call", e);
-                        }
-
-                        // #739: a non-2xx response fails the whole sequence. Without this, the
-                        // error body became the step output and later steps ran with it.
-                        failIfUnsuccessful(callStep.getName(), lastResult);
-
-                        // Store call output for lookup references when response is valid JSON.
-                        // text() memoizes the body so exposers can still read or forward it.
-                        // Binary bodies are never JSON, and reading them as text would replace
-                        // the original bytes with a decoded string, so they are skipped.
-                        if (lastResult.hasBody() && !lastResult.operation().isBinary()) {
-                            try {
-                                String responseText = lastResult.text();
-                                if (responseText != null) {
-                                    JsonNode rawOutput = mapper.readTree(responseText);
-                                    JsonNode stepOutput =
-                                            resolveStepOutput(lastResult.operation(), rawOutput);
-                                    stepContext.storeStepOutput(callStep.getName(), stepOutput);
-                                    addStepOutputToParameters(runtimeParameters,
-                                            callStep.getName(), stepOutput);
-                                }
-                            } catch (JacksonException | IOException ignoreJsonParseError) {
-                                logger.debug("Step output is not JSON; skipping lookup index update", ignoreJsonParseError);
+                    JsonNode lookupResult;
+                    if (lookupValueNode != null && lookupValueNode.isArray()) {
+                        // Multi-value lookup: collect results into an array
+                        ArrayNode resultArray = mapper.createArrayNode();
+                        for (JsonNode item : lookupValueNode) {
+                            JsonNode match = LookupExecutor.executeLookup(indexData,
+                                    lookupStep.getMatch(), item.asString(),
+                                    lookupStep.getOutputParameters());
+                            if (match != null) {
+                                resultArray.add(match);
                             }
                         }
-                    } catch (Exception e) {
-                        TelemetryBootstrap.recordError(stepSpan, e);
-                        throw e;
-                    } finally {
-                        double stepDurationSec =
-                                (System.nanoTime() - stepStartNanos) / 1_000_000_000.0;
-                        telemetry.getMetrics().recordStep(
-                                "call", namespace, stepDurationSec);
-                        TelemetryBootstrap.endSpan(stepSpan);
+                        lookupResult = resultArray.isEmpty() ? null : resultArray;
+                    } else if (lookupValueNode != null) {
+                        lookupResult = LookupExecutor.executeLookup(indexData,
+                                lookupStep.getMatch(), lookupValueNode.asString(),
+                                lookupStep.getOutputParameters());
+                    } else {
+                        lookupResult = LookupExecutor.executeLookup(indexData,
+                                lookupStep.getMatch(), resolvedLookupValue,
+                                lookupStep.getOutputParameters());
                     }
-                }
-                case OperationStepLookupSpec lookupStep -> {
-                    TelemetryBootstrap lookupTelemetry = TelemetryBootstrap.get();
-                    Span stepSpan = lookupTelemetry
-                            .startStepLookupSpan(stepIndex, lookupStep.getMatch());
-                    long lookupStartNanos = System.nanoTime();
-                    try (Scope stepScope = stepSpan.makeCurrent()) {
-                        JsonNode indexData = stepContext.getStepOutput(lookupStep.getIndex());
 
-                        if (indexData == null) {
-                            throw new IllegalArgumentException(
-                                    "Lookup step references non-existent step: "
-                                            + lookupStep.getIndex());
-                        }
-
-                        String resolvedLookupValue = Resolver.resolveMustacheTemplate(
-                                lookupStep.getLookupValue(), runtimeParameters);
-
-                        // Resolve lookup value from step context (JsonPath) when applicable
-                        JsonNode lookupValueNode = resolveJsonPathFromStepContext(
-                                lookupStep.getLookupValue(), stepContext);
-
-                        JsonNode lookupResult;
-                        if (lookupValueNode != null && lookupValueNode.isArray()) {
-                            // Multi-value lookup: collect results into an array
-                            ArrayNode resultArray = mapper.createArrayNode();
-                            for (JsonNode item : lookupValueNode) {
-                                JsonNode match = LookupExecutor.executeLookup(indexData,
-                                        lookupStep.getMatch(), item.asString(),
-                                        lookupStep.getOutputParameters());
-                                if (match != null) {
-                                    resultArray.add(match);
-                                }
-                            }
-                            lookupResult = resultArray.isEmpty() ? null : resultArray;
-                        } else if (lookupValueNode != null) {
-                            lookupResult = LookupExecutor.executeLookup(indexData,
-                                    lookupStep.getMatch(), lookupValueNode.asString(),
-                                    lookupStep.getOutputParameters());
-                        } else {
-                            lookupResult = LookupExecutor.executeLookup(indexData,
-                                    lookupStep.getMatch(), resolvedLookupValue,
-                                    lookupStep.getOutputParameters());
-                        }
-
-                        if (lookupResult != null) {
-                            stepContext.storeStepOutput(lookupStep.getName(), lookupResult);
-                        }
-                    } catch (Exception e) {
-                        TelemetryBootstrap.recordError(stepSpan, e);
-                        throw e;
-                    } finally {
-                        double lookupDurationSec =
-                                (System.nanoTime() - lookupStartNanos) / 1_000_000_000.0;
-                        lookupTelemetry.getMetrics().recordStep(
-                                "lookup", namespace, lookupDurationSec);
-                        TelemetryBootstrap.endSpan(stepSpan);
+                    if (lookupResult != null) {
+                        stepContext.storeStepOutput(lookupStep.getName(), lookupResult);
                     }
-                }
-                case OperationStepScriptSpec scriptStep -> {
-                    ScriptStepExecutor.requireScriptingPermitted(
-                            scriptStep.getName(),
-                            scriptExecutor != null ? scriptExecutor.getScriptingSpec() : null);
-                    TelemetryBootstrap scriptTelemetry = TelemetryBootstrap.get();
-                    String effectiveScriptLanguage = scriptStep.getLanguage();
-                    if ((effectiveScriptLanguage == null
-                            || effectiveScriptLanguage.isBlank())
-                            && scriptExecutor != null
-                            && scriptExecutor.getScriptingSpec() != null) {
-                        effectiveScriptLanguage =
-                                scriptExecutor.getScriptingSpec().getDefaultLanguage();
-                    }
-                    Span stepSpan = scriptTelemetry.startStepScriptSpan(
-                            stepIndex, scriptStep.getFile(),
-                            effectiveScriptLanguage == null
-                                    || effectiveScriptLanguage.isBlank()
-                                            ? "unknown"
-                                            : effectiveScriptLanguage);
-                    long scriptStartNanos = System.nanoTime();
-                    try (Scope stepScope = stepSpan.makeCurrent()) {
-                        JsonNode scriptResult = scriptExecutor.execute(
-                                scriptStep, runtimeParameters, stepContext);
-                        if (scriptResult != null) {
-                            stepContext.storeStepOutput(scriptStep.getName(), scriptResult);
-                            addStepOutputToParameters(
-                                    runtimeParameters, scriptStep.getName(), scriptResult);
-                        }
-                    } catch (Exception e) {
-                        TelemetryBootstrap.recordError(stepSpan, e);
-                        throw e;
-                    } finally {
-                        double scriptDurationSec =
-                                (System.nanoTime() - scriptStartNanos) / 1_000_000_000.0;
-                        scriptTelemetry.getMetrics().recordStep(
-                                "script", namespace, scriptDurationSec);
-                        TelemetryBootstrap.endSpan(stepSpan);
-                    }
-                }
-                default -> {
-                    // Ignore unsupported step types
+                    return lookupResult;
+                } catch (Exception e) {
+                    TelemetryBootstrap.recordError(stepSpan, e);
+                    throw e;
+                } finally {
+                    double lookupDurationSec =
+                            (System.nanoTime() - lookupStartNanos) / 1_000_000_000.0;
+                    lookupTelemetry.getMetrics().recordStep(
+                            "lookup", namespace, lookupDurationSec);
+                    TelemetryBootstrap.endSpan(stepSpan);
                 }
             }
-            stepIndex++;
+            case OperationStepScriptSpec scriptStep -> {
+                ScriptStepExecutor.requireScriptingPermitted(
+                        scriptStep.getName(), scriptingSpec);
+                TelemetryBootstrap scriptTelemetry = TelemetryBootstrap.get();
+                String effectiveScriptLanguage = scriptStep.getLanguage();
+                if ((effectiveScriptLanguage == null
+                        || effectiveScriptLanguage.isBlank())
+                        && scriptingSpec != null) {
+                    effectiveScriptLanguage = scriptingSpec.getDefaultLanguage();
+                }
+                Span stepSpan = scriptTelemetry.startStepScriptSpan(
+                        stepIndex, scriptStep.getFile(),
+                        effectiveScriptLanguage == null
+                                || effectiveScriptLanguage.isBlank()
+                                        ? "unknown"
+                                        : effectiveScriptLanguage);
+                long scriptStartNanos = System.nanoTime();
+                try (Scope stepScope = stepSpan.makeCurrent()) {
+                    JsonNode scriptResult = getScriptExecutor().execute(
+                            scriptStep, runtimeParameters, stepContext);
+                    if (scriptResult != null) {
+                        stepContext.storeStepOutput(scriptStep.getName(), scriptResult);
+                        addStepOutputToParameters(
+                                runtimeParameters, scriptStep.getName(), scriptResult);
+                    }
+                    return scriptResult;
+                } catch (Exception e) {
+                    TelemetryBootstrap.recordError(stepSpan, e);
+                    throw e;
+                } finally {
+                    double scriptDurationSec =
+                            (System.nanoTime() - scriptStartNanos) / 1_000_000_000.0;
+                    scriptTelemetry.getMetrics().recordStep(
+                            "script", namespace, scriptDurationSec);
+                    TelemetryBootstrap.endSpan(stepSpan);
+                }
+            }
+            case OperationStepElicitSpec elicitStep -> {
+                if (elicitStep.isUrlMode()) {
+                    return applyUrlAnswer(elicitStep, run.answer(node.path()), node, run,
+                            namespace);
+                }
+                return applyAnswer(elicitStep, run.answer(node.path()), run);
+            }
+            default -> {
+                // Ignore unsupported step types
+                return null;
+            }
         }
-        return new StepExecutionResult(lastResult, stepContext);
+    }
+
+    /**
+     * Apply the caller's answer to an {@code elicit} step: an accepted answer's {@code content}
+     * becomes the step output; a declined or cancelled one fails the step.
+     */
+    JsonNode applyAnswer(OperationStepElicitSpec step, Object answer, StepRun run) {
+        JsonNode result = requireAccepted(step, answer);
+        JsonNode content = result.path("content").isObject() ? result.get("content")
+                : mapper.createObjectNode();
+        return storeAnswer(step, content, run);
+    }
+
+    /**
+     * Apply the caller's answer to a URL mode {@code elicit} step. The caller's {@code accept}
+     * only means consent: the step's {@code check} runs, with the question's
+     * {@code elicitation.id}, and the step is done when the check's output has a value for every
+     * declared output parameter, which then make up the step output. A declined or cancelled
+     * answer fails the step, as in form mode.
+     *
+     * @throws InteractionPendingException when the check says the interaction is not done yet:
+     *         the caller is asked again, with the same URL
+     */
+    JsonNode applyUrlAnswer(OperationStepElicitSpec step, Object answer, StepNode node,
+            StepRun run, String namespace) {
+        requireAccepted(step, answer);
+        JsonNode finished = Elicitation.finishedOutput(node);
+        if (finished != null) {
+            // Found done by an earlier round: restored, never decided again.
+            return storeAnswer(step, finished, run);
+        }
+        OperationStepCallSpec check = step.getCheck();
+        if (check == null || check.getCall() == null) {
+            throw new IllegalStateException(
+                    "Step '" + step.getName() + "': a URL mode elicit step needs a check");
+        }
+        if (step.getOutputParameters() == null || step.getOutputParameters().isEmpty()) {
+            throw new IllegalStateException("Step '" + step.getName()
+                    + "': a URL mode elicit step needs outputParameters");
+        }
+        TelemetryBootstrap telemetry = TelemetryBootstrap.get();
+        Span span = telemetry.startStepCallSpan(node.index(), check.getCall(), namespace);
+        long startNanos = System.nanoTime();
+        try (Scope scope = span.makeCurrent()) {
+            JsonNode output = checkOutput(step, check,
+                    Elicitation.checkParameters(node, run), namespace);
+            ObjectNode content = mapper.createObjectNode();
+            List<String> missing = new java.util.ArrayList<>();
+            for (String name : step.getOutputParameters().keySet()) {
+                JsonNode value = output != null && output.isObject() ? output.get(name) : null;
+                if (value == null || value.isNull()) {
+                    missing.add(name);
+                } else {
+                    content.set(name, value);
+                }
+            }
+            if (!missing.isEmpty()) {
+                throw new InteractionPendingException("Step '" + step.getName()
+                        + "': the check has no value yet for " + String.join(", ", missing));
+            }
+            Elicitation.recordFinished(node, run, content);
+            return storeAnswer(step, content, run);
+        } catch (InteractionPendingException e) {
+            throw e;
+        } catch (RuntimeException e) {
+            TelemetryBootstrap.recordError(span, e);
+            throw e;
+        } finally {
+            telemetry.getMetrics().recordStep("call", namespace,
+                    (System.nanoTime() - startNanos) / 1_000_000_000.0);
+            TelemetryBootstrap.endSpan(span);
+        }
+    }
+
+    /**
+     * Runs a URL mode step's check and returns its JSON output, or {@code null} when it has
+     * none. A check that fails fails the step; one that asks its caller for input is refused.
+     */
+    private JsonNode checkOutput(OperationStepElicitSpec step, OperationStepCallSpec check,
+            Map<String, Object> parameters, String namespace) {
+        ConsumedInvocation invocation = executeCallStep(check, parameters, namespace);
+        if (invocation == null) {
+            throw new IllegalArgumentException("Invalid call format: " + check.getCall());
+        }
+        ConsumedResult result;
+        try {
+            result = invocation.invoke();
+        } catch (StepFailedException e) {
+            throw e.calledFrom(step.getName(), check.getCall());
+        } catch (InputRequiredException | InputDeclinedException e) {
+            throw new IllegalStateException("Step '" + step.getName() + "': its check "
+                    + check.getCall() + " asks its caller for input, which a check must not do");
+        } catch (FlowCallDepthExceededException
+                | StandardRequestHeaders.InvalidPreconditionException e) {
+            throw e;
+        } catch (Exception e) {
+            throw new IllegalStateException("Error while handling a consumed call", e);
+        }
+        try {
+            failIfUnsuccessful(step.getName(), result);
+            if (!result.hasBody() || result.operation().isBinary()) {
+                return null;
+            }
+            JsonNode raw = stepDocument(result);
+            return raw != null ? resolveStepOutput(result.operation(), raw) : null;
+        } catch (JacksonException | IOException e) {
+            throw new IllegalStateException("Step '" + step.getName() + "': the output of its "
+                    + "check " + check.getCall() + " is not JSON", e);
+        } finally {
+            result.release();
+        }
+    }
+
+    /**
+     * Fails the step unless the caller accepted it.
+     *
+     * @return the answer as a tree
+     */
+    private JsonNode requireAccepted(OperationStepElicitSpec step, Object answer) {
+        JsonNode result = answer instanceof JsonNode node ? node : mapper.valueToTree(answer);
+        String action = result != null ? result.path("action").asString("") : "";
+        if (!"accept".equals(action)) {
+            throw new InputDeclinedException("Step '" + step.getName()
+                    + "': the caller did not accept the request (" + (action.isEmpty()
+                            ? "no answer" : action) + ")");
+        }
+        return result;
+    }
+
+    private JsonNode storeAnswer(OperationStepElicitSpec step, JsonNode content, StepRun run) {
+        run.stepContext().storeStepOutput(step.getName(), content);
+        addStepOutputToParameters(run.runtimeParameters(), step.getName(), content);
+        return content;
     }
 
     /**
@@ -440,7 +704,10 @@ public class OperationStepExecutor {
             if (rawValue instanceof String rawStringValue) {
                 if (namespace != null && rawStringValue.startsWith(namespace + ".")) {
                     String paramName = rawStringValue.substring(namespace.length() + 1);
-                    putOrRemove(target, entry.getKey(), target.get(paramName));
+                    Object value = target.get(paramName);
+                    // An alias of the caller root would let {{alias}} send it whole (#998)
+                    Resolver.requireNoCallerRoot(value);
+                    putOrRemove(target, entry.getKey(), value);
                 } else {
                     putOrRemove(target, entry.getKey(),
                             Resolver.resolveValue(rawStringValue, target));
@@ -449,6 +716,47 @@ public class OperationStepExecutor {
                 target.put(entry.getKey(), rawValue);
             }
         }
+    }
+
+    /**
+     * Resolves the {@code with} block of a step replaced by a handler, as the step itself would
+     * have: a call step's as for its request, a script step's as for its bindings, which also hold
+     * the outputs of earlier steps, lookups included. The resolved values are also written into
+     * {@code parameters}, the handler's copy of the step parameters.
+     *
+     * @param stepContext the outputs of earlier steps; may be null
+     * @return the resolved values by {@code with} key, or {@code null} when the step has no
+     *         {@code with} block; a call step's key whose value is absent is left out
+     */
+    static Map<String, Object> resolveHandlerWith(OperationStepSpec step,
+            Map<String, Object> parameters, StepExecutionContext stepContext, String namespace) {
+        Map<String, Object> with;
+        if (step instanceof OperationStepCallSpec callSpec) {
+            with = callSpec.getWith();
+            mergeWithParameters(with, parameters, namespace);
+        } else if (step instanceof OperationStepScriptSpec scriptSpec) {
+            with = scriptSpec.getWith();
+            if (with != null) {
+                Map<String, Object> bindings = new LinkedHashMap<>(parameters);
+                ScriptStepExecutor.putStepOutputs(bindings, stepContext);
+                ScriptStepExecutor.applyWith(with, bindings);
+                for (String key : with.keySet()) {
+                    parameters.put(key, bindings.get(key));
+                }
+            }
+        } else {
+            return null;
+        }
+        if (with == null) {
+            return null;
+        }
+        Map<String, Object> resolved = new LinkedHashMap<>();
+        for (String key : with.keySet()) {
+            if (parameters.containsKey(key)) {
+                resolved.put(key, parameters.get(key));
+            }
+        }
+        return resolved;
     }
 
     private static void putOrRemove(Map<String, Object> target, String key, Object value) {
@@ -475,10 +783,23 @@ public class OperationStepExecutor {
         }
         try {
             return findClientRequestFor(target.namespace(), target.name(), stepParams);
+        } catch (StandardRequestHeaders.InvalidPreconditionException e) {
+            // Kept as is, so a step calling a flow whose own call step raised it can still tell
+            // bad input (400) from a server error (#1001)
+            throw e;
         } catch (IllegalArgumentException e) {
             throw new IllegalArgumentException(
                     "Error resolving request parameters: " + e.getMessage(), e);
         }
+    }
+
+    /** @return the body of a call step's result as a tree, or {@code null} when it has none */
+    private JsonNode stepDocument(ConsumedResult result) throws IOException {
+        if (result.nativeDocument()) {
+            return result.document();
+        }
+        String responseText = result.text();
+        return responseText != null ? mapper.readTree(responseText) : null;
     }
 
     /**
@@ -690,7 +1011,7 @@ public class OperationStepExecutor {
                 throw new IllegalArgumentException(
                         "Invalid call for " + entityLabel + ": " + call.getOperation());
             }
-            return found.invoke();
+            return Executions.invoke(found);
         } else if (steps != null && !steps.isEmpty()) {
             return executeSteps(steps, parameters, namespace).lastResult;
         } else {
@@ -915,25 +1236,86 @@ public class OperationStepExecutor {
      * {@code Location}. None of these carries the step output, so the sequence fails rather
      * than letting later steps read an empty or unrelated body.</p>
      */
-    static void failIfUnsuccessful(String stepName, ConsumedResult result) {
+    public static void failIfUnsuccessful(String stepName, ConsumedResult result) {
         if (result != null && result.isSuccessful()) {
             return;
         }
         int code = result != null ? result.status() : 0;
         Throwable cause = null;
+        String body = null;
         if (result != null) {
             cause = result.failureCause();
+            // Only an MCP tool returns the body: everywhere else it is released unread, so a
+            // large or endless error body is never buffered just to answer 502.
+            if (Boolean.TRUE.equals(KEEP_UPSTREAM_ERROR_BODY.get())) {
+                body = upstreamBody(result);
+            }
             result.release();
         }
-        throw new StepFailedException(stepName, code, cause);
+        throw new StepFailedException(stepName, code, cause, body);
+    }
+
+    /**
+     * The most of an upstream error body an MCP tool returns to the agent. A larger body is left
+     * out, never buffered whole.
+     */
+    static final int MAX_UPSTREAM_ERROR_BODY_BYTES = 64 * 1024;
+
+    /** Set while an MCP tool runs: only then does a failed step keep the upstream error body. */
+    private static final ThreadLocal<Boolean> KEEP_UPSTREAM_ERROR_BODY = new ThreadLocal<>();
+
+    /**
+     * Keep the upstream error body on the {@link StepFailedException}s thrown on this thread
+     * until the returned scope is closed, for an MCP tool, which returns it to the agent (#925,
+     * #879). Flows called by the tool run on the same thread, so their failures keep it too.
+     *
+     * @return the scope, to close in a try-with-resources; it restores the previous setting
+     */
+    public static UpstreamErrorBodies keepUpstreamErrorBodies() {
+        Boolean previous = KEEP_UPSTREAM_ERROR_BODY.get();
+        KEEP_UPSTREAM_ERROR_BODY.set(Boolean.TRUE);
+        return () -> {
+            if (previous == null) {
+                KEEP_UPSTREAM_ERROR_BODY.remove();
+            } else {
+                KEEP_UPSTREAM_ERROR_BODY.set(previous);
+            }
+        };
+    }
+
+    /** The scope returned by {@link #keepUpstreamErrorBodies()}. */
+    @FunctionalInterface
+    public interface UpstreamErrorBodies extends AutoCloseable {
+        @Override
+        void close();
+    }
+
+    /**
+     * The body of an upstream HTTP error, read up to {@link #MAX_UPSTREAM_ERROR_BODY_BYTES} as
+     * UTF-8 (JSON's encoding), or {@code null} when there is none to keep.
+     */
+    private static String upstreamBody(ConsumedResult result) {
+        if (result.noResponseReceived() || !result.hasBody()) {
+            return null;
+        }
+        try {
+            byte[] bytes = result.bytes(MAX_UPSTREAM_ERROR_BODY_BYTES);
+            return bytes == null ? null : new String(bytes, StandardCharsets.UTF_8);
+        } catch (BinarySizeExceededException e) {
+            return "The upstream error body was left out: it is larger than "
+                    + MAX_UPSTREAM_ERROR_BODY_BYTES + " bytes.";
+        } catch (IOException | RuntimeException e) {
+            return null;
+        }
     }
 
     /**
      * Thrown when a call step in an orchestrated sequence receives a non-2xx response (or no
      * response at all). The remaining steps are not executed (#739).
      *
-     * <p>The message names the step and the HTTP status. The upstream body is not carried, so
-     * adapters cannot disclose it by accident.</p>
+     * <p>The message names the step and the HTTP status, never the upstream body. The body of an
+     * upstream HTTP error is kept in {@link #getUpstreamBody()} for MCP tools, which return it to
+     * the agent as a {@code call:} does (#925, #879); REST never returns it.</p>
      */
     public static class StepFailedException extends IllegalStateException {
 
@@ -941,6 +1323,7 @@ public class OperationStepExecutor {
 
         private final String stepName;
         private final int statusCode;
+        private final transient String upstreamBody;
 
         StepFailedException(String stepName, int statusCode) {
             this(stepName, statusCode, (Throwable) null);
@@ -951,19 +1334,25 @@ public class OperationStepExecutor {
          *        logged under the error reference, never returned to the caller
          */
         StepFailedException(String stepName, int statusCode, Throwable cause) {
-            this(stepName, statusCode, message(stepName, statusCode), cause);
+            this(stepName, statusCode, cause, null);
+        }
+
+        StepFailedException(String stepName, int statusCode, Throwable cause,
+                String upstreamBody) {
+            this(stepName, statusCode, message(stepName, statusCode), cause, upstreamBody);
         }
 
         private StepFailedException(String stepName, int statusCode, String message,
-                Throwable cause) {
+                Throwable cause, String upstreamBody) {
             super(message, cause);
             this.stepName = stepName;
             this.statusCode = statusCode;
+            this.upstreamBody = upstreamBody;
         }
 
         /**
          * Wrap a failure raised inside a called flow so that it names the calling step too.
-         * The status code of the innermost failure is kept, and no upstream body is added.
+         * The status code and the upstream body of the innermost failure are kept.
          *
          * @param callerStep the name of the step that called the flow
          * @param target     the qualified name of the called flow
@@ -972,7 +1361,28 @@ public class OperationStepExecutor {
         public StepFailedException calledFrom(String callerStep, String target) {
             return new StepFailedException(callerStep, statusCode,
                     "Step '" + callerStep + "' failed calling '" + target + "': " + getMessage(),
-                    this);
+                    this, upstreamBody);
+        }
+
+        /** The step and status in a message made by {@link #message}. */
+        private static final java.util.regex.Pattern RECORDED = java.util.regex.Pattern.compile(
+                "^Step '([^']*)'.*?(?:with HTTP|connector error) ([0-9]+)");
+
+        /**
+         * The failure an earlier run journaled, from its message alone: a journal keeps a
+         * failure's class and message, so a run restored after a restart still answers it as an
+         * upstream failure. The step and status are read back from the message when it names
+         * them; the upstream body is not journaled.
+         */
+        public static StepFailedException restored(String message) {
+            String step = null;
+            int status = 0;
+            java.util.regex.Matcher matcher = RECORDED.matcher(message != null ? message : "");
+            if (matcher.find()) {
+                step = matcher.group(1);
+                status = Integer.parseInt(matcher.group(2));
+            }
+            return new StepFailedException(step, status, message, null, null);
         }
 
         private static String message(String stepName, int statusCode) {
@@ -1001,6 +1411,14 @@ public class OperationStepExecutor {
          */
         public int getStatusCode() {
             return statusCode;
+        }
+
+        /**
+         * @return the body of the upstream HTTP error, or {@code null}; for MCP tools only, never
+         *         for a REST answer or a log line
+         */
+        public String getUpstreamBody() {
+            return upstreamBody;
         }
     }
 

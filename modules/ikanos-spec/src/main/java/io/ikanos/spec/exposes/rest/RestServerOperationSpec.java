@@ -15,6 +15,7 @@ package io.ikanos.spec.exposes.rest;
 
 import java.util.Collections;
 import java.util.LinkedHashMap;
+import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.concurrent.CopyOnWriteArrayList;
@@ -24,10 +25,12 @@ import com.fasterxml.jackson.annotation.JsonInclude;
 import tools.jackson.databind.annotation.JsonDeserialize;
 
 import io.ikanos.spec.OperationSpec;
+import io.ikanos.spec.exposes.AuthorizationSpec;
 import io.ikanos.spec.exposes.ServerCallSpec;
 import io.ikanos.spec.util.OperationStepMapDeserializer;
 import io.ikanos.spec.util.OperationStepSpec;
 import io.ikanos.spec.util.StepOutputMappingSpec;
+import io.ikanos.spec.util.StepOrder;
 
 /**
  * API Operation Specification Element.
@@ -46,11 +49,13 @@ public class RestServerOperationSpec extends OperationSpec {
 
     @JsonInclude(JsonInclude.Include.NON_EMPTY)
     @JsonDeserialize(using = OperationStepMapDeserializer.class)
-    private final Map<String, OperationStepSpec> steps =
-            Collections.synchronizedMap(new LinkedHashMap<>());
+    private final Map<String, OperationStepSpec> steps = StepOrder.newSteps();
 
     @JsonInclude(JsonInclude.Include.NON_EMPTY)
     private final CopyOnWriteArrayList<StepOutputMappingSpec> mappings = new CopyOnWriteArrayList<>();
+
+    /** Names of the input parameter sets of the adapter's {@code definitions} (#1000). */
+    private final CopyOnWriteArrayList<String> inputParameterSets = new CopyOnWriteArrayList<>();
 
     /**
      * Explicit per-status-code response contract, keyed by HTTP status code (e.g. {@code "200"},
@@ -68,32 +73,51 @@ public class RestServerOperationSpec extends OperationSpec {
      */
     private final AtomicReference<RestResponseBinarySpec> responseBinary = new AtomicReference<>();
 
+    private final AtomicReference<Integer> ttlMs = new AtomicReference<>();
+    private final AtomicReference<String> cacheScope = new AtomicReference<>();
+    private final AtomicReference<AuthorizationSpec> authorization = new AtomicReference<>();
+
     public RestServerOperationSpec() {
         this(null, null, null, null, null, null, null, null, null);
     }
 
-    public RestServerOperationSpec(RestServerResourceSpec parentResource, String method, String name, String display) {
-        this(parentResource, method, name, display, null, null, null, null, null);
+    public RestServerOperationSpec(RestServerResourceSpec parentResource, String method, String name, String title) {
+        this(parentResource, method, name, title, null, null, null, null, null);
     }
 
-    public RestServerOperationSpec(RestServerResourceSpec parentResource, String method, String name, String display, String description, String outputRawFormat, ServerCallSpec call) {
-        this(parentResource, method, name, display, description, outputRawFormat, null, call, null);
+    public RestServerOperationSpec(RestServerResourceSpec parentResource, String method, String name, String title, String description, String outputRawFormat, ServerCallSpec call) {
+        this(parentResource, method, name, title, description, outputRawFormat, null, call, null);
     }
 
-    public RestServerOperationSpec(RestServerResourceSpec parentResource, String method, String name, String display, String description, String outputRawFormat, String outputSchema, ServerCallSpec call) {
-        this(parentResource, method, name, display, description, outputRawFormat, outputSchema, call, null);
+    public RestServerOperationSpec(RestServerResourceSpec parentResource, String method, String name, String title, String description, String outputRawFormat, String outputSchema, ServerCallSpec call) {
+        this(parentResource, method, name, title, description, outputRawFormat, outputSchema, call, null);
     }
 
-    public RestServerOperationSpec(RestServerResourceSpec parentResource, String method, String name, String display, String description, String outputRawFormat, String outputSchema, ServerCallSpec call, Map<String, Object> with) {
-        super(parentResource, method, name, display, description, outputRawFormat, outputSchema);
+    public RestServerOperationSpec(RestServerResourceSpec parentResource, String method, String name, String title, String description, String outputRawFormat, String outputSchema, ServerCallSpec call, Map<String, Object> with) {
+        super(parentResource, method, name, title, description, outputRawFormat, outputSchema);
         this.call.set(call);
         this.with.set(with != null ? Map.copyOf(with) : null);
     }
+
+    /**
+     * Freshness of this operation's successful {@code GET} answers in milliseconds, which replaces
+     * the adapter's ({@code 0} sends {@code no-store} even when the adapter sets a positive TTL),
+     * or {@code null} for the adapter's.
+     */
+    @JsonInclude(JsonInclude.Include.NON_NULL)
+    public Integer getTtlMs() { return ttlMs.get(); }
+    public void setTtlMs(Integer ttlMs) { this.ttlMs.set(ttlMs); }
+
+    /** Cache scope of this operation's answers, or {@code null} for the adapter's. */
+    @JsonInclude(JsonInclude.Include.NON_NULL)
+    public String getCacheScope() { return cacheScope.get(); }
+    public void setCacheScope(String cacheScope) { this.cacheScope.set(cacheScope); }
 
     public Map<String, OperationStepSpec> getSteps() { return steps; }
 
     public void setSteps(Map<String, OperationStepSpec> steps) {
         if (steps == null) return;
+        StepOrder.requireOrdered(steps);
         synchronized (this.steps) { this.steps.clear(); this.steps.putAll(steps); }
     }
 
@@ -110,6 +134,18 @@ public class RestServerOperationSpec extends OperationSpec {
     @JsonInclude(JsonInclude.Include.NON_NULL)
     public String getRef() { return ref.get(); }
     public void setRef(String ref) { this.ref.set(ref); }
+
+    /**
+     * @return the names of the input parameter sets of the adapter's {@code definitions} this
+     *         operation uses, applied in order before its own {@code inputParameters}. Empty once
+     *         the definitions are expanded (#1000).
+     */
+    @JsonInclude(JsonInclude.Include.NON_EMPTY)
+    public List<String> getInputParameterSets() { return inputParameterSets; }
+    public void setInputParameterSets(List<String> sets) {
+        this.inputParameterSets.clear();
+        if (sets != null) this.inputParameterSets.addAll(sets);
+    }
 
     @JsonInclude(JsonInclude.Include.NON_EMPTY)
     public Map<String, RestResponseSpec> getResponses() { return responses.get(); }
@@ -185,5 +221,18 @@ public class RestServerOperationSpec extends OperationSpec {
     public boolean hasBinaryResponse() {
         return findBinaryResponseMediaType().isPresent();
     }
-}
 
+    /**
+     * @return the scopes or claims a call must carry ({@code authorization}), or {@code null} when
+     *         this level declares none.
+     */
+    @JsonInclude(JsonInclude.Include.NON_NULL)
+    public AuthorizationSpec getAuthorization() {
+        return authorization.get();
+    }
+
+    public void setAuthorization(AuthorizationSpec authorization) {
+        this.authorization.set(authorization);
+    }
+
+}

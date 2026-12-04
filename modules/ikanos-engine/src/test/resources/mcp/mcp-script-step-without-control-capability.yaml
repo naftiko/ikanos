@@ -1,0 +1,34 @@
+ikanos: 1.0.0-beta11
+info:
+  title: Script step without a control adapter
+  description: A tool with a script step, and no control adapter declaring management.scripting (#1148)
+capability:
+  exposes:
+  - type: mcp
+    port: 9211
+    namespace: voyage
+    description: Voyage planning tools
+    tools:
+      estimate-arrival:
+        description: Estimate how many hours a ship needs to sail a distance
+        inputParameters:
+          distance:
+            type: number
+            description: Distance in nautical miles
+            required: true
+          speed:
+            type: number
+            description: Speed in knots
+            required: true
+        steps:
+          estimate:
+            type: script
+            language: javascript
+            location: file:///SCRIPTS_LOCATION
+            file: estimate-hours.js
+        outputParameters:
+          hours:
+            type: number
+        mappings:
+        - target: hours
+          value: $.estimate.hours

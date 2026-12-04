@@ -13,9 +13,8 @@
  */
 package io.ikanos.engine.exposes;
 
-import java.nio.charset.StandardCharsets;
-import java.security.MessageDigest;
 import java.util.List;
+import java.util.Map;
 import org.restlet.Context;
 import org.restlet.Response;
 import org.restlet.Restlet;
@@ -27,7 +26,7 @@ import org.restlet.security.SecretVerifier;
 import org.restlet.security.Verifier;
 import io.ikanos.Capability;
 import io.ikanos.engine.Adapter;
-import io.ikanos.engine.util.Resolver;
+import io.ikanos.engine.util.Secrets;
 import io.ikanos.spec.consumes.http.AuthenticationSpec;
 import io.ikanos.spec.consumes.http.BasicAuthenticationSpec;
 import io.ikanos.spec.consumes.http.DigestAuthenticationSpec;
@@ -48,12 +47,6 @@ public abstract class ServerAdapter extends Adapter {
     /** Requests an adapter works on at once, per CPU, when its spec sets no maxRequestsInProgress (#920). */
     static final int DEFAULT_REQUESTS_IN_PROGRESS_PER_CPU = 16;
 
-    /** Restlet's default for Jetty's {@code threadPool.maxThreads}. */
-    static final int JETTY_DEFAULT_MAX_THREADS = 200;
-
-    /** Jetty threads kept beyond the requests in progress, for its acceptors and selectors. */
-    static final int JETTY_THREAD_HEADROOM = 50;
-
     private final Capability capability;
     private final ServerSpec spec;
     private Server server;
@@ -69,12 +62,22 @@ public abstract class ServerAdapter extends Adapter {
 
     /**
      * Initialize the Restlet HTTP server. Subclasses call this after building their router/chain.
+     * An exception that escapes the chain gets a {@code 500} instead of leaving the client
+     * waiting (issue #897).
      */
     protected void initServer(String address, int port, Restlet handler) {
         this.server = createServer(address, port, requestsInProgressLimit);
-        this.server.setNext(handler);
+        this.server.setNext(new UncaughtExceptionFilter(handler));
         this.handler = handler;
     }
+
+    /**
+     * How long a server connection may stay idle before the connector closes it, in milliseconds.
+     * Jetty ignored the timeout Ikanos set, so listeners ran on its 30 s default (#918). Restlet's
+     * Netty connector applies {@code connector.idleTimeout} to the whole connection, even while a
+     * request is in progress, so a lower value would cut calls that used to succeed.
+     */
+    static final int IDLE_TIMEOUT_MILLIS = 30_000;
 
     /**
      * Configures a server connector exactly like the one each adapter opens on its own, so that a
@@ -85,24 +88,22 @@ public abstract class ServerAdapter extends Adapter {
     }
 
     /**
-     * Same, with enough Jetty threads for {@code requestsInProgress} requests at once: past
-     * Restlet's 200, Jetty would queue the excess without a limit, and the limit on requests in
-     * progress would never be reached (#920).
+     * Same, for an adapter that allows {@code requestsInProgress} requests at once. On Restlet's
+     * Netty connector each call runs on its own virtual thread ({@code threadPool.virtual}, the
+     * default), so no thread pool caps the calls below that limit, as Jetty's 200 threads did
+     * (#920): the adapter's own limit applies, and nothing needs sizing here.
      */
     static Server createServer(String address, int port, int requestsInProgress) {
         Server result = new Server(Protocol.HTTP, address, port);
         result.setContext(new Context());
 
         // Configurable idle timeout is tracked in https://github.com/naftiko/ikanos/issues/835.
-        result.getContext().getParameters().add("socketTimeout", "12000");
+        result.getContext().getParameters().add("connector.idleTimeout",
+                Integer.toString(IDLE_TIMEOUT_MILLIS));
         // The client address is always the direct peer. With "true", Restlet would take it from
         // the caller-controlled X-Forwarded-For header, which would defeat the MCP
         // trustedNetworks check (issue #483).
         result.getContext().getParameters().add("useForwardedForHeader", "false");
-        if (requestsInProgress + JETTY_THREAD_HEADROOM > JETTY_DEFAULT_MAX_THREADS) {
-            result.getContext().getParameters().add("threadPool.maxThreads",
-                    String.valueOf(requestsInProgress + JETTY_THREAD_HEADROOM));
-        }
         return result;
     }
 
@@ -173,6 +174,18 @@ public abstract class ServerAdapter extends Adapter {
                 getSpec().getNamespace(), next);
     }
 
+    /**
+     * Limits a side endpoint of this adapter, such as the MCP server card, to {@code limit}
+     * requests at once, apart from the adapter's own limit, so a flood of them cannot take the
+     * slots of the adapter's main requests. Past it, a request gets an immediate 503. Its metrics
+     * carry the adapter type {@code <type>/<endpoint>}, such as {@code mcp/server-card}, so a
+     * flood of side requests never shows as load on the adapter's main endpoint.
+     */
+    protected Restlet limitSideRequestsInProgress(int limit, String endpoint, Restlet next) {
+        return new RequestsInProgressFilter(limit, getSpec().getType() + "/" + endpoint,
+                getSpec().getNamespace(), next);
+    }
+
     /** The requests in progress this adapter allows, or 0 when it has no limit (the control port). */
     int getRequestsInProgressLimit() {
         return requestsInProgressLimit;
@@ -196,10 +209,7 @@ public abstract class ServerAdapter extends Adapter {
             return next;
         }
 
-        if ("basic".equals(authentication.getType())
-                || "digest".equals(authentication.getType())) {
-            return buildChallengeAuthenticator(authentication, next);
-        }
+        refuseAwsSigV4();
 
         if ("oauth2".equals(authentication.getType())
                 && authentication instanceof OAuth2AuthenticationSpec oauth2) {
@@ -208,14 +218,39 @@ public abstract class ServerAdapter extends Adapter {
 
         ServerAuthenticationRestlet.requireCredentials(authentication,
                 getCapability().getBindings(), describe());
+
+        if ("basic".equals(authentication.getType())
+                || "digest".equals(authentication.getType())) {
+            return buildChallengeAuthenticator(authentication, next);
+        }
+
         return new ServerAuthenticationRestlet(authentication, next, getCapability().getBindings());
     }
 
-    /** How errors name this adapter, such as "the rest adapter 'shop' on port 8080". */
+    /**
+     * Refuses an {@code awsSigV4} authentication on this exposed adapter. It signs the calls a
+     * capability makes; verifying them on an exposed adapter is not supported, so refuse it at
+     * start rather than fail every request, or ignore it on a transport that has no
+     * authentication chain, such as MCP stdio (#954).
+     */
+    protected void refuseAwsSigV4() {
+        AuthenticationSpec authentication = getSpec().getAuthentication();
+        if (authentication != null && "awsSigV4".equals(authentication.getType())) {
+            throw new IllegalArgumentException("awsSigV4 authentication of " + describe()
+                    + " is not supported: it only signs the calls to a consumed adapter.");
+        }
+    }
+
+    /**
+     * How errors name this adapter, such as "the rest adapter 'shop' on port 8080", or "the mcp
+     * adapter 'tools'" when it has no port (stdio).
+     */
     String describe() {
         String namespace = getSpec().getNamespace();
+        int port = getSpec().getPort();
         return "the " + getSpec().getType() + " adapter"
-                + (namespace != null ? " '" + namespace + "'" : "") + " on port " + getSpec().getPort();
+                + (namespace != null ? " '" + namespace + "'" : "")
+                + (port > 0 ? " on port " + port : "");
     }
 
     /**
@@ -231,21 +266,10 @@ public abstract class ServerAdapter extends Adapter {
                 ? ChallengeScheme.HTTP_DIGEST
                 : ChallengeScheme.HTTP_BASIC;
 
+        // An unread request body is discarded by Restlet's Netty connector, which keeps the
+        // connection alive when it can and otherwise announces its close (#878)
         ChallengeAuthenticator authenticator =
-                new ChallengeAuthenticator(next.getContext(), false, scheme, "ikanos") {
-
-                    @Override
-                    public void challenge(Response response, boolean stale) {
-                        RejectedRequestBodies.discard(response.getRequest());
-                        super.challenge(response, stale);
-                    }
-
-                    @Override
-                    public void forbid(Response response) {
-                        RejectedRequestBodies.discard(response.getRequest());
-                        super.forbid(response);
-                    }
-                };
+                new ChallengeAuthenticator(next.getContext(), false, scheme, "ikanos");
         authenticator.setVerifier(new SecretVerifier() {
 
             @Override
@@ -253,20 +277,23 @@ public abstract class ServerAdapter extends Adapter {
                 String expectedUsername = null;
                 char[] expectedPassword = null;
 
+                Map<String, Object> bindings = getCapability().getBindings();
                 if (authentication instanceof BasicAuthenticationSpec basic) {
-                    expectedUsername = resolveTemplate(basic.getUsername());
-                    expectedPassword = resolveTemplateChars(basic.getPassword());
+                    expectedUsername = Secrets.resolve(basic.getUsername(), bindings);
+                    expectedPassword = Secrets.resolve(Secrets.password(basic.getPassword()),
+                            bindings).toCharArray();
                 } else if (authentication instanceof DigestAuthenticationSpec digest) {
-                    expectedUsername = resolveTemplate(digest.getUsername());
-                    expectedPassword = resolveTemplateChars(digest.getPassword());
+                    expectedUsername = Secrets.resolve(digest.getUsername(), bindings);
+                    expectedPassword = Secrets.resolve(Secrets.password(digest.getPassword()),
+                            bindings).toCharArray();
                 }
 
                 if (expectedUsername == null || identifier == null || secret == null) {
                     return Verifier.RESULT_INVALID;
                 }
 
-                boolean usernameMatches = secureEquals(expectedUsername, identifier);
-                boolean passwordMatches = secureEquals(expectedPassword, secret);
+                boolean usernameMatches = Secrets.matches(expectedUsername, identifier);
+                boolean passwordMatches = Secrets.matches(expectedPassword, secret);
 
                 return (usernameMatches && passwordMatches) ? Verifier.RESULT_VALID
                         : Verifier.RESULT_INVALID;
@@ -274,37 +301,6 @@ public abstract class ServerAdapter extends Adapter {
         });
         authenticator.setNext(next);
         return authenticator;
-    }
-
-    private String resolveTemplate(String value) {
-        if (value == null) {
-            return null;
-        }
-
-        return Resolver.resolveMustacheTemplate(value, getCapability().getBindings());
-    }
-
-    private char[] resolveTemplateChars(char[] value) {
-        String resolved = resolveTemplate(new String(value == null ? new char[0] : value));
-        return resolved.toCharArray();
-    }
-
-    private static boolean secureEquals(String expected, String actual) {
-        if (expected == null || actual == null) {
-            return false;
-        }
-        return MessageDigest.isEqual(
-                expected.getBytes(StandardCharsets.UTF_8),
-                actual.getBytes(StandardCharsets.UTF_8));
-    }
-
-    private static boolean secureEquals(char[] expected, char[] actual) {
-        if (expected == null || actual == null) {
-            return false;
-        }
-        return MessageDigest.isEqual(
-                new String(expected).getBytes(StandardCharsets.UTF_8),
-                new String(actual).getBytes(StandardCharsets.UTF_8));
     }
 
 }

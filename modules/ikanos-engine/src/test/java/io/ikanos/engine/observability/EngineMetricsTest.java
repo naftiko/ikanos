@@ -178,6 +178,19 @@ class EngineMetricsTest {
         assertEquals(3, totalCount, "Counter should accumulate to 3 after 3 recordings");
     }
 
+    @Test
+    void oauth2MetricsShouldBeRecordedUnderTheirNames() {
+        metrics.recordOAuth2TokenRequest("crm", "refreshToken", "ok");
+        metrics.recordOAuth2RetryOn401("crm");
+        metrics.recordOAuth2RefreshTokenRotation("crm");
+
+        Collection<MetricData> data = metricReader.collectAllMetrics();
+        assertTrue(hasMetric(data, "ikanos.oauth2.token.requests"));
+        assertTrue(hasMetric(data, "ikanos.oauth2.token.retries_on_401"));
+        MetricData rotations = findMetric(data, "ikanos.oauth2.refresh_token.rotations");
+        assertEquals(1, rotations.getLongSumData().getPoints().iterator().next().getValue());
+    }
+
     private boolean hasMetric(Collection<MetricData> data, String name) {
         return data.stream().anyMatch(m -> m.getName().equals(name));
     }

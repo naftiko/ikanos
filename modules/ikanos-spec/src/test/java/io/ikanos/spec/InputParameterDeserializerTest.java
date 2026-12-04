@@ -167,6 +167,28 @@ class InputParameterDeserializerTest {
         assertFalse(result.isRequired());
     }
 
+    @Test
+    void deserializeShouldLeaveParameterOptionalWhenRequiredIsNotDeclared() throws IOException {
+        String json = "{\"name\": \"x\", \"type\": \"string\"}";
+        InputParameterSpec result = mapper.readValue(json, InputParameterSpec.class);
+        assertFalse(result.isRequired(), "#977: an MCP tool input is optional by default");
+    }
+
+    @Test
+    void isRequiredOrDefaultShouldReturnTheDefaultWhenRequiredIsNotDeclared() throws IOException {
+        String json = "{\"name\": \"x\", \"type\": \"string\"}";
+        InputParameterSpec result = mapper.readValue(json, InputParameterSpec.class);
+        assertTrue(result.isRequiredOrDefault(true));
+    }
+
+    @Test
+    void isRequiredOrDefaultShouldReturnTheDeclaredValueWhenRequiredIsDeclared()
+            throws IOException {
+        String json = "{\"name\": \"x\", \"required\": false}";
+        InputParameterSpec result = mapper.readValue(json, InputParameterSpec.class);
+        assertFalse(result.isRequiredOrDefault(true));
+    }
+
     // ── Required: array form (JSON Schema object listing) ──
 
     @Test
@@ -187,6 +209,32 @@ class InputParameterDeserializerTest {
         InputParameterSpec result = mapper.readValue(json, InputParameterSpec.class);
         assertEquals(3, result.getEnumeration().size());
         assertEquals("active", result.getEnumeration().get(0));
+    }
+
+    // ── Default (#979) ──
+
+    @Test
+    void deserializeShouldMapNumberDefaultWithItsJsonType() throws IOException {
+        String json = "{\"name\": \"size\", \"type\": \"integer\", \"default\": 200}";
+        InputParameterSpec result = mapper.readValue(json, InputParameterSpec.class);
+        assertTrue(result.getDefaultValue().isIntegralNumber());
+        assertEquals(200, result.getDefaultValue().intValue());
+    }
+
+    @Test
+    void deserializeShouldMapObjectDefaultAsJsonTree() throws IOException {
+        String json = "{\"name\": \"filter\", \"type\": \"object\","
+                + " \"default\": {\"status\": \"open\", \"tags\": [\"a\"]}}";
+        InputParameterSpec result = mapper.readValue(json, InputParameterSpec.class);
+        assertEquals("{\"status\":\"open\",\"tags\":[\"a\"]}",
+                result.getDefaultValue().toString());
+    }
+
+    @Test
+    void deserializeShouldLeaveDefaultUnsetWhenItIsNull() throws IOException {
+        String json = "{\"name\": \"x\", \"type\": \"string\", \"default\": null}";
+        InputParameterSpec result = mapper.readValue(json, InputParameterSpec.class);
+        assertNull(result.getDefaultValue());
     }
 
     // ── Numeric properties ──

@@ -18,11 +18,13 @@ import java.util.Collection;
 import java.util.List;
 import java.util.Map;
 import io.ikanos.engine.consumes.http.ConsumedAuthentication;
+import io.ikanos.engine.util.JsonBodyMarkers;
 import io.ikanos.engine.util.Resolver;
 import io.ikanos.spec.InputParameterSpec;
 import io.ikanos.spec.IkanosSpec;
 import io.ikanos.spec.consumes.ClientSpec;
 import io.ikanos.spec.consumes.http.AuthenticationSpec;
+import io.ikanos.spec.consumes.http.ConsumedOAuth2AuthenticationSpec;
 import io.ikanos.spec.consumes.http.HttpClientOperationSpec;
 import io.ikanos.spec.consumes.http.HttpClientResourceSpec;
 import io.ikanos.spec.consumes.http.HttpClientSpec;
@@ -38,7 +40,8 @@ import io.ikanos.spec.consumes.mcp.McpClientSpec;
  * of a request body (a plain string body, string {@code data}, and each string inside structured
  * {@code data}, including form fields and multipart parts), and the authentication values that
  * {@code ConsumedAuthentication} renders for HTTP and MCP adapters (basic and digest username and
- * password, bearer token, API key name and value). Templates are compiled the way the engine
+ * password, bearer token, API key name and value), and the {@code $onlyIf}, {@code $first} and
+ * {@code $keep} markers of structured body data (#1132). Templates are compiled the way the engine
  * renders them ({@link Resolver#templateError}). Messages name the adapter namespace, the
  * operation and the location, plus the kind and line of the parse error, and never echo the
  * template text, which may hold static credentials.</p>
@@ -113,6 +116,7 @@ public final class ConsumedTemplateValidator {
                 String where = ns + "." + operation.getName();
                 checkParameters(operation.getInputParameters(), where, errors);
                 checkBody(operation.getBody(), where + " body", errors);
+                checkBodyMarkers(operation.getBody(), where + " body", errors);
             }
         }
     }
@@ -153,6 +157,10 @@ public final class ConsumedTemplateValidator {
             AuthenticationSpec authentication = client instanceof HttpClientSpec http
                     ? http.getAuthentication()
                     : client instanceof McpClientSpec mcp ? mcp.getAuthentication() : null;
+            if (authentication instanceof ConsumedOAuth2AuthenticationSpec) {
+                // Rendered from bindings only: ConsumedOAuth2Checks makes it an error (#260)
+                continue;
+            }
             ConsumedAuthentication.credentials(authentication,
                     client.getNamespace() + " authentication").forEach((where, template) -> {
                 List<String> unbound =
@@ -165,6 +173,34 @@ public final class ConsumedTemplateValidator {
             });
         }
         return warnings;
+    }
+
+    /**
+     * Finds the consumed credentials that name a whole bind namespace, such as {@code {{tenant}}}
+     * for the {@code tenant} namespace. Bindings come before call parameters, so such a
+     * credential would render every value of the namespace, also when an input parameter has the
+     * same name. The capability refuses to load with one (#1064).
+     *
+     * @param spec the capability spec, may be null
+     * @param bindings the capability's bindings, may be null
+     * @return one message per credential, naming its variables and never a value
+     */
+    public static List<String> findNamespaceCredentials(IkanosSpec spec,
+            Map<String, Object> bindings) {
+        List<String> errors = new ArrayList<>();
+        for (ClientSpec client : clients(spec)) {
+            AuthenticationSpec authentication = client instanceof HttpClientSpec http
+                    ? http.getAuthentication()
+                    : client instanceof McpClientSpec mcp ? mcp.getAuthentication() : null;
+            ConsumedAuthentication.credentials(authentication,
+                    client.getNamespace() + " authentication").forEach((where, template) -> {
+                List<String> namespaces = Resolver.namespaceVariables(template, bindings);
+                if (!namespaces.isEmpty()) {
+                    errors.add(where + " " + Resolver.describeNamespaceVariables(namespaces));
+                }
+            });
+        }
+        return errors;
     }
 
     /**
@@ -182,6 +218,39 @@ public final class ConsumedTemplateValidator {
         } else if (body instanceof Collection<?> items) {
             for (Object item : items) {
                 checkBody(item, where, errors);
+            }
+        }
+    }
+
+    /**
+     * Checks the {@code $onlyIf}, {@code $first} and {@code $keep} markers of a body (#1132). They
+     * apply to structured data that is built as a JSON tree; in the field map of a
+     * {@code formUrlEncoded} body they would be sent as form fields, so they are refused there.
+     * Multipart parts and string data hold no markers.
+     */
+    private static void checkBodyMarkers(Object body, String where, List<String> errors) {
+        if (!(body instanceof Map<?, ?> spec)) {
+            return;
+        }
+        Object data = spec.get("data");
+        String type = String.valueOf(spec.containsKey("type") ? spec.get("type") : "json");
+        if ("formUrlEncoded".equalsIgnoreCase(type)) {
+            if (data instanceof Map<?, ?> fields) {
+                for (Object key : fields.keySet()) {
+                    if (JsonBodyMarkers.isMarker(String.valueOf(key))) {
+                        errors.add(where + ": " + key + " applies to structured json data only:"
+                                + " a form field cannot be named " + key);
+                    }
+                }
+            }
+            return;
+        }
+        if ("multipartForm".equalsIgnoreCase(type)) {
+            return;
+        }
+        if (data instanceof Map<?, ?> || data instanceof Collection<?>) {
+            for (String error : JsonBodyMarkers.findErrors(data)) {
+                errors.add(where + " " + error);
             }
         }
     }

@@ -32,7 +32,6 @@ import java.util.Map;
 import java.util.Optional;
 import io.github.microcks.testcontainers.MicrocksContainer;
 import io.ikanos.engine.exposes.mcp.ProtocolDispatcher;
-import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.AfterEach;
 
 import tools.jackson.databind.JsonNode;
@@ -43,6 +42,7 @@ import io.ikanos.engine.exposes.mcp.McpServerAdapter;
 import io.ikanos.spec.IkanosSpec;
 import io.ikanos.spec.consumes.ClientSpec;
 import io.ikanos.spec.consumes.http.ImportedConsumesHttpSpec;
+import io.ikanos.spec.exposes.mcp.McpServerResourceSpec;
 import io.ikanos.spec.exposes.mcp.McpServerSkillSpec;
 import io.ikanos.spec.exposes.mcp.McpServerSpec;
 import io.ikanos.spec.exposes.ServerSpec;
@@ -60,6 +60,10 @@ import io.ikanos.spec.util.IkanosMappers;
  * HTTP handshake helpers ({@code initialize}, {@code tools/list}, {@code tools/call}) and
  * all HTTP plumbing are provided here so concrete classes contain only their
  * scenario-specific tests and a {@code @BeforeEach startServer()}.</p>
+ *
+ * <p>The Microcks mock of the upstream APIs is started by the first tutorial class that runs
+ * and reused by the next ones, on the fixed port 8080 that the tutorial capabilities target.
+ * Tutorial classes must therefore not run in parallel.</p>
  */
 abstract class AbstractShipyardMcpClientIntegrationTest {
 
@@ -74,19 +78,20 @@ abstract class AbstractShipyardMcpClientIntegrationTest {
     protected String serverUrl;
     protected final ObjectMapper json = IkanosMappers.lenientJson();
     protected String mcpServerToken;
+    /**
+     * One Microcks container shared by every tutorial test class of the JVM. It is never
+     * closed explicitly: Testcontainers' Ryuk removes it when the JVM exits.
+     */
     @SuppressWarnings("resource")
     private static final MicrocksContainer microcks = new MicrocksContainer(DockerImageName.parse(System.getProperty("microcks.image")))
             .withMainArtifacts("openapi/naftiko-shipyard-legacy-dockyard-api.yaml", "openapi/naftiko-shipyard-maritime-registry-api.yaml");
 
     @BeforeAll
-    static void setup() {
-        microcks.setPortBindings(List.of("8080:8080"));
-        microcks.start();
-    }
-
-    @AfterAll
-    static void teardown() {
-        microcks.close();
+    static void startMicrocksOnce() {
+        if (!microcks.isRunning()) {
+            microcks.setPortBindings(List.of("8080:8080"));
+            microcks.start();
+        }
     }
 
     @AfterEach
@@ -298,7 +303,12 @@ abstract class AbstractShipyardMcpClientIntegrationTest {
                     request.has("params") && request.get("params").isObject()
                             ? (tools.jackson.databind.node.ObjectNode) request.get("params")
                             : request.putObject("params");
-            params.putObject("_meta").put("io.modelcontextprotocol/protocolVersion", ProtocolDispatcher.MCP_PROTOCOL_VERSION);
+            // Keep the _meta a test sets (e.g. clientCapabilities), and add the protocol version
+            tools.jackson.databind.node.ObjectNode meta = params.has("_meta")
+                    && params.get("_meta").isObject()
+                            ? (tools.jackson.databind.node.ObjectNode) params.get("_meta")
+                            : params.putObject("_meta");
+            meta.put("io.modelcontextprotocol/protocolVersion", ProtocolDispatcher.MCP_PROTOCOL_VERSION);
             return json.writeValueAsString(request);
         } catch (Exception e) {
             throw new IllegalStateException("Failed to inject protocolVersion into request body", e);
@@ -334,9 +344,6 @@ abstract class AbstractShipyardMcpClientIntegrationTest {
     }
 
     private void normalizeTutorialSharedLocations(IkanosSpec spec) {
-        normalizeBindLocations(spec.getBinds());
-        normalizeConsumesImports(spec.getConsumes());
-
         if (spec.getCapability() == null) {
             return;
         }
@@ -344,6 +351,22 @@ abstract class AbstractShipyardMcpClientIntegrationTest {
         normalizeBindLocations(spec.getCapability().getBinds());
         normalizeConsumesImports(spec.getCapability().getConsumes());
         normalizeSkillLocations(spec.getCapability().getExposes());
+        normalizeResourceLocations(spec.getCapability().getExposes());
+    }
+
+    private void normalizeResourceLocations(List<ServerSpec> exposes) {
+        for (ServerSpec server : exposes) {
+            if (!(server instanceof McpServerSpec mcp)) {
+                continue;
+            }
+            for (McpServerResourceSpec resource : mcp.getResources().values()) {
+                String location = resource.getLocation();
+                if (location != null && location.startsWith(SHARED_FILE_URI_PREFIX)) {
+                    resource.setLocation(resolveSharedPath(
+                            location.substring(SHARED_FILE_URI_PREFIX.length())).toUri().toString());
+                }
+            }
+        }
     }
 
     private void normalizeSkillLocations(List<ServerSpec> exposes) {

@@ -1,6 +1,6 @@
-ikanos: 1.0.0-beta9
+ikanos: 1.0.0-beta11
 info:
-  display: Aggregate Step Namespace Test
+  title: Aggregate Step Namespace Test
   description: Test capability for namespace-qualified references in aggregate function
     steps
   tags:
@@ -10,7 +10,7 @@ info:
   modified: '2026-04-13'
 capability:
   aggregates:
-  - display: Shipyard
+  - title: Shipyard
     namespace: shipyard
     flows:
       get-voyage-manifest:
@@ -18,6 +18,7 @@ capability:
         inputParameters:
           voyage-id:
             type: string
+            required: true
             description: Voyage identifier
         steps:
           fetch-voyage:
@@ -40,7 +41,7 @@ capability:
       with.
     tools:
       get-voyage-manifest:
-        description: Get the voyage manifest.
+        description: Get the voyage manifest, with the ship and cargo of one voyage.
         ref: shipyard.get-voyage-manifest
   consumes:
   - type: http

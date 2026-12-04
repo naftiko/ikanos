@@ -14,17 +14,18 @@
 package io.ikanos.engine.exposes;
 
 import io.ikanos.engine.util.Resolver;
+import io.ikanos.engine.util.Secrets;
 import io.ikanos.spec.consumes.http.ApiKeyAuthenticationSpec;
 import io.ikanos.spec.consumes.http.AuthenticationSpec;
+import io.ikanos.spec.consumes.http.BasicAuthenticationSpec;
 import io.ikanos.spec.consumes.http.BearerAuthenticationSpec;
+import io.ikanos.spec.consumes.http.DigestAuthenticationSpec;
 import org.restlet.Request;
 import org.restlet.Response;
 import org.restlet.Restlet;
 import org.restlet.data.MediaType;
 import org.restlet.data.Status;
 
-import java.nio.charset.StandardCharsets;
-import java.security.MessageDigest;
 import java.util.List;
 import java.util.Map;
 
@@ -66,7 +67,7 @@ public class ServerAuthenticationRestlet extends Restlet {
                 authorized = authenticateApiKey(request);
                 break;
             default:
-                // A configuration error that fails every request, so the body is not discarded
+                // A configuration error that fails every request
                 response.setStatus(Status.SERVER_ERROR_NOT_IMPLEMENTED);
                 response.setEntity("Unsupported REST server authentication type: " + type,
                         MediaType.TEXT_PLAIN);
@@ -74,7 +75,6 @@ public class ServerAuthenticationRestlet extends Restlet {
         }
 
         if (!authorized) {
-            RejectedRequestBodies.discard(request);
             response.setStatus(Status.CLIENT_ERROR_UNAUTHORIZED);
             response.setEntity("Unauthorized", MediaType.TEXT_PLAIN);
             return;
@@ -88,7 +88,7 @@ public class ServerAuthenticationRestlet extends Restlet {
             return false;
         }
 
-        String expectedToken = resolveSecretTemplate(bearerAuth.getToken());
+        String expectedToken = Secrets.resolve(bearerAuth.getToken(), bindings);
 
         if (expectedToken == null || expectedToken.isBlank()) {
             return false;
@@ -109,7 +109,7 @@ public class ServerAuthenticationRestlet extends Restlet {
             }
         }
 
-        return secureEquals(expectedToken, actualToken);
+        return Secrets.matches(expectedToken, actualToken);
     }
 
     private boolean authenticateApiKey(Request request) {
@@ -117,8 +117,8 @@ public class ServerAuthenticationRestlet extends Restlet {
             return false;
         }
 
-        String key = resolveSecretTemplate(apiKeyAuth.getKey());
-        String value = resolveSecretTemplate(apiKeyAuth.getValue());
+        String key = Secrets.resolve(apiKeyAuth.getKey(), bindings);
+        String value = Secrets.resolve(apiKeyAuth.getValue(), bindings);
 
         // A blank expected value would match a blank header or query value (#856)
         if (key == null || key.isBlank() || value == null || value.isBlank()) {
@@ -136,14 +136,17 @@ public class ServerAuthenticationRestlet extends Restlet {
             actualValue = request.getHeaders().getFirstValue(key, true);
         }
 
-        return secureEquals(value, actualValue);
+        return Secrets.matches(value, actualValue);
     }
 
     /**
-     * Checks, when the adapter is built, that the credentials a bearer or apikey authentication
-     * expects are not blank, not even in part: an empty expected credential would accept an empty
-     * one, and a partly empty one a guessable one (#856). Someone who wants no credential removes
-     * the authentication block instead.
+     * Checks, when the adapter is built, that the credentials a bearer, apikey, basic or digest
+     * authentication expects are not blank, not even in part: an empty expected credential would
+     * accept an empty one, and a partly empty one a guessable one (#856). Someone who wants no
+     * credential removes the authentication block instead.
+     *
+     * <p>A basic or digest password that is omitted stays an empty one, as decided in #699; a
+     * declared one follows the same rule as the username.</p>
      *
      * @param authentication the adapter's authentication, may be null
      * @param bindings the capability's bindings, may be null
@@ -157,20 +160,39 @@ public class ServerAuthenticationRestlet extends Restlet {
         } else if (authentication instanceof ApiKeyAuthenticationSpec apiKey) {
             requireNotBlank("apikey key", apiKey.getKey(), bindings, adapter);
             requireNotBlank("apikey value", apiKey.getValue(), bindings, adapter);
+        } else if (authentication instanceof BasicAuthenticationSpec basic) {
+            requireNotBlank("basic username", basic.getUsername(), bindings, adapter);
+            requireDeclaredPassword("basic password", basic.getPassword(), bindings, adapter);
+        } else if (authentication instanceof DigestAuthenticationSpec digest) {
+            requireNotBlank("digest username", digest.getUsername(), bindings, adapter);
+            requireDeclaredPassword("digest password", digest.getPassword(), bindings, adapter);
+        }
+    }
+
+    /** An omitted password is an empty one (#699); a declared one must not render blank. */
+    private static void requireDeclaredPassword(String credential, char[] password,
+            Map<String, Object> bindings, String adapter) {
+        if (password != null) {
+            requireNotBlank(credential, Secrets.password(password), bindings, adapter);
         }
     }
 
     /**
-     * Fails when the credential renders blank, and also when any of its variables is unbound or
-     * bound to a blank value: {@code "sk-{{API_KY}}"} renders {@code "sk-"}, a value an attacker
-     * can guess when the prefix is public.
+     * Fails when a variable of the credential names a whole bind namespace, when the credential
+     * renders blank, and also when any of its variables is unbound or bound to a blank value:
+     * {@code "sk-{{API_KY}}"} renders {@code "sk-"}, a value an attacker can guess when the
+     * prefix is public.
      */
     private static void requireNotBlank(String credential, String template,
             Map<String, Object> bindings, String adapter) {
         Map<String, Object> values = bindings != null ? bindings : Map.of();
-        String resolved = template != null
-                ? Resolver.resolveMustacheTemplate(template, values)
-                : null;
+        List<String> namespaces = Resolver.namespaceVariables(template, values);
+        if (!namespaces.isEmpty()) {
+            // It would render, and so expect, every value of the namespace (#1064)
+            throw new IllegalArgumentException("The " + credential + " of " + adapter + " "
+                    + Resolver.describeNamespaceVariables(namespaces) + ".");
+        }
+        String resolved = Secrets.resolve(template, values);
         List<String> empty = Resolver.emptyVariables(template, values);
         boolean blank = resolved == null || resolved.isBlank();
         if (!blank && empty.isEmpty()) {
@@ -181,24 +203,6 @@ public class ServerAuthenticationRestlet extends Restlet {
                 + (empty.isEmpty() ? ""
                         : ": bind " + String.join(", ", empty) + " to a non-empty value")
                 + ". To expose it without a credential, remove its authentication block.");
-    }
-
-    private String resolveSecretTemplate(String rawValue) {
-        if (rawValue == null) {
-            return null;
-        }
-
-        return Resolver.resolveMustacheTemplate(rawValue, bindings);
-    }
-
-    private boolean secureEquals(String expected, String actual) {
-        if (expected == null || actual == null) {
-            return false;
-        }
-
-        byte[] expectedBytes = expected.getBytes(StandardCharsets.UTF_8);
-        byte[] actualBytes = actual.getBytes(StandardCharsets.UTF_8);
-        return MessageDigest.isEqual(expectedBytes, actualBytes);
     }
 
 }

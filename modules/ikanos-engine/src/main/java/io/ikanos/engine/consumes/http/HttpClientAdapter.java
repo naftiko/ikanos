@@ -19,16 +19,23 @@ import org.restlet.Request;
 import org.restlet.data.MediaType;
 import org.restlet.data.Method;
 import org.restlet.data.Reference;
+import org.restlet.engine.header.ContentType;
 import org.restlet.representation.ByteArrayRepresentation;
+import tools.jackson.databind.DeserializationFeature;
+import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.ObjectReader;
 import io.ikanos.Capability;
 import io.ikanos.engine.consumes.ClientAdapter;
+import io.ikanos.engine.consumes.oauth2.OAuth2TokenManager;
 import io.ikanos.engine.consumes.tunnel.Tunnel;
+import io.ikanos.engine.consumes.tunnel.TunnelClientTransport;
 import io.ikanos.engine.consumes.tunnel.TunnelRouteTable;
 import io.ikanos.engine.util.Resolver;
 import io.ikanos.spec.InputParameterSpec;
 import io.ikanos.spec.consumes.http.HttpClientOperationSpec;
 import io.ikanos.spec.consumes.http.HttpClientResourceSpec;
+import io.ikanos.spec.consumes.http.ConsumedOAuth2AuthenticationSpec;
 import io.ikanos.spec.consumes.http.HttpClientSpec;
 import static org.restlet.data.Protocol.HTTP;
 import static org.restlet.data.Protocol.HTTPS;
@@ -43,6 +50,7 @@ import java.util.Map;
 import java.util.Set;
 import io.ikanos.spec.util.IkanosMappers;
 import tools.jackson.core.JacksonException;
+import tools.jackson.core.StreamReadFeature;
 
 /**
  * HTTP Client Adapter implementation
@@ -55,22 +63,16 @@ public class HttpClientAdapter extends ClientAdapter {
      * Fully-qualified class name of the {@link IkanosHttpClientHelper} that Restlet instantiates
      * reflectively for every adapter that does not route through a tunnel (#925).
      */
-    static final String HTTP_CLIENT_HELPER_CLASS_NAME =
+    public static final String HTTP_CLIENT_HELPER_CLASS_NAME =
             "io.ikanos.engine.consumes.http.IkanosHttpClientHelper";
-
-    /**
-     * Fully-qualified class name of the {@link TunnelAwareHttpClientHelper} subclass that
-     * Restlet instantiates reflectively when this adapter routes requests through a tunnel.
-     * Kept as a string constant so the engine module need not statically depend on the helper
-     * class via the Restlet helper-resolution path.
-     */
-    static final String TUNNEL_AWARE_HELPER_CLASS_NAME =
-            "io.ikanos.engine.consumes.http.TunnelAwareHttpClientHelper";
 
     private final Client httpClient;
 
     /** {@code baseUri} after binding resolution; never resolved from call parameters. */
     private final String baseUri;
+
+    /** The token manager of an {@code oauth2} adapter (#260), or {@code null}. */
+    private final OAuth2TokenManager tokens;
     public HttpClientAdapter(Capability capability, HttpClientSpec spec) {
         this(capability, spec, Map.of());
     }
@@ -79,10 +81,9 @@ public class HttpClientAdapter extends ClientAdapter {
      * Tunnel-aware constructor used by {@link Capability} bootstrap.
      *
      * <p>When {@code spec.getTunnel()} is non-null AND {@code tunnels} contains an entry for
-     * the tunnel's type, the underlying Restlet {@link Client} is created with a custom
-     * {@link TunnelAwareHttpClientHelper} that installs a Jetty request listener routing
-     * matching hosts through the tunnel. Otherwise it uses {@link IkanosHttpClientHelper} on the
-     * direct internet path, as the 2-arg constructor does.
+     * the tunnel's type, a {@link TunnelClientTransport} is set on the client's context, so
+     * Restlet's Netty connector routes the {@code baseUri} host through the tunnel. Other hosts
+     * go over TCP, as with the 2-arg constructor.
      *
      * @param capability the owning capability
      * @param spec the consumed-HTTP spec
@@ -95,20 +96,19 @@ public class HttpClientAdapter extends ClientAdapter {
         this.baseUri = resolveBaseUri(spec.getNamespace(), spec.getBaseUri(),
                 capability != null ? capability.getBindings() : null);
         Tunnel tunnel = selectTunnel(spec, tunnels);
-        if (tunnel == null) {
-            IkanosHttpClientHelper.ensureRegistered();
-            this.httpClient = new Client(
-                    new Context(), List.of(HTTP, HTTPS), HTTP_CLIENT_HELPER_CLASS_NAME);
-        } else {
+        IkanosHttpClientHelper.ensureRegistered();
+        Context restletContext = ConsumedAuthentication.clientContext(spec.getAuthentication());
+        if (tunnel != null) {
             TunnelRouteTable routes = new TunnelRouteTable();
             routes.register(extractHost(this.baseUri), tunnel);
-            Context restletContext = new Context();
-            restletContext.getAttributes().put(TunnelRouteTable.CONTEXT_ATTRIBUTE, routes);
-            IkanosHttpClientHelper.ensureRegistered(TunnelAwareHttpClientHelper.class,
-                    TunnelAwareHttpClientHelper::new);
-            this.httpClient = new Client(
-                    restletContext, List.of(HTTP, HTTPS), TUNNEL_AWARE_HELPER_CLASS_NAME);
+            TunnelClientTransport.install(restletContext, routes);
         }
+        this.httpClient = new Client(restletContext, List.of(HTTP, HTTPS),
+                HTTP_CLIENT_HELPER_CLASS_NAME);
+        this.tokens = spec.getAuthentication() instanceof ConsumedOAuth2AuthenticationSpec oauth2
+                ? new OAuth2TokenManager(spec.getNamespace(), oauth2,
+                        capability != null ? capability.getBindings() : null, null, httpClient)
+                : null;
     }
 
     /**
@@ -218,27 +218,65 @@ public class HttpClientAdapter extends ClientAdapter {
         if (clientOp == null) {
             return null;
         }
+        // A null map acts as an empty one, so that declared values (a path default, a value a
+        // later template uses) are kept for the URI and the body (#978)
+        if (parameters == null) {
+            parameters = new HashMap<>();
+        }
 
-        String clientResUri = getBaseUri()
-                + clientOp.getParentResource().getPath();
-        rejectUnresolved("URI", clientResUri, parameters);
+        // The operator's environment values replace any caller value of the same name before the
+        // URI is resolved, not after (GHSA-23xc-9c84-r6qv)
+        Resolver.applyEnvironmentParameters(getHttpClientSpec().getInputParameters(), parameters);
+        Resolver.applyEnvironmentParameters(clientOp.getParentResource().getInputParameters(),
+                parameters);
+        Resolver.applyEnvironmentParameters(clientOp.getInputParameters(), parameters);
 
-        // Resolve Mustache templates
-        clientResUri = Resolver.resolveMustacheTemplate(clientResUri, parameters);
-
-        Request clientRequest = new Request();
-        clientRequest.setMethod(Method.valueOf(clientOp.getMethod()));
-        clientRequest.setResourceRef(new Reference(clientResUri));
-
-        // Apply client-level, resource-level and operation-level input parameters
-        // NOTE: setResourceRef must be called first so that query params
-        // (in: query) are appended to the correct base URI, not to null.
         List<InputParameterSpec> declared = declaredInputParameters(
                 getHttpClientSpec().getInputParameters(),
                 clientOp.getParentResource().getInputParameters(),
                 clientOp.getInputParameters());
+
         Set<InputParameterSpec> replaced = replacedInputParameters(declared);
-        Resolver.resolveInputParametersToRequest(clientRequest, declared, parameters, replaced);
+        // The caller root alone is no input: the URI is still checked (#998)
+        boolean noCallParameters = Resolver.hasNoInputs(parameters);
+        // The URI sees the call parameters and the in: path values only, so a query or header
+        // parameter of the same name never changes the path (#978)
+        Map<String, Object> uriParameters = new HashMap<>(parameters);
+        Map<String, Object> pathValues = new HashMap<>();
+
+        // The method is known before the parameters are resolved: a precondition of a write that
+        // has no value fails the call (#1001)
+        Request clientRequest = new Request();
+        clientRequest.setMethod(Method.valueOf(clientOp.getMethod()));
+
+        // Resolve every declared parameter once, in declaration order, before the URI is
+        // rendered: a path variable needs no declaration and takes the call parameter of the same
+        // name, but an in: path entry with a value sets it, and that value can use any earlier
+        // parameter (#978). Query and header parameters are sent once the URI exists.
+        List<Resolver.ResolvedInputParameter> resolved = Resolver.resolveInputParameterValues(
+                clientRequest, declared, parameters, replaced, pathValues);
+        uriParameters.putAll(pathValues);
+
+        String clientResUri = getBaseUri()
+                + clientOp.getParentResource().getPath();
+        if (noCallParameters) {
+            rejectMissing("URI", clientResUri, uriParameters);
+        }
+
+        // Resolve Mustache templates. Each substituted value is marked, then percent-encoded by
+        // position, so a caller value stays one path segment or one query value
+        // (GHSA-rvg4-2rxw-mc64).
+        clientResUri = Resolver.resolveMustacheTemplate(clientResUri, uriParameters,
+                PathSegmentEncoder::mark);
+
+        clientResUri = PathSegmentEncoder.encodeMarkedValues(clientResUri);
+
+        clientRequest.setResourceRef(new Reference(clientResUri));
+
+        // Send the client-level, resource-level and operation-level header and query parameters
+        // NOTE: setResourceRef must be called first so that query params
+        // (in: query) are appended to the correct base URI, not to null.
+        Resolver.applyInputParametersToRequest(clientRequest, resolved);
 
         List<?> multipartData = multipartData(clientOp.getBody());
         if (multipartData != null) {
@@ -248,32 +286,44 @@ public class HttpClientAdapter extends ClientAdapter {
         } else if (clientOp.getBody() != null) {
             String resolvedBody;
             MediaType bodyMediaType = MediaType.APPLICATION_JSON;
+            boolean renderedAsJson = true;
 
             Object bodySpec = clientOp.getBody();
             if (bodySpec instanceof String) {
-                // Legacy: plain Mustache template string
+                // Legacy: plain Mustache template string, sent as application/json, so caller
+                // values are JSON-encoded and cannot change the document's structure.
                 rejectUnresolved("body", (String) bodySpec, parameters);
-                resolvedBody = Resolver.resolveMustacheTemplate((String) bodySpec, parameters);
+                resolvedBody = Resolver.resolveJsonTemplate((String) bodySpec, parameters);
             } else {
                 // Structured {type, data} RequestBody object
                 @SuppressWarnings("unchecked")
                 Map<String, Object> bodyMap = (Map<String, Object>) bodySpec;
                 String bodyType = String.valueOf(bodyMap.getOrDefault("type", "json"));
+                boolean jsonBody = "json".equalsIgnoreCase(bodyType);
                 Object data = bodyMap.get("data");
                 if ("formUrlEncoded".equalsIgnoreCase(bodyType) && data instanceof Map) {
+                    renderedAsJson = false;
                     resolvedBody = FormUrlEncodedBody.encode((Map<?, ?>) data, parameters);
                 } else if (data instanceof String) {
+                    renderedAsJson = jsonBody;
                     // String data (text/xml/sparql, pre-encoded form, or a JSON template) is sent
                     // as-is after Mustache resolution, never JSON-quoted. A pre-encoded form only
-                    // encodes the substituted values (see FormUrlEncodedBody#resolve).
+                    // encodes the substituted values (see FormUrlEncodedBody#resolve), and a JSON
+                    // template JSON-encodes them (see Resolver#resolveJsonTemplate).
                     rejectUnresolved("body", (String) data, parameters);
-                    resolvedBody = "formUrlEncoded".equalsIgnoreCase(bodyType)
-                            ? FormUrlEncodedBody.resolve((String) data, parameters)
-                            : Resolver.resolveMustacheTemplate((String) data, parameters);
+                    if ("formUrlEncoded".equalsIgnoreCase(bodyType)) {
+                        resolvedBody = FormUrlEncodedBody.resolve((String) data, parameters);
+                    } else if (jsonBody) {
+                        resolvedBody = Resolver.resolveJsonTemplate((String) data, parameters);
+                    } else {
+                        resolvedBody = Resolver.resolveMustacheTemplate((String) data, parameters);
+                    }
                 } else {
-                    String dataStr;
+                    // Structured data (a YAML object or array): build the JSON tree directly, so
+                    // an absent placeholder member is left out and values keep their JSON type.
                     try {
-                        dataStr = JSON.writeValueAsString(data);
+                        resolvedBody = JSON.writeValueAsString(
+                                Resolver.resolveJsonData(data, parameters));
                     } catch (JacksonException e) {
                         throw new IllegalArgumentException(
                                 "Invalid structured body data for operation: "
@@ -281,8 +331,6 @@ public class HttpClientAdapter extends ClientAdapter {
                                         + operationName,
                                 e);
                     }
-                    rejectUnresolved("body", dataStr, parameters);
-                    resolvedBody = Resolver.resolveMustacheTemplate(dataStr, parameters);
                 }
                 if ("formUrlEncoded".equalsIgnoreCase(bodyType)) {
                     bodyMediaType = MediaType.APPLICATION_WWW_FORM;
@@ -293,13 +341,39 @@ public class HttpClientAdapter extends ClientAdapter {
                 }
             }
 
+            if (renderedAsJson) {
+                requireValidJson(resolvedBody, operationName);
+            }
+
             clientRequest.setEntity(resolvedBody, bodyMediaType);
         }
 
-        // Set authentication and headers
+        // A Content-Type input was resolved before the body existed (#1001). A multipartForm or
+        // formUrlEncoded body keeps the media type of the encoding the engine produced, so the
+        // multipart boundary is never lost. An operation-level input that does not describe that
+        // encoding is refused, at load when static (ConsumedHeaderValidator); one inherited from
+        // the adapter or the resource still describes the bodies of other operations
+        if (!encodesBody(clientOp.getBody())) {
+            StandardRequestHeaders.applyContentType(clientRequest);
+        } else {
+            // Also kept when a later step, such as an apikey header, sets a Content-Type
+            clientRequest.getAttributes().put(StandardRequestHeaders.ENCODED_BODY, Boolean.TRUE);
+        }
+        if (encodesBody(clientOp.getBody())
+                && declaresContentType(clientOp.getInputParameters())
+                && clientRequest.getAttributes().get(
+                        StandardRequestHeaders.PENDING_CONTENT_TYPE) instanceof ContentType input
+                && !describesEncodedBody(clientOp.getBody(), input.getMediaType())) {
+            throw new IllegalArgumentException("The Content-Type input of operation '"
+                    + operationName + "' does not describe its "
+                    + ((Map<?, ?>) clientOp.getBody()).get("type") + " body");
+        }
+
+        // Set authentication. Header parameters, the adapter's included, were already set with
+        // their resolved values above: setting them again from their raw value sent a template
+        // as text and ignored wireName (#1070).
         setChallengeResponse(null, clientRequest, clientRequest.getResourceRef().toString(),
                 parameters);
-        setHeaders(clientRequest, replaced);
         return new HttpInvocation(this, clientOp, clientRequest);
     }
 
@@ -348,14 +422,74 @@ public class HttpClientAdapter extends ClientAdapter {
      */
     static void rejectUnresolved(String where, String template,
             Map<String, Object> parameters) {
-        if (parameters != null && !parameters.isEmpty()) {
+        // The caller root alone is no input: the template is still checked (#998)
+        if (!Resolver.hasNoInputs(parameters)) {
             return;
         }
+        rejectMissing(where, template, parameters);
+    }
+
+    /**
+     * Rejects a template that uses a variable absent from {@code parameters}. The URI is checked
+     * this way when the call had no parameters at all, after the declared values are resolved:
+     * a declared value can fill a path variable, and a constant header must not hide a missing
+     * one (#858, #978).
+     */
+    static void rejectMissing(String where, String template, Map<String, Object> parameters) {
         List<String> missing = Resolver.missingVariables(template, parameters);
         if (!missing.isEmpty()) {
             throw new IllegalArgumentException(
                     "Unresolved template parameters in " + where + ": " + missing);
         }
+    }
+
+    /**
+     * @return {@code true} when {@code bodySpec} is a {@code multipartForm} or
+     *         {@code formUrlEncoded} body, whose media type describes the encoding the engine
+     *         produces (with the multipart boundary), so no {@code Content-Type} input can
+     *         replace it
+     */
+    static boolean encodesBody(Object bodySpec) {
+        if (!(bodySpec instanceof Map<?, ?> bodyMap)) {
+            return false;
+        }
+        String type = String.valueOf(bodyMap.get("type"));
+        return "multipartForm".equalsIgnoreCase(type) || "formUrlEncoded".equalsIgnoreCase(type);
+    }
+
+    /**
+     * @return {@code true} when {@code mediaType} describes the encoding of the
+     *         {@code multipartForm} ({@code multipart/*}) or {@code formUrlEncoded}
+     *         ({@code application/x-www-form-urlencoded}) body {@code bodySpec}
+     */
+    static boolean describesEncodedBody(Object bodySpec, MediaType mediaType) {
+        if (!(bodySpec instanceof Map<?, ?> bodyMap) || mediaType == null) {
+            return false;
+        }
+        String type = String.valueOf(bodyMap.get("type"));
+        if ("multipartForm".equalsIgnoreCase(type)) {
+            return "multipart".equalsIgnoreCase(mediaType.getMainType());
+        }
+        return "formUrlEncoded".equalsIgnoreCase(type)
+                && mediaType.equals(MediaType.APPLICATION_WWW_FORM, true);
+    }
+
+    /**
+     * @return {@code true} when {@code parameters} declare a {@code Content-Type} header input
+     */
+    static boolean declaresContentType(List<InputParameterSpec> parameters) {
+        if (parameters == null) {
+            return false;
+        }
+        for (InputParameterSpec parameter : parameters) {
+            String name = parameter.getWireName() != null && !parameter.getWireName().isBlank()
+                    ? parameter.getWireName() : parameter.getName();
+            if ("header".equalsIgnoreCase(parameter.getIn())
+                    && "Content-Type".equalsIgnoreCase(name)) {
+                return true;
+            }
+        }
+        return false;
     }
 
     /**
@@ -377,22 +511,45 @@ public class HttpClientAdapter extends ClientAdapter {
     }
 
     /**
-     * Set any default headers from the input parameters on the client request
+     * Fail closed when a rendered JSON body is not a single valid JSON document, for example when
+     * an unquoted placeholder received a value that breaks the syntax. A blank body (a template
+     * that rendered to nothing) is left alone, as before. The body itself is not echoed, since it
+     * may carry caller data or credentials.
+     *
+     * <p>A body where two members of the same object have the same key is rejected too: a
+     * placeholder in a member name ({@code "{{field}}":"{{value}}"}) could otherwise repeat a
+     * member the template already sets, and most upstreams keep the last one
+     * (GHSA-6359-rp48-m9j6).</p>
      */
-    public void setHeaders(Request request) {
-        setHeaders(request, Set.of());
+    private void requireValidJson(String body, String operationName) {
+        if (body.isBlank()) {
+            return;
+        }
+        String operation = getHttpClientSpec().getNamespace() + "." + operationName;
+        if (!parsesAsJson(body, false)) {
+            throw new IllegalArgumentException("Rendered JSON body is not valid JSON for operation: "
+                    + operation
+                    + ". Check that string placeholders are quoted in the body template.");
+        }
+        if (!parsesAsJson(body, true)) {
+            throw new IllegalArgumentException(
+                    "Two members of the rendered JSON body have the same key for operation: "
+                            + operation
+                            + ". A placeholder in a member name must not repeat another member.");
+        }
     }
 
-    /**
-     * Same, but skips the adapter headers that a narrower parameter replaces, so that the
-     * narrower value is the one sent (#909).
-     */
-    void setHeaders(Request request, Set<InputParameterSpec> replaced) {
-        for (InputParameterSpec param : getHttpClientSpec().getInputParameters()) {
-            if ("header".equalsIgnoreCase(param.getIn()) && param.getValue() != null
-                    && !replaced.contains(param)) {
-                request.getHeaders().set(param.getName(), param.getValue());
-            }
+    static boolean parsesAsJson(String body, boolean rejectDuplicateKeys) {
+        ObjectReader reader = JSON.readerFor(JsonNode.class)
+                .with(DeserializationFeature.FAIL_ON_TRAILING_TOKENS);
+        if (rejectDuplicateKeys) {
+            reader = reader.with(StreamReadFeature.STRICT_DUPLICATE_DETECTION);
+        }
+        try {
+            JsonNode parsed = reader.readValue(body);
+            return parsed != null && !parsed.isMissingNode();
+        } catch (JacksonException e) {
+            return false;
         }
     }
 
@@ -401,13 +558,18 @@ public class HttpClientAdapter extends ClientAdapter {
      */
     public void setChallengeResponse(Request serverRequest, Request clientRequest, String targetRef,
             Map<String, Object> parameters) {
-        ConsumedAuthentication.apply(getHttpClientSpec().getAuthentication(), serverRequest,
-                clientRequest, targetRef, ConsumedAuthentication.withBindings(parameters,
+        ConsumedAuthentication.apply(getHttpClientSpec().getAuthentication(), tokens,
+                serverRequest, clientRequest, targetRef, ConsumedAuthentication.withBindings(parameters,
                         getCapability() != null ? getCapability().getBindings() : null));
     }
 
     public Client getHttpClient() {
         return httpClient;
+    }
+
+    /** @return the token manager of an {@code oauth2} adapter, or {@code null} */
+    public OAuth2TokenManager getTokenManager() {
+        return tokens;
     }
 
     /**

@@ -14,8 +14,12 @@
 package io.ikanos.engine.consumes;
 
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import io.ikanos.engine.consumes.http.HttpClientAdapter;
+import io.ikanos.engine.exposes.rest.ForwardResponseHeaders;
+import io.ikanos.engine.util.QualifiedName;
+import io.ikanos.spec.consumes.http.AwsSigV4AuthenticationSpec;
 import io.ikanos.spec.CapabilitySpec;
 import io.ikanos.spec.aggregates.AggregateFlowSpec;
 import io.ikanos.spec.aggregates.AggregateSpec;
@@ -41,9 +45,19 @@ import io.ikanos.spec.util.OperationStepSpec;
  *       not checked here: exposers fall back to mock responses in that case.</li>
  *   <li>A REST {@code forward.targetNamespace} must name a consumed adapter of {@code type: http},
  *       the only protocol forward mode supports.</li>
+ *   <li>When that adapter signs with {@code awsSigV4}, {@code forward.trustedHeaders} must not
+ *       list an {@code x-amz-*} header. AWS reads several of them as part of the operation
+ *       ({@code x-amz-copy-source}, {@code x-amz-acl}, {@code x-amz-grant-*},
+ *       {@code x-amz-website-redirect-location}...), and a trusted one is signed with the
+ *       capability's key, so a caller could reach objects outside the forwarded prefix (#954).
+ *       It also keeps the engine's own {@code X-Amz-Date}, {@code X-Amz-Security-Token} and
+ *       {@code X-Amz-Content-Sha256} from being set by a caller.</li>
  * </ul>
  */
 public final class ConsumedReferenceValidator {
+
+    /** The prefix, in lower case, of the AWS headers a forward to an awsSigV4 adapter refuses. */
+    private static final String AMZ_HEADER_PREFIX = "x-amz-";
 
     private ConsumedReferenceValidator() {
     }
@@ -139,6 +153,21 @@ public final class ConsumedReferenceValidator {
                     + where + " is a consumed adapter of type '" + adapter.getSpec().getType()
                     + "'. Forward mode needs a consumed adapter of type 'http'.");
         }
+        HttpClientAdapter http = (HttpClientAdapter) adapter;
+        if (http.getHttpClientSpec().getAuthentication() instanceof AwsSigV4AuthenticationSpec
+                && forward.getTrustedHeaders() != null) {
+            for (String header : forward.getTrustedHeaders()) {
+                if (header != null
+                        && header.trim().toLowerCase(Locale.ROOT).startsWith(AMZ_HEADER_PREFIX)) {
+                    throw new IllegalArgumentException("Trusted header '" + header + "' of "
+                            + where + " can't be forwarded to '" + target + "', which signs "
+                            + "with awsSigV4: an x-amz-* header is part of the signed AWS "
+                            + "operation, so a caller could reach objects outside the "
+                            + "forwarded prefix. Remove it from trustedHeaders.");
+                }
+            }
+        }
+        ForwardResponseHeaders.validate(forward.getTrustedResponseHeaders(), where);
     }
 
     private static void checkSteps(Map<String, OperationStepSpec> steps, String where,
@@ -161,20 +190,20 @@ public final class ConsumedReferenceValidator {
         }
     }
 
-    /** Same parsing as the executor: exactly {@code namespace.operation}, else not checked. */
+    /**
+     * Same parsing as the executor ({@link QualifiedName}): split on the first dot, so a tool
+     * name with dots ({@code fs.files.read}) is checked too (#827).
+     */
     private static void checkReference(String reference, String where,
             List<ClientAdapter> clientAdapters) {
-        if (reference == null) {
+        QualifiedName target = QualifiedName.parse(reference);
+        if (target == null) {
             return;
         }
-        String[] tokens = reference.split("\\.");
-        if (tokens.length != 2) {
-            return;
-        }
-        ClientAdapter adapter = adapterFor(tokens[0], clientAdapters);
-        if (adapter != null && !adapter.declaresOperation(tokens[1])) {
-            throw new IllegalArgumentException("Consumed namespace '" + tokens[0]
-                    + "' has no operation '" + tokens[1] + "' (called from " + where + ")");
+        ClientAdapter adapter = adapterFor(target.namespace(), clientAdapters);
+        if (adapter != null && !adapter.declaresOperation(target.name())) {
+            throw new IllegalArgumentException("Consumed namespace '" + target.namespace()
+                    + "' has no operation '" + target.name() + "' (called from " + where + ")");
         }
     }
 

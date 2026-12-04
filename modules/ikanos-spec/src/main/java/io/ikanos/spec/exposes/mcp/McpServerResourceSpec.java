@@ -13,13 +13,13 @@
  */
 package io.ikanos.spec.exposes.mcp;
 
-import java.util.Collections;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.atomic.AtomicReference;
 
+import com.fasterxml.jackson.annotation.JsonIgnore;
 import com.fasterxml.jackson.annotation.JsonInclude;
 import tools.jackson.databind.annotation.JsonDeserialize;
 
@@ -27,6 +27,7 @@ import io.ikanos.spec.OutputParameterSpec;
 import io.ikanos.spec.exposes.ServerCallSpec;
 import io.ikanos.spec.util.OperationStepMapDeserializer;
 import io.ikanos.spec.util.OperationStepSpec;
+import io.ikanos.spec.util.StepOrder;
 
 /**
  * MCP Resource Specification Element.
@@ -40,7 +41,7 @@ import io.ikanos.spec.util.OperationStepSpec;
 public class McpServerResourceSpec {
 
     private final AtomicReference<String> name = new AtomicReference<>();
-    private final AtomicReference<String> display = new AtomicReference<>();
+    private final AtomicReference<String> title = new AtomicReference<>();
     private final AtomicReference<String> uri = new AtomicReference<>();
     private final AtomicReference<String> description = new AtomicReference<>();
     private final AtomicReference<String> mimeType = new AtomicReference<>();
@@ -48,11 +49,13 @@ public class McpServerResourceSpec {
     private final AtomicReference<Map<String, Object>> with = new AtomicReference<>();
     private final AtomicReference<String> location = new AtomicReference<>();
     private final AtomicReference<McpResourceUiSpec> ui = new AtomicReference<>();
+    private final AtomicReference<Integer> ttlMs = new AtomicReference<>();
+    private final AtomicReference<String> cacheScope = new AtomicReference<>();
+    private final AtomicReference<Boolean> ttlFromUpstream = new AtomicReference<>();
 
     @JsonInclude(JsonInclude.Include.NON_EMPTY)
     @JsonDeserialize(using = OperationStepMapDeserializer.class)
-    private final Map<String, OperationStepSpec> steps =
-            Collections.synchronizedMap(new LinkedHashMap<>());
+    private final Map<String, OperationStepSpec> steps = StepOrder.newSteps();
 
     @JsonInclude(JsonInclude.Include.NON_EMPTY)
     private final CopyOnWriteArrayList<OutputParameterSpec> outputParameters = new CopyOnWriteArrayList<>();
@@ -63,8 +66,8 @@ public class McpServerResourceSpec {
     public void setName(String name) { this.name.set(name); }
 
     @JsonInclude(JsonInclude.Include.NON_NULL)
-    public String getDisplay() { return display.get(); }
-    public void setDisplay(String display) { this.display.set(display); }
+    public String getTitle() { return title.get(); }
+    public void setTitle(String title) { this.title.set(title); }
 
     public String getUri() { return uri.get(); }
     public void setUri(String uri) { this.uri.set(uri); }
@@ -87,6 +90,7 @@ public class McpServerResourceSpec {
     public Map<String, OperationStepSpec> getSteps() { return steps; }
     public void setSteps(Map<String, OperationStepSpec> steps) {
         if (steps == null) return;
+        StepOrder.requireOrdered(steps);
         synchronized (this.steps) { this.steps.clear(); this.steps.putAll(steps); }
     }
 
@@ -108,8 +112,30 @@ public class McpServerResourceSpec {
     public McpResourceUiSpec getUi() { return ui.get(); }
     public void setUi(McpResourceUiSpec ui) { this.ui.set(ui); }
 
+    /** Freshness hint for reads of this resource, or {@code null} to use the adapter's. */
+    @JsonInclude(JsonInclude.Include.NON_NULL)
+    public Integer getTtlMs() { return ttlMs.get(); }
+    public void setTtlMs(Integer ttlMs) { this.ttlMs.set(ttlMs); }
+
+    /** Cache scope for reads of this resource, or {@code null} to use the adapter's. */
+    @JsonInclude(JsonInclude.Include.NON_NULL)
+    public String getCacheScope() { return cacheScope.get(); }
+    public void setCacheScope(String cacheScope) { this.cacheScope.set(cacheScope); }
+
+    /** Whether reads take their TTL from the upstream's caching headers, or {@code null}. */
+    @JsonInclude(JsonInclude.Include.NON_NULL)
+    public Boolean getTtlFromUpstream() { return ttlFromUpstream.get(); }
+    public void setTtlFromUpstream(Boolean ttlFromUpstream) {
+        this.ttlFromUpstream.set(ttlFromUpstream);
+    }
+
+    /** @return whether reads take their TTL from the upstream's caching headers */
+    public boolean isTtlFromUpstream() { return Boolean.TRUE.equals(ttlFromUpstream.get()); }
+
+    @JsonIgnore
     public boolean isStatic() { return location.get() != null; }
 
+    @JsonIgnore
     public boolean isTemplate() {
         String value = uri.get();
         return value != null && value.contains("{") && value.contains("}");

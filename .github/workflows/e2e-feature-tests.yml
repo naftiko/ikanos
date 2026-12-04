@@ -17,7 +17,6 @@ on:
 
 permissions:
   contents: read
-  packages: read
 
 jobs:
   feature-tests:
@@ -28,6 +27,35 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
 
+      # ── Extension directory ──────────────────────────────────────────────────
+      # Every jar in /app/lib must join the class path, so that an operator can
+      # add a JDBC driver without rebuilding Ikanos (#1050). An entrypoint back on
+      # -jar, in shell form or with a moved jar would drop it silently. The check
+      # runs on this commit's image, built here unless an earlier step built it.
+      - name: Check that a jar in /app/lib joins the class path
+        run: |
+          IMAGE="ikanos-e2e:${GITHUB_SHA}"
+          docker image inspect "$IMAGE" > /dev/null 2>&1 \
+            || docker build -f deployment/Dockerfile -t "$IMAGE" .
+
+          LIB_DIR="$(mktemp -d)"
+          python3 -c 'import sys, zipfile; zipfile.ZipFile(sys.argv[1], "w").writestr("META-INF/MANIFEST.MF", "Manifest-Version: 1.0\n")' \
+            "${LIB_DIR}/ikanos-e2e-extension.jar"
+
+          # -XshowSettings:properties prints java.class.path one entry per line:
+          # keep the property line and its indented continuation lines.
+          OUTPUT="$(docker run --rm \
+            -v "${LIB_DIR}:/app/lib:ro" \
+            -e JDK_JAVA_OPTIONS=-XshowSettings:properties \
+            "$IMAGE" --version 2>&1)" || { echo "$OUTPUT"; exit 1; }
+          CLASS_PATH="$(echo "$OUTPUT" | awk '
+            /^ *java\.class\.path = / { found = 1; print; next }
+            found && / = / { found = 0 }
+            found { print }')"
+          echo "$CLASS_PATH"
+          echo "$CLASS_PATH" | grep -q '/app/lib/ikanos-e2e-extension\.jar' \
+            || { echo "::error::The jar mounted in /app/lib is not on java.class.path"; echo "$OUTPUT"; exit 1; }
+
       # ── Tooling ──────────────────────────────────────────────────────────────
       # jq is pre-installed on ubuntu-latest; no extra tooling needed.
       # run.sh scripts use only bash, curl, jq, and docker.
@@ -37,7 +65,7 @@ jobs:
         run: |
           docker compose \
             -f .github/e2e/resources/docker-compose.yml \
-            up -d microcks keycloak
+            up -d microcks keycloak authgw
         env:
           COMPOSE_PROJECT_NAME: ikanos-e2e
 
@@ -63,6 +91,21 @@ jobs:
             [ "$i" -eq 36 ] && { docker compose -f .github/e2e/resources/docker-compose.yml logs keycloak; exit 1; }
           done
 
+      # authgw fronts Microcks with one authenticated vhost per consumed auth
+      # type. /authgw-health is the only unauthenticated path on each vhost.
+      - name: Wait for authgw
+        run: |
+          echo "Waiting for authgw..."
+          for i in $(seq 1 24); do
+            if curl -sf http://localhost:8090/authgw-health > /dev/null \
+            && curl -sf http://localhost:8091/authgw-health > /dev/null \
+            && curl -sf http://localhost:8093/authgw-health > /dev/null; then
+              echo "authgw is up (8090 basic, 8091 apikey, 8093 raw-authorization)"; break
+            fi
+            echo "  attempt $i/24 – retrying in 5s..."; sleep 5
+            [ "$i" -eq 24 ] && { docker compose -f .github/e2e/resources/docker-compose.yml logs authgw; exit 1; }
+          done
+
       - name: Import OpenAPI specs into Microcks
         run: |
           for file in modules/ikanos-engine/src/test/resources/openapi/*.yaml; do
@@ -71,16 +114,36 @@ jobs:
               -F "file=@$file" || { echo "Failed to import $file"; exit 1; }
           done
 
-      # ── Pull Ikanos image ─────────────────────────────────────────────────────
-      - name: Log in to GHCR
-        uses: docker/login-action@v3
-        with:
-          registry: ghcr.io
-          username: ${{ github.actor }}
-          password: ${{ secrets.GITHUB_TOKEN }}
+      # ── Build Ikanos image ────────────────────────────────────────────────────
+      # The engine is built from the checked-out commit, never pulled from a
+      # release: the features below are this commit's capabilities, so they must
+      # run on this commit's engine. With the released :latest image, a breaking
+      # spec change could not be right on both sides (#1030).
+      - name: Build Ikanos image from this commit
+        run: docker build -f deployment/Dockerfile -t "ikanos-e2e:${GITHUB_SHA}" .
 
-      - name: Pull Ikanos image
-        run: docker pull ghcr.io/naftiko/ikanos:latest
+      # ── Optional modules ──────────────────────────────────────────────────────
+      # The ikanos-client-* adapters are not in the image: an operator adds their
+      # -all jar to /app/lib. Build the gRPC one from this commit, in the same
+      # Maven image as the Dockerfile, for the features that consume gRPC. The
+      # image is read from the Dockerfile's build stage, so a JDK move there
+      # moves this build too.
+      - name: Build the ikanos-client-grpc module from this commit
+        run: |
+          BUILD_IMAGE=$(sed -n 's/^FROM \(maven:[^ ]*\) AS build$/\1/p' deployment/Dockerfile)
+          if [ -z "$BUILD_IMAGE" ]; then
+            echo "No 'FROM maven:<tag> AS build' line in deployment/Dockerfile." >&2
+            exit 1
+          fi
+          echo "Building with ${BUILD_IMAGE}"
+          docker run --rm \
+            -v "${GITHUB_WORKSPACE}:/src" -w /src \
+            "${BUILD_IMAGE}" \
+            mvn -B -q -pl modules/ikanos-client-grpc -am package \
+              -DskipTests -Djacoco.skip=true -Dmaven.javadoc.skip=true -Dmaven.source.skip=true
+          mkdir -p "${RUNNER_TEMP}/ikanos-lib"
+          cp modules/ikanos-client-grpc/target/ikanos-client-grpc-*-all.jar "${RUNNER_TEMP}/ikanos-lib/"
+          ls -l "${RUNNER_TEMP}/ikanos-lib"
 
       # ── Main loop ─────────────────────────────────────────────────────────────
       # Each feature lives in its own subdirectory under features/.
@@ -90,8 +153,9 @@ jobs:
       # The workflow starts ikanos, calls run.sh, then stops ikanos.
       - name: Run E2E tests for each feature
         env:
-          IKANOS_IMAGE: ghcr.io/naftiko/ikanos:latest
+          IKANOS_IMAGE: ikanos-e2e:${{ github.sha }}
           IKANOS_CONTAINER: ikanos-e2e-run
+          IKANOS_LIB_DIR: ${{ runner.temp }}/ikanos-lib
           SECRETS_DIR: ${{ github.workspace }}/.github/e2e/resources/shared
           KC_CLIENT_SECRET: ${{ secrets.KC_E2E_CLIENT_SECRET || 'test-secret' }}
           MCP_SERVER_TOKEN: ${{ secrets.MCP_SERVER_TOKEN || 'sk-mcp-YYYYYYYYYYYY' }}

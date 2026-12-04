@@ -1,6 +1,6 @@
-ikanos: 1.0.0-beta9
+ikanos: 1.0.0-beta11
 info:
-  display: Aggregate Basic Test
+  title: Aggregate Basic Test
   description: Test capability for aggregate function ref resolution
   tags:
   - Test
@@ -9,7 +9,7 @@ info:
   modified: '2026-04-03'
 capability:
   aggregates:
-  - display: Forecast
+  - title: Forecast
     namespace: forecast
     flows:
       get-forecast:
@@ -20,6 +20,7 @@ capability:
         inputParameters:
           location:
             type: string
+            required: true
             description: City or coordinates
         call: weather-api.get-forecast
         with:
@@ -35,7 +36,7 @@ capability:
     description: MCP server using aggregate ref.
     tools:
       get-forecast:
-        description: Get the weather forecast.
+        description: Get the weather forecast for a location.
         ref: forecast.get-forecast
       get-forecast-inherited:
         ref: forecast.get-forecast

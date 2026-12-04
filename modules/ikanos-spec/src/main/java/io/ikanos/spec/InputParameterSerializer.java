@@ -74,6 +74,14 @@ public class InputParameterSerializer extends ValueSerializer<InputParameterSpec
             node.put("wireName", spec.getWireName());
         }
 
+        if (spec.getSqlType() != null) {
+            node.put("sqlType", spec.getSqlType());
+        }
+
+        if (spec.getPosition() != null) {
+            node.put("position", spec.getPosition());
+        }
+
         if (spec.getStyle() != null) {
             node.put("style", spec.getStyle());
         }
@@ -88,6 +96,15 @@ public class InputParameterSerializer extends ValueSerializer<InputParameterSpec
 
         if (spec.getDescription() != null) {
             node.put("description", spec.getDescription());
+        }
+
+        if (spec.getSchema() != null) {
+            node.put("schema", spec.getSchema());
+        }
+
+        // Kept so that a copy (imports deep-copy through the serializers) is still rejected.
+        if (spec.getJsonSchemaRef() != null) {
+            node.put("$ref", spec.getJsonSchemaRef());
         }
 
         // Write numeric fields
@@ -204,6 +221,15 @@ public class InputParameterSerializer extends ValueSerializer<InputParameterSpec
             node.put("description", spec.getDescription());
         }
 
+        if (spec.getSchema() != null) {
+            node.put("schema", spec.getSchema());
+        }
+
+        // Kept so that a copy (imports deep-copy through the serializers) is still rejected.
+        if (spec.getJsonSchemaRef() != null) {
+            node.put("$ref", spec.getJsonSchemaRef());
+        }
+
         if (spec.getPrecision() != null) {
             node.put("precision", spec.getPrecision());
         }
@@ -276,19 +302,23 @@ public class InputParameterSerializer extends ValueSerializer<InputParameterSpec
     }
 
     /**
-     * Write the required-property list as {@code required}, as before. When the parameter itself is
-     * optional, write {@code required: false} and move the list to {@code requiredProperties}, since
-     * one key cannot hold both.
+     * Write the {@code required} flag whenever the parameter declares it, so that a parameter read
+     * back from this output keeps it (an import deep-copies its entry through YAML, and an
+     * undeclared flag reads back as the MCP default, {@code false}). Write the required-property
+     * list as {@code required} when no flag is declared (a nested schema), or as
+     * {@code requiredProperties} next to the flag, since one key cannot hold both.
      */
     private void writeRequired(InputParameterSpec spec, ObjectNode node) {
+        boolean declaredTrue = spec.isRequiredOrDefault(false);
+        boolean declaredFalse = !spec.isRequiredOrDefault(true);
+        boolean declared = declaredTrue || declaredFalse;
+        if (declared) {
+            node.put("required", declaredTrue);
+        }
         if (spec.getRequired().isEmpty()) {
             return;
         }
-        if (!spec.isRequired()) {
-            node.put("required", false);
-        }
-        ArrayNode requiredArray =
-                node.putArray(spec.isRequired() ? "required" : "requiredProperties");
+        ArrayNode requiredArray = node.putArray(declared ? "requiredProperties" : "required");
         for (String val : spec.getRequired()) {
             requiredArray.add(val);
         }
@@ -296,7 +326,7 @@ public class InputParameterSerializer extends ValueSerializer<InputParameterSpec
 
     /**
      * Write the MCP tool input schema hints ({@code format}, {@code minimum}, {@code maximum},
-     * {@code additionalProperties}).
+     * {@code additionalProperties}) and the input {@code default}, with its JSON type.
      */
     private void writeSchemaHints(InputParameterSpec spec, ObjectNode node) {
         if (spec.getFormat() != null) {
@@ -310,6 +340,9 @@ public class InputParameterSerializer extends ValueSerializer<InputParameterSpec
         }
         if (spec.getAdditionalProperties() != null) {
             node.put("additionalProperties", spec.getAdditionalProperties());
+        }
+        if (spec.getDefaultValue() != null) {
+            node.set("default", spec.getDefaultValue().deepCopy());
         }
     }
 

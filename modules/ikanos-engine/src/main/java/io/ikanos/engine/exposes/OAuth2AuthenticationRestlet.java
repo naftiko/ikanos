@@ -15,11 +15,8 @@ package io.ikanos.engine.exposes;
 
 import java.io.IOException;
 import java.text.ParseException;
-import java.util.Arrays;
 import java.util.Date;
-import java.util.HashSet;
 import java.util.List;
-import java.util.Set;
 import java.util.logging.Level;
 import org.restlet.Client;
 import org.restlet.Context;
@@ -70,6 +67,9 @@ public class OAuth2AuthenticationRestlet extends Restlet {
      * caller is (for example MCP {@code trust: verify}) without parsing the token again.
      */
     public static final String VALIDATED_CLAIMS_ATTRIBUTE = "io.ikanos.oauth2.validatedClaims";
+
+    /** Request attribute holding the validated access token itself, set with its claims. */
+    public static final String VALIDATED_TOKEN_ATTRIBUTE = "io.ikanos.oauth2.validatedToken";
 
     static final long JWKS_CACHE_TTL_MS = 5 * 60 * 1000L;
     static final long JWKS_MIN_REFRESH_MS = 30 * 1000L;
@@ -156,17 +156,20 @@ public class OAuth2AuthenticationRestlet extends Restlet {
         JWTClaimsSet claims = jwt.getJWTClaimsSet();
         String error = validateClaims(claims);
         if (error != null) {
-            if (error.startsWith("insufficient_scope:")) {
-                String requiredScope = error.substring("insufficient_scope:".length()).trim();
-                forbidden(response, requiredScope);
-            } else {
-                unauthorized(response, "invalid_token", error);
-            }
+            unauthorized(response, "invalid_token", error);
             return;
         }
 
         request.getAttributes().put(VALIDATED_CLAIMS_ATTRIBUTE, claims);
+        request.getAttributes().put(VALIDATED_TOKEN_ATTRIBUTE, token);
         next.handle(request, response);
+
+        // A resource, operation or tool refused the token for its 'authorization' (#999): answer with
+        // the insufficient_scope challenge, built here so each adapter keeps its own parameters.
+        if (response.getAttributes().get(AccessControl.DENIAL_ATTRIBUTE)
+                instanceof AccessControl.Denial denial) {
+            forbidden(response, denial);
+        }
     }
 
     String extractBearerToken(Request request) {
@@ -230,44 +233,34 @@ public class OAuth2AuthenticationRestlet extends Restlet {
                 spec.getAudience() != null ? spec.getAudience() : spec.getResource();
         if (expectedAudience != null) {
             List<String> audiences = claims.getAudience();
-            if (audiences == null || audiences.isEmpty()
-                    || !audiences.contains(expectedAudience)) {
+            if (audiences == null || audiences.stream()
+                    .noneMatch(audience -> sameResource(audience, expectedAudience))) {
                 return "Invalid audience";
             }
         }
 
-        if (spec.getScopes() != null && !spec.getScopes().isEmpty()) {
-            Object scopeClaim = claims.getClaim("scope");
-            if (scopeClaim == null) {
-                return "insufficient_scope: " + spec.getScopes().get(0);
-            }
-            Set<String> tokenScopes =
-                    new HashSet<>(Arrays.asList(scopeClaim.toString().split("\\s+")));
-            for (String required : spec.getScopes()) {
-                if (!tokenScopes.contains(required)) {
-                    return "insufficient_scope: " + required;
-                }
-            }
-        }
-
+        // The adapter's 'scopes' are only the ones it recognizes: they are not required here.
+        // Scopes and claims are required per adapter, resource, operation or tool with 'authorization',
+        // checked by AccessControl once the request reaches them (#999).
         return null;
     }
 
     protected void unauthorized(Response response, String error, String description) {
-        RejectedRequestBodies.discard(response.getRequest());
         response.setStatus(Status.CLIENT_ERROR_UNAUTHORIZED);
         addBearerChallenge(response,
                 buildBearerChallengeParams(error, description, null));
         response.setEntity("Unauthorized", MediaType.TEXT_PLAIN);
     }
 
-    protected void forbidden(Response response, String requiredScope) {
-        RejectedRequestBodies.discard(response.getRequest());
+    /**
+     * Answers {@code 403} with an {@code insufficient_scope} challenge (RFC 6750 §3.1) whose
+     * {@code scope} parameter lists the scopes the refused call requires, when it requires any.
+     */
+    protected void forbidden(Response response, AccessControl.Denial denial) {
         response.setStatus(Status.CLIENT_ERROR_FORBIDDEN);
-        String scopeValue = spec.getScopes() != null ? String.join(" ", spec.getScopes()) : null;
+        String scopeValue = denial.scopes().isEmpty() ? null : String.join(" ", denial.scopes());
         addBearerChallenge(response,
-                buildBearerChallengeParams("insufficient_scope",
-                        "Required scope '" + requiredScope + "' not present in token",
+                buildBearerChallengeParams("insufficient_scope", denial.description(),
                         scopeValue));
         response.setEntity("Forbidden", MediaType.TEXT_PLAIN);
     }
@@ -469,6 +462,38 @@ public class OAuth2AuthenticationRestlet extends Restlet {
 
     private static String stripTrailingSlash(String uri) {
         return uri.endsWith("/") ? uri.substring(0, uri.length() - 1) : uri;
+    }
+
+    /**
+     * Whether a token's audience names the expected resource. They match as written, or as the
+     * same resource identifier with an empty path, which RFC 3986 (6.2.3) makes equivalent to
+     * {@code /}: an authorization server may bind the token to {@code https://mcp.example.org/}
+     * when the capability declares {@code https://mcp.example.org}, as MCP enterprise-managed
+     * authorization's examples do. A non-empty path is compared as written, since
+     * {@code /mcp} and {@code /mcp/} may name different resources.
+     */
+    static boolean sameResource(String audience, String expected) {
+        if (audience == null || expected == null) {
+            return false;
+        }
+        return audience.equals(expected)
+                || withRootPath(audience).equals(withRootPath(expected));
+    }
+
+    /** The URI with {@code /} as its path when it has an authority and an empty path. */
+    private static String withRootPath(String uri) {
+        try {
+            java.net.URI parsed = new java.net.URI(uri);
+            if (parsed.getRawAuthority() != null && (parsed.getRawPath() == null
+                    || parsed.getRawPath().isEmpty())) {
+                return parsed.getScheme() + "://" + parsed.getRawAuthority() + "/"
+                        + (parsed.getRawQuery() != null ? "?" + parsed.getRawQuery() : "")
+                        + (parsed.getRawFragment() != null ? "#" + parsed.getRawFragment() : "");
+            }
+        } catch (java.net.URISyntaxException e) {
+            // Not a URI: compared as written.
+        }
+        return uri;
     }
 
 }

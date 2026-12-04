@@ -20,6 +20,7 @@ import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import java.util.HashMap;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import org.junit.jupiter.api.Test;
@@ -231,6 +232,263 @@ public class ResolverTest {
       }
 
       @Test
+      public void resolveJsonTemplateShouldDropAbsentSectionWhenParameterMapIsEmpty() {
+        assertEquals("{\"a\":1}",
+            Resolver.resolveJsonTemplate("{\"a\":1{{#x}},\"x\":\"{{x}}\"{{/x}}}", Map.of()),
+            "#847: JSON bodies must render sections even with no parameters");
+      }
+
+      @Test
+      public void resolveJsonTemplateShouldKeepMissingVariableWhenParametersAreNull() {
+        assertEquals("{\"a\":\"{{x}}\"}", Resolver.resolveJsonTemplate("{\"a\":\"{{x}}\"}", null));
+      }
+
+      @Test
+      public void resolveJsonTemplateShouldEscapeValueInUnescapedTag() {
+        // GHSA-6359-rp48-m9j6: {{{v}}} and {{&v}} must not be a way around the JSON escaping.
+        String injected = "x\",\"b\":1,\"c\":\"";
+        assertEquals("{\"a\":\"x\\\",\\\"b\\\":1,\\\"c\\\":\\\"\"}",
+            Resolver.resolveJsonTemplate("{\"a\":\"{{{v}}}\"}", Map.of("v", injected)));
+      }
+
+      @Test
+      public void resolveJsonTemplateShouldEscapeNestedValueInsideSection() {
+        Map<String, Object> step = Map.of("k", "x\",\"b\":1,\"c\":\"");
+        assertEquals("{\"a\":\"x\\\",\\\"b\\\":1,\\\"c\\\":\\\"\"}",
+            Resolver.resolveJsonTemplate("{{#step}}{\"a\":\"{{k}}\"}{{/step}}",
+                Map.of("step", step)));
+      }
+
+      @Test
+      public void resolveJsonTemplateShouldQuoteCharacterValueLikeAString() {
+        assertEquals("{\"a\":\"q\"}",
+            Resolver.resolveJsonTemplate("{\"a\":\"{{c}}\"}", Map.of("c", 'q')));
+      }
+
+      @Test
+      public void resolveJsonTemplateShouldWriteNonFiniteNumberAsNull() {
+        assertEquals("{\"a\":null}",
+            Resolver.resolveJsonTemplate("{\"a\":{{n}}}", Map.of("n", Double.NaN)));
+      }
+
+      @Test
+      public void resolveJsonTemplateShouldRenderMissingVariableAsEmptyWhenParametersAreGiven() {
+        assertEquals("{\"a\":\"\"}",
+            Resolver.resolveJsonTemplate("{\"a\":\"{{missing}}\"}", Map.of("other", "x")));
+      }
+
+      @Test
+      void resolveInputParameterFromRequestShouldReturnEveryValueOfARepeatedArrayQueryParameter() {
+        Request request = new Request(Method.GET, "https://example.com/ships?ids=A&ids=B");
+
+        assertEquals(List.of("A", "B"), Resolver.resolveInputParameterFromRequest(
+            queryInput("ids", "array"), request, null, MAPPER));
+      }
+
+      @Test
+      void resolveInputParameterFromRequestShouldKeepEveryValueWhenOneOccurrenceHasNoValue() {
+        // ?ids reads as an empty value, as in an HTML form, and does not drop A and B
+        Request request = new Request(Method.GET, "https://example.com/ships?ids=A&ids&ids=B");
+
+        assertEquals(List.of("A", "", "B"), Resolver.resolveInputParameterFromRequest(
+            queryInput("ids", "array"), request, null, MAPPER));
+      }
+
+      @Test
+      void resolveInputParameterFromRequestShouldLeaveAnAbsentArrayQueryParameterAbsent() {
+        Request request = new Request(Method.GET, "https://example.com/ships");
+
+        assertNull(Resolver.resolveInputParameterFromRequest(
+            queryInput("ids", "array"), request, null, MAPPER));
+      }
+
+      @Test
+      void resolveInputParameterFromRequestShouldParseAnObjectQueryParameterAsJson() {
+        Request request = new Request(Method.GET,
+            "https://example.com/ships?filter=%7B%22flag%22%3A%22NO%22%7D");
+
+        assertEquals(Map.of("flag", "NO"), Resolver.resolveInputParameterFromRequest(
+            queryInput("filter", "object"), request, null, MAPPER));
+      }
+
+      @Test
+      void resolveInputParameterFromRequestShouldRejectAnObjectQueryParameterThatIsNotJson() {
+        Request request = new Request(Method.GET, "https://example.com/ships?filter=NO");
+
+        IllegalArgumentException error = assertThrows(IllegalArgumentException.class,
+            () -> Resolver.resolveInputParameterFromRequest(queryInput("filter", "object"),
+                request, null, MAPPER));
+        assertTrue(error.getMessage().contains("filter"));
+      }
+
+      @Test
+      void resolveInputParameterFromRequestShouldRejectTrailingJsonAfterAnObjectQueryParameter() {
+        // {"flag":"NO"} {"status":"active"}: only the first document would reach the operation
+        Request request = new Request(Method.GET, "https://example.com/ships?filter="
+            + "%7B%22flag%22%3A%22NO%22%7D%20%7B%22status%22%3A%22active%22%7D");
+
+        assertThrows(IllegalArgumentException.class, () -> Resolver
+            .resolveInputParameterFromRequest(queryInput("filter", "object"), request, null,
+                MAPPER));
+      }
+
+      @Test
+      void resolveInputParameterFromRequestShouldRejectTextAfterAnObjectQueryParameter() {
+        Request request = new Request(Method.GET,
+            "https://example.com/ships?filter=%7B%22flag%22%3A%22NO%22%7Dxyz");
+
+        assertThrows(IllegalArgumentException.class, () -> Resolver
+            .resolveInputParameterFromRequest(queryInput("filter", "object"), request, null,
+                MAPPER));
+      }
+
+      @Test
+      void resolveInputParameterFromRequestShouldRejectAQuotedJsonStringForAnObjectQueryParameter() {
+        Request request = new Request(Method.GET, "https://example.com/ships?filter=%22NO%22");
+
+        assertThrows(IllegalArgumentException.class, () -> Resolver
+            .resolveInputParameterFromRequest(queryInput("filter", "object"), request, null,
+                MAPPER));
+      }
+
+      @Test
+      void resolveInputParameterFromRequestShouldParseAnArrayOfObjectsQueryParameterAsJson() {
+        Request request = new Request(Method.GET,
+            "https://example.com/ships?filters=%5B%7B%22flag%22%3A%22NO%22%7D%5D");
+
+        assertEquals(List.of(Map.of("flag", "NO")), Resolver.resolveInputParameterFromRequest(
+            arrayOfObjectsInput("filters"), request, null, MAPPER));
+      }
+
+      @Test
+      void resolveInputParameterFromRequestShouldRejectAQuotedJsonStringForAnArrayOfObjects() {
+        Request request = new Request(Method.GET, "https://example.com/ships?filters=%22NO%22");
+
+        assertThrows(IllegalArgumentException.class, () -> Resolver
+            .resolveInputParameterFromRequest(arrayOfObjectsInput("filters"), request, null,
+                MAPPER));
+      }
+
+      private static InputParameterSpec arrayOfObjectsInput(String name) {
+        InputParameterSpec input = queryInput(name, "array");
+        InputParameterSpec item = new InputParameterSpec();
+        item.setType("object");
+        input.setItems(item);
+        return input;
+      }
+
+      @Test
+      void resolveInputParameterFromRequestShouldRejectAJsonArrayForAnObjectQueryParameter() {
+        Request request = new Request(Method.GET, "https://example.com/ships?filter=%5B1%5D");
+
+        assertThrows(IllegalArgumentException.class, () -> Resolver
+            .resolveInputParameterFromRequest(queryInput("filter", "object"), request, null,
+                MAPPER));
+      }
+
+      @Test
+      void queryValuesShouldWriteAnObjectAsJson() {
+        // A JSON object query input reaches a consumed query parameter as JSON, not as {flag=NO}
+        Map<String, Object> filter = new java.util.LinkedHashMap<>();
+        filter.put("flag", "NO");
+        filter.put("min", 3);
+
+        assertEquals(List.of("{\"flag\":\"NO\",\"min\":3}"),
+            Resolver.queryValues(queryInput("filter", "object"), filter));
+      }
+
+      @Test
+      void queryValuesShouldWriteEachObjectOfAListAsJson() {
+        assertEquals(List.of("{\"flag\":\"NO\"}", "{\"flag\":\"PA\"}"),
+            Resolver.queryValues(queryInput("filters", "array"),
+                List.of(Map.of("flag", "NO"), Map.of("flag", "PA"))));
+      }
+
+      @Test
+      void applyInputParametersToRequestShouldSendAnObjectHeaderAsJson() {
+        InputParameterSpec header = new InputParameterSpec();
+        header.setName("X-Filter");
+        header.setIn("header");
+        Request request = new Request(Method.GET, "https://example.com/ships");
+
+        Resolver.applyInputParametersToRequest(request, List.of(
+            new Resolver.ResolvedInputParameter(header, Map.of("flag", "NO"))));
+
+        assertEquals("{\"flag\":\"NO\"}", request.getHeaders().getFirstValue("X-Filter"));
+      }
+
+      @Test
+      void resolveMustacheTemplateShouldWriteAnObjectAsJsonAndStillReadItsFields() {
+        Map<String, Object> params = Map.of("filter", Map.of("flag", "NO"));
+
+        assertEquals("/ships?f={\"flag\":\"NO\"}&flag=NO", Resolver.resolveMustacheTemplate(
+            "/ships?f={{filter}}&flag={{filter.flag}}", params));
+        assertEquals("<{\"flag\":\"NO\"}>", Resolver.resolveMustacheTemplate("{{filter}}",
+            params, v -> "<" + v + ">"));
+      }
+
+      @Test
+      void resolveInputParameterFromRequestShouldReadTypedScalarsFromTheQuery() {
+        Request request = new Request(Method.GET,
+            "https://example.com/ships?limit=5&ratio=1.5&big=12345678901234&active=true");
+
+        assertEquals(5, Resolver.resolveInputParameterFromRequest(
+            queryInput("limit", "integer"), request, null, MAPPER));
+        assertEquals(1.5, Resolver.resolveInputParameterFromRequest(
+            queryInput("ratio", "number"), request, null, MAPPER));
+        assertEquals(12345678901234L, Resolver.resolveInputParameterFromRequest(
+            queryInput("big", "integer"), request, null, MAPPER));
+        assertEquals(true, Resolver.resolveInputParameterFromRequest(
+            queryInput("active", "boolean"), request, null, MAPPER));
+        // A string input keeps its text
+        assertEquals("5", Resolver.resolveInputParameterFromRequest(
+            queryInput("limit", "string"), request, null, MAPPER));
+      }
+
+      @Test
+      void resolveInputParameterFromRequestShouldReadTypedScalarsFromThePathAndHeaders() {
+        Request request = new Request(Method.GET, "https://example.com/ships/7");
+        request.getAttributes().put("page", "7");
+        request.getHeaders().set("X-Dry-Run", "false");
+        InputParameterSpec path = queryInput("page", "integer");
+        path.setIn("path");
+        InputParameterSpec header = queryInput("X-Dry-Run", "boolean");
+        header.setIn("header");
+
+        assertEquals(7, Resolver.resolveInputParameterFromRequest(path, request, null, MAPPER));
+        assertEquals(false,
+            Resolver.resolveInputParameterFromRequest(header, request, null, MAPPER));
+      }
+
+      @Test
+      void resolveInputParameterFromRequestShouldRejectAScalarThatDoesNotParse() {
+        for (String query : List.of("n=abc", "n=1.5", "n=", "n=%205", "n=5x", "n=NaN")) {
+          Request request = new Request(Method.GET, "https://example.com/ships?" + query);
+          IllegalArgumentException e = assertThrows(IllegalArgumentException.class,
+              () -> Resolver.resolveInputParameterFromRequest(queryInput("n", "integer"),
+                  request, null, MAPPER), query);
+          assertEquals("Input parameter 'n' must be an integer", e.getMessage());
+        }
+        for (String query : List.of("n=one", "n=1e400")) {
+          Request number = new Request(Method.GET, "https://example.com/ships?" + query);
+          assertThrows(IllegalArgumentException.class, () -> Resolver
+              .resolveInputParameterFromRequest(queryInput("n", "number"), number, null, MAPPER),
+              query);
+        }
+        Request flag = new Request(Method.GET, "https://example.com/ships?b=yes");
+        assertThrows(IllegalArgumentException.class, () -> Resolver
+            .resolveInputParameterFromRequest(queryInput("b", "boolean"), flag, null, MAPPER));
+      }
+
+      private static InputParameterSpec queryInput(String name, String type) {
+        InputParameterSpec input = new InputParameterSpec();
+        input.setName(name);
+        input.setIn("query");
+        input.setType(type);
+        return input;
+      }
+
+      @Test
       public void resolveInputParameterFromRequestShouldHandlePathQueryHeaderAndBody() throws Exception {
         Request request = new Request(Method.GET, "https://example.com/search?q=ships");
         request.getAttributes().put("shipId", "IMO-1");
@@ -350,7 +608,34 @@ public class ResolverTest {
 
         Resolver.resolveInputParametersToRequest(clientRequest, List.of(tags, codes), parameters);
 
-        assertEquals("https://api.example.com/items?tags=x%7Cy&codes=1+2",
+        assertEquals("https://api.example.com/items?tags=x%7Cy&codes=1%202",
+            clientRequest.getResourceRef().toString());
+      }
+
+      /**
+       * A query value is percent-encoded as RFC 3986 does, so that a server never reads a space
+       * sent as {@code +} as a literal plus sign, or the reverse. An AWS SigV4 signature of
+       * {@code prefix=a/b c} sent as {@code a%2Fb+c} failed on MinIO, which reads {@code +} as a
+       * space (#954).
+       */
+      @Test
+      public void resolveInputParametersToRequestShouldEncodeSpaceAndPlusAsRfc3986QueryValues() {
+        Request clientRequest = new Request(Method.GET, "https://s3.example.com/bucket");
+        Map<String, Object> parameters = new HashMap<>();
+        parameters.put("prefix", "a/b c");
+        parameters.put("tag", "x+y");
+
+        InputParameterSpec prefix = new InputParameterSpec();
+        prefix.setName("prefix");
+        prefix.setIn("query");
+        InputParameterSpec tag = new InputParameterSpec();
+        tag.setName("tag");
+        tag.setIn("query");
+        tag.setWireName("tag name");
+
+        Resolver.resolveInputParametersToRequest(clientRequest, List.of(prefix, tag), parameters);
+
+        assertEquals("https://s3.example.com/bucket?prefix=a%2Fb%20c&tag%20name=x%2By",
             clientRequest.getResourceRef().toString());
       }
 
@@ -505,6 +790,57 @@ public class ResolverTest {
       }
 
       @Test
+      public void resolveInputParametersToRequestShouldTakeEnvironmentParameterFromEnvironmentOnly() {
+        // GHSA-23xc-9c84-r6qv: a caller value with the same name must not replace it.
+        Request clientRequest = new Request(Method.GET, "https://api.example.com/items");
+        Map<String, Object> parameters = new HashMap<>();
+        parameters.put("PATH", "caller-value");
+
+        InputParameterSpec path = new InputParameterSpec();
+        path.setName("PATH");
+        path.setIn("environment");
+
+        Resolver.resolveInputParametersToRequest(clientRequest, List.of(path), parameters);
+
+        assertEquals(System.getenv("PATH"), parameters.get("PATH"));
+      }
+
+      @Test
+      public void resolveInputParametersToRequestShouldDropCallerValueForUnsetEnvironmentParameter() {
+        String unset = "IKANOS_TEST_UNSET_" + java.util.UUID.randomUUID().toString()
+            .replace("-", "");
+        Request clientRequest = new Request(Method.GET, "https://api.example.com/items");
+        Map<String, Object> parameters = new HashMap<>();
+        parameters.put(unset, "caller-value");
+
+        InputParameterSpec variable = new InputParameterSpec();
+        variable.setName(unset);
+        variable.setIn("environment");
+
+        Resolver.resolveInputParametersToRequest(clientRequest, List.of(variable), parameters);
+
+        assertFalse(parameters.containsKey(unset),
+            "templates must not use a caller value in place of an unset environment variable");
+      }
+
+      @Test
+      public void applyEnvironmentParametersShouldFailWhenCallerValueCannotBeReplaced() {
+        // Fail closed: a map that cannot be updated must not leave the caller's value in place.
+        InputParameterSpec path = new InputParameterSpec();
+        path.setName("PATH");
+        path.setIn("environment");
+
+        assertThrows(UnsupportedOperationException.class,
+            () -> Resolver.applyEnvironmentParameters(List.of(path),
+                Map.of("PATH", "caller-value")));
+        assertThrows(UnsupportedOperationException.class,
+            () -> Resolver.resolveInputParametersToRequest(
+                new Request(Method.GET, "https://api.example.com/items"), List.of(path),
+                Map.of("PATH", "caller-value")),
+            "the request builder must not swallow the failure either");
+      }
+
+      @Test
       public void resolveInputParametersToRequestShouldApplyHeaderQueryAndTemplateResolution() {
         Request clientRequest = new Request(Method.GET, "https://api.example.com/items");
         Map<String, Object> parameters = new HashMap<>();
@@ -531,7 +867,7 @@ public class ResolverTest {
 
         assertEquals("trace-abc", clientRequest.getHeaders().getFirstValue("X-Trace", true));
         assertEquals("strict", clientRequest.getHeaders().getFirstValue("X-Mode", true));
-        assertTrue(clientRequest.getResourceRef().toString().contains("search=ice+class"));
+        assertTrue(clientRequest.getResourceRef().toString().contains("search=ice%20class"));
         assertEquals("trace-abc", parameters.get("X-Trace"));
         assertEquals("ice class", parameters.get("search"));
       }
@@ -551,6 +887,24 @@ public class ResolverTest {
         assertTrue(clientRequest.getResourceRef().toString().contains("search=%7B%7Bname%7D%7D"),
             "#858: a caller value with braces is data and must be sent: "
                 + clientRequest.getResourceRef());
+      }
+
+      @Test
+      public void appendQueryParameterShouldEncodeTheNameAndTheValue() {
+        assertEquals("http://api/x?api_key=a%2Bb%26c%3Dd",
+            Resolver.appendQueryParameter("http://api/x", "api_key", "a+b&c=d"));
+        assertEquals("http://api/x?p=1&a%20b=%3D",
+            Resolver.appendQueryParameter("http://api/x?p=1", "a b", "="));
+      }
+
+      /**
+       * #957 review: the RFC 3986 query encoding lives in appendQueryParameter, so a query-placed
+       * API key gets it too: a space as %20, never +, which an AWS SigV4 signer and S3 read alike.
+       */
+      @Test
+      public void appendQueryParameterShouldEncodeASpaceAsPercent20() {
+        assertEquals("http://api/x?api%20key=a%20b%2Bc",
+            Resolver.appendQueryParameter("http://api/x", "api key", "a b+c"));
       }
 
       @Test
@@ -594,6 +948,63 @@ public class ResolverTest {
       public void emptyVariablesShouldIgnoreVariablesInsideSections() {
         assertEquals(List.of(), Resolver.emptyVariables("{{#x}}{{x}}{{/x}}{{^y}}-{{/y}}",
             Map.of()));
+      }
+
+      @Test
+      public void namespaceVariablesShouldListVariablesThatNameAWholeNamespace() {
+        Map<String, Object> values = Map.of("tenant", Map.of("TOKEN", "s3cr3t"), "id", "42");
+
+        assertEquals(List.of("tenant"),
+            Resolver.namespaceVariables("{{id}}-{{tenant}}-{{tenant.TOKEN}}", values));
+      }
+
+      @Test
+      public void namespaceVariablesShouldIgnoreKeysValuesAndUnboundVariables() {
+        Map<String, Object> values = Map.of("tenant", Map.of("TOKEN", "s3cr3t"), "id", "42");
+
+        assertEquals(List.of(), Resolver.namespaceVariables("{{tenant.TOKEN}}{{id}}{{nope}}",
+            values));
+        assertEquals(List.of(), Resolver.namespaceVariables("{{tenant}}", null));
+        assertEquals(List.of(), Resolver.namespaceVariables("static", values));
+        assertEquals(List.of(), Resolver.namespaceVariables(null, values));
+      }
+
+      @Test
+      public void namespaceVariablesShouldIgnoreVariablesInsideSections() {
+        assertEquals(List.of(), Resolver.namespaceVariables("{{#tenant}}{{TOKEN}}{{/tenant}}",
+            Map.of("tenant", Map.of("TOKEN", "s3cr3t"))));
+      }
+
+      @Test
+      public void namespaceVariablesShouldNotListACallerClaimThatIsAnObject() {
+        // #998 after #1064: whether a claim is an object depends on the caller's token, so it is
+        // left to requireCallerValues; the caller root itself and auth.claims stay listed
+        Map<String, Object> values = new HashMap<>();
+        values.put(Resolver.CALLER_ROOT, new CallerRoot(
+            Map.of("claims", Map.of("tenant", Map.of("id", "acme")))));
+        values.put("tenant", Map.of("TOKEN", "s3cr3t"));
+
+        assertEquals(List.of(), Resolver.namespaceVariables(
+            "{{auth.claims.tenant}}{{auth.this.claims.tenant}}", values));
+        assertEquals(List.of("tenant", "auth.claims", "auth"), Resolver.namespaceVariables(
+            "{{tenant}}{{auth.claims}}{{auth}}", values));
+      }
+
+      @Test
+      public void namespaceVariablesShouldListAnAuthClaimsPathOfABindNamespace() {
+        // A bind namespace named auth is no caller root: its maps stay listed
+        Map<String, Object> values = Map.of(Resolver.CALLER_ROOT,
+            Map.of("claims", Map.of("tenant", Map.of("TOKEN", "s3cr3t"))));
+
+        assertEquals(List.of("auth.claims.tenant"),
+            Resolver.namespaceVariables("{{auth.claims.tenant}}", values));
+      }
+
+      @Test
+      public void referencedNamesShouldIncludeSectionsAndWhatTheyHold() {
+        assertEquals(List.of("auth", "token", "vault", "fallback"), Resolver.referencedNames(
+            "{{#auth}}{{token}}{{/auth}}-{{vault.key}}{{^vault}}{{fallback}}{{/vault}}"));
+        assertEquals(List.of(), Resolver.referencedNames("static"));
       }
 
       @Test
@@ -1094,5 +1505,732 @@ public class ResolverTest {
 
         assertTrue(shaped.path("extra").asBoolean(),
                 "shaping must never remove data a caller already receives");
+    }
+
+    @Test
+    public void requireDeclaredInputTypeShouldRejectStructureWhereScalarIsDeclared() {
+        // GHSA-6359-rp48-m9j6: a structured JSON body keeps a placeholder's JSON type, so an
+        // object passed for a string parameter would reach the upstream as an object.
+        for (String type : List.of("string", "number", "integer", "boolean")) {
+            assertThrows(IllegalArgumentException.class, () -> Resolver
+                    .requireDeclaredInputType(input("email", type), Map.of("$ne", "")), type);
+            assertThrows(IllegalArgumentException.class,
+                    () -> Resolver.requireDeclaredInputType(input("email", type), List.of("a")),
+                    type);
+        }
+    }
+
+    @Test
+    public void requireDeclaredInputTypeShouldRejectMismatchedScalar() {
+        assertThrows(IllegalArgumentException.class,
+                () -> Resolver.requireDeclaredInputType(input("n", "number"), true));
+        assertThrows(IllegalArgumentException.class,
+                () -> Resolver.requireDeclaredInputType(input("flag", "boolean"), 1));
+        assertThrows(IllegalArgumentException.class,
+                () -> Resolver.requireDeclaredInputType(input("count", "integer"), 1.5));
+        assertThrows(IllegalArgumentException.class,
+                () -> Resolver.requireDeclaredInputType(input("props", "object"), List.of()));
+        assertThrows(IllegalArgumentException.class,
+                () -> Resolver.requireDeclaredInputType(input("ids", "array"), Map.of()));
+    }
+
+    @Test
+    public void requireDeclaredInputTypeShouldWriteNumberAndBooleanAsTextForString() {
+        assertEquals("42", Resolver.requireDeclaredInputType(input("id", "string"), 42));
+        assertEquals("true", Resolver.requireDeclaredInputType(input("id", "string"), true));
+        assertEquals("7", Resolver.requireDeclaredInputType(input("id", "string"),
+                MAPPER.getNodeFactory().numberNode(7)));
+    }
+
+    @Test
+    public void requireDeclaredInputTypeShouldAcceptStringForEveryType() {
+        // Path, query and header values are always strings.
+        for (String type : List.of("string", "number", "integer", "boolean", "object", "array")) {
+            assertEquals("5", Resolver.requireDeclaredInputType(input("v", type), "5"), type);
+        }
+    }
+
+    @Test
+    public void requireDeclaredInputTypeShouldAcceptMatchingValues() {
+        Map<String, Object> props = Map.of("tokens", 5);
+        List<String> ids = List.of("a", "b");
+        String[] idArray = {"a"};
+        ObjectNode node = MAPPER.createObjectNode().put("tokens", 5);
+
+        assertEquals(1.5, Resolver.requireDeclaredInputType(input("n", "number"), 1.5));
+        assertEquals(3, Resolver.requireDeclaredInputType(input("n", "integer"), 3));
+        assertEquals(3.0, Resolver.requireDeclaredInputType(input("n", "integer"), 3.0));
+        assertEquals(false, Resolver.requireDeclaredInputType(input("b", "boolean"), false));
+        assertEquals(props, Resolver.requireDeclaredInputType(input("p", "object"), props));
+        assertEquals(node, Resolver.requireDeclaredInputType(input("p", "object"), node));
+        assertEquals(ids, Resolver.requireDeclaredInputType(input("a", "array"), ids));
+        assertEquals(idArray, Resolver.requireDeclaredInputType(input("a", "array"), idArray));
+    }
+
+    @Test
+    public void requireDeclaredInputTypeShouldLeaveNullAndUndeclaredTypeUnchanged() {
+        Map<String, Object> props = Map.of("k", "v");
+
+        assertNull(Resolver.requireDeclaredInputType(input("v", "string"), null));
+        assertEquals(props, Resolver.requireDeclaredInputType(input("v", null), props));
+        assertEquals(props, Resolver.requireDeclaredInputType(null, props));
+    }
+
+    @Test
+    public void requireDeclaredInputTypeShouldNameParameterWithoutEchoingValue() {
+        IllegalArgumentException error = assertThrows(IllegalArgumentException.class,
+                () -> Resolver.requireDeclaredInputType(input("email", "string"),
+                        Map.of("secret-value", 1)));
+
+        assertTrue(error.getMessage().contains("email"));
+        assertFalse(error.getMessage().contains("secret-value"));
+    }
+
+    private static InputParameterSpec input(String name, String type) {
+        return new InputParameterSpec(name, type, null, null);
+    }
+
+    // ─── Caller claims (#998) ───────────────────────────────────────────────────
+
+    private static Map<String, Object> callerParameters(Map<String, Object> claims) {
+        Map<String, Object> parameters = new HashMap<>();
+        parameters.put("id", "42");
+        parameters.put(Resolver.CALLER_ROOT, new CallerRoot(Map.of("claims", claims)));
+        return parameters;
+    }
+
+    @Test
+    void requireCallerValuesShouldRefuseACallerValueReadInsideASection() {
+        assertThrows(IllegalArgumentException.class,
+                () -> Resolver.resolveMustacheTemplate(
+                        "{{#filter}}{{auth.claims.sub}}{{/filter}}",
+                        callerParameters(Map.of("sub", "alice"))));
+    }
+
+    @Test
+    void requireCallerValuesShouldNotLetANestedClientObjectReplaceTheCaller() {
+        Map<String, Object> parameters = callerParameters(Map.of("sub", "alice"));
+        parameters.put("filter", Map.of("auth", Map.of("claims", Map.of("sub", "admin"))));
+
+        assertThrows(IllegalArgumentException.class,
+                () -> Resolver.resolveMustacheTemplate(
+                        "{{#filter}}owner={{auth.claims.sub}}{{/filter}}", parameters),
+                "#998: a key 'auth' of a section value must never be read as the caller");
+    }
+
+    @Test
+    void requireCallerValuesShouldRefuseAClaimSectionNestedInAnotherSection() {
+        Map<String, Object> parameters = callerParameters(Map.of("sub", "alice"));
+        parameters.put("filter", Map.of("auth", Map.of("claims", Map.of("email", "admin@x"))));
+
+        assertThrows(IllegalArgumentException.class,
+                () -> Resolver.resolveMustacheTemplate("{{#filter}}{{#auth.claims.email}}{{.}}"
+                        + "{{/auth.claims.email}}{{/filter}}", parameters),
+                "#998: a nested section over a claim could read the section's value");
+    }
+
+    @Test
+    void requireCallerValuesShouldLeaveOtherUsesOfTheNameAuthAlone() {
+        Map<String, Object> parameters = new HashMap<>();
+        parameters.put(Resolver.CALLER_ROOT, Map.of("access_token", "t-1"));
+
+        assertEquals("Bearer t-1", Resolver.resolveMustacheTemplate(
+                "Bearer {{auth.access_token}}", parameters),
+                "a step named auth read as before #998 keeps working");
+    }
+
+    @Test
+    void requireCallerValuesShouldRefuseASectionOverTheClaims() {
+        Map<String, Object> parameters = callerParameters(Map.of("email", "a@b.c"));
+        parameters.put("sub", "mallory");
+
+        assertThrows(IllegalArgumentException.class,
+                () -> Resolver.resolveMustacheTemplate("{{#auth.claims}}{{sub}}{{/auth.claims}}",
+                        parameters),
+                "#998: a name inside the section would fall back to the client's 'sub'");
+        assertThrows(IllegalArgumentException.class,
+                () -> Resolver.resolveMustacheTemplate(
+                        "{{^auth.claims.email}}none{{/auth.claims.email}}", parameters));
+    }
+
+    @Test
+    void requireCallerValuesShouldTreatAWholeObjectReadAsMissing() {
+        assertThrows(CallerClaimMissingException.class,
+                () -> Resolver.resolveMustacheTemplate("{{auth.claims}}",
+                        callerParameters(Map.of("sub", "alice"))));
+    }
+
+    @Test
+    void requireCallerValuesShouldRefuseAStepOrWithKeyNamedLikeTheRoot() {
+        Map<String, Object> parameters = new HashMap<>();
+        parameters.put(Resolver.CALLER_ROOT, Map.of("claims", Map.of("sub", "upstream")));
+
+        assertThrows(IllegalArgumentException.class,
+                () -> Resolver.resolveMustacheTemplate("{{auth.claims.sub}}", parameters));
+    }
+
+    @Test
+    void requireCallerValuesShouldRefuseADottedKeyShadowingTheRoot() {
+        Map<String, Object> parameters = callerParameters(Map.of("sub", "alice"));
+        parameters.put("auth.claims.sub", "admin");
+
+        assertThrows(IllegalArgumentException.class,
+                () -> Resolver.resolveMustacheTemplate("{{auth.claims.sub}}", parameters));
+    }
+
+    @Test
+    void requireCallerValuesShouldRefuseADottedKeyShadowingTheRootThroughThis() {
+        // JMustache reads a whole dotted key before the path, 'this' steps included
+        for (String alias : List.of("this.auth.claims.sub", "auth.this.claims.sub")) {
+            Map<String, Object> parameters = callerParameters(Map.of("sub", "alice"));
+            parameters.put(alias, "admin");
+
+            assertThrows(IllegalArgumentException.class,
+                    () -> Resolver.resolveMustacheTemplate("{{" + alias + "}}", parameters),
+                    "#998: an input named '" + alias + "' must not stand in for the claim");
+            assertThrows(IllegalArgumentException.class,
+                    () -> Resolver.resolveValue("{{" + alias + "}}", parameters));
+            assertThrows(IllegalArgumentException.class,
+                    () -> Resolver.resolveJsonData(Map.of("owner", "{{" + alias + "}}"),
+                            parameters));
+        }
+    }
+
+    @Test
+    void resolveJsonDataShouldFailWhenAStructuredBodyReadsAMissingCallerClaim() {
+        assertThrows(CallerClaimMissingException.class,
+                () -> Resolver.resolveJsonData(Map.of("owner", "{{auth.claims.email}}"),
+                        callerParameters(Map.of("sub", "alice"))));
+        assertThrows(CallerClaimMissingException.class,
+                () -> Resolver.resolveJsonData(Map.of("note", "by {{auth.claims.email}}"),
+                        callerParameters(Map.of("sub", "alice"))));
+    }
+
+    @Test
+    void resolveJsonDataShouldCheckAClaimInAnObjectWhoseOnlyIfDoesNotHold() {
+        // #1132: the object is left out by its $onlyIf, its claims are still checked (#998)
+        assertThrows(CallerClaimMissingException.class,
+                () -> Resolver.resolveJsonData(Map.of("a", Map.of("$onlyIf", "flag",
+                        "owner", "{{auth.claims.email}}")),
+                        callerParameters(Map.of("sub", "alice"))),
+                "#998: a missing claim must fail the call wherever the body reads it");
+    }
+
+    @Test
+    void resolveJsonDataShouldCheckAClaimInAFirstVariantNotChosen() {
+        Map<String, Object> skipped = Map.of("$onlyIf", "flag", "owner", "{{auth.claims.email}}");
+        Map<String, Object> untried = Map.of("owner", "{{auth.claims.email}}");
+        // Skipped because its $onlyIf does not hold
+        assertThrows(CallerClaimMissingException.class,
+                () -> Resolver.resolveJsonData(Map.of("a", Map.of("$first",
+                        List.of(skipped, Map.of("type", "none")))),
+                        callerParameters(Map.of("sub", "alice"))));
+        // Not tried because a variant before it was chosen
+        assertThrows(CallerClaimMissingException.class,
+                () -> Resolver.resolveJsonData(Map.of("a", Map.of("$first",
+                        List.of(Map.of("type", "none"), untried))),
+                        callerParameters(Map.of("sub", "alice"))));
+    }
+
+    @Test
+    void resolveJsonDataShouldSendAFirstThatIsNotAListAsWritten() {
+        // #1132: only a list makes $first a marker, so a MongoDB accumulator is sent as written
+        Map<String, Object> group = new LinkedHashMap<>();
+        group.put("_id", "$customer");
+        group.put("item", Map.of("$first", "$items"));
+        group.put("top", Map.of("$first", Map.of("$slice", List.of("$items", 1))));
+
+        assertEquals("{\"$group\":{\"_id\":\"$customer\",\"item\":{\"$first\":\"$items\"},"
+                + "\"top\":{\"$first\":{\"$slice\":[\"$items\",1]}}}}",
+                Resolver.resolveJsonData(Map.of("$group", group), Map.of()).toString());
+    }
+
+    @Test
+    void resolveJsonDataShouldSendAnEscapedFirstListAsAMember() {
+        assertEquals("{\"$first\":[\"$a\"]}",
+                Resolver.resolveJsonData(Map.of("$$first", List.of("$a")), Map.of()).toString());
+    }
+
+    @Test
+    void resolveJsonDataShouldLeaveOutAnObjectWhoseOnlyIfNamesAClaimTheTokenLacks() {
+        // #1132: as an absent value skips a step guard, the call goes on without the object
+        Map<String, Object> data = new LinkedHashMap<>();
+        data.put("name", "{{id}}");
+        data.put("admin", Map.of("$onlyIf", "auth.claims.role", "scope", "all"));
+
+        assertEquals("{\"name\":\"42\"}",
+                Resolver.resolveJsonData(data, callerParameters(Map.of("sub", "alice")))
+                        .toString());
+        assertEquals("{\"name\":\"42\",\"admin\":{\"scope\":\"all\"}}",
+                Resolver.resolveJsonData(data, callerParameters(Map.of("role", "admin")))
+                        .toString());
+    }
+
+    @Test
+    void resolveJsonDataShouldSkipAFirstVariantWhoseOnlyIfNamesAClaimTheTokenLacks() {
+        Map<String, Object> admin = Map.of("$onlyIf", "auth.claims.role", "type", "admin");
+        Map<String, Object> none = Map.of("type", "none");
+
+        // Skipped because its claim is missing, and not tried because a variant was chosen
+        assertEquals("{\"icon\":{\"type\":\"none\"}}", Resolver.resolveJsonData(
+                Map.of("icon", Map.of("$first", List.of(admin, none))),
+                callerParameters(Map.of("sub", "alice"))).toString());
+        assertEquals("{\"icon\":{\"type\":\"none\"}}", Resolver.resolveJsonData(
+                Map.of("icon", Map.of("$first", List.of(none, admin))),
+                callerParameters(Map.of("sub", "alice"))).toString());
+    }
+
+    @Test
+    void resolveJsonDataShouldLeaveOutAnObjectInALeftOutOneWhoseOnlyIfClaimIsMissing() {
+        Map<String, Object> inner = Map.of("$onlyIf", "auth.claims.email", "x", 1);
+
+        assertEquals("{}", Resolver.resolveJsonData(Map.of("a", Map.of("$onlyIf", "flag",
+                "b", inner)), callerParameters(Map.of("sub", "alice"))).toString());
+    }
+
+    @Test
+    void resolveJsonDataShouldFailAnOnlyIfClaimWhenThereIsNoValidatedToken() {
+        // As a step guard: without claims at all, nothing can be said about a claim, wherever
+        // the $onlyIf is, sent or not
+        Map<String, Object> admin = Map.of("$onlyIf", "auth.claims.role", "type", "admin");
+        Map<String, Object> noToken = new HashMap<>(Map.of("id", "42"));
+
+        assertThrows(CallerClaimMissingException.class,
+                () -> Resolver.resolveJsonData(Map.of("admin", admin), noToken));
+        assertThrows(CallerClaimMissingException.class, () -> Resolver.resolveJsonData(
+                Map.of("icon", Map.of("$first", List.of(Map.of("type", "none"), admin))),
+                noToken));
+        assertThrows(CallerClaimMissingException.class,
+                () -> Resolver.resolveJsonData(Map.of("a", Map.of("$onlyIf", "flag",
+                        "b", admin)), noToken));
+    }
+
+    @Test
+    void resolveJsonDataShouldLeaveOutAnObjectReadingTheClaimItsOwnOnlyIfGuards() {
+        // A claim named by an enclosing $onlyIf is optional inside that object, as a step
+        // skipped by its guard never evaluates its own 'with'
+        // Ordered maps: the expected JSON below compares the members in this order
+        Map<String, Object> admin = new LinkedHashMap<>();
+        admin.put("$onlyIf", "auth.claims.role");
+        admin.put("role", "{{auth.claims.role}}");
+        admin.put("{{auth.claims.role}}-scope", "all");
+        Map<String, Object> data = new LinkedHashMap<>();
+        data.put("name", "{{id}}");
+        data.put("admin", admin);
+
+        assertEquals("{\"name\":\"42\"}",
+                Resolver.resolveJsonData(data, callerParameters(Map.of("sub", "alice")))
+                        .toString());
+        assertEquals("{\"name\":\"42\",\"admin\":{\"role\":\"admin\",\"admin-scope\":\"all\"}}",
+                Resolver.resolveJsonData(data, callerParameters(Map.of("role", "admin")))
+                        .toString());
+    }
+
+    @Test
+    void resolveJsonDataShouldLeaveOutANestedObjectReadingTheClaimAnAncestorGuards() {
+        Map<String, Object> data = Map.of("admin", Map.of("$onlyIf", "auth.claims.role",
+                "grant", Map.of("to", List.of("{{auth.claims.role}}"))));
+
+        assertEquals("{}", Resolver.resolveJsonData(data,
+                callerParameters(Map.of("sub", "alice"))).toString());
+    }
+
+    @Test
+    void resolveJsonDataShouldSkipAFirstVariantReadingTheClaimItsOwnOnlyIfGuards() {
+        Map<String, Object> admin = Map.of("$onlyIf", "auth.claims.role", "type", "admin",
+                "role", "{{auth.claims.role}}");
+        Map<String, Object> none = Map.of("type", "none");
+
+        // Skipped because its claim is missing, and not tried because a variant was chosen
+        assertEquals("{\"icon\":{\"type\":\"none\"}}", Resolver.resolveJsonData(
+                Map.of("icon", Map.of("$first", List.of(admin, none))),
+                callerParameters(Map.of("sub", "alice"))).toString());
+        assertEquals("{\"icon\":{\"type\":\"none\"}}", Resolver.resolveJsonData(
+                Map.of("icon", Map.of("$first", List.of(none, admin))),
+                callerParameters(Map.of("sub", "alice"))).toString());
+    }
+
+    @Test
+    void resolveJsonDataShouldStillCheckAnotherClaimInAnObjectLeftOutByItsClaim() {
+        // Only the guarded claim is optional: the #998 check stays on every other one
+        Map<String, Object> data = Map.of("admin", Map.of("$onlyIf", "auth.claims.role",
+                "role", "{{auth.claims.role}}", "by", "{{auth.claims.email}}"));
+
+        CallerClaimMissingException missing = assertThrows(CallerClaimMissingException.class,
+                () -> Resolver.resolveJsonData(data, callerParameters(Map.of("sub", "alice"))));
+        assertEquals(List.of("auth.claims.email"), missing.getReferences());
+    }
+
+    @Test
+    void resolveJsonDataShouldNotExemptAClaimGuardedOnlyInASiblingObject() {
+        Map<String, Object> data = new LinkedHashMap<>();
+        data.put("admin", Map.of("$onlyIf", "auth.claims.role", "x", 1));
+        data.put("other", Map.of("$onlyIf", "flag", "role", "{{auth.claims.role}}"));
+
+        assertThrows(CallerClaimMissingException.class,
+                () -> Resolver.resolveJsonData(data, callerParameters(Map.of("sub", "alice"))));
+    }
+
+    @Test
+    void resolveJsonDataShouldFailAGuardedClaimPlaceholderWhenThereIsNoValidatedToken() {
+        Map<String, Object> noToken = new HashMap<>(Map.of("id", "42"));
+
+        assertThrows(CallerClaimMissingException.class, () -> Resolver.resolveJsonData(
+                Map.of("a", Map.of("$onlyIf", "flag", "b", Map.of("$onlyIf", "auth.claims.role",
+                        "role", "{{auth.claims.role}}"))),
+                noToken));
+    }
+
+    @Test
+    void resolveJsonDataShouldCheckAClaimInTheKeyOfAMemberLeftOut() {
+        // The member's value is absent, so the member is left out: its key is still checked
+        assertThrows(CallerClaimMissingException.class,
+                () -> Resolver.resolveJsonData(Map.of("{{auth.claims.email}}", "{{absent}}"),
+                        callerParameters(Map.of("sub", "alice"))),
+                "#998: a missing claim must fail the call wherever the body reads it");
+        assertThrows(IllegalArgumentException.class,
+                () -> Resolver.resolveJsonData(List.of(Map.of(
+                        "{{#filter}}{{auth.claims.sub}}{{/filter}}", "{{absent}}")),
+                        callerParameters(Map.of("sub", "alice"))));
+    }
+
+    @Test
+    void resolveInputParametersToRequestShouldFailWithoutAnyParameter() {
+        InputParameterSpec header = new InputParameterSpec();
+        header.setName("X-User-Id");
+        header.setIn("header");
+        header.setValue("{{auth.claims.sub}}");
+
+        assertThrows(CallerClaimMissingException.class,
+                () -> Resolver.resolveInputParametersToRequest(
+                        new Request(Method.GET, "http://api.example.com/records"),
+                        List.of(header), new HashMap<>()),
+                "#998: a call without other parameters must not drop the identity silently");
+    }
+
+    @Test
+    void resolveInputParametersToRequestShouldReplaceAHeaderCopyWithOtherCase() {
+        InputParameterSpec header = new InputParameterSpec();
+        header.setName("X-User-Id");
+        header.setIn("header");
+        header.setValue("{{auth.claims.sub}}");
+        Request request = new Request(Method.GET, "http://api.example.com/records");
+        request.getHeaders().add("x-user-id", "mallory");
+
+        Resolver.resolveInputParametersToRequest(request, List.of(header),
+                callerParameters(Map.of("sub", "alice")));
+
+        assertEquals(1, request.getHeaders().subList("X-User-Id", true).size());
+        assertEquals("alice", request.getHeaders().getFirstValue("X-User-Id", true));
+    }
+
+    @Test
+    void resolveMustacheTemplateShouldFailWhenACallerClaimIsMissing() {
+        CallerClaimMissingException error = assertThrows(CallerClaimMissingException.class,
+                () -> Resolver.resolveMustacheTemplate("user={{auth.claims.sub}}",
+                        callerParameters(Map.of("roles", "editor"))));
+
+        assertEquals(List.of("auth.claims.sub"), error.getReferences());
+    }
+
+    @Test
+    void resolveMustacheTemplateShouldFailWhenThereIsNoCallerAtAll() {
+        assertThrows(CallerClaimMissingException.class,
+                () -> Resolver.resolveMustacheTemplate("{{auth.claims.sub}}-{{id}}",
+                        Map.of("id", "42")));
+    }
+
+    @Test
+    void resolveValueShouldFailWhenAWholeValueCallerClaimIsMissing() {
+        assertThrows(CallerClaimMissingException.class,
+                () -> Resolver.resolveValue("{{auth.claims.sub}}", callerParameters(Map.of())));
+    }
+
+    @Test
+    void resolveValueShouldReturnACallerClaimThatIsPresent() {
+        assertEquals("alice", Resolver.resolveValue("{{auth.claims.sub}}",
+                callerParameters(Map.of("sub", "alice"))));
+    }
+
+    @Test
+    void resolveInputParametersToRequestShouldFailRatherThanSkipAMissingCallerClaim() {
+        InputParameterSpec header = new InputParameterSpec();
+        header.setName("X-User-Id");
+        header.setIn("header");
+        header.setValue("{{auth.claims.sub}}");
+        Request request = new Request(Method.GET, "http://api.example.com/records");
+
+        assertThrows(CallerClaimMissingException.class,
+                () -> Resolver.resolveInputParametersToRequest(request, List.of(header),
+                        callerParameters(Map.of())));
+        assertNull(request.getHeaders().getFirstValue("X-User-Id"),
+                "#998: no empty identity header may be sent");
+    }
+
+    @Test
+    void resolveMustacheTemplateShouldStillRenderAnOtherMissingVariableAsEmpty() {
+        assertEquals("id=42;tenant=", Resolver.resolveMustacheTemplate(
+                "id={{id}};tenant={{tenant}}", callerParameters(Map.of("sub", "alice"))));
+    }
+
+    @Test
+    void requireCallerValuesShouldRefuseClaimsReadRelativeToASectionOverTheRoot() {
+        Map<String, Object> parameters = callerParameters(Map.of("email", "a@b.c"));
+        parameters.put("claims", Map.of("sub", "mallory"));
+
+        assertThrows(IllegalArgumentException.class,
+                () -> Resolver.resolveMustacheTemplate("{{#auth}}{{claims.sub}}{{/auth}}",
+                        parameters),
+                "#998: the missing claim would fall back to the client's 'claims.sub'");
+        assertThrows(IllegalArgumentException.class,
+                () -> Resolver.resolveMustacheTemplate(
+                        "{{#auth}}{{#claims}}{{sub}}{{/claims}}{{/auth}}", parameters));
+        assertThrows(IllegalArgumentException.class,
+                () -> Resolver.resolveJsonData(Map.of("owner", "{{#auth}}{{claims.email}}{{/auth}}"),
+                        parameters));
+    }
+
+    @Test
+    void requireCallerValuesShouldCheckClaimsReadThroughThis() {
+        Map<String, Object> parameters = callerParameters(Map.of("email", "a@b.c"));
+        parameters.put("claims", Map.of("sub", "mallory"));
+
+        // JMustache skips 'this' anywhere in a dotted name: each still reads the caller's claims
+        assertThrows(IllegalArgumentException.class,
+                () -> Resolver.resolveMustacheTemplate("{{#auth}}{{this.claims.sub}}{{/auth}}",
+                        parameters),
+                "#998: a claim read relative to the root must be refused, through 'this' too");
+        assertThrows(IllegalArgumentException.class,
+                () -> Resolver.resolveMustacheTemplate("{{#this.auth}}{{claims.sub}}{{/this.auth}}",
+                        parameters));
+        assertThrows(CallerClaimMissingException.class,
+                () -> Resolver.resolveMustacheTemplate("{{auth.this.claims.sub}}", parameters),
+                "#998: a missing claim must never render empty");
+        assertThrows(CallerClaimMissingException.class,
+                () -> Resolver.resolveMustacheTemplate("{{this.auth.claims.sub}}", parameters));
+        assertEquals("a@b.c",
+                Resolver.resolveMustacheTemplate("{{auth.this.claims.email}}", parameters));
+    }
+
+    @Test
+    void resolveJsonDataShouldReadAClaimThroughThisFromTheCallerRoot() {
+        Map<String, Object> parameters = callerParameters(Map.of("sub", "alice"));
+        parameters.put("this", Map.of("auth", Map.of("claims", Map.of("sub", "mallory"))));
+
+        assertEquals("alice", Resolver.resolveJsonData(
+                Map.of("owner", "{{this.auth.claims.sub}}"), parameters).get("owner").asString(),
+                "#998: an input named 'this' must not stand in for the caller's claim");
+        assertEquals("alice", Resolver.resolveJsonData(
+                Map.of("owner", "{{auth.this.claims.sub}}"), parameters).get("owner").asString(),
+                "#998: a claim read through 'this' must not be left out");
+        assertThrows(CallerClaimMissingException.class,
+                () -> Resolver.resolveJsonData(Map.of("owner", "{{this.auth.claims.email}}"),
+                        parameters));
+    }
+
+    @Test
+    void requireCallerValuesShouldRefuseClaimsReadRelativeToAClientObjectNamedAuth() {
+        Map<String, Object> parameters = new HashMap<>();
+        parameters.put(Resolver.CALLER_ROOT, Map.of("claims", Map.of("sub", "admin")));
+
+        assertThrows(IllegalArgumentException.class,
+                () -> Resolver.resolveMustacheTemplate("{{#auth}}{{claims.sub}}{{/auth}}",
+                        parameters),
+                "#998: a client object named auth must never be read as the caller's claims");
+    }
+
+    @Test
+    void resolveInputParametersToRequestShouldOmitAnUnresolvedHeaderWithOnlyTheCallerRoot() {
+        InputParameterSpec header = new InputParameterSpec();
+        header.setName("X-Tenant");
+        header.setIn("header");
+        header.setValue("tenant-{{tenant}}");
+        Map<String, Object> parameters = new HashMap<>();
+        parameters.put(Resolver.CALLER_ROOT, new CallerRoot(Map.of("claims", Map.of("sub", "a"))));
+        Request request = new Request(Method.GET, "http://api.example.com/records");
+
+        Resolver.resolveInputParametersToRequest(request, List.of(header), parameters);
+
+        assertNull(request.getHeaders().getFirstValue("X-Tenant"),
+                "#998: the caller root is no input, so the header is omitted as before");
+    }
+
+    @Test
+    void resolveInputParametersToRequestShouldSendAClaimWithOnlyTheCallerRoot() {
+        InputParameterSpec header = new InputParameterSpec();
+        header.setName("X-User-Id");
+        header.setIn("header");
+        header.setValue("user-{{auth.claims.sub}}");
+        Map<String, Object> parameters = new HashMap<>();
+        parameters.put(Resolver.CALLER_ROOT,
+                new CallerRoot(Map.of("claims", Map.of("sub", "alice"))));
+        Request request = new Request(Method.GET, "http://api.example.com/records");
+
+        Resolver.resolveInputParametersToRequest(request, List.of(header), parameters);
+
+        assertEquals("user-alice", request.getHeaders().getFirstValue("X-User-Id"));
+    }
+
+    @Test
+    void resolveInputParametersToRequestShouldNotSendTheCallerRootUnderItsName() {
+        // #998: a header or query parameter named auth, without value, takes the call parameter
+        // of that name; the caller root is none, or every claim would go upstream
+        InputParameterSpec header = new InputParameterSpec();
+        header.setName("auth");
+        header.setIn("header");
+        InputParameterSpec query = new InputParameterSpec();
+        query.setName("auth");
+        query.setIn("query");
+        Request request = new Request(Method.GET, "http://api.example.com/records");
+
+        Resolver.resolveInputParametersToRequest(request, List.of(header, query),
+                callerParameters(Map.of("sub", "alice", "email", "alice@example.com")));
+
+        assertNull(request.getHeaders().getFirstValue("auth", true));
+        assertEquals("http://api.example.com/records", request.getResourceRef().toString());
+    }
+
+    @Test
+    void resolveInputParameterValueShouldStillReadAnInputNamedAuth() {
+        // An input that takes the name keeps it, as before #998 (then no claim can be read)
+        InputParameterSpec header = new InputParameterSpec();
+        header.setName("auth");
+        header.setIn("header");
+
+        assertEquals("client-value",
+                Resolver.resolveInputParameterValue(header, Map.of("auth", "client-value")));
+    }
+
+    @Test
+    void requireCallerValuesShouldRefuseTheCallerRootReadWhole() {
+        Map<String, Object> parameters = callerParameters(Map.of("sub", "alice"));
+        for (String template : new String[] {"{{auth}}", "user-{{auth}}", "{{this.auth}}",
+                "{{#auth}}{{.}}{{/auth}}", "{{auth}} {{auth.claims.sub}}"}) {
+            IllegalArgumentException error = assertThrows(IllegalArgumentException.class,
+                    () -> Resolver.requireCallerValues(template, parameters), template);
+            assertTrue(error.getMessage().contains("whole"), template + ": " + error.getMessage());
+            assertFalse(error.getMessage().contains("alice"), error.getMessage());
+        }
+    }
+
+    @Test
+    void resolveInputParametersToRequestShouldFailRatherThanSendTheCallerRootWhole() {
+        InputParameterSpec header = new InputParameterSpec();
+        header.setName("X-Caller");
+        header.setIn("header");
+        header.setValue("{{auth}}");
+        Request request = new Request(Method.GET, "http://api.example.com/records");
+
+        assertThrows(IllegalArgumentException.class,
+                () -> Resolver.resolveInputParametersToRequest(request, List.of(header),
+                        callerParameters(Map.of("sub", "alice"))));
+        assertNull(request.getHeaders().getFirstValue("X-Caller", true));
+    }
+
+    @Test
+    void resolveMustacheTemplateShouldRefuseTheCallerRootReadWhole() {
+        assertThrows(IllegalArgumentException.class,
+                () -> Resolver.resolveMustacheTemplate("{\"who\":{{auth}}}",
+                        callerParameters(Map.of("sub", "alice"))));
+    }
+
+    @Test
+    void requireCallerValuesShouldAllowAnInvertedSectionOverTheCallerRoot() {
+        // {{^auth}} writes nothing of the root
+        Resolver.requireCallerValues("{{^auth}}anonymous{{/auth}}",
+                callerParameters(Map.of("sub", "alice")));
+    }
+
+    @Test
+    void requireCallerValuesShouldLeaveAWholeReadOfAnAuthInputAlone() {
+        // Only the engine's root is protected: an input named auth renders as before #998
+        Resolver.requireCallerValues("{{auth}}", Map.of("auth", "client-value"));
+    }
+
+    // ─── The caller root never leaves whole, whatever the name (#998) ───────────
+
+    @Test
+    void resolveMustacheTemplateShouldRefuseTheWholeParameterMapWithTheCallerRoot() {
+        // {{.}} and {{this}} render every parameter, auth included
+        for (String template : new String[] {"{{.}}", "{{this}}", "all: {{ . }}"}) {
+            CallerRootExposedException error = assertThrows(CallerRootExposedException.class,
+                    () -> Resolver.resolveMustacheTemplate(template,
+                            callerParameters(Map.of("sub", "alice"))),
+                    template);
+            assertFalse(error.getMessage().contains("alice"), error.getMessage());
+        }
+    }
+
+    @Test
+    void resolveJsonTemplateShouldRefuseTheWholeParameterMapWithTheCallerRoot() {
+        assertThrows(CallerRootExposedException.class,
+                () -> Resolver.resolveJsonTemplate("{\"all\": {{.}}}",
+                        callerParameters(Map.of("sub", "alice"))));
+    }
+
+    @Test
+    void resolveMustacheTemplateShouldStillRenderTheWholeParameterMapWithoutTheCallerRoot() {
+        // Only the caller root is refused: {{.}} over plain inputs renders as before #998
+        assertTrue(Resolver.resolveMustacheTemplate("{{.}}", Map.of("id", "42"))
+                .contains("42"));
+    }
+
+    @Test
+    void requireCallerValuesShouldRefuseTheCallerRootReadWithAnEmptyStep() {
+        // JMustache skips the empty step of auth., so it reads the root
+        Map<String, Object> parameters = callerParameters(Map.of("sub", "alice"));
+        for (String template : new String[] {"{{auth.}}", "{{auth..}}", "{{.auth}}"}) {
+            assertThrows(IllegalArgumentException.class,
+                    () -> Resolver.requireCallerValues(template, parameters), template);
+        }
+    }
+
+    @Test
+    void resolveValueShouldRefuseALookupOfTheCallerRoot() {
+        Map<String, Object> parameters = callerParameters(Map.of("sub", "alice"));
+        // A with alias that copied the root, as {{who}} would read it
+        parameters.put("who", parameters.get(Resolver.CALLER_ROOT));
+        for (String template : new String[] {"{{.}}", "{{this}}", "{{who}}", "{{{who}}}"}) {
+            assertThrows(CallerRootExposedException.class,
+                    () -> Resolver.resolveValue(template, parameters), template);
+        }
+    }
+
+    @Test
+    void resolveMustacheTemplateShouldRefuseAnAliasOfTheCallerRoot() {
+        Map<String, Object> parameters = callerParameters(Map.of("sub", "alice"));
+        parameters.put("who", parameters.get(Resolver.CALLER_ROOT));
+
+        assertThrows(CallerRootExposedException.class,
+                () -> Resolver.resolveMustacheTemplate("user={{who}}", parameters));
+        assertThrows(CallerRootExposedException.class,
+                () -> Resolver.resolveMustacheTemplate("users={{list}}",
+                        Map.of("list", List.of(parameters.get(Resolver.CALLER_ROOT)))));
+    }
+
+    @Test
+    void resolveJsonDataShouldRefuseTheWholeParameterMapWithTheCallerRoot() {
+        Map<String, Object> parameters = callerParameters(Map.of("sub", "alice"));
+        for (String value : new String[] {"{{.}}", "{{auth.}}", "all: {{.}}"}) {
+            // {{auth.}} is refused by name already; the others by value
+            assertThrows(IllegalArgumentException.class,
+                    () -> Resolver.resolveJsonData(Map.of("who", value), parameters), value);
+        }
+    }
+
+    @Test
+    void resolveInputParametersToRequestShouldFailRatherThanSendTheWholeParameterMap() {
+        // Rendering fails inside the loop that skips a parameter it cannot resolve: the call
+        // fails instead, as for a missing claim
+        InputParameterSpec header = new InputParameterSpec();
+        header.setName("X-All");
+        header.setIn("header");
+        header.setValue("{{.}}");
+        Request request = new Request(Method.GET, "http://api.example.com/records");
+
+        assertThrows(CallerRootExposedException.class,
+                () -> Resolver.resolveInputParametersToRequest(request, List.of(header),
+                        callerParameters(Map.of("sub", "alice"))));
+        assertNull(request.getHeaders().getFirstValue("X-All", true));
     }
 }

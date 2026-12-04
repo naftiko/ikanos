@@ -14,7 +14,6 @@
 package io.ikanos.engine.consumes.mcp;
 
 import java.io.BufferedReader;
-import java.io.FilterReader;
 import java.io.IOException;
 import java.io.Reader;
 import java.io.StringReader;
@@ -23,6 +22,7 @@ import java.util.concurrent.atomic.AtomicLong;
 import org.restlet.Client;
 import org.restlet.Request;
 import org.restlet.Response;
+import org.restlet.Restlet;
 import org.restlet.data.MediaType;
 import org.restlet.data.Method;
 import org.restlet.data.Preference;
@@ -31,7 +31,10 @@ import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
 import tools.jackson.databind.node.ObjectNode;
 import javax.annotation.Nonnull;
+import io.ikanos.engine.consumes.oauth2.OAuth2RetryFilter;
 import io.ikanos.engine.consumes.http.ConsumedAuthentication;
+import io.ikanos.engine.consumes.oauth2.OAuth2TokenManager;
+import io.ikanos.engine.util.BoundedReader;
 import io.ikanos.engine.observability.OtelRestletBridge;
 import io.ikanos.engine.observability.TelemetryBootstrap;
 import io.ikanos.engine.util.BinarySize;
@@ -43,13 +46,13 @@ import tools.jackson.core.JacksonException;
 /**
  * Stateless MCP {@code 2026-07-28} Streamable HTTP transport over the Restlet client stack.
  *
- * <p>Each call is one JSON-RPC POST: no {@code initialize}, no session id, no stream held open.
- * The request carries the protocol version and W3C trace context in {@code params._meta}, and the
- * {@code MCP-Protocol-Version}, {@code Mcp-Method} and (for named calls) {@code Mcp-Name} headers
- * the specification requires to mirror the body. A {@code text/event-stream} reply is read
- * incrementally, event by event, until the JSON-RPC response matching the request id; the stream
- * is then closed without waiting for the upstream to end it. Every response body is capped at
- * {@link #MAX_RESPONSE_CHARS} characters.</p>
+ * <p>Each call is one JSON-RPC POST: no {@code initialize}, no session id, no stream held open. The
+ * request carries the protocol version, the client capabilities (empty unless the call declares
+ * them) and W3C trace context in {@code params._meta}, and the {@code MCP-Protocol-Version}, {@code Mcp-Method} and (for named
+ * calls) {@code Mcp-Name} headers the specification requires to mirror the body. A
+ * {@code text/event-stream} reply is read incrementally, event by event, until the JSON-RPC
+ * response matching the request id; the stream is then closed without waiting for the upstream
+ * to end it. Every response body is capped at {@link #MAX_RESPONSE_CHARS} characters.</p>
  */
 public class McpStreamableHttpTransport {
 
@@ -58,6 +61,14 @@ public class McpStreamableHttpTransport {
 
     /** {@code _meta} key carrying the protocol version. */
     public static final String META_PROTOCOL_VERSION = "io.modelcontextprotocol/protocolVersion";
+
+    /**
+     * {@code _meta} key carrying the client capabilities, which every {@code 2026-07-28} request
+     * declares. Empty unless the call declares its own, as {@code UpstreamCall} does for the
+     * elicitation capability and the tasks extension.
+     */
+    public static final String META_CLIENT_CAPABILITIES =
+            "io.modelcontextprotocol/clientCapabilities";
 
     /** JSON-RPC error code for an unsupported protocol version. */
     public static final int UNSUPPORTED_PROTOCOL_VERSION = -32022;
@@ -82,13 +93,27 @@ public class McpStreamableHttpTransport {
     private final Client client;
     private final String endpoint;
     private final AuthenticationSpec authentication;
+    private final OAuth2TokenManager tokens;
+    /** Sends a request through the client, renewing the token once after a {@code 401}. */
+    private final Restlet retrying;
     private final AtomicLong ids = new AtomicLong();
 
     public McpStreamableHttpTransport(Client client, String endpoint,
             AuthenticationSpec authentication) {
+        this(client, endpoint, authentication, null);
+    }
+
+    /**
+     * @param tokens the token manager of an {@code oauth2} adapter (#260), or {@code null}
+     */
+    public McpStreamableHttpTransport(Client client, String endpoint,
+            AuthenticationSpec authentication, OAuth2TokenManager tokens) {
         this.client = client;
         this.endpoint = endpoint;
         this.authentication = authentication;
+        this.tokens = tokens;
+        // In front of the connector, not inside this class: what sends the request can change
+        this.retrying = tokens != null ? new OAuth2RetryFilter(client, tokens) : null;
     }
 
     public String getEndpoint() {
@@ -120,6 +145,9 @@ public class McpStreamableHttpTransport {
         long id = ids.incrementAndGet();
         ObjectNode meta = params.withObjectProperty("_meta");
         meta.put(META_PROTOCOL_VERSION, PROTOCOL_VERSION);
+        if (!meta.has(META_CLIENT_CAPABILITIES)) {
+            meta.putObject(META_CLIENT_CAPABILITIES);
+        }
         TelemetryBootstrap.get().getOpenTelemetry().getPropagators().getTextMapPropagator()
                 .inject(OtelRestletBridge.currentContext(), meta, META_SETTER);
 
@@ -143,11 +171,13 @@ public class McpStreamableHttpTransport {
         if (name != null) {
             request.getHeaders().set("Mcp-Name", name);
         }
-        ConsumedAuthentication.apply(withCredential ? authentication : null, null, request,
-                endpoint, templates);
+        ConsumedAuthentication.apply(withCredential ? authentication : null, tokens, null,
+                request, endpoint, templates);
         OtelRestletBridge.injectContext(request);
 
-        Response response = client.handle(request);
+        // With oauth2, a 401 renews the token and sends the request once more (#1218)
+        Response response = new Response(request);
+        (withCredential && retrying != null ? retrying : client).handle(request, response);
         return unwrap(method, id, response);
     }
 
@@ -241,17 +271,16 @@ public class McpStreamableHttpTransport {
 
     /** Read a whole (non-streamed) body, failing once it exceeds {@code maxChars}. */
     private static String readAll(Reader reader, long maxChars) throws IOException {
-        StringBuilder out = new StringBuilder();
-        try (Reader bounded = new BoundedReader(reader, maxChars)) {
-            char[] buffer = new char[8192];
-            int n;
-            while ((n = bounded.read(buffer)) != -1) {
-                out.append(buffer, 0, n);
-            }
-        } catch (ResponseTooLargeException e) {
-            throw new McpClientException(e.getMessage(), e);
+        try {
+            return BoundedReader.readAll(reader, maxChars);
+        } catch (BoundedReader.TooLargeException e) {
+            throw tooLarge(maxChars, e);
         }
-        return out.toString();
+    }
+
+    private static McpClientException tooLarge(long maxChars, IOException cause) {
+        return new McpClientException("Upstream MCP response exceeds " + maxChars + " characters",
+                cause);
     }
 
     /** Read SSE events from a complete body until the JSON-RPC message whose id matches. */
@@ -284,8 +313,8 @@ public class McpStreamableHttpTransport {
                     data.append(line.substring(5).stripLeading());
                 }
             }
-        } catch (ResponseTooLargeException e) {
-            throw new McpClientException(e.getMessage(), e);
+        } catch (BoundedReader.TooLargeException e) {
+            throw tooLarge(maxChars, e);
         } catch (IOException e) {
             throw new McpClientException("Cannot read MCP event stream", e);
         }
@@ -307,50 +336,5 @@ public class McpStreamableHttpTransport {
             return message;
         }
         return null;
-    }
-
-    /** Signals that a response body went past the transport's size cap. */
-    private static final class ResponseTooLargeException extends IOException {
-        private static final long serialVersionUID = 1L;
-
-        ResponseTooLargeException(long maxChars) {
-            super("Upstream MCP response exceeds " + maxChars + " characters");
-        }
-    }
-
-    /** A reader that fails once more than {@code maxChars} characters have been read. */
-    private static final class BoundedReader extends FilterReader {
-        private final long maxChars;
-        private long count;
-
-        BoundedReader(Reader in, long maxChars) {
-            super(in);
-            this.maxChars = maxChars;
-        }
-
-        @Override
-        public int read() throws IOException {
-            int c = super.read();
-            if (c >= 0) {
-                count(1);
-            }
-            return c;
-        }
-
-        @Override
-        public int read(char[] buffer, int offset, int length) throws IOException {
-            int n = super.read(buffer, offset, length);
-            if (n > 0) {
-                count(n);
-            }
-            return n;
-        }
-
-        private void count(long n) throws ResponseTooLargeException {
-            count += n;
-            if (count > maxChars) {
-                throw new ResponseTooLargeException(maxChars);
-            }
-        }
     }
 }

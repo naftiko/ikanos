@@ -1,0 +1,146 @@
+# Polychro fixture — consumed oauth2 rules about what the engine accepts MUST FIRE:
+#   - ikanos-consumed-oauth2-binds-reference, five times: a caller claim in clientId
+#     (`caller-claim`), an unbound clientSecret, an unbound variable in the token endpoint
+#     and in a token request parameter (`unbound-secret`), and a namespace no binding
+#     declares (`unknown-namespace`)
+#   - ikanos-consumed-oauth2-not-yet-supported, once: an MCP adapter without tokenEndpoint
+#     (`discovered`)
+ikanos: "1.0.0-beta11"
+info:
+  title: "Consumed oauth2 engine rules — violations"
+  description: "Fixture that uses oauth2 variables no binding gives and options not supported yet."
+capability:
+  binds:
+    - namespace: "secrets"
+      description: "The only credentials this capability binds."
+      location: "file:///./secrets.yaml"
+      keys:
+        CLIENT_ID: "client-id"
+        CLIENT_SECRET: "client-secret"
+        REFRESH_TOKEN: "refresh-token"
+        KEY_PEM: "key-pem"
+  consumes:
+    - type: http
+      namespace: caller-claim
+      description: "A caller claim as the client ID."
+      baseUri: "https://crm.example.com/api"
+      authentication:
+        type: oauth2
+        grant: clientCredentials
+        tokenEndpoint: "https://idp.example.com/token"
+        clientId: "{{auth.claims.sub}}"
+        clientSecret: "{{secrets.CLIENT_SECRET}}"
+      resources:
+        items:
+          path: "/items"
+          operations:
+            list-items:
+              method: GET
+    - type: http
+      namespace: unbound-secret
+      description: "A secret, a token endpoint variable and a parameter no binding gives."
+      baseUri: "https://erp.example.com/api"
+      authentication:
+        type: oauth2
+        grant: clientCredentials
+        tokenEndpoint: "https://{{TENANT}}.example.com/token"
+        clientId: "{{CLIENT_ID}}"
+        clientSecret: "{{OTHER_SECRET}}"
+        tokenRequestParameters:
+          audience: "{{AUDIENCE}}"
+      resources:
+        items:
+          path: "/items"
+          operations:
+            list-items:
+              method: GET
+    - type: http
+      namespace: unknown-namespace
+      description: "A namespace no binding declares."
+      baseUri: "https://hr.example.com/api"
+      authentication:
+        type: oauth2
+        grant: clientCredentials
+        tokenEndpoint: "https://idp.example.com/token"
+        clientId: "{{vault.CLIENT_ID}}"
+        clientSecret: "{{secrets.CLIENT_SECRET}}"
+      resources:
+        items:
+          path: "/items"
+          operations:
+            list-items:
+              method: GET
+    - type: http
+      namespace: refresh
+      description: "The refreshToken grant."
+      baseUri: "https://app.example.com/api"
+      authentication:
+        type: oauth2
+        grant: refreshToken
+        tokenEndpoint: "https://idp.example.com/token"
+        clientId: "{{CLIENT_ID}}"
+        clientSecret: "{{CLIENT_SECRET}}"
+        refreshToken: "{{REFRESH_TOKEN}}"
+      resources:
+        items:
+          path: "/items"
+          operations:
+            list-items:
+              method: GET
+    - type: http
+      namespace: assertion
+      description: "privateKeyJwt."
+      baseUri: "https://ehr.example.com/api"
+      authentication:
+        type: oauth2
+        grant: clientCredentials
+        tokenEndpoint: "https://idp.example.com/token"
+        clientId: "{{CLIENT_ID}}"
+        clientAuthentication: privateKeyJwt
+        privateKey: "{{KEY_PEM}}"
+        signingAlgorithm: ES256
+      resources:
+        items:
+          path: "/items"
+          operations:
+            list-items:
+              method: GET
+    - type: http
+      namespace: public-client
+      description: "A public client."
+      baseUri: "https://pub.example.com/api"
+      authentication:
+        type: oauth2
+        grant: refreshToken
+        tokenEndpoint: "https://idp.example.com/token"
+        clientId: "{{CLIENT_ID}}"
+        clientAuthentication: none
+        refreshToken: "{{REFRESH_TOKEN}}"
+      resources:
+        items:
+          path: "/items"
+          operations:
+            list-items:
+              method: GET
+    - type: mcp
+      namespace: discovered
+      description: "No tokenEndpoint."
+      endpoint: "https://mcp.example.com/mcp"
+      authentication:
+        type: oauth2
+        grant: clientCredentials
+        clientId: "{{CLIENT_ID}}"
+        clientSecret: "{{CLIENT_SECRET}}"
+      tools:
+        get-item:
+          description: Retrieve one item
+          hints: { readOnly: true }
+  exposes:
+    - type: mcp
+      namespace: assistant
+      port: 3001
+      tools:
+        get-item:
+          description: Retrieve one item
+          hints: { readOnly: true }
+          call: discovered.get-item

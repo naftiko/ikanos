@@ -1,0 +1,54 @@
+# Polychro fixture — no ikanos-mcp-card-* rule may fire.
+#
+# A server card named from info.publisher, versioned from info.version, with a short
+# description, a GitHub repository and a public URL taken from binds (issue #1165).
+ikanos: "1.0.0-beta11"
+
+info:
+  title: "Shipyard Fleet Management"
+  description: "Fixture for the MCP server card rules (issue #1165)."
+  version: "1.4.0"
+  publisher: "io.naftiko"
+  repositoryUrl: "https://github.com/example/shipyard"
+
+capability:
+  binds:
+    - namespace: "deploy"
+      description: "Values injected at deploy time."
+      keys:
+        PUBLIC_MCP_URL: "public-mcp-url"
+        MCP_SERVER_TOKEN: "mcp-server-token"
+  exposes:
+    - type: "mcp"
+      address: "0.0.0.0"
+      port: 3001
+      path: "/mcp"
+      namespace: "shipyard-tools"
+      description: "Shipyard MCP tools for fleet management"
+      authentication:
+        type: "bearer"
+        token: "{{MCP_SERVER_TOKEN}}"
+      card:
+        url: "{{PUBLIC_MCP_URL}}"
+        authenticated: true
+      tools:
+        ping:
+          description: "Answer with ok to check the server is up."
+          outputParameters:
+            msg:
+              type: "string"
+              value: "ok"
+    # No address: the adapter binds localhost, so a card with no url cannot leak a bind address.
+    - type: "mcp"
+      port: 3002
+      path: "/local"
+      namespace: "local-tools"
+      description: "Local MCP tools bound to loopback"
+      card: {}
+      tools:
+        ping:
+          description: "Answer with ok to check the server is up."
+          outputParameters:
+            msg:
+              type: "string"
+              value: "ok"

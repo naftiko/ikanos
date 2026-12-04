@@ -46,6 +46,12 @@ public class EngineMetrics {
     private final LongUpDownCounter capabilityActive;
     private final LongUpDownCounter requestInProgress;
     private final LongCounter requestRejected;
+    private final LongCounter toolSearchTotal;
+    private final DoubleHistogram toolSearchDuration;
+    private final LongCounter toolSearchCalls;
+    private final LongCounter oauth2TokenRequests;
+    private final LongCounter oauth2RetriesOn401;
+    private final LongCounter oauth2RefreshTokenRotations;
 
     EngineMetrics(Meter meter, boolean enabled) {
         this.enabled = enabled;
@@ -88,6 +94,107 @@ public class EngineMetrics {
                 .setDescription("Requests refused with a 503 because the adapter was working on "
                         + "its maximum number of requests")
                 .build();
+
+        this.toolSearchTotal = meter.counterBuilder("ikanos.mcp.tool_search.total")
+                .setDescription("MCP tool searches, by outcome: hit (at least one tool), miss "
+                        + "(no tool) or error (input error or search unavailable)")
+                .build();
+
+        this.toolSearchDuration = meter.histogramBuilder("ikanos.mcp.tool_search.duration.seconds")
+                .setDescription("Duration of MCP tool searches in seconds")
+                .setUnit("s")
+                .build();
+
+        this.toolSearchCalls = meter.counterBuilder("ikanos.mcp.tool_search.calls.total")
+                .setDescription("Tools called through the call meta-tool of deferred mode; "
+                        + "compared with ikanos.mcp.tool_search.total, the share of searches "
+                        + "that led to a call")
+                .build();
+
+        this.oauth2TokenRequests = meter.counterBuilder("ikanos.oauth2.token.requests")
+                .setDescription("Access token requests of consumed oauth2 adapters, by outcome: "
+                        + "ok, error, or backoff (refused at once after a recent failure)")
+                .build();
+
+        this.oauth2RetriesOn401 = meter.counterBuilder("ikanos.oauth2.token.retries_on_401")
+                .setDescription("Calls of consumed oauth2 adapters sent once more with a renewed "
+                        + "token after the API answered 401")
+                .build();
+
+        this.oauth2RefreshTokenRotations = meter
+                .counterBuilder("ikanos.oauth2.refresh_token.rotations")
+                .setDescription("Refresh tokens the authorization server rotated for a consumed "
+                        + "oauth2 adapter, kept in memory only until the bind is updated")
+                .build();
+    }
+
+    /**
+     * Record one access token request of a consumed {@code oauth2} adapter (#260).
+     *
+     * @param namespace the consumed adapter's namespace
+     * @param grant the grant, such as {@code clientCredentials}
+     * @param outcome {@code ok}, {@code error} or {@code backoff}
+     */
+    public void recordOAuth2TokenRequest(String namespace, String grant, String outcome) {
+        if (!enabled) return;
+        oauth2TokenRequests.add(1, nonNull(Attributes.builder()
+                .put(nonNullStringKey(TelemetryBootstrap.ATTR_NAMESPACE), nonNull(namespace))
+                .put(stringKey("ikanos.oauth2.grant"), nonNull(grant))
+                .put(stringKey("ikanos.oauth2.outcome"), nonNull(outcome))
+                .build()));
+    }
+
+    /**
+     * Record that the authorization server rotated the refresh token of a consumed
+     * {@code oauth2} adapter (#1219).
+     *
+     * @param namespace the consumed adapter's namespace
+     */
+    public void recordOAuth2RefreshTokenRotation(String namespace) {
+        if (!enabled) return;
+        oauth2RefreshTokenRotations.add(1, nonNull(Attributes.builder()
+                .put(nonNullStringKey(TelemetryBootstrap.ATTR_NAMESPACE), nonNull(namespace))
+                .build()));
+    }
+
+    /**
+     * Record that a call of a consumed {@code oauth2} adapter was sent once more with a renewed
+     * token after a {@code 401} (#1218).
+     *
+     * @param namespace the consumed adapter's namespace
+     */
+    public void recordOAuth2RetryOn401(String namespace) {
+        if (!enabled) return;
+        oauth2RetriesOn401.add(1, nonNull(Attributes.builder()
+                .put(nonNullStringKey(TelemetryBootstrap.ATTR_NAMESPACE), nonNull(namespace))
+                .build()));
+    }
+
+    /**
+     * Record one MCP tool search.
+     *
+     * @param namespace the MCP endpoint namespace
+     * @param outcome {@code hit}, {@code miss} or {@code error}
+     * @param durationSec the search duration in seconds
+     */
+    public void recordToolSearch(String namespace, String outcome, double durationSec) {
+        if (!enabled) return;
+        Attributes attrs = nonNull(Attributes.of(
+                nonNullStringKey(TelemetryBootstrap.ATTR_NAMESPACE), nonNull(namespace),
+                stringKey("outcome"), nonNull(outcome)));
+        toolSearchTotal.add(1, attrs);
+        toolSearchDuration.record(durationSec, attrs);
+    }
+
+    /**
+     * Record one tool call made through the call meta-tool of deferred mode.
+     *
+     * @param namespace the MCP endpoint namespace
+     */
+    public void recordToolSearchCall(String namespace) {
+        if (!enabled) return;
+        toolSearchCalls.add(1, nonNull(Attributes.of(
+                nonNullStringKey(TelemetryBootstrap.ATTR_NAMESPACE), nonNull(namespace))));
     }
 
     /**

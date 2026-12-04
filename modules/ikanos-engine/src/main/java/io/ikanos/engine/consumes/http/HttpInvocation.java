@@ -15,6 +15,7 @@ package io.ikanos.engine.consumes.http;
 
 import org.restlet.Request;
 import org.restlet.Response;
+import io.ikanos.engine.consumes.oauth2.OAuth2Retry;
 import io.ikanos.engine.consumes.ConsumedInvocation;
 import io.ikanos.engine.consumes.ConsumedOperationView;
 import io.ikanos.engine.consumes.ConsumedResult;
@@ -37,7 +38,8 @@ public class HttpInvocation extends ConsumedInvocation {
     private final HttpClientAdapter adapter;
     private final HttpClientOperationSpec operationSpec;
     private final Request request;
-    private final Response response;
+    /** The response read; a retry after a {@code 401} replaces it (#1218). */
+    private Response response;
     private final ConsumedOperationView operation;
 
     HttpInvocation(HttpClientAdapter adapter, HttpClientOperationSpec operationSpec,
@@ -90,8 +92,12 @@ public class HttpInvocation extends ConsumedInvocation {
         // Inject W3C trace context after the client span is current so downstream services see
         // this span as the parent.
         OtelRestletBridge.injectContext(request);
-        adapter.getHttpClient().handle(request, response);
-        return new HttpConsumedResult(operationSpec, response);
+        // Timed so that the upstream freshness deducts the time the answer took to arrive (#1019)
+        long sentAt = System.currentTimeMillis();
+        // With oauth2, a 401 renews the token and sends the call once more (#1218)
+        response = OAuth2Retry.handle(adapter.getHttpClient(), request, response,
+                adapter.getTokenManager());
+        return new HttpConsumedResult(operationSpec, response, sentAt, System.currentTimeMillis());
     }
 
     /**

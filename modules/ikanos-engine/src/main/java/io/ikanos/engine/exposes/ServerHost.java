@@ -147,7 +147,7 @@ public class ServerHost {
             statusService.setEnabled(false);
         }
 
-        // One Jetty pool serves every adapter here: size it for all their limits together (#920)
+        // One listener serves every adapter here, with all their limits together (#920)
         int requestsInProgress = mounts.stream()
                 .mapToInt(mount -> mount.adapter().getRequestsInProgressLimit()).sum();
         Server server = ServerAdapter.createServer(key.address(), key.port(), requestsInProgress);
@@ -162,7 +162,10 @@ public class ServerHost {
                 host.setHostDomain(toHostRegex(entry.getKey()));
                 component.getHosts().add(host);
             }
-            host.attachDefault(buildPrefixRouter(host.getContext(), entry.getValue()));
+            // Without this filter, an exception that escapes an adapter leaves its client
+            // waiting for an answer, as on a dedicated listener (#897)
+            host.attachDefault(new UncaughtExceptionFilter(
+                    buildPrefixRouter(host.getContext(), entry.getValue())));
         }
 
         for (Mount mount : mounts) {

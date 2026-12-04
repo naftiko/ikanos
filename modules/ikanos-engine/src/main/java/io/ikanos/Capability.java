@@ -18,7 +18,6 @@ import java.io.InputStream;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
-import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -31,6 +30,7 @@ import io.ikanos.engine.aggregates.Aggregate;
 import io.ikanos.engine.aggregates.AggregateFlow;
 import io.ikanos.engine.aggregates.AggregateRefResolver;
 import io.ikanos.engine.aggregates.FlowCallValidator;
+import io.ikanos.engine.definitions.DefinitionsExpander;
 import io.ikanos.engine.step.StepHandler;
 import io.ikanos.engine.step.StepHandlerRegistry;
 import io.ikanos.engine.util.OperationStepExecutor;
@@ -43,19 +43,29 @@ import io.ikanos.engine.imports.ConsumesImportStrategy;
 import io.ikanos.engine.imports.ExposesImportStrategy;
 import io.ikanos.engine.imports.ImportResolver;
 import io.ikanos.engine.imports.NamespaceUniquenessValidator;
+import io.ikanos.engine.imports.RootSectionsValidator;
 import io.ikanos.engine.imports.SourceFileLoader;
+import io.ikanos.engine.consumes.BodyConditionValidator;
 import io.ikanos.engine.consumes.ClientAdapterRegistry;
 import io.ikanos.engine.consumes.ConsumedReferenceValidator;
+import io.ikanos.engine.consumes.ConsumedWriteExposure;
+import io.ikanos.engine.consumes.ConsumedQueryParameterValidator;
 import io.ikanos.engine.consumes.ConsumedTemplateValidator;
+import io.ikanos.engine.consumes.http.ConsumedAuthentication;
+import io.ikanos.engine.consumes.http.ConsumedOAuth2Checks;
+import io.ikanos.engine.consumes.http.ConsumedHeaderValidator;
 import io.ikanos.engine.consumes.tunnel.Tunnel;
 import io.ikanos.engine.consumes.tunnel.TunnelBootstrap;
 import io.ikanos.engine.exposes.ServerAdapter;
 import io.ikanos.engine.exposes.ServerHost;
 import io.ikanos.engine.exposes.control.ControlServerAdapter;
+import io.ikanos.engine.exposes.mcp.InferredToolCallResolver;
 import io.ikanos.engine.exposes.mcp.McpServerAdapter;
+import io.ikanos.engine.exposes.rest.ForwardTrustedHeadersValidator;
 import io.ikanos.engine.exposes.rest.RestServerAdapter;
 import io.ikanos.engine.observability.TelemetryBootstrap;
 import io.ikanos.engine.util.BindingResolver;
+import io.ikanos.engine.util.InputDefaults;
 import io.ikanos.engine.util.QualifiedName;
 import io.ikanos.spec.IkanosSpec;
 import io.ikanos.spec.consumes.ClientSpec;
@@ -67,6 +77,11 @@ import io.ikanos.spec.exposes.mcp.McpServerSpec;
 import io.ikanos.spec.exposes.ServerSpec;
 import io.ikanos.spec.util.IkanosMappers;
 import io.ikanos.spec.util.YamlAliases;
+import io.ikanos.engine.execution.Durability;
+import io.ikanos.engine.exposes.mcp.McpRequestState;
+import io.ikanos.engine.util.Resolver;
+import io.ikanos.spec.exposes.control.DurabilitySpec;
+import javax.crypto.SecretKey;
 
 /**
  * Main Capability class that initializes and manages adapters based on configuration
@@ -89,7 +104,13 @@ public class Capability {
     private final AtomicReference<List<ClientAdapter>> clientAdapters = new AtomicReference<>();
     private final AtomicReference<List<Aggregate>> aggregates = new AtomicReference<>();
     private final AtomicReference<Map<String, Object>> bindings = new AtomicReference<>();
+    /** Directory of the capability file; local contract files are resolved against it. */
+    private final AtomicReference<Path> capabilityDir = new AtomicReference<>();
     private final AtomicReference<ScriptingManagementSpec> scriptingSpec = new AtomicReference<>();
+    private final AtomicReference<SecretKey> sealingKey = new AtomicReference<>();
+    private final AtomicReference<String> specDigest = new AtomicReference<>();
+    private final AtomicReference<Durability> durability =
+            new AtomicReference<>(Durability.none());
     private final AtomicReference<StepHandlerRegistry> stepHandlerRegistry = new AtomicReference<>();
 
     public Capability(IkanosSpec spec) throws Exception {
@@ -104,7 +125,25 @@ public class Capability {
      * @throws Exception if bindings cannot be resolved
      */
     public Capability(IkanosSpec spec, String capabilityDir) throws Exception {
+        this(spec, capabilityDir, System::getenv);
+    }
+
+    /**
+     * Creates a capability reading the operator's placement variables
+     * ({@code IKANOS_DURABILITY_STORE}, {@code IKANOS_REPLICAS}) from {@code environment}, which
+     * the tests replace.
+     *
+     * @param environment the value of an environment variable by name, or {@code null}
+     */
+    Capability(IkanosSpec spec, String capabilityDir,
+            java.util.function.Function<String, String> environment) throws Exception {
         this.spec.set(spec);
+        this.capabilityDir.set(capabilityDir != null && !capabilityDir.isEmpty()
+                ? Path.of(capabilityDir) : null);
+
+        // A capability document keeps its sections under `capability`. A root section would be
+        // ignored, since the document is not validated against the schema here: reject it.
+        RootSectionsValidator.validate(spec);
 
         // Resolve imports across all four sections using the unified import mechanism.
         // A shared SourceFileLoader caches parsed source files across section resolvers.
@@ -140,6 +179,16 @@ public class Capability {
         // either a consumed operation or an aggregate flow, never both.
         NamespaceUniquenessValidator.validate(spec);
 
+        // Expand the shared definitions of MCP adapters, REST adapters and aggregates into their
+        // tools, resources, operations and flows (#910, #1000): after imports, which carry the
+        // definitions with their adapter or aggregate, and before ref resolution, so a ref tool
+        // or operation sees the inputs its sets give it.
+        DefinitionsExpander.expand(spec);
+
+        // An MCP tool without call, steps, ref or mock outputs calls the consumed operation named
+        // like the tool (#988). Set that call now, so every later check sees an explicit `call:`.
+        InferredToolCallResolver.resolve(spec);
+
         // Resolve aggregate function refs (validate + derive MCP hints) before adapter init
         AggregateRefResolver aggregateRefResolver = new AggregateRefResolver();
         aggregateRefResolver.resolve(spec);
@@ -163,6 +212,21 @@ public class Capability {
         }
         this.scriptingSpec.set(resolvedScriptingSpec);
 
+        // Durability is declared once per capability, on the control port.
+        DurabilitySpec durabilitySpec = null;
+        ControlServerSpec durabilityPort = null;
+        for (ServerSpec serverSpec : spec.getCapability().getExposes()) {
+            if (serverSpec instanceof ControlServerSpec controlSpec) {
+                durabilityPort = controlSpec;
+                durabilitySpec = controlSpec.getDurability();
+                break;
+            }
+        }
+        // Fails fast, before any store opens, when the operator runs the capability with other
+        // replicas or another store than its durability needs (#1205).
+        Durability.checkPlacement(durabilitySpec,
+                Durability.Placement.fromEnvironment(environment));
+
         // Build runtime aggregates (must happen after imports are resolved). The executor is
         // shared: each flow passes its own namespace when it calls it.
         List<Aggregate> aggregateList = new CopyOnWriteArrayList<>();
@@ -174,7 +238,8 @@ public class Capability {
         }
         this.aggregates.set(aggregateList);
 
-        // Resolve bindings early for injection into adapters
+        // Resolve bindings early for injection into adapters. They come from `capability.binds`,
+        // whose import entries were replaced by the imported bindings above.
         BindingResolver bindingResolver = new BindingResolver();
         ExecutionContext context = new ExecutionContext() {
             @Override
@@ -182,9 +247,17 @@ public class Capability {
                 return System.getenv(key);
             }
         };
-        Map<String, String> resolvedBinds = bindingResolver.resolve(spec.getBinds(), context);
-        // Convert Map<String, String> to Map<String, Object> for compatibility
-        this.bindings.set(new HashMap<>(resolvedBinds));
+        // Each key by name, {{KEY}}, and under its namespace, {{namespace.KEY}} (#942)
+        this.bindings.set(bindingResolver.resolveBindings(spec.getCapability().getBinds(), context));
+        this.sealingKey.set(sealingKey(durabilitySpec, this.bindings.get()));
+        // Opened once the bindings are known, which hold a shared store's URL and credentials. A
+        // missing store module fails the load here rather than running a durable contract
+        // without a journal.
+        if (durabilityPort != null) {
+            this.durability.set(Durability.fromSpec(durabilitySpec, specDigest(spec),
+                    this.bindings.get()));
+        }
+        this.specDigest.set(specDigest(spec));
 
         // Initialize client adapters first
         List<ClientAdapter> clientList = new CopyOnWriteArrayList<>();
@@ -224,8 +297,35 @@ public class Capability {
         // §6.5 design in blueprints/reverse-tunnel-private-network.md.
         // Templates are checked first, so a capability that cannot work never starts a tunnel.
         ConsumedTemplateValidator.validate(spec);
+        InputDefaults.validate(spec);
+        for (String warning : InputDefaults.findWarnings(spec)) {
+            Context.getCurrentLogger().log(Level.WARNING, warning);
+        }
+        ConsumedQueryParameterValidator.validate(spec);
+        ForwardTrustedHeadersValidator.validate(spec);
+        ConsumedHeaderValidator.validate(spec);
+        List<String> unsupportedAuthentication = ConsumedAuthentication.findUnsupported(spec);
+        if (!unsupportedAuthentication.isEmpty()) {
+            throw new IllegalArgumentException(String.join("; ", unsupportedAuthentication));
+        }
+        List<String> namespaceCredentials = ConsumedTemplateValidator.findNamespaceCredentials(
+                spec, this.bindings.get());
+        if (!namespaceCredentials.isEmpty()) {
+            throw new IllegalArgumentException(String.join("; ", namespaceCredentials));
+        }
+        List<String> oauth2Errors = ConsumedOAuth2Checks.findBindingErrors(spec,
+                this.bindings.get());
+        if (!oauth2Errors.isEmpty()) {
+            throw new IllegalArgumentException(String.join("; ", oauth2Errors));
+        }
         for (String warning : ConsumedTemplateValidator.findUnboundCredentials(spec,
                 this.bindings.get())) {
+            Context.getCurrentLogger().log(Level.WARNING, warning);
+        }
+        // A body $onlyIf that matches more than one input of its caller is refused, and one that
+        // names none is never sent from it (#1132)
+        BodyConditionValidator.validate(spec);
+        for (String warning : BodyConditionValidator.findWarnings(spec)) {
             Context.getCurrentLogger().log(Level.WARNING, warning);
         }
         Map<String, Tunnel> tunnels = TunnelBootstrap.discoverAndStart(
@@ -233,16 +333,22 @@ public class Capability {
                 java.time.Duration.ofSeconds(30),
                 this.bindings.get());
 
-        for (ClientSpec clientSpec : spec.getCapability().getConsumes()) {
-            clientList.add(ClientAdapterRegistry.getDefault().create(this, clientSpec, tunnels));
-        }
-
-        // Check call and forward references against the consumed adapters now that they exist,
-        // so a spec mistake fails at load time rather than on the first request. Tunnels were
-        // already started above; close them if the capability is rejected.
+        // Tunnels were started above: close them if the capability is rejected from here on, by
+        // a consumed adapter that cannot be built (a contract file refused, a missing module) or
+        // by the reference checks below.
         try {
+            for (ClientSpec clientSpec : spec.getCapability().getConsumes()) {
+                clientList.add(ClientAdapterRegistry.getDefault().create(this, clientSpec,
+                        tunnels));
+            }
+            // Check call and forward references against the consumed adapters now that they
+            // exist, so a spec mistake fails at load time rather than on the first request. A
+            // read-only exposed entry must not reach a consumed write either: the readOnly of a
+            // contract-described adapter may come from its contract, known only now.
+            ConsumedWriteExposure.validate(spec.getCapability(), this, clientList);
             ConsumedReferenceValidator.validate(spec.getCapability(), clientList);
-        } catch (IllegalArgumentException e) {
+        } catch (RuntimeException | Error e) {
+            // An Error too: a module missing a dependency fails with NoClassDefFoundError
             for (Tunnel tunnel : tunnels.values()) {
                 try {
                     tunnel.close();
@@ -265,8 +371,67 @@ public class Capability {
         this.spec.set(config);
     }
 
+    /** @return the directory of the capability file, or {@code null} when it has none */
+    public Path getCapabilityDir() {
+        return capabilityDir.get();
+    }
+
     public List<ClientAdapter> getClientAdapters() {
         return clientAdapters.get();
+    }
+
+    /** The capability's durability mode, {@code none} unless the control port declares one. */
+    public Durability getDurability() {
+        return durability.get();
+    }
+
+    /**
+     * The key sealing state handed to clients, such as an MCP {@code requestState}: the declared
+     * {@code durability.sealingKey}, or a random key drawn once for this capability.
+     */
+    public SecretKey getSealingKey() {
+        return sealingKey.get();
+    }
+
+    /**
+     * Digest of this capability's spec, with object keys sorted. Replicas running the same spec
+     * share it; state sealed for clients is bound to it, so a replica running another version
+     * rejects it rather than replaying answers into changed steps. Durable executions are pinned
+     * to it too: after a restart, an unfinished execution recorded under another digest fails
+     * instead of resuming.
+     */
+    public String getSpecDigest() {
+        return specDigest.get();
+    }
+
+    static String specDigest(IkanosSpec spec) {
+        try {
+            return McpRequestState.digest("spec", "",
+                    IkanosMappers.json().valueToTree(spec));
+        } catch (RuntimeException e) {
+            // A spec that cannot be serialized gets a scope of its own: its state is simply not
+            // portable across replicas.
+            return java.util.UUID.randomUUID().toString();
+        }
+    }
+
+    /**
+     * Resolves the declared sealing key against the bindings.
+     *
+     * @throws IllegalArgumentException when a declared key does not resolve to an AES key
+     */
+    static SecretKey sealingKey(DurabilitySpec durabilitySpec, Map<String, Object> bindings) {
+        String declared = durabilitySpec != null ? durabilitySpec.getSealingKey() : null;
+        if (declared == null || declared.isBlank()) {
+            return McpRequestState.randomKey();
+        }
+        String resolved = Resolver.resolveMustacheTemplate(declared, bindings);
+        if (resolved == null || resolved.isBlank() || resolved.contains("{{")) {
+            throw new IllegalArgumentException(
+                    "durability.sealingKey does not resolve: declare its variable in "
+                            + "capability.binds");
+        }
+        return McpRequestState.parseKey(resolved);
     }
 
     public List<ServerAdapter> getServerAdapters() {
@@ -378,15 +543,15 @@ public class Capability {
         }
 
         IkanosSpec currentSpec = spec.get();
-        String capabilityName = currentSpec.getInfo() != null && currentSpec.getInfo().getDisplay() != null
-                ? currentSpec.getInfo().getDisplay() : "unknown";
+        String capabilityName = currentSpec.getInfo() != null && currentSpec.getInfo().getTitle() != null
+                ? currentSpec.getInfo().getTitle() : "unknown";
         TelemetryBootstrap.get().getMetrics().capabilityStarted(capabilityName);
     }
 
     public void stop() throws Exception {
         IkanosSpec currentSpec = spec.get();
-        String capabilityName = currentSpec.getInfo() != null && currentSpec.getInfo().getDisplay() != null
-                ? currentSpec.getInfo().getDisplay() : "unknown";
+        String capabilityName = currentSpec.getInfo() != null && currentSpec.getInfo().getTitle() != null
+                ? currentSpec.getInfo().getTitle() : "unknown";
         TelemetryBootstrap.get().getMetrics().capabilityStopped(capabilityName);
 
         for (ServerAdapter adapter : getServerAdapters()) {
@@ -398,6 +563,9 @@ public class Capability {
         for (ClientAdapter adapter : getClientAdapters()) {
             adapter.stop();
         }
+
+        // Last, once nothing serves calls any more: releases the store, such as the H2 file.
+        durability.get().close();
     }
 
     /** Create a new builder for embedding the Naftiko engine as a library. */
@@ -493,8 +661,8 @@ public class Capability {
             try {
                 if (telemetryEnabled) {
                     String serviceName = "ikanos";
-                    if (spec.getInfo() != null && spec.getInfo().getDisplay() != null) {
-                        serviceName = "ikanos-" + spec.getInfo().getDisplay();
+                    if (spec.getInfo() != null && spec.getInfo().getTitle() != null) {
+                        serviceName = "ikanos-" + spec.getInfo().getTitle();
                     }
                     TelemetryBootstrap.init(serviceName);
                 }

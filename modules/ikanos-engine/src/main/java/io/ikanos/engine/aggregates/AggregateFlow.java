@@ -23,6 +23,7 @@ import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
 import io.ikanos.engine.consumes.ConsumedResult;
 import io.ikanos.engine.observability.TelemetryBootstrap;
+import io.ikanos.engine.util.InputDefaults;
 import io.ikanos.engine.util.OperationStepExecutor;
 import io.ikanos.engine.util.Resolver;
 import io.ikanos.spec.aggregates.AggregateFlowSpec;
@@ -53,6 +54,12 @@ public class AggregateFlow {
      * call flows run on the caller's thread, so this is the call chain.
      */
     private static final ThreadLocal<Deque<String>> CALL_CHAIN = new ThreadLocal<>();
+
+    /**
+     * Shared by every mock flow's answer: a mapper is costly to build, and a Jackson 3 mapper
+     * cannot change once built (#919).
+     */
+    private static final ObjectMapper MAPPER = IkanosMappers.json();
 
     private final AggregateFlowSpec spec;
     private final OperationStepExecutor stepExecutor;
@@ -179,6 +186,10 @@ public class AggregateFlow {
             merged.putAll(parameters);
         }
 
+        // Use the flow's input defaults for the inputs its caller (an MCP tool, a REST operation
+        // or another flow) left out (#979), before the flow's 'with' and templates read them
+        merged = InputDefaults.apply(getInputParameters(), merged);
+
         // Merge flow-level 'with' parameters
         OperationStepExecutor.mergeWithParameters(spec.getWith(), merged, namespace);
 
@@ -187,8 +198,7 @@ public class AggregateFlow {
 
         // Mock mode
         if (!hasCall && !isOrchestrated) {
-            ObjectMapper mapper = IkanosMappers.json();
-            JsonNode mockRoot = Resolver.buildMockData(spec.getOutputParameters(), mapper, merged);
+            JsonNode mockRoot = Resolver.buildMockData(spec.getOutputParameters(), MAPPER, merged);
             return new FlowResult(null, null, mockRoot);
         }
 
@@ -216,9 +226,10 @@ public class AggregateFlow {
                 stepExecutor.execute(spec.getCall(), spec.getSteps(), merged,
                         "Flow '" + spec.getName() + "'", namespace);
 
-        // Apply output parameter mappings if defined on the flow
+        // Apply output parameter mappings if defined on the flow. An upstream error is not
+        // mapped: each adapter answers it as for a single call (#879)
         if (spec.getOutputParameters() != null && !spec.getOutputParameters().isEmpty()
-                && found != null && found.hasBody()) {
+                && found != null && found.isSuccessful() && found.hasBody()) {
             String mapped = stepExecutor.mapResult(found,
                     spec.getOutputParameters());
             if (mapped != null) {

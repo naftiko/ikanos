@@ -20,19 +20,37 @@ import org.restlet.Restlet;
 import org.restlet.data.MediaType;
 import org.restlet.data.Status;
 import io.ikanos.Capability;
+import io.ikanos.engine.consumes.oauth2.OAuth2Retry;
 import io.ikanos.engine.aggregates.AggregateFlow;
 import io.ikanos.engine.aggregates.FlowResult;
 import io.ikanos.engine.consumes.ClientAdapter;
 import io.ikanos.engine.consumes.ConsumedInvocation;
 import io.ikanos.engine.consumes.ConsumedResult;
 import io.ikanos.engine.consumes.RestletBackedResult;
+import io.ikanos.engine.consumes.http.ConsumedAuthentication;
 import io.ikanos.engine.consumes.http.HttpClientAdapter;
+import io.ikanos.engine.consumes.http.StandardRequestHeaders;
+import io.ikanos.engine.consumes.http.IkanosHttpClientHelper;
+import io.ikanos.engine.consumes.oauth2.TokenUnavailableException;
+import io.ikanos.engine.execution.Executions;
+import io.ikanos.engine.execution.InputDeclinedException;
+import io.ikanos.engine.execution.InputRequiredException;
+import io.ikanos.engine.exposes.AccessControl;
+import io.ikanos.engine.exposes.CallerClaims;
 import io.ikanos.engine.exposes.ErrorReference;
+import io.ikanos.engine.exposes.mcp.ResourceHandler;
 import io.ikanos.engine.observability.OtelRestletBridge;
 import io.ikanos.engine.observability.TelemetryBootstrap;
+import io.ikanos.engine.util.CallerClaimMissingException;
 import io.ikanos.engine.util.OperationStepExecutor;
 import io.ikanos.engine.util.Resolver;
+import io.ikanos.engine.util.Secrets;
+import io.ikanos.spec.InputParameterSpec;
 import io.ikanos.spec.OutputParameterSpec;
+import io.ikanos.spec.aggregates.RefInputs;
+import io.ikanos.spec.consumes.http.ApiKeyAuthenticationSpec;
+import io.ikanos.spec.consumes.http.AuthenticationSpec;
+import io.ikanos.spec.consumes.http.AwsSigV4AuthenticationSpec;
 import io.ikanos.spec.exposes.rest.RestServerForwardSpec;
 import io.ikanos.spec.exposes.rest.RestServerOperationSpec;
 import io.ikanos.spec.exposes.rest.RestServerResourceSpec;
@@ -43,8 +61,17 @@ import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
 import tools.jackson.databind.node.NullNode;
 import java.io.IOException;
+import java.net.URLDecoder;
+import java.nio.charset.StandardCharsets;
+import java.util.ArrayList;
+import java.util.Date;
+import java.util.HashMap;
+import java.util.HashSet;
+import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.Set;
+import java.util.StringJoiner;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.logging.Level;
 import org.restlet.representation.ByteArrayRepresentation;
@@ -56,17 +83,74 @@ import io.ikanos.spec.util.IkanosMappers;
  */
 public class ResourceRestlet extends Restlet {
 
+    /**
+     * Shared by every request: a mapper is costly to build, with a cold serializer cache, and a
+     * Jackson 3 mapper cannot change once built (#919).
+     */
+    private static final ObjectMapper MAPPER = IkanosMappers.json();
+
     private final Capability capability;
     private final RestServerSpec serverSpec;
     private final RestServerResourceSpec resourceSpec;
     private final OperationStepExecutor stepExecutor;
+    private final RestInputRequests inputRequests;
+
+    /** Set while an operation runs as a round of input requests: a question ends the round. */
+    private static final ThreadLocal<Boolean> IN_ROUND = ThreadLocal.withInitial(() -> false);
+
+    /**
+     * The location headers already warned about when forward mode drops them, kept per resource
+     * so the set is bounded by the headers, whatever paths the callers send.
+     */
+    private final Set<String> droppedLocationWarnings = ConcurrentHashMap.newKeySet();
+
+    /**
+     * For each {@code ref} operation that declares no inputs, nor its resource, the flow inputs
+     * it accepts, placed in the request (#1039). Operations that inherit none are absent.
+     */
+    private final Map<RestServerOperationSpec, List<InputParameterSpec>> inheritedInputs;
 
     public ResourceRestlet(Capability capability, RestServerSpec serverSpec,
             RestServerResourceSpec resourceSpec) {
+        this(capability, serverSpec, resourceSpec, null);
+    }
+
+    /**
+     * @param inputRequests answers the operations that may ask their caller for input, or
+     *        {@code null} when they answer {@code 501}
+     */
+    public ResourceRestlet(Capability capability, RestServerSpec serverSpec,
+            RestServerResourceSpec resourceSpec, RestInputRequests inputRequests) {
         this.capability = capability;
         this.serverSpec = serverSpec;
         this.resourceSpec = resourceSpec;
         this.stepExecutor = new OperationStepExecutor(capability, serverSpec.getNamespace());
+        this.inputRequests = inputRequests;
+        this.inheritedInputs = resolveInheritedInputs(capability, resourceSpec);
+    }
+
+    private static Map<RestServerOperationSpec, List<InputParameterSpec>> resolveInheritedInputs(
+            Capability capability, RestServerResourceSpec resourceSpec) {
+        Map<RestServerOperationSpec, List<InputParameterSpec>> inherited = new HashMap<>();
+        for (RestServerOperationSpec op : resourceSpec.getOperations().values()) {
+            List<InputParameterSpec> inputs = RefInputs.forRestOperation(resourceSpec, op,
+                    () -> capability.lookupFlow(op.getRef()).getInputParameters());
+            if (!inputs.isEmpty()) {
+                inherited.put(op, inputs);
+            }
+        }
+        return Map.copyOf(inherited);
+    }
+
+    /**
+     * Return the flow inputs a {@code ref} operation inherits, placed in the request: none when
+     * the operation does not use {@code ref}, or when it or its resource declares inputs.
+     *
+     * @param serverOp the operation
+     * @return the inherited inputs, never null
+     */
+    List<InputParameterSpec> getInheritedInputs(RestServerOperationSpec serverOp) {
+        return serverOp != null ? inheritedInputs.getOrDefault(serverOp, List.of()) : List.of();
     }
 
     @Override
@@ -78,7 +162,7 @@ public class ResourceRestlet extends Restlet {
 
         String operationId = resourceSpec.getPath() + " " + request.getMethod().getName();
         String capabilityName = capability.getSpec().getInfo() != null
-                ? capability.getSpec().getInfo().getDisplay() : null;
+                ? capability.getSpec().getInfo().getTitle() : null;
         Span span = telemetry.startServerSpan("rest", operationId, extractedContext,
                 request.getMethod().getName(), capabilityName);
 
@@ -89,7 +173,11 @@ public class ResourceRestlet extends Restlet {
             boolean handled = handleFromOperationSpec(request, response);
 
             if (!handled && getResourceSpec().getForward() != null) {
-                handled = handleFromForwardSpec(request, response);
+                // A forwarded call has no operation: the resource's (else adapter's) authorization
+                handled = !AccessControl.enforce(
+                        AccessControl.effective(getServerSpec(), getResourceSpec(), null),
+                        request, response)
+                        || handleFromForwardSpec(request, response);
             }
 
             if (!handled) {
@@ -101,6 +189,8 @@ public class ResourceRestlet extends Restlet {
         } catch (Exception e) {
             error = true;
             TelemetryBootstrap.recordError(span, e);
+            // UncaughtExceptionFilter answers once this span has ended: keep its trace id
+            ErrorReference.rememberTrace(request, span);
             telemetry.getMetrics().recordRequestError("rest", operationId,
                     e.getClass().getSimpleName());
             throw e;
@@ -116,130 +206,251 @@ public class ResourceRestlet extends Restlet {
     }
 
     /**
+     * Commit an answer of {@code serverOp}, adding {@code Cache-Control} from {@code ttlMs} and
+     * {@code cacheScope} first (#1021), so the headers are set before the connector may send them.
+     * Only answers produced by the operation come through here; a {@code forward}, including one
+     * that a declared operation fell back to, commits without them.
+     */
+    private void commit(RestServerOperationSpec serverOp, Response response) {
+        if (response.getRequest() != null) {
+            RestCacheControl.apply(response.getRequest(), response, getServerSpec(),
+                    getResourceSpec(), serverOp);
+        }
+        response.commit();
+    }
+
+    /**
      * Prepare a client request context by looking for a call configuration in the operation steps.
      * If a valid call configuration is found, constructs a client request context with the
      * corresponding client request and adapter. If an invalid call format is found, sets the
      * response to indicate a bad request and marks the context as handled.
      */
     private boolean handleFromOperationSpec(Request request, Response response) {
-        ConsumedResult found = null;
-
         for (RestServerOperationSpec serverOp : getResourceSpec().getOperations().values()) {
 
             if (serverOp.getMethod().equals(request.getMethod().getName())) {
 
-                // Build request-scoped input parameter map (resource + operation)
-                Map<String, Object> inputParameters =
-                    stepExecutor.resolveInputParametersFromRequest(request, getServerSpec(),
-                        getResourceSpec(), serverOp);
+                // Refuse a token that lacks the operation's scopes or claims before reading any
+                // input or calling any upstream (#999)
+                if (!AccessControl.enforce(
+                        AccessControl.effective(getServerSpec(), getResourceSpec(), serverOp),
+                        request, response)) {
+                    return true;
+                }
+
+                // Build request-scoped input parameter map (server + resource + operation, or
+                // the flow's inputs for a ref operation that declares none). A value that does
+                // not match its declared type is the caller's error.
+                Map<String, Object> inputParameters;
+                try {
+                    inputParameters = stepExecutor.resolveInputParametersFromRequest(request,
+                            getServerSpec(), getResourceSpec(), serverOp,
+                            getInheritedInputs(serverOp));
+                } catch (IllegalArgumentException e) {
+                    sendError(response, Status.CLIENT_ERROR_BAD_REQUEST,
+                            "Error resolving request parameters",
+                            "Error resolving request parameters", e);
+                    return true;
+                }
+
+                // The caller's validated claims, for {{auth.claims...}} templates (#998). Set
+                // here, from the token, so no request input can supply or replace them.
+                CallerClaims.putInto(inputParameters, CallerClaims.of(request));
 
                 // Include operation-level 'with' parameters for template resolution
-                OperationStepExecutor.mergeWithParameters(serverOp.getWith(), inputParameters,
-                        getServerSpec().getNamespace());
-
-                // Delegate to aggregate function when ref is set
-                if (serverOp.getRef() != null) {
-                    return executeViaAggregate(serverOp, request, response, inputParameters);
+                try {
+                    OperationStepExecutor.mergeWithParameters(serverOp.getWith(), inputParameters,
+                            getServerSpec().getNamespace());
+                } catch (IllegalArgumentException e) {
+                    sendError(response, Status.CLIENT_ERROR_BAD_REQUEST,
+                            "Error resolving request parameters",
+                            "Error resolving operation 'with' parameters", e);
+                    return true;
                 }
 
-                if (serverOp.getCall() != null) {
-                    ConsumedInvocation invocation;
-                    try {
-                        invocation = stepExecutor.findClientRequestFor(serverOp.getCall(),
-                                inputParameters);
-                    } catch (IllegalArgumentException e) {
-                        sendError(response, Status.CLIENT_ERROR_BAD_REQUEST,
-                                "Error resolving request parameters",
-                                "Error resolving request parameters", e);
-                        return true;
-                    }
-
-                    if (invocation != null) {
-                        try {
-                            // Send the request to the target endpoint
-                            found = invocation.invoke();
-                            if (found != null && found.noResponseReceived()) {
-                                return sendUpstreamUnreachable(response, found.status(),
-                                        "Call '" + serverOp.getCall().getOperation() + "'", found);
-                            }
-                            response.setStatus(statusOf(found));
-                        } catch (Exception e) {
-                            sendError(response, Status.SERVER_ERROR_INTERNAL,
-                                    "Error while handling a consumed call",
-                                    "Error while handling consumed call in call mode", e);
-                            return true;
-                        }
-
-                        sendResponse(serverOp, response, found);
-                        return true;
-                    } else if (canBuildMockResponse(serverOp)) {
-                        // No HTTP client adapter found, use mock mode with static values
-                        sendMockResponse(serverOp, response, inputParameters);
-                        return true;
-                    } else {
-                        response.setStatus(Status.CLIENT_ERROR_BAD_REQUEST);
-                        response.setEntity("Invalid call format: "
-                                + (serverOp.getCall() != null ? serverOp.getCall().getOperation()
-                                        : "null"),
-                                MediaType.TEXT_PLAIN);
-                        return true;
-                    }
-                } else {
-                    // Orchestrated mode - execute steps in sequence
-                    try {
-                        OperationStepExecutor.StepExecutionResult stepResult =
-                                stepExecutor.executeSteps(serverOp.getSteps(), inputParameters);
-                        found = stepResult.lastResult;
-
-                        // Apply step output mappings if defined
-                        if (serverOp.getMappings() != null
-                                && !serverOp.getMappings().isEmpty()) {
-                            String mapped = stepExecutor.resolveStepMappings(
-                                    serverOp.getMappings(), serverOp.getOutputParameters(),
-                                    stepResult.stepContext);
-                            if (mapped != null) {
-                                response.setStatus(Status.SUCCESS_OK);
-                                response.setEntity(mapped, MediaType.APPLICATION_JSON);
-                                response.commit();
-                                return true;
-                            }
-                        }
-                    } catch (OperationStepExecutor.StepFailedException e) {
-                        sendError(response, Status.SERVER_ERROR_BAD_GATEWAY,
-                                "An upstream call failed",
-                                "Orchestrated step failed", e);
-                        return true;
-                    } catch (IllegalArgumentException e) {
-                        sendError(response, Status.CLIENT_ERROR_BAD_REQUEST,
-                                "Invalid request", "Invalid argument in orchestrated steps", e);
-                        return true;
-                    } catch (RuntimeException e) {
-                        sendError(response, Status.SERVER_ERROR_INTERNAL,
-                                "Error while handling a consumed call",
-                                "Error while handling orchestrated steps", e);
-                        return true;
-                    } catch (IOException e) {
-                        sendError(response, Status.SERVER_ERROR_INTERNAL,
-                                "Error resolving step output mappings",
-                                "Error resolving step output mappings", e);
-                        return true;
-                    }
-
-                    if (found != null) {
-                        // Return the response based on the last client request
-                        response.setStatus(statusOf(found));
-                        sendResponse(serverOp, response, found);
-                        return true;
-                    } else if (canBuildMockResponse(serverOp)) {
-                        // No HTTP client adapter found, use mock mode with static values
-                        sendMockResponse(serverOp, response, inputParameters);
-                        return true;
-                    }
+                // An operation that may ask its caller answers in rounds (202, then answers)
+                if (inputRequests != null && inputRequests.applies(serverOp)) {
+                    inputRequests.first(this, serverOp, request, response, inputParameters);
+                    return true;
                 }
+                return runOperation(serverOp, request, response, inputParameters);
             }
         }
 
         return false;
+    }
+
+    /**
+     * Runs an operation with its resolved input parameters and writes its response: the
+     * referenced flow, the singleton call, or the steps.
+     */
+    boolean runOperation(RestServerOperationSpec serverOp, Request request, Response response,
+            Map<String, Object> inputParameters) {
+        ConsumedResult found = null;
+        // Delegate to aggregate function when ref is set
+        if (serverOp.getRef() != null) {
+            return executeViaAggregate(serverOp, request, response, inputParameters);
+        }
+
+        if (serverOp.getCall() != null) {
+            ConsumedInvocation invocation;
+            try {
+                invocation = stepExecutor.findClientRequestFor(serverOp.getCall(),
+                        inputParameters);
+            } catch (IllegalArgumentException e) {
+                sendError(response, Status.CLIENT_ERROR_BAD_REQUEST,
+                        "Error resolving request parameters",
+                        "Error resolving request parameters", e);
+                return true;
+            }
+
+            if (invocation != null) {
+                try {
+                    // Send the request to the target endpoint
+                    found = Executions.invoke(invocation);
+                    // An upstream error is answered as in steps: mode, never passed
+                    // through (#879); no answer at all too (#873)
+                    if (found != null) {
+                        OperationStepExecutor.failIfUnsuccessful(
+                                serverOp.getCall().getOperation(), found);
+                    }
+                    response.setStatus(statusOf(found));
+                } catch (OperationStepExecutor.StepFailedException e) {
+                    sendError(response, Status.SERVER_ERROR_BAD_GATEWAY,
+                            "An upstream call failed", "Call failed", e);
+                    return true;
+                } catch (InputRequiredException e) {
+                    // The target, a flow or a consumed MCP tool that may ask, asked the caller.
+                    sendInputRequired(response, e);
+                    return true;
+                } catch (InputDeclinedException e) {
+                    sendError(response, Status.CLIENT_ERROR_CONFLICT,
+                            "The caller declined the question", "Caller declined", e);
+                    return true;
+                } catch (Exception e) {
+                    sendError(response, Status.SERVER_ERROR_INTERNAL,
+                            "Error while handling a consumed call",
+                            "Error while handling consumed call in call mode", e);
+                    return true;
+                }
+
+                sendResponse(serverOp, response, found);
+                return true;
+            } else if (canBuildMockResponse(serverOp)) {
+                // No HTTP client adapter found, use mock mode with static values
+                sendMockResponse(serverOp, response, inputParameters);
+                return true;
+            } else {
+                response.setStatus(Status.CLIENT_ERROR_BAD_REQUEST);
+                response.setEntity("Invalid call format: "
+                        + (serverOp.getCall() != null ? serverOp.getCall().getOperation()
+                                : "null"),
+                        MediaType.TEXT_PLAIN);
+                return true;
+            }
+        } else {
+            // Orchestrated mode - execute steps in sequence
+            try {
+                OperationStepExecutor.StepExecutionResult stepResult =
+                        stepExecutor.executeSteps(serverOp.getSteps(), inputParameters);
+                found = stepResult.lastResult;
+
+                // Apply step output mappings if defined
+                if (serverOp.getMappings() != null
+                        && !serverOp.getMappings().isEmpty()) {
+                    String mapped = stepExecutor.resolveStepMappings(
+                            serverOp.getMappings(), serverOp.getOutputParameters(),
+                            stepResult.stepContext);
+                    if (mapped != null) {
+                        response.setStatus(Status.SUCCESS_OK);
+                        response.setEntity(mapped, MediaType.APPLICATION_JSON);
+                        commit(serverOp, response);
+                        return true;
+                    }
+                }
+            } catch (OperationStepExecutor.StepFailedException e) {
+                sendError(response, Status.SERVER_ERROR_BAD_GATEWAY,
+                        "An upstream call failed",
+                        "Orchestrated step failed", e);
+                return true;
+            } catch (IllegalArgumentException e) {
+                sendError(response, Status.CLIENT_ERROR_BAD_REQUEST,
+                        "Invalid request", "Invalid argument in orchestrated steps", e);
+                return true;
+            } catch (InputRequiredException e) {
+                sendInputRequired(response, e);
+                return true;
+            } catch (InputDeclinedException e) {
+                sendError(response, Status.CLIENT_ERROR_CONFLICT,
+                        "The caller declined the question", "Caller declined", e);
+                return true;
+            } catch (RuntimeException e) {
+                sendError(response, Status.SERVER_ERROR_INTERNAL,
+                        "Error while handling a consumed call",
+                        "Error while handling orchestrated steps", e);
+                return true;
+            } catch (IOException e) {
+                sendError(response, Status.SERVER_ERROR_INTERNAL,
+                        "Error resolving step output mappings",
+                        "Error resolving step output mappings", e);
+                return true;
+            }
+
+            if (found != null) {
+                // Return the response based on the last client request
+                response.setStatus(statusOf(found));
+                sendResponse(serverOp, response, found);
+                return true;
+            } else if (canBuildMockResponse(serverOp)) {
+                // No HTTP client adapter found, use mock mode with static values
+                sendMockResponse(serverOp, response, inputParameters);
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /**
+     * Runs an operation as one round of input requests and returns what it answered, as JSON
+     * the journal can keep: {@code status}, {@code mediaType} and a text {@code body}. A question
+     * ends the round with an {@link InputRequiredException}, propagated to the caller.
+     *
+     * @throws IllegalStateException when the operation answers with a body that is not text,
+     *         which a round cannot keep
+     */
+    JsonNode runForRounds(RestServerOperationSpec serverOp, Map<String, Object> inputParameters) {
+        Request request = new Request();
+        Response scratch = new Response(request);
+        IN_ROUND.set(true);
+        try {
+            runOperation(serverOp, request, scratch, inputParameters);
+        } finally {
+            IN_ROUND.remove();
+        }
+        tools.jackson.databind.node.ObjectNode outcome =
+                MAPPER.createObjectNode();
+        outcome.put("status", scratch.getStatus() != null ? scratch.getStatus().getCode() : 200);
+        Representation entity = scratch.getEntity();
+        if (entity != null && entity.isAvailable()) {
+            MediaType type = entity.getMediaType();
+            if (type != null && !isText(type)) {
+                throw new IllegalStateException("The operation answered with a body that is not "
+                        + "text (" + type + "), which an operation that asks cannot keep");
+            }
+            try {
+                outcome.put("body", entity.getText());
+            } catch (IOException e) {
+                throw new IllegalStateException("Cannot read the operation's response", e);
+            }
+            outcome.put("mediaType", type != null ? type.toString()
+                    : MediaType.APPLICATION_JSON.toString());
+        }
+        return outcome;
+    }
+
+    /** Whether a round can keep this body as text: the types MCP resources read as text. */
+    static boolean isText(MediaType type) {
+        return !ResourceHandler.isBinaryMime(type.getName());
     }
 
     /**
@@ -252,7 +463,7 @@ public class ResourceRestlet extends Restlet {
             FlowResult result = fn.execute(inputParameters);
 
             if (result.isMock()) {
-                ObjectMapper mapper = IkanosMappers.json();
+                ObjectMapper mapper = MAPPER;
                 if (result.mockOutput != null) {
                     response.setStatus(Status.SUCCESS_OK);
                     response.setEntity(
@@ -262,23 +473,20 @@ public class ResourceRestlet extends Restlet {
                 } else {
                     response.setStatus(Status.SUCCESS_NO_CONTENT);
                 }
-                response.commit();
+                commit(serverOp, response);
                 return true;
             }
 
             if (result.hasMappedOutput()) {
                 response.setStatus(Status.SUCCESS_OK);
                 response.setEntity(result.mappedOutput, MediaType.APPLICATION_JSON);
-                response.commit();
+                commit(serverOp, response);
                 return true;
             }
 
-            if (result.lastResult != null && result.lastResult.noResponseReceived()) {
-                return sendUpstreamUnreachable(response, result.lastResult.status(),
-                        "Aggregate flow '" + serverOp.getRef() + "'", result.lastResult);
-            }
-
             if (result.lastResult != null) {
+                // An upstream error is answered as in call: and steps: mode (#879)
+                OperationStepExecutor.failIfUnsuccessful(serverOp.getRef(), result.lastResult);
                 response.setStatus(statusOf(result.lastResult));
                 sendResponse(serverOp, response, result.lastResult);
                 return true;
@@ -295,6 +503,13 @@ public class ResourceRestlet extends Restlet {
         } catch (OperationStepExecutor.StepFailedException e) {
             sendError(response, Status.SERVER_ERROR_BAD_GATEWAY, "An upstream call failed",
                     "Aggregate flow step failed", e);
+            return true;
+        } catch (InputRequiredException e) {
+            sendInputRequired(response, e);
+            return true;
+        } catch (InputDeclinedException e) {
+            sendError(response, Status.CLIENT_ERROR_CONFLICT, "The caller declined the question",
+                    "Caller declined", e);
             return true;
         } catch (Exception e) {
             sendError(response, Status.SERVER_ERROR_INTERNAL, "Error in aggregate function call",
@@ -367,7 +582,7 @@ public class ResourceRestlet extends Restlet {
     void sendMockResponse(RestServerOperationSpec serverOp, Response response,
             Map<String, Object> inputParameters) {
         try {
-            ObjectMapper mapper = IkanosMappers.json();
+            ObjectMapper mapper = MAPPER;
 
             // Build a JSON response using static/templated values from outputParameters
             JsonNode mockRoot = Resolver.buildMockData(serverOp.getOutputParameters(), mapper,
@@ -386,7 +601,25 @@ public class ResourceRestlet extends Restlet {
                     "Error building mock response", e);
         }
 
-        response.commit();
+        commit(serverOp, response);
+    }
+
+    /**
+     * Answers an operation whose steps ask the caller for input ({@code elicit}). The REST adapter
+     * cannot ask yet: answering on a {@code 202} execution is not specified. The response is
+     * {@code 501 Not Implemented}, naming the step, rather than a generic server error.
+     */
+    void sendInputRequired(Response response, InputRequiredException e) {
+        if (IN_ROUND.get()) {
+            throw e;
+        }
+        String steps = e.questions().stream()
+                .map(InputRequiredException.Question::key)
+                .collect(java.util.stream.Collectors.joining(", "));
+        sendError(response, Status.SERVER_ERROR_NOT_IMPLEMENTED,
+                "This operation asks for input (" + steps + "), which the REST adapter cannot "
+                        + "request yet; call it through an MCP adapter",
+                "Step asked for input over REST", e);
     }
 
     /**
@@ -396,6 +629,33 @@ public class ResourceRestlet extends Restlet {
      */
     void sendError(Response response, Status status, String publicMessage, String logContext,
             Throwable cause) {
+        // A consumed oauth2 adapter could not get an access token (#260): the API was never
+        // called, so it is an outage to retry later, not an upstream failure
+        TokenUnavailableException unavailable = TokenUnavailableException.find(cause);
+        if (unavailable != null && IN_ROUND.get()) {
+            // Inside a round, a 503 would be journaled as the operation's result and replayed
+            // to every retry: fail the round instead, and RestInputRequests answers the 503
+            throw unavailable;
+        }
+        if (unavailable != null) {
+            String reference = ErrorReference.record(Level.WARNING, logContext, unavailable);
+            response.setStatus(Status.SERVER_ERROR_SERVICE_UNAVAILABLE);
+            response.setRetryAfter(new Date(System.currentTimeMillis()
+                    + unavailable.getRetryAfterSeconds() * 1000L));
+            response.setEntity(ErrorReference.withReference(unavailable.getMessage(), reference),
+                    MediaType.TEXT_PLAIN);
+            return;
+        }
+        // A template read a claim the caller's token does not carry (#998): the token falls
+        // short, whatever the step that found it, so it is a refusal and not a server error.
+        CallerClaimMissingException missing = CallerClaimMissingException.find(cause);
+        if (missing != null) {
+            String reference = ErrorReference.record(Level.INFO, logContext, missing);
+            response.setStatus(Status.CLIENT_ERROR_FORBIDDEN);
+            response.setEntity(ErrorReference.withReference(missing.getMessage(), reference),
+                    MediaType.TEXT_PLAIN);
+            return;
+        }
         String correlationId = ErrorReference.record(Level.WARNING, logContext, cause);
         response.setStatus(status);
         response.setEntity(ErrorReference.withReference(publicMessage, correlationId),
@@ -403,21 +663,12 @@ public class ResourceRestlet extends Restlet {
     }
 
     /**
-     * The consumed call got no HTTP answer (a connector code such as 1001, or none): answer
+     * A forwarded call got no HTTP answer (a connector code such as 1001, or none): answer
      * {@code 502} with an error reference, as a failed step does, rather than forwarding a code
      * that isn't an HTTP status (#873). The failure cause goes to the log line under the
-     * reference, so an operator can tell a refused connection from a timeout.
+     * reference, so an operator can tell a refused connection from a timeout. An HTTP error from
+     * the upstream is still passed through: {@code forward} is a proxy.
      */
-    private boolean sendUpstreamUnreachable(Response response, int status, String what,
-            ConsumedResult found) {
-        Throwable cause = null;
-        if (found != null) {
-            cause = found.failureCause();
-            found.release();
-        }
-        return sendUpstreamUnreachable(response, status, what, cause);
-    }
-
     private boolean sendUpstreamUnreachable(Response response, int status, String what,
             Throwable cause) {
         sendError(response, Status.SERVER_ERROR_BAD_GATEWAY, "An upstream call failed",
@@ -452,7 +703,7 @@ public class ResourceRestlet extends Restlet {
             response.setEntity(rawEntityOf(found));
         }
 
-        response.commit();
+        commit(serverOp, response);
     }
 
     /**
@@ -535,7 +786,7 @@ public class ResourceRestlet extends Restlet {
             }
 
             response.setEntity(new ByteArrayRepresentation(bytes, MediaType.valueOf(mediaType)));
-            response.commit();
+            commit(serverOp, response);
             return true;
         } catch (OperationStepExecutor.BinarySizeExceededException e) {
             Context.getCurrentLogger().warning("Binary response exceeded maxBinarySize: " + e);
@@ -544,13 +795,40 @@ public class ResourceRestlet extends Restlet {
                     "Upstream response exceeded maxBinarySize (limit=" + e.getMaxBytes()
                             + " bytes)",
                     MediaType.TEXT_PLAIN);
-            response.commit();
+            commit(serverOp, response);
             return true;
         } catch (IOException e) {
             sendError(response, Status.SERVER_ERROR_INTERNAL, "Error buffering binary response",
                     "Error buffering binary response", e);
-            response.commit();
+            commit(serverOp, response);
             return true;
+        }
+    }
+
+    /**
+     * Sets the {@code forward.identityHeaders} of the resource on a forwarded request, from the
+     * caller's validated claims (#998). Any copy of such a header the client sent is removed first,
+     * whatever its case and even when the header is in {@code trustedHeaders}, so the upstream
+     * only ever receives the engine's value.
+     *
+     * @throws CallerClaimMissingException when a header without {@code ifMissing: omit} has no
+     *         usable claim value
+     */
+    static void setIdentityHeaders(Request clientRequest, RestServerForwardSpec forwardSpec,
+            Map<String, Object> caller) {
+        List<String> missing = new ArrayList<>();
+        forwardSpec.getIdentityHeaders().forEach((header, identity) -> {
+            clientRequest.getHeaders().removeAll(header, true);
+            String value = CallerClaims.claim(caller, identity.getClaim());
+            if (value != null) {
+                clientRequest.getHeaders().add(header, value);
+            } else if (!identity.omitsWhenMissing()) {
+                missing.add(Resolver.CALLER_ROOT + "." + CallerClaims.CLAIMS + "."
+                        + identity.getClaim());
+            }
+        });
+        if (!missing.isEmpty()) {
+            throw new CallerClaimMissingException(missing);
         }
     }
 
@@ -571,31 +849,63 @@ public class ResourceRestlet extends Restlet {
                         // Prepare the HTTP client request
                         String path = (String) request.getAttributes().get("path");
                         String normalizedPath = (path == null || path.isEmpty()) ? "" : "/" + path;
-                        String targetRef = httpAdapter.getBaseUri()
-                                + normalizedPath;
-                        Request clientRequest = new Request(request.getMethod(), targetRef);
-                        clientRequest.setEntity(request.getEntity());
+                        String baseRef = forwardTargetRef(httpAdapter.getBaseUri(),
+                                normalizedPath, null);
+                        Request clientRequest = new Request(request.getMethod(), baseRef);
+                        clientRequest.setEntity(sized(request));
+                        // The caller gets the upstream redirect, with its Location relayed by
+                        // the forward rules, rather than the gateway following it (#1002)
+                        clientRequest.getAttributes().put(IkanosHttpClientHelper.NO_REDIRECTS,
+                                Boolean.TRUE);
 
                         // Copy trusted headers from the original request to the client request
                         copyTrustedHeaders(request, clientRequest,
                                 getResourceSpec().getForward().getTrustedHeaders());
 
-                        // Prepare parameters map for template resolution
+                        // Prepare parameters map for template resolution, with the caller's
+                        // validated claims for {{auth.claims...}} templates (#998)
                         Map<String, Object> parameters = new ConcurrentHashMap<>();
+                        Map<String, Object> caller = CallerClaims.of(request);
+                        CallerClaims.putInto(parameters, caller);
 
                         // Resolve client input parameters first so authentication templates
                         // (e.g. bearer token from environment) can be resolved correctly
                         Resolver.resolveInputParametersToRequest(clientRequest,
                                 httpAdapter.getHttpClientSpec().getInputParameters(), parameters);
 
+                        // The caller's query, filtered with the same inputs and bindings that
+                        // authentication renders the consumed API key name with, goes before
+                        // the adapter's own query parameters
+                        String resolvedRef = clientRequest.getResourceRef().toString();
+                        String query = filterForwardedQuery(request.getResourceRef().getQuery(),
+                                forwardExcludedQueryNames(httpAdapter, parameters,
+                                        appendedQuery(baseRef, resolvedRef)));
+                        if (query != null && !query.isEmpty() && signsWithAwsSigV4(
+                                httpAdapter.getHttpClientSpec().getAuthentication())) {
+                            return refuseCallerQuery(response, forwardSpec.getTargetNamespace());
+                        }
+                        clientRequest.setResourceRef(withCallerQuery(httpAdapter.getBaseUri(),
+                                normalizedPath, baseRef, resolvedRef, query));
+
                         // Set any authentication needed on the client request
-                        Response clientResponse = new Response(clientRequest);
-                        httpAdapter.setChallengeResponse(request, clientRequest,
+                        Response firstResponse = new Response(clientRequest);
+                        // The caller's credential is forwarded only when Authorization is a
+                        // trusted header: when the target declares no authentication,
+                        // ConsumedAuthentication copies the inbound challenge response (#1010)
+                        Request credentialSource = isTrustedHeader(
+                                forwardSpec.getTrustedHeaders(), "Authorization") ? request : null;
+                        httpAdapter.setChallengeResponse(credentialSource, clientRequest,
                                 clientRequest.getResourceRef().toString(), parameters);
-                        httpAdapter.setHeaders(clientRequest);
+
+                        // Identity headers last, so no client copy survives, trusted or not
+                        setIdentityHeaders(clientRequest, forwardSpec, caller);
 
                         // Send the request to the target endpoint
-                        httpAdapter.getHttpClient().handle(clientRequest, clientResponse);
+                        // With oauth2, a 401 renews the token and sends the request once
+                        // more, unless its body is streamed from the caller (#1218)
+                        Response clientResponse = OAuth2Retry.handle(
+                                httpAdapter.getHttpClient(), clientRequest, firstResponse,
+                                httpAdapter.getTokenManager());
                         int forwardedStatus = clientResponse.getStatus().getCode();
                         if (ConsumedResult.noResponseReceived(forwardedStatus)) {
                             clientResponse.release();
@@ -603,9 +913,42 @@ public class ResourceRestlet extends Restlet {
                                     "Forward to '" + forwardSpec.getTargetNamespace() + "'",
                                     clientResponse.getStatus().getThrowable());
                         }
+                        // With an `authentication` on the consumed adapter, the upstream judged
+                        // Ikanos' own credential, not the caller's: a 401 then means that
+                        // credential is broken, which the caller can neither fix nor needs to
+                        // know, so it gets a 502 and the upstream's challenge is never relayed.
+                        boolean ownCredential =
+                                httpAdapter.getHttpClientSpec().getAuthentication() != null;
+                        if (ownCredential && forwardedStatus == Status.CLIENT_ERROR_UNAUTHORIZED
+                                .getCode()) {
+                            clientResponse.release();
+                            sendError(response, Status.SERVER_ERROR_BAD_GATEWAY,
+                                    "An upstream call failed", "Forward to '"
+                                            + forwardSpec.getTargetNamespace()
+                                            + "' was refused the consumed adapter's credential "
+                                            + "(HTTP 401)",
+                                    null);
+                            return true;
+                        }
                         response.setStatus(clientResponse.getStatus());
                         response.setEntity(clientResponse.getEntity());
+                        ForwardResponseHeaders.relay(clientResponse, response,
+                                forwardSpec.getTrustedResponseHeaders(), httpAdapter.getBaseUri(),
+                                !ownCredential, droppedLocationWarnings,
+                                new ForwardResponseHeaders.Exposure(getResourceSpec().getPath(),
+                                        ForwardResponseHeaders.injectedQueryNames(
+                                                clientRequest.getResourceRef().getQuery(),
+                                                request.getResourceRef().getQuery()),
+                                        getServerSpec().getAuthentication() != null,
+                                        httpAdapter.getHttpClientSpec().getAuthentication()
+                                                instanceof AwsSigV4AuthenticationSpec));
                         response.commit();
+                        return true;
+                    } catch (StandardRequestHeaders.InvalidPreconditionException e) {
+                        // A write whose precondition cannot be parsed is refused, whether it
+                        // comes from a trusted header or an adapter header input (#1001)
+                        sendError(response, Status.CLIENT_ERROR_BAD_REQUEST, e.getMessage(),
+                                "Invalid precondition in forward mode", e);
                         return true;
                     } catch (Exception e) {
                         sendError(response, Status.SERVER_ERROR_INTERNAL,
@@ -621,7 +964,261 @@ public class ResourceRestlet extends Restlet {
     }
 
     /**
-     * Copy a set of trusted headers from one request to another.
+     * @return {@code true} when a consumed adapter with this authentication signs its calls with
+     *         {@code awsSigV4}
+     */
+    static boolean signsWithAwsSigV4(AuthenticationSpec authentication) {
+        return authentication instanceof AwsSigV4AuthenticationSpec;
+    }
+
+    /**
+     * Answers {@code 400} to a forwarded request that carries a query parameter for a target that
+     * signs with {@code awsSigV4}. The signature would cover the caller's query with the
+     * operator's credentials, and S3 reads a query name such as {@code acl}, {@code tagging} or
+     * {@code versionId} as part of the operation, so a caller could turn a forwarded read or
+     * write into another one. The adapter's own query input parameters and the query of its
+     * {@code baseUri} are not the caller's, and still go out; the parameters the forward drops
+     * anyway, such as the exposed API key, don't count.
+     */
+    private boolean refuseCallerQuery(Response response, String targetNamespace) {
+        response.setStatus(Status.CLIENT_ERROR_BAD_REQUEST);
+        response.setEntity("A forward to '" + targetNamespace + "' takes no query parameter: the"
+                + " target signs with awsSigV4, so the query would be signed with the operator's"
+                + " credentials.", MediaType.TEXT_PLAIN);
+        return true;
+    }
+
+    /**
+     * @return {@code true} when {@code name} is listed in {@code trustedHeaders}, ignoring case
+     */
+    static boolean isTrustedHeader(Iterable<String> trustedHeaders, String name) {
+        if (trustedHeaders == null) {
+            return false;
+        }
+        for (String trustedHeader : trustedHeaders) {
+            if (name.equalsIgnoreCase(trustedHeader)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /**
+     * The inbound entity, with the size its {@code Content-Length} header gives when Restlet left
+     * it unknown, so that the forward sends it with that {@code Content-Length} rather than
+     * chunked: S3 and MinIO refuse an unsized body that isn't aws-chunked (#954).
+     */
+    static Representation sized(Request request) {
+        Representation entity = request.getEntity();
+        if (entity != null && entity.getSize() == Representation.UNKNOWN_SIZE) {
+            String length = request.getHeaders().getFirstValue("Content-Length", true);
+            if (length != null) {
+                try {
+                    long size = Long.parseLong(length.trim());
+                    if (size >= 0) {
+                        entity.setSize(size);
+                    }
+                } catch (NumberFormatException e) {
+                    // Left unknown: the entity is sent chunked
+                }
+            }
+        }
+        return entity;
+    }
+
+    /**
+     * Target of a forwarded request: the consumed adapter's base URI, the captured path, and the
+     * incoming query string as received, neither decoded nor re-encoded, so that the upstream sees
+     * what the caller sent (#953), once {@link #filterForwardedQuery} has removed the names of
+     * {@link #forwardExcludedQueryNames}. When the base URI already has a query, the captured
+     * path goes before it and the incoming query is joined to it with {@code &}. Query input
+     * parameters of the adapter are appended after it.
+     */
+    static String forwardTargetRef(String baseUri, String normalizedPath, String rawQuery) {
+        int queryStart = baseUri.indexOf('?');
+        String basePath = queryStart < 0 ? baseUri : baseUri.substring(0, queryStart);
+        String baseQuery = queryStart < 0 ? "" : baseUri.substring(queryStart + 1);
+
+        String query = baseQuery;
+        if (rawQuery != null && !rawQuery.isEmpty()) {
+            query = query.isEmpty() ? rawQuery : query + '&' + rawQuery;
+        }
+        String targetRef = basePath + normalizedPath;
+        return query.isEmpty() ? targetRef : targetRef + '?' + query;
+    }
+
+    /**
+     * The forwarded target once the adapter's query input parameters are appended to
+     * {@code baseRef}: the caller's filtered query goes between the base URI's query and those
+     * parameters, as {@link #forwardTargetRef} places it.
+     *
+     * @param resolvedRef {@code baseRef} with the adapter's query parameters appended
+     */
+    static String withCallerQuery(String baseUri, String normalizedPath, String baseRef,
+            String resolvedRef, String callerQuery) {
+        if (callerQuery == null || callerQuery.isEmpty()) {
+            return resolvedRef;
+        }
+        String adapterQuery = appendedQuery(baseRef, resolvedRef);
+        return forwardTargetRef(baseUri, normalizedPath,
+                adapterQuery.isEmpty() ? callerQuery : callerQuery + '&' + adapterQuery);
+    }
+
+    /**
+     * The query that the adapter's query input parameters appended to {@code baseRef}.
+     *
+     * @param resolvedRef {@code baseRef} with the adapter's query parameters appended
+     * @return that query, empty when no parameter was appended
+     */
+    static String appendedQuery(String baseRef, String resolvedRef) {
+        return resolvedRef.startsWith(baseRef) && resolvedRef.length() > baseRef.length()
+                ? resolvedRef.substring(baseRef.length() + 1) : "";
+    }
+
+    /**
+     * Names of the query parameters a forwarded request must not take from the caller: the
+     * exposed adapter's API key when its placement is {@code query}, which must not reach the
+     * upstream, and the parameters the consumed adapter sets itself, the names in the query of its
+     * {@code baseUri}, the wire names of its {@code in: query} input parameters that declare a
+     * {@code value} or a {@code template}, which the operator owns even when they resolve to
+     * nothing, the names that its other {@code in: query} input parameters actually sent (one
+     * that resolved to no value sends nothing, so the caller's value of that name is kept) and its
+     * API key when its placement is {@code query}, which the caller must not repeat or override.
+     * The exposed API key name is rendered with the capability bindings; the consumed one with the
+     * resolved adapter inputs and the bindings, as authentication renders it.
+     *
+     * @param parameters the adapter's resolved input parameters
+     * @param adapterQuery the query the adapter's input parameters appended, as
+     *        {@link #appendedQuery} returns it
+     */
+    Set<String> forwardExcludedQueryNames(HttpClientAdapter httpAdapter,
+            Map<String, Object> parameters, String adapterQuery) {
+        Map<String, Object> bindings = getCapability().getBindings() != null
+                ? getCapability().getBindings() : Map.of();
+        Set<String> names = new HashSet<>(baseUriQueryNames(httpAdapter.getBaseUri()));
+        names.addAll(queryNames(adapterQuery));
+        names.addAll(
+                templatedQueryInputNames(httpAdapter.getHttpClientSpec().getInputParameters()));
+        addQueryApiKeyName(getServerSpec().getAuthentication(), bindings, names);
+        addQueryApiKeyName(httpAdapter.getHttpClientSpec().getAuthentication(),
+                ConsumedAuthentication.withBindings(parameters, bindings), names);
+        return names;
+    }
+
+    /**
+     * Wire names of the {@code in: query} input parameters that declare a {@code value} or a
+     * {@code template}. The operator owns such a parameter whether or not it resolves to a value,
+     * so the caller can never supply it in its place.
+     *
+     * @return the names, empty when {@code specs} is null
+     */
+    static Set<String> templatedQueryInputNames(List<InputParameterSpec> specs) {
+        Set<String> names = new HashSet<>();
+        if (specs == null) {
+            return names;
+        }
+        for (InputParameterSpec spec : specs) {
+            if ("query".equalsIgnoreCase(spec.getIn())
+                    && (spec.getValue() != null || spec.getTemplate() != null)) {
+                names.add(spec.getWireName() != null && !spec.getWireName().isBlank()
+                        ? spec.getWireName() : spec.getName());
+            }
+        }
+        return names;
+    }
+
+    /**
+     * Names of the query parameters pinned in a base URI, percent-decoded the way
+     * {@link #filterForwardedQuery} decodes the caller's names, so a caller cannot repeat them
+     * (an upstream that takes the last value would then use the caller's).
+     *
+     * @return the names, empty when the base URI is null or has no query
+     */
+    static Set<String> baseUriQueryNames(String baseUri) {
+        int queryStart = baseUri == null ? -1 : baseUri.indexOf('?');
+        return queryStart < 0 ? new HashSet<>() : queryNames(baseUri.substring(queryStart + 1));
+    }
+
+    /**
+     * Names of the pairs of a raw query string, percent-decoded the way
+     * {@link #filterForwardedQuery} decodes the caller's names.
+     *
+     * @return the names, empty when the query is null or empty
+     */
+    static Set<String> queryNames(String rawQuery) {
+        Set<String> names = new HashSet<>();
+        if (rawQuery == null || rawQuery.isEmpty()) {
+            return names;
+        }
+        for (String pair : rawQuery.split("&")) {
+            int equals = pair.indexOf('=');
+            String rawName = equals < 0 ? pair : pair.substring(0, equals);
+            if (!rawName.isEmpty()) {
+                names.add(decodeQueryName(rawName));
+            }
+        }
+        return names;
+    }
+
+    private static void addQueryApiKeyName(AuthenticationSpec authentication,
+            Map<String, Object> bindings, Set<String> names) {
+        if (authentication instanceof ApiKeyAuthenticationSpec apiKey && apiKey.isQueryPlacement()
+                && apiKey.getKey() != null) {
+            names.add(Secrets.resolve(apiKey.getKey(), bindings));
+        }
+    }
+
+    /**
+     * Removes from a raw query string every pair whose name is in {@code excludedNames}. A name is
+     * compared once percent-decoded as UTF-8, with {@code +} read as a space, the way the server
+     * side reads the query when it checks an API key, so {@code api%5Fkey} matches
+     * {@code api_key}; the comparison is case-sensitive. The pairs that remain are forwarded as
+     * received, neither decoded nor re-encoded, in their order. A name that cannot be decoded is
+     * compared as received.
+     *
+     * @return the filtered query, empty when every pair is removed, or {@code null} if
+     *         {@code rawQuery} is null
+     */
+    static String filterForwardedQuery(String rawQuery, Set<String> excludedNames) {
+        if (rawQuery == null || rawQuery.isEmpty() || excludedNames.isEmpty()) {
+            return rawQuery;
+        }
+        StringJoiner kept = new StringJoiner("&");
+        for (String pair : rawQuery.split("&", -1)) {
+            int equals = pair.indexOf('=');
+            String rawName = equals < 0 ? pair : pair.substring(0, equals);
+            if (!excludedNames.contains(decodeQueryName(rawName))) {
+                kept.add(pair);
+            }
+        }
+        return kept.toString();
+    }
+
+    private static String decodeQueryName(String rawName) {
+        try {
+            return URLDecoder.decode(rawName, StandardCharsets.UTF_8);
+        } catch (IllegalArgumentException e) {
+            return rawName;
+        }
+    }
+
+    /**
+     * Copy a set of trusted headers from one request to another. A standard header (If-None-Match,
+     * Accept, …) is set through the Restlet property the connector writes it from, since Restlet
+     * drops it when added as a raw header (#1001). When the caller sent a header on several lines,
+     * a list-valued standard header is forwarded with its lines joined ({@code ", "}, or
+     * {@code "; "} for Cookie), a single-valued one (Authorization, Range, a date, …) with its
+     * first line, and any other header line by line, as sent. A header that describes the body
+     * (Content-Type, …) is already forwarded with the entity.
+     *
+     * <p>A value that cannot be parsed is not forwarded, with a warning that names the header but
+     * not the value, and a Range is not forwarded either when its If-Range is dropped. For a
+     * precondition (If-Match, If-None-Match, If-Unmodified-Since, If-Range) on a method that is
+     * not safe, the call fails instead: forwarding the write without its precondition would turn
+     * it into an unconditional write.</p>
+     *
+     * @throws StandardRequestHeaders.InvalidPreconditionException when a precondition of an
+     *         unsafe request cannot be parsed
      */
     void copyTrustedHeaders(Request from, Request to, Iterable<String> trustedHeaders) {
         if (trustedHeaders == null) {
@@ -629,10 +1226,25 @@ public class ResourceRestlet extends Restlet {
         }
 
         for (String trustedHeader : trustedHeaders) {
-            String headerValue = from.getHeaders().getFirstValue(trustedHeader, true);
+            String[] lines = from.getHeaders().getValuesArray(trustedHeader, true);
 
-            if (headerValue != null) {
-                to.getHeaders().add(trustedHeader, headerValue);
+            if (lines.length == 0 || StandardRequestHeaders.isEntityHeader(trustedHeader)) {
+                continue;
+            }
+            if (!StandardRequestHeaders.isSetThroughProperty(trustedHeader)) {
+                for (String line : lines) {
+                    to.getHeaders().add(trustedHeader, line);
+                }
+                continue;
+            }
+            String headerValue = StandardRequestHeaders.isListValued(trustedHeader)
+                    ? String.join("Cookie".equalsIgnoreCase(trustedHeader) ? "; " : ", ", lines)
+                    : lines[0];
+            // A refused If-Range also removes the Range, set before or after it, by any
+            // source (StandardRequestHeaders.IF_RANGE_REFUSED)
+            if (!StandardRequestHeaders.setOrDrop(to, trustedHeader, headerValue)) {
+                Context.getCurrentLogger().warning("Trusted header '" + trustedHeader
+                        + "' was not forwarded: its value cannot be parsed");
             }
         }
     }
@@ -657,7 +1269,7 @@ public class ResourceRestlet extends Restlet {
 
         for (OutputParameterSpec outputParameter : serverOp.getOutputParameters()) {
             if ("body".equalsIgnoreCase(inOrDefault(outputParameter))) {
-                ObjectMapper mapper = IkanosMappers.json();
+                ObjectMapper mapper = MAPPER;
                 JsonNode mapped =
                         Resolver.resolveExposedOutputMappings(outputParameter, root, mapper);
 

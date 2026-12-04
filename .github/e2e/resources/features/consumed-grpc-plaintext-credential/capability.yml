@@ -1,0 +1,48 @@
+ikanos: "1.0.0-beta11"
+
+# Refused on purpose: the engine must not start this capability. A consumed gRPC
+# adapter sends a bearer token over a plaintext http:// endpoint to a remote host,
+# which is neither a loopback address nor reached through a tunnel: the token
+# needs an https:// endpoint. run.sh checks that `ikanos serve` exits with the
+# refusal. scripts/lint-capabilities.sh still lints this file, and reports the
+# ikanos-grpc-credential-plaintext rule, which flags the same refusal, as allowed.
+capability:
+  binds:
+  - namespace: "orders-env"
+    description: "Credential of the order service."
+    location: "file:///app/shared/secrets.yaml"
+    keys:
+      ORDERS_TOKEN: "mcp-server-token"
+  consumes:
+  - namespace: orders
+    type: grpc
+    description: "Order service."
+    endpoint: "http://orders.example.com:50051"
+    descriptorSet: "./contracts/orders.binpb"
+    service: "io.example.orders.v1.OrderService"
+    authentication:
+      type: bearer
+      token: "{{ORDERS_TOKEN}}"
+    procedures:
+      get-order:
+        description: "One order."
+        rpc: GetOrder
+        inputParameters:
+          order-id: { type: string, required: true, description: "Order id." }
+        outputParameters:
+          status: { type: string, value: "$.status" }
+  exposes:
+  - type: mcp
+    address: "0.0.0.0"
+    port: 3001
+    namespace: orders-tools
+    description: "Order tools."
+    tools:
+      get-order:
+        description: "One order."
+        hints: { readOnly: true }
+        call: orders.get-order
+        inputParameters:
+          order-id: { type: string, required: true, description: "Order id." }
+        with:
+          order-id: "{{order-id}}"

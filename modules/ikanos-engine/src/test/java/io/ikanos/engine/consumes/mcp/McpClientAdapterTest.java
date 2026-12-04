@@ -15,6 +15,7 @@ package io.ikanos.engine.consumes.mcp;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -22,6 +23,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 import java.io.IOException;
 import java.io.Reader;
 import java.io.StringReader;
+import java.time.Clock;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
@@ -30,17 +32,29 @@ import org.junit.jupiter.api.Test;
 import org.restlet.Client;
 import org.restlet.Request;
 import org.restlet.Response;
+import org.restlet.data.Form;
 import org.restlet.data.MediaType;
 import org.restlet.data.Protocol;
 import org.restlet.data.Status;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
 import tools.jackson.databind.node.ObjectNode;
+import io.ikanos.Capability;
+import io.ikanos.durable.ExecutionId;
+import io.ikanos.durable.core.JournaledRunner;
+import io.ikanos.durable.store.memory.MemoryStoreProvider;
+import io.ikanos.engine.execution.DurableScope;
+import io.ikanos.engine.execution.JsonPayloadCodec;
 import io.ikanos.engine.consumes.ConsumedOperationView;
 import io.ikanos.engine.consumes.ConsumedResult;
+import io.ikanos.engine.consumes.oauth2.TokenUnavailableException;
+import io.ikanos.engine.util.CallerRoot;
+import io.ikanos.engine.util.Resolver;
+import io.ikanos.spec.IkanosSpec;
 import io.ikanos.spec.consumes.ClientSpec;
 import io.ikanos.spec.consumes.mcp.McpClientSpec;
 import io.ikanos.spec.util.IkanosMappers;
+import io.ikanos.spec.util.VersionHelper;
 
 /**
  * Unit tests for {@link McpClientAdapter}: request shape on the wire, response body selection,
@@ -117,8 +131,8 @@ class McpClientAdapterTest {
                     description: Retrieve one invoice
                     hints: { readOnly: true }
                     inputParameters:
-                      invoice-id: { type: string, description: Invoice identifier }
-                      locale: { type: string, description: Locale, required: false }
+                      invoice-id: { type: string, description: Invoice identifier, required: true }
+                      locale: { type: string, description: Locale }
                     outputParameters:
                       total: { type: number, value: $.amount.total }
                 %s
@@ -191,6 +205,13 @@ class McpClientAdapterTest {
     }
 
     @Test
+    void prepareShouldLeaveOutMissingArgumentWhenRequiredIsNotDeclared() throws Exception {
+        // `locale` does not declare `required`: an MCP tool input is optional by default (#977).
+        assertNotNull(adapter(new StubClient(), "").prepare("get-invoice",
+                Map.of("invoice-id", "1")));
+    }
+
+    @Test
     void toolsCallShouldCarryStatelessEnvelopeHeadersMetaAuthAndDeclaredArgumentsOnly()
             throws Exception {
         StubClient client = new StubClient();
@@ -216,6 +237,136 @@ class McpClientAdapterTest {
                 request.getHeaders().getFirstValue("MCP-Protocol-Version", true));
         assertEquals("s3cret", request.getChallengeResponse().getRawValue());
         assertNull(request.getHeaders().getFirstValue("Mcp-Session-Id", true));
+    }
+
+    /** #979: a consumed tool's input default is sent when the calling step leaves it out. */
+    @Test
+    void toolsCallShouldSendInputDefaultWhenArgumentIsAbsent() throws Exception {
+        McpClientSpec spec = (McpClientSpec) YAML.readValue("""
+                type: mcp
+                namespace: billing
+                endpoint: https://billing.example.com/mcp
+                discovery: off
+                tools:
+                  list-invoices:
+                    description: List invoices
+                    hints: { readOnly: true }
+                    inputParameters:
+                      size: { type: integer, description: Page size, required: false, default: 50 }
+                      status: { type: string, description: Status, required: false, default: open }
+                """, ClientSpec.class);
+        StubClient client = new StubClient();
+        client.answer = req -> json(200, rpcResult(req,
+                "{\"content\":[],\"structuredContent\":{},\"resultType\":\"complete\"}"));
+
+        new McpClientAdapter(null, spec, client)
+                .prepare("list-invoices", Map.of("status", "paid")).invoke();
+
+        JsonNode arguments = JSON.readTree(client.bodies.get(0)).path("params").path("arguments");
+        assertEquals(JSON.readTree("{\"size\":50,\"status\":\"paid\"}"), arguments);
+    }
+
+    /** #979: a credential template reads the same defaulted value as the arguments. */
+    @Test
+    void toolsCallShouldRenderCredentialFromInputDefault() throws Exception {
+        McpClientSpec spec = (McpClientSpec) YAML.readValue("""
+                type: mcp
+                namespace: billing
+                endpoint: https://billing.example.com/mcp
+                authentication:
+                  type: bearer
+                  token: "{{tenant}}"
+                discovery: off
+                tools:
+                  list-invoices:
+                    description: List invoices
+                    hints: { readOnly: true }
+                    inputParameters:
+                      tenant: { type: string, description: Tenant, required: false, default: guest }
+                """, ClientSpec.class);
+        StubClient client = new StubClient();
+        client.answer = req -> json(200, rpcResult(req,
+                "{\"content\":[],\"structuredContent\":{},\"resultType\":\"complete\"}"));
+
+        new McpClientAdapter(null, spec, client).prepare("list-invoices", Map.of()).invoke();
+
+        assertEquals("guest", client.requests.get(0).getChallengeResponse().getRawValue());
+        assertEquals("guest", JSON.readTree(client.bodies.get(0)).path("params")
+                .path("arguments").path("tenant").asString());
+    }
+
+    /** #998: an argument named like the caller root never gets the root, with every claim. */
+    @Test
+    void toolsCallShouldNotSendTheCallerRootAsAnArgumentOfTheSameName() throws Exception {
+        McpClientSpec spec = (McpClientSpec) YAML.readValue("""
+                type: mcp
+                namespace: billing
+                endpoint: https://billing.example.com/mcp
+                discovery: off
+                tools:
+                  list-invoices:
+                    description: List invoices
+                    hints: { readOnly: true }
+                    inputParameters:
+                      auth: { type: string, description: Anything, required: false }
+                      status: { type: string, description: Status, required: false }
+                """, ClientSpec.class);
+        StubClient client = new StubClient();
+        client.answer = req -> json(200, rpcResult(req,
+                "{\"content\":[],\"structuredContent\":{},\"resultType\":\"complete\"}"));
+        Map<String, Object> parameters = new java.util.HashMap<>();
+        parameters.put("status", "paid");
+        parameters.put(Resolver.CALLER_ROOT, new CallerRoot(
+                Map.of("claims", Map.of("sub", "alice", "email", "alice@example.com"))));
+
+        new McpClientAdapter(null, spec, client).prepare("list-invoices", parameters).invoke();
+
+        JsonNode arguments = JSON.readTree(client.bodies.get(0)).path("params").path("arguments");
+        assertEquals(JSON.readTree("{\"status\":\"paid\"}"), arguments);
+    }
+
+    /** #998: a required argument named like the caller root is missing, not the root. */
+    @Test
+    void prepareShouldFailWhenARequiredArgumentNamedLikeTheCallerRootHasOnlyTheRoot()
+            throws Exception {
+        McpClientSpec spec = (McpClientSpec) YAML.readValue("""
+                type: mcp
+                namespace: billing
+                endpoint: https://billing.example.com/mcp
+                discovery: off
+                tools:
+                  list-invoices:
+                    description: List invoices
+                    inputParameters:
+                      auth: { type: string, description: Anything, required: true }
+                """, ClientSpec.class);
+        Map<String, Object> parameters = Map.of(Resolver.CALLER_ROOT,
+                new CallerRoot(Map.of("claims", Map.of("sub", "alice"))));
+
+        IllegalArgumentException error = assertThrows(IllegalArgumentException.class,
+                () -> new McpClientAdapter(null, spec, new StubClient())
+                        .prepare("list-invoices", parameters));
+
+        assertTrue(error.getMessage().contains("'auth'"), error.getMessage());
+        assertFalse(error.getMessage().contains("alice"), error.getMessage());
+    }
+
+    @Test
+    void toolsCallShouldDeclareEmptyClientCapabilitiesInMeta() throws Exception {
+        StubClient client = new StubClient();
+        client.answer = req -> json(200, rpcResult(req,
+                "{\"content\":[],\"structuredContent\":{\"amount\":{\"total\":3}},"
+                        + "\"resultType\":\"complete\"}"));
+
+        adapter(client, "").prepare("get-invoice",
+                Map.of("invoice-id", "INV-1", "token", "s3cret")).invoke();
+
+        JsonNode capabilities = JSON.readTree(client.bodies.get(0)).path("params").path("_meta")
+                .path(McpStreamableHttpTransport.META_CLIENT_CAPABILITIES);
+        assertTrue(capabilities.isObject(), "#949: MCP 2026-07-28 requires every request to"
+                + " declare its client capabilities in _meta, but none were sent");
+        assertTrue(capabilities.isEmpty(), "#949: the client handles no input_required result,"
+                + " so it must declare no capability, but got " + capabilities);
     }
 
     @Test
@@ -292,7 +443,7 @@ class McpClientAdapterTest {
     }
 
     @Test
-    void inputRequiredResultTypeShouldFail() throws Exception {
+    void inputRequiredFromAToolThatMayNotAskShouldFailNamingTheDeclaration() throws Exception {
         StubClient client = new StubClient();
         client.answer = req -> json(200, rpcResult(req,
                 "{\"resultType\":\"input_required\",\"content\":[]}"));
@@ -300,7 +451,7 @@ class McpClientAdapterTest {
         McpClientException error = assertThrows(McpClientException.class, () -> adapter(client,
                 "").prepare("get-invoice", Map.of("invoice-id", "1", "token", "s3cret")).invoke());
 
-        assertTrue(error.getMessage().contains("'input_required'"), error.getMessage());
+        assertTrue(error.getMessage().contains("mayElicit: true"), error.getMessage());
     }
 
     @Test
@@ -664,5 +815,271 @@ class McpClientAdapterTest {
         assertTrue(error.getMessage().contains("billing"), error.getMessage());
         assertTrue(error.getMessage().contains("endpoint"), error.getMessage());
         assertTrue(error.getMessage().contains("HOST"), error.getMessage());
+    }
+    private static Capability capabilityWithBearerToken() throws Exception {
+        return new Capability(IkanosMappers.lenientYaml().readValue("""
+                ikanos: "%s"
+                capability:
+                  consumes:
+                    - type: mcp
+                      namespace: billing
+                      endpoint: https://billing.example.com/mcp
+                      authentication: { type: bearer, token: "{{token}}" }
+                      discovery: off
+                      tools:
+                        get-invoice: { description: Retrieve one invoice }
+                  exposes:
+                    - type: mcp
+                      transport: http
+                      address: localhost
+                      port: 0
+                      namespace: billing-mcp
+                      tools:
+                        invoice: { description: Invoice, call: billing.get-invoice }
+                """.formatted(VersionHelper.getSchemaVersion()), IkanosSpec.class));
+    }
+
+    @Test
+    void aCancelWithNoWorkerLeftShouldAuthenticateWithTheTokenOfTheInvocation()
+            throws Exception {
+        StubClient client = new StubClient();
+        client.answer = req -> json(200, rpcResult(req, "{}"));
+        McpClientAdapter adapter =
+                new McpClientAdapter(capabilityWithBearerToken(), spec(""), client);
+
+        String sealed = adapter.sealCredentials(
+                Map.of("token", "t-123", "invoice-id", "INV-1"));
+        assertFalse(sealed.contains("t-123"), "The journal never holds the token in clear");
+        adapter.cancelTask("task-1", sealed);
+
+        assertEquals("tasks/cancel", JSON.readTree(client.bodies.get(0)).path("method")
+                .asString());
+        assertEquals("t-123", client.requests.get(0).getChallengeResponse().getRawValue());
+    }
+
+    @Test
+    void aCancelShouldAuthenticateWithTheCallerClaimsOfTheInvocation() throws Exception {
+        // #998 after #958: the sealed caller root opens as a plain map, which a claim read
+        // refuses; the sealed mark makes it the caller root again
+        StubClient client = new StubClient();
+        client.answer = req -> json(200, rpcResult(req, "{}"));
+        McpClientAdapter adapter = new McpClientAdapter(capabilityWithBearerToken(),
+                spec("{{auth.claims.sub}}", ""), client);
+
+        String sealed = adapter.sealCredentials(Map.of("auth",
+                new io.ikanos.engine.util.CallerRoot(Map.of("claims", Map.of("sub", "alice"))),
+                "invoice-id", "INV-1"));
+        adapter.cancelTask("task-1", sealed);
+
+        assertEquals(1, client.requests.size(), "The cancel reaches the upstream");
+        assertEquals("alice", client.requests.get(0).getChallengeResponse().getRawValue());
+    }
+
+    @Test
+    void aCancelShouldNotReadClaimsFromAnInputNamedAuth() throws Exception {
+        StubClient client = new StubClient();
+        client.answer = req -> json(200, rpcResult(req, "{}"));
+        McpClientAdapter adapter = new McpClientAdapter(capabilityWithBearerToken(),
+                spec("{{auth.claims.sub}}", ""), client);
+
+        String sealed = adapter.sealCredentials(
+                Map.of("auth", Map.of("claims", Map.of("sub", "mallory"))));
+        adapter.cancelTask("task-1", sealed);
+
+        assertTrue(client.requests.isEmpty(),
+                "Only the engine's caller root is read as claims, never an input named auth");
+    }
+
+    @Test
+    void onlyTheParametersTheCredentialsUseShouldBeSealed() throws Exception {
+        Capability capability = capabilityWithBearerToken();
+        McpClientAdapter adapter = new McpClientAdapter(capability, spec(""), new StubClient());
+
+        String sealed = adapter.sealCredentials(Map.of("token", "t-123", "invoice-id", "INV-1"));
+
+        assertEquals(Map.of("token", "t-123"), SealedCredentials.open(
+                capability.getSealingKey(), "billing", sealed));
+        assertNull(adapter.sealCredentials(Map.of("invoice-id", "INV-1")),
+                "Nothing to seal when the credentials use no parameter of the invocation");
+    }
+
+    @Test
+    void aParameterReadInsideASectionOfTheCredentialsShouldBeSealed() throws Exception {
+        Capability capability = capabilityWithBearerToken();
+        McpClientAdapter adapter = new McpClientAdapter(capability,
+                spec("{{#auth}}{{token}}{{/auth}}", ""), new StubClient());
+
+        String sealed = adapter.sealCredentials(
+                Map.of("auth", Map.of("token", "t-123"), "invoice-id", "INV-1"));
+
+        assertEquals(Map.of("auth", Map.of("token", "t-123")), SealedCredentials.open(
+                capability.getSealingKey(), "billing", sealed),
+                "The section's value is sealed, so a cancel can render the token");
+    }
+
+    @Test
+    void sealedCredentialsShouldOpenOnlyUnderTheirKeyAndNamespace() {
+        javax.crypto.SecretKey key = io.ikanos.engine.exposes.mcp.McpRequestState.randomKey();
+        String sealed = SealedCredentials.seal(key, "billing", Map.of("token", "t-123"));
+
+        assertEquals(Map.of("token", "t-123"), SealedCredentials.open(key, "billing", sealed));
+        assertTrue(SealedCredentials.open(key, "shipping", sealed).isEmpty());
+        assertTrue(SealedCredentials.open(
+                io.ikanos.engine.exposes.mcp.McpRequestState.randomKey(), "billing", sealed)
+                .isEmpty(), "Sealed by an earlier process with a random key");
+        assertTrue(SealedCredentials.open(key, "billing", "not-sealed").isEmpty());
+    }
+
+    @Test
+    void canonicalResourceShouldLowercaseSchemeAndHostAndDropTrailingSlashAndFragment() {
+        assertEquals("https://mcp.example.com/mcp",
+                McpClientAdapter.canonicalResource("HTTPS://MCP.Example.com/mcp/#top"));
+        assertEquals("https://mcp.example.com:8443/Tools",
+                McpClientAdapter.canonicalResource("https://mcp.example.com:8443/Tools"));
+        assertEquals("https://mcp.example.com",
+                McpClientAdapter.canonicalResource("https://mcp.example.com/"));
+    }
+
+    @Test
+    void canonicalResourceShouldDropTheQuery() {
+        // RFC 8707 §2: a resource indicator SHOULD NOT include a query component
+        assertEquals("https://mcp.example.com/mcp",
+                McpClientAdapter.canonicalResource("https://mcp.example.com/mcp?toolSearch=deferred"));
+        assertEquals("https://mcp.example.com/mcp",
+                McpClientAdapter.canonicalResource("https://mcp.example.com/mcp/?a=1&b=2#top"));
+    }
+
+    /** An MCP server behind an oauth2 token endpoint, both answered in process (#260). */
+    static final class OAuth2StubClient extends Client {
+        final List<Request> requests = new ArrayList<>();
+        final List<String> bodies = new ArrayList<>();
+        volatile int tokenStatus = 200;
+        /** A token the MCP server refuses with 401, such as a revoked one; null for none. */
+        volatile String revoked;
+        int tokens;
+
+        OAuth2StubClient() {
+            super(Protocol.HTTP);
+        }
+
+        @Override
+        public void handle(Request request, Response response) {
+            requests.add(request);
+            try {
+                bodies.add(request.getEntity().getText());
+            } catch (IOException e) {
+                throw new IllegalStateException(e);
+            }
+            if (request.getResourceRef().getPath().endsWith("/token")) {
+                response.setStatus(Status.valueOf(tokenStatus));
+                if (tokenStatus == 200) {
+                    tokens++;
+                    String token = tokens == 1 ? "mcp-token" : "mcp-token-" + tokens;
+                    response.setEntity("{\"access_token\":\"" + token + "\",\"token_type\":"
+                            + "\"Bearer\",\"expires_in\":3600}", MediaType.APPLICATION_JSON);
+                }
+                return;
+            }
+            if (revoked != null && request.getChallengeResponse() != null
+                    && revoked.equals(request.getChallengeResponse().getRawValue())) {
+                response.setStatus(Status.CLIENT_ERROR_UNAUTHORIZED);
+                return;
+            }
+            response.setStatus(Status.SUCCESS_OK);
+            response.setEntity("{\"jsonrpc\":\"2.0\",\"id\":1,\"result\":{\"tools\":"
+                    + "[{\"name\":\"get-invoice\",\"inputSchema\":{\"type\":\"object\"}}]}}",
+                    MediaType.APPLICATION_JSON);
+        }
+
+        @Override
+        public synchronized void start() {
+            // no connector
+        }
+    }
+
+    private static McpClientAdapter oauth2Adapter(OAuth2StubClient client, String discovery)
+            throws Exception {
+        McpClientSpec spec = (McpClientSpec) YAML.readValue("""
+                type: mcp
+                namespace: billing
+                endpoint: "https://Billing.Example.com/mcp/"
+                authentication:
+                  type: oauth2
+                  grant: clientCredentials
+                  tokenEndpoint: "https://idp.example.com/token"
+                  clientId: billing-client
+                  clientSecret: billing-secret
+                discovery: %s
+                tools:
+                  get-invoice:
+                    description: Retrieve one invoice
+                    hints: { readOnly: true }
+                """.formatted(discovery), ClientSpec.class);
+        return new McpClientAdapter(null, spec, client);
+    }
+
+    @Test
+    void discoveryShouldSendTheFetchedTokenAndTheCanonicalResource() throws Exception {
+        OAuth2StubClient client = new OAuth2StubClient();
+
+        oauth2Adapter(client, "verify").start();
+
+        assertEquals(2, client.requests.size());
+        Form token = new Form(client.bodies.get(0));
+        assertEquals("https://billing.example.com/mcp", token.getFirstValue("resource"));
+        assertEquals("mcp-token", client.requests.get(1).getChallengeResponse().getRawValue());
+    }
+
+    @Test
+    void startShouldFailWhenDiscoveryVerifyCannotGetAToken() throws Exception {
+        OAuth2StubClient client = new OAuth2StubClient();
+        client.tokenStatus = 503;
+        McpClientAdapter adapter = oauth2Adapter(client, "verify");
+
+        Exception e = assertThrows(Exception.class, adapter::start);
+
+        assertNotNull(TokenUnavailableException.find(e),
+                e.toString());
+        assertEquals(1, client.requests.size(), "tools/list is never sent without its token");
+    }
+
+    @Test
+    void startShouldNotFetchATokenWhenDiscoveryIsOff() throws Exception {
+        OAuth2StubClient client = new OAuth2StubClient();
+        client.tokenStatus = 503;
+
+        oauth2Adapter(client, "off").start();
+
+        assertTrue(client.requests.isEmpty(), "The token is fetched on first use");
+    }
+
+    @Test
+    void journaledCallShouldKeepATokenFailureApartFromUpstreamFailures() throws Exception {
+        OAuth2StubClient client = new OAuth2StubClient();
+        client.tokenStatus = 503;
+        McpClientAdapter adapter = oauth2Adapter(client, "off");
+        JournaledRunner runner = new JournaledRunner(
+                MemoryStoreProvider.openStores(Clock.systemUTC()), new JsonPayloadCodec(),
+                Clock.systemUTC(), "test");
+
+        Exception e = assertThrows(Exception.class, () -> DurableScope.with(runner,
+                new ExecutionId("task-1"), () -> adapter.prepare("get-invoice", Map.of())
+                        .invoke()));
+
+        TokenUnavailableException unavailable = TokenUnavailableException.find(e);
+        assertNotNull(unavailable, e.toString());
+        assertEquals("billing", unavailable.getNamespace());
+    }
+
+    @Test
+    void mcpRequestShouldRenewARefusedTokenAndRetryOnce() throws Exception {
+        OAuth2StubClient client = new OAuth2StubClient();
+        client.revoked = "mcp-token";
+
+        oauth2Adapter(client, "verify").start();
+
+        // token, tools/list refused, token renewed, tools/list again
+        assertEquals(4, client.requests.size());
+        assertEquals("mcp-token-2", client.requests.get(3).getChallengeResponse().getRawValue());
     }
 }

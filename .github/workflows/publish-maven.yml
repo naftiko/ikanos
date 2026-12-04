@@ -24,11 +24,61 @@ jobs:
 
       - uses: actions/setup-java@v5
         with:
-          java-version: '21'
+          java-version: '25'
+          # The latest 25.x build, not the runner's cached one: the JDK we ship gets its security fixes.
+          check-latest: true
           distribution: 'temurin'
 
+      # Build and test before anything is deleted, so a failed build or test leaves the
+      # published release in place.
+      - name: Build and test
+        run: mvn --batch-mode verify
+
+      # GitHub Packages never overwrites a Maven release version: a second deploy of the
+      # same version answers 409 Conflict. To make a replay of the tag republish it, delete
+      # the version from every package of this repository first. A package whose only
+      # version it is cannot lose its last version, so the whole package goes instead.
+      # On a first run of the tag there is nothing to delete.
+      # The tag must name the pom version: a tag pushed on a commit whose version was not
+      # bumped would otherwise replace an earlier release with this code.
+      - name: Delete the release already on GitHub Packages
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          OWNER: ${{ github.repository_owner }}
+          REPOSITORY: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          version=$(mvn --batch-mode --quiet help:evaluate -Dexpression=project.version -DforceStdout)
+          echo "Release version: ${version}"
+          [ "v${version}" = "${GITHUB_REF_NAME}" ] \
+            || { echo "::error::Tag ${GITHUB_REF_NAME} does not match the pom version ${version}"; exit 1; }
+
+          gh api --paginate "/orgs/${OWNER}/packages?package_type=maven&per_page=100" \
+            --jq ".[] | select(.repository.full_name == \"${REPOSITORY}\") | \"\(.name) \(.version_count)\"" \
+            > packages.txt
+
+          while read -r package count; do
+            ids=$(gh api --paginate "/orgs/${OWNER}/packages/maven/${package}/versions?per_page=100" \
+              --jq ".[] | select(.name == \"${version}\") | .id")
+            [ -z "${ids}" ] && continue
+            if [ "${count}" -le 1 ]; then
+              echo "${package}: ${version} is its only version, deleting the package"
+              gh api --method DELETE "/orgs/${OWNER}/packages/maven/${package}" \
+                || { echo "::error::Could not delete package ${package}"; exit 1; }
+            else
+              for id in ${ids}; do
+                echo "${package}: deleting version ${version} (id ${id})"
+                gh api --method DELETE "/orgs/${OWNER}/packages/maven/${package}/versions/${id}" \
+                  || { echo "::error::Could not delete version ${version} of ${package}"; exit 1; }
+              done
+            fi
+          done < packages.txt
+          rm -f packages.txt
+
       - name: Publish to GitHub Packages (release)
-        run: mvn --batch-mode deploy
+        # clean: three modules shade their jar, and a second package over the same target/
+        # would shade an already shaded jar. The Central publish deploys the same way.
+        run: mvn --batch-mode -DskipTests clean deploy
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
 
@@ -45,7 +95,9 @@ jobs:
 
       - uses: actions/setup-java@v5
         with:
-          java-version: '21'
+          java-version: '25'
+          # The latest 25.x build, not the runner's cached one: the JDK we ship gets its security fixes.
+          check-latest: true
           distribution: 'temurin'
           cache: 'maven'
 
@@ -99,7 +151,9 @@ jobs:
         
       - uses: actions/setup-java@v5
         with:
-          java-version: '21'
+          java-version: '25'
+          # The latest 25.x build, not the runner's cached one: the JDK we ship gets its security fixes.
+          check-latest: true
           distribution: 'temurin'
 
       - name: Get version

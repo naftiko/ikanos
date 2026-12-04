@@ -13,6 +13,7 @@
  */
 package io.ikanos.spec.openapi;
 
+import java.math.BigDecimal;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
@@ -28,9 +29,20 @@ import io.swagger.v3.oas.models.info.Info;
 import io.swagger.v3.oas.models.media.Content;
 import io.swagger.v3.oas.models.media.MediaType;
 import io.swagger.v3.oas.models.media.Schema;
+import io.swagger.v3.oas.models.media.StringSchema;
 import io.swagger.v3.oas.models.parameters.Parameter;
 import io.swagger.v3.oas.models.parameters.RequestBody;
 import io.swagger.v3.oas.models.responses.ApiResponse;
+import io.swagger.v3.oas.models.headers.Header;
+import io.ikanos.spec.aggregates.AggregateSpec;
+import io.ikanos.spec.consumes.ClientSpec;
+import io.ikanos.spec.consumes.mcp.McpClientSpec;
+import io.ikanos.spec.exposes.ServerCallSpec;
+import io.ikanos.spec.util.OperationStepCallSpec;
+import io.ikanos.spec.util.OperationStepElicitSpec;
+import io.ikanos.spec.util.OperationStepSpec;
+import java.util.HashSet;
+import java.util.Set;
 import io.swagger.v3.oas.models.responses.ApiResponses;
 import io.swagger.v3.oas.models.security.SecurityRequirement;
 import io.swagger.v3.oas.models.security.SecurityScheme;
@@ -42,21 +54,33 @@ import io.ikanos.spec.CapabilitySpec;
 import io.ikanos.spec.InputParameterSpec;
 import io.ikanos.spec.IkanosSpec;
 import io.ikanos.spec.OutputParameterSpec;
+import io.ikanos.spec.aggregates.AggregateFlowSpec;
+import io.ikanos.spec.aggregates.AggregateSpec;
+import io.ikanos.spec.aggregates.RefInputs;
 import io.ikanos.spec.consumes.http.ApiKeyAuthenticationSpec;
 import io.ikanos.spec.consumes.http.AuthenticationSpec;
 import io.ikanos.spec.consumes.http.BasicAuthenticationSpec;
 import io.ikanos.spec.consumes.http.BearerAuthenticationSpec;
 import io.ikanos.spec.consumes.http.DigestAuthenticationSpec;
 import io.ikanos.spec.consumes.http.OAuth2AuthenticationSpec;
+import io.ikanos.spec.exposes.AuthorizationSpec;
+import io.ikanos.spec.exposes.rest.RestPaths;
 import io.ikanos.spec.exposes.rest.RestServerOperationSpec;
 import io.ikanos.spec.exposes.rest.RestServerResourceSpec;
 import io.ikanos.spec.exposes.rest.RestServerSpec;
 import io.ikanos.spec.exposes.ServerSpec;
+import io.ikanos.spec.util.IkanosMappers;
 
 /**
  * Builds an OpenAPI {@link OpenAPI} POJO from a Ikanos capability spec's REST adapter.
  */
 public class OasExportBuilder {
+
+    /**
+     * A REST exposed parameter cannot declare {@code required} in the schema, so the export keeps
+     * treating it as required. Only MCP tool inputs are optional by default (#977).
+     */
+    static final boolean REST_PARAMETER_REQUIRED_BY_DEFAULT = true;
 
     /**
      * Build an OpenAPI document from an Ikanos specification's REST adapter.
@@ -81,6 +105,9 @@ public class OasExportBuilder {
     public OasExportResult build(IkanosSpec IkanosSpec, String adapterNamespace,
             SpecVersion specVersion) {
         List<String> warnings = new ArrayList<>();
+        flowSteps = flowSteps(IkanosSpec);
+        flowCalls = flowCalls(IkanosSpec);
+        askingTools = askingTools(IkanosSpec);
 
         RestServerSpec restServer = findRestServer(IkanosSpec, adapterNamespace, warnings);
         if (restServer == null) {
@@ -101,7 +128,7 @@ public class OasExportBuilder {
         openApi.setServers(buildServers(restServer));
 
         // Paths
-        openApi.setPaths(buildPaths(restServer, warnings));
+        openApi.setPaths(buildPaths(restServer, flowsOf(IkanosSpec.getCapability()), warnings));
 
         // Security
         buildSecurity(restServer, openApi, warnings);
@@ -133,8 +160,8 @@ public class OasExportBuilder {
     Info buildInfo(IkanosSpec IkanosSpec, List<String> warnings) {
         Info info = new Info();
         if (IkanosSpec.getInfo() != null) {
-            if (IkanosSpec.getInfo().getDisplay() != null) {
-                info.setTitle(IkanosSpec.getInfo().getDisplay());
+            if (IkanosSpec.getInfo().getTitle() != null) {
+                info.setTitle(IkanosSpec.getInfo().getTitle());
             }
             if (IkanosSpec.getInfo().getDescription() != null) {
                 info.setDescription(IkanosSpec.getInfo().getDescription());
@@ -142,7 +169,7 @@ public class OasExportBuilder {
         }
         if (info.getTitle() == null) {
             info.setTitle("ikanos Capability");
-            warnings.add("No info.display found; using default title");
+            warnings.add("No info.title found; using default title");
         }
         info.setVersion("1.0.0");
         return info;
@@ -164,19 +191,59 @@ public class OasExportBuilder {
         return List.of(new Server().url(url));
     }
 
+    /**
+     * The aggregate flows declared inline in a capability, keyed by their {@code ref}
+     * ({@code namespace.name}). An imported aggregate is not resolved by the export, so its flows
+     * are absent.
+     */
+    static Map<String, AggregateFlowSpec> flowsOf(CapabilitySpec capability) {
+        Map<String, AggregateFlowSpec> flows = new LinkedHashMap<>();
+        if (capability == null || capability.getAggregates() == null) {
+            return flows;
+        }
+        for (AggregateSpec aggregate : capability.getAggregates().values()) {
+            if (aggregate == null || aggregate.getFlows() == null) {
+                continue;
+            }
+            for (AggregateFlowSpec flow : aggregate.getFlows().values()) {
+                if (flow != null) {
+                    flows.putIfAbsent(aggregate.getNamespace() + "." + flow.getName(), flow);
+                }
+            }
+        }
+        return flows;
+    }
+
     Paths buildPaths(RestServerSpec restServer, List<String> warnings) {
+        return buildPaths(restServer, Map.of(), warnings);
+    }
+
+    /**
+     * @param flows the aggregate flows by {@code ref}, so that a {@code ref} operation that
+     *        declares no inputs, nor its resource, exports its flow's inputs (#1039)
+     */
+    Paths buildPaths(RestServerSpec restServer, Map<String, AggregateFlowSpec> flows,
+            List<String> warnings) {
         Paths paths = new Paths();
 
         for (RestServerResourceSpec resource : restServer.getResources().values()) {
-            String basePath = resource.getPath();
-            if (basePath == null) {
-            basePath = "/" + resource.getName();
-            }
-            // Convert Mustache segments {{var}} to OpenAPI format {var}
-            basePath = basePath.replaceAll("\\{\\{(\\w+)\\}\\}", "{$1}");
+            String basePath = pathKeyOf(resource);
 
             for (RestServerOperationSpec opSpec : resource.getOperations().values()) {
-                Operation operation = buildOperation(resource, opSpec);
+                List<InputParameterSpec> inherited = RefInputs.forRestOperation(resource, opSpec,
+                        () -> {
+                            AggregateFlowSpec flow = flows.get(opSpec.getRef());
+                            if (flow == null) {
+                                warnings.add("REST operation '" + opSpec.getName()
+                                        + "' uses 'ref: " + opSpec.getRef()
+                                        + "', whose flow is not declared inline: its inputs are"
+                                        + " not exported");
+                                return List.of();
+                            }
+                            return flow.getInputParameters().values();
+                        });
+                Operation operation = buildOperation(resource, opSpec, inherited);
+                documentCacheControl(restServer, opSpec, operation);
                 String pathKey = basePath;
 
                 PathItem pathItem = paths.get(pathKey);
@@ -195,7 +262,78 @@ public class OasExportBuilder {
         return paths;
     }
 
+    /**
+     * Document the {@code Cache-Control} header the engine sends on the successful answers of a
+     * {@code GET} operation whose {@code ttlMs} (or its adapter's) is set (#1021). An operation
+     * that may ask its caller answers in rounds instead: its {@code 202} is always
+     * {@code no-store}, whatever {@code ttlMs} and {@code cacheScope} say, and the ordinary policy
+     * is never sent.
+     */
+    void documentCacheControl(RestServerSpec restServer, RestServerOperationSpec opSpec,
+            Operation operation) {
+        if (operation.getResponses() == null) {
+            return;
+        }
+        if (operationMayAsk(opSpec)) {
+            ApiResponse accepted = operation.getResponses().get("202");
+            if (accepted != null) {
+                accepted.addHeaderObject("Cache-Control", new Header()
+                        .description("Always `no-store`, whatever `ttlMs` and `cacheScope` say:"
+                                + " the `Location` handle is bound to this caller. Every answer"
+                                + " on the handle is `no-store` too.")
+                        .schema(new StringSchema()));
+            }
+            return;
+        }
+        if (!"GET".equalsIgnoreCase(opSpec.getMethod())) {
+            return;
+        }
+        Integer ttlMs = opSpec.getTtlMs() != null ? opSpec.getTtlMs() : restServer.getTtlMs();
+        if (ttlMs == null) {
+            return;
+        }
+        String scope = opSpec.getCacheScope() != null ? opSpec.getCacheScope()
+                : restServer.getCacheScope() != null ? restServer.getCacheScope() : "private";
+        String value;
+        if (ttlMs == 0) {
+            value = "`no-store`.";
+        } else {
+            String maxAge = "max-age=" + (long) Math.ceil(ttlMs / 1000.0);
+            value = "auto".equals(scope)
+                    ? "`public, " + maxAge + "` or `private, " + maxAge + "`, derived by the"
+                            + " engine: private when the adapter authenticates its callers or the"
+                            + " operation reads an input from outside the URL."
+                    : "`" + scope + ", " + maxAge + "`.";
+        }
+        Header header = new Header()
+                .description("Sent by the engine on successful answers: " + value)
+                .schema(new StringSchema());
+        operation.getResponses().forEach((status, response) -> {
+            if (status.startsWith("2")) {
+                response.addHeaderObject("Cache-Control", header);
+            }
+        });
+    }
+
+    /** The OpenAPI path of a resource, with Mustache segments {{var}} turned into {var}. */
+    private static String pathKeyOf(RestServerResourceSpec resource) {
+        String basePath = resource.getPath();
+        if (basePath == null) {
+            basePath = "/" + resource.getName();
+        }
+        return toOpenApiPath(basePath);
+    }
+
     Operation buildOperation(RestServerResourceSpec resource, RestServerOperationSpec opSpec) {
+        return buildOperation(resource, opSpec, List.of());
+    }
+
+    /**
+     * @param inherited the flow inputs a {@code ref} operation inherits, already placed
+     *        ({@link RefInputs#forRestOperation}); exported after the operation's own inputs
+     */
+    Operation buildOperation(RestServerResourceSpec resource, RestServerOperationSpec opSpec,
+            List<InputParameterSpec> inherited) {
         Operation operation = new Operation();
 
         if (opSpec.getName() != null) {
@@ -212,7 +350,9 @@ public class OasExportBuilder {
         List<Parameter> params = new ArrayList<>();
         RequestBody requestBody = null;
         List<String> bodyRequired = new ArrayList<>();
-        for (InputParameterSpec inputParam : opSpec.getInputParameters()) {
+        List<InputParameterSpec> inputs = effectiveInputs(resource, opSpec);
+        inputs.addAll(inherited);
+        for (InputParameterSpec inputParam : inputs) {
             if ("body".equals(inputParam.getIn())) {
                 if (requestBody == null) {
                     requestBody = new RequestBody();
@@ -227,21 +367,14 @@ public class OasExportBuilder {
                 Schema<Object> bodySchema = (Schema<Object>) requestBody.getContent()
                         .get("application/json").getSchema();
                 bodySchema.getProperties().put(inputParam.getName(), propSchema);
-                if (inputParam.isRequired()) {
+                if (inputParam.isRequiredOrDefault(REST_PARAMETER_REQUIRED_BY_DEFAULT)) {
                     bodyRequired.add(inputParam.getName());
                 }
             } else {
-                Parameter param = new Parameter();
-                param.setName(inputParam.getName());
-                param.setIn(inputParam.getIn() != null ? inputParam.getIn() : "query");
-                param.setRequired(inputParam.isRequired());
-                param.setSchema(buildInputSchema(inputParam));
-                if (inputParam.getDescription() != null) {
-                    param.setDescription(inputParam.getDescription());
-                }
-                params.add(param);
+                params.add(buildParameter(inputParam));
             }
         }
+        addPathParameters(resource, params);
 
         if (!params.isEmpty()) {
             operation.setParameters(params);
@@ -273,9 +406,204 @@ public class OasExportBuilder {
             responses.addApiResponse("204", new ApiResponse()
                     .description("No content"));
         }
+        if (operationMayAsk(opSpec)) {
+            responses.addApiResponse("202", inputRequiredResponse());
+        }
         operation.setResponses(responses);
 
         return operation;
+    }
+
+    /** Whether an operation may ask its caller for input, and so answers in rounds. */
+    private boolean operationMayAsk(RestServerOperationSpec opSpec) {
+        return opSpec.getRef() != null ? mayAsk(opSpec.getRef(), null, new HashSet<>())
+                : targetAsks(callTarget(opSpec.getCall()), new HashSet<>())
+                        || mayAsk(null, opSpec.getSteps(), new HashSet<>());
+    }
+
+    Parameter buildParameter(InputParameterSpec inputParam) {
+        Parameter param = new Parameter();
+        param.setName(inputParam.getName());
+        param.setIn(inputParam.getIn() != null ? inputParam.getIn() : "query");
+        // OpenAPI requires every path parameter to be required
+        param.setRequired("path".equals(param.getIn())
+                || inputParam.isRequiredOrDefault(REST_PARAMETER_REQUIRED_BY_DEFAULT));
+        if ("query".equals(param.getIn()) && inputParam.isJsonInQuery()) {
+            // One JSON value, as the adapter reads it, not form-encoded members (#1078)
+            param.setContent(new Content().addMediaType("application/json",
+                    new MediaType().schema(buildInputSchema(inputParam))));
+        } else {
+            param.setSchema(buildInputSchema(inputParam));
+        }
+        if (inputParam.getDescription() != null) {
+            param.setDescription(inputParam.getDescription());
+        }
+        return param;
+    }
+
+    /**
+     * Converts Mustache segments {@code {{var}}} to the OpenAPI form {@code {var}}, with the
+     * placeholder rule the REST adapter routes with ({@link RestPaths}).
+     */
+    static String toOpenApiPath(String path) {
+        return RestPaths.toUriTemplate(path);
+    }
+
+    /**
+     * Adds a path parameter for each variable of the resource path that the operation does not
+     * declare (#978): OpenAPI requires one per path template variable. The path may use the
+     * Mustache form {@code {{name}}} or the URI template form {@code {name}}, read with
+     * {@link RestPaths#placeholders}, the rule that places the path inputs a {@code ref}
+     * operation inherits. A resource-level {@code in: path} declaration gives its type and
+     * description; otherwise the parameter is a required string.
+     */
+    void addPathParameters(RestServerResourceSpec resource, List<Parameter> params) {
+        if (resource.getPath() == null) {
+            return;
+        }
+        for (String name : RestPaths.placeholders(resource.getPath())) {
+            boolean present = params.stream()
+                    .anyMatch(p -> "path".equals(p.getIn()) && name.equals(p.getName()));
+            if (present) {
+                continue;
+            }
+            InputParameterSpec declared = resource.getInputParameters().stream()
+                    .filter(p -> "path".equals(p.getIn()) && name.equals(p.getName()))
+                    .findFirst().orElse(null);
+            if (declared != null) {
+                params.add(buildParameter(declared));
+            } else {
+                params.add(new Parameter().name(name).in("path").required(true)
+                        .schema(typedSchema("string")));
+            }
+        }
+    }
+
+    /** The steps of every flow of the exported capability, by {@code namespace.flow}. */
+    private Map<String, Map<String, OperationStepSpec>> flowSteps = Map.of();
+
+    /** The target of every flow's singleton {@code call:}, by {@code namespace.flow}. */
+    private Map<String, String> flowCalls = Map.of();
+
+    /** The consumed MCP tools declared {@code mayElicit: true}, as {@code namespace.tool}. */
+    private Set<String> askingTools = Set.of();
+
+    private static Map<String, String> flowCalls(IkanosSpec spec) {
+        Map<String, String> calls = new LinkedHashMap<>();
+        CapabilitySpec capability = spec.getCapability();
+        if (capability == null || capability.getAggregates() == null) {
+            return calls;
+        }
+        for (AggregateSpec aggregate : capability.getAggregates().values()) {
+            if (aggregate == null || aggregate.getFlows() == null) {
+                continue;
+            }
+            aggregate.getFlows().forEach((name, flow) -> {
+                String target = flow != null ? callTarget(flow.getCall()) : null;
+                if (target != null) {
+                    calls.put(aggregate.getNamespace() + "." + name, target);
+                }
+            });
+        }
+        return calls;
+    }
+
+    private static Set<String> askingTools(IkanosSpec spec) {
+        Set<String> tools = new HashSet<>();
+        CapabilitySpec capability = spec.getCapability();
+        if (capability == null || capability.getConsumes() == null) {
+            return tools;
+        }
+        for (ClientSpec client : capability.getConsumes()) {
+            if (client instanceof McpClientSpec mcp && mcp.getTools() != null) {
+                mcp.getTools().forEach((name, tool) -> {
+                    if (tool != null && tool.mayElicit()) {
+                        tools.add(mcp.getNamespace() + "." + name);
+                    }
+                });
+            }
+        }
+        return tools;
+    }
+
+    private static String callTarget(ServerCallSpec call) {
+        return call != null ? call.getOperation() : null;
+    }
+
+    private static Map<String, Map<String, OperationStepSpec>> flowSteps(IkanosSpec spec) {
+        Map<String, Map<String, OperationStepSpec>> steps = new LinkedHashMap<>();
+        CapabilitySpec capability = spec.getCapability();
+        if (capability == null || capability.getAggregates() == null) {
+            return steps;
+        }
+        for (AggregateSpec aggregate : capability.getAggregates().values()) {
+            if (aggregate == null || aggregate.getFlows() == null) {
+                continue;
+            }
+            aggregate.getFlows().forEach((name, flow) -> {
+                if (flow != null && flow.getSteps() != null) {
+                    steps.put(aggregate.getNamespace() + "." + name, flow.getSteps());
+                }
+            });
+        }
+        return steps;
+    }
+
+    /**
+     * Whether an operation may ask its caller for input: its steps, the flow it references, or
+     * the target of its singleton {@code call:}, hold an {@code elicit} step or call a consumed
+     * MCP tool declared {@code mayElicit: true}, directly or through the flows they call.
+     */
+    private boolean mayAsk(String ref, Map<String, OperationStepSpec> steps, Set<String> seen) {
+        if (ref != null) {
+            return seen.add(ref) && (targetAsks(flowCalls.get(ref), seen)
+                    || mayAsk(null, flowSteps.get(ref), seen));
+        }
+        if (steps == null) {
+            return false;
+        }
+        for (OperationStepSpec step : steps.values()) {
+            if (step instanceof OperationStepElicitSpec) {
+                return true;
+            }
+            if (step instanceof OperationStepCallSpec call
+                    && targetAsks(call.getCall(), seen)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /** Whether a call to {@code target}, a consumed MCP tool or a flow, may ask. */
+    private boolean targetAsks(String target, Set<String> seen) {
+        if (target == null) {
+            return false;
+        }
+        return askingTools.contains(target)
+                || ((flowSteps.containsKey(target) || flowCalls.containsKey(target))
+                        && mayAsk(target, null, seen));
+    }
+
+    /**
+     * The {@code 202} of an operation that asks its caller: the questions, as MCP's
+     * {@code inputRequests}, and the {@code Location} to {@code POST} the answers to.
+     */
+    private ApiResponse inputRequiredResponse() {
+        Schema<?> body = typedSchema("object");
+        Map<String, Schema> properties = new LinkedHashMap<>();
+        properties.put("status", typedSchema("string").description("Always input_required"));
+        properties.put("inputRequests", typedSchema("object").description(
+                "One elicitation/create request per question, keyed by the step's path"));
+        body.setProperties(properties);
+        return new ApiResponse()
+                .description("Input required: POST the answers to the Location, as "
+                        + "{\"inputResponses\": {<key>: {\"action\": \"accept\", "
+                        + "\"content\": {...}}}}")
+                .addHeaderObject("Location", new Header()
+                        .description("Where to POST the answers")
+                        .schema(typedSchema("string")))
+                .content(new Content().addMediaType("application/json",
+                        new MediaType().schema(body)));
     }
 
     /**
@@ -337,11 +665,79 @@ public class OasExportBuilder {
         return schema;
     }
 
+    /**
+     * The inputs an operation accepts: its resource's inputs, which every operation of the resource
+     * inherits, then its own. An operation input with the same name and location replaces the
+     * resource input, so the operation's declaration wins.
+     */
+    static List<InputParameterSpec> effectiveInputs(RestServerResourceSpec resource,
+            RestServerOperationSpec opSpec) {
+        Map<String, InputParameterSpec> inputs = new LinkedHashMap<>();
+        for (InputParameterSpec input : resource.getInputParameters()) {
+            inputs.put(inputKey(input), input);
+        }
+        for (InputParameterSpec input : opSpec.getInputParameters()) {
+            String key = inputKey(input);
+            inputs.remove(key);
+            inputs.put(key, input);
+        }
+        return new ArrayList<>(inputs.values());
+    }
+
+    private static String inputKey(InputParameterSpec input) {
+        String in = input.getIn() != null ? input.getIn() : "query";
+        return in + ":" + input.getName();
+    }
+
+    /**
+     * The schema of an input parameter, with the JSON Schema subset an input can declare (an
+     * aggregate flow input, which a {@code ref} operation inherits, declares the most): type,
+     * {@code items}, {@code properties} and their {@code required} names,
+     * {@code additionalProperties}, {@code enum}, {@code format}, {@code minimum},
+     * {@code maximum} and {@code default}. An array always gets {@code items}, which OpenAPI 3.0
+     * requires: the declared ones, or an empty schema (#1078).
+     */
+    @SuppressWarnings({"rawtypes", "unchecked"})
     Schema<?> buildInputSchema(InputParameterSpec inputParam) {
-        Schema<?> schema = new Schema<>();
-        setSchemaType(schema, mapIkanosTypeToOas(inputParam.getType()));
+        Schema schema = new Schema<>();
+        String type = mapIkanosTypeToOas(inputParam.getType());
+        setSchemaType(schema, type);
         if (inputParam.getDescription() != null) {
             schema.setDescription(inputParam.getDescription());
+        }
+        if ("array".equals(type)) {
+            schema.setItems(inputParam.getItems() != null
+                    ? buildInputSchema(inputParam.getItems()) : new Schema<>());
+        }
+        if (!inputParam.getProperties().isEmpty()) {
+            Map<String, Schema> properties = new LinkedHashMap<>();
+            for (InputParameterSpec property : inputParam.getProperties()) {
+                properties.put(property.getName(), buildInputSchema(property));
+            }
+            schema.setProperties(properties);
+        }
+        if (!inputParam.getRequired().isEmpty()) {
+            schema.setRequired(new ArrayList<>(inputParam.getRequired()));
+        }
+        if (inputParam.getAdditionalProperties() != null) {
+            schema.setAdditionalProperties(inputParam.getAdditionalProperties());
+        }
+        if (!inputParam.getEnumeration().isEmpty()) {
+            schema.setEnum(inputParam.typedEnumeration());
+        }
+        if (inputParam.getFormat() != null) {
+            schema.setFormat(inputParam.getFormat());
+        }
+        if (inputParam.getMinimum() != null) {
+            schema.setMinimum(new BigDecimal(inputParam.getMinimum().toString()));
+        }
+        if (inputParam.getMaximum() != null) {
+            schema.setMaximum(new BigDecimal(inputParam.getMaximum().toString()));
+        }
+        if (inputParam.getDefaultValue() != null) {
+            // The value tools/list advertises, which a REST operation applies too
+            schema.setDefault(IkanosMappers.json().convertValue(inputParam.getDefaultValue(),
+                    Object.class));
         }
         return schema;
     }
@@ -450,7 +846,11 @@ public class OasExportBuilder {
                 Scopes oasScopes = new Scopes();
                 oauth2.getScopes().forEach(scope -> oasScopes.addString(scope, ""));
                 clientCredentials.setScopes(oasScopes);
-                requiredScopes = oauth2.getScopes();
+            }
+            // The adapter's scopes are only the ones it recognizes; a call requires the scopes of
+            // its 'authorization', exported per operation below when narrower than the adapter's (#999)
+            if (restServer.getAuthorization() != null) {
+                requiredScopes = restServer.getAuthorization().getScopes();
             }
             flows.setClientCredentials(clientCredentials);
             securityScheme.setFlows(flows);
@@ -461,6 +861,40 @@ public class OasExportBuilder {
 
         components.addSecuritySchemes(schemeName, securityScheme);
         openApi.setSecurity(List.of(new SecurityRequirement().addList(schemeName, requiredScopes)));
+        if (auth instanceof OAuth2AuthenticationSpec) {
+            buildOperationSecurity(restServer, openApi, schemeName);
+        }
+    }
+
+    /**
+     * Sets {@code security} on each operation whose resource or operation declares its own
+     * {@code authorization}, with the scopes of the nearest one, so the export reads the same
+     * inheritance as the engine. Required claims have no OpenAPI equivalent and are not exported.
+     */
+    void buildOperationSecurity(RestServerSpec restServer, OpenAPI openApi, String schemeName) {
+        if (openApi.getPaths() == null) {
+            return;
+        }
+        for (RestServerResourceSpec resource : restServer.getResources().values()) {
+            PathItem pathItem = openApi.getPaths().get(pathKeyOf(resource));
+            if (pathItem == null) {
+                continue;
+            }
+            for (RestServerOperationSpec opSpec : resource.getOperations().values()) {
+                AuthorizationSpec requirement = AuthorizationSpec.nearest(
+                        restServer.getAuthorization(), resource.getAuthorization(), opSpec.getAuthorization());
+                if (requirement == null || requirement == restServer.getAuthorization()
+                        || opSpec.getMethod() == null) {
+                    continue;
+                }
+                Operation operation = pathItem.readOperationsMap().get(
+                        PathItem.HttpMethod.valueOf(opSpec.getMethod().toUpperCase()));
+                if (operation != null) {
+                    operation.setSecurity(List.of(new SecurityRequirement()
+                            .addList(schemeName, requirement.getScopes())));
+                }
+            }
+        }
     }
 
     private void setOperationOnPathItem(PathItem pathItem, String method, Operation operation) {
@@ -498,6 +932,7 @@ public class OasExportBuilder {
             return "string";
         }
         return switch (ikanosType) {
+            case "integer" -> "integer";
             case "number" -> "number";
             case "boolean" -> "boolean";
             case "array" -> "array";

@@ -29,6 +29,7 @@ import io.swagger.v3.oas.models.OpenAPI;
 import io.swagger.v3.oas.models.Operation;
 import io.swagger.v3.oas.models.PathItem;
 import io.swagger.v3.oas.models.SpecVersion;
+import io.swagger.v3.oas.models.parameters.Parameter;
 import io.swagger.v3.oas.models.security.SecurityScheme;
 import io.ikanos.spec.CapabilitySpec;
 import io.ikanos.spec.InfoSpec;
@@ -41,10 +42,12 @@ import io.ikanos.spec.consumes.http.BasicAuthenticationSpec;
 import io.ikanos.spec.consumes.http.BearerAuthenticationSpec;
 import io.ikanos.spec.consumes.http.DigestAuthenticationSpec;
 import io.ikanos.spec.consumes.http.OAuth2AuthenticationSpec;
+import io.ikanos.spec.exposes.AuthorizationSpec;
 import io.ikanos.spec.exposes.rest.RestServerOperationSpec;
 import io.ikanos.spec.exposes.rest.RestServerResourceSpec;
 import io.ikanos.spec.exposes.rest.RestServerSpec;
 import io.ikanos.spec.util.IkanosMappers;
+import io.ikanos.spec.util.VersionHelper;
 import tools.jackson.databind.JsonNode;
 
 
@@ -57,6 +60,80 @@ public class OasExportBuilderTest {
     @BeforeEach
     void setUp() {
         builder = new OasExportBuilder();
+    }
+
+    // ── Cache-Control (#1021) ──
+
+    @Test
+    void documentCacheControlShouldDescribeTheHeaderOnASuccessfulGet() {
+        RestServerSpec rest = new RestServerSpec(null, 8080, "demo");
+        rest.setTtlMs(300_000);
+        rest.setCacheScope("public");
+        io.swagger.v3.oas.models.Operation operation = operationWith200();
+
+        builder.documentCacheControl(rest, operation("GET"), operation);
+
+        assertTrue(operation.getResponses().get("200").getHeaders().get("Cache-Control")
+                .getDescription().contains("`public, max-age=300`"));
+    }
+
+    @Test
+    void documentCacheControlShouldDescribeNoStoreForAZeroTtl() {
+        RestServerSpec rest = new RestServerSpec(null, 8080, "demo");
+        RestServerOperationSpec get = operation("GET");
+        get.setTtlMs(0);
+        io.swagger.v3.oas.models.Operation operation = operationWith200();
+
+        builder.documentCacheControl(rest, get, operation);
+
+        assertTrue(operation.getResponses().get("200").getHeaders().get("Cache-Control")
+                .getDescription().contains("`no-store`"));
+    }
+
+    @Test
+    void documentCacheControlShouldSayAnAutoScopeIsDerived() {
+        RestServerSpec rest = new RestServerSpec(null, 8080, "demo");
+        rest.setTtlMs(60_000);
+        rest.setCacheScope("auto");
+        io.swagger.v3.oas.models.Operation operation = operationWith200();
+
+        builder.documentCacheControl(rest, operation("GET"), operation);
+
+        assertTrue(operation.getResponses().get("200").getHeaders().get("Cache-Control")
+                .getDescription().contains("derived by the engine"));
+    }
+
+    @Test
+    void documentCacheControlShouldAddNothingToAWrite() {
+        RestServerSpec rest = new RestServerSpec(null, 8080, "demo");
+        rest.setTtlMs(60_000);
+        io.swagger.v3.oas.models.Operation operation = operationWith200();
+
+        builder.documentCacheControl(rest, operation("POST"), operation);
+
+        assertNull(operation.getResponses().get("200").getHeaders());
+    }
+
+    @Test
+    void documentCacheControlShouldAddNothingWhenNoTtlIsSet() {
+        RestServerSpec rest = new RestServerSpec(null, 8080, "demo");
+        io.swagger.v3.oas.models.Operation operation = operationWith200();
+
+        builder.documentCacheControl(rest, operation("GET"), operation);
+
+        assertNull(operation.getResponses().get("200").getHeaders());
+    }
+
+    private static RestServerOperationSpec operation(String method) {
+        RestServerOperationSpec op = new RestServerOperationSpec();
+        op.setMethod(method);
+        return op;
+    }
+
+    private static io.swagger.v3.oas.models.Operation operationWith200() {
+        return new io.swagger.v3.oas.models.Operation().responses(
+                new io.swagger.v3.oas.models.responses.ApiResponses().addApiResponse("200",
+                        new io.swagger.v3.oas.models.responses.ApiResponse().description("OK")));
     }
 
     // ── Info mapping ──
@@ -77,7 +154,7 @@ public class OasExportBuilderTest {
 
         assertEquals("ikanos Capability", result.getOpenApi().getInfo().getTitle());
         assertTrue(result.getWarnings().stream()
-                .anyMatch(w -> w.contains("No info.display")));
+                .anyMatch(w -> w.contains("No info.title")));
     }
 
     // ── Server mapping ──
@@ -165,6 +242,91 @@ public class OasExportBuilderTest {
     }
 
     @Test
+    void buildShouldMarkRestParameterRequiredWhenRequiredIsNotDeclared() {
+        IkanosSpec spec = minimalSpec("Test", null);
+        RestServerSpec rest = getRestServer(spec);
+        RestServerResourceSpec resource = resourceWithOperation("/pets", "pets",
+                "GET", "list-pets", null);
+
+        // A REST exposed parameter cannot declare `required`: it keeps the previous default
+        // (required) when exported, unlike an MCP tool input (#977).
+        InputParameterSpec param = new InputParameterSpec();
+        param.setName("species");
+        param.setIn("query");
+        param.setType("string");
+        firstOp(resource).setInputParameters(Map.of(param.getName(), param));
+        addResource(rest, resource);
+
+        OasExportResult result = builder.build(spec, null);
+
+        Operation op = result.getOpenApi().getPaths().get("/pets").getGet();
+        assertTrue(op.getParameters().get(0).getRequired());
+    }
+
+    @Test
+    void buildShouldListRestBodyParameterAsRequiredWhenRequiredIsNotDeclared() {
+        IkanosSpec spec = minimalSpec("Test", null);
+        RestServerSpec rest = getRestServer(spec);
+        RestServerResourceSpec resource = resourceWithOperation("/pets", "pets",
+                "POST", "create-pet", null);
+
+        InputParameterSpec nameParam = new InputParameterSpec();
+        nameParam.setName("name");
+        nameParam.setIn("body");
+        nameParam.setType("string");
+        firstOp(resource).setInputParameters(Map.of(nameParam.getName(), nameParam));
+        addResource(rest, resource);
+
+        OasExportResult result = builder.build(spec, null);
+
+        @SuppressWarnings("unchecked")
+        List<String> required = (List<String>) result.getOpenApi().getPaths().get("/pets")
+                .getPost().getRequestBody().getContent().get("application/json").getSchema()
+                .getRequired();
+        assertEquals(List.of("name"), required);
+    }
+
+    @Test
+    void buildShouldInheritResourceInputsInEveryOperation() {
+        IkanosSpec spec = minimalSpec("Test", null);
+        RestServerSpec rest = getRestServer(spec);
+        RestServerResourceSpec resource = resourceWithOperation("/pets/{{petId}}", "pet",
+                "GET", "get-pet", null);
+        InputParameterSpec petId = input("petId", "path", "Pet identifier.");
+        resource.setInputParameters(Map.of(petId.getName(), petId));
+        InputParameterSpec fields = input("fields", "query", "Fields to return.");
+        firstOp(resource).setInputParameters(Map.of(fields.getName(), fields));
+        addResource(rest, resource);
+
+        Operation op = builder.build(spec, null).getOpenApi().getPaths().get("/pets/{petId}")
+                .getGet();
+
+        assertEquals(2, op.getParameters().size());
+        assertEquals("petId", op.getParameters().get(0).getName());
+        assertEquals("path", op.getParameters().get(0).getIn());
+        assertEquals("fields", op.getParameters().get(1).getName());
+    }
+
+    @Test
+    void buildShouldLetAnOperationInputOverrideTheResourceInputOfTheSameName() {
+        IkanosSpec spec = minimalSpec("Test", null);
+        RestServerSpec rest = getRestServer(spec);
+        RestServerResourceSpec resource = resourceWithOperation("/pets/{{petId}}", "pet",
+                "GET", "get-pet", null);
+        InputParameterSpec inherited = input("petId", "path", "Inherited.");
+        resource.setInputParameters(Map.of(inherited.getName(), inherited));
+        InputParameterSpec own = input("petId", "path", "Declared by the operation.");
+        firstOp(resource).setInputParameters(Map.of(own.getName(), own));
+        addResource(rest, resource);
+
+        Operation op = builder.build(spec, null).getOpenApi().getPaths().get("/pets/{petId}")
+                .getGet();
+
+        assertEquals(1, op.getParameters().size());
+        assertEquals("Declared by the operation.", op.getParameters().get(0).getDescription());
+    }
+
+    @Test
     void buildShouldMapBodyParametersToRequestBody() {
         IkanosSpec spec = minimalSpec("Test", null);
         RestServerSpec rest = getRestServer(spec);
@@ -206,6 +368,128 @@ public class OasExportBuilderTest {
         Operation op = result.getOpenApi().getPaths().get("/pets").getGet();
         assertNotNull(op.getResponses().get("200"));
         assertNotNull(op.getResponses().get("200").getContent());
+    }
+
+    @Test
+    void buildShouldDocumentA202OnAnOperationThatAsksForInput() {
+        IkanosSpec spec = minimalSpec("Test", null);
+        RestServerSpec rest = getRestServer(spec);
+        RestServerResourceSpec asking = resourceWithOperation("/confirm", "confirm", "POST",
+                "confirm", null);
+        java.util.LinkedHashMap<String, io.ikanos.spec.util.OperationStepSpec> steps =
+                new java.util.LinkedHashMap<>();
+        steps.put("confirm", new io.ikanos.spec.util.OperationStepElicitSpec("confirm",
+                "Confirm?", Map.of("ok", Map.of("type", "boolean"))));
+        firstOp(asking).setSteps(steps);
+        addResource(rest, asking);
+        addResource(rest, resourceWithOperation("/pets", "pets", "GET", "list-pets", null));
+
+        OasExportResult result = builder.build(spec, null);
+
+        Operation confirm = result.getOpenApi().getPaths().get("/confirm").getPost();
+        assertNotNull(confirm.getResponses().get("202"));
+        assertNotNull(confirm.getResponses().get("202").getHeaders().get("Location"));
+        Operation list = result.getOpenApi().getPaths().get("/pets").getGet();
+        assertNull(list.getResponses().get("202"), "An operation that never asks has no 202");
+    }
+
+    @Test
+    void buildShouldDocumentNoStoreOnlyOnTheAnswersOfAnOperationThatAsks() {
+        IkanosSpec spec = minimalSpec("Test", null);
+        RestServerSpec rest = getRestServer(spec);
+        rest.setTtlMs(60_000);
+        rest.setCacheScope("public");
+        java.util.LinkedHashMap<String, io.ikanos.spec.util.OperationStepSpec> steps =
+                new java.util.LinkedHashMap<>();
+        steps.put("confirm", new io.ikanos.spec.util.OperationStepElicitSpec("confirm",
+                "Confirm?", Map.of("ok", Map.of("type", "boolean"))));
+        RestServerResourceSpec cached = resourceWithOperation("/cached", "cached", "GET",
+                "cached", null);
+        firstOp(cached).setSteps(steps);
+        addResource(rest, cached);
+        RestServerResourceSpec written = resourceWithOperation("/written", "written", "POST",
+                "written", null);
+        firstOp(written).setSteps(steps);
+        addResource(rest, written);
+
+        OasExportResult result = builder.build(spec, null);
+
+        for (Operation asking : List.of(
+                result.getOpenApi().getPaths().get("/cached").getGet(),
+                result.getOpenApi().getPaths().get("/written").getPost())) {
+            asking.getResponses().forEach((status, response) -> {
+                io.swagger.v3.oas.models.headers.Header cacheControl =
+                        response.getHeaders() == null ? null
+                                : response.getHeaders().get("Cache-Control");
+                if ("202".equals(status)) {
+                    assertNotNull(cacheControl, "The 202 says it is never stored");
+                    assertTrue(cacheControl.getDescription().contains("`no-store`"),
+                            cacheControl.getDescription());
+                } else {
+                    assertNull(cacheControl, status
+                            + ": an operation that asks never sends the ordinary policy");
+                }
+            });
+        }
+    }
+
+    @Test
+    void buildShouldDocumentA202OnAnOperationThatReachesAConsumedToolThatMayAsk()
+            throws Exception {
+        IkanosSpec spec = io.ikanos.spec.util.IkanosMappers.yaml().readValue("""
+                ikanos: "%s"
+                info:
+                  title: Test
+                  description: Consumed MCP questions over REST
+                capability:
+                  consumes:
+                  - type: mcp
+                    namespace: customs
+                    endpoint: https://customs.example.com/mcp
+                    tools:
+                      declare: { description: Declare, mayElicit: true }
+                      lookup: { description: Look up }
+                  aggregates:
+                  - namespace: departure
+                    flows:
+                      declare:
+                        description: Declare through a singleton call
+                        call: customs.declare
+                  exposes:
+                  - type: rest
+                    address: localhost
+                    port: 8080
+                    namespace: departures
+                    resources:
+                      steps:
+                        path: /steps
+                        operations:
+                          steps:
+                            method: POST
+                            steps:
+                              declare: { type: call, call: customs.declare }
+                      single:
+                        path: /single
+                        operations:
+                          single: { method: POST, call: customs.declare }
+                      flow:
+                        path: /flow
+                        operations:
+                          flow: { method: POST, ref: departure.declare }
+                      lookup:
+                        path: /lookup
+                        operations:
+                          lookup: { method: GET, call: customs.lookup }
+                """.formatted(VersionHelper.getSchemaVersion()), IkanosSpec.class);
+
+        OasExportResult result = builder.build(spec, null);
+
+        for (String path : new String[] {"/steps", "/single", "/flow"}) {
+            assertNotNull(result.getOpenApi().getPaths().get(path).getPost().getResponses()
+                    .get("202"), path);
+        }
+        assertNull(result.getOpenApi().getPaths().get("/lookup").getGet().getResponses()
+                .get("202"), "A tool that never asks gives no 202");
     }
 
     @Test
@@ -388,24 +672,64 @@ public class OasExportBuilderTest {
     }
 
     @Test
-    void buildShouldIncludeScopesInSecurityRequirementForOauth2() {
+    void buildShouldNotRequireRecognizedScopesWhenAdapterDeclaresNoAuthorization() {
+        // #999: authentication.scopes only lists the scopes the adapter recognizes
         IkanosSpec spec = minimalSpec("Test", null);
-        RestServerSpec rest = getRestServer(spec);
+        RestServerSpec rest = oauth2Rest(spec);
         addResource(rest, resourceWithOperation("/pets", "pets",
                 "GET", "list-pets", null));
-        OAuth2AuthenticationSpec oauth2 = new OAuth2AuthenticationSpec();
-        oauth2.setTokenEndpoint("https://auth.example.com/oauth/token");
-        oauth2.setScopes(List.of("read:pets", "write:pets"));
-        rest.setAuthentication(oauth2);
 
         OasExportResult result = builder.build(spec, null);
 
-        List<String> requiredScopes =
-                result.getOpenApi().getSecurity().get(0).get("oauth2Auth");
-        assertNotNull(requiredScopes);
-        assertEquals(2, requiredScopes.size());
-        assertTrue(requiredScopes.contains("read:pets"));
-        assertTrue(requiredScopes.contains("write:pets"));
+        assertEquals(List.of(), result.getOpenApi().getSecurity().get(0).get("oauth2Auth"));
+    }
+
+    @Test
+    void buildShouldRequireAdapterAuthorizationScopesInDocumentSecurity() {
+        IkanosSpec spec = minimalSpec("Test", null);
+        RestServerSpec rest = oauth2Rest(spec);
+        rest.setAuthorization(new AuthorizationSpec(List.of("read:pets"), null));
+        addResource(rest, resourceWithOperation("/pets", "pets",
+                "GET", "list-pets", null));
+
+        OasExportResult result = builder.build(spec, null);
+
+        assertEquals(List.of("read:pets"),
+                result.getOpenApi().getSecurity().get(0).get("oauth2Auth"));
+        assertNull(result.getOpenApi().getPaths().get("/pets").getGet().getSecurity(),
+                "An operation that inherits the adapter's authorization needs no security of its own");
+    }
+
+    @Test
+    void buildShouldSetOperationSecurityFromItsResourceAuthorization() {
+        IkanosSpec spec = minimalSpec("Test", null);
+        RestServerSpec rest = oauth2Rest(spec);
+        RestServerResourceSpec pets = resourceWithOperation("/pets", "pets",
+                "GET", "list-pets", null);
+        pets.setAuthorization(new AuthorizationSpec(List.of("read:pets"), null));
+        addResource(rest, pets);
+
+        OasExportResult result = builder.build(spec, null);
+
+        assertEquals(List.of("read:pets"), result.getOpenApi().getPaths().get("/pets").getGet()
+                .getSecurity().get(0).get("oauth2Auth"));
+    }
+
+    @Test
+    void buildShouldSetOperationSecurityFromItsOwnAuthorizationOverItsResource() {
+        IkanosSpec spec = minimalSpec("Test", null);
+        RestServerSpec rest = oauth2Rest(spec);
+        RestServerResourceSpec pets = resourceWithOperation("/pets", "pets",
+                "POST", "add-pet", null);
+        pets.setAuthorization(new AuthorizationSpec(List.of("read:pets"), null));
+        firstOp(pets).setAuthorization(new AuthorizationSpec(List.of("write:pets"),
+                Map.of("roles", List.of("editor"))));
+        addResource(rest, pets);
+
+        OasExportResult result = builder.build(spec, null);
+
+        assertEquals(List.of("write:pets"), result.getOpenApi().getPaths().get("/pets")
+                .getPost().getSecurity().get(0).get("oauth2Auth"));
     }
 
     // ── Edge cases ──
@@ -674,7 +998,7 @@ public class OasExportBuilderTest {
 
         assertEquals("ikanos Capability", result.getOpenApi().getInfo().getTitle());
         assertTrue(result.getWarnings().stream()
-                .anyMatch(w -> w.contains("No info.display")));
+                .anyMatch(w -> w.contains("No info.title")));
     }
 
     @Test
@@ -732,6 +1056,127 @@ public class OasExportBuilderTest {
         OasExportResult result = builder.build(spec, null);
 
         assertNotNull(result.getOpenApi().getPaths().get("/users/{userId}"));
+    }
+
+    @Test
+    void buildShouldDerivePathParametersFromTemplateWhenUndeclared() {
+        IkanosSpec spec = minimalSpec("Test", null);
+        RestServerSpec rest = getRestServer(spec);
+        addResource(rest, resourceWithOperation("/ships/{{imo}}/crew/{{crew-id}}", "crew",
+                "GET", "get-crew-member", null));
+
+        OasExportResult result = builder.build(spec, null);
+
+        Operation op = result.getOpenApi().getPaths().get("/ships/{imo}/crew/{crew-id}").getGet();
+        assertNotNull(op.getParameters(),
+                "#978: OpenAPI requires a parameter for every {name} of the path");
+        assertEquals(List.of("imo", "crew-id"),
+                op.getParameters().stream().map(p -> p.getName()).toList());
+        assertTrue(op.getParameters().stream()
+                .allMatch(p -> "path".equals(p.getIn()) && Boolean.TRUE.equals(p.getRequired())
+                        && "string".equals(p.getSchema().getType())));
+    }
+
+    @Test
+    void buildShouldKeepDeclaredPathParameterInsteadOfDerivingIt() {
+        IkanosSpec spec = minimalSpec("Test", null);
+        RestServerSpec rest = getRestServer(spec);
+        RestServerResourceSpec resource = resourceWithOperation("/ships/{{imo}}", "ships",
+                "GET", "get-ship", null);
+        InputParameterSpec imo = new InputParameterSpec();
+        imo.setName("imo");
+        imo.setIn("path");
+        imo.setType("number");
+        imo.setDescription("IMO number of the ship");
+        firstOp(resource).setInputParameters(Map.of("imo", imo));
+        addResource(rest, resource);
+
+        OasExportResult result = builder.build(spec, null);
+
+        Operation op = result.getOpenApi().getPaths().get("/ships/{imo}").getGet();
+        assertEquals(1, op.getParameters().size(),
+                "#978: a declared path parameter should not be exported a second time");
+        assertEquals("IMO number of the ship", op.getParameters().get(0).getDescription());
+        assertEquals("number", op.getParameters().get(0).getSchema().getType());
+    }
+
+    @Test
+    void buildShouldUseResourceLevelPathParameterDeclaration() {
+        IkanosSpec spec = minimalSpec("Test", null);
+        RestServerSpec rest = getRestServer(spec);
+        RestServerResourceSpec resource = resourceWithOperation("/ships/{{imo}}", "ships",
+                "GET", "get-ship", null);
+        InputParameterSpec imo = new InputParameterSpec();
+        imo.setName("imo");
+        imo.setIn("path");
+        imo.setType("string");
+        imo.setDescription("IMO number of the ship");
+        resource.setInputParameters(Map.of("imo", imo));
+        addResource(rest, resource);
+
+        OasExportResult result = builder.build(spec, null);
+
+        Operation op = result.getOpenApi().getPaths().get("/ships/{imo}").getGet();
+        assertEquals(1, op.getParameters().size());
+        assertEquals("IMO number of the ship", op.getParameters().get(0).getDescription(),
+                "#978: a path variable declared on the resource keeps its description");
+    }
+
+    @Test
+    void buildShouldUseResourceLevelPathParameterDeclarationForUriTemplatePath() {
+        IkanosSpec spec = minimalSpec("Test", null);
+        RestServerSpec rest = getRestServer(spec);
+        RestServerResourceSpec resource = resourceWithOperation("/ships/{imo}", "ships",
+                "GET", "get-ship", null);
+        InputParameterSpec imo = new InputParameterSpec();
+        imo.setName("imo");
+        imo.setIn("path");
+        imo.setDescription("IMO number of the ship");
+        resource.setInputParameters(Map.of("imo", imo));
+        addResource(rest, resource);
+
+        OasExportResult result = builder.build(spec, null);
+
+        Operation op = result.getOpenApi().getPaths().get("/ships/{imo}").getGet();
+        assertNotNull(op.getParameters(),
+                "#978: a single-brace {imo} variable also needs its path parameter");
+        assertEquals(1, op.getParameters().size());
+        assertEquals("IMO number of the ship", op.getParameters().get(0).getDescription());
+    }
+
+    @Test
+    void buildShouldDerivePathParameterFromUriTemplatePathWhenUndeclared() {
+        IkanosSpec spec = minimalSpec("Test", null);
+        RestServerSpec rest = getRestServer(spec);
+        addResource(rest, resourceWithOperation("/ships/{imo}", "ships", "GET", "get-ship",
+                null));
+
+        OasExportResult result = builder.build(spec, null);
+
+        Operation op = result.getOpenApi().getPaths().get("/ships/{imo}").getGet();
+        assertNotNull(op.getParameters(),
+                "#978: OpenAPI requires a parameter for every {name} of the path");
+        assertEquals(List.of("imo"), op.getParameters().stream().map(p -> p.getName()).toList());
+    }
+
+    @Test
+    void buildShouldExportDeclaredPathParameterAsRequired() {
+        IkanosSpec spec = minimalSpec("Test", null);
+        RestServerSpec rest = getRestServer(spec);
+        RestServerResourceSpec resource = resourceWithOperation("/ships/{{imo}}", "ships",
+                "GET", "get-ship", null);
+        InputParameterSpec imo = new InputParameterSpec();
+        imo.setName("imo");
+        imo.setIn("path");
+        imo.setRequired(false);
+        firstOp(resource).setInputParameters(Map.of("imo", imo));
+        addResource(rest, resource);
+
+        OasExportResult result = builder.build(spec, null);
+
+        Operation op = result.getOpenApi().getPaths().get("/ships/{imo}").getGet();
+        assertTrue(op.getParameters().get(0).getRequired(),
+                "#978: OpenAPI requires every path parameter to be required");
     }
 
     @Test
@@ -1001,13 +1446,277 @@ public class OasExportBuilderTest {
         assertEquals("binary", media.getSchema().getFormat());
     }
 
+    // ── Input types ──
+
+    private io.swagger.v3.oas.models.parameters.Parameter exportQueryParameter(String type) {
+        IkanosSpec spec = minimalSpec("Test", null);
+        RestServerResourceSpec resource = resourceWithOperation("/ships", "ships",
+                "GET", "search", null);
+        InputParameterSpec param = new InputParameterSpec();
+        param.setName("p");
+        param.setIn("query");
+        param.setType(type);
+        firstOp(resource).setInputParameters(Map.of("p", param));
+        addResource(getRestServer(spec), resource);
+        return builder.build(spec, null).getOpenApi().getPaths().get("/ships").getGet()
+                .getParameters().get(0);
+    }
+
+    @Test
+    void buildShouldExportAnIntegerParameterAsInteger() {
+        assertEquals("integer", exportQueryParameter("integer").getSchema().getType());
+    }
+
+    @Test
+    void buildShouldGiveAnArrayParameterItsItems() {
+        assertNotNull(exportQueryParameter("array").getSchema().getItems(),
+                "OpenAPI 3.0 requires items on an array");
+    }
+
+    @Test
+    void buildShouldExportAnObjectQueryParameterAsJsonContent() {
+        io.swagger.v3.oas.models.parameters.Parameter parameter = exportQueryParameter("object");
+
+        assertNull(parameter.getSchema());
+        assertEquals("object",
+                parameter.getContent().get("application/json").getSchema().getType());
+    }
+
+    @Test
+    void buildShouldConvertAHyphenatedPathPlaceholder() {
+        IkanosSpec spec = minimalSpec("Test", null);
+        addResource(getRestServer(spec), resourceWithOperation("/crew/{{ship-id}}", "crew",
+                "GET", "list-crew", null));
+
+        OasExportResult result = builder.build(spec, null);
+
+        assertNotNull(result.getOpenApi().getPaths().get("/crew/{ship-id}"),
+                result.getOpenApi().getPaths().keySet().toString());
+    }
+
+    // ── Inputs inherited from an aggregate flow (#1039) ──
+
+    /** The Reusable Definitions design's §6.2 example, plus a search and a create operation. */
+    private static final String REF_CAPABILITY = """
+            ikanos: "%s"
+            capability:
+              aggregates:
+                - namespace: fleet
+                  flows:
+                    get-ship:
+                      inputParameters:
+                        imo:
+                          type: string
+                          required: true
+                          description: IMO number of the ship
+                    search-ships:
+                      inputParameters:
+                        flag:
+                          type: string
+                          default: "NO"
+                    register-ship:
+                      inputParameters:
+                        imo:
+                          type: string
+                          required: true
+                        name:
+                          type: string
+              exposes:
+                - type: rest
+                  port: 8080
+                  namespace: fleet-api
+                  resources:
+                    ship:
+                      path: "/ships/{imo}"
+                      operations:
+                        get:
+                          method: GET
+                          ref: fleet.get-ship
+                    ships:
+                      path: /ships
+                      operations:
+                        search:
+                          method: GET
+                          ref: fleet.search-ships
+                        register:
+                          method: POST
+                          ref: fleet.register-ship
+                    own:
+                      path: /own
+                      operations:
+                        get:
+                          method: GET
+                          ref: fleet.get-ship
+                          inputParameters:
+                            code:
+                              in: query
+                              type: string
+            """.formatted(VersionHelper.getSchemaVersion());
+
+    private OpenAPI exportRefCapability() {
+        IkanosSpec spec = IkanosMappers.lenientYaml().readValue(REF_CAPABILITY, IkanosSpec.class);
+        return builder.build(spec, null).getOpenApi();
+    }
+
+    @Test
+    void buildShouldExportAFlowInputNamedInThePathAsARequiredPathParameter() {
+        Operation op = exportRefCapability().getPaths().get("/ships/{imo}").getGet();
+
+        assertNotNull(op.getParameters(), "the §6.2 example must export the flow's imo");
+        assertEquals(1, op.getParameters().size());
+        assertEquals("imo", op.getParameters().get(0).getName());
+        assertEquals("path", op.getParameters().get(0).getIn());
+        assertTrue(op.getParameters().get(0).getRequired());
+        assertEquals("IMO number of the ship", op.getParameters().get(0).getDescription());
+    }
+
+    @Test
+    void buildShouldExportAnOptionalFlowInputAsAnOptionalQueryParameterForGet() {
+        Operation op = exportRefCapability().getPaths().get("/ships").getGet();
+
+        assertEquals(1, op.getParameters().size());
+        assertEquals("flag", op.getParameters().get(0).getName());
+        assertEquals("query", op.getParameters().get(0).getIn());
+        assertFalse(op.getParameters().get(0).getRequired(),
+                "a flow input is optional unless it declares required: true");
+        assertEquals("NO", op.getParameters().get(0).getSchema().getDefault(),
+                "the default tools/list advertises, which the operation applies too");
+    }
+
+    @Test
+    void buildShouldExportFlowInputsAsJsonBodyMembersForPost() {
+        Operation op = exportRefCapability().getPaths().get("/ships").getPost();
+
+        assertNull(op.getParameters());
+        @SuppressWarnings("rawtypes")
+        io.swagger.v3.oas.models.media.Schema body =
+                op.getRequestBody().getContent().get("application/json").getSchema();
+        assertEquals(List.of("imo", "name"), List.copyOf(body.getProperties().keySet()));
+        assertEquals(List.of("imo"), body.getRequired());
+    }
+
+    @Test
+    void buildShouldExportOnlyTheOperationsOwnInputsWhenItDeclaresSome() {
+        Operation op = exportRefCapability().getPaths().get("/own").getGet();
+
+        assertEquals(1, op.getParameters().size());
+        assertEquals("code", op.getParameters().get(0).getName());
+    }
+
+    @Test
+    void buildInputSchemaShouldGiveAnArrayItsItems() {
+        InputParameterSpec ids = input("ids", "array");
+        ids.setItems(input(null, "string"));
+
+        io.swagger.v3.oas.models.media.Schema<?> schema = builder.buildInputSchema(ids);
+
+        assertEquals("array", schema.getType());
+        assertEquals("string", schema.getItems().getType());
+    }
+
+    @Test
+    void buildInputSchemaShouldKeepIntegerTypeAndBounds() {
+        InputParameterSpec limit = input("limit", "integer");
+        limit.setMinimum(1);
+        limit.setMaximum(100);
+
+        io.swagger.v3.oas.models.media.Schema<?> schema = builder.buildInputSchema(limit);
+
+        assertEquals("integer", schema.getType());
+        assertEquals(0, new java.math.BigDecimal("1").compareTo(schema.getMinimum()));
+        assertEquals(0, new java.math.BigDecimal("100").compareTo(schema.getMaximum()));
+    }
+
+    @Test
+    void buildInputSchemaShouldKeepEnumAndFormat() {
+        InputParameterSpec status = input("status", "string");
+        status.getEnumeration().addAll(List.of("active", "laid-up"));
+        InputParameterSpec since = input("since", "string");
+        since.setFormat("date");
+
+        assertEquals(List.of("active", "laid-up"), builder.buildInputSchema(status).getEnum());
+        assertEquals("date", builder.buildInputSchema(since).getFormat());
+    }
+
+    @Test
+    void buildInputSchemaShouldKeepObjectPropertiesAndRequiredNames() {
+        InputParameterSpec filter = input("filter", "object");
+        filter.getProperties().add(input("flag", "string"));
+        filter.getProperties().add(input("tonnage", "number"));
+        filter.getRequired().add("flag");
+        filter.setAdditionalProperties(false);
+
+        io.swagger.v3.oas.models.media.Schema<?> schema = builder.buildInputSchema(filter);
+
+        assertEquals(List.of("flag", "tonnage"), List.copyOf(schema.getProperties().keySet()));
+        assertEquals("number", schema.getProperties().get("tonnage").getType());
+        assertEquals(List.of("flag"), schema.getRequired());
+        assertEquals(Boolean.FALSE, schema.getAdditionalProperties());
+    }
+
+    @Test
+    void buildInputSchemaShouldTypeNumericAndBooleanEnumValues() {
+        InputParameterSpec level = input("level", "integer");
+        level.getEnumeration().addAll(List.of("1", "2"));
+        InputParameterSpec ratio = input("ratio", "number");
+        ratio.getEnumeration().add("0.5");
+        InputParameterSpec active = input("active", "boolean");
+        active.getEnumeration().add("true");
+
+        assertEquals(List.of(java.math.BigInteger.ONE, java.math.BigInteger.TWO),
+                builder.buildInputSchema(level).getEnum());
+        assertEquals(List.of(new java.math.BigDecimal("0.5")),
+                builder.buildInputSchema(ratio).getEnum());
+        assertEquals(List.of(Boolean.TRUE), builder.buildInputSchema(active).getEnum());
+    }
+
+    @Test
+    void buildInputSchemaShouldKeepTheDefaultWithItsType() {
+        InputParameterSpec limit = input("limit", "integer");
+        limit.setDefaultValue(tools.jackson.databind.node.JsonNodeFactory.instance.numberNode(10));
+        InputParameterSpec filter = input("filter", "object");
+        filter.setDefaultValue(IkanosMappers.json().readTree("{\"flag\":\"NO\"}"));
+
+        assertEquals(10, builder.buildInputSchema(limit).getDefault());
+        assertEquals(java.util.Map.of("flag", "NO"), builder.buildInputSchema(filter).getDefault());
+        assertNull(builder.buildInputSchema(input("name", "string")).getDefault());
+    }
+
+    private static InputParameterSpec input(String name, String type) {
+        InputParameterSpec input = new InputParameterSpec();
+        input.setName(name);
+        input.setType(type);
+        return input;
+    }
+
+    @Test
+    void buildShouldWarnWhenTheFlowOfARefOperationIsNotDeclaredInline() {
+        IkanosSpec spec = minimalSpec("Test", null);
+        RestServerResourceSpec resource = resourceWithOperation("/ships/{{imo}}", "ship",
+                "GET", "get-ship", null);
+        firstOp(resource).setRef("fleet.get-ship");
+        addResource(getRestServer(spec), resource);
+
+        OasExportResult result = builder.build(spec, null);
+
+        // No flow input; only the required string path parameter every variable gets (#978)
+        List<Parameter> params =
+                result.getOpenApi().getPaths().get("/ships/{imo}").getGet().getParameters();
+        assertEquals(1, params.size());
+        assertEquals("imo", params.get(0).getName());
+        assertEquals("path", params.get(0).getIn());
+        assertEquals("string", params.get(0).getSchema().getType());
+        assertTrue(result.getWarnings().stream().anyMatch(w -> w.contains("fleet.get-ship")),
+                result.getWarnings().toString());
+    }
+
     // ── Utility methods ──
 
-    private IkanosSpec minimalSpec(String display, String description) {
+    private IkanosSpec minimalSpec(String title, String description) {
         IkanosSpec spec = new IkanosSpec();
         spec.setIkanos("1.0.0-alpha1");
-        if (display != null || description != null) {
-            spec.setInfo(new InfoSpec(display, description, null, null));
+        if (title != null || description != null) {
+            spec.setInfo(new InfoSpec(title, description, null, null));
         }
         CapabilitySpec capability = new CapabilitySpec();
         RestServerSpec rest = new RestServerSpec("localhost", 8080, null);
@@ -1035,7 +1744,26 @@ public class OasExportBuilderTest {
         return resource;
     }
 
+    private static InputParameterSpec input(String name, String in, String description) {
+        InputParameterSpec param = new InputParameterSpec();
+        param.setName(name);
+        param.setIn(in);
+        param.setType("string");
+        param.setDescription(description);
+        return param;
+    }
+
     /** Add a resource to a RestServerSpec using the Map API. */
+    /** The REST adapter of the spec, authenticated with OAuth 2.1 and two recognized scopes. */
+    private RestServerSpec oauth2Rest(IkanosSpec spec) {
+        RestServerSpec rest = getRestServer(spec);
+        OAuth2AuthenticationSpec oauth2 = new OAuth2AuthenticationSpec();
+        oauth2.setTokenEndpoint("https://auth.example.com/oauth/token");
+        oauth2.setScopes(List.of("read:pets", "write:pets"));
+        rest.setAuthentication(oauth2);
+        return rest;
+    }
+
     private static void addResource(RestServerSpec rest, RestServerResourceSpec resource) {
         rest.getResources().put(resource.getName(), resource);
     }

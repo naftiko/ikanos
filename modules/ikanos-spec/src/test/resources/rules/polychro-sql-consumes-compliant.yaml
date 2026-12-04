@@ -1,0 +1,168 @@
+# Spectral fixture — consumed SQL rules MUST NOT FIRE:
+#   bound credentials, read statements (with a leading comment, a CTE, a cast,
+#   a placeholder used twice, a colon and an array literal inside string
+#   literals), and every input used through a {{name}} placeholder; a stored procedure with
+#   readOnly, an INOUT parameter and contiguous positions; a write statement
+#   exposed through an MCP tool without readOnly and a REST POST. A PostgreSQL
+#   URL nests block comments, a SQL Server URL reads [...] as an identifier,
+#   and a MySQL URL reads # as a comment.
+ikanos: "1.0.0-beta11"
+info:
+  title: "Consumed SQL rules — compliant"
+  description: "Fixture that satisfies every consumed SQL Polychro rule."
+capability:
+  binds:
+    - namespace: erp-db
+      description: "ERP database connection."
+      location: "file:///./shared/secrets.yaml"
+      keys:
+        JDBC_URL: "erp-jdbc-url"
+        DB_USER: "erp-db-user"
+        DB_PASSWORD: "erp-db-password"
+  consumes:
+    - type: sql
+      namespace: erp
+      description: "ERP database."
+      connection:
+        url: "{{JDBC_URL}}"
+        username: "{{DB_USER}}"
+        password: "{{DB_PASSWORD}}"
+      procedures:
+        get-customer:
+          description: One customer by id.
+          statement: |
+            -- one customer
+            select id, name, 'a:b' as tag, '{{1,2},{3,4}}' as grid from customers
+            where id = {{customer-id}} or legacy_id = {{ customer-id }}
+          inputParameters:
+            customer-id: { type: string }
+          outputParameters:
+            name: { type: string, value: "$.rows[0].name" }
+        changed-since:
+          description: Customers changed since a time.
+          statement: |
+            with recent as (
+              select id from customers where updated_at >= {{since}}::timestamp
+            )
+            select * from recent
+          inputParameters:
+            since: { type: string, sqlType: TIMESTAMP }
+          outputParameters:
+            customers: { type: array, value: "$.rows" }
+        convert-amount:
+          description: Converts an amount in place (INOUT) and returns the rate.
+          storedProcedure: finance.convert_amount
+          readOnly: true
+          inputParameters:
+            amount: { type: number, position: 1, sqlType: DECIMAL }
+            currency: { type: string, position: 2 }
+          outParameters:
+            amount: { position: 1, sqlType: DECIMAL }
+            rate: { position: 3, sqlType: DECIMAL }
+          outputParameters:
+            amount: { type: number, value: "$.out.amount" }
+        mark-shipped:
+          description: Marks one paid order as shipped.
+          readOnly: false
+          maxAffectedRows: 1
+          statement: |
+            -- one order at a time
+            update orders set status = 'SHIPPED' where id = {{id}} and status = 'PAID'
+          inputParameters:
+            id: { type: string }
+          outputParameters:
+            updated: { type: number, value: "$.rowCount" }
+    - type: sql
+      namespace: pg
+      description: "PostgreSQL database, read with nested comments."
+      connection:
+        url: "jdbc:postgresql://db.internal:5432/erp"
+        username: "{{DB_USER}}"
+        password: "{{DB_PASSWORD}}"
+      procedures:
+        nested-comment:
+          description: A nested comment holds no placeholder.
+          statement: select /* outer /* inner */ {{ignored}} */ name from customers where id = {{id}}
+          inputParameters:
+            id: { type: string }
+        # A PostgreSQL identifier may hold $$ without starting a dollar-quoted string.
+        dollar-identifier:
+          description: A $ inside an identifier does not open a dollar-quoted string.
+          statement: select a$$tag$column from events where id = {{id}}
+          inputParameters:
+            id: { type: string }
+    # An Oracle URL reads q'[...]' as a literal.
+    - type: sql
+      namespace: fin
+      description: "Oracle database, read with an alternative-quoted literal."
+      connection:
+        url: "jdbc:oracle:thin:@//ora.internal:1521/FIN"
+        username: "{{DB_USER}}"
+        password: "{{DB_PASSWORD}}"
+      procedures:
+        alternative-quote:
+          description: An alternative-quoted literal holds no placeholder.
+          statement: "select q'[don''t {ignored}]' as note from customers where id = {{id}}"
+          inputParameters:
+            id: { type: string }
+    - type: sql
+      namespace: mssql
+      description: "SQL Server database, read with bracket identifiers."
+      connection:
+        url: "jdbc:sqlserver://wh.internal:1433;databaseName=billing"
+        username: "{{DB_USER}}"
+        password: "{{DB_PASSWORD}}"
+      procedures:
+        bracket-identifiers:
+          description: Bracket identifiers hold no placeholder.
+          statement: SELECT [delete], [tag:x] FROM inventory WHERE id = {{id}}
+          inputParameters:
+            id: { type: string }
+    - type: sql
+      namespace: shop
+      description: "MySQL database, read with # comments."
+      connection:
+        url: "jdbc:mysql://shop.internal:3306/shop"
+        username: "{{DB_USER}}"
+        password: "{{DB_PASSWORD}}"
+      procedures:
+        hash-comment:
+          description: A # comment holds no placeholder and may start the statement.
+          statement: |
+            # one order
+            select id from orders # {{ignored}}
+            where id = {{id}}
+          inputParameters:
+            id: { type: string }
+  exposes:
+    - type: mcp
+      namespace: erp-mcp
+      port: 3001
+      tools:
+        get-customer:
+          description: One customer by id.
+          hints: { readOnly: true }
+          call: erp.get-customer
+        changed-since:
+          description: Customers changed since a time.
+          hints: { readOnly: true }
+          call: erp.changed-since
+        mark-shipped:
+          description: Marks one order as shipped.
+          hints: { readOnly: false, destructive: false }
+          call: erp.mark-shipped
+    - type: rest
+      namespace: erp-rest
+      port: 3002
+      resources:
+        orders:
+          path: /orders/{id}/ship
+          description: Ship an order.
+          operations:
+            ship:
+              method: POST
+              call: erp.mark-shipped
+              inputParameters:
+                id: { in: path, type: string, description: Order id }
+              with:
+                id: "{{id}}"

@@ -15,13 +15,14 @@ package io.ikanos.spec;
 
 import java.util.List;
 import java.util.concurrent.CopyOnWriteArrayList;
+import com.fasterxml.jackson.annotation.JsonInclude;
 
 /**
  * Info Specification Element
  */
 public class InfoSpec {
 
-    private volatile String display;
+    private volatile String title;
 
     private volatile String description;
 
@@ -35,8 +36,20 @@ public class InfoSpec {
 
     private final List<StakeholderSpec> stakeholders;
 
-    public InfoSpec(String display, String description, String created, String modified) {
-        this.display = display;
+    @JsonInclude(JsonInclude.Include.NON_NULL)
+    private volatile String publisher;
+
+    @JsonInclude(JsonInclude.Include.NON_NULL)
+    private volatile String websiteUrl;
+
+    @JsonInclude(JsonInclude.Include.NON_NULL)
+    private volatile String repositoryUrl;
+
+    @JsonInclude(JsonInclude.Include.NON_EMPTY)
+    private final List<IconSpec> icons = new CopyOnWriteArrayList<>();
+
+    public InfoSpec(String title, String description, String created, String modified) {
+        this.title = title;
         this.description = description;
         this.tags = new CopyOnWriteArrayList<>();
         this.created = created;
@@ -48,12 +61,12 @@ public class InfoSpec {
         this(null, null, null, null);
     }
 
-    public String getDisplay() {
-        return display;
+    public String getTitle() {
+        return title;
     }
 
-    public void setDisplay(String display) {
-        this.display = display;
+    public void setTitle(String title) {
+        this.title = title;
     }
 
     public String getDescription() {
@@ -94,6 +107,41 @@ public class InfoSpec {
 
     public List<StakeholderSpec> getStakeholders() {
         return stakeholders;
+    }
+
+    /**
+     * @return the reverse-DNS publisher prefix, such as {@code io.naftiko}, that names the
+     *         capability's MCP Server Cards {@code <publisher>/<namespace>}, or {@code null}
+     */
+    public String getPublisher() {
+        return publisher;
+    }
+
+    public void setPublisher(String publisher) {
+        this.publisher = publisher;
+    }
+
+    /** @return the capability's home page, or {@code null} */
+    public String getWebsiteUrl() {
+        return websiteUrl;
+    }
+
+    public void setWebsiteUrl(String websiteUrl) {
+        this.websiteUrl = websiteUrl;
+    }
+
+    /** @return the URL of the capability's source repository, or {@code null} */
+    public String getRepositoryUrl() {
+        return repositoryUrl;
+    }
+
+    public void setRepositoryUrl(String repositoryUrl) {
+        this.repositoryUrl = repositoryUrl;
+    }
+
+    /** @return the capability's icons; empty when none are declared */
+    public List<IconSpec> getIcons() {
+        return icons;
     }
 
 }

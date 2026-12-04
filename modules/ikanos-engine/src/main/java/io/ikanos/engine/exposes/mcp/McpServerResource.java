@@ -16,12 +16,15 @@ package io.ikanos.engine.exposes.mcp;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
 import tools.jackson.databind.node.ObjectNode;
+import io.ikanos.engine.exposes.AccessControl;
+import io.ikanos.engine.exposes.CallerClaims;
 import io.ikanos.engine.exposes.mcp.handler.LegacyInitializeHandler;
 import io.ikanos.engine.exposes.mcp.handler.McpCallHandler;
 import io.ikanos.engine.exposes.mcp.model.DispatchResult;
 import io.ikanos.engine.exposes.mcp.model.JsonRpcCodeMapper;
 import io.ikanos.engine.exposes.mcp.model.JsonRpcError;
 import io.ikanos.engine.exposes.mcp.model.McpHeader;
+import io.ikanos.spec.exposes.AuthorizationSpec;
 import org.restlet.data.Header;
 import org.restlet.data.MediaType;
 import org.restlet.data.Status;
@@ -83,10 +86,26 @@ public class McpServerResource extends ServerResource {
                 return toJsonRepresentation(mapper, buildJsonRpcError(root.get("id"), HEADER_MISMATCH.getCode(), error.get()));
             }
 
+            // Refuse a token that lacks the tool's (or adapter's) scopes or claims before
+            // dispatching: the OAuth2 restlet in front turns the denial into a 403 with an
+            // insufficient_scope challenge, so the client can step up its authorization (#999).
+            // The challenge keeps the granted scopes the adapter still requires elsewhere. A
+            // call of the call meta-tool is checked against each tool it runs, so the first tool
+            // the token falls short of gets the challenge a direct call of it would get.
+            for (AuthorizationSpec requirement : dispatcher.requirementsFor(root, getRequest())) {
+                if (!AccessControl.enforce(requirement, dispatcher.requiredScopes(),
+                        getRequest(), getResponse())) {
+                    return new StringRepresentation("Forbidden", MediaType.TEXT_PLAIN);
+                }
+            }
+
             // Extract W3C trace context (params._meta takes precedence over the inbound HTTP
             // traceparent header — see McpMetaTraceContextBridge), create the SERVER span,
             // populate MDC, and delegate to the shared protocol dispatcher.
-            DispatchResult result = dispatcher.dispatchWithTracing(root, getRequest());
+            // The caller's validated claims, for {{auth.claims...}} templates of tools and
+            // resources (#998): taken from this request here, read once by the handlers.
+            DispatchResult result = CallerClaims.runAs(CallerClaims.of(getRequest()),
+                    () -> dispatcher.dispatchWithTracing(root, getRequest()));
             if (result.isOnError()) {
                 setStatusCode(result.rpcError());
             }

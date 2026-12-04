@@ -565,3 +565,26 @@ tests:
       - jq: '.cargo[0] | has("description")'
       - jq: '.cargo[0] | has("weight")'
       - jq: '.cargo[0] | has("hazardous")'
+
+  # Step 12: a client that declares no MCP Apps support is listed the model's tool only
+  - name: step12-tools-list-without-views
+    type: rpc
+    file: step-12-shipyard-manifest-view.yml
+    port: 3001
+    method: tools/list
+    validations:
+      - jq: '[.tools[].name] == ["get-voyage-manifest"]'
+      - jq: '.tools[0]._meta.ui.resourceUri == "ui://shipyard/manifest/index.html"'
+
+  - name: step12-mcp-get-voyage-manifest
+    file: step-12-shipyard-manifest-view.yml
+    port: 3001
+    tool: get-voyage-manifest
+    args:
+      voyageId: "VOY-2026-042"
+    validations:
+      - jq: 'has("voyageId")'
+      - jq: '.ship | has("imo")'
+      - jq: '.ship | has("name")'
+      - jq: '.crew | length > 0'
+      - jq: '.cargo | length > 0'

@@ -27,6 +27,17 @@ class CacheDataAppenderTest {
     DispatchPostProcessor processor = new CacheDataAppender(300, "public");
 
     @Test
+    void applyShouldKeepHintsTheHandlerAlreadySet() throws ProcessorException {
+        ObjectNode response = mapper.createObjectNode();
+        response.putObject("result").put("ttlMs", 5000).put("cacheScope", "private");
+
+        processor.apply(response);
+
+        assertThat(response.path("result").path("ttlMs").asInt()).isEqualTo(5000);
+        assertThat(response.path("result").path("cacheScope").asString()).isEqualTo("private");
+    }
+
+    @Test
     void applyShouldAddCacheData() throws ProcessorException {
         // Given
         ObjectNode response = mapper.createObjectNode();
@@ -38,5 +49,16 @@ class CacheDataAppenderTest {
         // Then
         assertThat(response.path("result").path("ttlMs").asInt()).isEqualTo(300);
         assertThat(response.path("result").path("cacheScope").asString()).isEqualTo("public");
+    }
+
+    @Test
+    void applyShouldSendZeroWhenTtlIsNegative() throws ProcessorException {
+        // SEP-2549: a negative ttlMs is treated as 0
+        ObjectNode response = mapper.createObjectNode();
+        response.set("result", mapper.createObjectNode());
+
+        new CacheDataAppender(-1, "public").apply(response);
+
+        assertThat(response.path("result").path("ttlMs").asInt(-1)).isZero();
     }
 }

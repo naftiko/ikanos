@@ -24,19 +24,41 @@
             <artifactId>ikanos-spec</artifactId>
         </dependency>
 
+        <!-- Durable execution engine: every flow and exposed step runs through its Interpreter -->
+        <dependency>
+            <groupId>io.ikanos</groupId>
+            <artifactId>ikanos-durable-core</artifactId>
+        </dependency>
+
+        <!-- The MCP rule for which tools may be destructive, shared with the framework bridges -->
+        <dependency>
+            <groupId>io.ikanos</groupId>
+            <artifactId>ikanos-tool-approval</artifactId>
+        </dependency>
+
         <!-- REST adapter and shared HTTP listener -->
         <dependency>
             <groupId>org.restlet</groupId>
             <artifactId>org.restlet</artifactId>
-            <exclusions>
-                <!-- Jetty 12 bundles its own SLF4J provider which conflicts with Logback.
-                     Logback is the intended provider for log-trace correlation (trace_id/span_id
-                     MDC keys via OpenTelemetryAppender). See issue #548. -->
-                <exclusion>
-                    <groupId>org.eclipse.jetty</groupId>
-                    <artifactId>jetty-slf4j-impl</artifactId>
-                </exclusion>
-            </exclusions>
+        </dependency>
+        <!-- Netty types of Restlet's NettyClientTransport SPI, used by the tunnel transport.
+             org.restlet requires Netty without "requires transitive": declared explicitly. -->
+        <dependency>
+            <groupId>io.netty</groupId>
+            <artifactId>netty-transport</artifactId>
+        </dependency>
+        <dependency>
+            <groupId>io.netty</groupId>
+            <artifactId>netty-resolver</artifactId>
+        </dependency>
+        <dependency>
+            <groupId>io.netty</groupId>
+            <artifactId>netty-buffer</artifactId>
+        </dependency>
+        <!-- AWS Signature Version 4 (HttpAwsSigV4Helper), registered by ServiceLoader (#959) -->
+        <dependency>
+            <groupId>org.restlet</groupId>
+            <artifactId>org.restlet.ext.crypto</artifactId>
         </dependency>
         <dependency>
             <groupId>org.restlet</groupId>
@@ -94,6 +116,12 @@
             <artifactId>opentelemetry-logback-appender-1.0</artifactId>
             <optional>true</optional>
         </dependency>
+        <!-- JVM metrics (CPU, memory, GC, threads) on the Control Port's /metrics: issue #737. -->
+        <dependency>
+            <groupId>io.opentelemetry.instrumentation</groupId>
+            <artifactId>opentelemetry-runtime-telemetry</artifactId>
+            <optional>true</optional>
+        </dependency>
 
         <!-- Orchestration utilities -->
         <dependency>
@@ -107,6 +135,10 @@
         <dependency>
             <groupId>net.minidev</groupId>
             <artifactId>json-smart</artifactId>
+        </dependency>
+        <dependency>
+            <groupId>com.zaxxer</groupId>
+            <artifactId>HikariCP</artifactId>
         </dependency>
         <dependency>
             <groupId>com.nimbusds</groupId>
@@ -151,6 +183,23 @@
 
         <!-- Test -->
         <dependency>
+            <groupId>io.ikanos</groupId>
+            <artifactId>ikanos-durable-store-memory</artifactId>
+            <scope>test</scope>
+        </dependency>
+        <dependency>
+            <groupId>io.ikanos</groupId>
+            <artifactId>ikanos-durable-store-jdbc</artifactId>
+            <scope>test</scope>
+        </dependency>
+        <!-- FaultInjectingStores, the crash-injection harness -->
+        <dependency>
+            <groupId>io.ikanos</groupId>
+            <artifactId>ikanos-durable-api</artifactId>
+            <type>test-jar</type>
+            <scope>test</scope>
+        </dependency>
+        <dependency>
             <groupId>org.junit.jupiter</groupId>
             <artifactId>junit-jupiter</artifactId>
             <scope>test</scope>
@@ -174,6 +223,23 @@
         <dependency>
             <groupId>org.mockito</groupId>
             <artifactId>mockito-core</artifactId>
+            <scope>test</scope>
+        </dependency>
+        <!-- A real PostgreSQL server for the distributed durability tests, without Docker -->
+        <dependency>
+            <groupId>io.zonky.test</groupId>
+            <artifactId>embedded-postgres</artifactId>
+            <scope>test</scope>
+        </dependency>
+        <!-- In-process databases for the SQL client adapter tests -->
+        <dependency>
+            <groupId>org.hsqldb</groupId>
+            <artifactId>hsqldb</artifactId>
+            <scope>test</scope>
+        </dependency>
+        <dependency>
+            <groupId>org.xerial</groupId>
+            <artifactId>sqlite-jdbc</artifactId>
             <scope>test</scope>
         </dependency>
     </dependencies>
@@ -200,6 +266,10 @@
                             org.restlet.ext.slf4j.Slf4jLoggerFacade
                         </org.restlet.engine.loggerFacadeClass>
                     </systemPropertyVariables>
+                    <!-- Read by RuntimeBindingIntegrationTest through a binds entry without location -->
+                    <environmentVariables>
+                        <IKANOS_TEST_BIND_TOKEN>env-s3cr3t</IKANOS_TEST_BIND_TOKEN>
+                    </environmentVariables>
                 </configuration>
             </plugin>
             <plugin>

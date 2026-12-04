@@ -1,0 +1,106 @@
+# Spectral fixture — structured JSON body marker rules (#1132) MUST NOT FIRE:
+#   $onlyIf on members naming an input in snake_case, a step output and a
+#   caller claim; a $first whose last variant is the fallback; $keep: true;
+#   escaped $$onlyIf and $$first members; a MongoDB $first accumulator sent as
+#   data; each $onlyIf name an input of the tool, the flow or the REST
+#   operation that calls the operation; a caller with steps, which is not checked.
+ikanos: "1.0.0-beta11"
+info:
+  title: "Body marker rules — compliant"
+  description: "Fixture that satisfies every structured JSON body marker rule."
+capability:
+  consumes:
+    - type: http
+      namespace: registry
+      description: "Ship registry API."
+      baseUri: "https://registry.acme.org"
+      resources:
+        voyages:
+          path: "/voyages"
+          description: "Voyages."
+          operations:
+            create-voyage:
+              method: POST
+              description: "Plans a voyage."
+              body:
+                type: json
+                data:
+                  shipImo: "{{imo}}"
+                  priority: { $onlyIf: is_urgent, level: high }
+                  owner: { $onlyIf: auth.claims.sub, id: "{{auth.claims.sub}}" }
+                  route:
+                    $first:
+                      - { $onlyIf: destination, type: direct, port: "{{destination}}" }
+                      - { type: unassigned }
+                  filter: { $keep: true, team: "{{team}}" }
+                  $$onlyIf: "sent as a member"
+                  literal: { $$first: [a, b] }
+                  group: { item: { $first: "$items" } }
+  aggregates:
+    - namespace: voyages
+      description: "Voyage planning."
+      flows:
+        plan-voyage:
+          description: "Plans a voyage."
+          call: registry.create-voyage
+          inputParameters:
+            imo: { type: string, description: "IMO number of the ship." }
+            is-urgent: { type: boolean, description: "Urgent voyage." }
+            destination: { type: string, description: "Arrival port." }
+            team: { type: string, description: "Crew team." }
+  exposes:
+    - type: mcp
+      namespace: voyage-tools
+      port: 3001
+      description: "Voyage tools."
+      tools:
+        plan-voyage:
+          description: "Plans a voyage for a ship."
+          call: registry.create-voyage
+          inputParameters:
+            imo: { type: string, description: "IMO number of the ship." }
+            is-urgent: { type: boolean, description: "Urgent voyage." }
+            destination: { type: string, description: "Arrival port." }
+            team: { type: string, description: "Crew team." }
+        plan-voyage-set:
+          description: "Plans a voyage, its inputs from a set."
+          call: registry.create-voyage
+          inputParameterSets: [voyage-inputs]
+        plan-voyage-steps:
+          description: "Plans a voyage after looking the ship up."
+          steps:
+            plan: { type: call, call: registry.create-voyage }
+          inputParameters:
+            imo: { type: string, description: "IMO number of the ship." }
+      definitions:
+        inputParameterSets:
+          voyage-inputs:
+            imo: { type: string, description: "IMO number of the ship." }
+            is-urgent: { type: boolean, description: "Urgent voyage." }
+            destination: { type: string, description: "Arrival port." }
+            team: { type: string, description: "Crew team." }
+      resources:
+        voyages:
+          title: "Voyages"
+          uri: "data://voyages"
+          description: "The caller's voyages: private, as the body reads a caller claim."
+          cacheScope: private
+          call: registry.create-voyage
+    - type: rest
+      namespace: voyage-api
+      port: 3002
+      description: "Voyage API."
+      resources:
+        voyages:
+          path: /voyages
+          description: "Voyages."
+          operations:
+            plan:
+              method: POST
+              description: "Plans a voyage."
+              call: registry.create-voyage
+              inputParameters:
+                imo: { in: body, type: string, description: "IMO number of the ship." }
+                is_urgent: { in: body, type: boolean, description: "Urgent voyage." }
+                destination: { in: body, type: string, description: "Arrival port." }
+                team: { in: body, type: string, description: "Crew team." }

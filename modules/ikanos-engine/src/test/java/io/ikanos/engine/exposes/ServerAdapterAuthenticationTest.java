@@ -384,16 +384,255 @@ class ServerAdapterAuthenticationTest {
         assertInstanceOf(ServerAuthenticationRestlet.class, adapter.buildServerChain(new Router()));
     }
 
+    // #844: what the basic and digest verifier accepts, pinned before its template rendering and
+    // constant-time comparison move to the helper the bearer and apikey restlet uses.
+
+    @ParameterizedTest(name = "type: {0}")
+    @ValueSource(strings = {"basic", "digest"})
+    void challengeVerifierShouldResolveCredentialsFromBindings(String type) throws Exception {
+        SecretVerifier verifier = verifier(adapterWithSecrets("api-key: \"s3cr3t\"\n", """
+                      authentication:
+                        type: "%s"
+                        username: "{{API_KEY}}-user"
+                        password: "sk-{{API_KEY}}"
+                """.formatted(type)));
+
+        assertEquals(Verifier.RESULT_VALID, verifier.verify("s3cr3t-user", "sk-s3cr3t".toCharArray()));
+        assertEquals(Verifier.RESULT_INVALID,
+                verifier.verify("{{API_KEY}}-user", "sk-{{API_KEY}}".toCharArray()),
+                "the template text is not the credential");
+    }
+
+    @ParameterizedTest(name = "type: {0}")
+    @ValueSource(strings = {"basic", "digest"})
+    void challengeVerifierShouldRejectACredentialThatOnlyPartlyMatches(String type)
+            throws Exception {
+        SecretVerifier verifier = verifier(type, "admin", "pa55word");
+
+        assertEquals(Verifier.RESULT_VALID, verifier.verify("admin", "pa55word".toCharArray()));
+        for (String password : new String[] {"pa55wor", "pa55word!", "PA55WORD", ""}) {
+            assertEquals(Verifier.RESULT_INVALID, verifier.verify("admin", password.toCharArray()),
+                    "password '" + password + "'");
+        }
+        for (String username : new String[] {"admi", "admin2", "ADMIN", ""}) {
+            assertEquals(Verifier.RESULT_INVALID,
+                    verifier.verify(username, "pa55word".toCharArray()),
+                    "username '" + username + "'");
+        }
+    }
+
+    @ParameterizedTest(name = "type: {0}")
+    @ValueSource(strings = {"basic", "digest"})
+    void challengeVerifierShouldRejectAMissingUsernameOrPassword(String type) throws Exception {
+        SecretVerifier verifier = verifier(type, "admin", "pa55word");
+
+        assertEquals(Verifier.RESULT_INVALID, verifier.verify(null, "pa55word".toCharArray()));
+        assertEquals(Verifier.RESULT_INVALID, verifier.verify("admin", null));
+    }
+
+    @ParameterizedTest(name = "type: {0}")
+    @ValueSource(strings = {"basic", "digest"})
+    void challengeVerifierShouldCompareNonAsciiCredentialsExactly(String type) throws Exception {
+        SecretVerifier verifier = verifier(type, "jos\u00e9", "p\u00e4ssw\u00f6rd-\u5bc6\u7801");
+
+        assertEquals(Verifier.RESULT_VALID,
+                verifier.verify("jos\u00e9", "p\u00e4ssw\u00f6rd-\u5bc6\u7801".toCharArray()));
+        assertEquals(Verifier.RESULT_INVALID,
+                verifier.verify("jose", "p\u00e4ssw\u00f6rd-\u5bc6\u7801".toCharArray()));
+        assertEquals(Verifier.RESULT_INVALID,
+                verifier.verify("jos\u00e9", "p\u00e4ssw\u00f6rd-\u5bc6".toCharArray()));
+    }
+
+    // #1064 review: a credential that names a bind namespace, not one of its keys, would render
+    // every value that namespace holds. The capability refuses to start instead.
+
+    @Test
+    void capabilityShouldRefuseToStartWhenBearerTokenNamesAWholeNamespace() {
+        IllegalArgumentException e = assertThrows(IllegalArgumentException.class,
+                () -> adapterWithSecrets("api-key: \"s3cr3t\"\n", """
+                              authentication:
+                                type: "bearer"
+                                token: "sk-{{test-secrets}}"
+                        """));
+
+        assertTrue(e.getMessage().startsWith("The bearer token of the rest adapter"),
+                e.getMessage());
+        assertTrue(e.getMessage().contains("{{test-secrets.KEY}}"), e.getMessage());
+        assertFalse(e.getMessage().contains("s3cr3t"), "The error must not show a secret");
+    }
+
+    @ParameterizedTest(name = "type: {0}")
+    @ValueSource(strings = {"basic", "digest"})
+    void capabilityShouldRefuseToStartWhenPasswordNamesAWholeNamespace(String type) {
+        IllegalArgumentException e = assertThrows(IllegalArgumentException.class,
+                () -> adapterWithSecrets("api-key: \"s3cr3t\"\n", challenge(type, "admin",
+                        "{{test-secrets}}")));
+
+        assertTrue(e.getMessage().startsWith("The " + type + " password of the rest adapter"),
+                e.getMessage());
+        assertTrue(e.getMessage().contains("test-secrets"), e.getMessage());
+        assertFalse(e.getMessage().contains("s3cr3t"), "The error must not show a secret");
+    }
+
+    @Test
+    void capabilityShouldStartWhenBearerTokenNamesANamespacedKey() throws Exception {
+        assertNotNull(adapterWithSecrets("api-key: \"s3cr3t\"\n", """
+                              authentication:
+                                type: "bearer"
+                                token: "{{test-secrets.API_KEY}}"
+                        """));
+    }
+
+    // #973 review: basic and digest get the load-time check bearer and apikey have (#856). The
+    // capability refuses to start rather than accept an empty or guessable credential.
+
+    @ParameterizedTest(name = "type: {0}")
+    @ValueSource(strings = {"basic", "digest"})
+    void capabilityShouldRefuseToStartWhenPasswordIsPrefixPlusMisspelledVariable(String type) {
+        IllegalArgumentException e = assertThrows(IllegalArgumentException.class,
+                () -> adapterWithSecrets("api-key: \"s3cr3t\"\n", challenge(type, "admin",
+                        "sk-{{API_KY}}")));
+
+        assertTrue(e.getMessage().startsWith("The " + type + " password of the rest adapter"),
+                e.getMessage());
+        assertTrue(e.getMessage().contains("has an empty part"), e.getMessage());
+        assertTrue(e.getMessage().contains("API_KY"), e.getMessage());
+        assertFalse(e.getMessage().contains("s3cr3t"), "The error must not show a secret");
+    }
+
+    @ParameterizedTest(name = "type: {0}")
+    @ValueSource(strings = {"basic", "digest"})
+    void capabilityShouldRefuseToStartWhenPasswordIsPrefixPlusEmptyBinding(String type) {
+        IllegalArgumentException e = assertThrows(IllegalArgumentException.class,
+                () -> adapterWithSecrets("api-key: \"\"\n", challenge(type, "admin",
+                        "sk-{{API_KEY}}")));
+
+        assertTrue(e.getMessage().startsWith("The " + type + " password of the rest adapter"),
+                e.getMessage());
+        assertTrue(e.getMessage().contains("API_KEY"), e.getMessage());
+    }
+
+    @ParameterizedTest(name = "type: {0}")
+    @ValueSource(strings = {"basic", "digest"})
+    void capabilityShouldRefuseToStartWhenUsernameAndPasswordAreUnbound(String type) {
+        IllegalArgumentException e = assertThrows(IllegalArgumentException.class,
+                () -> adapterWithSecrets("api-key: \"s3cr3t\"\n", challenge(type, "{{USER}}",
+                        "{{PASS}}")));
+
+        assertTrue(e.getMessage().startsWith("The " + type + " username of the rest adapter"),
+                e.getMessage());
+        assertTrue(e.getMessage().contains(" is empty"), e.getMessage());
+        assertTrue(e.getMessage().contains("USER"), e.getMessage());
+    }
+
+    @ParameterizedTest(name = "type: {0}")
+    @ValueSource(strings = {"basic", "digest"})
+    void capabilityShouldRefuseToStartWhenOnlyThePasswordIsUnbound(String type) {
+        IllegalArgumentException e = assertThrows(IllegalArgumentException.class,
+                () -> adapterWithSecrets("api-key: \"s3cr3t\"\n", challenge(type,
+                        "{{API_KEY}}", "{{PASS}}")));
+
+        assertTrue(e.getMessage().startsWith("The " + type + " password of the rest adapter"),
+                e.getMessage());
+        assertTrue(e.getMessage().contains(" is empty"), e.getMessage());
+        assertTrue(e.getMessage().contains("PASS"), e.getMessage());
+        assertFalse(e.getMessage().contains("s3cr3t"), "The error must not show a secret");
+    }
+
+    /** Without binds, the template text would be the credential: it is refused too. */
+    @ParameterizedTest(name = "type: {0}")
+    @ValueSource(strings = {"basic", "digest"})
+    void capabilityShouldRefuseToStartWhenCredentialsAreTemplatesWithoutBinds(String type) {
+        IllegalArgumentException e = assertThrows(IllegalArgumentException.class,
+                () -> adapterFromYaml(REST_YAML.formatted(schemaVersion,
+                        challenge(type, "{{USER}}", "{{PASS}}"))));
+
+        assertTrue(e.getMessage().contains("USER"), e.getMessage());
+    }
+
+    @ParameterizedTest(name = "type: {0}")
+    @ValueSource(strings = {"basic", "digest"})
+    void capabilityShouldRefuseToStartWhenUsernameIsBoundToEmptyValue(String type) {
+        IllegalArgumentException e = assertThrows(IllegalArgumentException.class,
+                () -> adapterWithSecrets("api-key: \"\"\n", challenge(type, "{{API_KEY}}",
+                        "pa55word")));
+
+        assertTrue(e.getMessage().startsWith("The " + type + " username of the rest adapter"),
+                e.getMessage());
+        assertTrue(e.getMessage().contains(" is empty"), e.getMessage());
+        assertTrue(e.getMessage().contains("API_KEY"), e.getMessage());
+    }
+
+    @ParameterizedTest(name = "type: {0}")
+    @ValueSource(strings = {"basic", "digest"})
+    void capabilityShouldRefuseToStartWithABlankUsername(String type) {
+        IllegalArgumentException e = assertThrows(IllegalArgumentException.class,
+                () -> adapterFromYaml(REST_YAML.formatted(schemaVersion,
+                        challenge(type, " ", "pa55word"))));
+
+        assertTrue(e.getMessage().startsWith("The " + type + " username of the rest adapter"),
+                e.getMessage());
+        assertTrue(e.getMessage().contains(" is empty"), e.getMessage());
+    }
+
+    /** A declared empty password is refused; only an omitted one means an empty password. */
+    @ParameterizedTest(name = "type: {0}")
+    @ValueSource(strings = {"basic", "digest"})
+    void capabilityShouldRefuseToStartWithADeclaredEmptyPassword(String type) {
+        IllegalArgumentException e = assertThrows(IllegalArgumentException.class,
+                () -> adapterFromYaml(REST_YAML.formatted(schemaVersion,
+                        challenge(type, "admin", ""))));
+
+        assertTrue(e.getMessage().startsWith("The " + type + " password of the rest adapter"),
+                e.getMessage());
+        assertTrue(e.getMessage().contains(" is empty"), e.getMessage());
+    }
+
+    @ParameterizedTest(name = "type: {0}")
+    @ValueSource(strings = {"basic", "digest"})
+    void capabilityShouldStartWhenCredentialsAreBound(String type) throws Exception {
+        SecretVerifier verifier = verifier(adapterWithSecrets("api-key: \"s3cr3t\"\n",
+                challenge(type, "admin", "sk-{{API_KEY}}")));
+
+        assertEquals(Verifier.RESULT_VALID, verifier.verify("admin", "sk-s3cr3t".toCharArray()));
+        assertEquals(Verifier.RESULT_INVALID, verifier.verify("admin", "sk-".toCharArray()));
+    }
+
+    private static String challenge(String type, String username, String password) {
+        return """
+                      authentication:
+                        type: "%s"
+                        username: "%s"
+                        password: "%s"
+                """.formatted(type, username, password);
+    }
+
+    private SecretVerifier verifier(String type, String username, String password)
+            throws Exception {
+        return verifier(adapterFromYaml(REST_YAML.formatted(schemaVersion, """
+                      authentication:
+                        type: "%s"
+                        username: "%s"
+                        password: "%s"
+                """.formatted(type, username, password))));
+    }
+
+    private static SecretVerifier verifier(ServerAdapter adapter) {
+        ChallengeAuthenticator chain =
+                (ChallengeAuthenticator) adapter.buildServerChain(new Router());
+        return (SecretVerifier) chain.getVerifier();
+    }
+
     /** A REST adapter whose API_KEY binding comes from a secrets file with the given content. */
     private ServerAdapter adapterWithSecrets(String secretsYaml, String authBlock) throws Exception {
         Path file = Files.writeString(secrets.resolve("secrets.yaml"), secretsYaml);
         String yaml = REST_YAML.formatted(schemaVersion, authBlock).replaceFirst("capability:", """
-                binds:
-                  - namespace: "test-secrets"
-                    location: "%s"
-                    keys:
-                      API_KEY: "api-key"
-                capability:""".formatted(file.toUri()));
+                capability:
+                  binds:
+                    - namespace: "test-secrets"
+                      location: "%s"
+                      keys:
+                        API_KEY: "api-key\"""".formatted(file.toUri()));
         return adapterFromYaml(yaml);
     }
 

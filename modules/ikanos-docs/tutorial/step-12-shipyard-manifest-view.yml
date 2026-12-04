@@ -1,0 +1,229 @@
+ikanos: "1.0.0-beta11"
+
+info:
+  title: "Shipyard Manifest View"
+  description: "Voyage manifest rendered as an interactive MCP Apps view, with a ship detail that only the view can ask for."
+  tags:
+  - Maritime
+  - Fleet
+  - MCP
+  - MCP Apps
+  created: "2026-11-28"
+  modified: "2026-11-28"
+
+capability:
+  binds:
+  - namespace: "registry-env"
+    description: "Maritime Registry API credentials and config."
+    location: "file:///./shared/secrets.yaml"
+    keys:
+      REGISTRY_TOKEN: "registry-bearer-token"
+      REGISTRY_VERSION: "registry-api-version"
+      MCP_SERVER_TOKEN: "mcp-server-token"
+  consumes:
+    - import: registry
+      from: ./shared/step11-registry-consumes.yml
+
+  exposes:
+  - type: mcp
+    address: "0.0.0.0"   # Needed in Docker context. Permits to access the MCP with localhost from outside the container.
+    port: 3001
+    namespace: shipyard-tools
+    authentication:
+      type: bearer
+      token: "{{MCP_SERVER_TOKEN}}"
+    description: "Shipyard voyage manifests, with an interactive view for MCP Apps hosts"
+    definitions:
+      schemas:
+        crew-member:
+          type: object
+          properties:
+            fullName:
+              type: string
+            role:
+              type: string
+
+    # The view: a static HTML page served as an MCP resource. Hosts that render MCP Apps load it
+    # in a sandboxed iframe next to the result of a tool that links to it.
+    resources:
+      manifest-view:
+        title: "Voyage manifest view"
+        description: "Interactive voyage manifest: route, ship, crew and cargo, with the ship's crew on demand."
+        uri: "ui://shipyard/manifest"
+        location: "file:///./shared/views/manifest"
+        mimeType: "text/html;profile=mcp-app"
+        ui:
+          prefersBorder: true
+
+    tools:
+      # Called by the model. A host that renders MCP Apps also shows the view with its result;
+      # any other client gets the same structured result, as for any tool.
+      get-voyage-manifest:
+        description: "Assemble a complete voyage manifest with ship, crew, and cargo"
+        ui:
+          resourceUri: "ui://shipyard/manifest/index.html"
+        inputParameters:
+          voyageId:
+            type: string
+            required: true
+            description: "Voyage ID to build the manifest for"
+        steps:
+          get-voyage:
+            type: call
+            call: registry.get-voyage
+            with:
+              voyageId: "{{voyageId}}"
+          list-ships:
+            type: call
+            call: registry.list-ships
+          resolve-ship:
+            type: lookup
+            index: list-ships
+            match: imo-number
+            lookupValue: "$.get-voyage.shipImo"
+            outputParameters:
+            - "vessel_name"
+            - "vessel_type"
+            - "flag_code"
+          list-crew:
+            type: call
+            call: registry.list-crew
+          resolve-crew:
+            type: lookup
+            index: list-crew
+            match: crewId
+            lookupValue: "$.get-voyage.crewIds"
+            outputParameters:
+            - "fullName"
+            - "role"
+          list-cargo:
+            type: call
+            call: registry.list-cargo
+          resolve-cargo:
+            type: lookup
+            index: list-cargo
+            match: cargoId
+            lookupValue: "$.get-voyage.cargoIds"
+            outputParameters:
+            - "type"
+            - "description"
+            - "weight"
+            - "hazardous"
+        mappings:
+        - target: voyageId
+          value: "$.get-voyage.voyageId"
+        - target: status
+          value: "$.get-voyage.status"
+        - target: route.from
+          value: "$.get-voyage.departurePort"
+        - target: route.to
+          value: "$.get-voyage.arrivalPort"
+        - target: ship.imo
+          value: "$.get-voyage.shipImo"
+        - target: ship.name
+          value: "$.resolve-ship.vessel_name"
+        - target: ship.type
+          value: "$.resolve-ship.vessel_type"
+        - target: ship.flag
+          value: "$.resolve-ship.flag_code"
+        - target: crew
+          value: "$.resolve-crew"
+        - target: cargo
+          value: "$.resolve-cargo"
+        outputParameters:
+          voyageId:
+            type: string
+          status:
+            type: string
+          route:
+            type: object
+            properties:
+              from:
+                type: string
+              to:
+                type: string
+          ship:
+            type: object
+            properties:
+              imo:
+                type: string
+              name:
+                type: string
+              type:
+                type: string
+              flag:
+                type: string
+          crew:
+            type: array
+            items:
+              schema: crew-member
+          cargo:
+            type: array
+            items:
+              type:
+                type: string
+              description:
+                type: string
+              weight:
+                type: number
+              hazardous:
+                type: boolean
+
+      # Called by the view only. `visibility: [app]` keeps it out of the model's tool list:
+      # Ikanos lists it, and accepts a call to it, only from a client that declares the
+      # io.modelcontextprotocol/ui extension, and the host hides it from the model.
+      get-ship-details:
+        description: "Ship details and assigned crew, shown when the manifest view opens the ship"
+        ui:
+          resourceUri: "ui://shipyard/manifest/index.html"
+          visibility: [app]
+        inputParameters:
+          imo:
+            type: string
+            required: true
+            description: "IMO number of the ship"
+        steps:
+          get-ship:
+            type: call
+            call: registry.get-ship
+            with:
+              imo_number: "{{imo}}"
+          list-crew:
+            type: call
+            call: registry.list-crew
+          resolve-crew:
+            type: lookup
+            index: list-crew
+            match: crewId
+            lookupValue: "$.get-ship.assignedCrew"
+            outputParameters:
+            - "fullName"
+            - "role"
+        mappings:
+        - target: imo
+          value: "$.get-ship.imo_number"
+        - target: name
+          value: "$.get-ship.vessel_name"
+        - target: yearBuilt
+          value: "$.get-ship.year_built"
+        - target: tonnage
+          value: "$.get-ship.gross_tonnage"
+        - target: length
+          value: "$.get-ship.dimensions.length_overall"
+        - target: crew
+          value: "$.resolve-crew"
+        outputParameters:
+          imo:
+            type: string
+          name:
+            type: string
+          yearBuilt:
+            type: number
+          tonnage:
+            type: number
+          length:
+            type: number
+          crew:
+            type: array
+            items:
+              schema: crew-member

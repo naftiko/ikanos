@@ -14,11 +14,9 @@
 package io.ikanos.engine.exposes.mcp;
 
 import java.io.IOException;
-import java.net.URI;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
-import java.nio.file.Paths;
 import java.util.ArrayList;
 import java.util.Base64;
 import java.util.HashMap;
@@ -30,7 +28,10 @@ import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 import io.ikanos.Capability;
 import io.ikanos.engine.consumes.ConsumedResult;
+import io.ikanos.engine.consumes.Freshness;
 import io.ikanos.engine.util.BinarySize;
+import io.ikanos.engine.util.FileLocations;
+import io.ikanos.engine.exposes.CallerClaims;
 import io.ikanos.engine.util.OperationStepExecutor;
 import io.ikanos.spec.exposes.mcp.McpServerResourceSpec;
 
@@ -92,25 +93,38 @@ public class ResourceHandler {
          * when the resource declares none.
          */
         public final Map<String, Object> meta;
+        /**
+         * How long the upstream said this content stays fresh; {@link Freshness#UNKNOWN} for
+         * static files and for resources read through orchestration steps.
+         */
+        public final Freshness freshness;
 
         private ResourceContent(String uri, String mimeType, String text, String blob,
-                Map<String, Object> meta) {
+                Map<String, Object> meta, Freshness freshness) {
             this.uri = uri;
             this.mimeType = mimeType;
             this.text = text;
             this.blob = blob;
             this.meta = meta;
+            this.freshness = freshness;
         }
 
         public static ResourceContent text(String uri, String mimeType, String text) {
-            return new ResourceContent(uri, mimeType, text, null, null);
+            return new ResourceContent(uri, mimeType, text, null, null, Freshness.UNKNOWN);
         }
 
         /**
          * Return a copy of this content item carrying {@code meta} as its {@code _meta}.
          */
         public ResourceContent withMeta(Map<String, Object> meta) {
-            return new ResourceContent(uri, mimeType, text, blob, meta);
+            return new ResourceContent(uri, mimeType, text, blob, meta, freshness);
+        }
+
+        /**
+         * Return a copy of this content item carrying the upstream {@code freshness}.
+         */
+        public ResourceContent withFreshness(Freshness freshness) {
+            return new ResourceContent(uri, mimeType, text, blob, meta, freshness);
         }
 
         /**
@@ -122,7 +136,7 @@ public class ResourceHandler {
          * @param base64   the base64-encoded bytes
          */
         public static ResourceContent binary(String uri, String mimeType, String base64) {
-            return new ResourceContent(uri, mimeType, null, base64, null);
+            return new ResourceContent(uri, mimeType, null, base64, null, Freshness.UNKNOWN);
         }
     }
 
@@ -131,12 +145,12 @@ public class ResourceHandler {
      *
      * @param uri         the concrete resource URI (expanded per file for static directories)
      * @param name        the resource name (its key in the capability)
-     * @param display     the human-readable title (falls back to {@code name})
+     * @param title       the human-readable title (falls back to {@code name})
      * @param description the resource description
      * @param mimeType    the declared or probed MIME type, or {@code null}
      * @param meta        the entry {@code _meta} (for example MCP Apps {@code ui}), or {@code null}
      */
-    public record ResourceDescriptor(String uri, String name, String display, String description,
+    public record ResourceDescriptor(String uri, String name, String title, String description,
             String mimeType, Map<String, Object> meta) {
     }
 
@@ -150,21 +164,34 @@ public class ResourceHandler {
      * @throws IllegalArgumentException when no matching resource is found
      */
     public List<ResourceContent> read(String uri) throws Exception {
+        McpServerResourceSpec spec = find(uri);
+        if (spec == null) {
+            throw new IllegalArgumentException("Unknown resource URI: " + uri);
+        }
+        if (spec.isStatic()) {
+            return withResourceMeta(spec, readStatic(spec, uri));
+        }
+        return withResourceMeta(spec, readDynamic(spec, uri, matchTemplate(spec.getUri(), uri)));
+    }
+
+    /**
+     * Find the resource that serves {@code uri}: a static resource whose URI is {@code uri} or a
+     * prefix of it (file listings), or a dynamic resource whose URI or template matches it. The
+     * first declared match wins, as for {@link #read(String)}.
+     *
+     * @param uri the concrete resource URI requested by the agent
+     * @return the matching resource, or {@code null} when none matches
+     */
+    public McpServerResourceSpec find(String uri) {
         for (McpServerResourceSpec spec : resourceSpecs) {
-            if (spec.isStatic()) {
-                // Static resources: exact URI or prefix match for file listings
-                if (uriMatchesStatic(spec, uri)) {
-                    return withResourceMeta(spec, readStatic(spec, uri));
-                }
-            } else {
-                // Dynamic resources: exact or template match
-                Map<String, String> templateParams = matchTemplate(spec.getUri(), uri);
-                if (templateParams != null) {
-                    return withResourceMeta(spec, readDynamic(spec, uri, templateParams));
-                }
+            boolean matches = spec.isStatic()
+                    ? uriMatchesStatic(spec, uri)
+                    : matchTemplate(spec.getUri(), uri) != null;
+            if (matches) {
+                return spec;
             }
         }
-        throw new IllegalArgumentException("Unknown resource URI: " + uri);
+        return null;
     }
 
     /**
@@ -188,7 +215,7 @@ public class ResourceHandler {
     private static ResourceDescriptor descriptor(McpServerResourceSpec spec, String uri,
             String mimeType) {
         return new ResourceDescriptor(uri, spec.getName(),
-                spec.getDisplay() != null ? spec.getDisplay() : spec.getName(),
+                spec.getTitle() != null ? spec.getTitle() : spec.getName(),
                 spec.getDescription(), mimeType, McpAppsMetadata.resourceMeta(spec.getUi()));
     }
 
@@ -225,7 +252,15 @@ public class ResourceHandler {
     // ── Static resource helpers ──────────────────────────────────────────────────────────────────
 
     private boolean uriMatchesStatic(McpServerResourceSpec spec, String requestedUri) {
-        String baseUri = spec.getUri();
+        return matchesStatic(spec.getUri(), requestedUri);
+    }
+
+    /**
+     * Whether a static resource at {@code baseUri} serves {@code requestedUri}: the URI itself,
+     * or a file under it ({@code <baseUri>/...}). {@code resources/read} picks a static resource
+     * by this rule, and so must anything that predicts which resource a read reaches.
+     */
+    public static boolean matchesStatic(String baseUri, String requestedUri) {
         return requestedUri.equals(baseUri) || requestedUri.startsWith(baseUri + "/");
     }
 
@@ -308,8 +343,8 @@ public class ResourceHandler {
     }
 
     private static Path locationToPath(String location) {
-        // location is a file:/// URI
-        return Paths.get(URI.create(location));
+        // An absolute file:/// URI, or file:///./<path> relative to the working directory
+        return FileLocations.toPath(location);
     }
 
     static String probeMimeType(Path path) {
@@ -361,7 +396,7 @@ public class ResourceHandler {
      * else (images, audio, PDF, ZIP, {@code application/octet-stream}, …) is treated as binary and
      * returned as a base64 blob.</p>
      */
-    static boolean isBinaryMime(String mimeType) {
+    public static boolean isBinaryMime(String mimeType) {
         if (mimeType == null || mimeType.isBlank()) {
             // Unknown type — be safe and treat as binary so bytes are never UTF-8 corrupted.
             return true;
@@ -394,40 +429,24 @@ public class ResourceHandler {
         }
     }
 
-    /**
-     * A dynamic resource's consumed call got no HTTP answer (connection refused, timeout, unknown
-     * host). {@code ResourcesReadHandler} answers it with "An upstream call failed" and an error
-     * reference; the message and the cause are logged under the reference, never returned.
-     */
-    public static class UpstreamUnreachableException extends IllegalStateException {
-
-        private static final long serialVersionUID = 1L;
-
-        UpstreamUnreachableException(String message, Throwable cause) {
-            super(message, cause);
-        }
-    }
-
     // ── Dynamic resource helpers ─────────────────────────────────────────────────────────────────
 
     private List<ResourceContent> readDynamic(McpServerResourceSpec spec, String uri,
             Map<String, String> templateParams) throws Exception {
 
         Map<String, Object> parameters = new HashMap<>(templateParams);
+        // The caller's validated claims, for {{auth.claims...}} templates (#998)
+        CallerClaims.putInto(parameters, CallerClaims.current());
         OperationStepExecutor.mergeWithParameters(spec.getWith(), parameters, namespace);
 
         ConsumedResult found =
                 stepExecutor.execute(spec.getCall(), spec.getSteps(), parameters,
                         "Resource '" + spec.getName() + "'");
 
-        // A connector code such as 1001 is not an HTTP status: the upstream gave no answer, so
-        // fail with a reference rather than return empty contents (#873)
-        if (found != null && found.noResponseReceived()) {
-            int status = found.status();
-            Throwable cause = found.failureCause();
-            found.release();
-            throw new UpstreamUnreachableException("Resource '" + spec.getName()
-                    + "' got no response (status " + status + ")", cause);
+        // resources/read has no isError: an upstream error, or no answer at all, fails it with a
+        // reference, as in steps: mode, rather than return the error body as contents (#873, #879)
+        if (found != null) {
+            OperationStepExecutor.failIfUnsuccessful(spec.getName(), found);
         }
 
         // Binary path: the consumed operation declared `outputRawFormat: binary`. Buffer the raw
@@ -435,12 +454,25 @@ public class ResourceHandler {
         // text. outputParameters mappings are skipped — they are nonsensical for raw bytes.
         // See capability-binary-content.md §4.5 / §8.3.
         if (found != null && found.operation().isBinary()) {
-            return readBinaryDynamic(spec, uri, found);
+            List<ResourceContent> contents = readBinaryDynamic(spec, uri, found);
+            Freshness freshness = freshness(spec, found);
+            return contents.stream().map(content -> content.withFreshness(freshness)).toList();
         }
 
         String text = extractContent(spec, found);
         String mimeType = spec.getMimeType() != null ? spec.getMimeType() : "application/json";
-        return List.of(ResourceContent.text(uri, mimeType, text));
+        return List.of(ResourceContent.text(uri, mimeType, text)
+                .withFreshness(freshness(spec, found)));
+    }
+
+    /**
+     * The upstream freshness of a read, asked once the body is read so that the download time is
+     * deducted. It is only meaningful for a single call: with steps, several upstreams contribute
+     * and no one answer speaks for the result (#1019).
+     */
+    private static Freshness freshness(McpServerResourceSpec spec, ConsumedResult found) {
+        return found != null && spec.getCall() != null && spec.getSteps().isEmpty()
+                ? found.freshness() : Freshness.UNKNOWN;
     }
 
     private String extractContent(McpServerResourceSpec spec,

@@ -17,7 +17,10 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
+import java.io.File;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
@@ -26,10 +29,16 @@ import org.junit.jupiter.api.Test;
 import org.restlet.Request;
 import org.restlet.data.MediaType;
 import org.restlet.data.Method;
+import io.ikanos.Capability;
 import io.ikanos.spec.exposes.rest.RestServerSpec;
+import io.ikanos.spec.scripting.OperationStepScriptSpec;
+import io.ikanos.spec.util.OperationStepCallSpec;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.node.JsonNodeFactory;
 
 /**
- * Unit tests for {@link OperationStepExecutor#mergeWithParameters(Map, Map, String)}.
+ * Unit tests for {@link OperationStepExecutor}: {@code mergeWithParameters}, {@code resolveHandlerWith},
+ * and script steps run without a scripting spec.
  */
 public class OperationStepExecutorTest {
 
@@ -238,6 +247,140 @@ public class OperationStepExecutorTest {
         assertEquals("shipyard-tools.voyageId", target.get("voyageId"),
                 "Without namespace, qualified reference should be treated as Mustache literal");
     }
+
+    @Test
+    public void mergeWithShouldRefuseANamespaceReferenceToTheCallerRoot() {
+        // #998: an alias of the root would let {{who}} send every claim of the token
+        Map<String, Object> target = new HashMap<>();
+        target.put(Resolver.CALLER_ROOT,
+                new CallerRoot(Map.of("claims", Map.of("sub", "alice"))));
+
+        Map<String, Object> with = new HashMap<>();
+        with.put("who", "shipyard-api." + Resolver.CALLER_ROOT);
+
+        org.junit.jupiter.api.Assertions.assertThrows(CallerRootExposedException.class,
+                () -> OperationStepExecutor.mergeWithParameters(with, target, "shipyard-api"));
+        assertNull(target.get("who"));
+    }
+
+    @Test
+    public void resolveHandlerWithShouldResolveCallStepWithAsForItsRequest() {
+        OperationStepCallSpec step = new OperationStepCallSpec("get-ship", "registry.get-ship",
+                Map.of("imo_number", "{{imo}}", "gone", "{{missing}}"));
+        Map<String, Object> parameters = new HashMap<>(Map.of("imo", "IMO-9321483"));
+
+        Map<String, Object> resolved =
+                OperationStepExecutor.resolveHandlerWith(step, parameters, null, null);
+
+        assertEquals(Map.of("imo_number", "IMO-9321483"), resolved);
+        assertEquals("IMO-9321483", parameters.get("imo_number"));
+        assertFalse(parameters.containsKey("gone"));
+    }
+
+    @Test
+    public void resolveHandlerWithShouldResolveScriptStepWithAgainstStepOutputs() {
+        StepExecutionContext stepContext = new StepExecutionContext();
+        stepContext.storeStepOutput("findPort",
+                JsonNodeFactory.instance.objectNode().put("code", "NLRTM"));
+        OperationStepScriptSpec step = new OperationStepScriptSpec("estimate", "javascript",
+                "file:///app/scripts", "estimate.js", null, Map.of("port", "{{findPort.code}}"));
+        Map<String, Object> parameters = new HashMap<>();
+
+        Map<String, Object> resolved =
+                OperationStepExecutor.resolveHandlerWith(step, parameters, stepContext, null);
+
+        assertEquals(Map.of("port", "NLRTM"), resolved);
+        assertEquals(Map.of("port", "NLRTM"), parameters,
+                "only the with values are added, not the step outputs");
+    }
+
+    @Test
+    public void resolveHandlerWithShouldReturnNullWithoutWithBlock() {
+        OperationStepCallSpec step = new OperationStepCallSpec("get-ship", "registry.get-ship");
+
+        assertNull(OperationStepExecutor.resolveHandlerWith(step, new HashMap<>(), null, null));
+    }
+
+    // ── Script steps without management.scripting (#1148) ──────────────────
+
+    private static String scriptsLocationUri() {
+        String uri = new File("src/test/resources/scripts").toURI().toString();
+        return uri.startsWith("file:///") ? uri : uri.replace("file:/", "file:///");
+    }
+
+    private static Capability capabilityWithoutControlPort() {
+        Capability capability = Capability.builder()
+                .loadFromClasspath("/embedding/embedding-capability.yaml")
+                .build();
+        assertNull(capability.getScriptingSpec(),
+                "the fixture must not declare management.scripting");
+        return capability;
+    }
+
+    @Test
+    void scriptStepShouldRunWhenNoControlPortDeclaresScripting() {
+        OperationStepExecutor executor = new OperationStepExecutor(capabilityWithoutControlPort());
+        OperationStepScriptSpec step = new OperationStepScriptSpec(
+                "transform", "javascript", scriptsLocationUri(), "simple-transform.js");
+
+        OperationStepExecutor.StepExecutionResult result =
+                executor.executeSteps(Map.of(step.getName(), step), new HashMap<>());
+
+        JsonNode output = result.stepContext.getStepOutput("transform");
+        assertNotNull(output);
+        assertEquals("hello", output.get("greeting").asString());
+        assertEquals(42, output.get("count").asInt());
+    }
+
+    /**
+     * The CLI jar leaves the scripting runtimes out (#748): a capability without a script step must
+     * not load them. The CLI e2e job ({@code run-tests}) guards the packaging itself.
+     */
+    @Test
+    void scriptExecutorShouldNotBeCreatedBeforeTheFirstScriptStep() {
+        OperationStepExecutor executor = new OperationStepExecutor(capabilityWithoutControlPort());
+
+        assertFalse(executor.isScriptExecutorCreated(),
+                "constructing the executor must not load the optional scripting runtimes");
+
+        OperationStepScriptSpec step = new OperationStepScriptSpec(
+                "transform", "javascript", scriptsLocationUri(), "simple-transform.js");
+        executor.executeSteps(Map.of(step.getName(), step), new HashMap<>());
+
+        assertTrue(executor.isScriptExecutorCreated());
+    }
+
+    @Test
+    void scriptStepShouldRunWhenExecutorHasNoCapability() {
+        OperationStepExecutor executor = new OperationStepExecutor(null);
+        OperationStepScriptSpec step = new OperationStepScriptSpec(
+                "transform", "javascript", scriptsLocationUri(), "simple-transform.js");
+
+        OperationStepExecutor.StepExecutionResult result =
+                executor.executeSteps(Map.of(step.getName(), step), new HashMap<>());
+
+        assertEquals("hello", result.stepContext.getStepOutput("transform")
+                .get("greeting").asString());
+    }
+
+    @Test
+    void scriptStepShouldApplyTheDefaultStatementLimitWhenNoControlPortDeclaresScripting() {
+        OperationStepExecutor executor = new OperationStepExecutor(capabilityWithoutControlPort());
+        OperationStepScriptSpec step = new OperationStepScriptSpec(
+                "loop", "javascript", scriptsLocationUri(), "infinite-loop.js");
+
+        RuntimeException error = assertThrows(RuntimeException.class,
+                () -> executor.executeSteps(Map.of(step.getName(), step), new HashMap<>()));
+
+        assertTrue(messages(error).contains("exceeded the statement limit (100000)"),
+                "the step fails on the default statement limit: " + messages(error));
+    }
+
+    private static String messages(Throwable error) {
+        StringBuilder messages = new StringBuilder();
+        for (Throwable cause = error; cause != null; cause = cause.getCause()) {
+            messages.append(cause.getMessage()).append(" | ");
+        }
+        return messages.toString();
+    }
 }
-
-

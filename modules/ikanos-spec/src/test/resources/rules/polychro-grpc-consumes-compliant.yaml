@@ -1,0 +1,148 @@
+# Polychro fixture - consumed gRPC rules MUST NOT FIRE:
+#   - a credential over https://, over a loopback address, through a tunnel, to a host taken
+#     from a binding (the engine checks it at load), or a literal header over plaintext http://
+ikanos: "1.0.0-beta11"
+info:
+  title: "Consumed gRPC rules - compliant"
+  description: "Fixture that complies with each consumed gRPC Polychro rule."
+capability:
+  consumes:
+    - type: grpc
+      namespace: https-auth
+      description: "Order service."
+      endpoint: https://orders.example.com:443
+      descriptorSet: ./contracts/orders.binpb
+      service: io.example.orders.v1.OrderService
+      authentication:
+        type: bearer
+        token: "{{TOKEN}}"
+      procedures:
+        get-order:
+          description: "One order."
+          rpc: GetOrder
+          inputParameters:
+            order-id: { type: string, required: true, description: "Order id." }
+          outputParameters:
+            status: { type: string, value: "$.status" }
+    - type: grpc
+      namespace: loopback-auth
+      description: "Order service."
+      endpoint: http://127.0.0.1:50051
+      descriptorSet: ./contracts/orders.binpb
+      service: io.example.orders.v1.OrderService
+      authentication:
+        type: bearer
+        token: "{{TOKEN}}"
+      procedures:
+        get-order:
+          description: "One order."
+          rpc: GetOrder
+          inputParameters:
+            order-id: { type: string, required: true, description: "Order id." }
+          outputParameters:
+            status: { type: string, value: "$.status" }
+    - type: grpc
+      namespace: localhost-header
+      description: "Order service."
+      endpoint: http://localhost:50051
+      descriptorSet: ./contracts/orders.binpb
+      service: io.example.orders.v1.OrderService
+      inputParameters:
+        Authorization:
+          in: header
+          value: "Bearer abc"
+      procedures:
+        get-order:
+          description: "One order."
+          rpc: GetOrder
+          inputParameters:
+            order-id: { type: string, required: true, description: "Order id." }
+          outputParameters:
+            status: { type: string, value: "$.status" }
+    - type: grpc
+      namespace: tunnel-auth
+      description: "Order service."
+      endpoint: http://orders.internal:50051
+      descriptorSet: ./contracts/orders.binpb
+      service: io.example.orders.v1.OrderService
+      authentication:
+        type: bearer
+        token: "{{TOKEN}}"
+      tunnel:
+        type: ziti
+        service: orders-api
+        identity: "./identity.json"
+        fallback: fail
+      procedures:
+        get-order:
+          description: "One order."
+          rpc: GetOrder
+          inputParameters:
+            order-id: { type: string, required: true, description: "Order id." }
+          outputParameters:
+            status: { type: string, value: "$.status" }
+    - type: grpc
+      namespace: binding-host-auth
+      description: "Order service."
+      endpoint: http://{{ORDERS_HOST}}:50051
+      descriptorSet: ./contracts/orders.binpb
+      service: io.example.orders.v1.OrderService
+      authentication:
+        type: bearer
+        token: "{{TOKEN}}"
+      procedures:
+        get-order:
+          description: "One order."
+          rpc: GetOrder
+          inputParameters:
+            order-id: { type: string, required: true, description: "Order id." }
+          outputParameters:
+            status: { type: string, value: "$.status" }
+    - type: grpc
+      namespace: binding-endpoint-auth
+      description: "Order service."
+      endpoint: "{{ORDERS_URL}}"
+      descriptorSet: ./contracts/orders.binpb
+      service: io.example.orders.v1.OrderService
+      authentication:
+        type: bearer
+        token: "{{TOKEN}}"
+      procedures:
+        get-order:
+          description: "One order."
+          rpc: GetOrder
+          inputParameters:
+            order-id: { type: string, required: true, description: "Order id." }
+          outputParameters:
+            status: { type: string, value: "$.status" }
+    - type: grpc
+      namespace: plain-literal-header
+      description: "Order service."
+      endpoint: http://orders.example.com:50051
+      descriptorSet: ./contracts/orders.binpb
+      service: io.example.orders.v1.OrderService
+      inputParameters:
+        X-Tenant:
+          in: header
+          value: "acme"
+      procedures:
+        get-order:
+          description: "One order."
+          rpc: GetOrder
+          inputParameters:
+            order-id: { type: string, required: true, description: "Order id." }
+          outputParameters:
+            status: { type: string, value: "$.status" }
+  exposes:
+    - type: mcp
+      namespace: orders-mcp
+      port: 3001
+      tools:
+        get-order:
+          description: "One order."
+          hints: { readOnly: true }
+          call: https-auth.get-order
+          inputParameters:
+            order-id: { type: string, required: true, description: "Order id." }
+          with:
+            order-id: "{{order-id}}"

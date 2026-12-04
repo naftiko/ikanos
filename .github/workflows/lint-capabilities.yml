@@ -2,12 +2,14 @@ name: Lint Ikanos Capabilities
 
 on:
   push:
+    branches: [main]
     paths:
       - 'modules/ikanos-spec/src/main/resources/schemas/**'
       - 'modules/ikanos-spec/src/main/resources/rules/**'
       - 'modules/ikanos-docs/tutorial/**'
       - 'modules/ikanos-spec/src/test/resources/**'
       - 'modules/ikanos-engine/src/test/resources/**'
+      - '.github/e2e/**'
       - 'scripts/lint-capabilities.sh'
       - '.github/workflows/lint-capabilities.yml'
   pull_request:
@@ -17,6 +19,7 @@ on:
       - 'modules/ikanos-docs/tutorial/**'
       - 'modules/ikanos-spec/src/test/resources/**'
       - 'modules/ikanos-engine/src/test/resources/**'
+      - '.github/e2e/**'
       - 'scripts/lint-capabilities.sh'
       - '.github/workflows/lint-capabilities.yml'
   workflow_dispatch:

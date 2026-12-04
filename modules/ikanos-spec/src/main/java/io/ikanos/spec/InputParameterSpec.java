@@ -13,6 +13,11 @@
  */
 package io.ikanos.spec;
 
+import java.math.BigDecimal;
+import java.math.BigInteger;
+import java.util.ArrayList;
+import java.util.List;
+import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.annotation.JsonDeserialize;
 import tools.jackson.databind.annotation.JsonSerialize;
 import io.ikanos.spec.util.StructureSpec;
@@ -24,16 +29,27 @@ import io.ikanos.spec.util.StructureSpec;
 @JsonSerialize(using = InputParameterSerializer.class)
 public class InputParameterSpec extends StructureSpec<InputParameterSpec> {
 
+    /**
+     * Type of an MCP tool input ({@code McpToolInputParameter}) that declares none: MCP tool
+     * inputs, aggregate flow inputs and consumed MCP tool arguments (#986).
+     */
+    public static final String DEFAULT_MCP_TOOL_INPUT_TYPE = "string";
+
     private volatile String in;
 
     private volatile String template;
 
     /**
-     * Whether this parameter is required. Defaults to {@code true} so that parameters without
-     * an explicit {@code required} field are treated as mandatory, preserving backward
-     * compatibility.
+     * Whether this parameter is required, or {@code null} when the parameter does not say.
+     * {@code McpToolInputParameter} (MCP tool inputs, consumed MCP tool arguments and aggregate
+     * flow inputs) declares it, and there it defaults to {@code false} (#977).
+     * {@code ConsumedInputParameter} (consumed HTTP inputs) declares it too, but only a
+     * precondition header input ({@code If-Match}, {@code If-None-Match},
+     * {@code If-Unmodified-Since}, {@code If-Range}) of a request that is not safe reads it, and
+     * there it defaults to {@code true} (#1001). Readers pick their own default with
+     * {@link #isRequiredOrDefault(boolean)}.
      */
-    private volatile boolean required = true;
+    private volatile Boolean required;
 
     /**
      * Value of the parameter. Supports Mustache template syntax ({{paramName}}) for dynamic
@@ -48,6 +64,17 @@ public class InputParameterSpec extends StructureSpec<InputParameterSpec> {
      * stays the parameter name used in templates and {@code with:}.
      */
     private volatile String wireName;
+
+    /**
+     * SQL procedures only: the {@code java.sql.JDBCType} name the value is bound as, such as
+     * {@code TIMESTAMP} or {@code DECIMAL}.
+     */
+    private volatile String sqlType;
+
+    /**
+     * SQL stored procedures only: the 1-based position of this argument in the call.
+     */
+    private volatile Integer position;
 
     /**
      * How a list value is serialized in a query parameter, as in OpenAPI: {@code form} (default),
@@ -69,6 +96,13 @@ public class InputParameterSpec extends StructureSpec<InputParameterSpec> {
 
     private volatile Boolean additionalProperties;
 
+    /**
+     * MCP tool input {@code default} (#979): the argument value used when a call leaves an
+     * optional input out or passes {@code null}, kept as written (any JSON type). {@code null}
+     * when none is declared.
+     */
+    private volatile JsonNode defaultValue;
+
     public InputParameterSpec() {
         super();
     }
@@ -89,6 +123,29 @@ public class InputParameterSpec extends StructureSpec<InputParameterSpec> {
         this.template = template;
     }
 
+    /**
+     * Give every parameter without a {@code type} the MCP tool input default,
+     * {@link #DEFAULT_MCP_TOOL_INPUT_TYPE}. Called once, when an MCP tool, an aggregate flow or a
+     * consumed MCP tool receives its input parameters, so that every reader of
+     * {@link #getType()} (input schema, argument type check, exports) sees the default. Only the
+     * top-level parameters are defaulted: a nested {@code items}/{@code properties} schema keeps
+     * its own required {@code type}. REST inputs are never passed here. A parameter that
+     * references a schema of the definitions ({@code schema: name}) is left untyped: it takes the
+     * schema's type when the definitions are expanded, which sets the parameters again.
+     *
+     * @param params the parameters to update in place, may be {@code null}
+     */
+    public static void applyMcpToolInputDefaults(Iterable<InputParameterSpec> params) {
+        if (params == null) {
+            return;
+        }
+        for (InputParameterSpec param : params) {
+            if (param != null && param.getType() == null && param.getSchema() == null) {
+                param.setType(DEFAULT_MCP_TOOL_INPUT_TYPE);
+            }
+        }
+    }
+
     public String getIn() {
         return in;
     }
@@ -105,11 +162,41 @@ public class InputParameterSpec extends StructureSpec<InputParameterSpec> {
         this.template = template;
     }
 
+    /**
+     * @return {@code true} only when the parameter declares {@code required: true}: the default of
+     *         an MCP tool input is {@code false}, as in JSON Schema
+     */
     public boolean isRequired() {
-        return required;
+        return isRequiredOrDefault(false);
+    }
+
+    /**
+     * @param defaultValue the value to use when the parameter does not declare {@code required}
+     * @return the declared {@code required} value, or {@code defaultValue}
+     */
+    public boolean isRequiredOrDefault(boolean defaultValue) {
+        Boolean declared = required;
+        return declared != null ? declared : defaultValue;
     }
 
     public void setRequired(boolean required) {
+        this.required = required;
+    }
+
+    /**
+     * The {@code required} flag as declared, for copies that must keep an undeclared flag
+     * undeclared. {@link #getRequired()} is taken by the {@code required} list of an object.
+     *
+     * @return {@code true} or {@code false} as declared, or {@code null} when not declared
+     */
+    public Boolean getDeclaredRequired() {
+        return required;
+    }
+
+    /**
+     * @param required the declared {@code required} flag, or {@code null} to leave it undeclared
+     */
+    public void setDeclaredRequired(Boolean required) {
         this.required = required;
     }
 
@@ -127,6 +214,22 @@ public class InputParameterSpec extends StructureSpec<InputParameterSpec> {
 
     public void setWireName(String wireName) {
         this.wireName = wireName;
+    }
+
+    public String getSqlType() {
+        return sqlType;
+    }
+
+    public void setSqlType(String sqlType) {
+        this.sqlType = sqlType;
+    }
+
+    public Integer getPosition() {
+        return position;
+    }
+
+    public void setPosition(Integer position) {
+        this.position = position;
     }
 
     public String getStyle() {
@@ -176,6 +279,134 @@ public class InputParameterSpec extends StructureSpec<InputParameterSpec> {
 
     public void setAdditionalProperties(Boolean additionalProperties) {
         this.additionalProperties = additionalProperties;
+    }
+
+    /** @return the declared {@code default}, or {@code null} when none is declared */
+    public JsonNode getDefaultValue() {
+        return defaultValue;
+    }
+
+    public void setDefaultValue(JsonNode defaultValue) {
+        this.defaultValue = defaultValue;
+    }
+
+    /**
+     * The {@code enum} values with the parameter's JSON type: they are stored as strings, and a
+     * schema that lists {@code "1"} for an {@code integer} parameter accepts no value. Used by
+     * every exporter of an input schema (MCP {@code tools/list}, OpenAPI).
+     *
+     * @return the values, as {@link BigInteger} for {@code integer}, {@link BigDecimal} for
+     *         {@code number}, {@link Boolean} for {@code boolean}, and as written otherwise or
+     *         when a value does not parse
+     */
+    public List<Object> typedEnumeration() {
+        String type = getType() != null ? getType() : "string";
+        List<Object> values = new ArrayList<>();
+        for (String value : getEnumeration()) {
+            values.add(typedEnumValue(type, value));
+        }
+        return values;
+    }
+
+    /**
+     * Whether a query value of this parameter is a JSON document: an {@code object}, or an
+     * {@code array} of objects, has no form encoding that the REST adapter reads, so it is sent
+     * as JSON in one query parameter ({@code ?filter={"flag":"NO"}}) and the OpenAPI export
+     * declares it with {@code content: application/json}.
+     *
+     * @return {@code true} for an object or an array of objects
+     */
+    public boolean isJsonInQuery() {
+        return "object".equalsIgnoreCase(getType()) || ("array".equalsIgnoreCase(getType())
+                && getItems() != null && "object".equalsIgnoreCase(getItems().getType()));
+    }
+
+    /**
+     * Read one {@code enum} value, stored as a string, with a parameter's JSON type. A value that
+     * does not parse as the type, such as {@code "50.0"} or {@code "1e2"} on an {@code integer}
+     * parameter, stays a string.
+     *
+     * @param type the parameter type, may be null (read as {@code string})
+     * @param value the enum value as written
+     * @return a {@link BigInteger}, {@link BigDecimal}, {@link Boolean} or the string itself
+     */
+    public static Object typedEnumValue(String type, String value) {
+        if (type == null) {
+            return value;
+        }
+        try {
+            switch (type) {
+                case "integer":
+                    return new BigInteger(value);
+                case "number":
+                    return new BigDecimal(value);
+                case "boolean":
+                    if ("true".equals(value) || "false".equals(value)) {
+                        return Boolean.valueOf(value);
+                    }
+                    return value;
+                default:
+                    return value;
+            }
+        } catch (NumberFormatException e) {
+            return value;
+        }
+    }
+
+    /**
+     * Deep copy of this declaration, so that the copy can be changed without changing the
+     * original: every use of a shared definition owns its copy, and a REST operation places the
+     * inputs it inherits from its flow without changing the flow.
+     *
+     * @return the copy, with copies of its {@code items}, {@code values} and properties
+     */
+    public InputParameterSpec copy() {
+        InputParameterSpec copy = copyNode();
+        copy.setItems(getItems() != null ? getItems().copy() : null);
+        copy.setValues(getValues() != null ? getValues().copy() : null);
+        for (InputParameterSpec property : getProperties()) {
+            copy.getProperties().add(property.copy());
+        }
+        return copy;
+    }
+
+    /**
+     * Copy of this declaration without its {@code items}, {@code values} and properties.
+     *
+     * @return the copy
+     */
+    public InputParameterSpec copyNode() {
+        InputParameterSpec copy = new InputParameterSpec();
+        copy.setName(getName());
+        copy.setType(getType());
+        copy.setDescription(getDescription());
+        copy.setSchema(getSchema());
+        copy.setJsonSchemaRef(getJsonSchemaRef());
+        copy.setIn(getIn());
+        copy.setTemplate(getTemplate());
+        copy.setDeclaredRequired(getDeclaredRequired());
+        copy.setValue(getValue());
+        copy.setWireName(getWireName());
+        copy.setStyle(getStyle());
+        copy.setExplode(getExplode());
+        copy.setFormat(getFormat());
+        copy.setMinimum(getMinimum());
+        copy.setMaximum(getMaximum());
+        copy.setAdditionalProperties(getAdditionalProperties());
+        copy.setConstant(getConstant());
+        copy.setSelector(getSelector());
+        copy.setMaxLength(getMaxLength());
+        copy.setPrecision(getPrecision());
+        copy.setScale(getScale());
+        copy.setContentEncoding(getContentEncoding());
+        copy.setContentCompression(getContentCompression());
+        copy.setContentMediaType(getContentMediaType());
+        copy.setDefaultValue(getDefaultValue() != null ? getDefaultValue().deepCopy() : null);
+        copy.getRequired().addAll(getRequired());
+        copy.getEnumeration().addAll(getEnumeration());
+        copy.getExamples().addAll(getExamples());
+        copy.getTuple().addAll(getTuple());
+        return copy;
     }
 
 }

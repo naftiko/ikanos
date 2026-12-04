@@ -24,6 +24,7 @@ import io.ikanos.engine.exposes.mcp.model.HandlerResult;
 import io.ikanos.engine.exposes.mcp.model.McpHeader;
 import io.ikanos.engine.exposes.mcp.processor.DispatchPostProcessor;
 import io.ikanos.engine.exposes.mcp.processor.DispatchPreProcessor;
+import io.ikanos.engine.exposes.mcp.model.McpResultType;
 
 import java.util.List;
 
@@ -47,7 +48,7 @@ public class ResourcesListHandler extends McpCallHandler {
             ObjectNode node = MAPPER.createObjectNode();
             node.put("uri", entry.uri());
             node.put("name", entry.name());
-            String title = entry.display();
+            String title = entry.title();
             if (title != null) {
                 node.put("title", title);
             }
@@ -80,7 +81,7 @@ public class ResourcesListHandler extends McpCallHandler {
             }
         }
 
-        result.put("resultType", "complete");
+        result.put(McpResultType.FIELD, McpResultType.COMPLETE.wireValue());
         return new HandlerSuccessResult(result);
     }
 

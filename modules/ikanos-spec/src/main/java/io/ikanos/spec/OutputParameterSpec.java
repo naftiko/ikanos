@@ -13,7 +13,10 @@
  */
 package io.ikanos.spec;
 
+import java.util.LinkedHashMap;
+import java.util.Map;
 import com.fasterxml.jackson.annotation.JsonProperty;
+import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.annotation.JsonDeserialize;
 import tools.jackson.databind.annotation.JsonSerialize;
 import io.ikanos.spec.util.StructureSpec;
@@ -35,6 +38,23 @@ public class OutputParameterSpec extends StructureSpec<OutputParameterSpec> {
      * as-is instead of resolving via mapping from an external API response.
      */
     private volatile String value;
+
+    /**
+     * Every key declared beside {@code schema:} (other than {@code name} and {@code $ref}),
+     * with its value as declared. The deserializer drops a key it does not model (such as
+     * {@code format}) and a value it ignores (such as an {@code enum} that is not a list), so
+     * the definitions expander could not reject them otherwise: an output takes no other key
+     * beside {@code schema:}. The serializer writes them back, so a copy is still rejected.
+     */
+    private final Map<String, JsonNode> schemaSiblings = new LinkedHashMap<>();
+
+    /**
+     * The binding of a schema reference in a mapped (call-mode) output (#1036): each key is a
+     * path in the schema (property names joined by {@code .}, {@code []} for an array's items),
+     * each value the {@code mapping} that node carries once expanded. Empty when the output
+     * declares none.
+     */
+    private final Map<String, String> mappings = new LinkedHashMap<>();
 
     public OutputParameterSpec() {
         super();
@@ -80,4 +100,20 @@ public class OutputParameterSpec extends StructureSpec<OutputParameterSpec> {
         this.value = value;
     }
 
+    /**
+     * @return the keys declared beside {@code schema:}, other than {@code name} and
+     *         {@code $ref}, with their values as declared, in declaration order; empty when
+     *         there are none
+     */
+    public Map<String, JsonNode> getSchemaSiblings() {
+        return schemaSiblings;
+    }
+
+    /**
+     * @return the paths of a referenced schema and their mappings, in declaration order; empty
+     *         when the output declares no {@code mappings}
+     */
+    public Map<String, String> getMappings() {
+        return mappings;
+    }
 }

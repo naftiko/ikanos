@@ -29,6 +29,7 @@ import io.ikanos.spec.exposes.ServerCallSpec;
 import io.ikanos.spec.util.OperationStepMapDeserializer;
 import io.ikanos.spec.util.OperationStepSpec;
 import io.ikanos.spec.util.StepOutputMappingSpec;
+import io.ikanos.spec.util.StepOrder;
 
 /**
  * Aggregate Flow Specification Element.
@@ -49,6 +50,10 @@ public class AggregateFlowSpec {
     private final AtomicReference<String> description = new AtomicReference<>();
     @JsonInclude(JsonInclude.Include.NON_EMPTY)
     private final CopyOnWriteArrayList<String> tags = new CopyOnWriteArrayList<>();
+
+    /** Names of the input parameter sets of the namespace's {@code definitions} (#910). */
+    @JsonInclude(JsonInclude.Include.NON_EMPTY)
+    private final CopyOnWriteArrayList<String> inputParameterSets = new CopyOnWriteArrayList<>();
     private final AtomicReference<SemanticsSpec> semantics = new AtomicReference<>();
     private final AtomicReference<ServerCallSpec> call = new AtomicReference<>();
     private final AtomicReference<Map<String, Object>> with = new AtomicReference<>();
@@ -60,8 +65,7 @@ public class AggregateFlowSpec {
 
     @JsonInclude(JsonInclude.Include.NON_EMPTY)
     @JsonDeserialize(using = OperationStepMapDeserializer.class)
-    private final Map<String, OperationStepSpec> steps =
-            Collections.synchronizedMap(new LinkedHashMap<>());
+    private final Map<String, OperationStepSpec> steps = StepOrder.newSteps();
 
     private final CopyOnWriteArrayList<StepOutputMappingSpec> mappings = new CopyOnWriteArrayList<>();
 
@@ -83,6 +87,16 @@ public class AggregateFlowSpec {
     public SemanticsSpec getSemantics() { return semantics.get(); }
     public void setSemantics(SemanticsSpec semantics) { this.semantics.set(semantics); }
 
+    /**
+     * @return the names of the input parameter sets this unit uses, applied in order before its
+     *         own {@code inputParameters}. Empty once the definitions are expanded (#910).
+     */
+    public List<String> getInputParameterSets() { return inputParameterSets; }
+    public void setInputParameterSets(List<String> sets) {
+        this.inputParameterSets.clear();
+        if (sets != null) this.inputParameterSets.addAll(sets);
+    }
+
     public Map<String, InputParameterSpec> getInputParameters() {
         return inputParameters.get();
     }
@@ -90,6 +104,7 @@ public class AggregateFlowSpec {
     public void setInputParameters(Map<String, InputParameterSpec> params) {
         Map<String, InputParameterSpec> snapshot = Collections.synchronizedMap(
                 new LinkedHashMap<>(params != null ? params : Map.of()));
+        InputParameterSpec.applyMcpToolInputDefaults(snapshot.values());
         inputParameters.set(snapshot);
     }
 
@@ -104,6 +119,7 @@ public class AggregateFlowSpec {
     public Map<String, OperationStepSpec> getSteps() { return steps; }
     public void setSteps(Map<String, OperationStepSpec> steps) {
         if (steps == null) return;
+        StepOrder.requireOrdered(steps);
         synchronized (this.steps) { this.steps.clear(); this.steps.putAll(steps); }
     }
 

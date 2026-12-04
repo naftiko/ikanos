@@ -2,12 +2,17 @@ name: Validate Shipyard tutorial examples
 
 on:
   push:
+    branches: [main]
     paths:
       - 'modules/ikanos-*/src/main/**'
       - 'modules/ikanos-*/pom.xml'
       - 'pom.xml'
       - 'modules/ikanos-docs/tutorial/shared/skills/**'
       - 'modules/ikanos-engine/src/test/resources/tutorial/shared/skills/**'
+      - 'modules/ikanos-docs/tutorial/shared/views/**'
+      - 'modules/ikanos-engine/src/test/resources/tutorial/shared/views/**'
+      - 'modules/ikanos-docs/tutorial/step-*.yml'
+      - '.github/tests/tests.yml'
   pull_request:
     paths:
       - 'modules/ikanos-*/src/main/**'
@@ -15,6 +20,10 @@ on:
       - 'pom.xml'
       - 'modules/ikanos-docs/tutorial/shared/skills/**'
       - 'modules/ikanos-engine/src/test/resources/tutorial/shared/skills/**'
+      - 'modules/ikanos-docs/tutorial/shared/views/**'
+      - 'modules/ikanos-engine/src/test/resources/tutorial/shared/views/**'
+      - 'modules/ikanos-docs/tutorial/step-*.yml'
+      - '.github/tests/tests.yml'
   workflow_dispatch:
   workflow_call:
 
@@ -30,7 +39,7 @@ jobs:
       uses: actions/setup-java@v5
       with:
         distribution: temurin
-        java-version: 21
+        java-version: 25
 
     - name: Build project
       run: mvn package -DskipTests -q
@@ -42,16 +51,19 @@ jobs:
     # tokens have zero real-world value. Do NOT reproduce this pattern for actual
     # credentials, use secrets: and the workflow_run split pattern instead
     # (see publish-badges-and-comment.yml for an example).
-    # The skills are served from the engine copy, like the capability files below. The docs copy
-    # is the one readers see, so both trees must stay identical.
-    - name: Check that both copies of the tutorial skills match
-      run: diff -r modules/ikanos-docs/tutorial/shared/skills modules/ikanos-engine/src/test/resources/tutorial/shared/skills
+    # The skills and MCP Apps views are served from the engine copy, like the capability files
+    # below. The docs copy is the one readers see, so both trees must stay identical.
+    - name: Check that both copies of the tutorial skills and views match
+      run: |
+        diff -r modules/ikanos-docs/tutorial/shared/skills modules/ikanos-engine/src/test/resources/tutorial/shared/skills
+        diff -r modules/ikanos-docs/tutorial/shared/views modules/ikanos-engine/src/test/resources/tutorial/shared/views
 
-    - name: Copy secrets file and skills
+    - name: Copy secrets file, skills and views
       run: |
         mkdir -p shared
         cp modules/ikanos-docs/tutorial/shared/secrets.yaml shared/secrets.yaml
         cp -r modules/ikanos-engine/src/test/resources/tutorial/shared/skills shared/skills
+        cp -r modules/ikanos-engine/src/test/resources/tutorial/shared/views shared/views
 
     - name: Start Microcks
       run: |

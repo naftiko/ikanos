@@ -26,11 +26,17 @@ import io.opentelemetry.api.trace.SpanKind;
 import io.opentelemetry.api.trace.StatusCode;
 import io.opentelemetry.api.trace.Tracer;
 import io.opentelemetry.api.common.AttributeKey;
+import io.opentelemetry.api.common.Attributes;
+import io.opentelemetry.api.common.AttributesBuilder;
 import io.ikanos.spec.observability.ObservabilitySpec;
+import java.io.PrintWriter;
+import java.io.StringWriter;
 import java.util.HashMap;
 import java.util.Map;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.logging.Logger;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
 import org.slf4j.MDC;
 
 /**
@@ -83,6 +89,16 @@ public class TelemetryBootstrap {
     public static final AttributeKey<String> ATTR_AGENT_ID_SOURCE = AttributeKey.stringKey("ikanos.agent.id.source");
     /** Who presented the agent's token (RFC 8693 {@code act}), e.g. a token-exchanging gateway. */
     public static final AttributeKey<String> ATTR_AGENT_ACTOR_ID = AttributeKey.stringKey("ikanos.agent.actor.id");
+    /** How an MCP request is advertised tools: {@code listed} or {@code deferred}. */
+    public static final AttributeKey<String> ATTR_TOOL_SEARCH_VARIANT = AttributeKey.stringKey("ikanos.mcp.tool_search.variant");
+    /** Number of tools a search returned. */
+    public static final AttributeKey<Long> ATTR_TOOL_SEARCH_RESULT_COUNT = AttributeKey.longKey("ikanos.mcp.tool_search.result_count");
+    /** Name of the best-matching tool of a search, when there is one. */
+    public static final AttributeKey<String> ATTR_TOOL_SEARCH_TOP_TOOL = AttributeKey.stringKey("ikanos.mcp.tool_search.top_tool");
+    /** Names of the filters a search used, comma-separated; never their values, nor the query. */
+    public static final AttributeKey<String> ATTR_TOOL_SEARCH_FILTERS = AttributeKey.stringKey("ikanos.mcp.tool_search.filters");
+    /** Set when a search could not run because the provider is missing or failed. */
+    public static final AttributeKey<Boolean> ATTR_TOOL_SEARCH_UNAVAILABLE = AttributeKey.booleanKey("ikanos.mcp.tool_search.unavailable");
 
     private static final TelemetryBootstrap NOOP = new TelemetryBootstrap(OpenTelemetry.noop());
 
@@ -399,18 +415,169 @@ public class TelemetryBootstrap {
     }
 
     /**
-     * Start a CLIENT span for an outbound HTTP call.
+     * Start an INTERNAL span for one MCP tool search ({@code mcp.tool_search}). The query text is
+     * never recorded, since it may hold user data; callers add the result count, the top tool and
+     * the names of the filters used.
+     *
+     * @param namespace the MCP endpoint namespace
+     * @return the started span, or an invalid span when telemetry is disabled
+     */
+    public Span startToolSearchSpan(String namespace) {
+        if (!enabled) return Span.getInvalid();
+        SpanBuilder builder = tracer.spanBuilder("mcp.tool_search")
+            .setSpanKind(SpanKind.INTERNAL);
+        setStringAttribute(builder, ATTR_ADAPTER_TYPE, "mcp");
+        setStringAttribute(builder, ATTR_TOOL_SEARCH_VARIANT, "deferred");
+        if (namespace != null) {
+            setStringAttribute(builder, ATTR_NAMESPACE, namespace);
+        }
+        return builder.startSpan();
+    }
+
+    /**
+     * Start a CLIENT span for an outbound HTTP call. {@code url.full} carries the target without
+     * its query values or user information ({@link #redactUrl(String)}).
      */
     public Span startClientSpan(String method, String url, String namespace) {
         if (!enabled) return Span.getInvalid();
         SpanBuilder builder = tracer.spanBuilder("http.client." + (method != null ? method : "UNKNOWN"))
                 .setSpanKind(SpanKind.CLIENT);
         setStringAttribute(builder, ATTR_HTTP_METHOD, method != null ? method : "UNKNOWN");
-        setStringAttribute(builder, ATTR_HTTP_URL, url != null ? url : "unknown");
+        setStringAttribute(builder, ATTR_HTTP_URL, url != null ? redactUrl(url) : "unknown");
         if (namespace != null) {
             setStringAttribute(builder, ATTR_NAMESPACE, namespace);
         }
         return builder.startSpan();
+    }
+
+    /** What replaces a redacted part of a URL, as OpenTelemetry's semantic conventions write it. */
+    static final String REDACTED = "REDACTED";
+
+    /** A URL scheme followed by {@code ://}. */
+    private static final Pattern SCHEME = Pattern.compile("^[A-Za-z][A-Za-z0-9+.-]*://");
+
+    /** A URL inside free text: a scheme, {@code ://}, then everything up to the next blank. */
+    private static final Pattern URL_IN_TEXT = Pattern.compile("[A-Za-z][A-Za-z0-9+.-]*://\\S+");
+
+    /** A host (registered name or bracketed IP literal) with an optional port. */
+    private static final Pattern HOST_AND_PORT = Pattern.compile(
+            "(\\[[0-9A-Fa-f:.]+\\]|[A-Za-z0-9._~%!$&'()*+,;=-]*)(:[0-9]*)?");
+
+    /**
+     * A URL as a span may record it: each query value, and the user information, replaced by
+     * {@link #REDACTED}, and the fragment left out. Query values and user information can hold a
+     * credential or a caller's data, and traces often reach a wider audience than the call.
+     * Parameter names stay, so the span still shows which parameters were sent; an element
+     * without {@code =} is redacted whole, since it is a value with no name. Query elements are
+     * split on {@code &} only, so an element holding {@code ;} is redacted as one value.
+     *
+     * <p>User information is recorded as {@code REDACTED:REDACTED@}, or {@code REDACTED@} when it
+     * has no {@code :}. The host is the one after the last {@code @} of the authority. When no
+     * host follows it, as when the user information holds an unencoded {@code /}, {@code ?} or
+     * {@code #}, the host is the one after the last {@code @} of the URL that a host follows, and
+     * everything before it is redacted; when there is none, only the scheme is kept. User
+     * information holding both an unencoded {@code @} and one of those characters cannot be told
+     * apart from a path or a query, and may be partly recorded. The path is recorded as sent: a
+     * credential carried in a path segment is not redacted.
+     *
+     * @param url the URL as sent
+     * @return the URL to record
+     */
+    static String redactUrl(String url) {
+        Matcher scheme = SCHEME.matcher(url);
+        String authority = "";
+        String rest = url;
+        if (scheme.find()) {
+            int start = scheme.end();
+            int end = endOfAuthority(url, start);
+            int at = url.lastIndexOf('@', end - 1);
+            if (HOST_AND_PORT.matcher(url.substring(start, end)).matches()) {
+                at = -1;
+            } else if (at < start || !isHostAt(url, at)) {
+                at = lastHostAt(url, start);
+                if (at < 0) {
+                    return url.substring(0, start) + REDACTED;
+                }
+                end = endOfAuthority(url, at + 1);
+            }
+            authority = url.substring(0, start);
+            if (at >= start) {
+                authority += url.substring(start, at).indexOf(':') >= 0
+                        ? REDACTED + ":" + REDACTED
+                        : REDACTED;
+                authority += url.substring(at, end);
+            } else {
+                authority += url.substring(start, end);
+            }
+            rest = url.substring(end);
+        }
+        int hash = rest.indexOf('#');
+        if (hash >= 0) {
+            rest = rest.substring(0, hash);
+        }
+        int question = rest.indexOf('?');
+        if (question < 0) {
+            return authority + rest;
+        }
+        StringBuilder redacted = new StringBuilder(authority)
+                .append(rest, 0, question + 1);
+        String[] elements = rest.substring(question + 1).split("&", -1);
+        for (int i = 0; i < elements.length; i++) {
+            if (i > 0) {
+                redacted.append('&');
+            }
+            String element = elements[i];
+            int equals = element.indexOf('=');
+            if (equals >= 0) {
+                redacted.append(element, 0, equals + 1).append(REDACTED);
+            } else if (!element.isEmpty()) {
+                redacted.append(REDACTED);
+            }
+        }
+        return redacted.toString();
+    }
+
+    /** The index of the first {@code /}, {@code ?} or {@code #} from {@code from}, or the length. */
+    private static int endOfAuthority(String url, int from) {
+        for (int i = from; i < url.length(); i++) {
+            char c = url.charAt(i);
+            if (c == '/' || c == '?' || c == '#') {
+                return i;
+            }
+        }
+        return url.length();
+    }
+
+    /** Whether a host, and nothing else, follows the {@code @} at {@code at}. */
+    private static boolean isHostAt(String url, int at) {
+        return HOST_AND_PORT.matcher(url.substring(at + 1, endOfAuthority(url, at + 1))).matches();
+    }
+
+    /** The last {@code @} from {@code start} that a host follows, or -1. */
+    private static int lastHostAt(String url, int start) {
+        for (int at = url.lastIndexOf('@'); at >= start; at = url.lastIndexOf('@', at - 1)) {
+            if (isHostAt(url, at)) {
+                return at;
+            }
+        }
+        return -1;
+    }
+
+    /**
+     * Free text, such as an error message or a stack trace, with each URL in it passed through
+     * {@link #redactUrl(String)}. A URL runs from its scheme to the next blank.
+     *
+     * @param text the text to record
+     * @return the text with its URLs redacted
+     */
+    static String redactText(String text) {
+        Matcher url = URL_IN_TEXT.matcher(text);
+        StringBuilder redacted = new StringBuilder();
+        while (url.find()) {
+            url.appendReplacement(redacted, Matcher.quoteReplacement(redactUrl(url.group())));
+        }
+        url.appendTail(redacted);
+        return redacted.toString();
     }
 
     private static void setStringAttribute(SpanBuilder builder, AttributeKey<String> key,
@@ -423,16 +590,33 @@ public class TelemetryBootstrap {
     }
 
     /**
-     * Record an error on a span.
+     * Record an error on a span: an {@code exception} event and an error status. The message and
+     * the stack trace go through {@link #redactText(String)}, so a URL in them is recorded as
+     * {@code url.full} is.
      */
     public static void recordError(Span span, Throwable error) {
         if (span != null && error != null) {
-            span.recordException(error);
-            String message = error.getMessage();
-            span.setStatus(StatusCode.ERROR,
-                    nonNull(message != null ? message : error.getClass().getName()));
+            String type = error.getClass().getName();
+            String message = error.getMessage() != null ? redactText(error.getMessage()) : null;
+            StringWriter stackTrace = new StringWriter();
+            error.printStackTrace(new PrintWriter(stackTrace));
+            AttributesBuilder event = Attributes.builder()
+                    .put(nonNullStringKey(EXCEPTION_TYPE), nonNull(type))
+                    .put(nonNullStringKey(EXCEPTION_STACKTRACE),
+                            nonNull(redactText(stackTrace.toString())));
+            if (message != null) {
+                event.put(nonNullStringKey(EXCEPTION_MESSAGE), message);
+            }
+            span.addEvent("exception", nonNull(event.build()));
+            span.setStatus(StatusCode.ERROR, nonNull(message != null ? message : type));
         }
     }
+
+    static final AttributeKey<String> EXCEPTION_TYPE = AttributeKey.stringKey("exception.type");
+    static final AttributeKey<String> EXCEPTION_MESSAGE =
+            AttributeKey.stringKey("exception.message");
+    static final AttributeKey<String> EXCEPTION_STACKTRACE =
+            AttributeKey.stringKey("exception.stacktrace");
 
     /**
      * End a span safely.

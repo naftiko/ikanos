@@ -15,9 +15,18 @@ package io.ikanos.engine.exposes.mcp;
 
 import io.ikanos.Capability;
 import io.ikanos.engine.aggregates.AggregateFlow;
+import io.ikanos.engine.exposes.AccessControl;
+import io.ikanos.spec.exposes.AuthorizationSpec;
 import io.ikanos.engine.exposes.ServerAdapter;
+import io.ikanos.engine.exposes.mcp.search.ToolSearchCatalog;
+import io.ikanos.engine.exposes.mcp.search.ToolSearchProviders;
+import io.ikanos.engine.exposes.mcp.ServerCardBuilder.Template;
 import io.ikanos.spec.InputParameterSpec;
+import io.ikanos.spec.consumes.http.ApiKeyAuthenticationSpec;
+import io.ikanos.spec.consumes.http.AuthenticationSpec;
 import io.ikanos.spec.consumes.http.OAuth2AuthenticationSpec;
+import io.ikanos.engine.consumes.mcp.UpstreamTasks;
+import io.ikanos.spec.exposes.AuthorizationSpec;
 import io.ikanos.spec.exposes.mcp.McpServerResourceSpec;
 import io.ikanos.spec.exposes.mcp.McpServerSpec;
 import io.ikanos.spec.exposes.mcp.McpServerToolSpec;
@@ -25,14 +34,30 @@ import io.ikanos.spec.exposes.mcp.McpToolHintsSpec;
 import io.modelcontextprotocol.spec.McpSchema;
 import org.restlet.Context;
 import org.restlet.Restlet;
+import org.restlet.Request;
+import org.restlet.Response;
+import org.restlet.routing.Filter;
 import org.restlet.routing.Router;
 
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
+import java.util.concurrent.Callable;
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.function.BiFunction;
 import java.util.logging.Level;
+import java.util.logging.Logger;
+import java.time.Clock;
+import io.ikanos.engine.execution.Durability;
+import io.ikanos.engine.exposes.CallerClaims;
+import io.ikanos.engine.exposes.mcp.handler.ToolsCallHandler;
+import io.ikanos.spec.util.IkanosMappers;
+import io.ikanos.engine.consumes.sql.SqlWriteExposure;
+import io.ikanos.engine.execution.Elicitation;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
 
 /**
  * MCP Server Adapter implementation.
@@ -48,6 +73,14 @@ import java.util.logging.Level;
  */
 public class McpServerAdapter extends ServerAdapter {
 
+    private static final ObjectMapper JSON = IkanosMappers.json();
+
+    /**
+     * Longest wait for running tasks to reach their next action when the adapter stops. A task
+     * still in its action after it is cut short there, and resumed by the next start.
+     */
+    static final java.time.Duration DRAIN_TIMEOUT = java.time.Duration.ofSeconds(30);
+
     /**
      * Stdio handler and thread — only initialized for stdio transport. Held in
      * {@link AtomicReference} so {@code start()} and {@code stop()} can publish/observe them
@@ -59,15 +92,34 @@ public class McpServerAdapter extends ServerAdapter {
     /** OAuth 2.1 restlet, set when the HTTP transport uses {@code oauth2} authentication. */
     private final AtomicReference<McpOAuth2Restlet> oauth2Restlet = new AtomicReference<>();
 
+    /** Server card requests served at once, apart from the MCP endpoint's own limit. */
+    static final int CARD_REQUESTS_IN_PROGRESS = 8;
+
+    /** The server card (SEP-2127), set when the HTTP transport declares a card. */
+    private final AtomicReference<Template> serverCard = new AtomicReference<>();
+
     private final ToolHandler toolHandler;
     private final List<McpSchema.Tool> tools;
     private final Map<String, String> toolLabels;
+    private final Map<String, List<String>> toolTags;
+    private final ToolSearchCatalog toolSearchCatalog;
     private final ResourceHandler resourceHandler;
     private final PromptHandler promptHandler;
     private final SkillHandler skillHandler;
+    private final McpTaskService taskService;
+    private final McpRequestState requestState;
+
+    /** The warning logged when this adapter started, or {@code null}; for the tests. */
+    private final AtomicReference<String> startupWarning = new AtomicReference<>();
+
+    private static final Logger LOGGER = Logger.getLogger(McpServerAdapter.class.getName());
 
     public McpServerAdapter(Capability capability, McpServerSpec serverSpec) {
         super(capability, serverSpec);
+        this.requestState = McpRequestState.withKey(capability.getSealingKey(),
+                capability.getSpecDigest());
+        AccessControl.checkAtStartup(serverSpec, serverSpec.isStdio(),
+                AccessControl.declaredIn(serverSpec));
 
         // Create the tool handler first (transport-agnostic): it owns each tool's output
         // contract, which buildMcpTool() advertises as the MCP outputSchema.
@@ -77,6 +129,7 @@ public class McpServerAdapter extends ServerAdapter {
         // Build MCP Tool definitions from the spec
         this.tools = new ArrayList<>();
         this.toolLabels = new HashMap<>();
+        this.toolTags = new HashMap<>();
         Context.getCurrentLogger().log(Level.INFO, "Building MCP Tool definitions from the spec");
 
         for (McpServerToolSpec toolSpec : serverSpec.getTools().values()) {
@@ -87,11 +140,18 @@ public class McpServerAdapter extends ServerAdapter {
                 continue;
             }
 
+            checkReadOnlyHint(capability, serverSpec, toolSpec);
             this.tools.add(buildMcpTool(toolSpec));
-            if (toolSpec.getDisplay() != null) {
-                this.toolLabels.put(toolSpec.getName(), toolSpec.getDisplay());
+            if (toolSpec.getTitle() != null) {
+                this.toolLabels.put(toolSpec.getName(), toolSpec.getTitle());
             }
+            this.toolTags.put(toolSpec.getName(), List.copyOf(toolSpec.getTags()));
         }
+
+        // Tool search: validated here, so a bad toolSearch block fails the load. The index itself
+        // is only built on the first search, by the provider found on the classpath, if any.
+        this.toolSearchCatalog = new ToolSearchCatalog(serverSpec, tools, toolLabels, toolTags,
+                ToolSearchProviders.find());
 
         // Create the resource handler (transport-agnostic)
         this.resourceHandler = new ResourceHandler(capability, serverSpec.getResources(),
@@ -108,6 +168,21 @@ public class McpServerAdapter extends ServerAdapter {
         this.skillHandler = new SkillHandler(serverSpec.getSkills(), serverSpec.getTools().keySet(),
                 serverSpec.getResources().values().stream()
                         .map(McpServerResourceSpec::getUri).toList());
+
+        // Tasks (SEP-2663) need somewhere to keep executions: only in a durable mode.
+        Durability durability = capability.getDurability();
+        this.taskService = durability != null && durability.isDurable()
+                ? new McpTaskService(durability.runner(), Clock.systemUTC(),
+                        durability.retentionMs())
+                        .whenCancelled(id -> UpstreamTasks.cancelUnder(capability,
+                                durability.runner(), id))
+                : null;
+
+        if (serverSpec.isStdio() && serverSpec.getCard() != null) {
+            throw new IllegalArgumentException("The mcp adapter '" + serverSpec.getNamespace()
+                    + "' declares 'card' with transport stdio; server cards are served over"
+                    + " HTTP only. Remove 'card'.");
+        }
 
         if (serverSpec.isStdio()) {
             initStdioTransport();
@@ -127,22 +202,129 @@ public class McpServerAdapter extends ServerAdapter {
 
         Router router = new Router(context);
         router.attachDefault(McpServerResource.class);
+        Restlet endpoint = limitRequestsInProgress(router);
 
-        Restlet chain = buildServerChain(limitRequestsInProgress(router));
+        // Server card (SEP-2127): public by default, so it is routed ahead of the trusted peer
+        // check and the authentication chain. With card.authenticated, only its CORS preflight
+        // is: GET goes through the authentication chain when the adapter declares one, else
+        // through the trusted peer check in forwarded mode, so it is restricted like the rest.
+        ServerCardRestlet cardRestlet = buildServerCardRestlet(context, serverSpec,
+                dispatcher.getIdentityResolver());
+        boolean cardRestricted = cardRestlet != null
+                && ServerCardBuilder.isRestricted(serverSpec);
+        Restlet limitedCard = cardRestlet != null
+                ? limitSideRequestsInProgress(CARD_REQUESTS_IN_PROGRESS, "server-card",
+                        cardRestlet) : null;
+        if (cardRestricted && serverSpec.getAuthentication() != null) {
+            // Behind authentication, the card also takes the adapter's authorization, as every
+            // MCP request does in McpServerResource, so a token the endpoint refuses gets a 403
+            endpoint = new ServerCardRoute(context, serverSpec.getPath(),
+                    authorizeCard(context, serverSpec, limitedCard), false, endpoint);
+        }
+
+        Restlet chain = buildServerChain(endpoint);
         AgentIdentityResolver identityResolver = dispatcher.getIdentityResolver();
+        if (cardRestricted && serverSpec.getAuthentication() == null) {
+            // Forwarded mode without authentication: the trusted peer check is the boundary.
+            chain = new ServerCardRoute(context, serverSpec.getPath(), limitedCard, false, chain);
+        }
         if (identityResolver.isForwarded()) {
             // The gateway is the authentication boundary: refuse other peers before anything else.
             chain = new TrustedPeerFilter(context, identityResolver, chain);
+        }
+        if (limitedCard != null) {
+            chain = new ServerCardRoute(context, serverSpec.getPath(), limitedCard,
+                    cardRestricted, chain);
         }
 
         String address = serverSpec.getAddress() != null ? serverSpec.getAddress() : "localhost";
         initServer(address, serverSpec.getPort(), chain);
     }
 
+    /** The misbound-resource warning this adapter logged at startup, or {@code null}. */
+    String startupWarning() {
+        return startupWarning.get();
+    }
+
+    /**
+     * Wraps an authenticated card in the adapter-level {@code authorization} check, with the
+     * same insufficient_scope challenge the MCP endpoint answers (the OAuth2 restlet in front
+     * turns the denial into it).
+     */
+    static Restlet authorizeCard(Context context, McpServerSpec serverSpec, Restlet card) {
+        AuthorizationSpec requirement = AccessControl.effective(serverSpec, null);
+        if (requirement == null) {
+            return card;
+        }
+        Set<String> stillRequired =
+                AccessControl.requiredScopes(AccessControl.declaredIn(serverSpec));
+        return new Filter(context, card) {
+            @Override
+            protected int beforeHandle(Request request, Response response) {
+                return AccessControl.enforce(requirement, stillRequired, request, response)
+                        ? CONTINUE : STOP;
+            }
+        };
+    }
+
+    /**
+     * Build the server card when the spec declares one, else {@code null}. A card that cannot
+     * be built fails the load. Its URL takes the forwarded headers of a peer that
+     * {@code trust: forwarded} trusts only.
+     */
+    private ServerCardRestlet buildServerCardRestlet(Context context, McpServerSpec serverSpec,
+            AgentIdentityResolver identityResolver) {
+        if (serverSpec.getCard() == null) {
+            return null;
+        }
+        Template card = ServerCardBuilder.build(serverSpec,
+                getCapability().getSpec().getInfo(), ProtocolDispatcher.SUPPORTED_PROTOCOL_VERSIONS,
+                getCapability().getBindings());
+        this.serverCard.set(card);
+        boolean authenticated = ServerCardBuilder.isRestricted(serverSpec);
+        return new ServerCardRestlet(context, card, authenticated,
+                credentialsHeader(serverSpec.getAuthentication()),
+                request -> trustsForwardedHeaders(identityResolver, request));
+    }
+
+    /**
+     * Whether {@code request} comes from a peer whose forwarded headers are trusted: only in
+     * {@code forwarded} mode, from a peer inside {@code trustedNetworks}.
+     */
+    static boolean trustsForwardedHeaders(AgentIdentityResolver identityResolver,
+            Request request) {
+        return identityResolver.isForwarded() && identityResolver.isTrustedPeer(
+                request.getClientInfo() != null ? request.getClientInfo().getAddress() : null);
+    }
+
+    /**
+     * The request header a client authenticates with, which a browser must be allowed to send in
+     * an authenticated card's CORS preflight, or {@code null} when credentials go in the query.
+     */
+    static String credentialsHeader(AuthenticationSpec authentication) {
+        if (authentication == null || authentication.getType() == null) {
+            return null;
+        }
+        if (authentication instanceof ApiKeyAuthenticationSpec apiKey) {
+            return apiKey.isQueryPlacement() ? null : apiKey.getKey();
+        }
+        return "Authorization";
+    }
+
+    /** The server card, or {@code null} when the adapter publishes none. */
+    public Template getServerCard() {
+        return serverCard.get();
+    }
+
     @Override
     protected Restlet createOAuth2Restlet(OAuth2AuthenticationSpec oauth2, Restlet next) {
         McpOAuth2Restlet restlet = new McpOAuth2Restlet(oauth2, next);
         this.oauth2Restlet.set(restlet);
+        String warning = McpResourceIdentifier.warning(getMcpServerSpec());
+        this.startupWarning.set(warning);
+        if (warning != null) {
+            LOGGER.log(Level.WARNING, warning);
+        }
         return restlet;
     }
 
@@ -160,6 +342,8 @@ public class McpServerAdapter extends ServerAdapter {
      * Initialize the stdio transport (stdin/stdout JSON-RPC).
      */
     private void initStdioTransport() {
+        // stdio has no authentication chain: refuse awsSigV4 here, as buildServerChain does
+        refuseAwsSigV4();
         ProtocolDispatcher dispatcher = new ProtocolDispatcher(this);
         this.stdioHandler.set(new StdioJsonRpcHandler(dispatcher));
     }
@@ -169,12 +353,8 @@ public class McpServerAdapter extends ServerAdapter {
      * tool's inputSchema.
      */
     private McpSchema.Tool buildMcpTool(McpServerToolSpec toolSpec) {
-        // Resolve inputParameters: prefer tool-level, fall back to aggregate flow
-        List<InputParameterSpec> inputParams = toolSpec.getInputParameters();
-        if ((inputParams == null || inputParams.isEmpty()) && toolSpec.getRef() != null) {
-            AggregateFlow fn = getCapability().lookupFlow(toolSpec.getRef());
-            inputParams = fn.getInputParameters();
-        }
+        // The same input parameters as tools/call: tool-level, else the aggregate flow's
+        List<InputParameterSpec> inputParams = toolHandler.getInputParameters(toolSpec.getName());
 
         Map<String, Object> inputSchema = McpToolInputSchema.forParameters(inputParams);
 
@@ -192,22 +372,177 @@ public class McpServerAdapter extends ServerAdapter {
     }
 
     /**
-     * Build MCP ToolAnnotations from the tool spec's hints and label. Returns null if neither hints
-     * nor label are present.
+     * Build MCP ToolAnnotations from the tool's resolved hints and label. Each hint comes from the
+     * tool (already merged over its flow's semantics for a {@code ref}), else from the server's
+     * default {@code hints}. Returns null if neither hints nor label are present.
      */
     McpSchema.ToolAnnotations buildToolAnnotations(McpServerToolSpec toolSpec) {
-        McpToolHintsSpec hints = toolSpec.getHints();
-        String display = toolSpec.getDisplay();
+        McpToolHintsSpec hints = getMcpServerSpec().resolveToolHints(toolSpec);
+        String title = toolSpec.getTitle();
 
-        if (hints == null && display == null) {
+        if (hints == null && title == null) {
             return null;
         }
 
-        return new McpSchema.ToolAnnotations(display,
+        return new McpSchema.ToolAnnotations(title,
                 hints != null ? hints.getReadOnly() : null,
                 hints != null ? hints.getDestructive() : null,
                 hints != null ? hints.getIdempotent() : null,
                 hints != null ? hints.getOpenWorld() : null, null);
+    }
+
+    /** The task service, or {@code null} when the capability runs under {@code none}. */
+    public McpTaskService getTaskService() {
+        return taskService;
+    }
+
+    /**
+     * Starts again the unfinished tasks of this adapter's tools that the durable store kept, such
+     * as those of the {@code local} mode after a restart. A task belongs to this adapter when its
+     * entry names the adapter's namespace; one whose tool no longer exists fails when called. On
+     * a store several replicas share, a task another replica runs is left to it.
+     *
+     * @return the number of tasks started again
+     */
+    public int resumeTasks() {
+        if (taskService == null) {
+            return 0;
+        }
+        return taskService.resume(taskWork());
+    }
+
+    /**
+     * The tool call of a task of this adapter, from the task's entry and recorded arguments, or
+     * {@code null} for an entry of another adapter: what a resumed or answered task runs.
+     */
+    public BiFunction<String, JsonNode, Callable<JsonNode>> taskWork() {
+        String prefix = "mcp:" + getMcpServerSpec().getNamespace() + "/";
+        return (entry, arguments) -> {
+            if (!entry.startsWith(prefix)) {
+                return null;
+            }
+            String toolName = entry.substring(prefix.length());
+            @SuppressWarnings("unchecked")
+            Map<String, Object> callArguments = arguments == null || !arguments.isObject()
+                    ? new HashMap<>() : JSON.convertValue(arguments, Map.class);
+            // The caller's claims are not recorded with the task (#998). A tasks/update answer
+            // runs it with the claims of the request that answered, validated by the transport;
+            // a task resumed at startup has none, so a template that reads {{auth.claims...}}
+            // fails as a missing claim rather than run without them, until #1115 restores them.
+            Map<String, Object> caller = CallerClaims.current();
+            return () -> CallerClaims.runAs(caller,
+                    () -> ToolsCallHandler.callTool(this, toolName, callArguments));
+        };
+    }
+
+    /**
+     * Refuse a tool advertised to clients as read-only, by its own {@code hints}, its flow's
+     * semantics or the exposes block's default {@code hints}, that reaches a SQL procedure
+     * declared {@code readOnly: false}: a client would call it without asking, and it writes.
+     */
+    static void checkReadOnlyHint(Capability capability, McpServerSpec serverSpec,
+            McpServerToolSpec toolSpec) {
+        McpToolHintsSpec hints = serverSpec.resolveToolHints(toolSpec);
+        if (hints == null || !Boolean.TRUE.equals(hints.getReadOnly())) {
+            return;
+        }
+        String write = SqlWriteExposure.writeReached(capability, toolSpec.getRef(),
+                toolSpec.getCall(), toolSpec.getSteps());
+        if (write != null) {
+            throw new IllegalArgumentException("MCP tool '" + toolSpec.getName()
+                    + "' of namespace '" + serverSpec.getNamespace() + "' resolves"
+                    + " hints.readOnly: true, declared or inherited from the exposes block, but"
+                    + " reaches the SQL write procedure '" + write + "'; declare"
+                    + " hints.readOnly: false on the tool");
+        }
+    }
+
+    /**
+     * Whether the tool's flow may ask its caller for input: it has an {@code elicit} step, or
+     * calls a flow that may, at any depth.
+     */
+    public boolean mayElicit(String toolName) {
+        return !elicitationModes(toolName).isEmpty();
+    }
+
+    /**
+     * The elicitation modes the tool's flow may ask its caller in, {@code form} and {@code url};
+     * empty when it cannot ask.
+     */
+    public java.util.Set<String> elicitationModes(String toolName) {
+        McpServerToolSpec toolSpec = getMcpServerSpec().getTools().get(toolName);
+        return toolSpec == null ? java.util.Set.of()
+                : Elicitation.modes(getCapability(), toolSpec.getRef(), toolSpec.getCall(),
+                        toolSpec.getSteps());
+    }
+
+    /**
+     * Whether the resource that serves {@code uri} may ask its caller for input: the first one
+     * whose URI, or URI template, matches it, as {@code resources/read} picks it: a static
+     * resource also serves the files under its URI ({@link ResourceHandler#matchesStatic}).
+     */
+    public boolean resourceMayElicit(String uri) {
+        return !resourceElicitationModes(uri).isEmpty();
+    }
+
+    /**
+     * The elicitation modes the resource that serves {@code uri} may ask its caller in, picked
+     * as {@link #resourceMayElicit} picks it; empty when it cannot ask.
+     */
+    public java.util.Set<String> resourceElicitationModes(String uri) {
+        for (McpServerResourceSpec resource : getMcpServerSpec().getResources().values()) {
+            if (resource.isStatic()) {
+                if (ResourceHandler.matchesStatic(resource.getUri(), uri)) {
+                    return java.util.Set.of();
+                }
+            } else if (ResourceHandler.matchTemplate(resource.getUri(), uri) != null) {
+                return Elicitation.modes(getCapability(), null, resource.getCall(),
+                        resource.getSteps());
+            }
+        }
+        return java.util.Set.of();
+    }
+
+    /**
+     * Whether the tool's flow declares {@code semantics.interaction.mode: task}. Only a tool that
+     * references a flow with {@code ref:} can: inline steps carry no flow contract.
+     */
+    public boolean isTaskTool(String toolName) {
+        McpServerToolSpec toolSpec = getMcpServerSpec().getTools().get(toolName);
+        if (toolSpec == null || toolSpec.getRef() == null) {
+            return false;
+        }
+        AggregateFlow flow = getCapability().lookupFlow(toolSpec.getRef());
+        return flow != null && flow.getSemantics() != null
+                && flow.getSemantics().getInteraction() != null
+                && flow.getSemantics().getInteraction().isTask();
+    }
+
+    /** Seals and opens the {@code requestState} of multi round-trip requests. */
+    public McpRequestState getRequestState() {
+        return requestState;
+    }
+
+    /**
+     * The {@code semantics.interaction.expectedDurationMs} of the tool's flow, or {@code null}
+     * when it declares none.
+     */
+    public Long expectedDurationMs(String toolName) {
+        McpServerToolSpec toolSpec = getMcpServerSpec().getTools().get(toolName);
+        if (toolSpec == null || toolSpec.getRef() == null) {
+            return null;
+        }
+        AggregateFlow flow = getCapability().lookupFlow(toolSpec.getRef());
+        return flow != null && flow.getSemantics() != null
+                && flow.getSemantics().getInteraction() != null
+                        ? flow.getSemantics().getInteraction().getExpectedDurationMs()
+                        : null;
+    }
+
+    /** Whether tasks can be served: a durable mode and at least one task tool. */
+    public boolean servesTasks() {
+        return taskService != null
+                && getMcpServerSpec().getTools().keySet().stream().anyMatch(this::isTaskTool);
     }
 
     public McpServerSpec getMcpServerSpec() {
@@ -216,6 +551,22 @@ public class McpServerAdapter extends ServerAdapter {
 
     public ToolHandler getToolHandler() {
         return toolHandler;
+    }
+
+    /**
+     * The requirement a direct {@link ToolHandler#handleToolCall} of a tool must meet, for an
+     * application that embeds the engine and checks it itself with
+     * {@link AccessControl#check(AuthorizationSpec, Map)} (#1126): the tool's {@code authorization},
+     * else the adapter's, as {@code tools/call} over HTTP. The tool is found by the name
+     * {@code handleToolCall} receives, which is not always its key in {@code tools}: a tool with a
+     * {@code ref} and no {@code name} takes its flow's name. An unknown tool gets the adapter's
+     * requirement. {@link ProtocolDispatcher} finds a {@code tools/call}'s requirement through
+     * this method too, so the HTTP check and the embedded check always pick the same tool.
+     *
+     * @return the requirement, or {@code null} when nothing is required
+     */
+    public AuthorizationSpec requirementFor(String toolName) {
+        return AccessControl.effective(getMcpServerSpec(), toolHandler.toolSpec(toolName));
     }
 
     public ResourceHandler getResourceHandler() {
@@ -234,12 +585,37 @@ public class McpServerAdapter extends ServerAdapter {
         return tools;
     }
 
+    /**
+     * The declared tags of each tool, by tool name. A tool without tags maps to an empty list.
+     *
+     * @return the tags by tool name
+     */
+    public Map<String, List<String>> getToolTags() {
+        return toolTags;
+    }
+
+    /** @return this endpoint's tool search: its modes, meta-tools, pinned tools and index */
+    public ToolSearchCatalog getToolSearchCatalog() {
+        return toolSearchCatalog;
+    }
+
     public Map<String, String> getToolLabels() {
         return toolLabels;
     }
 
     @Override
     public void start() throws Exception {
+        // Unfinished tasks kept by a durable store run again before new calls are served.
+        int resumed = resumeTasks();
+        if (resumed > 0) {
+            Context.getCurrentLogger().log(Level.INFO, "Resumed " + resumed + " MCP task(s)"
+                    + " (namespace: " + getMcpServerSpec().getNamespace() + ")");
+        }
+        // On a store several replicas share, the tasks of a replica that stopped are taken over
+        // once their lease expires.
+        if (taskService != null) {
+            taskService.takeOverPeriodically(taskWork());
+        }
         if (getMcpServerSpec().isStdio()) {
             Thread thread = new Thread(stdioHandler.get(), "mcp-stdio");
             thread.setDaemon(true);
@@ -263,6 +639,16 @@ public class McpServerAdapter extends ServerAdapter {
 
     @Override
     public void stop() throws Exception {
+        // First, while the upstream clients and the store are still open: running tasks finish
+        // their action in flight and stop, unfinished, for the next process to resume.
+        if (taskService != null) {
+            int cutShort = taskService.drain(DRAIN_TIMEOUT);
+            if (cutShort > 0) {
+                Context.getCurrentLogger().log(Level.WARNING, cutShort + " MCP task(s) still "
+                        + "running after " + DRAIN_TIMEOUT.toSeconds() + " s; the next start "
+                        + "resumes them (namespace: " + getMcpServerSpec().getNamespace() + ")");
+            }
+        }
         if (getMcpServerSpec().isStdio()) {
             StdioJsonRpcHandler handler = stdioHandler.get();
             if (handler != null) {

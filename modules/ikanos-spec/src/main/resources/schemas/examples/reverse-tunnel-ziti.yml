@@ -8,21 +8,20 @@
 # At Phase 1 the engine does NOT yet wire the tunnel — this YAML validates
 # against the schema and the Polychro rules only. End-to-end execution lands
 # in Phases 2+ (embedded Ziti integration).
-ikanos: "1.0.0-beta9"
+ikanos: "1.0.0-beta11"
 
 info:
-  display: "CRM reverse-tunnel example"
+  title: "CRM reverse-tunnel example"
   description: "Reach an internal CRM API over an OpenZiti reverse tunnel."
 
-binds:
-  - namespace: "secrets"
-    description: "Credentials for the private CRM and the Ziti identity bundle."
-    location: "file:///./shared/secrets.yaml"
-    keys:
-      ZITI_IDENTITY: "ziti-identity-path"
-      CRM_TOKEN: "crm-bearer-token"
-
 capability:
+  binds:
+    - namespace: "secrets"
+      description: "Credentials for the private CRM and the Ziti identity bundle."
+      location: "file:///./shared/secrets.yaml"
+      keys:
+        ZITI_IDENTITY: "ziti-identity-path"
+        CRM_TOKEN: "crm-bearer-token"
   consumes:
     - type: "http"
       namespace: "crm"
