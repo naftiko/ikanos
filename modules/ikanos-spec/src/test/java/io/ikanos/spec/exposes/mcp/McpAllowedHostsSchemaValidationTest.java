@@ -56,7 +56,7 @@ class McpAllowedHostsSchemaValidationTest {
     void schemaShouldAcceptBothListsOnTheHttpTransport() throws Exception {
         assertValid(capability("    port: 3001", """
                     allowedHosts: ["mcp.example.org", "*.tenants.example.org", "localhost:3001",
-                      "127.0.0.1", "[::1]:3001", "*"]
+                      "127.0.0.1", "[::1]:3001", "mcp.example.org:65535", "localhost:0", "*"]
                     allowedOrigins: ["https://claude.ai", "http://localhost:6274",
                       "http://[::1]:3001", "*"]
                 """));
@@ -64,14 +64,14 @@ class McpAllowedHostsSchemaValidationTest {
 
     @ParameterizedTest
     @ValueSource(strings = {"https://mcp.example.org", "mcp.example.org/mcp", "mcp.example.org:",
-        "::1", ""})
+        "::1", "", "mcp.example.org:70000", "mcp.example.org:65536", "[::1]:99999"})
     void schemaShouldRejectAMalformedAllowedHostsEntry(String entry) throws Exception {
         assertInvalid(capability("    port: 3001", "    allowedHosts: [\"" + entry + "\"]\n"));
     }
 
     @ParameterizedTest
     @ValueSource(strings = {"claude.ai", "https://claude.ai/", "https://claude.ai/path",
-        "https://*.example.org", "null", ""})
+        "https://*.example.org", "null", "", "https://claude.ai:70000", "http://[::1]:65536"})
     void schemaShouldRejectAMalformedAllowedOriginsEntry(String entry) throws Exception {
         assertInvalid(capability("    port: 3001", "    allowedOrigins: [\"" + entry + "\"]\n"));
     }
