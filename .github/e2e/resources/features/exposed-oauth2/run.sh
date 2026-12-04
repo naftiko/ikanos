@@ -76,6 +76,17 @@ run_auth_test "oauth2-valid-token-200"     "list-ships" "$OAUTH2_PORT" "{}" "$VA
 run_auth_test "oauth2-refreshed-token-200" "list-ships" "$OAUTH2_PORT" "{}" "$REFRESHED_TOKEN"           200
 run_auth_test "oauth2-invalid-token-401"   "list-ships" "$OAUTH2_PORT" "{}" "this-is-not-a-valid-token"  401
 
+# ── MCP prompt with a snake_case name (#1305) ─────────────────────────────────
+run_mcp_request_test "oauth2-prompts-list-snake-case" "prompts/list" "" "$OAUTH2_PORT" '{}' \
+  "$VALID_TOKEN" \
+  'any(.prompts[]; .name == "ship_brief")'
+
+run_mcp_request_test "oauth2-prompts-get-snake-case" "prompts/get" "ship_brief" "$OAUTH2_PORT" \
+  '{"name":"ship_brief","arguments":{"imo":"IMO-9321483"}}' "$VALID_TOKEN" \
+  '.messages | length == 1' \
+  '.messages[0].role == "user"' \
+  '.messages[0].content.text == "Brief me on the ship IMO-9321483: status, flag and next port call."'
+
 # ── Bearer surface (port 3002) — static token validation ─────────────────────
 run_auth_test "bearer-valid-token-200"   "list-ships" "$BEARER_PORT" "{}" "$STATIC_TOKEN"             200
 run_auth_test "bearer-invalid-token-401" "list-ships" "$BEARER_PORT" "{}" "this-is-not-a-valid-token"  401

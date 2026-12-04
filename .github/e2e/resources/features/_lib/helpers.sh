@@ -242,6 +242,53 @@ run_mcp_test() {
   fi
 }
 
+# run_mcp_request_test NAME METHOD MCP_NAME PORT PARAMS TOKEN [JQ_VALIDATIONS...]
+# Sends any MCP request (prompts/list, prompts/get...) and runs jq validations on its
+# result. PARAMS is the params object without _meta. Pass "" for MCP_NAME on a method
+# that names nothing (no Mcp-Name header is sent then).
+run_mcp_request_test() {
+  local NAME="$1" METHOD="$2" MCP_NAME="$3" PORT="$4" PARAMS="$5" TOKEN="$6"
+  shift 6
+  local VALIDATIONS=("$@")
+
+  echo ""
+  echo "  Test: $NAME  (type: mcp, method: $METHOD, port: $PORT)"
+
+  local NAME_HEADER=()
+  if [ -n "$MCP_NAME" ]; then
+    NAME_HEADER=(-H "Mcp-Name: $MCP_NAME")
+  fi
+  local BODY RESPONSE RESULT
+  BODY=$(jq -cn --arg method "$METHOD" --arg version "$MCP_VERSION" --argjson params "$PARAMS" \
+    '{jsonrpc: "2.0", id: 1, method: $method,
+      params: ($params + {_meta: {"io.modelcontextprotocol/protocolVersion": $version}})}')
+  # See run_mcp_test for why `|| true` is required here.
+  RESPONSE=$(curl -s "http://localhost:$PORT" \
+    -H "Content-Type: application/json" \
+    -H "Authorization: Bearer $TOKEN" \
+    -H "MCP-Protocol-Version: $MCP_VERSION" \
+    -H "Mcp-Method: $METHOD" \
+    "${NAME_HEADER[@]}" \
+    -d "$BODY" || true)
+
+  if ! RESULT=$(echo "$RESPONSE" | jq -e '.result' 2>/dev/null); then
+    echo "  FAIL ✗ — no result. Raw: $RESPONSE"
+    FAILED=$((FAILED + 1)); return
+  fi
+
+  local RULE
+  for RULE in "${VALIDATIONS[@]}"; do
+    if ! echo "$RESULT" | jq -e "$RULE" > /dev/null 2>&1; then
+      echo "  FAIL ✗ — validation failed: $RULE"
+      echo "    Result: $(echo "$RESULT" | jq -c .)"
+      FAILED=$((FAILED + 1)); return
+    fi
+  done
+
+  echo "  PASS ✓ — $NAME"
+  PASSED=$((PASSED + 1))
+}
+
 # run_auth_test NAME TOOL PORT ARGS TOKEN EXPECTED_HTTP_STATUS
 # Sends a raw MCP request and asserts on HTTP status code only.
 run_auth_test() {
