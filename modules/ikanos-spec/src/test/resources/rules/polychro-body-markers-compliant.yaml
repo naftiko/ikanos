@@ -69,7 +69,7 @@ capability:
         plan-voyage-steps:
           description: "Plans a voyage after looking the ship up."
           steps:
-            plan: { type: call, call: registry.create-voyage }
+            - { name: plan, type: call, what: registry.create-voyage }
           inputParameters:
             imo: { type: string, description: "IMO number of the ship." }
       definitions:

@@ -36,7 +36,7 @@ capability:
         confirm:
           description: "Asks for a confirmation."
           steps:
-            ask:
+            - name: ask
               type: "elicit"
               message: "Confirm the import?"
               fields:
@@ -63,12 +63,12 @@ capability:
               accept: ["text/plain"]
               description: "The note to import."
           steps:
-            approve:
+            - name: approve
               type: "call"
-              call: "approvals.approve"
-            import:
+              what: "approvals.approve"
+            - name: import
               type: "call"
-              call: "records.import"
+              what: "records.import"
         import-safe:
           description: "Imports a note and is safe to run twice."
           semantics:

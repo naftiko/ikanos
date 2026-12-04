@@ -547,7 +547,7 @@ function reached(unit, flows) {
   return namespaces;
 }
 
-/** The operations or flows a unit's `call` and its steps' calls name. */
+/** The operations or flows a unit's `call` and its `call` steps' `what` name. */
 function callTargets(unit) {
   const targets = [];
   if (!isObject(unit)) {
@@ -558,8 +558,8 @@ function callTargets(unit) {
     targets.push(call.operation);
   }
   for (const [, step] of entriesOf(unit.steps)) {
-    if (isObject(step) && typeof step.call === "string") {
-      targets.push(step.call);
+    if (isObject(step) && step.type === "call" && typeof step.what === "string") {
+      targets.push(step.what);
     }
   }
   return targets;

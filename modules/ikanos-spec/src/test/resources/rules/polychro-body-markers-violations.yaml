@@ -131,4 +131,4 @@ capability:
           description: "The crew, through a flow."
           cacheScope: public
           steps:
-            list: { type: call, call: crew-flows.roster }
+            - { name: list, type: call, what: crew-flows.roster }
