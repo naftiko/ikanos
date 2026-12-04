@@ -1,0 +1,297 @@
+# "Everything" fixture for the official MCP conformance suite, served by the
+# mcp-conformance workflow, which runs tier-check and checks the expected-failures baseline.
+# Run from the repository root: file locations are relative to the working directory.
+#
+# Names follow the suite's reference server (test_simple_text, test://static-text...),
+# so each scenario finds what it calls. What Ikanos cannot express is listed, with the
+# reason, in .github/conformance/mcp-expected-failures.yml.
+#
+# The MCP adapter needs content without a real upstream, so the capability calls its
+# own REST adapter (the "mock-upstream" namespace) through the "loopback" consumes, and
+# that adapter answers with mock outputs.
+ikanos: "1.0.0-beta11"
+info:
+  display: "MCP conformance everything"
+  description: "Fixture exposing every MCP feature Ikanos supports, for the MCP conformance suite"
+capability:
+  consumes:
+    - type: "http"
+      namespace: "loopback"
+      description: "The REST adapter of this capability, which answers with mock outputs."
+      baseUri: "http://localhost:3101"
+      resources:
+        static-text:
+          path: "/static-text"
+          operations:
+            get-static-text:
+              method: "GET"
+        template-data:
+          path: "/template/{{id}}/data"
+          operations:
+            get-template-data:
+              method: "GET"
+        missing:
+          path: "/missing"
+          operations:
+            get-missing:
+              method: "GET"
+
+  aggregates:
+    - namespace: "conformance"
+      display: "Conformance flows"
+      flows:
+        confirm-in-task:
+          description: "Asks for a confirmation, then answers. Becomes a task for a client that declares the tasks extension."
+          semantics:
+            safe: true
+            interaction:
+              mode: "task"
+          steps:
+            confirm:
+              type: "elicit"
+              message: "Please confirm"
+              fields:
+                ok:
+                  type: "boolean"
+          mappings:
+            - target: "confirmed"
+              value: "$.confirm.ok"
+          outputParameters:
+            confirmed:
+              type: "boolean"
+        compute-in-task:
+          description: "Answers at once. Becomes a task for a client that declares the tasks extension."
+          semantics:
+            safe: true
+            interaction:
+              mode: "task"
+          inputParameters:
+            seconds:
+              type: "number"
+              description: "Seconds the computation should take (Ikanos has no sleep step: it answers at once)"
+            label:
+              type: "string"
+              description: "Label echoed in the result"
+          outputParameters:
+            result:
+              type: "string"
+              value: "Computed {{label}} ({{seconds}}s requested)"
+        fail-in-task:
+          description: "Always fails: its upstream answers 404. Becomes a task for a client that declares the tasks extension."
+          semantics:
+            safe: true
+            interaction:
+              mode: "task"
+          call: "loopback.get-missing"
+
+  exposes:
+    - type: "mcp"
+      address: "localhost"
+      port: 3100
+      namespace: "everything"
+      description: "MCP conformance fixture: tools, resources, resource templates, prompts, elicitation and tasks."
+      hints:
+        readOnly: true
+      tools:
+        test_simple_text:
+          description: "Returns simple text."
+          outputParameters:
+            text:
+              type: "string"
+              value: "This is a simple text response for testing."
+        test_error_handling:
+          description: "Always fails: its upstream answers 404."
+          call: "loopback.get-missing"
+        test_input_required_result_elicitation:
+          description: "Asks for the caller's name, then greets them."
+          steps:
+            user-name:
+              type: "elicit"
+              message: "What is your name?"
+              fields:
+                name:
+                  type: "string"
+          mappings:
+            - target: "greeting"
+              value: "$.user-name.name"
+          outputParameters:
+            greeting:
+              type: "string"
+        test_input_required_result_request_state:
+          description: "Asks for a confirmation, carrying sealed request state between rounds."
+          steps:
+            confirm:
+              type: "elicit"
+              message: "Please confirm"
+              fields:
+                ok:
+                  type: "boolean"
+          mappings:
+            - target: "confirmed"
+              value: "$.confirm.ok"
+          outputParameters:
+            confirmed:
+              type: "boolean"
+        test_input_required_result_multi_round:
+          description: "Asks two questions, one round each."
+          steps:
+            step1:
+              type: "elicit"
+              message: "Step 1: What is your name?"
+              fields:
+                name:
+                  type: "string"
+            step2:
+              type: "elicit"
+              message: "Step 2: What is your favorite color?"
+              fields:
+                color:
+                  type: "string"
+          mappings:
+            - target: "name"
+              value: "$.step1.name"
+            - target: "color"
+              value: "$.step2.color"
+          outputParameters:
+            name:
+              type: "string"
+            color:
+              type: "string"
+        test_input_required_result_tampered_state:
+          description: "Asks for a confirmation; a tampered request state is rejected."
+          steps:
+            confirm:
+              type: "elicit"
+              message: "Please confirm"
+              fields:
+                ok:
+                  type: "boolean"
+          mappings:
+            - target: "confirmed"
+              value: "$.confirm.ok"
+          outputParameters:
+            confirmed:
+              type: "boolean"
+        test_input_required_result_capabilities:
+          description: "Asks for a confirmation only when the client declares elicitation."
+          steps:
+            confirm:
+              type: "elicit"
+              message: "Please confirm"
+              fields:
+                ok:
+                  type: "boolean"
+          mappings:
+            - target: "confirmed"
+              value: "$.confirm.ok"
+          outputParameters:
+            confirmed:
+              type: "boolean"
+        # Tasks (SEP-2663): the tools the suite's tasks scenarios call
+        greet:
+          description: "Greets someone, always synchronously."
+          inputParameters:
+            name:
+              type: "string"
+              description: "Name to greet"
+              required: true
+          outputParameters:
+            greeting:
+              type: "string"
+              value: "Hello, {{name}}!"
+        confirm_delete:
+          description: "Asks for a confirmation, as a task when the client declares the tasks extension."
+          ref: "conformance.confirm-in-task"
+        slow_compute:
+          description: "Computes a result, as a task when the client declares the tasks extension."
+          ref: "conformance.compute-in-task"
+        failing_job:
+          description: "Always fails, as a task when the client declares the tasks extension."
+          ref: "conformance.fail-in-task"
+      resources:
+        static-text:
+          display: "Static text"
+          description: "A text resource."
+          uri: "test://static-text"
+          mimeType: "text/plain"
+          call: "loopback.get-static-text"
+        template-data:
+          display: "Template data"
+          description: "A resource template: the id is read from the URI."
+          uri: "test://template/{id}/data"
+          mimeType: "application/json"
+          call: "loopback.get-template-data"
+          with:
+            id: "{{id}}"
+        files:
+          display: "Files"
+          description: "Static files served from a directory, text and binary."
+          uri: "test://files"
+          location: "file:///./modules/ikanos-engine/src/test/resources/conformance/everything/files"
+      prompts:
+        test-simple-prompt:
+          display: "Simple prompt"
+          description: "A prompt without arguments."
+          template:
+            - role: "user"
+              content: "This is a simple prompt for testing."
+        test-prompt-with-arguments:
+          display: "Prompt with arguments"
+          description: "A prompt with two required arguments."
+          arguments:
+            arg1:
+              description: "First test argument"
+            arg2:
+              description: "Second test argument"
+          template:
+            - role: "user"
+              content: "Prompt with arguments: arg1='{{arg1}}', arg2='{{arg2}}'"
+        test-file-prompt:
+          display: "File prompt"
+          description: "A prompt read from a file, with an optional argument."
+          arguments:
+            topic:
+              description: "Topic to write about"
+              required: false
+          location: "file:///./modules/ikanos-engine/src/test/resources/conformance/everything/prompts/file-prompt.md"
+
+    - type: "rest"
+      address: "localhost"
+      port: 3101
+      namespace: "mock-upstream"
+      resources:
+        static-text:
+          path: "/static-text"
+          description: "Content of test://static-text."
+          operations:
+            get-static-text:
+              method: "GET"
+              outputParameters:
+                text:
+                  type: "string"
+                  value: "This is the content of the static text resource."
+        template-data:
+          path: "/template/{{id}}/data"
+          description: "Content of test://template/{id}/data."
+          operations:
+            get-template-data:
+              method: "GET"
+              inputParameters:
+                id:
+                  in: "path"
+                  type: "string"
+                  description: "Resource id"
+              outputParameters:
+                id:
+                  type: "string"
+                  value: "{{id}}"
+                text:
+                  type: "string"
+                  value: "Resource data for ID: {{id}}"
+
+    - type: "control"
+      address: "localhost"
+      port: 3102
+      durability:
+        mode: "memory"
+        retention: "PT1H"
