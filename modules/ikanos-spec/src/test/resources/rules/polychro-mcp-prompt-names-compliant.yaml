@@ -1,0 +1,55 @@
+# Polychro fixture — MCP-valid prompt names (issue #1305) MUST NOT FAIL linting:
+#   prompts keep the snake_case, camelCase or dotted names of the MCP server they
+#   re-implement, and a kebab-case prompt sits next to them.
+ikanos: "1.0.0-beta11"
+info:
+  title: "MCP prompt names — compliant"
+  description: "Fixture with MCP prompts named in snake_case, camelCase and with dots."
+capability:
+  consumes:
+    - type: http
+      namespace: registry
+      description: "Hugging Face Hub API."
+      baseUri: https://huggingface.example.test
+      resources:
+        repos:
+          path: /api/models
+          operations:
+            list-repos:
+              method: GET
+  exposes:
+    - type: mcp
+      namespace: huggingface
+      port: 3001
+      tools:
+        hub_repo_search:
+          description: Search Hugging Face models, datasets and Spaces.
+          call: registry.list-repos
+      prompts:
+        summarize_model:
+          title: "Summarize a model"
+          description: "Summarize a Hugging Face model card."
+          arguments:
+            model_id:
+              description: "Identifier of the model"
+          template:
+            - role: user
+              content: "Summarize the model card of {{model_id}}."
+        compareModels:
+          title: "Compare models"
+          description: "Compare two Hugging Face models."
+          template:
+            - role: user
+              content: "Compare these two models."
+        hub.search.tips:
+          title: "Search tips"
+          description: "Tips to search the Hugging Face Hub."
+          template:
+            - role: user
+              content: "Give me tips to search the Hub."
+        model-details:
+          title: "Model details"
+          description: "Kebab-case names stay valid next to the others."
+          template:
+            - role: assistant
+              content: "Here are the model details."

@@ -273,13 +273,13 @@ capability:
           uri: "test://files"
           location: "file:///./modules/ikanos-engine/src/test/resources/conformance/everything/files"
       prompts:
-        test-simple-prompt:
+        test_simple_prompt:
           title: "Simple prompt"
           description: "A prompt without arguments."
           template:
             - role: "user"
               content: "This is a simple prompt for testing."
-        test-prompt-with-arguments:
+        test_prompt_with_arguments:
           title: "Prompt with arguments"
           description: "A prompt with two required arguments."
           arguments:

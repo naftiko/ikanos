@@ -1,0 +1,60 @@
+ikanos: 1.0.0-beta11
+info:
+  title: MCP Prompt Names Capability
+  description: Prompts named in snake_case, camelCase, with dots and in kebab-case (issue 1305)
+  tags:
+  - Test
+  - MCP
+  created: '2026-12-04'
+  modified: '2026-12-04'
+capability:
+  exposes:
+  - type: mcp
+    address: localhost
+    port: 9132
+    namespace: prompt-names
+    description: Test MCP server whose prompts keep the names of the MCP server it re-implements.
+    tools:
+      list-repos:
+        description: List repositories.
+        call: hub.list-repos
+    prompts:
+      test_prompt_with_arguments:
+        title: Prompt with arguments
+        description: A snake_case prompt with two arguments, as the MCP conformance suite names it.
+        arguments:
+          arg1:
+            description: First test argument
+          arg2:
+            description: Second test argument
+        template:
+        - role: user
+          content: "Prompt with arguments: arg1='{{arg1}}', arg2='{{arg2}}'"
+      summarizeRepo:
+        title: Summarize a repository
+        description: A camelCase prompt.
+        template:
+        - role: user
+          content: Summarize the repository.
+      repo.review.v2:
+        title: Review a repository
+        description: A prompt whose name has dots.
+        template:
+        - role: user
+          content: Review the repository.
+      repo-details:
+        title: Repository details
+        description: A kebab-case prompt next to the others.
+        template:
+        - role: user
+          content: Show the repository details.
+  consumes:
+  - type: http
+    namespace: hub
+    baseUri: http://localhost:8080/v1
+    resources:
+      repos:
+        path: repos
+        operations:
+          list-repos:
+            method: GET

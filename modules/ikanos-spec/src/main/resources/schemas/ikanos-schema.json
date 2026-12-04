@@ -262,6 +262,11 @@
       "description": "Name of an exposed MCP tool: letters, digits, hyphens and underscores, so a capability can keep the snake_case names of the MCP server it re-implements (`create_repo`). The MCP specification also allows dots; they are left out here because Ikanos references read `namespace.name`.",
       "pattern": "^[a-zA-Z0-9_-]+$"
     },
+    "McpPromptName": {
+      "type": "string",
+      "description": "Name of an exposed MCP prompt: letters, digits, hyphens, underscores and dots, so a capability can keep the snake_case (`summarize_thread`), camelCase or dotted names of the MCP server it re-implements. MCP does not constrain prompt names; this is the character set it recommends for tool names. Unlike tool names, dots are allowed: nothing in a capability references a prompt as `namespace.name`.",
+      "pattern": "^[a-zA-Z0-9_.-]+$"
+    },
     "SkillName": {
       "type": "string",
       "description": "Agent Skills name: lowercase letters, digits and single hyphens, no leading or trailing hyphen, at most 64 characters.",
@@ -1787,12 +1792,12 @@
         "prompts": {
           "type": "object",
           "propertyNames": {
-            "$ref": "#/$defs/IdentifierKebab"
+            "$ref": "#/$defs/McpPromptName"
           },
           "additionalProperties": {
             "$ref": "#/$defs/McpPrompt"
           },
-          "description": "MCP prompt templates exposed by this server, keyed by prompt name.",
+          "description": "MCP prompt templates exposed by this server, keyed by prompt name. The name is advertised as written in `prompts/list` and fetched as written in `prompts/get`, so snake_case (`summarize_thread`) and kebab-case (`summarize-thread`) names are both kept.",
           "minProperties": 1
         },
         "skills": {
