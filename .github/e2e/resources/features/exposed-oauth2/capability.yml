@@ -126,6 +126,17 @@ capability:
             status:
               type: string
               mapping: "$.operational_status"
+    # A snake_case prompt name, as the MCP server a capability re-implements may use (#1305).
+    prompts:
+      ship_brief:
+        title: "Ship brief"
+        description: "Brief an officer on a ship of the fleet."
+        arguments:
+          imo:
+            description: "IMO number of the ship"
+        template:
+        - role: user
+          content: "Brief me on the ship {{imo}}: status, flag and next port call."
 
   # Tool search surface: OAuth2.1 in deferred mode, port 3003 (#1296). It needs the
   # ikanos-tool-search -all jar in /app/lib, which the workflow mounts as an operator would.
