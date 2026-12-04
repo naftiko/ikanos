@@ -1000,6 +1000,18 @@ public class IkanosPolychroRulesetTest {
     }
 
     @Test
+    public void mcpUiMovedRuleShouldReportTheToolStillDeclaringUi() {
+        assertReportsAt("rules/polychro-mcp-ui-moved-violations.yaml", "ikanos-mcp-ui-moved",
+            "$.capability.exposes[0].tools.get-forecast.ui");
+    }
+
+    @Test
+    public void mcpUiMovedRuleShouldReportTheResourceStillDeclaringUi() {
+        assertReportsAt("rules/polychro-mcp-ui-moved-violations.yaml", "ikanos-mcp-ui-moved",
+            "$.capability.exposes[0].resources.forecast-view.ui");
+    }
+
+    @Test
     public void mcpUiRulesShouldNotFireForCompliantView() {
         LintResult result = lintFixtureAtSeverity("rules/polychro-mcp-ui-compliant.yaml", "info");
         assertTrue(!result.output().contains("ikanos-mcp-ui-"),

@@ -52,16 +52,18 @@ capability:
         uri: "ui://shipyard/manifest"
         location: "file:///./shared/views/manifest"
         mimeType: "text/html;profile=mcp-app"
-        ui:
-          prefersBorder: true
+        meta:
+          ui:
+            prefersBorder: true
 
     tools:
       # Called by the model. A host that renders MCP Apps also shows the view with its result;
       # any other client gets the same structured result, as for any tool.
       get-voyage-manifest:
         description: "Assemble a complete voyage manifest with ship, crew, and cargo"
-        ui:
-          resourceUri: "ui://shipyard/manifest/index.html"
+        meta:
+          ui:
+            resourceUri: "ui://shipyard/manifest/index.html"
         inputParameters:
           voyageId:
             type: string
@@ -175,9 +177,10 @@ capability:
       # io.modelcontextprotocol/ui extension, and the host hides it from the model.
       get-ship-details:
         description: "Ship details and assigned crew, shown when the manifest view opens the ship"
-        ui:
-          resourceUri: "ui://shipyard/manifest/index.html"
-          visibility: [app]
+        meta:
+          ui:
+            resourceUri: "ui://shipyard/manifest/index.html"
+            visibility: [app]
         inputParameters:
           imo:
             type: string

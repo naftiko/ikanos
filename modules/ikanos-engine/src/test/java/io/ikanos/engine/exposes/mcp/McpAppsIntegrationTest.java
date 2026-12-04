@@ -287,23 +287,26 @@ class McpAppsIntegrationTest {
                           uri: "ui://weather/forecast"
                           location: "%s"
                           mimeType: "%s"
-                          ui:
-                            prefersBorder: true
-                            permissions:
-                              clipboardWrite: true
+                          meta:
+                            ui:
+                              prefersBorder: true
+                              permissions:
+                                clipboardWrite: true
                       tools:
                         get-forecast:
                           description: "Seven-day forecast."
-                          ui:
-                            resourceUri: "%s"
+                          meta:
+                            ui:
+                              resourceUri: "%s"
                           outputParameters:
                             - type: "string"
                               value: "sunny"
                         refresh-forecast:
                           description: "Re-fetch the forecast shown in the view."
-                          ui:
-                            resourceUri: "%s"
-                            visibility: ["app"]
+                          meta:
+                            ui:
+                              resourceUri: "%s"
+                              visibility: ["app"]
                           outputParameters:
                             - type: "string"
                               value: "sunny"

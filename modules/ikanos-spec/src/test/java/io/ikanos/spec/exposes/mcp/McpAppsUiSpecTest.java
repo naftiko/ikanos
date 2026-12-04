@@ -14,19 +14,25 @@
 package io.ikanos.spec.exposes.mcp;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
+import java.io.InputStream;
 import java.util.List;
+import java.util.Map;
 
 import org.junit.jupiter.api.Test;
 
+import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
 import io.ikanos.spec.util.IkanosMappers;
 
 /**
- * Deserialization tests for the MCP Apps {@code ui} blocks on tools and resources.
+ * Deserialization tests for the {@code meta} blocks on tools and resources: the MCP Apps
+ * {@code meta.ui} and the free-form keys next to it (#1290).
  */
 class McpAppsUiSpecTest {
 
@@ -37,9 +43,10 @@ class McpAppsUiSpecTest {
         McpServerToolSpec tool = yaml.readValue("""
                 name: refresh-forecast
                 description: Re-fetch the forecast.
-                ui:
-                  resourceUri: ui://weather/forecast/index.html
-                  visibility: [app]
+                meta:
+                  ui:
+                    resourceUri: ui://weather/forecast/index.html
+                    visibility: [app]
                 """, McpServerToolSpec.class);
 
         assertNotNull(tool.getUi());
@@ -71,15 +78,16 @@ class McpAppsUiSpecTest {
                 uri: ui://weather/forecast
                 location: file:///opt/weather/ui
                 mimeType: text/html;profile=mcp-app
-                ui:
-                  csp:
-                    connectDomains: [https://api.weather.test]
-                    resourceDomains: [https://cdn.test]
-                  permissions:
-                    clipboardWrite: true
-                    camera: false
-                  domain: abc.example
-                  prefersBorder: true
+                meta:
+                  ui:
+                    csp:
+                      connectDomains: [https://api.weather.test]
+                      resourceDomains: [https://cdn.test]
+                    permissions:
+                      clipboardWrite: true
+                      camera: false
+                    domain: abc.example
+                    prefersBorder: true
                 """, McpServerResourceSpec.class);
 
         McpResourceUiSpec ui = resource.getUi();
@@ -92,5 +100,83 @@ class McpAppsUiSpecTest {
         assertNull(ui.getPermissions().getMicrophone());
         assertEquals("abc.example", ui.getDomain());
         assertEquals(Boolean.TRUE, ui.getPrefersBorder());
+    }
+
+    @Test
+    void toolSpecShouldKeepCustomMetaKeysInDeclarationOrder() throws Exception {
+        McpServerToolSpec tool = yaml.readValue("""
+                name: update-cart
+                description: Update the cart.
+                meta:
+                  ui:
+                    resourceUri: ui://shop/checkout/index.html
+                  openai/widgetAccessible: true
+                  vendor/hints:
+                    layout: card
+                """, McpServerToolSpec.class);
+
+        assertEquals("ui://shop/checkout/index.html", tool.getUi().getResourceUri());
+        Map<String, Object> additional = tool.getMeta().getAdditional();
+        assertEquals(List.of("openai/widgetAccessible", "vendor/hints"),
+                List.copyOf(additional.keySet()));
+        assertEquals(Boolean.TRUE, additional.get("openai/widgetAccessible"));
+        assertEquals(Map.of("layout", "card"), additional.get("vendor/hints"));
+    }
+
+    @Test
+    void toolSpecShouldSerializeMetaWithUiAndCustomKeysSideBySide() throws Exception {
+        McpServerToolSpec tool = yaml.readValue("""
+                name: update-cart
+                description: Update the cart.
+                meta:
+                  ui:
+                    resourceUri: ui://shop/checkout/index.html
+                  openai/widgetAccessible: true
+                """, McpServerToolSpec.class);
+
+        String json = IkanosMappers.json().writeValueAsString(tool);
+
+        assertTrue(json.contains("\"meta\":{\"ui\":{"
+                + "\"resourceUri\":\"ui://shop/checkout/index.html\"},"
+                + "\"openai/widgetAccessible\":true}"), json);
+        assertFalse(json.contains("\"additional\""), json);
+    }
+
+    @Test
+    void toolSpecShouldRejectUiOutsideMetaWithMigrationMessage() {
+        Exception error = assertThrows(Exception.class, () -> yaml.readValue("""
+                name: refresh-forecast
+                description: Re-fetch the forecast.
+                ui:
+                  resourceUri: ui://weather/forecast/index.html
+                """, McpServerToolSpec.class));
+
+        assertTrue(error.getMessage().contains(McpMetaSpec.UI_MOVED), error.getMessage());
+    }
+
+    @Test
+    void resourceSpecShouldRejectUiOutsideMetaWithMigrationMessage() {
+        Exception error = assertThrows(Exception.class, () -> yaml.readValue("""
+                name: forecast-view
+                uri: ui://weather/forecast
+                location: file:///opt/weather/ui
+                mimeType: text/html;profile=mcp-app
+                ui:
+                  prefersBorder: true
+                """, McpServerResourceSpec.class));
+
+        assertTrue(error.getMessage().contains(McpMetaSpec.UI_MOVED), error.getMessage());
+    }
+
+    @Test
+    void uiMovedRuleShouldCarryTheSameMessage() throws Exception {
+        JsonNode rule;
+        try (InputStream rules = McpAppsUiSpecTest.class.getClassLoader()
+                .getResourceAsStream("rules/ikanos-rules.yml")) {
+            rule = yaml.readTree(rules).path("rules").path("ikanos-mcp-ui-moved");
+        }
+
+        assertEquals(McpMetaSpec.UI_MOVED, rule.path("message").asString(null));
+        assertEquals("error", rule.path("severity").asString(null));
     }
 }

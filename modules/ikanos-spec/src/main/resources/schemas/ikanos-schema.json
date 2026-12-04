@@ -2401,8 +2401,8 @@
           "$ref": "#/$defs/McpToolHints",
           "description": "Hints for this tool. Each declared field wins over the hints derived from the flow's `semantics` (for a tool with `ref`) and over the server's default `hints`. Declaring `destructive: true` without `readOnly` also resolves `readOnly` to `false`."
         },
-        "ui": {
-          "$ref": "#/$defs/McpToolUi"
+        "meta": {
+          "$ref": "#/$defs/McpToolMeta"
         },
         "download": {
           "$ref": "#/$defs/McpToolDownload"
@@ -2589,6 +2589,16 @@
         }
       },
       "additionalProperties": false
+    },
+    "McpToolMeta": {
+      "type": "object",
+      "description": "Metadata emitted one-to-one as the tool's _meta in tools/list. 'ui' links the tool to an MCP Apps view and is validated by the engine. Every other key is free-form and passed through as written, for host-specific metadata such as 'openai/widgetAccessible'.",
+      "properties": {
+        "ui": {
+          "$ref": "#/$defs/McpToolUi"
+        }
+      },
+      "additionalProperties": true
     },
     "McpToolUi": {
       "type": "object",
@@ -3052,8 +3062,8 @@
           "pattern": "^file:///",
           "description": "For static resources: file:/// URI pointing to a directory whose files are served as MCP resources. An absolute URI (file:///opt/views/manifest) names the directory directly. A relative URI (file:///./views/manifest) is resolved against the working directory of the Ikanos process, as for 'binds' and skills, so it depends on where 'ikanos serve' is launched."
         },
-        "ui": {
-          "$ref": "#/$defs/McpResourceUi"
+        "meta": {
+          "$ref": "#/$defs/McpResourceMeta"
         },
         "ttlMs": {
           "type": "integer",
@@ -3197,6 +3207,16 @@
         }
       ],
       "additionalProperties": false
+    },
+    "McpResourceMeta": {
+      "type": "object",
+      "description": "Metadata emitted one-to-one as the resource's _meta, on both the resources/list entry and the resources/read content items. 'ui' carries the security envelope and rendering preferences of an MCP Apps view. Every other key is free-form and passed through as written.",
+      "properties": {
+        "ui": {
+          "$ref": "#/$defs/McpResourceUi"
+        }
+      },
+      "additionalProperties": true
     },
     "McpResourceUi": {
       "type": "object",
