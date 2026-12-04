@@ -8,7 +8,9 @@
 #
 # The MCP adapter needs content without a real upstream, so the capability calls its
 # own REST adapter (the "mock-upstream" namespace) through the "loopback" consumes, and
-# that adapter answers with mock outputs.
+# that adapter answers with mock outputs. Binary content (image, audio, blob) comes from a
+# static file server on port 3103 serving the files/ directory, which the workflow starts
+# before Ikanos (python3 -m http.server 3103 --directory <this directory>/files).
 ikanos: "1.0.0-beta11"
 info:
   title: "MCP conformance everything"
@@ -35,6 +37,32 @@ capability:
           operations:
             get-missing:
               method: "GET"
+    - type: "http"
+      namespace: "binary"
+      description: "Static file server for the files/ directory, started by the workflow next to Ikanos."
+      baseUri: "http://127.0.0.1:3103"
+      resources:
+        image:
+          path: "/pixel.png"
+          operations:
+            get-image:
+              method: "GET"
+              outputRawFormat: "binary"
+              outputMediaType: "image/png"
+        audio:
+          path: "/tone.wav"
+          operations:
+            get-audio:
+              method: "GET"
+              outputRawFormat: "binary"
+              outputMediaType: "audio/wav"
+        blob:
+          path: "/blob.bin"
+          operations:
+            get-blob:
+              method: "GET"
+              outputRawFormat: "binary"
+              outputMediaType: "application/octet-stream"
 
   aggregates:
     - namespace: "conformance"
@@ -99,6 +127,15 @@ capability:
             text:
               type: "string"
               value: "This is a simple text response for testing."
+        test_image_content:
+          description: "Returns a 1x1 PNG image."
+          call: "binary.get-image"
+        test_audio_content:
+          description: "Returns a short WAV sound."
+          call: "binary.get-audio"
+        test_embedded_resource:
+          description: "Returns bytes that are neither image nor audio, as an embedded resource."
+          call: "binary.get-blob"
         test_error_handling:
           description: "Always fails: its upstream answers 404."
           call: "loopback.get-missing"
@@ -215,6 +252,13 @@ capability:
           uri: "test://static-text"
           mimeType: "text/plain"
           call: "loopback.get-static-text"
+        static-binary:
+          title: "Static binary"
+          description: "A binary resource: a 1x1 PNG image."
+          uri: "test://static-binary"
+          mimeType: "image/png"
+          binary: true
+          call: "binary.get-image"
         template-data:
           title: "Template data"
           description: "A resource template: the id is read from the URI."
