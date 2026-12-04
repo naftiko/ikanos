@@ -573,6 +573,23 @@ class SmithyConsumedAdapterTest {
     }
 
     @Test
+    void oauth2TokenShouldOwnAuthorizationOverAStaticHeader() throws Exception {
+        try (TokenEndpoint tokens = new TokenEndpoint()) {
+            SmithyConsumedAdapter adapter = started(spec(HEADERS, oauth2(tokens)
+                    + "  Authorization: { in: header, value: \"Basic c3RhdGljOmhlYWRlcg==\" }\n"));
+            try {
+                ConsumedResult result = call(adapter, "headers", Map.of());
+
+                assertEquals(200, result.status(), String.valueOf(result.reason()));
+                assertEquals("Bearer tok-1", result.document().get("authorization").asString());
+                assertEquals(1, tokens.requests.get(), "no refusal, so no renewal");
+            } finally {
+                adapter.stop();
+            }
+        }
+    }
+
+    @Test
     void oauth2ShouldRenewTheTokenAndSendTheRequestOnceMoreAfterA401() throws Exception {
         rejectedToken.set("tok-1");
         try (TokenEndpoint tokens = new TokenEndpoint()) {
