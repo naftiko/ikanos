@@ -119,6 +119,15 @@ public class Converter {
      */
     private static final int MAX_HEADER_NAME_LENGTH = 1024;
 
+    /**
+     * Upper bound on the length of all the column names of a table header together. Every row
+     * object repeats them as its keys, so when one long header cell names many columns, each name
+     * is cut to a share of this budget, though never below {@code MIN_HEADER_NAME_SHARE}.
+     */
+    private static final int MAX_HEADER_NAMES_TOTAL_LENGTH = 64 * 1024;
+
+    private static final int MIN_HEADER_NAME_SHARE = 16;
+
     /** Convert various formats to JSON */
     public static JsonNode convertToJson(String format, String schema, Representation entity)
             throws IOException {
@@ -642,15 +651,15 @@ public class Converter {
      * when an empty corner {@code td} sits next to them. The rows right below it are read as
      * further levels only while all of this holds:</p>
      * <ul>
-     *   <li>the levels above still call for one: a cell of the level just read spans several
-     *       columns, so the columns it groups are named on the next row, or a cell spans rows
+     *   <li>the levels above still call for one: a cell with text of the level just read spans
+     *       several columns, so the columns it groups are named on the next row, or a cell spans rows
      *       that are not read yet;</li>
      *   <li>the row is made of {@code th} cells, beside blank corner {@code td} cells at most: a
      *       {@code td} with text is a row label, not a column name;</li>
      *   <li>each of its cells with text sits under one cell of the level above that spans several
-     *       columns, the group it breaks down: a row such as {@code Europe} spanning
-     *       {@code Country | Sales}, or {@code Team A} under {@code Name} alone, opens a section of
-     *       the body instead;</li>
+     *       columns, the group it breaks down, or under blank cells only, such as a corner: a row
+     *       such as {@code Europe} spanning {@code Country | Sales}, or {@code Team A} under
+     *       {@code Name} alone, opens a section of the body instead;</li>
      *   <li>fewer than {@code MAX_HEADER_LEVELS} levels are read, since every level adds to the
      *       name of every column below it.</li>
      * </ul>
@@ -707,6 +716,7 @@ public class Converter {
         private Map<Integer, Element> covering = new HashMap<>();
         private Map<Integer, Integer> coveredRowsLeft = new HashMap<>();
         private boolean groupsColumns;
+        private final Map<Element, Boolean> blankCells = new IdentityHashMap<>();
 
         boolean isEmpty() {
             return rows.isEmpty();
@@ -745,8 +755,8 @@ public class Converter {
                 int columnSpan = Math.min(spanOf(cell, "colspan"), MAX_MERGED_CELL_SPAN - column);
                 int rowSpan = spanOf(cell, "rowspan");
 
-                if (mustNest && !cell.text().isBlank()
-                        && !sitsUnderAGroup(above, column, columnSpan)) {
+                boolean blank = isBlank(cell);
+                if (mustNest && !blank && !sitsUnderAGroup(above, column, columnSpan)) {
                     return false;
                 }
 
@@ -758,7 +768,8 @@ public class Converter {
                     }
                 }
 
-                spansColumns |= columnSpan > 1;
+                // a blank cell groups nothing: a spacer row does not call for another level
+                spansColumns |= columnSpan > 1 && !blank;
                 column += columnSpan;
             }
 
@@ -797,19 +808,29 @@ public class Converter {
         }
 
         /**
-         * Whether the columns from {@code column} on, {@code columnSpan} of them, all sit under one
-         * cell of the level above that spans several columns: the group this cell breaks down.
+         * Whether the columns from {@code column} on, {@code columnSpan} of them, sit under what a
+         * cell with text can name on the next level: one cell of the level above that spans
+         * several columns, the group this cell breaks down, or only blank cells, such as a corner,
+         * that leave those columns without a name yet.
          */
-        private static boolean sitsUnderAGroup(List<Element> above, int column, int columnSpan) {
-            if (column >= above.size()) {
+        private boolean sitsUnderAGroup(List<Element> above, int column, int columnSpan) {
+            if (column + columnSpan > above.size()) {
                 return false;
             }
 
+            boolean allBlank = true;
             Element group = above.get(column);
-            for (int i = 1; i < columnSpan; i++) {
-                if (column + i >= above.size() || above.get(column + i) != group) {
-                    return false;
-                }
+            boolean oneCell = true;
+            for (int i = 0; i < columnSpan; i++) {
+                Element cell = above.get(column + i);
+                allBlank &= isBlank(cell);
+                oneCell &= cell == group;
+            }
+            if (allBlank) {
+                return true;
+            }
+            if (!oneCell) {
+                return false;
             }
 
             int groupWidth = 0;
@@ -819,6 +840,10 @@ public class Converter {
                 }
             }
             return groupWidth > 1;
+        }
+
+        private boolean isBlank(Element cell) {
+            return blankCells.computeIfAbsent(cell, c -> c.text().isBlank());
         }
 
         /**
@@ -854,12 +879,31 @@ public class Converter {
                 }
                 names.add(capHeaderName(String.join(" ", levels)));
             }
+
+            // one wide cell names up to MAX_MERGED_CELL_SPAN columns: share a total budget
+            long total = 0;
+            for (String name : names) {
+                total += name.length();
+            }
+            if (total > MAX_HEADER_NAMES_TOTAL_LENGTH) {
+                int share = Math.max(MIN_HEADER_NAME_SHARE,
+                        MAX_HEADER_NAMES_TOTAL_LENGTH / Math.max(1, names.size()));
+                names.replaceAll(name -> cut(name, share));
+            }
             return names;
         }
 
         private static String capHeaderName(String name) {
-            return name.length() <= MAX_HEADER_NAME_LENGTH ? name
-                    : name.substring(0, MAX_HEADER_NAME_LENGTH).trim();
+            return cut(name, MAX_HEADER_NAME_LENGTH);
+        }
+
+        /** Cut the name at {@code length} characters, never inside a surrogate pair. */
+        private static String cut(String name, int length) {
+            if (name.length() <= length) {
+                return name;
+            }
+            int end = Character.isHighSurrogate(name.charAt(length - 1)) ? length - 1 : length;
+            return name.substring(0, end).trim();
         }
     }
 

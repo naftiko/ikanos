@@ -496,6 +496,76 @@ public class ConverterTest {
     }
 
     @Test
+    public void convertHtmlToJsonShouldReadTheLabelRowBelowANarrowBlankCorner() throws Exception {
+        String html = """
+                <table>
+                  <thead>
+                    <tr><th></th><th colspan="2">Sales</th></tr>
+                    <tr><th>Region</th><th>Q1</th><th>Q2</th></tr>
+                  </thead>
+                  <tbody>
+                    <tr><td>North</td><td>1</td><td>2</td></tr>
+                  </tbody>
+                </table>
+                """;
+
+        JsonNode root = Converter.convertHtmlToJson(new StringReader(html), null);
+
+        JsonNode row = root.get("tables").get(0).get(0);
+        assertEquals("North", row.get("Region").asString());
+        assertEquals("1", row.get("Sales Q1").asString());
+        assertEquals("2", row.get("Sales Q2").asString());
+    }
+
+    @Test
+    public void convertHtmlToJsonShouldNotReadASectionRowBelowABlankSpacerRowAsALevel()
+            throws Exception {
+        String html = """
+                <table>
+                  <tr><th>Country</th><th colspan="2">Sales</th></tr>
+                  <tr><th colspan="3"></th></tr>
+                  <tr><th colspan="3">Europe</th></tr>
+                  <tr><td>France</td><td>1</td><td>2</td></tr>
+                </table>
+                """;
+
+        JsonNode root = Converter.convertHtmlToJson(new StringReader(html), null);
+
+        JsonNode row = root.get("tables").get(0).get(0);
+        assertEquals("France", row.get("Country").asString());
+        assertEquals("1", row.get("Sales").asString());
+        assertEquals("2", row.get("Sales 2").asString());
+    }
+
+    @Test
+    public void convertHtmlToJsonShouldBoundTheTotalLengthOfTheHeaderNames() throws Exception {
+        String html = "<table><tr><th colspan=\"1000\">" + "a".repeat(1024)
+                + "</th></tr><tr><td>1</td></tr></table>";
+
+        JsonNode root = Converter.convertHtmlToJson(new StringReader(html), null);
+
+        JsonNode row = root.get("tables").get(0).get(0);
+        int total = 0;
+        for (String name : row.propertyNames()) {
+            total += name.length();
+        }
+        assertEquals(1000, row.size());
+        assertTrue(total <= 64 * 1024 + 1000 * " 1000".length(), "header names too long: " + total);
+    }
+
+    @Test
+    public void convertHtmlToJsonShouldNotCutAHeaderNameInsideACharacter() throws Exception {
+        String html = "<table><tr><th>" + "a".repeat(1023) + "😀</th></tr>"
+                + "<tr><td>1</td></tr></table>";
+
+        JsonNode root = Converter.convertHtmlToJson(new StringReader(html), null);
+
+        String name = root.get("tables").get(0).get(0).propertyNames().iterator().next();
+        assertTrue(!Character.isHighSurrogate(name.charAt(name.length() - 1)),
+                "header name ends inside a surrogate pair");
+    }
+
+    @Test
     public void convertHtmlToJsonShouldBoundTheLengthOfAHeaderNameAWideCellRepeats()
             throws Exception {
         String html = "<table><tr><th colspan=\"1000\">" + "a".repeat(100_000)
