@@ -64,7 +64,7 @@ class McpSubscriptionSecurityTest {
     void load() throws Exception {
         String yaml = "ikanos: " + VersionHelper.getSchemaVersion() + "\n" + """
                 info:
-                  display: Subscription security
+                  title: Subscription security
                   description: Tasks of tools with and without their own authorization
                 capability:
                   aggregates:

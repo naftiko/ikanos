@@ -64,7 +64,7 @@ class McpTaskNotificationsIntegrationTest {
         String yaml = """
                 ikanos: "%s"
                 info:
-                  display: "Departure clearance"
+                  title: "Departure clearance"
                   description: "Task notifications integration test"
                 capability:
                   aggregates:
