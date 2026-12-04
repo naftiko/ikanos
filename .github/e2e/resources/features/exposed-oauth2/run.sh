@@ -78,6 +78,30 @@ run_auth_test "oauth2-valid-token-200"     "list-ships" "$OAUTH2_PORT" "{}" "$VA
 run_auth_test "oauth2-refreshed-token-200" "list-ships" "$OAUTH2_PORT" "{}" "$REFRESHED_TOKEN"           200
 run_auth_test "oauth2-invalid-token-401"   "list-ships" "$OAUTH2_PORT" "{}" "this-is-not-a-valid-token"  401
 
+# ── OAuth Client Credentials extension (#1294) ────────────────────────────────
+# The adapter declares machineClients: true, and VALID_TOKEN is a machine
+# client's token (client_credentials grant), so server/discover must list
+# io.modelcontextprotocol/oauth-client-credentials in capabilities.extensions.
+echo ""
+echo "  Test: oauth2-discover-client-credentials-extension  (server/discover, port: $OAUTH2_PORT)"
+DISCOVER=$(curl -s "http://localhost:$OAUTH2_PORT" \
+  -H "Content-Type: application/json" \
+  -H "Accept: application/json, text/event-stream" \
+  -H "Authorization: Bearer $VALID_TOKEN" \
+  -H "MCP-Protocol-Version: $MCP_VERSION" \
+  -H "Mcp-Method: server/discover" \
+  -d "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"server/discover\",\"params\":{\"_meta\":{\"io.modelcontextprotocol/protocolVersion\":\"$MCP_VERSION\",\"io.modelcontextprotocol/clientCapabilities\":{}}}}" || true)
+if echo "$DISCOVER" | jq -e \
+    '.result.capabilities.extensions["io.modelcontextprotocol/oauth-client-credentials"] == {}' \
+    > /dev/null 2>&1; then
+  echo "  PASS ✓ — oauth2-discover-client-credentials-extension"
+  PASSED=$((PASSED + 1))
+else
+  echo "  FAIL ✗ — server/discover does not list io.modelcontextprotocol/oauth-client-credentials"
+  echo "    Body: $DISCOVER"
+  FAILED=$((FAILED + 1))
+fi
+
 # ── Bearer surface (port 3002) — static token validation ─────────────────────
 run_auth_test "bearer-valid-token-200"   "list-ships" "$BEARER_PORT" "{}" "$STATIC_TOKEN"             200
 run_auth_test "bearer-invalid-token-401" "list-ships" "$BEARER_PORT" "{}" "this-is-not-a-valid-token"  401
