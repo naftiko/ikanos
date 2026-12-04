@@ -32,6 +32,7 @@ import java.util.List;
 
 import static io.ikanos.engine.exposes.mcp.ProtocolDispatcher.putSupportedProtocolVersions;
 import io.ikanos.engine.exposes.mcp.model.RequestClientCapabilities;
+import io.ikanos.engine.util.McpClientCredentialsExtension;
 
 /**
  * The server/discover handler.
@@ -85,6 +86,10 @@ public class ServerDiscoverHandler extends McpCallHandler {
             extensions.set(McpFiles.EXTENSION_ID,
                     McpFiles.serverSettings(MAPPER, adapter.getMaxInlineBytes(),
                             adapter.getFileUploads() != null));
+        }
+        // OAuth Client Credentials (ext-auth): when the adapter declares it accepts machine clients
+        if (McpClientCredentialsExtension.advertisedBy(spec)) {
+            extensions.putObject(McpClientCredentialsExtension.EXTENSION_ID);
         }
         if (!extensions.isEmpty()) {
             capabilities.set("extensions", extensions);
