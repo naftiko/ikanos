@@ -62,7 +62,7 @@ class McpTaskNotificationsStdioIntegrationTest {
         String yaml = """
                 ikanos: "%s"
                 info:
-                  display: "Departure clearance"
+                  title: "Departure clearance"
                   description: "Task notifications over stdio"
                 capability:
                   aggregates:
