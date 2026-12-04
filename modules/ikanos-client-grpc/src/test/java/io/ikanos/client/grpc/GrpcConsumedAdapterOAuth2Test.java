@@ -35,6 +35,7 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
 import io.ikanos.engine.consumes.ConsumedResult;
+import io.ikanos.engine.consumes.oauth2.TokenEndpoint;
 import io.ikanos.engine.consumes.oauth2.TokenUnavailableException;
 import io.ikanos.engine.consumes.tunnel.Tunnel;
 import io.ikanos.spec.consumes.ClientSpec;

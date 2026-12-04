@@ -11,7 +11,7 @@
  * or implied. See the License for the specific language governing permissions and limitations under
  * the License.
  */
-package io.ikanos.client.graphql;
+package io.ikanos.engine.consumes.oauth2;
 
 import java.io.IOException;
 import java.io.OutputStream;
@@ -23,18 +23,20 @@ import com.sun.net.httpserver.HttpServer;
 /**
  * An OAuth 2.0 token endpoint on the loopback interface: the n-th token request gets
  * {@code tok-n}, valid for an hour, or the {@link #status} it is told to answer.
+ *
+ * <p>Shared by the consumed adapters' oauth2 tests through the ikanos-engine test-jar.</p>
  */
-final class TokenEndpoint implements AutoCloseable {
+public final class TokenEndpoint implements AutoCloseable {
 
     /** The token requests received. */
-    final AtomicInteger requests = new AtomicInteger();
+    public final AtomicInteger requests = new AtomicInteger();
 
     /** The status of the next answers: {@code 200} gives a token, anything else none. */
-    final AtomicInteger status = new AtomicInteger(200);
+    public final AtomicInteger status = new AtomicInteger(200);
 
     private final HttpServer server;
 
-    TokenEndpoint() throws IOException {
+    public TokenEndpoint() throws IOException {
         server = HttpServer.create(new InetSocketAddress("localhost", 0), 0);
         server.createContext("/token", exchange -> {
             exchange.getRequestBody().readAllBytes();
@@ -54,12 +56,12 @@ final class TokenEndpoint implements AutoCloseable {
     }
 
     /** @return the port the endpoint listens on */
-    int port() {
+    public int port() {
         return server.getAddress().getPort();
     }
 
     /** @return the token endpoint's URI */
-    String uri() {
+    public String uri() {
         return "http://localhost:" + port() + "/token";
     }
 

@@ -35,6 +35,7 @@ import org.restlet.data.MediaType;
 import org.restlet.data.Protocol;
 import org.restlet.data.Status;
 import io.ikanos.engine.consumes.ConsumedResult;
+import io.ikanos.engine.consumes.oauth2.TokenEndpoint;
 import io.ikanos.engine.consumes.oauth2.TokenUnavailableException;
 import io.ikanos.spec.consumes.ClientSpec;
 import io.ikanos.spec.consumes.graphql.GraphqlClientSpec;
