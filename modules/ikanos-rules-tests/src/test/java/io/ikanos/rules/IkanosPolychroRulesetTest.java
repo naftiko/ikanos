@@ -865,6 +865,14 @@ public class IkanosPolychroRulesetTest {
     }
 
     @Test
+    public void rulesetShouldAcceptMcpValidPromptNames() {
+        LintResult result = lintFixture("rules/polychro-mcp-prompt-names-compliant.yaml");
+        assertEquals(0, result.exitCode(),
+            "#1305: snake_case, camelCase and dotted MCP prompt names must lint clean.\n"
+                + result.output());
+    }
+
+    @Test
     public void skillAdapterRemovedRuleShouldFireForCapabilityExpose() {
         assertRuleFires("rules/polychro-skill-adapter-removed-violations.yaml",
             "ikanos-skill-adapter-removed");

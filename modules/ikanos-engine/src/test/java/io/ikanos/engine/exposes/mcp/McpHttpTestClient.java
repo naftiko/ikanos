@@ -103,6 +103,31 @@ public final class McpHttpTestClient implements AutoCloseable {
         return send(query, "tools/call", name, params);
     }
 
+    /**
+     * Sends {@code prompts/list}.
+     *
+     * @return the raw HTTP response
+     * @throws Exception if the request fails
+     */
+    public HttpResponse<String> listPrompts() throws Exception {
+        return send(null, "prompts/list", null, JSON.createObjectNode());
+    }
+
+    /**
+     * Sends {@code prompts/get}, with the prompt name in the {@code Mcp-Name} header too.
+     *
+     * @param name the prompt name
+     * @param arguments the prompt arguments
+     * @return the raw HTTP response
+     * @throws Exception if the request fails
+     */
+    public HttpResponse<String> getPrompt(String name, ObjectNode arguments) throws Exception {
+        ObjectNode params = JSON.createObjectNode();
+        params.put("name", name);
+        params.set("arguments", arguments);
+        return send(null, "prompts/get", name, params);
+    }
+
     private HttpResponse<String> send(String query, String method, String name,
             ObjectNode params) throws Exception {
         params.putObject("_meta").put("io.modelcontextprotocol/protocolVersion",
