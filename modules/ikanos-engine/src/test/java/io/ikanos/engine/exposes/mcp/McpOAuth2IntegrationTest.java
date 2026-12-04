@@ -51,6 +51,7 @@ import com.nimbusds.jwt.SignedJWT;
 import io.ikanos.Capability;
 import io.ikanos.engine.observability.OtelTestFixtures;
 import io.ikanos.engine.observability.TelemetryBootstrap;
+import io.ikanos.engine.util.McpClientCredentialsExtension;
 import io.ikanos.spec.IkanosSpec;
 import io.ikanos.spec.util.VersionHelper;
 import io.ikanos.spec.util.IkanosMappers;
@@ -869,6 +870,14 @@ class McpOAuth2IntegrationTest {
     // ─── Server Helpers ─────────────────────────────────────────────────────────
 
     private McpServerAdapter startOAuth2Server() throws Exception {
+        return startOAuth2Server(null);
+    }
+
+    /**
+     * Same, with {@code machineClients} declared on the adapter's {@code oauth2} authentication
+     * when not {@code null}.
+     */
+    private McpServerAdapter startOAuth2Server(Boolean machineClients) throws Exception {
         int port = findFreePort();
         String resourceUri = "http://127.0.0.1:" + port + "/mcp";
         String yaml = """
@@ -888,7 +897,7 @@ class McpOAuth2IntegrationTest {
                         authorizationServerUri: "http://127.0.0.1:%d"
                         resource: "%s"
                         scopes:
-                          - "tools:read"
+                          - "tools:read"%s
                       tools:
                         - name: "test-tool"
                           description: "A test tool"
@@ -896,7 +905,9 @@ class McpOAuth2IntegrationTest {
                             - type: "string"
                               value: "ok"
                   consumes: []
-                """.formatted(VersionHelper.getSchemaVersion(), port, mockAsPort, resourceUri);
+                """.formatted(VersionHelper.getSchemaVersion(), port, mockAsPort, resourceUri,
+                machineClients == null ? ""
+                        : "\n        machineClients: " + machineClients);
 
         return startAdapter(yaml);
     }
@@ -1360,6 +1371,75 @@ class McpOAuth2IntegrationTest {
     private static int findFreePort() throws Exception {
         try (ServerSocket socket = new ServerSocket(0)) {
             return socket.getLocalPort();
+        }
+    }
+
+    /**
+     * {@code server/discover} sent over HTTP with a valid token, through the whole server path:
+     * the endpoint, authentication and dispatch, whichever MCP server implementation runs them.
+     * The request declares its client capabilities, which 2026-07-28 requires.
+     */
+    private JsonNode discoverOverHttp(McpServerAdapter adapter) throws Exception {
+        String resourceUri =
+                "http://127.0.0.1:" + adapter.getMcpServerSpec().getPort() + "/mcp";
+        String token = signedJwt(new JWTClaimsSet.Builder()
+                .issuer("http://127.0.0.1:" + mockAsPort)
+                .audience(resourceUri)
+                .subject("billing-batch")
+                .expirationTime(new Date(System.currentTimeMillis() + 300_000))
+                .claim("scope", "tools:read")
+                .build());
+        String body = "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"server/discover\","
+                + "\"params\":{\"_meta\":{\"io.modelcontextprotocol/protocolVersion\":\""
+                + ProtocolDispatcher.MCP_PROTOCOL_VERSION + "\","
+                + "\"io.modelcontextprotocol/clientCapabilities\":{}}}}";
+        try (HttpClient client = HttpClient.newHttpClient()) {
+            HttpResponse<String> response = client.send(
+                    HttpRequest.newBuilder(URI.create(baseUrlFor(adapter)))
+                            .POST(HttpRequest.BodyPublishers.ofString(body))
+                            .header("Content-Type", "application/json")
+                            .header("Accept", "application/json, text/event-stream")
+                            .header("MCP-Protocol-Version",
+                                    ProtocolDispatcher.MCP_PROTOCOL_VERSION)
+                            .header("Mcp-Method", "server/discover")
+                            .header("Authorization", "Bearer " + token)
+                            .build(),
+                    HttpResponse.BodyHandlers.ofString());
+            assertEquals(200, response.statusCode(), response.body());
+            return JSON.readTree(response.body());
+        }
+    }
+
+    /**
+     * The OAuth Client Credentials extension (#1294) is read end to end, so replacing the server
+     * implementation (the Restlet migration, #838) fails here if the advertisement is not ported.
+     */
+    @Test
+    void serverDiscoverShouldListClientCredentialsExtensionWhenAdapterAcceptsMachineClients()
+            throws Exception {
+        McpServerAdapter adapter = startOAuth2Server(true);
+        try {
+            JsonNode extensions = discoverOverHttp(adapter).path("result")
+                    .path("capabilities").path("extensions");
+
+            JsonNode extension = extensions.path(McpClientCredentialsExtension.EXTENSION_ID);
+            assertTrue(extension.isObject() && extension.isEmpty(), extensions.toString());
+        } finally {
+            adapter.stop();
+        }
+    }
+
+    @Test
+    void serverDiscoverShouldNotListClientCredentialsExtensionWithoutMachineClients()
+            throws Exception {
+        McpServerAdapter adapter = startOAuth2Server();
+        try {
+            JsonNode result = discoverOverHttp(adapter).path("result");
+
+            assertFalse(result.path("capabilities").path("extensions")
+                    .has(McpClientCredentialsExtension.EXTENSION_ID), result.toString());
+        } finally {
+            adapter.stop();
         }
     }
 
