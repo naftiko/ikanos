@@ -464,8 +464,11 @@ public class Converter {
     /**
      * Apply maximum length constraint to a JsonNode string value if specified in the spec.
      *
-     * <p>The length counts characters, not UTF-16 units: a value is cut at a code-point boundary, so
-     * an emoji is either kept whole or dropped, never split into a lone surrogate.</p>
+     * <p>The length counts Unicode code points, not UTF-16 units, as JSON Schema {@code maxLength}
+     * does: a value is cut at a code-point boundary, so a character outside the Basic Multilingual
+     * Plane (an emoji such as U+1F600) is never split into a lone surrogate. A sequence of several
+     * code points (a flag, a skin-tone modifier, a ZWJ sequence) can still be cut between them. A
+     * negative or non-numeric length leaves the value unchanged.</p>
      *
      * @param spec The output parameter specification containing maxLength constraint
      * @param node The JsonNode to potentially truncate
