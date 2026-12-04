@@ -16,7 +16,6 @@ package io.ikanos.engine.exposes.mcp;
 import java.net.InetAddress;
 import java.net.URI;
 import java.net.URISyntaxException;
-import java.net.UnknownHostException;
 import java.util.ArrayList;
 import java.util.LinkedHashSet;
 import java.util.List;
@@ -55,11 +54,31 @@ final class HostOriginPolicy {
     private static final Pattern PORT = Pattern.compile("[0-9]{1,5}");
     private static final Pattern IPV4_LITERAL = Pattern.compile("[0-9]{1,3}(\\.[0-9]{1,3}){3}");
 
-    /** A host name, wildcard or bracketed IPv6 literal, and its port, or -1 for any port. */
+    /** The port of a request {@code Host} that carries none. */
+    static final int NO_PORT = -2;
+
+    /**
+     * A host name, wildcard or bracketed IPv6 literal, and its port: -1 in an entry for any port,
+     * {@link #NO_PORT} in a request {@code Host} without one.
+     */
     record HostEntry(String host, int port) {
 
+        /**
+         * A request {@code Host} without a port matches an entry on port 80 or 443: a browser
+         * omits the port only for its scheme's default, and behind a TLS proxy the connector
+         * cannot tell which scheme the client used.
+         */
         boolean matches(HostEntry actual) {
-            return hostMatches(host, actual.host()) && (port < 0 || port == actual.port());
+            if (!hostMatches(host, actual.host())) {
+                return false;
+            }
+            if (port < 0) {
+                return true;
+            }
+            if (actual.port() == NO_PORT) {
+                return port == 80 || port == 443;
+            }
+            return port == actual.port();
         }
     }
 
@@ -125,15 +144,13 @@ final class HostOriginPolicy {
     /**
      * @param value the request's single {@code Host} value, or {@code null} when it has none or
      *        several
-     * @param missingPort the port of a value without one: the default port of the request's
-     *        scheme
      * @return whether the adapter accepts it
      */
-    boolean acceptsHost(String value, int missingPort) {
+    boolean acceptsHost(String value) {
         if (hosts == null || hosts.stream().anyMatch(entry -> ANY.equals(entry.host()))) {
             return true;
         }
-        HostEntry actual = value != null ? parseHost(value, missingPort) : null;
+        HostEntry actual = value != null ? parseHost(value, NO_PORT) : null;
         return actual != null && hosts.stream().anyMatch(entry -> entry.matches(actual));
     }
 
@@ -325,9 +342,6 @@ final class HostOriginPolicy {
 
     /** The port of a URL without one: 80 for http and ws, 443 for https and wss, else -1. */
     static int defaultPort(String scheme) {
-        if (scheme == null) {
-            return 80;
-        }
         return switch (scheme) {
             case "http", "ws" -> 80;
             case "https", "wss" -> 443;
@@ -364,9 +378,10 @@ final class HostOriginPolicy {
             return null;
         }
         try {
-            // A literal is parsed, never resolved.
-            return InetAddress.getByName(value);
-        } catch (UnknownHostException e) {
+            // ofLiteral never resolves: getByName would look up an invalid literal such as
+            // 999.1.1.1 as a name, from a header, before authentication.
+            return InetAddress.ofLiteral(value);
+        } catch (IllegalArgumentException e) {
             return null;
         }
     }
