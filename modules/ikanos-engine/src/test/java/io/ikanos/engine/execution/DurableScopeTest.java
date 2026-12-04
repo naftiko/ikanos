@@ -456,4 +456,68 @@ public class DurableScopeTest {
             stores.close();
         }
     }
+
+    /** Memory stores counting the journal reads of each execution. */
+    private static Stores countingStores(Map<ExecutionId, Integer> reads) {
+        Stores memory = MemoryStoreProvider.openStores(Clock.systemUTC());
+        io.ikanos.durable.store.JournalStore journal = memory.journal();
+        io.ikanos.durable.store.JournalStore counting = new io.ikanos.durable.store.JournalStore() {
+            @Override
+            public Set<io.ikanos.durable.store.StoreFeature> features() {
+                return journal.features();
+            }
+
+            @Override
+            public void append(ExecutionId id, long expected, long token,
+                    List<io.ikanos.durable.store.JournalEntry> entries)
+                    throws io.ikanos.durable.store.ConcurrentAppendException {
+                journal.append(id, expected, token, entries);
+            }
+
+            @Override
+            public List<io.ikanos.durable.store.JournalEntry> read(ExecutionId id) {
+                reads.merge(id, 1, Integer::sum);
+                return journal.read(id);
+            }
+
+            @Override
+            public void truncate(ExecutionId id) {
+                journal.truncate(id);
+            }
+        };
+        return new Stores(counting, memory.index(), memory.queue(), memory.inbox(),
+                memory.blobs());
+    }
+
+    @Test
+    void runStepsShouldNotReadTheJournalForAnswersWhenNoStepHasARequestKey() throws Exception {
+        Map<ExecutionId, Integer> reads = new LinkedHashMap<>();
+        JournaledRunner counted = new JournaledRunner(countingStores(reads),
+                new JsonPayloadCodec(), Clock.systemUTC(), "test");
+        try {
+            DurableScope.with(counted, ROOT, () -> Executions.runSteps(
+                    tree("book-slot", "notify"), new StepRun(null), new CountingRunner()));
+        } finally {
+            counted.close();
+        }
+
+        // The run reads its journal three times on its own (to replay it, and for its result).
+        // A view decoded to place answers under a requestKey would make it four.
+        assertEquals(3, reads.get(new ExecutionId(ROOT.value() + "/steps")),
+                "No view of the journal is decoded when no step has a requestKey");
+    }
+
+    @Test
+    void answeredShouldNotReadTheJournalUntilAsked() {
+        int[] views = {0};
+        java.util.function.Predicate<NodePath> answered = Executions.answered(() -> {
+            views[0]++;
+            return runner.view(ROOT);
+        });
+
+        assertEquals(0, views[0]);
+        assertFalse(answered.test(NodePath.of("steps").child("confirm")));
+        assertFalse(answered.test(NodePath.of("steps").child("confirm").visit(2)));
+        assertEquals(1, views[0], "The journal is read once, on the first question");
+    }
 }
