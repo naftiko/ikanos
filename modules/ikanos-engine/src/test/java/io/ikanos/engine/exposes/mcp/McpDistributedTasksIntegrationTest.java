@@ -153,7 +153,7 @@ public class McpDistributedTasksIntegrationTest {
         String yaml = """
                 ikanos: "%s"
                 info:
-                  display: "Departure clearance"
+                  title: "Departure clearance"
                   description: "%s"
                 capability:
                   consumes:

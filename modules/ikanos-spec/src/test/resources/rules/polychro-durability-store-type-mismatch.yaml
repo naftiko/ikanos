@@ -1,6 +1,6 @@
 ikanos: 1.0.0-beta11
 info:
-  display: "local mode with a postgres store"
+  title: "local mode with a postgres store"
   description: "Negative fixture: local mode with a postgres store"
 capability:
   binds:
@@ -12,7 +12,7 @@ capability:
       DURABLE_DB_PASSWORD: durable-db-password
       IKANOS_SEALING_KEY: ikanos-sealing-key
   aggregates:
-  - display: departure flows
+  - title: departure flows
     namespace: departure
     flows:
       get-voyage:

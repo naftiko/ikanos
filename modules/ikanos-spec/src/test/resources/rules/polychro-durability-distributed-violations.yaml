@@ -1,6 +1,6 @@
 ikanos: 1.0.0-beta11
 info:
-  display: Durability distributed violations
+  title: Durability distributed violations
   description: Negative fixture declaring the distributed mode without a sealing key and with a literal store password
 capability:
   binds:
@@ -9,7 +9,7 @@ capability:
     keys:
       DURABLE_DB_URL: durable-db-url
   aggregates:
-  - display: departure flows
+  - title: departure flows
     namespace: departure
     flows:
       get-voyage:

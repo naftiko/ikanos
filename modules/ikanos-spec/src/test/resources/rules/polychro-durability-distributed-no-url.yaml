@@ -1,6 +1,6 @@
 ikanos: 1.0.0-beta11
 info:
-  display: "distributed mode with a store without a url"
+  title: "distributed mode with a store without a url"
   description: "Negative fixture: distributed mode with a store without a url"
 capability:
   binds:
@@ -12,7 +12,7 @@ capability:
       DURABLE_DB_PASSWORD: durable-db-password
       IKANOS_SEALING_KEY: ikanos-sealing-key
   aggregates:
-  - display: departure flows
+  - title: departure flows
     namespace: departure
     flows:
       get-voyage:
