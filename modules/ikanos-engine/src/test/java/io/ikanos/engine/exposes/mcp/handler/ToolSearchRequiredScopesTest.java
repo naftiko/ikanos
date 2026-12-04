@@ -54,7 +54,7 @@ class ToolSearchRequiredScopesTest {
     private static final String PROTECTED = """
             ikanos: "%s"
             info:
-              display: Protected search
+              title: Protected search
               description: Tool search under OAuth 2.1 authorization
             capability:
               exposes:
