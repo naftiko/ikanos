@@ -107,6 +107,21 @@ public class StepGuardValidatorTest {
     }
 
     @Test
+    void findWarningsShouldAcceptAGuardedEndAsTheLastStep() {
+        // An end answers what the steps before it gathered whether it runs or is skipped
+        List<String> warnings = StepGuardValidator.findWarnings(flow("""
+                - name: update
+                  type: call
+                  what: shop.update-order
+                - name: done
+                  type: end
+                  onlyIf: "order.status == 'paid'"
+                """, false));
+
+        assertTrue(warnings.isEmpty(), warnings.toString());
+    }
+
+    @Test
     void findWarningsShouldReportAGuardedLastStepOfAToolWithoutMappings() {
         IkanosSpec spec = IkanosMappers.lenientYaml().readValue("""
                 ikanos: "%s"
