@@ -1,6 +1,6 @@
 ikanos: 1.0.0-beta11
 info:
-  display: Elicit mode shape violations
+  title: Elicit mode shape violations
   description: >-
     Negative fixture: a URL mode elicit step without a check and with fields, and a form step that
     declares a url and has no fields.
@@ -17,7 +17,7 @@ capability:
           get-setup-status:
             method: GET
   aggregates:
-  - display: billing flows
+  - title: billing flows
     namespace: billing
     flows:
       url-with-fields:

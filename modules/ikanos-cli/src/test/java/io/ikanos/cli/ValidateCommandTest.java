@@ -1438,7 +1438,7 @@ public class ValidateCommandTest {
         return """
                 ikanos: "%s"
                 info:
-                  display: Elicit
+                  title: Elicit
                   description: Elicit steps
                 capability:
                   consumes:
@@ -1453,7 +1453,7 @@ public class ValidateCommandTest {
                           get-setup-status:
                             method: GET
                   aggregates:
-                  - display: flows
+                  - title: flows
                     namespace: billing
                     flows:
                       ask:

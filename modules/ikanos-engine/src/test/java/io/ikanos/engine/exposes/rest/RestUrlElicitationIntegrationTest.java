@@ -51,7 +51,7 @@ class RestUrlElicitationIntegrationTest {
         return """
                 ikanos: "%s"
                 info:
-                  display: "Paid projects"
+                  title: "Paid projects"
                   description: "REST URL mode elicitation"
                 capability:
                   consumes:

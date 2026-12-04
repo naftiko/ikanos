@@ -79,11 +79,11 @@ class ElicitUrlModeSchemaValidationTest {
         return """
                 ikanos: "%s"
                 info:
-                  display: "Elicit URL mode"
+                  title: "Elicit URL mode"
                   description: "elicit url mode test"
                 capability:
                   aggregates:
-                  - display: billing flows
+                  - title: billing flows
                     namespace: billing
                     flows:
                       add-payment-method:
