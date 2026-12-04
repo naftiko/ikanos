@@ -998,7 +998,7 @@ public class IkanosPolychroRulesetTest {
         assertEquals(10, countFindings(fixture,
             "ikanos-consumed-oauth2-client-authentication-fields"));
         assertEquals(3, countFindings(fixture, "ikanos-consumed-oauth2-reserved-parameters"));
-        assertEquals(3, countFindings(fixture,
+        assertEquals(4, countFindings(fixture,
             "ikanos-consumed-oauth2-authorization-server"));
     }
 

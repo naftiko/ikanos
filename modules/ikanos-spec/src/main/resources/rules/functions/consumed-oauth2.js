@@ -1,7 +1,8 @@
 /**
  * Polychro custom function: consumed-oauth2
  *
- * Cross-field rules of the `oauth2` authentication of a consumed HTTP or MCP adapter (#1217). The
+ * Cross-field rules of the `oauth2` authentication of a consumed HTTP, MCP, gRPC, GraphQL or Smithy
+ * adapter (#1217, #1295). The
  * schema keeps the types, enums, patterns and `required` of the fields; the rules that tie fields
  * together live here, as for the other cross-object checks. Run on the whole document
  * (`given: "$"`) and builds each result path itself, like the other functions here, since Polychro
@@ -15,7 +16,7 @@
  *   `refreshToken` grant and only with it.
  * - `reserved-parameters`: `tokenRequestParameters` never names a form field the grant or the client
  *   authentication sends itself, nor `resource` on a consumed MCP adapter (which has `resource`).
- * - `token-endpoint`: `tokenEndpoint` is required on a consumed HTTP adapter, which has no
+ * - `token-endpoint`: `tokenEndpoint` is required on every consumed adapter but MCP, which have no
  *   Protected Resource Metadata to discover it from, and `resource` is for a consumed MCP adapter
  *   only. A consumed MCP adapter that leaves `tokenEndpoint` out needs an `issuer`: the credentials
  *   belong to one authorization server, and the server's own metadata does not choose it.
@@ -24,6 +25,11 @@
  *   the fields render from the bindings only, never from a call parameter or a caller's claim
  *   (`auth.claims.sub`); the engine refuses to load a capability otherwise.
  */
+/** The consumed types that take `oauth2`, with the name their messages give them. */
+const ADAPTER_LABELS = {
+  http: "HTTP", mcp: "MCP", grpc: "gRPC", graphql: "GraphQL", smithy: "Smithy",
+};
+
 const RESERVED_PARAMETERS = [
   "grant_type", "client_id", "client_secret", "client_assertion", "client_assertion_type",
   "scope", "refresh_token",
@@ -41,7 +47,8 @@ export default function consumedOAuth2(document, options) {
       return;
     }
     consumes.forEach((entry, index) => {
-      if (!entry || typeof entry !== "object" || (entry.type !== "http" && entry.type !== "mcp")) {
+      if (!entry || typeof entry !== "object"
+          || !Object.prototype.hasOwnProperty.call(ADAPTER_LABELS, entry.type)) {
         return;
       }
       const authentication = entry.authentication;
@@ -138,12 +145,13 @@ function checkReservedParameters(adapterType, authentication, path) {
 }
 
 function checkTokenEndpoint(adapterType, authentication, path) {
-  if (adapterType === "http") {
+  if (adapterType !== "mcp") {
+    const label = ADAPTER_LABELS[adapterType];
     const results = [];
     if (!has(authentication, "tokenEndpoint")) {
       results.push({
-        message: "A consumed HTTP adapter needs a 'tokenEndpoint': only a consumed MCP adapter "
-          + "can discover it.",
+        message: "A consumed " + label + " adapter needs a 'tokenEndpoint': only a consumed MCP "
+          + "adapter can discover it.",
         path,
       });
     }
@@ -155,8 +163,8 @@ function checkTokenEndpoint(adapterType, authentication, path) {
     }
     if (has(authentication, "resource")) {
       results.push({
-        message: "'resource' is for a consumed MCP adapter. On a consumed HTTP adapter, send "
-          + "'resource' or 'audience' through 'tokenRequestParameters'.",
+        message: "'resource' is for a consumed MCP adapter. On a consumed " + label
+          + " adapter, send 'resource' or 'audience' through 'tokenRequestParameters'.",
         path: [...path, "resource"],
       });
     }

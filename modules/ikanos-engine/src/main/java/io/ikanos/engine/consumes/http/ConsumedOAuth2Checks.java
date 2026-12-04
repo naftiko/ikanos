@@ -22,6 +22,7 @@ import io.ikanos.engine.util.Resolver;
 import io.ikanos.engine.util.SecureUris;
 import io.ikanos.spec.IkanosSpec;
 import io.ikanos.spec.consumes.ClientSpec;
+import io.ikanos.spec.consumes.ContractClientSpec;
 import io.ikanos.spec.consumes.http.AuthenticationSpec;
 import io.ikanos.spec.consumes.http.ConsumedOAuth2AuthenticationSpec;
 import io.ikanos.spec.consumes.http.HttpClientSpec;
@@ -55,8 +56,10 @@ public final class ConsumedOAuth2Checks {
      */
     static String unsupported(ClientSpec client, AuthenticationSpec authentication) {
         boolean mcp = client instanceof McpClientSpec;
-        if (!(client instanceof HttpClientSpec) && !mcp) {
-            return "oauth2 authentication is only supported on consumes type http and mcp";
+        if (!(client instanceof HttpClientSpec) && !mcp
+                && !(client instanceof ContractClientSpec)) {
+            return "oauth2 authentication is only supported on consumes type http, mcp, grpc,"
+                    + " graphql and smithy";
         }
         if (!(authentication instanceof ConsumedOAuth2AuthenticationSpec oauth2)) {
             return "this oauth2 authentication is the exposed form, which validates callers'"
@@ -148,9 +151,7 @@ public final class ConsumedOAuth2Checks {
     public static List<String> findBindingErrors(IkanosSpec spec, Map<String, Object> bindings) {
         List<String> errors = new ArrayList<>();
         for (ClientSpec client : ConsumedAuthentication.consumedClients(spec)) {
-            AuthenticationSpec authentication = client instanceof HttpClientSpec http
-                    ? http.getAuthentication()
-                    : client instanceof McpClientSpec mcp ? mcp.getAuthentication() : null;
+            AuthenticationSpec authentication = ConsumedAuthentication.authenticationOf(client);
             if (!(authentication instanceof ConsumedOAuth2AuthenticationSpec oauth2)) {
                 continue;
             }

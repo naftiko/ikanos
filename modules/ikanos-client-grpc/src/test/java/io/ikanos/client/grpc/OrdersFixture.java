@@ -16,6 +16,7 @@ package io.ikanos.client.grpc;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.List;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 import com.google.protobuf.DescriptorProtos.DescriptorProto;
 import com.google.protobuf.DescriptorProtos.EnumDescriptorProto;
@@ -57,6 +58,15 @@ final class OrdersFixture {
     final AtomicReference<Metadata> lastHeaders = new AtomicReference<>();
     final AtomicReference<String> lastAuthority = new AtomicReference<>();
     final AtomicReference<DynamicMessage> lastCancel = new AtomicReference<>();
+
+    /**
+     * When set, the only bearer token the server accepts: a call without it is answered
+     * {@code UNAUTHENTICATED}, as a service checking OAuth tokens does.
+     */
+    final AtomicReference<String> requiredToken = new AtomicReference<>();
+
+    /** The calls answered {@code UNAUTHENTICATED} because of {@link #requiredToken}. */
+    final AtomicInteger refused = new AtomicInteger();
     private Server server;
 
     /** The well-known files orders.proto imports, left out of its descriptor set. */
@@ -253,6 +263,15 @@ final class OrdersFixture {
                     Metadata headers, ServerCallHandler<Q, S> next) {
                 lastHeaders.set(headers);
                 lastAuthority.set(call.getAuthority());
+                String required = requiredToken.get();
+                if (required != null
+                        && !("Bearer " + required).equals(headers.get(key("authorization")))) {
+                    refused.incrementAndGet();
+                    call.close(Status.UNAUTHENTICATED.withDescription("invalid token"),
+                            new Metadata());
+                    return new ServerCall.Listener<>() {
+                    };
+                }
                 return Contexts.interceptCall(io.grpc.Context.current(), call, headers, next);
             }
         };

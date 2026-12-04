@@ -23,6 +23,7 @@ import tools.jackson.databind.annotation.JsonDeserialize;
 import io.ikanos.spec.InputParameterMapDeserializer;
 import io.ikanos.spec.InputParameterSpec;
 import io.ikanos.spec.consumes.http.AuthenticationSpec;
+import io.ikanos.spec.consumes.http.ConsumedAuthenticationDeserializer;
 import io.ikanos.spec.consumes.http.tunnel.TunnelConfigSpec;
 
 /**
@@ -62,6 +63,8 @@ public abstract class ContractClientSpec extends ClientSpec implements TunneledC
         return authentication.get();
     }
 
+    /** {@code oauth2} reads as the consumed form, which fetches the adapter's own token. */
+    @JsonDeserialize(using = ConsumedAuthenticationDeserializer.class)
     public void setAuthentication(AuthenticationSpec authentication) {
         this.authentication.set(authentication);
     }

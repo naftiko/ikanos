@@ -261,6 +261,21 @@ capability:
         get-item:
           description: Retrieve one item
           hints: { readOnly: true }
+    - type: grpc
+      namespace: grpc-no-endpoint
+      description: "gRPC without a tokenEndpoint: only MCP discovers it (#1295)."
+      endpoint: "http://localhost:50051"
+      descriptorSet: ./orders.binpb
+      service: test.orders.OrderService
+      authentication:
+        type: oauth2
+        grant: clientCredentials
+        clientId: "{{CLIENT_ID}}"
+        clientSecret: "{{CLIENT_SECRET}}"
+      procedures:
+        get-order:
+          description: One order.
+          rpc: GetOrder
   exposes:
     - type: mcp
       namespace: assistant

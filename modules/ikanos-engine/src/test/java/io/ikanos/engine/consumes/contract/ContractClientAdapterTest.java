@@ -17,6 +17,9 @@ import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.Mockito.mock;
@@ -34,8 +37,11 @@ import org.junit.jupiter.api.Assumptions;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
+import org.restlet.Context;
+import org.restlet.data.Protocol;
 import io.ikanos.Capability;
 import io.ikanos.engine.consumes.ConsumedInvocation;
+import io.ikanos.engine.consumes.oauth2.TokenUnavailableException;
 import io.ikanos.spec.consumes.ContractClientSpec;
 import io.ikanos.spec.consumes.grpc.GrpcClientSpec;
 import io.ikanos.spec.consumes.grpc.GrpcProcedureSpec;
@@ -43,6 +49,7 @@ import io.ikanos.spec.consumes.http.ApiKeyAuthenticationSpec;
 import io.ikanos.spec.consumes.http.AuthenticationSpec;
 import io.ikanos.spec.consumes.http.BasicAuthenticationSpec;
 import io.ikanos.spec.consumes.http.BearerAuthenticationSpec;
+import io.ikanos.spec.consumes.http.ConsumedOAuth2AuthenticationSpec;
 import io.ikanos.spec.consumes.http.DigestAuthenticationSpec;
 
 /**
@@ -244,6 +251,81 @@ class ContractClientAdapterTest {
     void readContractShouldRefuseAMissingFile() {
         assertThrows(IllegalArgumentException.class,
                 () -> adapter(null).readContract("descriptorSet", "missing.binpb"));
+    }
+
+    // ── oauth2 (#1295) ──
+
+    private static ConsumedOAuth2AuthenticationSpec oauth2() {
+        ConsumedOAuth2AuthenticationSpec spec = new ConsumedOAuth2AuthenticationSpec();
+        spec.setGrant("clientCredentials");
+        spec.setTokenEndpoint("https://idp.example.com/token");
+        spec.setClientId("orders");
+        spec.setClientSecret("{{CLIENT_SECRET}}");
+        return spec;
+    }
+
+    @Test
+    void credentialHeadersShouldBeEmptyWithOAuth2() {
+        assertTrue(adapter(oauth2()).credentialHeaders().isEmpty(),
+                "the token is not a static header");
+    }
+
+    @Test
+    void initTokenManagerShouldCreateAManagerAndItsClientForOAuth2Only() {
+        TestAdapter oauth2 = adapter(oauth2());
+        TestAdapter bearer = adapter(new BearerAuthenticationSpec("t"));
+
+        oauth2.initTokenManager("http://orders.example.com:50051", new Context());
+        bearer.initTokenManager("http://orders.example.com:50051", new Context());
+
+        assertNotNull(oauth2.getTokenManager());
+        assertEquals("orders", oauth2.getTokenManager().getNamespace());
+        assertNotNull(oauth2.getTokenClient());
+        assertTrue(oauth2.getTokenClient().getProtocols().contains(Protocol.HTTPS),
+                "the token endpoint may be https even when the service is not");
+        assertNull(bearer.getTokenManager());
+        assertNull(bearer.getTokenClient());
+    }
+
+    @Test
+    void tokenClientContextShouldKeepTheAdapterSettingsButNotTheHttp2Mode() {
+        Context adapter = new Context();
+        adapter.getParameters().set("httpClientTransportMode", "HTTP2");
+        adapter.getParameters().set("truststorePath", "/etc/ikanos/truststore.p12");
+        adapter.getParameters().set("followRedirects", "true");
+
+        Context token = ContractClientAdapter.tokenClientContext(adapter);
+
+        assertEquals("/etc/ikanos/truststore.p12",
+                token.getParameters().getFirstValue("truststorePath"),
+                "the token endpoint is reached with the adapter's trust store");
+        assertNull(token.getParameters().getFirstValue("httpClientTransportMode"),
+                "a token endpoint does not speak HTTP/2 prior knowledge");
+        assertEquals("false", token.getParameters().getFirstValue("followRedirects"),
+                "a token request never follows a redirect");
+    }
+
+    @Test
+    void tokenClientShouldStartAndStopWithTheAdapter() throws Exception {
+        TestAdapter adapter = adapter(oauth2());
+        adapter.initTokenManager("http://orders.example.com:50051", new Context());
+
+        adapter.startTokenClient();
+        assertTrue(adapter.getTokenClient().isStarted());
+        adapter.stopTokenClient();
+        assertTrue(adapter.getTokenClient().isStopped());
+    }
+
+    @Test
+    void rethrowTokenUnavailableShouldThrowTheMissingTokenACallCarries() {
+        TokenUnavailableException unavailable = new TokenUnavailableException("orders", 4);
+        RuntimeException wrapped = new RuntimeException(new IllegalStateException(unavailable));
+
+        assertSame(unavailable, assertThrows(TokenUnavailableException.class,
+                () -> ContractClientAdapter.rethrowTokenUnavailable(wrapped)));
+        assertDoesNotThrow(() -> ContractClientAdapter.rethrowTokenUnavailable(
+                new IllegalStateException("upstream")));
+        assertDoesNotThrow(() -> ContractClientAdapter.rethrowTokenUnavailable(null));
     }
 
     // ── credentialHeaders ──
