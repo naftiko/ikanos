@@ -15,6 +15,7 @@ package io.ikanos.spec.consumes.http;
 
 import java.util.List;
 import java.util.concurrent.atomic.AtomicReference;
+import com.fasterxml.jackson.annotation.JsonInclude;
 
 /**
  * OAuth 2.1 Resource Server Authentication Specification Element.
@@ -34,6 +35,7 @@ public class OAuth2AuthenticationSpec extends AuthenticationSpec {
     private final AtomicReference<String> audience = new AtomicReference<>();
     private final AtomicReference<String> tokenEndpoint = new AtomicReference<>();
     private final AtomicReference<String> tokenValidation = new AtomicReference<>();
+    private final AtomicReference<Boolean> machineClients = new AtomicReference<>();
 
     public OAuth2AuthenticationSpec() {
         super("oauth2");
@@ -85,6 +87,24 @@ public class OAuth2AuthenticationSpec extends AuthenticationSpec {
 
     public void setTokenEndpoint(String tokenEndpoint) {
         this.tokenEndpoint.set(tokenEndpoint);
+    }
+
+    /**
+     * @return {@code true} when the adapter accepts tokens that machine clients obtain with the
+     *         {@code client_credentials} grant, as declared, or {@code null}
+     */
+    @JsonInclude(JsonInclude.Include.NON_NULL)
+    public Boolean getMachineClients() {
+        return machineClients.get();
+    }
+
+    public void setMachineClients(Boolean machineClients) {
+        this.machineClients.set(machineClients);
+    }
+
+    /** Whether {@code machineClients} is declared {@code true}; it defaults to {@code false}. */
+    public boolean acceptsMachineClients() {
+        return Boolean.TRUE.equals(machineClients.get());
     }
 
 }

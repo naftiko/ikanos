@@ -34,6 +34,7 @@ import javax.annotation.Nonnull;
 import io.ikanos.engine.consumes.http.ConsumedAuthentication;
 import io.ikanos.engine.consumes.oauth2.OAuth2TokenManager;
 import io.ikanos.engine.util.BoundedReader;
+import io.ikanos.engine.util.McpClientCredentialsExtension;
 import io.ikanos.engine.observability.OtelRestletBridge;
 import io.ikanos.engine.observability.TelemetryBootstrap;
 import io.ikanos.engine.util.BinarySize;
@@ -64,7 +65,8 @@ public class McpStreamableHttpTransport {
     /**
      * {@code _meta} key carrying the client capabilities, which every {@code 2026-07-28} request
      * declares. Empty unless the call declares its own, as {@code UpstreamCall} does for the
-     * elicitation capability and the tasks extension.
+     * elicitation capability and the tasks extension, or the adapter authenticates with
+     * {@code clientCredentials}, which declares the OAuth Client Credentials extension.
      */
     public static final String META_CLIENT_CAPABILITIES =
             "io.modelcontextprotocol/clientCapabilities";
@@ -144,9 +146,8 @@ public class McpStreamableHttpTransport {
         long id = ids.incrementAndGet();
         ObjectNode meta = params.withObjectProperty("_meta");
         meta.put(META_PROTOCOL_VERSION, PROTOCOL_VERSION);
-        if (!meta.has(META_CLIENT_CAPABILITIES)) {
-            meta.putObject(META_CLIENT_CAPABILITIES);
-        }
+        declareClientCapabilities(meta, withCredential
+                && McpClientCredentialsExtension.declaredBy(authentication));
         TelemetryBootstrap.get().getOpenTelemetry().getPropagators().getTextMapPropagator()
                 .inject(OtelRestletBridge.currentContext(), meta, META_SETTER);
 
@@ -178,6 +179,22 @@ public class McpStreamableHttpTransport {
         Response response = new Response(request);
         (withCredential && authorizing != null ? authorizing : client).handle(request, response);
         return unwrap(method, id, response);
+    }
+
+    /**
+     * Make sure {@code meta} declares the client capabilities, keeping those the caller set, and
+     * add the OAuth Client Credentials extension to them when the request carries a credential
+     * obtained with the {@code client_credentials} grant (#1294). Package-private for tests.
+     *
+     * @param meta              the request's {@code _meta}
+     * @param clientCredentials whether to declare the OAuth Client Credentials extension
+     */
+    static void declareClientCapabilities(ObjectNode meta, boolean clientCredentials) {
+        ObjectNode capabilities = meta.withObjectProperty(META_CLIENT_CAPABILITIES);
+        if (clientCredentials) {
+            capabilities.withObjectProperty("extensions")
+                    .putObject(McpClientCredentialsExtension.EXTENSION_ID);
+        }
     }
 
     /** Extract the JSON-RPC result, or throw with a precise message. Package-private for tests. */

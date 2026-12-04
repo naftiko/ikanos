@@ -22,6 +22,10 @@
  *   refuses them as `Invalid audience`. Skipped without `path` or with `path: /` (mounted at the
  *   root), with an explicit `audience`, and on the stdio transport. Twin of
  *   `McpResourceIdentifier.warning` in the engine.
+ * - `machine-clients`: `authentication.machineClients: true` is set on an adapter where it has no
+ *   effect. It only lists the OAuth Client Credentials extension in `server/discover`, so it applies
+ *   to an MCP adapter over HTTP, and to no other adapter type (`control` included) nor to stdio.
+ *   Twin of `McpClientCredentialsExtension.advertisedBy` in the engine.
  *
  * Resources, operations and tools are read as maps keyed by name, or as lists of named entries.
  */
@@ -36,7 +40,9 @@ export default function exposesAuthorization(document, options) {
       return;
     }
     exposes.forEach((adapter, index) => {
-      if (adapter && typeof adapter === "object"
+      if (check === "machine-clients") {
+        results.push(...checkMachineClients(adapter, [...basePath, index]));
+      } else if (adapter && typeof adapter === "object"
           && (adapter.type === "rest" || adapter.type === "mcp")) {
         results.push(...checkAdapter(adapter, [...basePath, index], check));
       }
@@ -103,6 +109,28 @@ function checkAdapter(adapter, adapterPath, check) {
     });
   }
   return results;
+}
+
+function checkMachineClients(adapter, adapterPath) {
+  const authentication = adapter && typeof adapter === "object" && adapter.authentication;
+  if (!authentication || authentication.type !== "oauth2"
+      || authentication.machineClients !== true) {
+    return [];
+  }
+  let where = null;
+  if (adapter.type !== "mcp") {
+    where = `a '${adapter.type}' adapter`;
+  } else if (adapter.transport === "stdio") {
+    where = "the stdio transport, which carries no access token";
+  }
+  if (where === null) {
+    return [];
+  }
+  return [{
+    message: `'authentication.machineClients' has no effect on ${where}: it only lists the OAuth `
+      + "Client Credentials extension in the 'server/discover' result of an MCP adapter over HTTP.",
+    path: [...adapterPath, "authentication", "machineClients"],
+  }];
 }
 
 function checkResourceEndpoint(adapter, adapterPath) {
