@@ -123,12 +123,13 @@ jobs:
         run: docker build -f deployment/Dockerfile -t "ikanos-e2e:${GITHUB_SHA}" .
 
       # ── Optional modules ──────────────────────────────────────────────────────
-      # The ikanos-client-* adapters are not in the image: an operator adds their
-      # -all jar to /app/lib. Build the gRPC one from this commit, in the same
-      # Maven image as the Dockerfile, for the features that consume gRPC. The
-      # image is read from the Dockerfile's build stage, so a JDK move there
-      # moves this build too.
-      - name: Build the ikanos-client-grpc module from this commit
+      # The ikanos-client-* adapters and the ikanos-tool-search provider are not in
+      # the image: an operator adds their -all jar to /app/lib. Build the gRPC one,
+      # for the features that consume gRPC, and the tool search one, for the
+      # features that use deferred mode (exposed-oauth2), from this commit, in the
+      # same Maven image as the Dockerfile. The image is read from the Dockerfile's
+      # build stage, so a JDK move there moves this build too.
+      - name: Build the optional modules from this commit
         run: |
           BUILD_IMAGE=$(sed -n 's/^FROM \(maven:[^ ]*\) AS build$/\1/p' deployment/Dockerfile)
           if [ -z "$BUILD_IMAGE" ]; then
@@ -139,10 +140,11 @@ jobs:
           docker run --rm \
             -v "${GITHUB_WORKSPACE}:/src" -w /src \
             "${BUILD_IMAGE}" \
-            mvn -B -q -pl modules/ikanos-client-grpc -am package \
+            mvn -B -q -pl modules/ikanos-client-grpc,modules/ikanos-tool-search -am package \
               -DskipTests -Djacoco.skip=true -Dmaven.javadoc.skip=true -Dmaven.source.skip=true
           mkdir -p "${RUNNER_TEMP}/ikanos-lib"
           cp modules/ikanos-client-grpc/target/ikanos-client-grpc-*-all.jar "${RUNNER_TEMP}/ikanos-lib/"
+          cp modules/ikanos-tool-search/target/ikanos-tool-search-*-all.jar "${RUNNER_TEMP}/ikanos-lib/"
           ls -l "${RUNNER_TEMP}/ikanos-lib"
 
       # ── Main loop ─────────────────────────────────────────────────────────────

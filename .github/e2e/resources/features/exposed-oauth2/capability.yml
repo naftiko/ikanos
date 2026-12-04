@@ -123,6 +123,59 @@ capability:
               type: string
               mapping: "$.operational_status"
 
+  # Tool search surface: OAuth2.1 in deferred mode, port 3003 (#1296). It needs the
+  # ikanos-tool-search -all jar in /app/lib, which the workflow mounts as an operator would.
+  # get-ship declares its own authorization, so search-tools lists its scope in
+  # requiredScopes; list-ships declares none, and the adapter neither, so it gets no field.
+  # Both are read-only, so deferred mode makes them searchable rather than pinned.
+  - type: mcp
+    address: "0.0.0.0"
+    port: 3003
+    namespace: shipyard-tools-search
+    authentication:
+      type: oauth2
+      authorizationServerUri: "http://localhost:8180/realms/e2e-test"
+      resource: "http://ikanos-e2e"
+      scopes: ["ships:read"]
+    description: "Shipyard MCP tools behind tool search"
+    toolSearch:
+      mode: deferred
+    tools:
+      list-ships:
+        description: "List ships in the shipyard"
+        hints:
+          readOnly: true
+        call: registry.list-ships
+        outputParameters:
+        - type: array
+          mapping: "$."
+          items:
+            type: object
+            properties:
+              imo:
+                type: string
+                mapping: "$.imo_number"
+      get-ship:
+        description: "Retrieve a ship's details by IMO number"
+        hints:
+          readOnly: true
+        authorization:
+          scopes: ["ships:read"]
+        inputParameters:
+          imo:
+            type: string
+            required: true
+            description: "IMO number of the ship"
+        call: registry.get-ship
+        with:
+          imo_number: shipyard-tools-search.imo
+        outputParameters:
+        - type: object
+          properties:
+            imo:
+              type: string
+              mapping: "$.imo_number"
+
   # Second expose: same tools, static bearer token, port 3002.
   # Tests that type: bearer authentication (401 on wrong token) works
   # independently from the OAuth2/JWKS surface on port 3001.
