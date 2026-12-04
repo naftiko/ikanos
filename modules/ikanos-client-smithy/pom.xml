@@ -21,6 +21,13 @@
             <groupId>io.ikanos</groupId>
             <artifactId>ikanos-engine</artifactId>
         </dependency>
+        <!-- TokenEndpoint, the loopback OAuth 2.0 token endpoint -->
+        <dependency>
+            <groupId>io.ikanos</groupId>
+            <artifactId>ikanos-engine</artifactId>
+            <type>test-jar</type>
+            <scope>test</scope>
+        </dependency>
         <!-- smithy-java client transport on Restlet's HTTP client connector -->
         <dependency>
             <groupId>org.restlet</groupId>

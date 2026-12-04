@@ -213,6 +213,13 @@
                 <scope>test</scope>
             </dependency>
             <dependency>
+                <groupId>io.ikanos</groupId>
+                <artifactId>ikanos-engine</artifactId>
+                <version>${project.version}</version>
+                <type>test-jar</type>
+                <scope>test</scope>
+            </dependency>
+            <dependency>
                 <groupId>com.h2database</groupId>
                 <artifactId>h2</artifactId>
                 <version>${h2.version}</version>
