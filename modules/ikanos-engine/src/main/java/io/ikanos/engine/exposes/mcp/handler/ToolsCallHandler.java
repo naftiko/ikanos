@@ -37,6 +37,7 @@ import io.ikanos.engine.exposes.mcp.search.ToolSearchMode;
 import io.ikanos.engine.exposes.mcp.search.ToolSearchQuery;
 import io.ikanos.engine.exposes.mcp.search.ToolSearchUnavailableException;
 import io.ikanos.engine.observability.TelemetryBootstrap;
+import io.ikanos.spec.exposes.AuthorizationSpec;
 import io.modelcontextprotocol.spec.McpSchema;
 import io.opentelemetry.api.trace.Span;
 import io.opentelemetry.context.Scope;
@@ -76,6 +77,9 @@ public class ToolsCallHandler extends McpCallHandler {
 
     static final String NO_MATCH_HINT = "No tools matched. Try broader keywords or remove filters.";
     static final String SEARCH_UNAVAILABLE = "Tool search is unavailable on this endpoint.";
+
+    /** The field of a search result entry that lists the scopes a call of the tool requires. */
+    public static final String REQUIRED_SCOPES = "requiredScopes";
 
     public ToolsCallHandler(McpServerAdapter adapter, List<McpHeader> requiredHeaders, List<DispatchPreProcessor> preProcessors, List<DispatchPostProcessor> postProcessors) {
         super(adapter, requiredHeaders, preProcessors, postProcessors);
@@ -402,19 +406,40 @@ public class ToolsCallHandler extends McpCallHandler {
     /**
      * The search result: the found tools' full definitions in {@code structuredContent}, written
      * by the same serialiser as {@code tools/list}, with a {@code hint} when none matched. The
-     * text block is that same JSON, so a client that reads text only sees the same data.
+     * text block is that same JSON, so a client that reads text only sees the same data. Each
+     * definition of a tool whose call requires scopes also carries them in
+     * {@link #REQUIRED_SCOPES} (#1296), so an agent can ask for them before it calls the tool.
      */
     private ObjectNode searchResult(List<String> names, ToolSearchCatalog catalog) {
         ObjectNode structured = MAPPER.createObjectNode();
         ArrayNode tools = structured.putArray("tools");
         Map<String, String> labels = adapter.getToolLabels();
         for (String name : names) {
-            catalog.tool(name).ifPresent(tool -> tools.add(McpToolJson.write(tool, labels, MAPPER)));
+            catalog.tool(name).ifPresent(tool -> {
+                ObjectNode definition = McpToolJson.write(tool, labels, MAPPER);
+                List<String> scopes = requiredScopes(name);
+                if (!scopes.isEmpty()) {
+                    scopes.forEach(definition.putArray(REQUIRED_SCOPES)::add);
+                }
+                tools.add(definition);
+            });
         }
         if (tools.isEmpty()) {
             structured.put("hint", NO_MATCH_HINT);
         }
         return structuredResult(structured, MAPPER.createArrayNode());
+    }
+
+    /**
+     * The scopes a token must carry to call the tool, from the requirement the HTTP transport
+     * enforces on its {@code tools/call} ({@link McpServerAdapter#requirementFor}): the tool's
+     * {@code authorization}, else the adapter's. Empty when neither declares one, or when the
+     * requirement lists claims only. Claims are left out: their allowed values are policy, not
+     * something an agent can ask an authorization server for.
+     */
+    List<String> requiredScopes(String toolName) {
+        AuthorizationSpec requirement = adapter.requirementFor(toolName);
+        return requirement != null ? requirement.getScopes() : List.of();
     }
 
     /**

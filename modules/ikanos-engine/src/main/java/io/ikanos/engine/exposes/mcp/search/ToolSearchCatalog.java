@@ -361,7 +361,9 @@ public final class ToolSearchCatalog {
                         "tools", orderedMap("type", "array",
                                 "items", Map.of("type", "object"),
                                 "description", "Full definitions of the matching tools, best"
-                                        + " first, in the shape of tools/list entries."),
+                                        + " first, in the shape of tools/list entries. A tool"
+                                        + " whose call requires OAuth scopes also lists them in"
+                                        + " requiredScopes: request them before calling it."),
                         "hint", orderedMap("type", "string",
                                 "description", "Present when no tool matched: how to search"
                                         + " again.")),

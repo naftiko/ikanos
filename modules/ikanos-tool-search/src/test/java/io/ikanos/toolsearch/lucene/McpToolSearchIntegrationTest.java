@@ -142,6 +142,17 @@ class McpToolSearchIntegrationTest {
     }
 
     @Test
+    void searchToolsShouldNameNoScopesWhenNoToolRequiresAuthorization() throws Exception {
+        JsonNode tools = search(DEFERRED, query("list").put("limit", 50))
+                .path("structuredContent").path("tools");
+
+        assertFalse(tools.isEmpty(), tools.toString());
+        for (JsonNode tool : tools) {
+            assertFalse(tool.has("requiredScopes"), tool.toString());
+        }
+    }
+
+    @Test
     void searchToolsShouldRepeatTheResultAsText() throws Exception {
         JsonNode result = search(DEFERRED, query("refund an invoice"));
 
