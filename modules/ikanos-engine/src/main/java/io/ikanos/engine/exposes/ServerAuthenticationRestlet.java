@@ -112,6 +112,28 @@ public class ServerAuthenticationRestlet extends Restlet {
         return Secrets.matches(expectedToken, actualToken);
     }
 
+    /**
+     * Whether the request carries the credential this authentication reads, valid or not: the
+     * {@code Authorization} header for {@code bearer}, the key's header or query parameter for
+     * {@code apikey}. A request without it may go through as anonymous when
+     * {@code authentication.required} is {@code false} (#1291); one with it is checked.
+     */
+    boolean hasCredential(Request request) {
+        if (authentication instanceof ApiKeyAuthenticationSpec apiKeyAuth) {
+            String key = Secrets.resolve(apiKeyAuth.getKey(), bindings);
+            if (key == null || key.isBlank()) {
+                return true;
+            }
+            if (apiKeyAuth.isQueryPlacement()) {
+                return request.getResourceRef() != null
+                        && request.getResourceRef().getQueryAsForm() != null
+                        && request.getResourceRef().getQueryAsForm().getFirst(key) != null;
+            }
+            return request.getHeaders().getFirstValue(key, true) != null;
+        }
+        return OptionalCredentialRestlet.hasAuthorizationHeader(request);
+    }
+
     private boolean authenticateApiKey(Request request) {
         if (!(authentication instanceof ApiKeyAuthenticationSpec apiKeyAuth)) {
             return false;

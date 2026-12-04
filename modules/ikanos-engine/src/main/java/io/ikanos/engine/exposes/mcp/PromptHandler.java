@@ -102,6 +102,13 @@ public class PromptHandler {
     /**
      * Return all prompt specs (for {@code prompts/list}).
      */
+    /**
+     * @return the prompt named {@code name}, or {@code null} when there is none
+     */
+    public McpServerPromptSpec find(String name) {
+        return name != null ? promptSpecs.get(name) : null;
+    }
+
     public List<McpServerPromptSpec> listAll() {
         return new ArrayList<>(promptSpecs.values());
     }

@@ -189,6 +189,139 @@ class AuthorizationSchemaValidationTest {
         assertNull(AuthorizationSpec.nearest(null, null));
     }
 
+    // ─── Anonymous access (#1291) ───────────────────────────────────────────────
+
+    /** An optional OAuth2 authentication: a request without a token reaches the adapter. */
+    private static final String OPTIONAL_OAUTH2 = OAUTH2 + "  required: false\n";
+
+    private static final String ANONYMOUS = "authorization:\n  access: anonymous\n";
+
+    @Test
+    void schemaShouldAcceptAnonymousToolOnAnOptionalAuthentication() throws Exception {
+        assertValid(mcp(OPTIONAL_OAUTH2, ANONYMOUS));
+    }
+
+    @Test
+    void schemaShouldAcceptAccessAloneWithAnAuthenticationOtherThanOAuth2() throws Exception {
+        assertValid(mcp("""
+                authentication:
+                  type: bearer
+                  token: "{{API_TOKEN}}"
+                  required: false
+                authorization:
+                  access: anonymous
+                """, "authorization:\n  access: authenticated\n"));
+    }
+
+    @Test
+    void schemaShouldRejectAnonymousAccessTogetherWithScopesOrClaims() throws Exception {
+        assertInvalid(mcp(OPTIONAL_OAUTH2,
+                "authorization:\n  access: anonymous\n  scopes: [records.read]\n"));
+        assertInvalid(mcp(OPTIONAL_OAUTH2,
+                "authorization:\n  access: anonymous\n  claims:\n    roles: [editor]\n"));
+    }
+
+    @Test
+    void schemaShouldRejectAnUnknownAccess() throws Exception {
+        assertInvalid(mcp(OPTIONAL_OAUTH2, "authorization:\n  access: public\n"));
+    }
+
+    @Test
+    void schemaShouldRejectAccessOnRestAdapterResourceAndOperation() throws Exception {
+        assertInvalid(rest(OAUTH2 + "authorization:\n  access: authenticated\n", "", ""));
+        assertInvalid(rest(OAUTH2, ANONYMOUS, ""));
+        assertInvalid(rest(OAUTH2, "", ANONYMOUS));
+    }
+
+    @Test
+    void schemaShouldRejectOptionalAuthenticationOnARestAdapter() throws Exception {
+        assertInvalid(rest(OPTIONAL_OAUTH2, "", ""));
+    }
+
+    @Test
+    void schemaShouldAcceptRequiredTrueOnARestAdapter() throws Exception {
+        assertValid(rest(OAUTH2 + "  required: true\n", "", ""));
+    }
+
+    @Test
+    void schemaShouldRejectRequiredOnAConsumedAuthentication() throws Exception {
+        assertInvalid("""
+                ikanos: "%s"
+                capability:
+                  consumes:
+                  - type: http
+                    namespace: upstream
+                    baseUri: "https://api.example.org"
+                    authentication:
+                      type: bearer
+                      token: "{{API_TOKEN}}"
+                      required: false
+                    resources:
+                      records:
+                        path: "/records"
+                        operations:
+                          list:
+                            method: GET
+                """.formatted(IKANOS));
+    }
+
+    @Test
+    void schemaShouldAcceptAuthorizationOnMcpResourcesAndPrompts() throws Exception {
+        assertValid("""
+                ikanos: "%s"
+                capability:
+                  exposes:
+                  - type: mcp
+                    port: 8080
+                    namespace: demo
+                    description: "Demo"
+                %s
+                    tools:
+                      hello:
+                        description: "Say hello"
+                        outputParameters:
+                          msg:
+                            type: string
+                            value: "hi"
+                    resources:
+                      catalog:
+                        title: "Catalog"
+                        description: "The catalog"
+                        uri: "shop://catalog"
+                        location: "file:///./catalog"
+                        authorization:
+                          access: anonymous
+                    prompts:
+                      assistant:
+                        title: "Assistant"
+                        description: "Helps"
+                        authorization:
+                          scopes: [records.read]
+                        template:
+                          - role: user
+                            content: "Help"
+                """.formatted(IKANOS, OPTIONAL_OAUTH2.indent(4)));
+    }
+
+    @Test
+    void specShouldReadRequiredAndAccess() throws Exception {
+        IkanosSpec spec = YAML_MAPPER.readValue(mcp(OPTIONAL_OAUTH2, ANONYMOUS),
+                IkanosSpec.class);
+        McpServerSpec adapter = (McpServerSpec) spec.getCapability().getExposes().get(0);
+
+        assertFalse(adapter.getAuthentication().requiresCredential(),
+                "required: false must survive deserialization");
+        assertTrue(adapter.getTools().get("hello").getAuthorization().isAnonymous());
+    }
+
+    @Test
+    void specShouldRequireACredentialWhenRequiredIsOmitted() throws Exception {
+        IkanosSpec spec = YAML_MAPPER.readValue(mcp(OAUTH2, ""), IkanosSpec.class);
+        McpServerSpec adapter = (McpServerSpec) spec.getCapability().getExposes().get(0);
+
+        assertTrue(adapter.getAuthentication().requiresCredential());
+    }
+
     /** A REST adapter with one resource holding one PUT operation, each with an optional block. */
     private static String rest(String adapter, String resource, String operation) {
         return """
