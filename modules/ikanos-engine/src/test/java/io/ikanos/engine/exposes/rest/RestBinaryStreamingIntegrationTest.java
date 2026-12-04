@@ -202,18 +202,18 @@ class RestBinaryStreamingIntegrationTest {
                           get:
                             method: GET
                             steps:
-                              fetch:
+                              - name: fetch
                                 type: call
-                                call: storage.get-big
+                                what: storage.get-big
                       steps-chunked:
                         path: "/steps-chunked"
                         operations:
                           get:
                             method: GET
                             steps:
-                              fetch:
+                              - name: fetch
                                 type: call
-                                call: storage.get-chunked
+                                what: storage.get-chunked
                 """.formatted(IKANOS, upstreamPort, port);
         IkanosSpec spec = IkanosMappers.lenientYaml().readValue(yaml, IkanosSpec.class);
         capability = new Capability(spec);

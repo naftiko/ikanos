@@ -100,7 +100,7 @@ class BodyConditionValidatorTest {
                         patch-page:
                           description: "Update a page"
                           steps:
-                            patch: {type: call, call: notion.patch-page}
+                            - { name: patch, type: call, what: notion.patch-page }
                 """.formatted(IKANOS, CONSUMES.stripTrailing()), IkanosSpec.class);
 
         assertTrue(BodyConditionValidator.findWarnings(spec).isEmpty());

@@ -135,10 +135,10 @@ class ConsumedOAuth2RoundsIntegrationTest {
                           uri: crm://notes/latest
                           description: Publish a note, then confirm it.
                           steps:
-                            publish:
+                            - name: publish
                               type: call
-                              call: crm.publish-note
-                            confirm:
+                              what: crm.publish-note
+                            - name: confirm
                               type: elicit
                               message: Keep the note?
                               fields:
@@ -149,30 +149,30 @@ class ConsumedOAuth2RoundsIntegrationTest {
                           uri: crm://notes/later
                           description: Confirm, then publish a note.
                           steps:
-                            confirm:
+                            - name: confirm
                               type: elicit
                               message: Publish the note?
                               fields:
                                 confirmed:
                                   type: boolean
                                   description: Whether the note is published
-                            publish:
+                            - name: publish
                               type: call
-                              call: crm.publish-note
+                              what: crm.publish-note
                         invoice-later:
                           uri: billing://invoices/later
                           description: Confirm, then read an invoice from the billing MCP server.
                           steps:
-                            confirm:
+                            - name: confirm
                               type: elicit
                               message: Read the invoice?
                               fields:
                                 confirmed:
                                   type: boolean
                                   description: Whether the invoice is read
-                            fetch:
+                            - name: fetch
                               type: call
-                              call: billing.get-invoice
+                              what: billing.get-invoice
                     - type: rest
                       address: localhost
                       port: %d
@@ -183,10 +183,10 @@ class ConsumedOAuth2RoundsIntegrationTest {
                             - method: POST
                               name: publish-note
                               steps:
-                                publish:
+                                - name: publish
                                   type: call
-                                  call: crm.publish-note
-                                confirm:
+                                  what: crm.publish-note
+                                - name: confirm
                                   type: elicit
                                   message: Keep the note?
                                   fields:
@@ -198,16 +198,16 @@ class ConsumedOAuth2RoundsIntegrationTest {
                             - method: POST
                               name: publish-later
                               steps:
-                                confirm:
+                                - name: confirm
                                   type: elicit
                                   message: Publish the note?
                                   fields:
                                     confirmed:
                                       type: boolean
                                       description: Whether the note is published
-                                publish:
+                                - name: publish
                                   type: call
-                                  call: crm.publish-note
+                                  what: crm.publish-note
                     - type: control
                       address: localhost
                       port: 0

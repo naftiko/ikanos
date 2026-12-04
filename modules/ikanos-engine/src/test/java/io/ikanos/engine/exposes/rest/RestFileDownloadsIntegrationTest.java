@@ -128,9 +128,9 @@ class RestFileDownloadsIntegrationTest {
                       export-report:
                         description: "Export a report"
                         steps:
-                          sign:
+                          - name: sign
                             type: call
-                            call: storage.get-signed
+                            what: storage.get-signed
                         mappings:
                           - target: url
                             value: "$.sign.signedUrl"
@@ -165,9 +165,9 @@ class RestFileDownloadsIntegrationTest {
                           get:
                             method: GET
                             steps:
-                              sign:
+                              - name: sign
                                 type: call
-                                call: storage.get-signed
+                                what: storage.get-signed
                             mappings:
                               - target: url
                                 value: "$.sign.signedUrl"
@@ -271,16 +271,16 @@ class RestFileDownloadsIntegrationTest {
                           get:
                             method: GET
                             steps:
-                              confirm:
+                              - name: confirm
                                 type: elicit
                                 message: "Export the file?"
                                 fields:
                                   confirmed:
                                     type: boolean
                                     description: "Whether to export"
-                              sign:
+                              - name: sign
                                 type: call
-                                call: storage.get-foreign
+                                what: storage.get-foreign
                             mappings:
                               - target: url
                                 value: "$.sign.signedUrl"
@@ -297,16 +297,16 @@ class RestFileDownloadsIntegrationTest {
                           get:
                             method: GET
                             steps:
-                              confirm:
+                              - name: confirm
                                 type: elicit
                                 message: "Export the file?"
                                 fields:
                                   confirmed:
                                     type: boolean
                                     description: "Whether to export"
-                              sign:
+                              - name: sign
                                 type: call
-                                call: storage.get-signed
+                                what: storage.get-signed
                             mappings:
                               - target: url
                                 value: "$.sign.signedUrl"
