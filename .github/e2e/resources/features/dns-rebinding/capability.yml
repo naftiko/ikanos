@@ -1,0 +1,20 @@
+ikanos: "1.0.0-beta11"
+
+# DNS rebinding protection (#1209): an MCP adapter bound to every interface checks
+# Host against its allowedHosts, and checks a present Origin against its default (the
+# loopback origins, the bind address and hosts), whatever its bind address.
+capability:
+  exposes:
+  - type: "mcp"
+    address: "0.0.0.0"
+    port: 3001
+    namespace: "rebinding"
+    allowedHosts:
+    - "localhost"
+    tools:
+      hello:
+        description: "Say hello."
+        outputParameters:
+          msg:
+            type: "string"
+            value: "hi"
