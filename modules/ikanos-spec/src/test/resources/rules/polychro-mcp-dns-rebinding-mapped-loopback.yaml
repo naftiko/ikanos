@@ -1,0 +1,24 @@
+---
+# Polychro fixture — ikanos-mcp-dns-rebinding-public-address MUST NOT FIRE.
+#
+# The adapter listens on ::ffff:7f00:1, IPv4-mapped 127.0.0.1, which the engine reads as loopback.
+ikanos: "1.0.0-beta11"
+
+info:
+  title: "MCP DNS rebinding — IPv4-mapped loopback in hex"
+  description: "Fixture for the MCP DNS rebinding rule (issue #1209)."
+
+capability:
+  exposes:
+    - type: "mcp"
+      address: "::ffff:7f00:1"
+      port: 3001
+      namespace: "rebinding-mcp"
+      description: "MCP server used by the DNS rebinding rule fixtures."
+      tools:
+        hello:
+          description: "Say hello to the caller."
+          outputParameters:
+            msg:
+              type: "string"
+              value: "hi"
