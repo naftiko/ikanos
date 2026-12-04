@@ -11,7 +11,7 @@
 # that adapter answers with mock outputs.
 ikanos: "1.0.0-beta11"
 info:
-  display: "MCP conformance everything"
+  title: "MCP conformance everything"
   description: "Fixture exposing every MCP feature Ikanos supports, for the MCP conformance suite"
 capability:
   consumes:
@@ -38,7 +38,7 @@ capability:
 
   aggregates:
     - namespace: "conformance"
-      display: "Conformance flows"
+      title: "Conformance flows"
       flows:
         confirm-in-task:
           description: "Asks for a confirmation, then answers. Becomes a task for a client that declares the tasks extension."
@@ -210,13 +210,13 @@ capability:
           ref: "conformance.fail-in-task"
       resources:
         static-text:
-          display: "Static text"
+          title: "Static text"
           description: "A text resource."
           uri: "test://static-text"
           mimeType: "text/plain"
           call: "loopback.get-static-text"
         template-data:
-          display: "Template data"
+          title: "Template data"
           description: "A resource template: the id is read from the URI."
           uri: "test://template/{id}/data"
           mimeType: "application/json"
@@ -224,19 +224,19 @@ capability:
           with:
             id: "{{id}}"
         files:
-          display: "Files"
+          title: "Files"
           description: "Static files served from a directory, text and binary."
           uri: "test://files"
           location: "file:///./modules/ikanos-engine/src/test/resources/conformance/everything/files"
       prompts:
         test-simple-prompt:
-          display: "Simple prompt"
+          title: "Simple prompt"
           description: "A prompt without arguments."
           template:
             - role: "user"
               content: "This is a simple prompt for testing."
         test-prompt-with-arguments:
-          display: "Prompt with arguments"
+          title: "Prompt with arguments"
           description: "A prompt with two required arguments."
           arguments:
             arg1:
@@ -247,7 +247,7 @@ capability:
             - role: "user"
               content: "Prompt with arguments: arg1='{{arg1}}', arg2='{{arg2}}'"
         test-file-prompt:
-          display: "File prompt"
+          title: "File prompt"
           description: "A prompt read from a file, with an optional argument."
           arguments:
             topic:
