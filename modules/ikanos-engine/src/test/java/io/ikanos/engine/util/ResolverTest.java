@@ -1806,6 +1806,78 @@ public class ResolverTest {
     }
 
     @Test
+    void resolveJsonDataShouldLeaveOutAnObjectReadingTheClaimItsOwnOnlyIfGuards() {
+        // A claim named by an enclosing $onlyIf is optional inside that object, as a step
+        // skipped by its guard never evaluates its own 'with'
+        Map<String, Object> data = new LinkedHashMap<>();
+        data.put("name", "{{id}}");
+        data.put("admin", Map.of("$onlyIf", "auth.claims.role", "role", "{{auth.claims.role}}",
+                "{{auth.claims.role}}-scope", "all"));
+
+        assertEquals("{\"name\":\"42\"}",
+                Resolver.resolveJsonData(data, callerParameters(Map.of("sub", "alice")))
+                        .toString());
+        assertEquals("{\"name\":\"42\",\"admin\":{\"role\":\"admin\",\"admin-scope\":\"all\"}}",
+                Resolver.resolveJsonData(data, callerParameters(Map.of("role", "admin")))
+                        .toString());
+    }
+
+    @Test
+    void resolveJsonDataShouldLeaveOutANestedObjectReadingTheClaimAnAncestorGuards() {
+        Map<String, Object> data = Map.of("admin", Map.of("$onlyIf", "auth.claims.role",
+                "grant", Map.of("to", List.of("{{auth.claims.role}}"))));
+
+        assertEquals("{}", Resolver.resolveJsonData(data,
+                callerParameters(Map.of("sub", "alice"))).toString());
+    }
+
+    @Test
+    void resolveJsonDataShouldSkipAFirstVariantReadingTheClaimItsOwnOnlyIfGuards() {
+        Map<String, Object> admin = Map.of("$onlyIf", "auth.claims.role", "type", "admin",
+                "role", "{{auth.claims.role}}");
+        Map<String, Object> none = Map.of("type", "none");
+
+        // Skipped because its claim is missing, and not tried because a variant was chosen
+        assertEquals("{\"icon\":{\"type\":\"none\"}}", Resolver.resolveJsonData(
+                Map.of("icon", Map.of("$first", List.of(admin, none))),
+                callerParameters(Map.of("sub", "alice"))).toString());
+        assertEquals("{\"icon\":{\"type\":\"none\"}}", Resolver.resolveJsonData(
+                Map.of("icon", Map.of("$first", List.of(none, admin))),
+                callerParameters(Map.of("sub", "alice"))).toString());
+    }
+
+    @Test
+    void resolveJsonDataShouldStillCheckAnotherClaimInAnObjectLeftOutByItsClaim() {
+        // Only the guarded claim is optional: the #998 check stays on every other one
+        Map<String, Object> data = Map.of("admin", Map.of("$onlyIf", "auth.claims.role",
+                "role", "{{auth.claims.role}}", "by", "{{auth.claims.email}}"));
+
+        CallerClaimMissingException missing = assertThrows(CallerClaimMissingException.class,
+                () -> Resolver.resolveJsonData(data, callerParameters(Map.of("sub", "alice"))));
+        assertEquals(List.of("auth.claims.email"), missing.getReferences());
+    }
+
+    @Test
+    void resolveJsonDataShouldNotExemptAClaimGuardedOnlyInASiblingObject() {
+        Map<String, Object> data = new LinkedHashMap<>();
+        data.put("admin", Map.of("$onlyIf", "auth.claims.role", "x", 1));
+        data.put("other", Map.of("$onlyIf", "flag", "role", "{{auth.claims.role}}"));
+
+        assertThrows(CallerClaimMissingException.class,
+                () -> Resolver.resolveJsonData(data, callerParameters(Map.of("sub", "alice"))));
+    }
+
+    @Test
+    void resolveJsonDataShouldFailAGuardedClaimPlaceholderWhenThereIsNoValidatedToken() {
+        Map<String, Object> noToken = new HashMap<>(Map.of("id", "42"));
+
+        assertThrows(CallerClaimMissingException.class, () -> Resolver.resolveJsonData(
+                Map.of("a", Map.of("$onlyIf", "flag", "b", Map.of("$onlyIf", "auth.claims.role",
+                        "role", "{{auth.claims.role}}"))),
+                noToken));
+    }
+
+    @Test
     void resolveJsonDataShouldCheckAClaimInTheKeyOfAMemberLeftOut() {
         // The member's value is absent, so the member is left out: its key is still checked
         assertThrows(CallerClaimMissingException.class,
