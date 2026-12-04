@@ -145,14 +145,15 @@ final class JdbcDatabase implements AutoCloseable {
                     + "durability.store.user and durability.store.password instead, and write "
                     + "the @ of a query value as %40");
         }
-        // Named without its query, which may carry credentials; the URL has no user information.
-        String description = "PostgreSQL store at " + withoutQuery(url);
+        // Named without the query keys that may carry credentials; the URL has no user
+        // information.
+        String description = "PostgreSQL store at " + withQueryKeysOnly(url);
         HikariConfig config = new HikariConfig();
         config.setDriverClassName("org.postgresql.Driver");
-        // The driver gets the URL without its query, whose parameters (a password among them)
-        // become driver properties: pgjdbc logs a URL it cannot parse whole, and every URL at
-        // FINE, so no query value may be in it.
-        config.setJdbcUrl(withoutQuery(url));
+        // The driver gets the URL with only the query keys it reads from the URL alone; the
+        // other parameters (a password among them) become driver properties: pgjdbc logs a URL
+        // it cannot parse whole, and every URL at FINE, so no such value may be in it.
+        config.setJdbcUrl(withQueryKeysOnly(url));
         queryParameters(url).forEach(config::addDataSourceProperty);
         if (user != null && !user.isBlank()) {
             config.setUsername(user);
@@ -194,14 +195,42 @@ final class JdbcDatabase implements AutoCloseable {
         return database;
     }
 
-    static String withoutQuery(String url) {
+    /**
+     * The query keys pgjdbc reads only from the URL. In the query, {@code host}, {@code port} and
+     * {@code dbname} (and their {@code PGHOST}, {@code PGPORT} and {@code PGDBNAME} forms) replace
+     * the host, port and database the URL names, and {@code service} reads
+     * {@code pg_service.conf}; given as driver properties, pgjdbc ignores them. They stay in the
+     * URL, so the store still connects where the URL says; none of them holds a credential. The
+     * engine's {@code JdbcUrl.PGJDBC_URL_ONLY_KEYS} lists the same keys, and a test in each
+     * module checks the list against the driver.
+     */
+    static final java.util.Set<String> PGJDBC_URL_ONLY_KEYS = java.util.Set.of("host", "port",
+            "dbname", "service", "PGHOST", "PGPORT", "PGDBNAME");
+
+    /**
+     * {@code url} with only the query parameters of {@link #PGJDBC_URL_ONLY_KEYS}, as written and
+     * in their order, and without a query string when none is left.
+     */
+    static String withQueryKeysOnly(String url) {
         int query = url.indexOf('?');
-        return query < 0 ? url : url.substring(0, query);
+        if (query < 0) {
+            return url;
+        }
+        java.util.StringJoiner pairs = new java.util.StringJoiner("&");
+        for (String pair : url.substring(query + 1).split("&")) {
+            int eq = pair.indexOf('=');
+            if (PGJDBC_URL_ONLY_KEYS.contains(eq < 0 ? pair : pair.substring(0, eq))) {
+                pairs.add(pair);
+            }
+        }
+        String base = url.substring(0, query);
+        return pairs.length() == 0 ? base : base + "?" + pairs;
     }
 
     /**
-     * The query parameters of {@code url}, decoded as pgjdbc decodes them, in their order; a
-     * parameter given twice keeps its last value, as in pgjdbc.
+     * The query parameters of {@code url} that become driver properties, decoded as pgjdbc
+     * decodes them, in their order; a parameter given twice keeps its last value, as in pgjdbc.
+     * The keys of {@link #PGJDBC_URL_ONLY_KEYS} are left out: they stay in the URL.
      */
     static java.util.Map<String, String> queryParameters(String url) {
         java.util.Map<String, String> parameters = new java.util.LinkedHashMap<>();
@@ -215,6 +244,9 @@ final class JdbcDatabase implements AutoCloseable {
             }
             int eq = pair.indexOf('=');
             String key = eq < 0 ? pair : pair.substring(0, eq);
+            if (PGJDBC_URL_ONLY_KEYS.contains(key)) {
+                continue;
+            }
             String value = eq < 0 ? "" : pair.substring(eq + 1);
             try {
                 parameters.put(key, java.net.URLDecoder.decode(value,

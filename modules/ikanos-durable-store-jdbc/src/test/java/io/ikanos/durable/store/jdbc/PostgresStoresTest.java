@@ -456,6 +456,41 @@ class PostgresStoresTest extends StoreConformanceTest {
     }
 
     @Test
+    void openShouldConnectWhereTheQueryOfTheUrlRoutesIt() {
+        // In the query, port and dbname replace the URL's own: they stay in the URL, as
+        // properties pgjdbc would ignore them and try localhost:1/nosuchdb.
+        Stores replica = PostgresStoreProvider.openStores("jdbc:postgresql://localhost:1/nosuchdb"
+                + "?port=" + server.getPort() + "&dbname=postgres&user=postgres", null, null,
+                clock);
+        replicas.add(replica);
+
+        assertTrue(replica.journal().read(ID).isEmpty());
+    }
+
+    @Test
+    void urlShouldKeepOnlyTheQueryKeysPgjdbcReadsFromTheUrlAlone() {
+        String url = "jdbc:postgresql://db:5432/erp?host=other&password=s3cret&PGDBNAME=zz&ssl";
+
+        assertEquals("jdbc:postgresql://db:5432/erp?host=other&PGDBNAME=zz",
+                JdbcDatabase.withQueryKeysOnly(url));
+        assertEquals(java.util.Map.of("password", "s3cret", "ssl", ""),
+                JdbcDatabase.queryParameters(url));
+        assertEquals("jdbc:postgresql://db/erp",
+                JdbcDatabase.withQueryKeysOnly("jdbc:postgresql://db/erp?password=s3cret"));
+    }
+
+    @Test
+    void queryParametersShouldKeepTheLastValueOfARepeatedKey() {
+        assertEquals(java.util.Map.of("sslmode", "verify-full"), JdbcDatabase.queryParameters(
+                "jdbc:postgresql://db/erp?sslmode=require&sslmode=verify-full"));
+    }
+
+    @Test
+    void urlOnlyKeysShouldBeTheKeysPgjdbcReadsDifferentlyInTheQueryAndAsProperties() {
+        assertEquals(JdbcDatabase.PGJDBC_URL_ONLY_KEYS, PgjdbcUrlOnlyKeys.read());
+    }
+
+    @Test
     void userInfoShouldBeAssumedWhereverTheUrlHoldsAnAt() {
         assertTrue(JdbcDatabase.hasUserInfo("jdbc:postgresql://u:p@host/db"));
         assertTrue(JdbcDatabase.hasUserInfo("jdbc:postgresql://u@host:5432/db?x=1"));

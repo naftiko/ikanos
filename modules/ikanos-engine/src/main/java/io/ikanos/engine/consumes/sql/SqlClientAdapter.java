@@ -1024,7 +1024,8 @@ public class SqlClientAdapter extends ClientAdapter {
         JdbcUrl.WithoutUserInfo split = JdbcUrl.withoutUserInfo(url);
         // pgjdbc gets the URL without its query, whose values (a password among them) may be
         // secrets: the query goes to it as properties, which it reads alike.
-        config.setJdbcUrl(urlQuery.isEmpty() ? split.url() : JdbcUrl.withoutQuery(split.url()));
+        config.setJdbcUrl(urlQuery.isEmpty() ? split.url()
+                : JdbcUrl.withQueryKeysOnly(split.url(), JdbcUrl.PGJDBC_URL_ONLY_KEYS));
         String user = username != null ? username : split.user();
         String secret = password != null ? password : split.password();
         if (user != null) {

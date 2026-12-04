@@ -19,6 +19,7 @@ import java.util.LinkedHashMap;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
+import java.util.StringJoiner;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
@@ -161,18 +162,44 @@ final class JdbcUrl {
     }
 
     /**
-     * @param url a JDBC URL
-     * @return the URL without its query string ({@code ?…})
+     * The query keys pgjdbc reads only from the URL. In the query, {@code host}, {@code port} and
+     * {@code dbname} (and their {@code PGHOST}, {@code PGPORT} and {@code PGDBNAME} forms) replace
+     * the host, port and database the URL names, and {@code service} reads
+     * {@code pg_service.conf}; given as driver properties, pgjdbc ignores them. They stay in the
+     * URL, so the connection still goes where the URL says; none of them holds a credential.
+     * Every other key reads the same in the query and as a property. Compared as written, as
+     * pgjdbc compares them.
      */
-    static String withoutQuery(String url) {
+    static final Set<String> PGJDBC_URL_ONLY_KEYS = Set.of("host", "port", "dbname", "service",
+            "PGHOST", "PGPORT", "PGDBNAME");
+
+    /**
+     * @param url a JDBC URL
+     * @param kept the query keys to keep
+     * @return the URL with only the query parameters whose key is in {@code kept}, as written
+     *     and in their order, and without a query string when none is left
+     */
+    static String withQueryKeysOnly(String url, Set<String> kept) {
         int query = url.indexOf('?');
-        return query < 0 ? url : url.substring(0, query);
+        if (query < 0) {
+            return url;
+        }
+        StringJoiner pairs = new StringJoiner("&");
+        for (String pair : url.substring(query + 1).split("&")) {
+            int eq = pair.indexOf('=');
+            if (kept.contains(eq < 0 ? pair : pair.substring(0, eq))) {
+                pairs.add(pair);
+            }
+        }
+        String base = url.substring(0, query);
+        return pairs.length() == 0 ? base : base + "?" + pairs;
     }
 
     /**
-     * The query parameters of a pgjdbc URL, read as pgjdbc reads them: split at {@code &} and
-     * the first {@code =}, a key without {@code =} has an empty value, values are URL-decoded,
-     * and a key given twice keeps its last value.
+     * The query parameters of a pgjdbc URL that may move to driver properties, read as pgjdbc
+     * reads them: split at {@code &} and the first {@code =}, a key without {@code =} has an
+     * empty value, values are URL-decoded, and a key given twice keeps its last value. The keys
+     * of {@link #PGJDBC_URL_ONLY_KEYS} are left out: they stay in the URL.
      *
      * @param namespace the consumes namespace, for error messages
      * @param url a JDBC URL
@@ -192,6 +219,9 @@ final class JdbcUrl {
             }
             int eq = pair.indexOf('=');
             String key = eq < 0 ? pair : pair.substring(0, eq);
+            if (PGJDBC_URL_ONLY_KEYS.contains(key)) {
+                continue;
+            }
             String value = eq < 0 ? "" : pair.substring(eq + 1);
             try {
                 parameters.put(key, URLDecoder.decode(value, StandardCharsets.UTF_8));
