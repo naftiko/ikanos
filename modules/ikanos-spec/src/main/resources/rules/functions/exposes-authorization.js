@@ -3,14 +3,20 @@
  *
  * Checks the `authorization` blocks of every exposed REST or MCP adapter (issue #999), under
  * `capability.exposes` and in a standalone `exposes` file: on the adapter, on its REST resources and
- * operations, and on its MCP tools. Run on the whole document (`given: "$"`) and builds each result
+ * operations, and on its MCP tools, resources and prompts. Run on the whole document (`given: "$"`) and builds each result
  * path itself, like the other functions here, since Polychro passes no context. Selected by
  * `functionOptions.check`:
  *
- * - `oauth2`: an `authorization` reads the claims of a validated OAuth 2.1 token, so the adapter
- *   must use `authentication: oauth2`, and an MCP adapter must not use the stdio transport, which
- *   carries no token. The schema checks the adapter-level `authorization`; this check covers every
- *   level. The engine refuses to start on the same problems.
+ * - `oauth2`: an `authorization` with `scopes` or `claims` reads the claims of a validated OAuth 2.1
+ *   token, so the adapter must use `authentication: oauth2`; an `access` alone reads none. An MCP
+ *   adapter must not use the stdio transport, which carries no token, with any `authorization`.
+ *   The schema checks the adapter-level `authorization`; this check covers every level. The engine
+ *   refuses to start on the same problems.
+ * - `anonymous`: an MCP `authorization` with an `access` needs `authentication` on the adapter,
+ *   and `access: anonymous` (on the adapter, a tool, a resource or a prompt) needs
+ *   `authentication.required: false`, without which every request must carry a credential
+ *   (#1291). The schema refuses `access` on a REST adapter, `access: anonymous` together with
+ *   `scopes` or `claims`, and `required: false` outside an MCP adapter.
  * - `scopes`: every scope an `authorization` lists must be one the adapter recognizes, in
  *   `authentication.scopes`, so Protected Resource Metadata and the OpenAPI export advertise it.
  * - `unenforced`: an `oauth2` adapter lists `scopes` but declares no `authorization`. The scopes are
@@ -71,16 +77,19 @@ function checkAdapter(adapter, adapterPath, check) {
   }
 
   const results = [];
+  if (check === "anonymous") {
+    return checkAnonymous(adapter, declared);
+  }
   if (check === "oauth2") {
     const stdio = adapter.type === "mcp" && adapter.transport === "stdio";
-    declared.forEach(({ where, path }) => {
+    declared.forEach(({ where, path, authorization }) => {
       if (stdio) {
         results.push({
           message: `'authorization' on ${where} cannot be enforced on the stdio transport, which `
             + "carries no access token.",
           path,
         });
-      } else if (!isOAuth2) {
+      } else if (!isOAuth2 && requiresClaims(authorization)) {
         results.push({
           message: `'authorization' on ${where} needs 'authentication: oauth2' on the adapter.`,
           path,
@@ -103,6 +112,40 @@ function checkAdapter(adapter, adapterPath, check) {
     });
   }
   return results;
+}
+
+/** The `anonymous` check of one adapter (#1291). */
+function checkAnonymous(adapter, declared) {
+  if (adapter.type !== "mcp" || adapter.transport === "stdio") {
+    return [];
+  }
+  const authentication = adapter.authentication;
+  const results = [];
+  declared.forEach(({ where, path, authorization }) => {
+    if (authorization.access == null) {
+      return;
+    }
+    if (!authentication || typeof authentication !== "object" || !authentication.type) {
+      results.push({
+        message: `'access' on ${where} needs 'authentication' on the adapter.`,
+        path: [...path, "access"],
+      });
+    } else if (authorization.access === "anonymous" && authentication.required !== false) {
+      results.push({
+        message: `'access: anonymous' on ${where} needs 'authentication.required: false' on the `
+          + "adapter: every request must carry a credential otherwise.",
+        path: [...path, "access"],
+      });
+    }
+  });
+  return results;
+}
+
+/** Whether an `authorization` requires scopes or claims of the token. */
+function requiresClaims(authorization) {
+  const listed = (value) => (Array.isArray(value) ? value.length > 0
+    : value && typeof value === "object" && Object.keys(value).length > 0);
+  return Boolean(listed(authorization.scopes) || listed(authorization.claims));
 }
 
 function checkResourceEndpoint(adapter, adapterPath) {
@@ -165,6 +208,12 @@ function collectAuthorization(adapter, adapterPath) {
   } else if (adapter.type === "mcp") {
     entries(adapter.tools).forEach(([toolKey, tool, toolName]) => {
       add(`tool '${toolName}'`, tool, [...adapterPath, "tools", toolKey]);
+    });
+    entries(adapter.resources).forEach(([resourceKey, resource, resourceName]) => {
+      add(`resource '${resourceName}'`, resource, [...adapterPath, "resources", resourceKey]);
+    });
+    entries(adapter.prompts).forEach(([promptKey, prompt, promptName]) => {
+      add(`prompt '${promptName}'`, prompt, [...adapterPath, "prompts", promptKey]);
     });
   }
   return declared;

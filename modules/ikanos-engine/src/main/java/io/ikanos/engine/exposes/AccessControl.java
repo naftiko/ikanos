@@ -32,6 +32,8 @@ import io.ikanos.spec.consumes.http.AuthenticationSpec;
 import io.ikanos.spec.consumes.http.OAuth2AuthenticationSpec;
 import io.ikanos.spec.exposes.AuthorizationSpec;
 import io.ikanos.spec.exposes.ServerSpec;
+import io.ikanos.spec.exposes.mcp.McpServerPromptSpec;
+import io.ikanos.spec.exposes.mcp.McpServerResourceSpec;
 import io.ikanos.spec.exposes.mcp.McpServerSpec;
 import io.ikanos.spec.exposes.mcp.McpServerToolSpec;
 import io.ikanos.spec.exposes.rest.RestServerOperationSpec;
@@ -55,6 +57,21 @@ public final class AccessControl {
     public static final String DENIAL_ATTRIBUTE = "io.ikanos.oauth2.accessDenial";
 
     /**
+     * Request attribute set by the authentication restlet of an adapter with
+     * {@code authentication.required: false} when it lets a request without a credential through
+     * (#1291). Only such a restlet sets it: a request that reaches the adapter without it carried a
+     * valid credential, or the adapter has no authentication.
+     */
+    public static final String ANONYMOUS_ATTRIBUTE = "io.ikanos.auth.anonymous";
+
+    /**
+     * Response attribute set by {@link #requireCredential} on a request without a credential that
+     * reached a call needing one: the authentication restlet in front of the adapter answers it with
+     * the challenge of its scheme, so the client signs in at that point (#1291).
+     */
+    public static final String CHALLENGE_ATTRIBUTE = "io.ikanos.auth.challenge";
+
+    /**
      * Why a call was refused.
      *
      * @param scopes the scopes sent back in the challenge's {@code scope} parameter so the client
@@ -68,6 +85,32 @@ public final class AccessControl {
     }
 
     private AccessControl() {}
+
+    /** Marks a request without a credential let through by an optional authentication. */
+    public static void markAnonymous(Request request) {
+        request.getAttributes().put(ANONYMOUS_ATTRIBUTE, Boolean.TRUE);
+    }
+
+    /** @return whether an optional authentication let this request through without a credential. */
+    public static boolean isAnonymous(Request request) {
+        return request != null
+                && Boolean.TRUE.equals(request.getAttributes().get(ANONYMOUS_ATTRIBUTE));
+    }
+
+    /**
+     * Refuses a request without a credential that needs one: sets the response to {@code 401} and
+     * asks the authentication restlet in front of the adapter for the challenge of its scheme.
+     */
+    public static void requireCredential(Response response) {
+        response.setStatus(Status.CLIENT_ERROR_UNAUTHORIZED);
+        response.setEntity("Unauthorized", MediaType.TEXT_PLAIN);
+        response.getAttributes().put(CHALLENGE_ATTRIBUTE, Boolean.TRUE);
+    }
+
+    /** @return whether {@link #requireCredential} refused this response. */
+    public static boolean isChallengeRequired(Response response) {
+        return Boolean.TRUE.equals(response.getAttributes().get(CHALLENGE_ATTRIBUTE));
+    }
 
     /**
      * Lets the call through when the validated token meets the requirement. Otherwise sets the
@@ -92,7 +135,8 @@ public final class AccessControl {
      */
     public static boolean enforce(AuthorizationSpec requirement, Collection<String> stillRequired,
             Request request, Response response) {
-        if (requirement == null) {
+        // 'access' alone is checked before, from whether the request carries a credential (#1291)
+        if (requirement == null || !requirement.requiresClaims()) {
             return true;
         }
         Object claims = request.getAttributes()
@@ -128,12 +172,12 @@ public final class AccessControl {
      *        {@link io.ikanos.engine.exposes.mcp.McpServerAdapter#requirementFor}, which finds the
      *        tool by the name {@code handleToolCall} receives
      * @param claims the validated claims, by claim name, or {@code null} when the caller has none
-     * @return {@code null} when the call may proceed, always so for a {@code null} requirement,
-     *         else why it may not: when a requirement applies, missing claims get the denial of a
-     *         request without a validated token
+     * @return {@code null} when the call may proceed, always so for a {@code null} requirement or
+     *         one with {@code access: anonymous}, else why it may not: when a requirement applies,
+     *         missing claims get the denial of a request without a validated token
      */
     public static Denial check(AuthorizationSpec requirement, Map<String, Object> claims) {
-        if (requirement == null) {
+        if (requirement == null || requirement.isAnonymous()) {
             return null;
         }
         if (claims == null) {
@@ -278,6 +322,10 @@ public final class AccessControl {
         put(declared, "the adapter", adapter.getAuthorization());
         adapter.getTools().forEach((toolName, tool) ->
                 put(declared, "tool '" + toolName + "'", tool.getAuthorization()));
+        adapter.getResources().forEach((resourceName, resource) ->
+                put(declared, "resource '" + resourceName + "'", resource.getAuthorization()));
+        adapter.getPrompts().forEach((promptName, prompt) ->
+                put(declared, "prompt '" + promptName + "'", prompt.getAuthorization()));
         return declared;
     }
 
@@ -297,7 +345,8 @@ public final class AccessControl {
      */
     public static String unenforcedScopesWarning(ServerSpec adapter,
             Map<String, AuthorizationSpec> declared) {
-        if (!declared.isEmpty()
+        // An 'access' alone requires no scope (#1291)
+        if (declared.values().stream().anyMatch(AuthorizationSpec::requiresClaims)
                 || !(adapter.getAuthentication() instanceof OAuth2AuthenticationSpec oauth2)
                 || oauth2.getScopes() == null || oauth2.getScopes().isEmpty()) {
             return null;
@@ -337,11 +386,14 @@ public final class AccessControl {
     }
 
     /**
-     * Fails the capability at load time when an {@code authorization} cannot be enforced: the
-     * adapter does not validate OAuth 2.1 tokens (other authentication, none, or the MCP stdio transport),
-     * a required scope is not one the adapter recognizes ({@code authentication.scopes}), a
-     * requirement lists neither scopes nor claims, or a claim lists no allowed value. The schema and the ruleset report the same problems at lint
-     * time.
+     * Fails the capability at load time when an {@code authorization} cannot be enforced: scopes or
+     * claims on an adapter that does not validate OAuth 2.1 tokens (other authentication, none, or
+     * the MCP stdio transport), a required scope the adapter does not recognize
+     * ({@code authentication.scopes}), a requirement that says nothing, or a claim that lists no
+     * allowed value. Also, for {@code access} (#1291): {@code access} anywhere but on an MCP adapter
+     * with {@code authentication}, {@code access: anonymous} together with scopes or claims, and
+     * {@code access: anonymous} on an adapter whose {@code authentication} is required. The schema
+     * and the ruleset report the same problems at lint time.
      *
      * @param adapter the exposed adapter
      * @param stdio whether the adapter is an MCP adapter on the stdio transport
@@ -355,28 +407,39 @@ public final class AccessControl {
         }
         List<String> errors = new ArrayList<>();
         AuthenticationSpec authentication = adapter.getAuthentication();
-        String where = declared.keySet().iterator().next();
+        boolean mcp = adapter instanceof McpServerSpec;
         if (stdio) {
+            String where = declared.keySet().iterator().next();
             errors.add(where + " declares 'authorization', which the stdio transport cannot"
                     + " enforce: it carries no access token");
-        } else if (!(authentication instanceof OAuth2AuthenticationSpec oauth2)) {
-            errors.add(where + " declares 'authorization', which needs 'authentication: oauth2'");
         } else {
-            List<String> recognized = oauth2.getScopes() != null ? oauth2.getScopes() : List.of();
-            declared.forEach((location, requirement) -> {
-                for (String scope : requirement.getScopes()) {
-                    if (!recognized.contains(scope)) {
-                        errors.add(location + " requires scope '" + scope
-                                + "', which is not listed in 'authentication.scopes'");
+            if (!(authentication instanceof OAuth2AuthenticationSpec)) {
+                declared.entrySet().stream()
+                        .filter(entry -> entry.getValue().requiresClaims()).findFirst()
+                        .ifPresent(entry -> errors.add(entry.getKey() + " declares"
+                                + " 'authorization', which needs 'authentication: oauth2'"));
+            } else {
+                OAuth2AuthenticationSpec oauth2 = (OAuth2AuthenticationSpec) authentication;
+                List<String> recognized =
+                        oauth2.getScopes() != null ? oauth2.getScopes() : List.of();
+                declared.forEach((location, requirement) -> {
+                    for (String scope : requirement.getScopes()) {
+                        if (!recognized.contains(scope)) {
+                            errors.add(location + " requires scope '" + scope
+                                    + "', which is not listed in 'authentication.scopes'");
+                        }
                     }
-                }
-            });
+                });
+            }
+            declared.forEach((location, requirement) ->
+                    validateAccess(location, requirement, mcp, authentication, errors));
         }
         declared.forEach((location, requirement) -> {
-            if (requirement.getScopes().isEmpty() && requirement.getClaims().isEmpty()) {
+            if (!requirement.requiresClaims() && requirement.getAccess() == null) {
                 // An empty block would replace a broader requirement and let any token through.
                 errors.add(location + " declares an 'authorization' that requires nothing:"
-                        + " list 'scopes' or 'claims'");
+                        + (mcp ? " list 'scopes' or 'claims', or set 'access'"
+                                : " list 'scopes' or 'claims'"));
             }
         });
         declared.forEach((location, requirement) -> requirement.getClaims().forEach(
@@ -391,6 +454,48 @@ public final class AccessControl {
         if (!errors.isEmpty()) {
             throw new IllegalArgumentException("Exposed adapter '" + adapter.getNamespace()
                     + "': " + String.join("; ", errors));
+        }
+    }
+
+    /** Adds the errors of the {@code access} of one {@code authorization} block (#1291). */
+    static void validateAccess(String location, AuthorizationSpec requirement, boolean mcp,
+            AuthenticationSpec authentication, List<String> errors) {
+        String access = requirement.getAccess();
+        if (access == null) {
+            return;
+        }
+        if (!mcp) {
+            errors.add(location + " declares 'access', which only an MCP adapter supports");
+        } else if (!AuthorizationSpec.ANONYMOUS.equals(access)
+                && !AuthorizationSpec.AUTHENTICATED.equals(access)) {
+            errors.add(location + " declares 'access: " + access
+                    + "': use 'anonymous' or 'authenticated'");
+        } else if (authentication == null || authentication.getType() == null) {
+            errors.add(location + " declares 'access', which needs 'authentication' on the"
+                    + " adapter");
+        } else if (requirement.isAnonymous() && requirement.requiresClaims()) {
+            errors.add(location + " declares 'access: anonymous' together with 'scopes' or"
+                    + " 'claims', which a caller without a token can never meet");
+        } else if (requirement.isAnonymous() && authentication.requiresCredential()) {
+            errors.add(location + " declares 'access: anonymous', which needs"
+                    + " 'authentication.required: false' on the adapter: every request must"
+                    + " carry a credential otherwise");
+        }
+    }
+
+    /**
+     * Fails the capability at load time when an adapter declares
+     * {@code authentication.required: false} but is not an MCP adapter, the only one that can let
+     * a request without a credential through (#1291). The schema reports the same at lint time.
+     *
+     * @throws IllegalArgumentException naming the adapter
+     */
+    public static void validateOptionalAuthentication(ServerSpec adapter) {
+        AuthenticationSpec authentication = adapter.getAuthentication();
+        if (authentication != null && !authentication.requiresCredential()
+                && !(adapter instanceof McpServerSpec)) {
+            throw new IllegalArgumentException("Exposed adapter '" + adapter.getNamespace()
+                    + "': 'authentication.required: false' is only supported on an MCP adapter");
         }
     }
 
@@ -422,6 +527,7 @@ public final class AccessControl {
         List<String> errors = new ArrayList<>();
         for (ServerSpec adapter : exposesOf(spec)) {
             try {
+                validateOptionalAuthentication(adapter);
                 if (adapter instanceof RestServerSpec rest) {
                     validate(rest, false, declaredIn(rest));
                 } else if (adapter instanceof McpServerSpec mcp) {
@@ -464,6 +570,26 @@ public final class AccessControl {
     public static AuthorizationSpec effective(McpServerSpec adapter, McpServerToolSpec tool) {
         return AuthorizationSpec.nearest(adapter.getAuthorization(),
                 tool != null ? tool.getAuthorization() : null);
+    }
+
+    /**
+     * The requirement of a {@code resources/read}: the resource's, else the adapter's. Pass a
+     * {@code null} resource for a URI no resource matches.
+     */
+    public static AuthorizationSpec effectiveForResource(McpServerSpec adapter,
+            McpServerResourceSpec resource) {
+        return AuthorizationSpec.nearest(adapter.getAuthorization(),
+                resource != null ? resource.getAuthorization() : null);
+    }
+
+    /**
+     * The requirement of a {@code prompts/get}: the prompt's, else the adapter's. Pass a
+     * {@code null} prompt for an unknown name.
+     */
+    public static AuthorizationSpec effectiveForPrompt(McpServerSpec adapter,
+            McpServerPromptSpec prompt) {
+        return AuthorizationSpec.nearest(adapter.getAuthorization(),
+                prompt != null ? prompt.getAuthorization() : null);
     }
 
 }

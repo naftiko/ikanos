@@ -210,9 +210,11 @@ public abstract class ServerAdapter extends Adapter {
         }
 
         refuseAwsSigV4();
+        AccessControl.validateOptionalAuthentication(getSpec());
 
         if ("oauth2".equals(authentication.getType())
                 && authentication instanceof OAuth2AuthenticationSpec oauth2) {
+            // Handles authentication.required: false itself, as it also serves metadata (#1291)
             return createOAuth2Restlet(oauth2, next);
         }
 
@@ -221,10 +223,20 @@ public abstract class ServerAdapter extends Adapter {
 
         if ("basic".equals(authentication.getType())
                 || "digest".equals(authentication.getType())) {
-            return buildChallengeAuthenticator(authentication, next);
+            ChallengeAuthenticator authenticator =
+                    buildChallengeAuthenticator(authentication, next);
+            return authentication.requiresCredential() ? authenticator
+                    : new OptionalCredentialRestlet(authenticator, next,
+                            OptionalCredentialRestlet::hasAuthorizationHeader,
+                            response -> authenticator.challenge(response, false));
         }
 
-        return new ServerAuthenticationRestlet(authentication, next, getCapability().getBindings());
+        ServerAuthenticationRestlet gate =
+                new ServerAuthenticationRestlet(authentication, next, getCapability().getBindings());
+        return authentication.requiresCredential() ? gate
+                : new OptionalCredentialRestlet(gate, next, gate::hasCredential, response -> {
+                    // The challenge a request without a credential gets when it is required
+                });
     }
 
     /**
@@ -261,7 +273,8 @@ public abstract class ServerAdapter extends Adapter {
         return new OAuth2AuthenticationRestlet(oauth2, next);
     }
 
-    private Restlet buildChallengeAuthenticator(AuthenticationSpec authentication, Restlet next) {
+    private ChallengeAuthenticator buildChallengeAuthenticator(AuthenticationSpec authentication,
+            Restlet next) {
         ChallengeScheme scheme = "digest".equals(authentication.getType())
                 ? ChallengeScheme.HTTP_DIGEST
                 : ChallengeScheme.HTTP_BASIC;

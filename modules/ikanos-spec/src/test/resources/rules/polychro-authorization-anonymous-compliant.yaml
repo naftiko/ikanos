@@ -1,0 +1,85 @@
+---
+# Spectral fixture — ikanos-authorization-anonymous and ikanos-authorization-oauth2 MUST NOT FIRE.
+#
+# MCP adapters with `authentication.required: false` open selected tools, resources and prompts
+# to callers without a credential with `authorization.access: anonymous` (issue #1291), with
+# OAuth 2.1 and with a static API key, which needs no oauth2 for `access` alone.
+ikanos: "1.0.0-beta11"
+
+info:
+  title: "Anonymous access — compliant"
+  description: "Positive fixture: anonymous tools, resources and prompts on authenticated adapters."
+
+capability:
+  exposes:
+    - type: "mcp"
+      port: 8080
+      path: "/mcp"
+      namespace: "shop-mcp"
+      description: "Guest browsing next to signed-in orders."
+      authentication:
+        type: "oauth2"
+        authorizationServerUri: "https://idp.example.org/realms/shop"
+        resource: "https://shop.example.org/mcp"
+        scopes: ["orders.read"]
+        required: false
+      tools:
+        search-products:
+          description: "Searches the catalog."
+          authorization:
+            access: "anonymous"
+          outputParameters:
+            - type: "string"
+              value: "found"
+        get-orders:
+          description: "Lists the caller's orders."
+          authorization:
+            scopes: ["orders.read"]
+          outputParameters:
+            - type: "string"
+              value: "orders"
+      resources:
+        catalog:
+          title: "Catalog"
+          description: "The product catalog."
+          uri: "shop://catalog"
+          location: "file:///./catalog"
+          authorization:
+            access: "anonymous"
+      prompts:
+        shopping-assistant:
+          title: "Shopping assistant"
+          description: "Helps a guest shop."
+          authorization:
+            access: "anonymous"
+          template:
+            - role: "user"
+              content: "Help me shop"
+    - type: "mcp"
+      port: 8081
+      namespace: "kiosk-mcp"
+      description: "A kiosk whose default access is anonymous."
+      authentication:
+        type: "apikey"
+        key: "X-Api-Key"
+        value: "{{secrets.KIOSK_KEY}}"
+        required: false
+      authorization:
+        access: "anonymous"
+      tools:
+        opening-hours:
+          description: "Tells the opening hours."
+          outputParameters:
+            - type: "string"
+              value: "9-17"
+        restock:
+          description: "Restocks a shelf."
+          authorization:
+            access: "authenticated"
+          outputParameters:
+            - type: "string"
+              value: "restocked"
+  binds:
+    - namespace: "secrets"
+      keys:
+        KIOSK_KEY: "kiosk-key"

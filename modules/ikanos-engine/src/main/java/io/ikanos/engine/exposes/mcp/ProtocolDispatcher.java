@@ -20,10 +20,18 @@ import tools.jackson.databind.node.ObjectNode;
 import io.ikanos.engine.exposes.AccessControl;
 import io.ikanos.engine.exposes.mcp.handler.McpCallHandler;
 import io.ikanos.engine.exposes.mcp.handler.McpCallHandlersFactory;
+import io.ikanos.engine.exposes.mcp.handler.PromptsGetHandler;
+import io.ikanos.engine.exposes.mcp.handler.ResourcesDirectoryReadHandler;
+import io.ikanos.engine.exposes.mcp.handler.ResourcesListHandler;
+import io.ikanos.engine.exposes.mcp.handler.ResourcesReadHandler;
+import io.ikanos.engine.exposes.mcp.handler.ResourcesTemplatesListHandler;
+import io.ikanos.engine.exposes.mcp.handler.ServerDiscoverHandler;
+import io.ikanos.engine.exposes.mcp.handler.SkillsListHandler;
 import io.ikanos.engine.exposes.mcp.handler.TasksCancelHandler;
 import io.ikanos.engine.exposes.mcp.handler.TasksGetHandler;
 import io.ikanos.engine.exposes.mcp.handler.TasksUpdateHandler;
 import io.ikanos.engine.exposes.mcp.handler.ToolsCallHandler;
+import io.ikanos.engine.exposes.mcp.handler.ToolsListHandler;
 import io.ikanos.engine.exposes.mcp.model.DispatchResult;
 import io.ikanos.engine.exposes.mcp.model.HandlerFailureResult;
 import io.ikanos.engine.exposes.mcp.model.HandlerSuccessResult;
@@ -80,6 +88,22 @@ public class ProtocolDispatcher {
      * version is a one-line change here.
      */
     public static final List<String> SUPPORTED_PROTOCOL_VERSIONS = List.of(MCP_PROTOCOL_VERSION);
+
+    /**
+     * Methods a request without a credential may call on an adapter with
+     * {@code authentication.required: false}, whatever the {@code access} of its tools, resources
+     * and prompts (#1291): the session, discovery and notifications. The search meta-tool is
+     * discovery too ({@link #allowsAnonymous}).
+     */
+    private static final Set<String> DISCOVERY_METHODS = Set.of("initialize", "ping",
+            ToolsListHandler.METHOD_NAME, ResourcesListHandler.METHOD_NAME,
+            ResourcesTemplatesListHandler.METHOD_NAME, "prompts/list",
+            ServerDiscoverHandler.METHOD_NAME, SkillsListHandler.METHOD_NAME);
+
+    /** Methods that read one resource, which answer to the authorization of that resource. */
+    private static final Set<String> RESOURCE_METHODS = Set.of(ResourcesReadHandler.METHOD_NAME,
+            ResourcesDirectoryReadHandler.METHOD_NAME, "resources/subscribe",
+            "resources/unsubscribe");
 
     /** Methods that act on a task, which answer to the authorization of the task's tool. */
     private static final Set<String> TASK_METHODS = Set.of(TasksGetHandler.METHOD_NAME,
@@ -341,7 +365,11 @@ public class ProtocolDispatcher {
         }
         String tool = null;
         String method = request != null ? request.path("method").asString("") : "";
-        if (ToolsCallHandler.METHOD_NAME.equals(method)) {
+        if (RESOURCE_METHODS.contains(method)) {
+            return adapter.resourceRequirementFor(request.path("params").path("uri").asString(""));
+        } else if (PromptsGetHandler.METHOD_NAME.equals(method)) {
+            return adapter.promptRequirementFor(request.path("params").path("name").asString(""));
+        } else if (ToolsCallHandler.METHOD_NAME.equals(method)) {
             tool = request.path("params").path("name").asString("");
         } else if (httpRequest != null && TASK_METHODS.contains(method)) {
             tool = taskToolName(request.path("params").path("taskId").asString(null), httpRequest);
@@ -378,6 +406,35 @@ public class ProtocolDispatcher {
             requirements.add(adapter.requirementFor(name));
         }
         return new ArrayList<>(requirements);
+    }
+
+    /**
+     * Whether a request without a credential may make this JSON-RPC request, on an adapter with
+     * {@code authentication.required: false} (#1291): discovery always may
+     * ({@link #DISCOVERY_METHODS}, notifications, the search meta-tool); any other request may when
+     * every requirement it answers to ({@link #requirementsFor}) has {@code access: anonymous}, so
+     * a call of the call meta-tool may only when every tool it runs does.
+     *
+     * @param request the parsed JSON-RPC request
+     * @param httpRequest the inbound HTTP request
+     * @return {@code true} when the request may proceed without a credential
+     */
+    boolean allowsAnonymous(JsonNode request, Request httpRequest) {
+        String method = request != null ? request.path("method").asString("") : "";
+        if (DISCOVERY_METHODS.contains(method) || method.startsWith("notifications/")) {
+            return true;
+        }
+        if (ToolsCallHandler.METHOD_NAME.equals(method) && toolSearchCatalog != null
+                && toolSearchCatalog.isSearchTool(
+                        request.path("params").path("name").asString(""))) {
+            return true;
+        }
+        for (AuthorizationSpec requirement : requirementsFor(request, httpRequest)) {
+            if (requirement == null || !requirement.isAnonymous()) {
+                return false;
+            }
+        }
+        return true;
     }
 
     /**
