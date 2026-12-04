@@ -91,7 +91,7 @@ capability:
               description: "Export the orders of a quarter as CSV and return a presigned URL."
 
   aggregates:
-    - display: "Documents"
+    - title: "Documents"
       namespace: "documents"
       flows:
         import-report:

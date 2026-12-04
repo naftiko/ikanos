@@ -59,11 +59,11 @@ class McpFileInputsSpecTest {
         return """
                 ikanos: "%s"
                 info:
-                  display: "File inputs"
+                  title: "File inputs"
                   description: "File input test"
                 capability:
                   aggregates:
-                    - display: "Documents"
+                    - title: "Documents"
                       namespace: "documents"
                       flows:
                         import-report:
