@@ -1020,7 +1020,7 @@ class McpOAuth2IntegrationTest {
         McpServerAdapter adapter = startAdapter("""
                 ikanos: "%s"
                 info:
-                  display: "OAuth2 MCP Test"
+                  title: "OAuth2 MCP Test"
                   description: "Authenticated server card with authorization"
                   version: "1.0.0"
                   publisher: "io.example"

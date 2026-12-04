@@ -1062,7 +1062,7 @@
           "type": "string",
           "minLength": 1,
           "maxLength": 100,
-          "description": "Human-readable name. Default: `info.display`."
+          "description": "Human-readable name. Default: `info.title`."
         },
         "description": {
           "type": "string",

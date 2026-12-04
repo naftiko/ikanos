@@ -145,7 +145,7 @@ public final class ServerCardBuilder {
         json.put("$schema", SCHEMA_URL);
         json.put("name", resolveName(server, card, infoSpec));
         json.put("version", checkVersion(server, resolveVersion(server, infoSpec)));
-        String title = firstNonNull(card.getTitle(), infoSpec.getDisplay());
+        String title = firstNonNull(card.getTitle(), infoSpec.getTitle());
         if (title != null) {
             json.put("title", checkTitle(server, card, title));
         }
@@ -323,7 +323,7 @@ public final class ServerCardBuilder {
         if (title.isBlank() || title.length() > TITLE_MAX) {
             throw new IllegalArgumentException(where(server) + " card title must be 1 to "
                     + TITLE_MAX + " characters"
-                    + (card.getTitle() == null ? "; info.display is " + title.length()
+                    + (card.getTitle() == null ? "; info.title is " + title.length()
                             + " characters long, so set a shorter card.title." : "."));
         }
         return title;

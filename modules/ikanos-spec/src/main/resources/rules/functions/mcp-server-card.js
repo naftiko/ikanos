@@ -13,8 +13,8 @@
  *                    most, and not be a range
  *   - description:   `card.description` or the entry's `description` must be set,
  *                    100 characters at most (the engine never truncates it)
- *   - title:         `card.title` or `info.display`, when set, must not be blank and be
- *                    100 characters at most (the schema does not limit `info.display`)
+ *   - title:         `card.title` or `info.title`, when set, must not be blank and be
+ *                    100 characters at most (the schema does not limit `info.title`)
  *   - authenticated: `card.authenticated: true` has no effect without `authentication`
  *                    or `trust.mode: forwarded`
  *   - url:           without `trust: forwarded`, an OAuth2 `resource` or `card.url`, the card
@@ -102,7 +102,7 @@ function scan(exposes, basePath, info, check, results, bindings) {
         return;
       }
       case "title": {
-        const title = card.title !== undefined ? card.title : info.display;
+        const title = card.title !== undefined ? card.title : info.title;
         if (title === undefined || title === null) {
           return;
         }
@@ -110,7 +110,7 @@ function scan(exposes, basePath, info, check, results, bindings) {
           const length = typeof title === "string" ? title.length : 0;
           report(ns + " card title must be 1 to 100 characters"
             + (card.title === undefined
-              ? "; info.display is " + length + " characters long, so set a shorter card.title."
+              ? "; info.title is " + length + " characters long, so set a shorter card.title."
               : "."), at("card"));
         }
         return;

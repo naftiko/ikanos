@@ -78,7 +78,7 @@ class McpServerCardIntegrationTest {
         return """
                 ikanos: "%s"
                 info:
-                  display: "Shipyard Fleet Management"
+                  title: "Shipyard Fleet Management"
                   description: "Server card integration test"
                   version: "1.4.0"
                   publisher: "io.naftiko"

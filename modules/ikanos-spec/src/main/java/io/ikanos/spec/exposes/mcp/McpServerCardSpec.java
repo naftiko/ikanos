@@ -64,7 +64,7 @@ public class McpServerCardSpec {
         this.url.set(url);
     }
 
-    /** @return the human-readable title, else {@code info.display} applies */
+    /** @return the human-readable title, else {@code info.title} applies */
     public String getTitle() {
         return title.get();
     }
