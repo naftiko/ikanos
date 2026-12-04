@@ -1,7 +1,8 @@
 ---
 # Polychro fixture — ikanos-mcp-dns-rebinding-public-address MUST FIRE.
 #
-# The adapter listens on every interface and declares allowedOrigins only: Host is unchecked.
+# The adapter listens on every interface, serves download links (files) and declares
+# allowedOrigins only: Host is unchecked, and a browser sends no Origin on GET.
 ikanos: "1.0.0-beta11"
 
 info:
@@ -14,6 +15,9 @@ capability:
       address: "0.0.0.0"
       port: 3001
       allowedOrigins: ["https://claude.ai"]
+      files:
+        downloads:
+          inlineThreshold: "1MiB"
       namespace: "rebinding-mcp"
       description: "MCP server used by the DNS rebinding rule fixtures."
       tools:
