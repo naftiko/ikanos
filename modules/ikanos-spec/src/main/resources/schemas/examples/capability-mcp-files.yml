@@ -25,7 +25,7 @@
 ikanos: "1.0.0-beta11"
 
 info:
-  display: "Photo library and exports (MCP files example)"
+  title: "Photo library and exports (MCP files example)"
   description: >
     Return large photos and order exports to MCP clients as download targets rather than inline
     bytes, through the experimental MCP files extension.

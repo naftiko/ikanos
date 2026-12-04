@@ -59,7 +59,7 @@ class McpFilesSpecTest {
         return """
                 ikanos: "%s"
                 info:
-                  display: "Files"
+                  title: "Files"
                   description: "Files block test"
                 capability:
                   consumes:
