@@ -31,15 +31,20 @@ import io.ikanos.spec.exposes.mcp.McpServerSpec;
  * {@code Host} and its origin in {@code Origin}, which this policy refuses.
  *
  * <ul>
- * <li>An adapter bound to loopback ({@code localhost}, 127.0.0.0/8, {@code ::1}) accepts by
- * default the {@code Host} names {@code localhost}, {@code 127.0.0.1}, {@code [::1]}, its own
- * address and its {@code hosts}, on any port, and the {@code http} and {@code https} origins on
- * those names, as the MCP transport security guidance asks.</li>
+ * <li>Every adapter accepts by default only the {@code http} and {@code https} origins on
+ * {@code localhost}, {@code 127.0.0.1}, {@code [::1]}, its own address and its {@code hosts}, on
+ * any port: the MCP transport spec asks servers to validate {@code Origin} on every incoming
+ * connection, whatever the bind address.</li>
+ * <li>An adapter bound to loopback ({@code localhost}, 127.0.0.0/8, {@code ::1}) also accepts by
+ * default only the {@code Host} values on those names, on any port, as the MCP transport
+ * security guidance asks. An adapter bound to any other address accepts any {@code Host} unless
+ * {@code allowedHosts} is declared: behind a gateway or in a container its public name is not
+ * known.</li>
  * <li>{@code allowedHosts} and {@code allowedOrigins} each replace their default.</li>
- * <li>An adapter bound to any other address checks a header only when its list is declared.</li>
  * </ul>
  *
- * A request without {@code Origin}, as sent by most non-browser clients, is never refused for it.
+ * A request without {@code Origin}, as sent by non-browser clients, is never refused for it. The
+ * adapter serves no CORS, so a browser page on another origin could not use it anyway.
  */
 final class HostOriginPolicy {
 
@@ -88,7 +93,7 @@ final class HostOriginPolicy {
 
     /** {@code null} accepts any Host. */
     private final List<HostEntry> hosts;
-    /** {@code null} accepts any Origin; checked against {@link #originHosts} when not. */
+    /** The declared origins, or empty when the default applies: then {@link #originHosts}. */
     private final List<Origin> origins;
     /** For the loopback default only: the hosts whose http and https origins are accepted. */
     private final List<HostEntry> originHosts;
@@ -103,8 +108,7 @@ final class HostOriginPolicy {
     /**
      * @param spec the adapter
      * @param resolvedHosts the adapter's {@code hosts}, resolved and lower-cased, empty for none
-     * @return the policy, or {@code null} when the adapter checks neither header: it is bound
-     *         beyond loopback and declares neither list
+     * @return the policy
      * @throws IllegalArgumentException for an entry that is not a host or an origin
      */
     static HostOriginPolicy of(McpServerSpec spec, List<String> resolvedHosts) {
@@ -112,28 +116,26 @@ final class HostOriginPolicy {
         List<String> allowedHosts = spec.getAllowedHosts();
         List<String> allowedOrigins = spec.getAllowedOrigins();
         boolean loopback = isLoopback(address);
-        if (!loopback && allowedHosts == null && allowedOrigins == null) {
-            return null;
+
+        Set<String> names = new LinkedHashSet<>(LOOPBACK_NAMES);
+        names.add(hostOfAddress(address));
+        names.addAll(resolvedHosts);
+        List<HostEntry> defaults = new ArrayList<>();
+        for (String name : names) {
+            defaults.add(new HostEntry(name, -1));
         }
 
-        List<HostEntry> defaults = null;
-        if (loopback) {
-            Set<String> names = new LinkedHashSet<>(LOOPBACK_NAMES);
-            names.add(hostOfAddress(address));
-            names.addAll(resolvedHosts);
-            defaults = new ArrayList<>();
-            for (String name : names) {
-                defaults.add(new HostEntry(name, -1));
-            }
+        List<HostEntry> hosts = null;
+        if (allowedHosts != null) {
+            hosts = parseHostEntries(allowedHosts, spec);
+        } else if (loopback) {
+            hosts = defaults;
         }
-
-        List<HostEntry> hosts = allowedHosts != null ? parseHostEntries(allowedHosts, spec)
-                : defaults;
-        List<Origin> origins = null;
+        List<Origin> origins;
         List<HostEntry> originHosts = null;
         if (allowedOrigins != null) {
             origins = parseOriginEntries(allowedOrigins, spec);
-        } else if (loopback) {
+        } else {
             origins = List.of();
             originHosts = defaults;
         }
@@ -160,7 +162,7 @@ final class HostOriginPolicy {
      * @return whether the adapter accepts it
      */
     boolean acceptsOrigin(String value) {
-        if (value == null || origins == null
+        if (value == null
                 || origins.stream().anyMatch(origin -> ANY.equals(origin.scheme()))) {
             return true;
         }

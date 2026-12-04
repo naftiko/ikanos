@@ -15,7 +15,6 @@ package io.ikanos.engine.exposes.mcp;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
-import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -186,16 +185,34 @@ class HostOriginPolicyTest {
 
     @ParameterizedTest
     @ValueSource(strings = {"0.0.0.0", "::", "10.0.0.5", "mcp.internal", "127.example.com"})
-    void adapterBoundBeyondLoopbackShouldCheckNothingByDefault(String address) {
-        assertNull(policy(address, null, null, List.of()), address);
+    void adapterBoundBeyondLoopbackShouldAcceptAnyHostByDefault(String address) {
+        HostOriginPolicy policy = policy(address, null, null, List.of());
+
+        assertTrue(policy.acceptsHost("anything.example.com"), address);
+        assertTrue(policy.acceptsOrigin(null), address);
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"0.0.0.0", "::", "10.0.0.5", "mcp.internal", "127.example.com"})
+    void adapterBoundBeyondLoopbackShouldRefuseAForeignOriginByDefault(String address) {
+        assertFalse(policy(address, null, null, List.of())
+                .acceptsOrigin("http://evil.example.com"), address);
     }
 
     @Test
-    void adapterBoundBeyondLoopbackShouldCheckOnlyTheDeclaredList() {
+    void adapterBoundBeyondLoopbackShouldAcceptLoopbackAndBindOriginsByDefault() {
+        HostOriginPolicy policy = policy("10.0.0.5", null, null, List.of("mcp.example.org"));
+
+        assertTrue(policy.acceptsOrigin("http://localhost:6274"));
+        assertTrue(policy.acceptsOrigin("http://10.0.0.5:3000"));
+        assertTrue(policy.acceptsOrigin("https://mcp.example.org"));
+    }
+
+    @Test
+    void adapterBoundBeyondLoopbackShouldCheckOnlyTheDeclaredOrigins() {
         HostOriginPolicy policy = policy("0.0.0.0", null, List.of("https://claude.ai"),
                 List.of());
 
-        assertNotNull(policy);
         assertTrue(policy.acceptsHost("anything.example.com"));
         assertTrue(policy.acceptsOrigin("https://claude.ai"));
         assertFalse(policy.acceptsOrigin("http://localhost:6274"));
