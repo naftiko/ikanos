@@ -28,6 +28,7 @@ import java.sql.SQLTimeoutException;
 import java.sql.SQLTransientConnectionException;
 import java.sql.Statement;
 import java.util.HashMap;
+import java.util.List;
 import java.util.Map;
 import java.util.UUID;
 import org.junit.jupiter.api.AfterEach;
@@ -530,6 +531,52 @@ class SqlClientAdapterTest {
         assertEquals("jdbc:postgresql://db:5432/erp", config.getJdbcUrl());
         assertEquals("verify-full", config.getDataSourceProperties().get("sslmode"));
         assertEquals("", config.getDataSourceProperties().get("ssl"));
+    }
+
+    @Test
+    void poolConfigShouldKeepTheQueryKeysPgjdbcReadsFromTheUrlAloneInItsUrl() throws Exception {
+        // In the query, host, port and dbname replace the URL's own; as properties pgjdbc
+        // ignores them, so they stay in the URL and the connection goes where it went before.
+        SqlClientSpec spec = spec(GET_CUSTOMER);
+        spec.getConnection().setUrl("jdbc:postgresql://db:5432/erp"
+                + "?host=other&password=s3cret&dbname=zz&PGPORT=6000&service");
+
+        HikariConfig config = new SqlClientAdapter(null, spec).poolConfig();
+
+        assertEquals("jdbc:postgresql://db:5432/erp?host=other&dbname=zz&PGPORT=6000&service",
+                config.getJdbcUrl());
+        assertEquals("s3cret", config.getDataSourceProperties().get("password"));
+        for (String key : List.of("host", "dbname", "PGPORT", "service")) {
+            assertNull(config.getDataSourceProperties().get(key), key);
+        }
+    }
+
+    @Test
+    void poolConfigShouldKeepAPgjdbcUrlWhoseQueryOnlyRoutesTheConnection() throws Exception {
+        SqlClientSpec spec = spec(GET_CUSTOMER);
+        spec.getConnection().setUrl("jdbc:postgresql://db:5432/erp?host=other");
+
+        HikariConfig config = new SqlClientAdapter(null, spec).poolConfig();
+
+        assertEquals("jdbc:postgresql://db:5432/erp?host=other", config.getJdbcUrl());
+        assertNull(config.getDataSourceProperties().get("host"));
+    }
+
+    @Test
+    void poolConfigShouldKeepTheLastValueOfARepeatedQueryKey() throws Exception {
+        SqlClientSpec spec = spec(GET_CUSTOMER);
+        spec.getConnection().setUrl(
+                "jdbc:postgresql://db:5432/erp?sslmode=require&sslmode=verify-full");
+
+        HikariConfig config = new SqlClientAdapter(null, spec).poolConfig();
+
+        assertEquals("jdbc:postgresql://db:5432/erp", config.getJdbcUrl());
+        assertEquals("verify-full", config.getDataSourceProperties().get("sslmode"));
+    }
+
+    @Test
+    void urlOnlyKeysShouldBeTheKeysPgjdbcReadsDifferentlyInTheQueryAndAsProperties() {
+        assertEquals(JdbcUrl.PGJDBC_URL_ONLY_KEYS, PgjdbcUrlOnlyKeys.read());
     }
 
     @Test
