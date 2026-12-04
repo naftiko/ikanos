@@ -17,6 +17,7 @@ import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.regex.Pattern;
 import io.ikanos.spec.CapabilitySpec;
 import io.ikanos.spec.IkanosSpec;
 import io.ikanos.spec.aggregates.AggregateFlowSpec;
@@ -43,13 +44,20 @@ import io.ikanos.spec.util.OperationStepSpec;
  * for each MCP tool and resource and each REST operation, every {@code requestKey} it reaches
  * more than once: two steps declaring it, directly or through the flows it calls at any depth,
  * or one step in a flow the entry reaches twice. Steps without a {@code requestKey} keep the path
- * key, which is unique by construction.</p>
+ * key, which is unique by construction. It also checks each {@code requestKey} against the
+ * schema's format, since the load reads the YAML without the schema.</p>
  *
  * <p>It runs after {@code FlowCallValidator}, so the calls between flows have no cycle. A call to
  * a flow that does not exist, or one in an imported namespace not yet resolved, is skipped: other
  * checks report it.</p>
  */
 public final class RequestKeyValidator {
+
+    /** The schema's {@code requestKey} pattern. */
+    static final Pattern FORMAT = Pattern.compile("^[A-Za-z_][A-Za-z0-9_.-]*$");
+
+    /** The schema's {@code requestKey} maxLength. */
+    static final int MAX_LENGTH = 128;
 
     private RequestKeyValidator() {
     }
@@ -63,6 +71,9 @@ public final class RequestKeyValidator {
             return;
         }
         Map<String, AggregateFlowSpec> flows = flowsOf(capability);
+        // The load reads the YAML without the JSON Schema: check the format here too, also on a
+        // flow no entry reaches yet.
+        flows.forEach((name, flow) -> checkFormats(flow.getSteps(), "Flow '" + name + "'"));
         for (ServerSpec server : capability.getExposes()) {
             if (server instanceof McpServerSpec mcp) {
                 for (McpServerToolSpec tool : mcp.getTools().values()) {
@@ -82,6 +93,36 @@ public final class RequestKeyValidator {
                     }
                 }
             }
+        }
+    }
+
+    private static void checkFormats(Map<String, OperationStepSpec> steps, String label) {
+        if (steps == null) {
+            return;
+        }
+        steps.forEach((key, step) -> {
+            if (step instanceof OperationStepElicitSpec elicit
+                    && elicit.getRequestKey() != null) {
+                checkFormat(elicit.getRequestKey(), label + ", step '"
+                        + (step.getName() != null ? step.getName() : key) + "'");
+            }
+        });
+    }
+
+    /**
+     * Refuses a {@code requestKey} the schema refuses: one with {@code /} could equal another
+     * step's path key ({@code steps/confirm}), and one with {@code @} a task's round-qualified
+     * key ({@code <key>@<n>}), so two questions would share a key and one answer fill both.
+     *
+     * @throws IllegalArgumentException naming {@code where} and the key
+     */
+    static void checkFormat(String requestKey, String where) {
+        if (requestKey.length() > MAX_LENGTH || !FORMAT.matcher(requestKey).matches()) {
+            throw new IllegalArgumentException(where + " declares the requestKey '"
+                    + requestKey + "', which is not a valid input request key: it must start "
+                    + "with a letter or '_', hold only letters, digits, '_', '.' and '-' (never "
+                    + "'/' or '@', which path keys and task round keys use), and be at most "
+                    + MAX_LENGTH + " characters long.");
         }
     }
 
@@ -157,6 +198,7 @@ public final class RequestKeyValidator {
             String path = prefix + "steps/" + name;
             if (step instanceof OperationStepElicitSpec elicit
                     && elicit.getRequestKey() != null) {
+                checkFormat(elicit.getRequestKey(), "Step '" + name + "'");
                 declared.computeIfAbsent(elicit.getRequestKey(), k -> new ArrayList<>())
                         .add(path);
             } else if (step instanceof OperationStepCallSpec callStep
