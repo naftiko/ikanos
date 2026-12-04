@@ -51,8 +51,10 @@ import java.io.StringReader;
 import java.io.StringWriter;
 import java.util.ArrayList;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import org.commonmark.Extension;
 import org.commonmark.ext.gfm.tables.TableBlock;
 import org.commonmark.ext.gfm.tables.TableBody;
@@ -598,8 +600,8 @@ public class Converter {
     }
 
     /**
-     * The rows that name the table's columns: every {@code th} row of the table's own
-     * {@code thead}, else the run of {@code th} rows the table starts with.
+     * The rows that name the table's columns: the header levels of the table's own {@code thead},
+     * else the ones the table's own rows start with.
      *
      * <p>A grouped table names its columns over several rows — {@code Region} next to a
      * {@code Sales} header that spans the two quarters below it — so the levels are read as a
@@ -608,47 +610,57 @@ public class Converter {
      * <p>Only the table's direct children are inspected. A {@code table} nested inside a cell is a
      * different table: its header rows belong to it, and must not name the outer columns.</p>
      */
-    private static List<Element> headerRows(Element table) {
-        List<Element> rows = new ArrayList<>();
-
+    static List<Element> headerRows(Element table) {
         for (Element thead : directChildren(table, "thead")) {
-            addHeaderLevels(directChildren(thead, "tr"), rows);
+            List<Element> rows = headerLevels(directChildren(thead, "tr"));
             if (!rows.isEmpty()) {
                 return rows;
             }
         }
 
-        addHeaderLevels(tableRows(table), rows);
-        return rows;
+        return headerLevels(tableRows(table));
     }
 
     /**
-     * Add the run of header levels the given rows start with: the levels of a grouped header sit
-     * next to each other, and a header level further down the table belongs to another table.
+     * The header levels the given rows start with.
+     *
+     * <p>The first level is the first row that carries {@code th} cells, as it always was, even
+     * when an empty corner {@code td} sits next to them. The rows right below it are read as
+     * further levels only while the levels above still call for one: a cell of the level just
+     * read spans several columns, so the columns it groups are named on the next row, or a cell
+     * spans rows that are not read yet. A level below the first is made of {@code th} cells only;
+     * a row mixing the two has a row label, not a column name, in its first cell.</p>
+     *
+     * <p>So a flat header stays one row, and a full-width {@code th} row that opens a section of
+     * the body ({@code Europe} under {@code Country | Q1 | Q2}) is not folded into the column
+     * names.</p>
      */
-    private static void addHeaderLevels(Elements candidates, List<Element> rows) {
-        boolean started = false;
+    static List<Element> headerLevels(Elements candidates) {
+        List<Element> rows = new ArrayList<>();
+        boolean needsLevel = false;
+        int spannedLevels = 0;
 
         for (Element candidate : candidates) {
-            if (!isHeaderLevel(candidate)) {
-                if (started) {
-                    return;
+            boolean hasHeaderCells = !directChildren(candidate, "th").isEmpty();
+
+            if (rows.isEmpty()) {
+                if (!hasHeaderCells) {
+                    continue;
                 }
-                continue;
+            } else if (!(needsLevel || spannedLevels > rows.size()) || !hasHeaderCells
+                    || !directChildren(candidate, "td").isEmpty()) {
+                break;
             }
 
-            started = true;
+            needsLevel = false;
+            for (Element cell : rowCells(candidate)) {
+                needsLevel |= spanOf(cell, "colspan") > 1;
+                spannedLevels = Math.max(spannedLevels, rows.size() + spanOf(cell, "rowspan"));
+            }
             rows.add(candidate);
         }
-    }
 
-    /**
-     * Whether the row is one level of the column names: it has {@code th} cells and no {@code td}
-     * cell. A row mixing the two is a data row whose first cell happens to be a row label, and
-     * naming a column after it would put that label into the header.
-     */
-    private static boolean isHeaderLevel(Element row) {
-        return !directChildren(row, "th").isEmpty() && directChildren(row, "td").isEmpty();
+        return rows;
     }
 
     /**
@@ -661,8 +673,11 @@ public class Converter {
      * cell already supplies the name and {@code flattenHeaderCells} reads each column from the top
      * down.</p>
      *
-     * <p>Only a row's own {@code th} children are laid out, so a {@code table} nested inside a cell
-     * does not contribute cells to its host's grid.</p>
+     * <p>Every cell of a header row takes its column, a {@code td} corner as much as a {@code th},
+     * so the columns after it stay aligned with the data rows. Only a row's own cells are laid
+     * out, so a {@code table} nested inside a cell does not contribute cells to its host's grid.
+     * The grid is at most {@code MAX_MERGED_CELL_SPAN} columns wide, the same bound a single span
+     * has: a few wide header cells must not turn a small page into thousands of keys per row.</p>
      */
     static List<List<String>> expandHeaderCells(List<Element> headerRows) {
         List<List<String>> grid = new ArrayList<>();
@@ -672,11 +687,14 @@ public class Converter {
             List<String> values = new ArrayList<>();
             int column = 0;
 
-            for (Element cell : directChildren(rowElement, "th")) {
+            for (Element cell : rowCells(rowElement)) {
                 column = skipCoveredColumns(values, column, coveredRowsLeft);
+                if (column >= MAX_MERGED_CELL_SPAN) {
+                    break;
+                }
 
                 String value = cell.text().trim();
-                int columnSpan = spanOf(cell, "colspan");
+                int columnSpan = Math.min(spanOf(cell, "colspan"), MAX_MERGED_CELL_SPAN - column);
                 int rowSpan = spanOf(cell, "rowspan");
 
                 for (int i = 0; i < columnSpan; i++) {
@@ -698,6 +716,18 @@ public class Converter {
         }
 
         return grid;
+    }
+
+    /** The row's own {@code th} and {@code td} cells, in document order. */
+    private static List<Element> rowCells(Element row) {
+        List<Element> cells = new ArrayList<>();
+        for (Element child : row.children()) {
+            String name = child.normalName();
+            if (name.equals("th") || name.equals("td")) {
+                cells.add(child);
+            }
+        }
+        return cells;
     }
 
     /**
@@ -731,7 +761,7 @@ public class Converter {
      * headers. A grouped one carries both levels, so the quarter under a {@code Sales} group reads
      * {@code Sales Q1}, the way the table meant it.</p>
      */
-    private static List<String> flattenHeaderCells(List<List<String>> grid) {
+    static List<String> flattenHeaderCells(List<List<String>> grid) {
         int columnCount = 0;
         for (List<String> row : grid) {
             columnCount = Math.max(columnCount, row.size());
@@ -753,20 +783,33 @@ public class Converter {
     /**
      * Make the header names distinct, since each one becomes the key of every row object and a
      * repeated key keeps only the value written last. A name that a column of its own already took
-     * is numbered: {@code Sales}, {@code Sales 2}, {@code Sales 3}.
+     * is numbered: {@code Sales}, {@code Sales 2}, {@code Sales 3}. The number skips a name that
+     * another column already carries, so {@code Amount}, {@code Amount 2}, {@code Amount} reads
+     * {@code Amount}, {@code Amount 2}, {@code Amount 3}.
+     *
+     * <p>Each name resumes its numbering where it stopped, so the work stays linear in the number
+     * of columns however often one name repeats.</p>
      */
-    private static List<String> uniqueHeaders(List<String> headers) {
-        Map<String, Integer> seen = new HashMap<>();
+    static List<String> uniqueHeaders(List<String> headers) {
+        Set<String> taken = new HashSet<>(headers);
+        Set<String> used = new HashSet<>();
+        Map<String, Integer> nextNumber = new HashMap<>();
         List<String> unique = new ArrayList<>();
 
         for (String header : headers) {
-            if (header.isBlank()) {
+            if (header.isBlank() || used.add(header)) {
                 unique.add(header);
                 continue;
             }
 
-            int count = seen.merge(header, 1, Integer::sum);
-            unique.add(count == 1 ? header : header + " " + count);
+            int number = nextNumber.getOrDefault(header, 2);
+            while (taken.contains(header + " " + number) || used.contains(header + " " + number)) {
+                number++;
+            }
+            String numbered = header + " " + number;
+            nextNumber.put(header, number + 1);
+            used.add(numbered);
+            unique.add(numbered);
         }
 
         return unique;
