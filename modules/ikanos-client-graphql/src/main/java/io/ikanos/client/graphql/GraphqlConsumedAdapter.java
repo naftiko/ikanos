@@ -103,8 +103,10 @@ import io.ikanos.spec.util.IkanosMappers;
  * GraphQL servers refuse a token with a {@code 200} whose {@code errors} carry
  * {@code extensions.code: UNAUTHENTICATED}, not with a {@code 401}: both renew the token and send
  * the document once more, as a consumed HTTP adapter does on a {@code 401} (#1218, #1295). A
- * document and its variables are in memory, so they can always be sent again; a {@code 200} with
- * some {@code data} is not retried, since part of the operation ran.</p>
+ * document and its variables are in memory, so they can always be sent again. A {@code 200} is
+ * retried only for a refusal of the whole request: no {@code data}, and an
+ * {@code UNAUTHENTICATED} error without a {@code path}. A field error may come after a resolver,
+ * such as a mutation's, ran.</p>
  */
 public class GraphqlConsumedAdapter extends ContractClientAdapter {
 
@@ -504,14 +506,17 @@ public class GraphqlConsumedAdapter extends ContractClientAdapter {
     }
 
     /**
-     * Whether a GraphQL response refuses the token: an error whose {@code extensions.code} is
-     * {@code UNAUTHENTICATED}, as Apollo and others answer with a {@code 200}, and no field data,
-     * so that nothing of the operation ran.
+     * Whether a GraphQL response refuses the request: no {@code data} at all, and an error whose
+     * {@code extensions.code} is {@code UNAUTHENTICATED} with no {@code path}, as Apollo and
+     * others answer with a {@code 200} when the token is refused before execution. A field error,
+     * even one that nulls every field ({@code {"data": {"createIssue": null}}}), may come after a
+     * resolver ran, such as a mutation's, so it is never retried.
      */
     static boolean isRefused(ExecutionResult result) {
         List<GraphQLError> errors = result.getErrors();
-        return errors != null && !hasFieldData(result.getData())
-                && errors.stream().anyMatch(error -> "UNAUTHENTICATED".equals(codeOf(error)));
+        return errors != null && result.getData() == null
+                && errors.stream().anyMatch(error -> "UNAUTHENTICATED".equals(codeOf(error))
+                        && (error.getPath() == null || error.getPath().isEmpty()));
     }
 
     /** Whether the endpoint refused the token with {@code 401}. */

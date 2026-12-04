@@ -79,6 +79,14 @@ class GraphqlConsumedAdapterOAuth2Test {
                             MediaType.APPLICATION_JSON);
                 } else if ("401".equals(refusal.get())) {
                     response.setStatus(Status.CLIENT_ERROR_UNAUTHORIZED);
+                } else if ("field".equals(refusal.get())) {
+                    // A field error: the resolver may have run before it was refused
+                    response.setEntity("{\"data\":{\"issue\":null},\"errors\":[{\"message\":"
+                            + "\"Invalid token\",\"path\":[\"issue\"],\"extensions\":"
+                            + "{\"code\":\"UNAUTHENTICATED\"}}]}", MediaType.APPLICATION_JSON);
+                } else if ("absent".equals(refusal.get())) {
+                    response.setEntity("{\"errors\":[" + unauthenticated + "]}",
+                            MediaType.APPLICATION_JSON);
                 } else if ("partial".equals(refusal.get())) {
                     response.setEntity("{\"data\":{\"issue\":{\"title\":\"Bug 1\"}},"
                             + "\"errors\":[" + unauthenticated + "]}",
@@ -187,6 +195,30 @@ class GraphqlConsumedAdapterOAuth2Test {
     }
 
     @Test
+    void requestLevelUnauthenticatedWithoutDataShouldBeRetried() throws Exception {
+        required.set("tok-2");
+        refusal.set("absent");
+
+        ConsumedResult result = call(started(""));
+
+        assertEquals(200, result.status(), String.valueOf(result.reason()));
+        assertEquals(List.of("Bearer tok-1", "Bearer tok-2"), received);
+    }
+
+    @Test
+    void fieldLevelUnauthenticatedShouldNotBeRetriedEvenWhenItNullsEveryField()
+            throws Exception {
+        required.set("tok-2");
+        refusal.set("field");
+
+        ConsumedResult result = call(started(""));
+
+        assertEquals(401, result.status(), String.valueOf(result.reason()));
+        assertEquals(List.of("Bearer tok-1"), received, "the resolver may have run");
+        assertEquals(1, tokens.requests.get());
+    }
+
+    @Test
     void unauthenticatedWithPartialDataShouldNotBeRetried() throws Exception {
         required.set("tok-2");
         refusal.set("partial");
@@ -225,7 +257,23 @@ class GraphqlConsumedAdapterOAuth2Test {
                 .build();
 
         assertEquals(true, GraphqlConsumedAdapter.isRefused(refused));
+        graphql.ExecutionResult fieldError = graphql.ExecutionResultImpl.newExecutionResult()
+                .addError(graphql.GraphqlErrorBuilder.newError().message("no")
+                        .path(List.<Object>of("createIssue"))
+                        .extensions(Map.of("code", "UNAUTHENTICATED")).build())
+                .build();
+        java.util.Map<String, Object> nulled = new java.util.HashMap<>();
+        nulled.put("createIssue", null);
+        graphql.ExecutionResult nulledField = graphql.ExecutionResultImpl.newExecutionResult()
+                .data(nulled)
+                .addError(graphql.GraphqlErrorBuilder.newError().message("no")
+                        .extensions(Map.of("code", "UNAUTHENTICATED")).build())
+                .build();
         assertEquals(false, GraphqlConsumedAdapter.isRefused(forbidden),
                 "a new token of the same client grants no right");
+        assertEquals(false, GraphqlConsumedAdapter.isRefused(fieldError),
+                "a field error may come after the resolver ran");
+        assertEquals(false, GraphqlConsumedAdapter.isRefused(nulledField),
+                "data, even with every field null, means execution started");
     }
 }
