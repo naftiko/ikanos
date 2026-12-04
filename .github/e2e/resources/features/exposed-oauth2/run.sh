@@ -26,9 +26,10 @@ source "$SCRIPT_DIR/../_lib/helpers.sh"
 
 OAUTH2_PORT=3001
 BEARER_PORT=3002
+SEARCH_PORT=3003
 
 echo "================================================================"
-echo "Feature: exposed-oauth2 (OAuth2.1 on :$OAUTH2_PORT + bearer on :$BEARER_PORT)"
+echo "Feature: exposed-oauth2 (OAuth2.1 on :$OAUTH2_PORT + bearer on :$BEARER_PORT + tool search on :$SEARCH_PORT)"
 echo "================================================================"
 
 # ── 1. Obtain credentials ─────────────────────────────────────────────────────
@@ -53,6 +54,7 @@ STATIC_TOKEN="${MCP_SERVER_TOKEN}"
 # ── 2. Wait for readiness ─────────────────────────────────────────────────────
 assert_ready mcp "$OAUTH2_PORT" "$VALID_TOKEN"
 assert_ready mcp "$BEARER_PORT" "$STATIC_TOKEN"
+assert_ready mcp "$SEARCH_PORT" "$VALID_TOKEN"
 
 # ── OAuth2.1 surface (port 3001) — JWKS validation ───────────────────────────
 run_mcp_test "oauth2-list-ships" "list-ships" "$OAUTH2_PORT" "{}" "$VALID_TOKEN" \
@@ -79,6 +81,17 @@ run_auth_test "oauth2-invalid-token-401"   "list-ships" "$OAUTH2_PORT" "{}" "thi
 # ── Bearer surface (port 3002) — static token validation ─────────────────────
 run_auth_test "bearer-valid-token-200"   "list-ships" "$BEARER_PORT" "{}" "$STATIC_TOKEN"             200
 run_auth_test "bearer-invalid-token-401" "list-ships" "$BEARER_PORT" "{}" "this-is-not-a-valid-token"  401
+
+# ── Tool search surface (port 3003) — requiredScopes in search results (#1296) ─
+# Deferred mode needs the ikanos-tool-search -all jar the workflow mounts in /app/lib.
+# The search result's text block is the JSON of its structuredContent: {"tools": [...]}.
+# get-ship declares authorization.scopes, so it lists them; list-ships requires nothing.
+run_mcp_test "oauth2-search-tools-required-scopes" "search-tools" "$SEARCH_PORT" \
+  '{"query":"ship ships list retrieve details","limit":10}' "$VALID_TOKEN" \
+  '.tools | map(.name) | index("get-ship") != null' \
+  '.tools | map(.name) | index("list-ships") != null' \
+  '.tools[] | select(.name == "get-ship") | .requiredScopes == ["ships:read"]' \
+  '.tools[] | select(.name == "list-ships") | has("requiredScopes") | not'
 
 # ── MCP Server Card (SEP-2127) on the OAuth2 surface — public, no token ───────
 echo ""
