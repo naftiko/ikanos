@@ -31,10 +31,6 @@ server:
   # completion/complete is not implemented. #1210
   - completion-complete:completion-complete
 
-  # --- Transport -----------------------------------------------------------------------------
-  # A request with a foreign Host or Origin header is answered, not rejected. #1209
-  - dns-rebinding-protection:localhost-host-rebinding-rejected
-
   # --- Stateless lifecycle (SEP-2575) ----------------------------------------------------------
   # Missing _meta or protocol version answers -32020 instead of -32602. #1304
   - server-stateless:sep-2575-request-meta-invalid-missing-meta
