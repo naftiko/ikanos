@@ -16,22 +16,33 @@ on:
   push:
     branches: [main]
     paths:
-      - 'modules/ikanos-engine/src/main/java/io/ikanos/engine/exposes/mcp/**'
+      # The fixture goes through the whole engine (execution, steps, consumes, REST adapter,
+      # bootstrap) and the modules the CLI bundles with it
+      - 'modules/ikanos-engine/src/main/**'
       - 'modules/ikanos-engine/src/test/resources/conformance/everything/**'
       - 'modules/ikanos-spec/src/main/**'
       - 'modules/ikanos-cli/src/main/**'
+      - 'modules/ikanos-durable-*/src/main/**'
+      - 'modules/ikanos-tool-approval/src/main/**'
       - '**/pom.xml'
       - '.github/conformance/mcp-expected-failures.yml'
       - '.github/workflows/mcp-conformance.yml'
   pull_request:
     paths:
-      - 'modules/ikanos-engine/src/main/java/io/ikanos/engine/exposes/mcp/**'
+      # The fixture goes through the whole engine (execution, steps, consumes, REST adapter,
+      # bootstrap) and the modules the CLI bundles with it
+      - 'modules/ikanos-engine/src/main/**'
       - 'modules/ikanos-engine/src/test/resources/conformance/everything/**'
       - 'modules/ikanos-spec/src/main/**'
       - 'modules/ikanos-cli/src/main/**'
+      - 'modules/ikanos-durable-*/src/main/**'
+      - 'modules/ikanos-tool-approval/src/main/**'
       - '**/pom.xml'
       - '.github/conformance/mcp-expected-failures.yml'
       - '.github/workflows/mcp-conformance.yml'
+  # Nightly, so drift from a change outside the paths above shows up within a day
+  schedule:
+    - cron: '0 4 * * *'
   workflow_dispatch:
 
 permissions:
@@ -68,6 +79,8 @@ jobs:
     - name: Start the fixture server
       id: server
       run: |
+        # The binary upstream of the fixture: its files/ directory, served over HTTP
+        python3 -m http.server 3103 --bind 127.0.0.1           --directory "$(dirname "$FIXTURE")/files" > files-server.log 2>&1 &
         java -jar modules/ikanos-cli/target/ikanos.jar serve "$FIXTURE" > server.log 2>&1 &
         # Wait for every adapter: the MCP tools call the fixture's own REST adapter
         for i in {1..60}; do
