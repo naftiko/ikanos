@@ -437,6 +437,15 @@ public class IkanosPolychroRulesetTest {
     }
 
     @Test
+    public void mcpDnsRebindingRuleShouldNotFireOnIpv4MappedLoopbackInHex() {
+        // ::ffff:7f00:1 is 127.0.0.1, which the engine reads as loopback.
+        LintResult result =
+            lintFixture("rules/polychro-mcp-dns-rebinding-mapped-loopback.yaml");
+        assertFalse(result.output().contains("ikanos-mcp-dns-rebinding-public-address"),
+            "Expected ::ffff:7f00:1 to be read as loopback.\n" + result.output());
+    }
+
+    @Test
     public void mcpTrustRulesShouldNotFailOnScopedNetworks() {
         LintResult result = lintFixtureAtSeverity("rules/polychro-mcp-trust-networks-scoped.yaml",
             "info");
