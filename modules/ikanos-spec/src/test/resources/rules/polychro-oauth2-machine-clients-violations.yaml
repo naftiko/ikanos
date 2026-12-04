@@ -5,13 +5,13 @@
 ikanos: "1.0.0-beta11"
 
 info:
-  display: "OAuth2 machine clients - violations"
+  title: "OAuth2 machine clients - violations"
   description: "Negative fixture: machineClients where it has no effect."
 
 capability:
   aggregates:
     - namespace: "fleet"
-      display: "Fleet"
+      title: "Fleet"
       flows:
         list-ships:
           description: "Lists the ships."
