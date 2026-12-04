@@ -183,12 +183,31 @@ class DnsRebindingIntegrationTest {
     }
 
     @Test
-    void adapterBoundBeyondLoopbackShouldAcceptAnyHostAndOrigin() throws Exception {
+    void adapterBoundBeyondLoopbackShouldAcceptAnyHostWithoutOrigin() throws Exception {
+        start("address: \"0.0.0.0\"");
+
+        Reply reply = discover("ikanos-mcp:" + port, null, null);
+
+        assertEquals(200, reply.status(), reply.body());
+    }
+
+    @Test
+    void adapterBoundBeyondLoopbackShouldRefuseAForeignOrigin() throws Exception {
         start("address: \"0.0.0.0\"");
 
         Reply reply = discover("ikanos-mcp:" + port, "http://evil.example.com", null);
 
-        assertEquals(200, reply.status(), reply.body());
+        assertEquals(403, reply.status(), reply.body());
+        assertEquals(DnsRebindingFilter.SERVER_ERROR,
+                JSON.readTree(reply.body()).path("error").path("code").asInt());
+    }
+
+    @Test
+    void adapterBoundBeyondLoopbackShouldAcceptALoopbackOrigin() throws Exception {
+        start("address: \"0.0.0.0\"");
+
+        assertEquals(200, discover("ikanos-mcp:" + port, "http://localhost:6274", null)
+                .status());
     }
 
     @Test
@@ -198,9 +217,71 @@ class DnsRebindingIntegrationTest {
                 allowedHosts: ["mcp.example.org"]
                 """);
 
-        assertEquals(200, discover("mcp.example.org", "http://evil.example.com", null)
-                .status());
+        assertEquals(200, discover("mcp.example.org", null, null).status());
         assertEquals(403, discover("evil.example.com", null, null).status());
+        assertEquals(403, discover("mcp.example.org", "http://evil.example.com", null)
+                .status());
+    }
+
+    @Test
+    void serverCardShouldBeRefusedOnAForeignHost() throws Exception {
+        start("""
+                address: "localhost"
+                path: "/mcp"
+                card:
+                  name: "io.example/rebinding"
+                  version: "1.0.0"
+                  description: "DNS rebinding test server."
+                """);
+
+        assertEquals(200, get("localhost:" + port, "/mcp/server-card").status());
+        Reply refused = get("evil.example.com", "/mcp/server-card");
+        assertEquals(403, refused.status(), refused.body());
+        assertEquals(DnsRebindingFilter.SERVER_ERROR,
+                JSON.readTree(refused.body()).path("error").path("code").asInt());
+    }
+
+    @Test
+    void serverCardShouldBeServedToAnyOriginOnAnAllowedHost() throws Exception {
+        // The card is public to every origin (Access-Control-Allow-Origin: *), so Origin is not
+        // checked on its path; the MCP endpoint keeps its Origin check.
+        start("""
+                address: "localhost"
+                path: "/mcp"
+                card:
+                  name: "io.example/rebinding"
+                  version: "1.0.0"
+                  description: "DNS rebinding test server."
+                """);
+
+        assertEquals(200, send("GET /mcp/server-card HTTP/1.1\r\nHost: localhost:" + port
+                + "\r\nOrigin: https://agent.example.com\r\nConnection: close\r\n\r\n")
+                .status());
+    }
+
+    @Test
+    void twoOriginHeadersShouldBeRefusedWithAJsonRpcError() throws Exception {
+        start("address: \"localhost\"");
+
+        Reply reply = discoverWith("Host: localhost:" + port + "\r\n"
+                + "Origin: http://localhost:" + port + "\r\n"
+                + "Origin: http://evil.example.com\r\n");
+
+        assertEquals(403, reply.status(), reply.body());
+        assertEquals(DnsRebindingFilter.SERVER_ERROR,
+                JSON.readTree(reply.body()).path("error").path("code").asInt());
+    }
+
+    @Test
+    void twoHostHeadersShouldBeRefusedWithAJsonRpcError() throws Exception {
+        start("address: \"localhost\"");
+
+        Reply reply = discoverWith("Host: localhost:" + port + "\r\n"
+                + "Host: evil.example.com\r\n");
+
+        assertEquals(403, reply.status(), reply.body());
+        assertEquals(DnsRebindingFilter.SERVER_ERROR,
+                JSON.readTree(reply.body()).path("error").path("code").asInt());
     }
 
     // ── capability ──
@@ -248,13 +329,17 @@ class DnsRebindingIntegrationTest {
     }
 
     private Reply discover(String host, String origin, String token) throws IOException {
+        return discoverWith("Host: " + host + "\r\n"
+                + (origin == null ? "" : "Origin: " + origin + "\r\n")
+                + (token == null ? "" : "Authorization: Bearer " + token + "\r\n"));
+    }
+
+    private Reply discoverWith(String headers) throws IOException {
         String body = "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"server/discover\","
                 + "\"params\":{\"_meta\":{\"io.modelcontextprotocol/protocolVersion\":\""
                 + ProtocolDispatcher.MCP_PROTOCOL_VERSION + "\"}}}";
         byte[] bytes = body.getBytes(StandardCharsets.UTF_8);
-        return send("POST / HTTP/1.1\r\nHost: " + host + "\r\n"
-                + (origin == null ? "" : "Origin: " + origin + "\r\n")
-                + (token == null ? "" : "Authorization: Bearer " + token + "\r\n")
+        return send("POST / HTTP/1.1\r\n" + headers
                 + "Content-Type: application/json\r\n"
                 + "Accept: application/json, text/event-stream\r\n"
                 + "MCP-Protocol-Version: " + ProtocolDispatcher.MCP_PROTOCOL_VERSION + "\r\n"
