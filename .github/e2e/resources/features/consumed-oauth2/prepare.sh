@@ -17,7 +17,7 @@
 # the private key of the privateKeyJwt client is generated here, on every run.
 #
 # Env: IKANOS_IMAGE, SECRETS_DIR, KC_CLIENT_SECRET. Starts the upstream MCP server container
-# (ikanos-e2e-rs), which run.sh stops.
+# (ikanos-e2e-rs) and the upstream GraphQL API container (ikanos-e2e-gql), which run.sh stops.
 
 set -Eeuo pipefail
 
@@ -26,7 +26,7 @@ REALM="e2e-test"
 WORK="$(mktemp -d)"
 # A failing step says which one, and never leaves the upstream MCP server container behind
 trap 'rm -rf "$WORK"' EXIT
-trap 'echo "prepare.sh failed at line $LINENO: $BASH_COMMAND" >&2; docker rm -f ikanos-e2e-rs > /dev/null 2>&1 || true' ERR
+trap 'echo "prepare.sh failed at line $LINENO: $BASH_COMMAND" >&2; docker rm -f ikanos-e2e-rs ikanos-e2e-gql > /dev/null 2>&1 || true' ERR
 
 ADMIN_TOKEN=$(curl -sSf \
   -d "grant_type=password" -d "client_id=admin-cli" -d "username=admin" -d "password=admin" \
@@ -77,8 +77,33 @@ create_client "$(jq -n --arg secret "$KC_CLIENT_SECRET" '{
   sed 's/^/  /' "$WORK/key.pem"
 } > "${SECRETS_DIR}/consumed-oauth2.yaml"
 
-# ── Upstream MCP server (stopped by run.sh) ──────────────────────────────────────────────────
 FEATURE_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+
+# ── Upstream GraphQL API (stopped by run.sh) ─────────────────────────────────────────────────
+docker rm -f ikanos-e2e-gql > /dev/null 2>&1 || true
+docker run -d --name ikanos-e2e-gql --network host \
+  -v "${FEATURE_DIR}/graphql-upstream.py:/app/graphql-upstream.py:ro" \
+  python:3.12-alpine python -u /app/graphql-upstream.py > /dev/null
+
+GQL_UP=false
+for _ in $(seq 1 30); do
+  CODE=$(curl -s -o /dev/null -w '%{http_code}' -X POST "http://localhost:3006/graphql" \
+    -H "Content-Type: application/json" -d '{"query":"{ whoami { sub } }"}' || true)
+  if [ "$CODE" = "401" ]; then
+    echo "  upstream GraphQL API is up (401 without a token)"
+    GQL_UP=true
+    break
+  fi
+  sleep 2
+done
+if [ "$GQL_UP" != "true" ]; then
+  echo "  upstream GraphQL API did not answer 401 on :3006"
+  docker logs ikanos-e2e-gql || true
+  docker rm -f ikanos-e2e-gql > /dev/null 2>&1 || true
+  exit 1
+fi
+
+# ── Upstream MCP server (stopped by run.sh) ──────────────────────────────────────────────────
 docker rm -f ikanos-e2e-rs > /dev/null 2>&1 || true
 docker run -d --name ikanos-e2e-rs --network host \
   -v "${FEATURE_DIR}/resource-server.yml:/app/test.capability.yaml" \
@@ -96,5 +121,5 @@ for _ in $(seq 1 30); do
 done
 echo "  upstream MCP server did not answer 401 on :3004"
 docker logs ikanos-e2e-rs || true
-docker rm -f ikanos-e2e-rs > /dev/null 2>&1 || true
+docker rm -f ikanos-e2e-rs ikanos-e2e-gql > /dev/null 2>&1 || true
 exit 1
