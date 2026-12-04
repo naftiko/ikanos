@@ -807,6 +807,31 @@ public class IkanosPolychroRulesetTest {
     }
 
     // ────────────────────────────────────────────────────────────────
+    // Anonymous access (#1291)
+    // ────────────────────────────────────────────────────────────────
+
+    @Test
+    public void authorizationRulesShouldNotFireOnAnonymousItemsOfAnOptionalAuthentication() {
+        LintResult result = lintFixture("rules/polychro-authorization-anonymous-compliant.yaml");
+        assertEquals(0, result.exitCode(), result.output());
+        assertFalse(result.output().contains("ikanos-authorization-"), result.output());
+    }
+
+    @Test
+    public void anonymousRuleShouldFireOnAnAnonymousToolWhenAuthenticationIsRequired() {
+        LintResult result = lintFixture("rules/polychro-authorization-anonymous-violations.yaml");
+        assertTrue(result.output().contains("'access: anonymous' on tool 'search-products' needs"),
+            result.output());
+    }
+
+    @Test
+    public void anonymousRuleShouldFireOnAnAccessWithoutAuthentication() {
+        LintResult result = lintFixture("rules/polychro-authorization-anonymous-violations.yaml");
+        assertTrue(result.output().contains("'access' on prompt 'assistant' needs"),
+            result.output());
+    }
+
+    // ────────────────────────────────────────────────────────────────
     // MCP Apps rules (SEP-1865)
     // ────────────────────────────────────────────────────────────────
 

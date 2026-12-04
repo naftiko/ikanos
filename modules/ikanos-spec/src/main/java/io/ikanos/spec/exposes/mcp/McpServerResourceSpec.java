@@ -25,6 +25,7 @@ import tools.jackson.databind.annotation.JsonDeserialize;
 import tools.jackson.databind.annotation.JsonSerialize;
 
 import io.ikanos.spec.OutputParameterSpec;
+import io.ikanos.spec.exposes.AuthorizationSpec;
 import io.ikanos.spec.exposes.ServerCallSpec;
 import io.ikanos.spec.util.OperationStepMapDeserializer;
 import io.ikanos.spec.util.OperationStepListSerializer;
@@ -54,6 +55,7 @@ public class McpServerResourceSpec {
     private final AtomicReference<Integer> ttlMs = new AtomicReference<>();
     private final AtomicReference<String> cacheScope = new AtomicReference<>();
     private final AtomicReference<Boolean> ttlFromUpstream = new AtomicReference<>();
+    private final AtomicReference<AuthorizationSpec> authorization = new AtomicReference<>();
 
     @JsonInclude(JsonInclude.Include.NON_EMPTY)
     @JsonDeserialize(using = OperationStepMapDeserializer.class)
@@ -134,6 +136,16 @@ public class McpServerResourceSpec {
 
     /** @return whether reads take their TTL from the upstream's caching headers */
     public boolean isTtlFromUpstream() { return Boolean.TRUE.equals(ttlFromUpstream.get()); }
+
+    /**
+     * @return who may read this resource ({@code authorization}): its {@code access}, scopes or
+     *         claims, or {@code null} when this level declares none
+     */
+    @JsonInclude(JsonInclude.Include.NON_NULL)
+    public AuthorizationSpec getAuthorization() { return authorization.get(); }
+    public void setAuthorization(AuthorizationSpec authorization) {
+        this.authorization.set(authorization);
+    }
 
     @JsonIgnore
     public boolean isStatic() { return location.get() != null; }
