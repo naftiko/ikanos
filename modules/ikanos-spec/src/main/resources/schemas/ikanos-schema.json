@@ -5193,7 +5193,7 @@
         "required": {
           "type": "boolean",
           "default": true,
-          "description": "Whether every request must carry a valid credential. `false` lets a request without one reach the adapter: discovery (`initialize`, the list methods, `ping`) and the tools, resources and prompts whose `authorization.access` is `anonymous` succeed without it, and any other call gets the `401` challenge it gets today, so the client signs in at that point. A request that carries a credential still has it checked, and an invalid one is refused. Only an MCP adapter over HTTP accepts `false`; `ikanos validate` and the engine refuse it elsewhere."
+          "description": "Whether every request must carry a valid credential. `false` lets a request without one reach the adapter: discovery (`initialize`, the list methods, `ping`) and the tools, resources and prompts whose `authorization.access` is `anonymous` succeed without it, and any other call gets the `401` challenge it gets today, so the client signs in at that point. A request that carries a credential still has it checked, and an invalid one is refused. Only an MCP adapter accepts `false`: `ikanos validate` and the engine refuse it elsewhere, and the stdio transport, which runs no authentication, ignores it."
         },
         "username": {
           "type": "string",
@@ -5220,7 +5220,7 @@
         "required": {
           "type": "boolean",
           "default": true,
-          "description": "Whether every request must carry a valid credential. `false` lets a request without one reach the adapter: discovery (`initialize`, the list methods, `ping`) and the tools, resources and prompts whose `authorization.access` is `anonymous` succeed without it, and any other call gets the `401` challenge it gets today, so the client signs in at that point. A request that carries a credential still has it checked, and an invalid one is refused. Only an MCP adapter over HTTP accepts `false`; `ikanos validate` and the engine refuse it elsewhere."
+          "description": "Whether every request must carry a valid credential. `false` lets a request without one reach the adapter: discovery (`initialize`, the list methods, `ping`) and the tools, resources and prompts whose `authorization.access` is `anonymous` succeed without it, and any other call gets the `401` challenge it gets today, so the client signs in at that point. A request that carries a credential still has it checked, and an invalid one is refused. Only an MCP adapter accepts `false`: `ikanos validate` and the engine refuse it elsewhere, and the stdio transport, which runs no authentication, ignores it."
         },
         "key": {
           "type": "string",
@@ -5259,7 +5259,7 @@
         "required": {
           "type": "boolean",
           "default": true,
-          "description": "Whether every request must carry a valid credential. `false` lets a request without one reach the adapter: discovery (`initialize`, the list methods, `ping`) and the tools, resources and prompts whose `authorization.access` is `anonymous` succeed without it, and any other call gets the `401` challenge it gets today, so the client signs in at that point. A request that carries a credential still has it checked, and an invalid one is refused. Only an MCP adapter over HTTP accepts `false`; `ikanos validate` and the engine refuse it elsewhere."
+          "description": "Whether every request must carry a valid credential. `false` lets a request without one reach the adapter: discovery (`initialize`, the list methods, `ping`) and the tools, resources and prompts whose `authorization.access` is `anonymous` succeed without it, and any other call gets the `401` challenge it gets today, so the client signs in at that point. A request that carries a credential still has it checked, and an invalid one is refused. Only an MCP adapter accepts `false`: `ikanos validate` and the engine refuse it elsewhere, and the stdio transport, which runs no authentication, ignores it."
         },
         "token": {
           "type": "string",
@@ -5282,7 +5282,7 @@
         "required": {
           "type": "boolean",
           "default": true,
-          "description": "Whether every request must carry a valid credential. `false` lets a request without one reach the adapter: discovery (`initialize`, the list methods, `ping`) and the tools, resources and prompts whose `authorization.access` is `anonymous` succeed without it, and any other call gets the `401` challenge it gets today, so the client signs in at that point. A request that carries a credential still has it checked, and an invalid one is refused. Only an MCP adapter over HTTP accepts `false`; `ikanos validate` and the engine refuse it elsewhere."
+          "description": "Whether every request must carry a valid credential. `false` lets a request without one reach the adapter: discovery (`initialize`, the list methods, `ping`) and the tools, resources and prompts whose `authorization.access` is `anonymous` succeed without it, and any other call gets the `401` challenge it gets today, so the client signs in at that point. A request that carries a credential still has it checked, and an invalid one is refused. Only an MCP adapter accepts `false`: `ikanos validate` and the engine refuse it elsewhere, and the stdio transport, which runs no authentication, ignores it."
         },
         "username": {
           "type": "string",
@@ -5309,7 +5309,7 @@
         "required": {
           "type": "boolean",
           "default": true,
-          "description": "Whether every request must carry a valid credential. `false` lets a request without one reach the adapter: discovery (`initialize`, the list methods, `ping`) and the tools, resources and prompts whose `authorization.access` is `anonymous` succeed without it, and any other call gets the `401` challenge it gets today, so the client signs in at that point. A request that carries a credential still has it checked, and an invalid one is refused. Only an MCP adapter over HTTP accepts `false`; `ikanos validate` and the engine refuse it elsewhere."
+          "description": "Whether every request must carry a valid credential. `false` lets a request without one reach the adapter: discovery (`initialize`, the list methods, `ping`) and the tools, resources and prompts whose `authorization.access` is `anonymous` succeed without it, and any other call gets the `401` challenge it gets today, so the client signs in at that point. A request that carries a credential still has it checked, and an invalid one is refused. Only an MCP adapter accepts `false`: `ikanos validate` and the engine refuse it elsewhere, and the stdio transport, which runs no authentication, ignores it."
         },
         "authorizationServerUri": {
           "type": "string",

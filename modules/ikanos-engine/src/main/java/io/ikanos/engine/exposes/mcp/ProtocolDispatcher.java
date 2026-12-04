@@ -429,7 +429,7 @@ public class ProtocolDispatcher {
     /**
      * Whether a request without a credential may make this JSON-RPC request, on an adapter with
      * {@code authentication.required: false} (#1291): discovery always may
-     * ({@link #DISCOVERY_METHODS}, notifications, the search meta-tool); any other request may when
+     * ({@link #DISCOVERY_METHODS}, notifications, the search meta-tool in deferred mode); any other request may when
      * every requirement it answers to ({@link #requirementsFor}) has {@code access: anonymous}, so
      * a call of the call meta-tool may only when every tool it runs does.
      *
@@ -444,7 +444,8 @@ public class ProtocolDispatcher {
         }
         if (ToolsCallHandler.METHOD_NAME.equals(method) && toolSearchCatalog != null
                 && toolSearchCatalog.isSearchTool(
-                        request.path("params").path("name").asString(""))) {
+                        request.path("params").path("name").asString(""))
+                && isDeferred(httpRequest)) {
             return true;
         }
         for (AuthorizationSpec requirement : requirementsFor(request, httpRequest)) {
@@ -470,12 +471,7 @@ public class ProtocolDispatcher {
         if (!toolSearchCatalog.isCallTool(params.path("name").asString(""))) {
             return null;
         }
-        try {
-            if (McpRequestContext.from(httpRequest, toolSearchCatalog).mode()
-                    != ToolSearchMode.DEFERRED) {
-                return null;
-            }
-        } catch (IllegalArgumentException e) {
+        if (!isDeferred(httpRequest)) {
             return null;
         }
         JsonNode calls = params.path("arguments").path("calls");
@@ -486,6 +482,21 @@ public class ProtocolDispatcher {
             }
         }
         return names;
+    }
+
+    /**
+     * Whether this request runs in deferred tool search mode, where the search and call
+     * meta-tools exist. In listed mode a {@code tools/call} with a meta-tool's name runs the
+     * declared tool of that name, if any, so it must be checked as that tool. An unknown
+     * {@code ?toolSearch=} value, which dispatch refuses, is not deferred.
+     */
+    private boolean isDeferred(Request httpRequest) {
+        try {
+            return McpRequestContext.from(httpRequest, toolSearchCatalog).mode()
+                    == ToolSearchMode.DEFERRED;
+        } catch (IllegalArgumentException e) {
+            return false;
+        }
     }
 
     /**
