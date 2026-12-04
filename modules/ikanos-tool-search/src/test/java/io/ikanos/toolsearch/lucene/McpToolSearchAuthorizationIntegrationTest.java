@@ -246,6 +246,43 @@ class McpToolSearchAuthorizationIntegrationTest {
         assertEquals("order-status", tools.get(0).path("name").asString(), tools.toString());
     }
 
+    @Test
+    void searchToolsShouldNameTheScopesEachFoundToolRequires() throws Exception {
+        // The tool's own requirement replaces the adapter's; ping keeps the adapter's (#1296)
+        String token = token(new JWTClaimsSet.Builder().claim("scope", "tools:read"));
+        ObjectNode arguments = JSON.createObjectNode().put("query", "order status pong")
+                .put("limit", 10);
+
+        HttpResponse<String> response = send("search-tools", arguments, token);
+
+        assertEquals(200, response.statusCode(), response.body());
+        JsonNode tools = JSON.readTree(response.body()).path("result")
+                .path("structuredContent").path("tools");
+        assertEquals("[\"tools:execute\"]", requiredScopes(tools, "order-status"),
+                tools.toString());
+        assertEquals("[\"tools:read\"]", requiredScopes(tools, "ping"), tools.toString());
+    }
+
+    @Test
+    void callToolShouldStillRefuseATokenWithOnlyTheAdvertisedScopesWhenTheToolAlsoNeedsAClaim()
+            throws Exception {
+        // requiredScopes lists scopes only: enforcement still checks the tool's claims too
+        String token = token(new JWTClaimsSet.Builder().claim("scope", "tools:execute"));
+
+        HttpResponse<String> response = callDirectly("order-status", token);
+
+        assertEquals(403, response.statusCode(), response.body());
+    }
+
+    private static String requiredScopes(JsonNode tools, String name) {
+        for (JsonNode tool : tools) {
+            if (name.equals(tool.path("name").asString())) {
+                return tool.path("requiredScopes").toString();
+            }
+        }
+        return "<not found>";
+    }
+
     private static HttpResponse<String> callDirectly(String name, String token) throws Exception {
         return send(name, JSON.createObjectNode(), token);
     }
