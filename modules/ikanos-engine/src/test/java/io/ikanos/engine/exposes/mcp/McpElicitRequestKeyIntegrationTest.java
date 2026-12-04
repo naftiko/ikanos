@@ -27,6 +27,8 @@ import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.restlet.Application;
 import org.restlet.Component;
 import org.restlet.Request;
@@ -365,6 +367,47 @@ class McpElicitRequestKeyIntegrationTest {
 
         assertTrue(refused.getMessage().contains("'greet-twice'")
                 && refused.getMessage().contains("'user_name'"), refused.getMessage());
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"steps/confirm", "user_name@2", "2fa", "user name"})
+    void loadShouldRefuseARequestKeyWithAnInvalidFormat(String requestKey) {
+        // The load reads the YAML without the schema: a key with '/' could equal another step's
+        // path key, and one with '@' a task's round-qualified key.
+        String yaml = capability(NONE).replace("requestKey: user_name",
+                "requestKey: \"" + requestKey + "\"");
+
+        IllegalArgumentException refused = assertThrows(IllegalArgumentException.class,
+                () -> new Capability(yamlMapper.readValue(yaml, IkanosSpec.class)));
+
+        assertTrue(refused.getMessage().contains("'" + requestKey + "'")
+                && refused.getMessage().contains("not a valid input request key"),
+                refused.getMessage());
+    }
+
+    @Test
+    void loadShouldRefuseARequestKeyOverTheLengthLimit() {
+        String requestKey = "k".repeat(129);
+        String yaml = capability(NONE).replace("requestKey: user_name",
+                "requestKey: " + requestKey);
+
+        IllegalArgumentException refused = assertThrows(IllegalArgumentException.class,
+                () -> new Capability(yamlMapper.readValue(yaml, IkanosSpec.class)));
+
+        assertTrue(refused.getMessage().contains("at most 128 characters"),
+                refused.getMessage());
+    }
+
+    @Test
+    void loadShouldAcceptARequestKeyAtTheLengthLimit() throws Exception {
+        String requestKey = "k".repeat(128);
+        String yaml = capability(NONE).replace("requestKey: user_name",
+                "requestKey: " + requestKey);
+
+        JsonNode asked = call(mcp(new Capability(yamlMapper.readValue(yaml, IkanosSpec.class))),
+                "greet", null, null);
+
+        assertEquals(List.of(requestKey), keys(asked), asked.toString());
     }
 
     @Test
