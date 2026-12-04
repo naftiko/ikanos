@@ -483,7 +483,77 @@ class SqlClientAdapterTest {
 
         HikariConfig config = new SqlClientAdapter(null, spec).poolConfig();
 
-        assertNull(config.getDataSourceProperties().get("readOnlyMode"));
+        assertEquals("transaction", config.getDataSourceProperties().get("readOnlyMode"));
+    }
+
+    @Test
+    void poolConfigShouldKeepAReadOnlyModeTheOperatorSetsInConnectionProperties()
+            throws Exception {
+        SqlClientSpec spec = spec(GET_CUSTOMER);
+        spec.getConnection().setUrl("jdbc:postgresql://db:5432/erp");
+        spec.getConnection().setProperties(Map.of("readOnlyMode", "transaction"));
+
+        HikariConfig config = new SqlClientAdapter(null, spec).poolConfig();
+
+        assertEquals("transaction", config.getDataSourceProperties().get("readOnlyMode"));
+    }
+
+    @ParameterizedTest
+    @CsvSource(delimiter = '|', value = {
+        "jdbc:postgresql://db:5432?user=reader&password=s3cret%26x+y | jdbc:postgresql://db:5432",
+        "jdbc:postgresql://db:5432/erp/?password=s3cret%26x+y&user=reader"
+                + " | jdbc:postgresql://db:5432/erp/",
+        "jdbc:postgresql://reader:other@db:5432/erp?password=s3cret%26x+y&user=reader"
+                + " | jdbc:postgresql://db:5432/erp"})
+    void poolConfigShouldHandPgjdbcItsUrlQueryAsProperties(String url, String expected)
+            throws Exception {
+        SqlClientSpec spec = spec(GET_CUSTOMER);
+        spec.getConnection().setUrl(url);
+
+        HikariConfig config = new SqlClientAdapter(null, spec).poolConfig();
+
+        assertEquals(expected, config.getJdbcUrl());
+        // Decoded as pgjdbc decodes them; Hikari lets these properties win over its own
+        // username and password, as the URL query won before.
+        assertEquals("s3cret&x y", config.getDataSourceProperties().get("password"));
+        assertEquals("reader", config.getDataSourceProperties().get("user"));
+    }
+
+    @Test
+    void poolConfigShouldLetTheUrlQueryWinOverConnectionProperties() throws Exception {
+        SqlClientSpec spec = spec(GET_CUSTOMER);
+        spec.getConnection().setUrl("jdbc:postgresql://db:5432/erp?sslmode=verify-full&ssl");
+        spec.getConnection().setProperties(Map.of("sslmode", "require"));
+
+        HikariConfig config = new SqlClientAdapter(null, spec).poolConfig();
+
+        assertEquals("jdbc:postgresql://db:5432/erp", config.getJdbcUrl());
+        assertEquals("verify-full", config.getDataSourceProperties().get("sslmode"));
+        assertEquals("", config.getDataSourceProperties().get("ssl"));
+    }
+
+    @Test
+    void poolConfigShouldKeepTheQueryOfAnotherDriverInItsUrl() throws Exception {
+        SqlClientSpec spec = spec(GET_CUSTOMER);
+        spec.getConnection().setUrl("jdbc:mysql://db:3306/erp?useSSL=true");
+
+        HikariConfig config = new SqlClientAdapter(null, spec).poolConfig();
+
+        assertEquals("jdbc:mysql://db:3306/erp?useSSL=true", config.getJdbcUrl());
+        assertNull(config.getDataSourceProperties().get("useSSL"));
+    }
+
+    @Test
+    void constructorShouldRefuseAMalformedEscapeInAPgjdbcQueryWithoutQuotingIt()
+            throws Exception {
+        SqlClientSpec spec = spec(GET_CUSTOMER);
+        spec.getConnection().setUrl("jdbc:postgresql://db:5432/erp?password=s3cret%zz");
+
+        IllegalArgumentException e = assertThrows(IllegalArgumentException.class,
+                () -> new SqlClientAdapter(null, spec));
+
+        assertTrue(e.getMessage().contains("query parameter 'password'"), e.getMessage());
+        assertFalse(e.getMessage().contains("s3cret"), e.getMessage());
     }
 
     @ParameterizedTest
