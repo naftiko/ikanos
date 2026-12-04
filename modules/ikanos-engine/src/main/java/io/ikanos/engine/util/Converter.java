@@ -52,6 +52,7 @@ import java.io.StringWriter;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.HashSet;
+import java.util.IdentityHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -104,6 +105,12 @@ public class Converter {
      * make the grid allocate a large number of cells before it is clamped to the header count.
      */
     private static final int MAX_MERGED_CELL_SPAN = 1000;
+
+    /**
+     * Upper bound on the header levels read for a table: each level adds its text to the name of
+     * every column below it, so a deep stack of header rows must not grow the names without end.
+     */
+    private static final int MAX_HEADER_LEVELS = 8;
 
     /** Convert various formats to JSON */
     public static JsonNode convertToJson(String format, String schema, Representation entity)
@@ -596,12 +603,12 @@ public class Converter {
     }
 
     private static List<String> extractHtmlHeaders(Element table) {
-        return sanitizeHeaders(uniqueHeaders(flattenHeaderCells(expandHeaderCells(headerRows(table)))));
+        return sanitizeHeaders(uniqueHeaders(headerGrid(table).columnNames()));
     }
 
     /**
-     * The rows that name the table's columns: the header levels of the table's own {@code thead},
-     * else the ones the table's own rows start with.
+     * The header levels that name the table's columns, laid out on a grid: those of the table's
+     * own {@code thead}, else the ones the table's own rows start with.
      *
      * <p>A grouped table names its columns over several rows — {@code Region} next to a
      * {@code Sales} header that spans the two quarters below it — so the levels are read as a
@@ -610,11 +617,11 @@ public class Converter {
      * <p>Only the table's direct children are inspected. A {@code table} nested inside a cell is a
      * different table: its header rows belong to it, and must not name the outer columns.</p>
      */
-    static List<Element> headerRows(Element table) {
+    static HeaderGrid headerGrid(Element table) {
         for (Element thead : directChildren(table, "thead")) {
-            List<Element> rows = headerLevels(directChildren(thead, "tr"));
-            if (!rows.isEmpty()) {
-                return rows;
+            HeaderGrid grid = headerLevels(directChildren(thead, "tr"));
+            if (!grid.isEmpty()) {
+                return grid;
             }
         }
 
@@ -622,56 +629,63 @@ public class Converter {
     }
 
     /**
-     * The header levels the given rows start with.
+     * Read the header levels the given rows start with.
      *
      * <p>The first level is the first row that carries {@code th} cells, as it always was, even
      * when an empty corner {@code td} sits next to them. The rows right below it are read as
-     * further levels only while the levels above still call for one: a cell of the level just
-     * read spans several columns, so the columns it groups are named on the next row, or a cell
-     * spans rows that are not read yet. A level below the first is made of {@code th} cells only;
-     * a row mixing the two has a row label, not a column name, in its first cell.</p>
-     *
-     * <p>So a flat header stays one row, and a full-width {@code th} row that opens a section of
-     * the body ({@code Europe} under {@code Country | Q1 | Q2}) is not folded into the column
-     * names.</p>
+     * further levels only while all of this holds:</p>
+     * <ul>
+     *   <li>the levels above still call for one: a cell of the level just read spans several
+     *       columns, so the columns it groups are named on the next row, or a cell spans rows
+     *       that are not read yet;</li>
+     *   <li>the row is made of {@code th} cells, beside blank corner {@code td} cells at most: a
+     *       {@code td} with text is a row label, not a column name;</li>
+     *   <li>each of its cells sits inside one cell of the level above: a full-width row such as
+     *       {@code Europe} under {@code Country | Sales} opens a section of the body, it does not
+     *       break {@code Sales} down;</li>
+     *   <li>fewer than {@code MAX_HEADER_LEVELS} levels are read, since every level adds to the
+     *       name of every column below it.</li>
+     * </ul>
      */
-    static List<Element> headerLevels(Elements candidates) {
-        List<Element> rows = new ArrayList<>();
-        boolean needsLevel = false;
-        int spannedLevels = 0;
+    static HeaderGrid headerLevels(Elements candidates) {
+        HeaderGrid grid = new HeaderGrid();
 
         for (Element candidate : candidates) {
             boolean hasHeaderCells = !directChildren(candidate, "th").isEmpty();
 
-            if (rows.isEmpty()) {
-                if (!hasHeaderCells) {
-                    continue;
+            if (grid.isEmpty()) {
+                if (hasHeaderCells) {
+                    grid.add(candidate, false);
                 }
-            } else if (!(needsLevel || spannedLevels > rows.size()) || !hasHeaderCells
-                    || !directChildren(candidate, "td").isEmpty()) {
+                continue;
+            }
+
+            if (grid.levels() >= MAX_HEADER_LEVELS || !grid.callsForLevel() || !hasHeaderCells
+                    || hasTextDataCell(candidate) || !grid.add(candidate, true)) {
                 break;
             }
-
-            needsLevel = false;
-            for (Element cell : rowCells(candidate)) {
-                needsLevel |= spanOf(cell, "colspan") > 1;
-                spannedLevels = Math.max(spannedLevels, rows.size() + spanOf(cell, "rowspan"));
-            }
-            rows.add(candidate);
         }
 
-        return rows;
+        return grid;
+    }
+
+    private static boolean hasTextDataCell(Element row) {
+        for (Element cell : directChildren(row, "td")) {
+            if (!cell.text().isBlank()) {
+                return true;
+            }
+        }
+        return false;
     }
 
     /**
-     * Lay the header rows out on a grid, honouring {@code colspan} and {@code rowspan}.
+     * The header levels of a table laid out on a grid, honouring {@code colspan} and
+     * {@code rowspan}: each position holds the cell that covers it.
      *
      * <p>A header cell spanning several columns names each of them: a group header such as
      * {@code <th colspan="2">Sales</th>} is what the columns below it have in common, so filling
      * only its first column would lose the level the table was built to carry. A cell spanning
-     * several rows is the other way round: the rows it covers are left empty, because the spanning
-     * cell already supplies the name and {@code flattenHeaderCells} reads each column from the top
-     * down.</p>
+     * several rows covers the same column on the rows below, and names it once.</p>
      *
      * <p>Every cell of a header row takes its column, a {@code td} corner as much as a {@code th},
      * so the columns after it stay aligned with the data rows. Only a row's own cells are laid
@@ -679,43 +693,145 @@ public class Converter {
      * The grid is at most {@code MAX_MERGED_CELL_SPAN} columns wide, the same bound a single span
      * has: a few wide header cells must not turn a small page into thousands of keys per row.</p>
      */
-    static List<List<String>> expandHeaderCells(List<Element> headerRows) {
-        List<List<String>> grid = new ArrayList<>();
-        Map<Integer, Integer> coveredRowsLeft = new HashMap<>();
+    static final class HeaderGrid {
 
-        for (Element rowElement : headerRows) {
-            List<String> values = new ArrayList<>();
+        private final List<List<Element>> rows = new ArrayList<>();
+        private Map<Integer, Element> covering = new HashMap<>();
+        private Map<Integer, Integer> coveredRowsLeft = new HashMap<>();
+        private boolean groupsColumns;
+
+        boolean isEmpty() {
+            return rows.isEmpty();
+        }
+
+        int levels() {
+            return rows.size();
+        }
+
+        /** Whether the levels read so far still leave a column to break down or a rowspan open. */
+        boolean callsForLevel() {
+            return groupsColumns || !coveredRowsLeft.isEmpty();
+        }
+
+        /**
+         * Lay the row out below the levels read so far.
+         *
+         * @param mustNest whether each of the row's cells must sit inside one cell of the level
+         *     above; when one does not, the row is left out and the grid is unchanged
+         * @return whether the row was added
+         */
+        boolean add(Element row, boolean mustNest) {
+            List<Element> above = rows.isEmpty() ? List.of() : rows.get(rows.size() - 1);
+            Map<Integer, Element> nextCovering = new HashMap<>(covering);
+            Map<Integer, Integer> nextRowsLeft = new HashMap<>(coveredRowsLeft);
+            List<Element> columns = new ArrayList<>();
+            boolean spansColumns = false;
             int column = 0;
 
-            for (Element cell : rowCells(rowElement)) {
-                column = skipCoveredColumns(values, column, coveredRowsLeft);
+            for (Element cell : rowCells(row)) {
+                column = cover(columns, column, nextCovering, nextRowsLeft);
                 if (column >= MAX_MERGED_CELL_SPAN) {
                     break;
                 }
 
-                String value = cell.text().trim();
                 int columnSpan = Math.min(spanOf(cell, "colspan"), MAX_MERGED_CELL_SPAN - column);
                 int rowSpan = spanOf(cell, "rowspan");
 
-                for (int i = 0; i < columnSpan; i++) {
-                    values.add(value);
+                if (mustNest && !sitsInOneCell(above, column, columnSpan)) {
+                    return false;
                 }
 
-                if (rowSpan > 1) {
-                    for (int i = 0; i < columnSpan; i++) {
-                        coveredRowsLeft.put(column + i, rowSpan - 1);
+                for (int i = 0; i < columnSpan; i++) {
+                    columns.add(cell);
+                    if (rowSpan > 1) {
+                        nextCovering.put(column + i, cell);
+                        nextRowsLeft.put(column + i, rowSpan - 1);
                     }
                 }
 
+                spansColumns |= columnSpan > 1;
                 column += columnSpan;
             }
 
             // a short header row can end before a column that a rowspan still covers
-            skipCoveredColumns(values, column, coveredRowsLeft);
-            grid.add(values);
+            cover(columns, column, nextCovering, nextRowsLeft);
+
+            rows.add(columns);
+            covering = nextCovering;
+            coveredRowsLeft = nextRowsLeft;
+            groupsColumns = spansColumns;
+            return true;
         }
 
-        return grid;
+        /**
+         * Fill every column a {@code rowspan} from a level above still covers with that cell, so
+         * the cells that follow stay in their own column.
+         *
+         * @return the first column not covered by a rowspan
+         */
+        private static int cover(List<Element> columns, int column,
+                Map<Integer, Element> covering, Map<Integer, Integer> rowsLeft) {
+            while (rowsLeft.getOrDefault(column, 0) > 0) {
+                columns.add(covering.get(column));
+
+                int left = rowsLeft.get(column) - 1;
+                if (left == 0) {
+                    rowsLeft.remove(column);
+                    covering.remove(column);
+                } else {
+                    rowsLeft.put(column, left);
+                }
+
+                column++;
+            }
+            return column;
+        }
+
+        private static boolean sitsInOneCell(List<Element> above, int column, int columnSpan) {
+            Element first = column < above.size() ? above.get(column) : null;
+            for (int i = 1; i < columnSpan; i++) {
+                Element next = column + i < above.size() ? above.get(column + i) : null;
+                if (next != first) {
+                    return false;
+                }
+            }
+            return true;
+        }
+
+        /**
+         * One name per column: the text of the cells that cover it, from the topmost level down,
+         * joined with a space. A cell spanning several levels is named once, and a blank cell
+         * adds nothing.
+         *
+         * <p>A flat table keeps its single level as it is, so {@code Name|Price|Stock} stays three
+         * names. A grouped one carries both levels, so the quarter under a {@code Sales} group
+         * reads {@code Sales Q1}, the way the table meant it.</p>
+         */
+        List<String> columnNames() {
+            int columnCount = 0;
+            for (List<Element> row : rows) {
+                columnCount = Math.max(columnCount, row.size());
+            }
+
+            Map<Element, String> texts = new IdentityHashMap<>();
+            List<String> names = new ArrayList<>();
+            for (int column = 0; column < columnCount; column++) {
+                List<String> levels = new ArrayList<>();
+                Element previous = null;
+                for (List<Element> row : rows) {
+                    Element cell = column < row.size() ? row.get(column) : null;
+                    if (cell != null && cell != previous) {
+                        String text = texts.computeIfAbsent(cell, c -> c.text().trim());
+                        if (!text.isEmpty()) {
+                            levels.add(text);
+                        }
+                    }
+                    previous = cell;
+                }
+                names.add(String.join(" ", levels));
+            }
+            return names;
+        }
     }
 
     /** The row's own {@code th} and {@code td} cells, in document order. */
@@ -728,56 +844,6 @@ public class Converter {
             }
         }
         return cells;
-    }
-
-    /**
-     * Append an empty value for every column a {@code rowspan} still covers, so the cells that
-     * follow stay in their own column.
-     *
-     * @return the first column not covered by a rowspan
-     */
-    private static int skipCoveredColumns(List<String> values, int column,
-            Map<Integer, Integer> coveredRowsLeft) {
-        while (coveredRowsLeft.getOrDefault(column, 0) > 0) {
-            values.add("");
-
-            int rowsLeft = coveredRowsLeft.get(column) - 1;
-            if (rowsLeft == 0) {
-                coveredRowsLeft.remove(column);
-            } else {
-                coveredRowsLeft.put(column, rowsLeft);
-            }
-
-            column++;
-        }
-        return column;
-    }
-
-    /**
-     * Read one header per column out of the header grid: the names that reach that column, from the
-     * topmost header row down, joined with a space.
-     *
-     * <p>A flat table keeps its single level as it is, so {@code Name|Price|Stock} stays three
-     * headers. A grouped one carries both levels, so the quarter under a {@code Sales} group reads
-     * {@code Sales Q1}, the way the table meant it.</p>
-     */
-    static List<String> flattenHeaderCells(List<List<String>> grid) {
-        int columnCount = 0;
-        for (List<String> row : grid) {
-            columnCount = Math.max(columnCount, row.size());
-        }
-
-        List<String> headers = new ArrayList<>();
-        for (int column = 0; column < columnCount; column++) {
-            List<String> levels = new ArrayList<>();
-            for (List<String> row : grid) {
-                if (column < row.size() && !row.get(column).isBlank()) {
-                    levels.add(row.get(column));
-                }
-            }
-            headers.add(String.join(" ", levels));
-        }
-        return headers;
     }
 
     /**

@@ -422,6 +422,61 @@ public class ConverterTest {
     }
 
     @Test
+    public void convertHtmlToJsonShouldNotReadASectionRowBelowAGroupedHeaderAsASecondLevel()
+            throws Exception {
+        String html = """
+                <table>
+                  <tr><th>Country</th><th colspan="2">Sales</th></tr>
+                  <tr><th colspan="3">Europe</th></tr>
+                  <tr><td>France</td><td>1</td><td>2</td></tr>
+                </table>
+                """;
+
+        JsonNode root = Converter.convertHtmlToJson(new StringReader(html), null);
+
+        JsonNode row = root.get("tables").get(0).get(0);
+        assertEquals("France", row.get("Country").asString());
+        assertEquals("1", row.get("Sales").asString());
+        assertEquals("2", row.get("Sales 2").asString());
+    }
+
+    @Test
+    public void convertHtmlToJsonShouldReadASecondLevelThatStartsWithAnEmptyCornerCell()
+            throws Exception {
+        String html = """
+                <table>
+                  <thead>
+                    <tr><td></td><th colspan="2">Sales</th></tr>
+                    <tr><td></td><th>Q1</th><th>Q2</th></tr>
+                  </thead>
+                  <tbody>
+                    <tr><td>North</td><td>1</td><td>2</td></tr>
+                  </tbody>
+                </table>
+                """;
+
+        JsonNode root = Converter.convertHtmlToJson(new StringReader(html), null);
+
+        JsonNode row = root.get("tables").get(0).get(0);
+        assertEquals("North", row.get("").asString());
+        assertEquals("1", row.get("Sales Q1").asString());
+        assertEquals("2", row.get("Sales Q2").asString());
+    }
+
+    @Test
+    public void convertHtmlToJsonShouldBoundTheHeaderLevelsThatNameAColumn() throws Exception {
+        String html = "<table>" + "<tr><th colspan=\"2\">ab</th></tr>".repeat(50)
+                + "<tr><td>1</td><td>2</td></tr></table>";
+
+        JsonNode root = Converter.convertHtmlToJson(new StringReader(html), null);
+
+        JsonNode row = root.get("tables").get(0).get(0);
+        String eightLevels = String.join(" ", Collections.nCopies(8, "ab"));
+        assertEquals("1", row.get(eightLevels).asString());
+        assertEquals("2", row.get(eightLevels + " 2").asString());
+    }
+
+    @Test
     public void convertHtmlToJsonShouldBoundTheColumnsThatWideHeaderCellsName() throws Exception {
         String html = "<table><tr>" + "<th colspan=\"1000\">x</th>".repeat(20)
                 + "</tr><tr><td>1</td></tr></table>";
