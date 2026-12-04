@@ -7,7 +7,7 @@
 #     fields, a public client (`none`), extra token request parameters, `resource` on MCP
 ikanos: "1.0.0-beta11"
 info:
-  display: "Consumed oauth2 rules — compliant"
+  title: "Consumed oauth2 rules — compliant"
   description: "Fixture where every consumed oauth2 token endpoint is acceptable."
 capability:
   consumes:

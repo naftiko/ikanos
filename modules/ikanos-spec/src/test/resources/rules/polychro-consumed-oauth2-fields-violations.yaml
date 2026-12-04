@@ -7,7 +7,7 @@
 #     `http-resource`)
 ikanos: "1.0.0-beta11"
 info:
-  display: "Consumed oauth2 cross-field rules — violations"
+  title: "Consumed oauth2 cross-field rules — violations"
   description: "Fixture that violates each cross-field consumed oauth2 Polychro rule."
 capability:
   consumes:
