@@ -23,10 +23,14 @@ import org.junit.jupiter.api.Test;
 import io.ikanos.engine.consumes.ConsumedTemplateValidator;
 import io.ikanos.engine.consumes.oauth2.TestKeys;
 import io.ikanos.spec.IkanosSpec;
+import io.ikanos.spec.consumes.ContractClientSpec;
+import io.ikanos.spec.consumes.graphql.GraphqlClientSpec;
+import io.ikanos.spec.consumes.grpc.GrpcClientSpec;
 import io.ikanos.spec.consumes.http.ConsumedOAuth2AuthenticationSpec;
 import io.ikanos.spec.consumes.http.HttpClientSpec;
 import io.ikanos.spec.consumes.http.OAuth2AuthenticationSpec;
 import io.ikanos.spec.consumes.mcp.McpClientSpec;
+import io.ikanos.spec.consumes.smithy.SmithyClientSpec;
 import io.ikanos.spec.util.IkanosMappers;
 import io.ikanos.spec.util.VersionHelper;
 
@@ -57,6 +61,70 @@ class ConsumedOAuth2ChecksTest {
         ConsumedOAuth2AuthenticationSpec post = valid();
         post.setClientAuthentication("clientSecretPost");
         assertNull(ConsumedOAuth2Checks.unsupported(mcp(), post));
+    }
+
+    private static List<ContractClientSpec> contractClients() {
+        GrpcClientSpec grpc = new GrpcClientSpec();
+        grpc.setNamespace("orders");
+        GraphqlClientSpec graphql = new GraphqlClientSpec();
+        graphql.setNamespace("tracker");
+        SmithyClientSpec smithy = new SmithyClientSpec();
+        smithy.setNamespace("weather");
+        return List.of(grpc, graphql, smithy);
+    }
+
+    @Test
+    void unsupportedShouldAcceptOAuth2OnGrpcGraphqlAndSmithy() {
+        for (ContractClientSpec client : contractClients()) {
+            assertNull(ConsumedOAuth2Checks.unsupported(client, valid()), client.getType());
+        }
+    }
+
+    @Test
+    void unsupportedShouldHoldAContractAdapterToTheRulesOfAnHttpOne() {
+        ConsumedOAuth2AuthenticationSpec discovered = valid();
+        discovered.setTokenEndpoint(null);
+        discovered.setIssuer("https://idp.example.com");
+        ConsumedOAuth2AuthenticationSpec resource = valid();
+        resource.setResource("https://orders.example.com");
+
+        for (ContractClientSpec client : contractClients()) {
+            assertTrue(ConsumedOAuth2Checks.unsupported(client, discovered)
+                    .contains("tokenEndpoint"), client.getType() + " discovers nothing");
+            assertTrue(ConsumedOAuth2Checks.unsupported(client, resource).contains("resource"),
+                    client.getType());
+        }
+    }
+
+    @Test
+    void findBindingErrorsShouldCheckTheOAuth2OfAContractAdapter() throws Exception {
+        IkanosSpec spec = IkanosMappers.lenientYaml().readValue("""
+                ikanos: "%s"
+                capability:
+                  consumes:
+                    - namespace: orders
+                      type: grpc
+                      endpoint: "http://localhost:50051"
+                      descriptorSet: ./orders.binpb
+                      service: test.orders.OrderService
+                      authentication:
+                        type: oauth2
+                        grant: clientCredentials
+                        tokenEndpoint: "http://idp.example.com/token"
+                        clientId: "{{auth.claims.sub}}"
+                        clientSecret: "{{CLIENT_SECRET}}"
+                      procedures: {}
+                  exposes: []
+                """.formatted(VersionHelper.getSchemaVersion()), IkanosSpec.class);
+
+        List<String> errors = ConsumedOAuth2Checks.findBindingErrors(spec,
+                Map.of("CLIENT_SECRET", "s"));
+
+        assertEquals(2, errors.size(), errors.toString());
+        assertTrue(errors.stream().anyMatch(error -> error.contains("client ID")),
+                errors.toString());
+        assertTrue(errors.stream().anyMatch(error -> error.contains("https://")),
+                errors.toString());
     }
 
     @Test

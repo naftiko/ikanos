@@ -30,9 +30,13 @@ import java.util.concurrent.ExecutionException;
 import java.util.concurrent.FutureTask;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
+import java.util.function.Consumer;
 import io.opentelemetry.api.common.AttributeKey;
 import org.restlet.Client;
 import org.restlet.Context;
+import org.restlet.Request;
+import org.restlet.Response;
+import org.restlet.Restlet;
 import org.restlet.data.Protocol;
 import org.restlet.ext.smithy.SmithyClientAdapter;
 import software.amazon.smithy.aws.traits.auth.SigV4Trait;
@@ -97,6 +101,8 @@ import io.ikanos.engine.consumes.contract.ContractRequest;
 import io.ikanos.engine.consumes.contract.ContractResult;
 import io.ikanos.engine.consumes.contract.UnionChoices;
 import io.ikanos.engine.consumes.http.ConsumedAuthentication;
+import io.ikanos.engine.consumes.oauth2.OAuth2RetryFilter;
+import io.ikanos.engine.consumes.oauth2.OAuth2TokenManager;
 import io.ikanos.engine.consumes.tunnel.Tunnel;
 import io.ikanos.engine.util.Secrets;
 import io.ikanos.spec.InputParameterSpec;
@@ -122,6 +128,11 @@ import io.ikanos.spec.consumes.smithy.SmithyOperationSpec;
  * {@code @httpError} status (400 for a client error without one, 502 for a server error), an
  * unmodeled error with the HTTP status received; a call that has not ended, body included, within
  * {@code timeoutMs} fails with 504.</p>
+ *
+ * <p>With {@code oauth2}, the adapter's Restlet client applies the credential to each request
+ * through {@link ConsumedAuthentication}, and a {@code 401} renews the token and sends the request
+ * once more when its body can be sent again ({@link OAuth2RetryFilter}), as on a consumed HTTP
+ * adapter (#1218, #1295).</p>
  */
 public class SmithyConsumedAdapter extends ContractClientAdapter {
 
@@ -184,6 +195,7 @@ public class SmithyConsumedAdapter extends ContractClientAdapter {
             built.put(operation.getName(), buildOperation(operation, converter));
         }
         this.operations = Collections.unmodifiableMap(built);
+        initTokenManager(this.baseUri, clientContext());
     }
 
     /** @return the resolved base URI */
@@ -472,11 +484,8 @@ public class SmithyConsumedAdapter extends ContractClientAdapter {
 
     @Override
     public void start() throws Exception {
-        Context context = ConsumedAuthentication.clientContext(
-                getContractSpec().getAuthentication());
-        // smithy-java answers redirects itself: a followed one would lose the signature
-        context.getParameters().set("followRedirects", "false");
-        Client created = newRestletClient(baseUri, context,
+        startTokenClient();
+        Client created = newRestletClient(baseUri, clientContext(),
                 List.of(Protocol.HTTP, Protocol.HTTPS));
         created.start();
         try {
@@ -517,8 +526,68 @@ public class SmithyConsumedAdapter extends ContractClientAdapter {
         }
         Client created = restletClient;
         restletClient = null;
-        if (created != null) {
-            created.stop();
+        try {
+            if (created != null) {
+                created.stop();
+            }
+        } finally {
+            stopTokenClient();
+        }
+    }
+
+    /** @return a new context of the adapter's Restlet client */
+    Context clientContext() {
+        Context context = ConsumedAuthentication.clientContext(
+                getContractSpec().getAuthentication());
+        // smithy-java answers redirects itself: a followed one would lose the signature
+        context.getParameters().set("followRedirects", "false");
+        return context;
+    }
+
+    @Override
+    protected Client createClient(Context context, List<Protocol> protocols) {
+        OAuth2TokenManager tokens = getTokenManager();
+        if (tokens == null) {
+            return super.createClient(context, protocols);
+        }
+        return new OAuth2Client(context, protocols, tokens, request -> ConsumedAuthentication
+                .apply(getContractSpec().getAuthentication(), tokens, null, request,
+                        request.getResourceRef().toString(), bindings()));
+    }
+
+    /**
+     * The Restlet client of an {@code oauth2} adapter: it applies the credential to each request
+     * smithy-java sends, then sends it through an {@link OAuth2RetryFilter}, which renews the
+     * token and sends the request once more after a {@code 401}.
+     */
+    static final class OAuth2Client extends Client {
+
+        private final Restlet retrying;
+        private final Consumer<Request> credential;
+
+        /**
+         * @param credential puts the current token on a request
+         */
+        OAuth2Client(Context context, List<Protocol> protocols, OAuth2TokenManager tokens,
+                Consumer<Request> credential) {
+            super(context, protocols);
+            this.credential = credential;
+            this.retrying = new OAuth2RetryFilter(new Restlet() {
+                @Override
+                public void handle(Request request, Response response) {
+                    send(request, response);
+                }
+            }, tokens);
+        }
+
+        private void send(Request request, Response response) {
+            super.handle(request, response);
+        }
+
+        @Override
+        public void handle(Request request, Response response) {
+            credential.accept(request);
+            retrying.handle(request, response);
         }
     }
 
@@ -589,6 +658,8 @@ public class SmithyConsumedAdapter extends ContractClientAdapter {
             return ContractResult.failure(operation.view(), 0, "The Smithy call was interrupted",
                     e, null);
         } catch (ExecutionException e) {
+            // With oauth2, a token that could not be obtained: the request was not sent
+            rethrowTokenUnavailable(e.getCause());
             if (e.getCause() instanceof RuntimeException failure) {
                 return failure(operation, call, timeout, failure);
             }

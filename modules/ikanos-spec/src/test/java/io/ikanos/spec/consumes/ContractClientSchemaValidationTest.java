@@ -39,6 +39,7 @@ import io.ikanos.spec.consumes.graphql.GraphqlClientSpec;
 import io.ikanos.spec.consumes.graphql.GraphqlOperationSpec;
 import io.ikanos.spec.consumes.grpc.GrpcClientSpec;
 import io.ikanos.spec.consumes.grpc.GrpcProcedureSpec;
+import io.ikanos.spec.consumes.http.ConsumedOAuth2AuthenticationSpec;
 import io.ikanos.spec.consumes.smithy.SmithyClientSpec;
 import io.ikanos.spec.consumes.smithy.SmithyOperationSpec;
 import io.ikanos.spec.util.IkanosMappers;
@@ -273,6 +274,52 @@ class ContractClientSchemaValidationTest {
 
         assertInstanceOf(TunneledClientSpec.class, graphql);
         assertEquals("ziti", graphql.getTunnel().getType());
+    }
+
+    /** The entry of {@code type}, with a consumed {@code oauth2} as its authentication. */
+    private static String withOAuth2(String type) {
+        String oauth2 = """
+                  authentication:
+                    type: oauth2
+                    grant: clientCredentials
+                    tokenEndpoint: "https://idp.example.com/oauth2/token"
+                    clientId: "{{CLIENT_ID}}"
+                    clientSecret: "{{CLIENT_SECRET}}"
+                    scopes: [ "orders.read" ]
+                """;
+        return switch (type) {
+            case "grpc" -> GRPC.replace("""
+                      authentication:
+                        type: bearer
+                        token: "{{TOKEN}}"
+                    """, oauth2);
+            case "graphql" -> GRAPHQL.replace("  namespace: tracker\n",
+                    "  namespace: tracker\n" + oauth2);
+            default -> SMITHY.replace("  namespace: weather\n", "  namespace: weather\n" + oauth2);
+        };
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"grpc", "graphql", "smithy"})
+    void schemaShouldAcceptAConsumedOAuth2OnEachContractType(String type) throws Exception {
+        String consumes = withOAuth2(type);
+        assertTrue(consumes.contains("type: oauth2"), consumes);
+
+        List<Error> errors = validate(capability(consumes));
+
+        assertTrue(errors.isEmpty(), type + " takes oauth2 (#1295): " + errors);
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"grpc", "graphql", "smithy"})
+    void runtimeShouldReadTheOAuth2OfAContractEntryIntoTheConsumedSpec(String type)
+            throws Exception {
+        ContractClientSpec client = read(withOAuth2(type), ContractClientSpec.class);
+
+        ConsumedOAuth2AuthenticationSpec oauth2 = assertInstanceOf(
+                ConsumedOAuth2AuthenticationSpec.class, client.getAuthentication());
+        assertEquals("https://idp.example.com/oauth2/token", oauth2.getTokenEndpoint());
+        assertEquals(List.of("orders.read"), oauth2.getScopes());
     }
 
     @Test
