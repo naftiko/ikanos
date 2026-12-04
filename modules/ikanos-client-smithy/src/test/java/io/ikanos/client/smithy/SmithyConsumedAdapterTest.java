@@ -61,6 +61,7 @@ import io.opentelemetry.sdk.trace.export.SimpleSpanProcessor;
 import io.ikanos.engine.consumes.ClientAdapterRegistry;
 import io.ikanos.engine.consumes.ConsumedResult;
 import io.ikanos.engine.consumes.contract.ContractResult;
+import io.ikanos.engine.consumes.oauth2.TokenEndpoint;
 import io.ikanos.engine.observability.TelemetryBootstrap;
 import io.ikanos.spec.consumes.ClientSpec;
 import io.ikanos.spec.consumes.smithy.SmithyClientSpec;

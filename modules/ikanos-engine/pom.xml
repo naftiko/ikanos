@@ -280,6 +280,23 @@
                     </environmentVariables>
                 </configuration>
             </plugin>
+            <!-- TokenEndpoint, the loopback OAuth 2.0 token endpoint of the client modules' oauth2 tests -->
+            <plugin>
+                <groupId>org.apache.maven.plugins</groupId>
+                <artifactId>maven-jar-plugin</artifactId>
+                <executions>
+                    <execution>
+                        <goals>
+                            <goal>test-jar</goal>
+                        </goals>
+                        <configuration>
+                            <includes>
+                                <include>io/ikanos/engine/consumes/oauth2/TokenEndpoint*.class</include>
+                            </includes>
+                        </configuration>
+                    </execution>
+                </executions>
+            </plugin>
             <plugin>
                 <groupId>org.jacoco</groupId>
                 <artifactId>jacoco-maven-plugin</artifactId>
