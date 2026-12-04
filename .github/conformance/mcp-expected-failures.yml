@@ -3,7 +3,8 @@
 # scenarios of the MCP conformance suite's 2026-07-28 requirement set, checked by the
 # mcp-conformance workflow.
 #
-# One check per line, as <scenario>:<check-id>, with the reason as a comment. The job fails
+# One check per line, as <scenario>:<check-id>, with the reason and the issue that tracks the
+# gap as a comment. The job fails
 # when a check fails that is not listed here (a regression) and when a listed check passes
 # (the baseline is stale: remove the line). A WARNING counts as a failure.
 #
@@ -12,63 +13,68 @@
 server:
   # --- Tools ---------------------------------------------------------------------------------
   # No mixed content: a tool result is text or structured content, or a single image, audio
-  # or embedded-resource block from a binary upstream, never several kinds at once.
+  # or embedded-resource block from a binary upstream, never several kinds at once. #1214
   - tools-call-mixed-content:tools-call-mixed-content
-  # No notifications/progress from a running tool.
+  # No notifications/progress from a running tool. #1213
   - tools-call-with-progress:tools-call-with-progress
 
   # --- Resources -----------------------------------------------------------------------------
-  # The resource-not-found error has no data.uri (a SHOULD).
+  # The resource-not-found error has no data.uri (a SHOULD). #1309
   - sep-2164-resource-not-found:sep-2164-data-uri
 
   # --- Prompts -------------------------------------------------------------------------------
   # Prompt names are kebab-case in the schema, so the suite's snake_case names can't be
   # declared (the fixture serves test-simple-prompt and test-prompt-with-arguments instead).
+  # #1305
   - prompts-get-simple:prompts-get-simple
   - prompts-get-with-args:prompts-get-with-args
-  # Prompt messages are text only: no embedded resource, no image.
+  # Prompt messages are text only: no embedded resource, no image. #1212
   - prompts-get-embedded-resource:prompts-get-embedded-resource
   - prompts-get-with-image:prompts-get-with-image
 
   # --- Completion ----------------------------------------------------------------------------
-  # completion/complete is not implemented.
+  # completion/complete is not implemented. #1210
   - completion-complete:completion-complete
 
   # --- Transport -----------------------------------------------------------------------------
-  # A request with a foreign Host or Origin header is answered, not rejected.
+  # A request with a foreign Host or Origin header is answered, not rejected. #1209
   - dns-rebinding-protection:localhost-host-rebinding-rejected
 
   # --- Stateless lifecycle (SEP-2575) ----------------------------------------------------------
-  # Missing _meta or protocol version answers -32020 instead of -32602.
+  # Missing _meta or protocol version answers -32020 instead of -32602. #1304
   - server-stateless:sep-2575-request-meta-invalid-missing-meta
   - server-stateless:sep-2575-request-meta-invalid-missing-protocol-version
-  # Missing client capabilities in _meta is accepted instead of rejected with -32602.
+  # Missing client capabilities in _meta is accepted instead of rejected with -32602. #1304
   - server-stateless:sep-2575-request-meta-invalid-missing-client-capabilities
-  # An invalid _meta is answered with HTTP 200 instead of 400.
+  # An invalid _meta is answered with HTTP 200 instead of 400. #1304
   - server-stateless:sep-2575-http-server-meta-invalid-400
-  # initialize answers HTTP 400 and -32022 instead of 404 and -32601 (legacy initialize, #747).
+  # initialize answers HTTP 400 and -32022 instead of 404 and -32601. #747, #1304
   - server-stateless:sep-2575-http-server-method-not-found-404-initialize
-  # The suite's diagnostic tools (test_missing_capability, test_streaming_elicitation,
-  # test_logging_tool) need sampling, a response stream and logging, which Ikanos lacks.
+  # The diagnostic tool test_missing_capability needs a sampling input request. #1211, #1304
   - server-stateless:sep-2575-server-rejects-undeclared-capability
   - server-stateless:sep-2575-missing-capability-http-400
+  # The diagnostic tool test_streaming_elicitation needs a response stream. #1304
   - server-stateless:sep-2575-http-server-no-independent-requests-on-stream
+  # The diagnostic tool test_logging_tool needs MCP logging. #73
   - server-stateless:sep-2575-server-no-log-without-loglevel
 
   # --- Input requests (SEP-2322) ---------------------------------------------------------------
   # An input request is keyed by the path of its elicit step (steps/user-name), and step names
-  # are kebab-case: the suite expects the key user_name.
+  # are kebab-case: the suite expects the key user_name. #1306
   - input-required-result-basic-elicitation:sep-2322-elicitation-incomplete
-  # No sampling/createMessage input request: Ikanos does not support sampling.
+  # No sampling/createMessage input request: Ikanos does not support sampling. #1211
   - input-required-result-basic-sampling:sep-2322-sampling-incomplete
-  # No roots/list input request.
+  # No roots/list input request. #1211
   - input-required-result-basic-list-roots:sep-2322-list-roots-incomplete
   # Needs elicitation, sampling and roots requests in one round, and elicit steps run in turn.
+  # #1308, #1211
   - input-required-result-multiple-input-requests:sep-2322-multiple-inputs-incomplete
-  # Prompts can't ask for input: prompts/get never returns an InputRequiredResult.
+  # Prompts can't ask for input: prompts/get never returns an InputRequiredResult. #1307
   - input-required-result-non-tool-request:sep-2322-non-tool-incomplete
   # A client declaring sampling but not elicitation gets -32021 instead of a sampling request.
+  # #1211
   - input-required-result-capability-check:sep-2322-respect-client-capabilities
   # inputResponses with an extra key don't complete the call (a SHOULD): the answer the suite
   # sends under user_name is not the one awaited under steps/user-name, so the call asks again.
+  # #1320
   - input-required-result-ignore-extra-params:sep-2322-ignore-unexpected-params
