@@ -5852,7 +5852,7 @@
         },
         "authentication": {
           "$ref": "#/$defs/ConsumedHttpAuthentication",
-          "description": "Credential sent on every request. With `oauth2`, a `401`, or a `200` whose `errors` carry `extensions.code: UNAUTHENTICATED` with no data, renews the token and sends the document once more."
+          "description": "Credential sent on every request. With `oauth2`, a `401`, or a `200` whose `errors` carry `extensions.code: UNAUTHENTICATED` on the whole request (no `data`, and an error without `path`), renews the token and sends the document once more."
         },
         "tunnel": {
           "$ref": "#/$defs/TunnelConfig",
