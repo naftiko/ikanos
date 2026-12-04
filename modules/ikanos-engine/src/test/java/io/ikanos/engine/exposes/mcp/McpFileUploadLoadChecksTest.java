@@ -106,7 +106,7 @@ class McpFileUploadLoadChecksTest {
                   verify:
                     call: storage.head-object
                 steps:
-                  confirm:
+                  - name: confirm
                     type: elicit
                     message: Confirm the import?
                     fields:

@@ -1654,7 +1654,7 @@ public class ValidateCommandTest {
     public void callShouldReportAnElicitStepWithoutTheShapeOfItsModeAsAValidationError() {
         Path yaml = tempDir.resolve("shape.yaml");
         assertDoesNotThrow(() -> Files.writeString(yaml, elicitDocument("""
-                payment:
+                - name: payment
                   type: elicit
                   mode: url
                   message: Pay.
@@ -1678,14 +1678,14 @@ public class ValidateCommandTest {
     public void callShouldReportAnElicitUrlWhoseHostIsAValueAsAValidationError() {
         Path yaml = tempDir.resolve("origin.yaml");
         assertDoesNotThrow(() -> Files.writeString(yaml, elicitDocument("""
-                payment:
+                - name: payment
                   type: elicit
                   mode: url
                   message: Pay.
                   url: "https://{{tenant}}/setup"
                   check:
                     type: call
-                    call: payments.get-setup-status
+                    what: payments.get-setup-status
                   outputParameters:
                     paymentMethodId:
                       type: string

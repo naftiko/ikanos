@@ -23,7 +23,7 @@ capability:
       url-with-fields:
         description: A URL mode step that lacks its check and asks for fields
         steps:
-          payment:
+          - name: payment
             type: elicit
             mode: url
             message: Add a payment method.
@@ -37,7 +37,7 @@ capability:
       form-with-url:
         description: A form step that declares a url and no fields
         steps:
-          name:
+          - name: name
             type: elicit
             message: Confirm your name.
             url: "https://billing.example.com/name"

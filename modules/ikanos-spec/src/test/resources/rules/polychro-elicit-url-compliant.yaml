@@ -26,14 +26,14 @@ capability:
       add-payment-method:
         description: Ask the customer to add a payment method on the payment page
         steps:
-          payment:
+          - name: payment
             type: elicit
             mode: url
             message: Add a payment method to create a paid project.
             url: "https://billing.example.com/setup?ref={{elicitation.id}}"
             check:
               type: call
-              call: payments.get-setup-status
+              what: payments.get-setup-status
               with:
                 ref: "{{elicitation.id}}"
                 user: "{{auth.claims.sub}}"
@@ -43,7 +43,7 @@ capability:
       confirm-name:
         description: Ask the customer to confirm their name in a form
         steps:
-          name:
+          - name: name
             type: elicit
             message: Confirm your name.
             fields:
