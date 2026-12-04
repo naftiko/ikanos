@@ -16,7 +16,7 @@
 #   - ikanos-files-download-needs-files and ikanos-files-input-needs-files on adapter no-files.
 ikanos: "1.0.0-beta11"
 info:
-  display: "MCP files violations"
+  title: "MCP files violations"
   description: "Capability whose file inputs and transfer targets break the MCP files rules."
 capability:
   consumes:
