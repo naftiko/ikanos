@@ -162,7 +162,9 @@ public final class StepGuardValidator {
             for (OperationStepSpec step : container.steps().values()) {
                 last = step;
             }
-            if (container.unmapped() && last != null && last.getOnlyIf() != null) {
+            // A guarded end answers what the steps before it gathered, run or skipped
+            if (container.unmapped() && last != null && last.getOnlyIf() != null
+                    && !(last instanceof OperationStepEndSpec)) {
                 warnings.add("The last step '" + last.getName() + "' of " + container.where()
                         + " has an onlyIf and the " + kind(container.where()) + " has no"
                         + " mappings: when the step is skipped, the answer is the result of the"
