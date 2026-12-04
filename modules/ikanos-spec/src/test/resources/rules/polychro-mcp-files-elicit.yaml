@@ -8,7 +8,7 @@
 #     its flow no longer count).
 ikanos: "1.0.0-beta11"
 info:
-  display: "MCP files elicit"
+  title: "MCP files elicit"
   description: "Capability whose hosted upload tools may ask for input, directly or not."
 capability:
   consumes:

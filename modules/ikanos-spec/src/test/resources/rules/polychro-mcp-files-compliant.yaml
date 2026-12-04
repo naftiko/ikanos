@@ -5,7 +5,7 @@
 # upload declared idempotent, and no hosted uploads.
 ikanos: "1.0.0-beta11"
 info:
-  display: "MCP files compliant"
+  title: "MCP files compliant"
   description: "Capability whose file inputs and transfer targets follow the MCP files rules."
 capability:
   binds:
