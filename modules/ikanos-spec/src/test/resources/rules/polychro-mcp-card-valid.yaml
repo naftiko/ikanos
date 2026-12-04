@@ -5,7 +5,7 @@
 ikanos: "1.0.0-beta11"
 
 info:
-  display: "Shipyard Fleet Management"
+  title: "Shipyard Fleet Management"
   description: "Fixture for the MCP server card rules (issue #1165)."
   version: "1.4.0"
   publisher: "io.naftiko"

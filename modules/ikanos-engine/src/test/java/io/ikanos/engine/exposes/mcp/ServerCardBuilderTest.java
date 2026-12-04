@@ -205,13 +205,13 @@ class ServerCardBuilderTest {
     }
 
     @Test
-    void buildShouldTakeTitleFromInfoDisplay() {
+    void buildShouldTakeTitleFromInfoTitle() {
         assertEquals("Shipyard Fleet Management", render().path("title").asString());
     }
 
     @Test
-    void buildShouldFailWhenTheInfoDisplayTitleIsTooLong() {
-        info.setDisplay("x".repeat(101));
+    void buildShouldFailWhenTheInfoTitleIsTooLong() {
+        info.setTitle("x".repeat(101));
         IllegalArgumentException error = assertThrows(IllegalArgumentException.class,
                 this::render);
         assertTrue(error.getMessage().contains("card.title"), error.getMessage());
@@ -225,20 +225,20 @@ class ServerCardBuilderTest {
 
     @Test
     void buildShouldFailWhenTheTitleIsBlank() {
-        info.setDisplay("   ");
+        info.setTitle("   ");
         assertThrows(IllegalArgumentException.class, this::render);
     }
 
     @Test
-    void buildShouldAcceptAShortCardTitleOverALongInfoDisplay() {
-        info.setDisplay("x".repeat(500));
+    void buildShouldAcceptAShortCardTitleOverALongInfoTitle() {
+        info.setTitle("x".repeat(500));
         server.getCard().setTitle("Fleet");
         assertEquals("Fleet", render().path("title").asString());
     }
 
     @Test
     void buildShouldOmitTitleWhenNoneIsDeclared() {
-        info.setDisplay(null);
+        info.setTitle(null);
         assertFalse(render().has("title"));
     }
 

@@ -5,7 +5,7 @@
 ikanos: "1.0.0-beta11"
 
 info:
-  display: "Server card urls"
+  title: "Server card urls"
   description: "Fixture for the MCP server card url binds rule (issue #1165)."
   version: "1.4.0"
   publisher: "io.naftiko"
