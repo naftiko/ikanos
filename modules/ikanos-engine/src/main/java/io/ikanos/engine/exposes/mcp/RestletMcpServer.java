@@ -140,7 +140,7 @@ final class RestletMcpServer {
         server.getToolFilters().add(appOnlyFilter(appOnlyTools(adapter)));
         McpCallHandler calls = dispatcher.getMethodHandler(ToolsCallHandler.METHOD_NAME);
         for (io.modelcontextprotocol.spec.McpSchema.Tool tool : adapter.getTools()) {
-            // Written as the default server lists it, title from the tool's display included
+            // Written as the default server lists it, the tool's title included
             McpSchema.Tool definition = mapper.convertValue(
                     McpToolJson.write(tool, adapter.getToolLabels(), JSON), McpSchema.Tool.class);
             server.getTools().add(McpBlocking.tool(McpSyncTool.of(definition,
@@ -352,9 +352,43 @@ final class RestletMcpServer {
                     // Unreachable: a capability whose tools may become tasks does not start here
                     case TASK -> throw new McpException(INTERNAL_ERROR,
                             "Tasks are not served by the Restlet MCP server yet (#838)");
+                    // The out-of-band upload round of the files extension, which the SDK has
+                    // no type for: written as the handler wrote it
+                    case UPLOAD_REQUIRED -> new PassThroughResult(asFields(fields));
                 };
             }
         };
+    }
+
+    @SuppressWarnings("unchecked")
+    private static Map<String, Object> asFields(Map<?, ?> fields) {
+        return (Map<String, Object>) fields;
+    }
+
+    /**
+     * A tool result the SDK has no type for, such as the {@code upload_required} round of the
+     * files extension: its fields are written as they are, {@code resultType} included.
+     */
+    @com.fasterxml.jackson.annotation.JsonIgnoreProperties({"fields", "resultType", "meta"})
+    record PassThroughResult(Map<String, Object> fields) implements McpSchema.CallToolOutcome {
+
+        @Override
+        @com.fasterxml.jackson.annotation.JsonAnyGetter
+        public Map<String, Object> fields() {
+            return fields;
+        }
+
+        @Override
+        public String resultType() {
+            return String.valueOf(fields.get(McpResultType.FIELD));
+        }
+
+        @Override
+        @SuppressWarnings("unchecked")
+        public Map<String, Object> meta() {
+            return fields.get("_meta") instanceof Map<?, ?> meta ? (Map<String, Object>) meta
+                    : null;
+        }
     }
 
     /** The JSON-RPC error of a failure's response body. */

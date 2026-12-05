@@ -237,14 +237,14 @@ class RestletMcpServerIntegrationTest {
     }
 
     @Test
-    void toolsListShouldMatchTheDefaultServerForAToolWithADisplay() throws Exception {
+    void toolsListShouldMatchTheDefaultServerForAToolWithATitle() throws Exception {
         McpServerAdapter titled = start(TITLED, true);
         McpServerAdapter titledStandard = start(TITLED, false);
         try {
             JsonNode listed = tools(titled);
 
             assertTrue(listed.toString().contains("\"title\":\"Read Data\""),
-                    "the tool's display is its title: " + listed);
+                    "the tool's title is listed: " + listed);
             assertEquals(tools(titledStandard), listed);
         } finally {
             titled.stop();
