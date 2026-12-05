@@ -18,6 +18,7 @@ import tools.jackson.databind.ObjectMapper;
 import tools.jackson.databind.node.ObjectNode;
 import io.ikanos.engine.exposes.AccessControl;
 import io.ikanos.engine.exposes.CallerClaims;
+import io.ikanos.engine.exposes.RequestSlot;
 import io.ikanos.engine.exposes.mcp.handler.LegacyInitializeHandler;
 import io.ikanos.engine.exposes.mcp.files.DownloadStore;
 import io.ikanos.engine.exposes.mcp.files.HostedUploads;
@@ -127,9 +128,13 @@ public class McpServerResource extends ServerResource {
                 result = CallerClaims.runAs(claims,
                         () -> dispatcher.dispatchWithTracing(root, request));
             } else {
+                // The call may outlive this method, streaming its progress: it holds the
+                // request's slot in maxRequestsInProgress until it ends, not until the response
+                // starts (#920)
                 McpProgressStream stream = McpProgressStream.start(mapper, token,
                         root.get("id"), () -> CallerClaims.runAs(claims,
-                                () -> dispatcher.dispatchWithTracing(root, request)));
+                                () -> dispatcher.dispatchWithTracing(root, request)),
+                        RequestSlot.defer(request));
                 result = stream.awaitFirst();
                 if (result == null) {
                     return stream.representation();

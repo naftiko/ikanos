@@ -65,17 +65,21 @@ class RequestsInProgressFilter extends Filter {
 
     @Override
     protected int doHandle(Request request, Response response) {
-        // Taking and giving back the slot in one place: nothing between them can leak it
         if (!permits.tryAcquire()) {
             refuse(request, response);
             return STOP;
         }
-        try {
-            TelemetryBootstrap.get().getMetrics().requestInProgress(adapterType, namespace, 1);
-            return super.doHandle(request, response);
-        } finally {
+        TelemetryBootstrap.get().getMetrics().requestInProgress(adapterType, namespace, 1);
+        // Given back once: here, or by the work that outlives the response (RequestSlot.defer)
+        RequestSlot slot = new RequestSlot(() -> {
             permits.release();
             TelemetryBootstrap.get().getMetrics().requestInProgress(adapterType, namespace, -1);
+        });
+        request.getAttributes().put(RequestSlot.ATTRIBUTE, slot);
+        try {
+            return super.doHandle(request, response);
+        } finally {
+            slot.releaseUnlessDeferred();
         }
     }
 
