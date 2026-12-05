@@ -157,7 +157,12 @@ final class UpstreamCall {
         throw new McpClientException(failure.message());
     }
 
-    /** Without a journal: one call, an upstream question carried in the caller's sealed state. */
+    /**
+     * Without a journal: one call, an upstream question carried in the caller's sealed state. An
+     * upstream that asks without a {@code requestState} still gets its answers: the carried
+     * state is then JSON {@code null}, which says the upstream asked, and no {@code requestState}
+     * goes back.
+     */
     private JsonNode direct() {
         // Carried apart from the answers: an upstream question keyed like it is still answered.
         JsonNode state = carried.get(UPSTREAM_STATE);
@@ -167,8 +172,9 @@ final class UpstreamCall {
         String type = resultType(result);
         if (McpResultType.INPUT_REQUIRED.wireValue().equals(type)) {
             requireDeclared(result.path("inputRequests"));
-            throw questions(result.path("inputRequests"),
-                    Map.of(prefix + UPSTREAM_STATE, result.path("requestState")));
+            JsonNode requestState = result.path("requestState");
+            throw questions(result.path("inputRequests"), Map.of(prefix + UPSTREAM_STATE,
+                    hasState(requestState) ? requestState : JSON.getNodeFactory().nullNode()));
         }
         if (!McpResultType.COMPLETE.wireValue().equals(type)) {
             throw new McpClientException(describe() + " answered '" + type
@@ -232,7 +238,7 @@ final class UpstreamCall {
                                 }
                                 payload.set("pollIntervalMs", reply.get("pollIntervalMs"));
                                 payload.set("ttlMs", reply.get("ttlMs"));
-                            } else {
+                            } else if (reply.has("requestState")) {
                                 payload.set("requestState", reply.get("requestState"));
                             }
                             return List.of(new Command.ScheduleAction(send, payload, null));
@@ -292,14 +298,20 @@ final class UpstreamCall {
         return (JsonNode) ((ActionOutcome.Succeeded) outcome.get()).value();
     }
 
-    /** Sends {@code tools/call}, with the answers to an earlier round when there are any. */
+    /**
+     * Sends {@code tools/call}, with the answers to an earlier round when there are any, and the
+     * upstream's {@code requestState} when it sent one: an upstream that asked without one gets
+     * its {@code inputResponses} alone (SEP-2322).
+     */
     private JsonNode call(JsonNode requestState, JsonNode responses, boolean journaled) {
         ObjectNode params = JSON.createObjectNode();
         params.put("name", toolName);
         params.set("arguments", arguments);
-        if (requestState != null && !requestState.isNull() && !requestState.isMissingNode()) {
+        if (hasState(requestState)) {
             params.set("requestState", requestState);
             params.set("inputResponses", responses != null ? responses : JSON.createObjectNode());
+        } else if (responses != null) {
+            params.set("inputResponses", responses);
         }
         ObjectNode capabilities = params.putObject("_meta")
                 .putObject(RestletUpstreamTransport.META_CLIENT_CAPABILITIES);
@@ -332,7 +344,9 @@ final class UpstreamCall {
             requireDeclared(result.path("inputRequests"));
             reply.put("kind", "ask");
             reply.set("inputRequests", result.path("inputRequests"));
-            reply.set("requestState", result.path("requestState"));
+            if (hasState(result.path("requestState"))) {
+                reply.set("requestState", result.path("requestState"));
+            }
         } else if (McpResultType.COMPLETE.wireValue().equals(type)) {
             reply.put("kind", "result");
             reply.set("result", result);
@@ -470,6 +484,11 @@ final class UpstreamCall {
                         + "' mode elicitation, but Ikanos only passes form mode to its caller");
             }
         }
+    }
+
+    /** Whether an upstream sent this {@code requestState}: a value, neither absent nor null. */
+    private static boolean hasState(JsonNode requestState) {
+        return requestState != null && !requestState.isNull() && !requestState.isMissingNode();
     }
 
     private String describe() {

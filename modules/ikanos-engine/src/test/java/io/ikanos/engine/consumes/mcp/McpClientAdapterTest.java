@@ -42,6 +42,7 @@ import org.restlet.Restlet;
 import org.restlet.data.MediaType;
 import org.restlet.data.Protocol;
 import org.restlet.data.Status;
+import org.restlet.ext.mcp.McpProtocol;
 import org.restlet.representation.StringRepresentation;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
@@ -77,7 +78,7 @@ class McpClientAdapterTest {
     private static final String COMPLETE = "\"resultType\":\"complete\"";
 
     /** One request the upstream received. */
-    record Seen(String method, String authorization, JsonNode params) {
+    record Seen(String method, String authorization, JsonNode params, JsonNode id) {
     }
 
     private final List<Seen> seen = new CopyOnWriteArrayList<>();
@@ -93,6 +94,8 @@ class McpClientAdapterTest {
             + COMPLETE + ",\"ttlMs\":0,\"cacheScope\":\"private\"}";
     /** When set, a {@code tools/call} gets this HTTP status and no body. */
     private volatile Integer callStatus;
+    /** When set and answering, the {@code error} JSON of a {@code tools/call}, sent with a 400. */
+    private volatile Function<JsonNode, String> toolsCallError;
 
     @BeforeEach
     void startUpstream() throws Exception {
@@ -106,9 +109,18 @@ class McpClientAdapterTest {
                     JsonNode rpc = JSON.readTree(request.getEntity().getText());
                     String method = rpc.path("method").asString();
                     seen.add(new Seen(method, request.getHeaders().getFirstValue("Authorization"),
-                            rpc.path("params")));
+                            rpc.path("params"), rpc.path("id")));
                     if ("tools/call".equals(method) && callStatus != null) {
                         response.setStatus(Status.valueOf(callStatus));
+                        return;
+                    }
+                    String error = "tools/call".equals(method) && toolsCallError != null
+                            ? toolsCallError.apply(rpc.path("params")) : null;
+                    if (error != null) {
+                        response.setStatus(Status.CLIENT_ERROR_BAD_REQUEST);
+                        response.setEntity(new StringRepresentation("{\"jsonrpc\":\"2.0\",\"id\":"
+                                + rpc.path("id") + ",\"error\":" + error + "}",
+                                MediaType.APPLICATION_JSON));
                         return;
                     }
                     String result = switch (method) {
@@ -486,6 +498,72 @@ class McpClientAdapterTest {
                 assertThrows(McpClientException.class, () -> invoke(adapter));
 
         assertTrue(error.getMessage().contains("tools/call failed"), error.getMessage());
+    }
+
+    /** The error an upstream answers when it refuses the version, listing the ones it supports. */
+    private static String unsupportedVersion(String supported) {
+        return "{\"code\":-32022,\"message\":\"Unsupported protocol version\","
+                + "\"data\":{\"supported\":[" + supported + "],\"requested\":\""
+                + McpProtocol.MODERN_VERSION + "\"}}";
+    }
+
+    @Test
+    void anUnsupportedVersionErrorListingOurVersionShouldBeRetriedOnceUnderANewId()
+            throws Exception {
+        AtomicInteger calls = new AtomicInteger();
+        toolsCallError = params -> calls.incrementAndGet() == 1
+                ? unsupportedVersion("\"" + McpProtocol.MODERN_VERSION + "\"") : null;
+        toolsCall = params -> complete("{\"amount\":{\"total\":3}}");
+
+        ConsumedResult result = invoke(startedAdapter(""));
+
+        List<Seen> sent = received("tools/call");
+        assertEquals(2, sent.size(), "The refused request is sent once more");
+        assertFalse(sent.get(0).id().equals(sent.get(1).id()), "The retry has an id of its own");
+        assertEquals(McpProtocol.MODERN_VERSION, sent.get(1).params().path("_meta")
+                .path("io.modelcontextprotocol/protocolVersion").asString());
+        assertNotNull(result);
+    }
+
+    @Test
+    void anUnsupportedVersionErrorShouldNotBeRetriedMoreThanOnce() throws Exception {
+        toolsCallError = params -> unsupportedVersion("\"" + McpProtocol.MODERN_VERSION + "\"");
+        McpClientAdapter adapter = startedAdapter("");
+
+        McpClientException error = assertThrows(McpClientException.class, () -> invoke(adapter));
+
+        assertTrue(error.getMessage().contains("does not support protocol"), error.getMessage());
+        assertEquals(2, received("tools/call").size(), "A second refusal stands");
+    }
+
+    @Test
+    void anUnsupportedVersionErrorListingOnlyOtherVersionsShouldNotBeRetried() throws Exception {
+        toolsCallError = params -> unsupportedVersion("\"2025-11-25\"");
+        McpClientAdapter adapter = startedAdapter("");
+
+        McpClientException error = assertThrows(McpClientException.class, () -> invoke(adapter));
+
+        assertTrue(error.getMessage().contains("Only stateless upstreams are supported"),
+                error.getMessage());
+        assertEquals(1, received("tools/call").size(),
+                "No version both sides support: no retry");
+    }
+
+    @Test
+    void everyRequestShouldNameTheClientInMeta() throws Exception {
+        toolsCall = params -> complete("{}");
+
+        invoke(startedAdapter(""));
+
+        assertFalse(seen.isEmpty());
+        for (Seen request : seen) {
+            JsonNode clientInfo = request.params().path("_meta")
+                    .path("io.modelcontextprotocol/clientInfo");
+            assertEquals("ikanos", clientInfo.path("name").asString(),
+                    request.method() + ": " + request.params());
+            assertEquals(VersionHelper.getEngineVersion(), clientInfo.path("version").asString(),
+                    request.method() + ": " + request.params());
+        }
     }
 
     private static JsonNode upstreamTool(String json) throws Exception {
