@@ -127,6 +127,68 @@ class McpCallerClaimsCacheScopeTest {
         assertDoesNotThrow(() -> load("", "cacheScope: public", "static"));
     }
 
+    /** A public {@code profile} resource whose {@code ref} flow sends {@code user} upstream. */
+    private static Capability loadRef(String user) throws Exception {
+        String yaml = """
+                ikanos: "%s"
+                capability:
+                  exposes:
+                  - type: mcp
+                    port: 0
+                    namespace: profiles
+                    description: "Profiles"
+                    tools:
+                      hello:
+                        description: "Say hello"
+                        outputParameters:
+                          msg:
+                            type: string
+                            value: "hi"
+                    resources:
+                      profile:
+                        title: "Profile"
+                        uri: "data://profile"
+                        cacheScope: public
+                        ref: people.profile
+                  aggregates:
+                  - namespace: people
+                    flows:
+                      profile:
+                        description: "The caller's profile"
+                        steps:
+                          - name: fetch
+                            type: call
+                            what: shop.list
+                            with:
+                              user: "%s"
+                  consumes:
+                  - type: http
+                    namespace: shop
+                    description: "The shop"
+                    baseUri: "http://127.0.0.1:1"
+                    resources:
+                      items:
+                        path: "/items"
+                        operations:
+                          list:
+                            method: GET
+                """.formatted(VersionHelper.getSchemaVersion(), user);
+        return new Capability(IkanosMappers.lenientYaml().readValue(yaml, IkanosSpec.class));
+    }
+
+    @Test
+    void loadShouldRefuseAPublicResourceWhoseRefFlowReadsAClaim() {
+        Exception error = assertThrows(Exception.class, () -> loadRef(CLAIM));
+
+        assertTrue(messages(error).contains("MCP resource 'profile': cacheScope public"),
+                messages(error));
+    }
+
+    @Test
+    void loadShouldAcceptAPublicResourceWhoseRefFlowReadsNoClaim() {
+        assertDoesNotThrow(() -> loadRef("static"));
+    }
+
     /**
      * A capability whose public {@code catalogue} resource has a step calling {@code cat.list},
      * which calls {@code listTarget}. {@code cat.other}, a sibling flow nothing calls, sends

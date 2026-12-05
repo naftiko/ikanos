@@ -1644,7 +1644,7 @@ public class IkanosPolychroRulesetTest {
 
     @Test
     public void cacheTtlFromUpstreamRuleShouldWarnWhereItHasNoEffect() {
-        assertEquals(5, countFindings("rules/polychro-cache-hints-violations.yaml",
+        assertEquals(6, countFindings("rules/polychro-cache-hints-violations.yaml",
             "ikanos-cache-ttl-from-upstream-no-effect"));
     }
 
@@ -1823,7 +1823,7 @@ public class IkanosPolychroRulesetTest {
     @Test
     public void bodyOnlyIfClaimsCachePublicRuleShouldFireForAPublicResourceReachingAClaim() {
         LintResult result = lintFixture("rules/polychro-body-markers-violations.yaml");
-        assertEquals(5, findings(result, "ikanos-body-onlyif-claims-cache-public"),
+        assertEquals(6, findings(result, "ikanos-body-onlyif-claims-cache-public"),
             "Expected the resource that calls registry.roster, the one that reaches it"
                 + " through a flow, and those that call it in a parallel track, a forEach do"
                 + " and a choice path.\n"
@@ -1922,7 +1922,7 @@ public class IkanosPolychroRulesetTest {
 
     @Test
     public void exposesCallNotFlowRuleShouldLetACallStepReachAFlow() {
-        // #828: only the unit's own call: is refused; an MCP resource has no ref.
+        // #828: only the unit's own call: is refused; a call step may name a flow.
         LintResult result = lintFixture("rules/polychro-tool-hints-flow-steps.yaml");
         assertEquals(0, findings(result, "ikanos-exposes-call-not-flow"), result.output());
     }

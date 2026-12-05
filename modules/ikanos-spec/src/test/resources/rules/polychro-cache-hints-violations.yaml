@@ -7,8 +7,9 @@
 #       parameter set, on the resource and on the operation),
 #       the authenticated MCP adapter and its resource `orders`,
 #       the MCP adapter that identifies its callers with `trust: forwarded`
-#   - ikanos-cache-ttl-from-upstream-no-effect, five times: a static resource, a
-#       resource with steps, and a resource calling an MCP consumed adapter, then
+#   - ikanos-cache-ttl-from-upstream-no-effect, six times: a static resource, a
+#       resource with steps, a resource with ref to an aggregate flow, and a
+#       resource calling an MCP consumed adapter, then
 #       the same static and steps shapes on `static-mcp`, an authenticated public
 #       adapter with no ttlMs: there ttlFromUpstream caches nothing, so its public
 #       scopes give no caller-dependent warning
@@ -158,6 +159,12 @@ capability:
             - name: items
               type: "call"
               what: "shop.list-items"
+        through-flow:
+          title: "Through a flow"
+          uri: "data://through-flow"
+          description: "Read through an aggregate flow."
+          ttlFromUpstream: true
+          ref: "catalogue.list-items"
         lookup:
           title: "Lookup"
           uri: "data://lookup"

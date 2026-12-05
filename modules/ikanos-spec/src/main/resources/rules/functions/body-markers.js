@@ -560,6 +560,9 @@ function callTargets(unit) {
   if (call !== null) {
     targets.push(call.operation);
   }
+  if (typeof unit.ref === "string") {
+    targets.push(unit.ref);
+  }
   for (const step of allSteps(unit.steps)) {
     if (isObject(step) && step.type === "call" && typeof step.what === "string") {
       targets.push(step.what);

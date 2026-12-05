@@ -663,9 +663,14 @@ public class AggregateRefResolverTest {
     }
 
     @Test
-    void templateVariablesShouldListTheVariablesOfAUriInOrder() {
-        assertEquals(java.util.List.of("org", "id"), java.util.List.copyOf(
-                AggregateRefResolver.templateVariables("orgs://{org}/orders/{id}")));
+    void usedByWithShouldFindAVariableReadByANestedWithValue() {
+        assertTrue(AggregateRefResolver.usedByWith("order_id",
+                Map.of("filter", Map.of("order-id", "{{ order_id }}"))));
+    }
+
+    @Test
+    void usedByWithShouldIgnoreAVariableNoWithValueReads() {
+        assertFalse(AggregateRefResolver.usedByWith("order_id", Map.of("order-id", "42")));
     }
 
 }
