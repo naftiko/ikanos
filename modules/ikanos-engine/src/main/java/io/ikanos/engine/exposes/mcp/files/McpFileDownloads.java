@@ -165,7 +165,7 @@ public final class McpFileDownloads {
      * an {@code apikey} in another header and {@code digest} (bound to one request) do not.
      * ({@code awsSigV4} never gets here: an exposed adapter refuses it at load.)
      */
-    static boolean resendsCredential(AuthenticationSpec authentication) {
+    public static boolean resendsCredential(AuthenticationSpec authentication) {
         if (authentication == null) {
             return true;
         }
