@@ -206,7 +206,7 @@ public final class ConsumedOAuth2Checks {
             String issuer = oauth2.getIssuer();
             if (issuer != null && resolvable(issuer, bindings)) {
                 String resolved = Resolver.resolveMustacheTemplate(issuer, bindings);
-                if (loopbackHttp && !SecureUris.isHttpsOrLoopbackHttp(resolved)) {
+                if (loopbackHttp && !SecureUris.isHttpsOrLoopback(resolved)) {
                     errors.add(where + " issuer must resolve to an https:// URI, or http:// on"
                             + " the loopback interface with allowLoopbackHttpDiscovery");
                 } else if (!loopbackHttp && !SecureUris.isHttps(resolved)) {
