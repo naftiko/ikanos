@@ -41,7 +41,7 @@ run_mcp_request_test "tool-returns-text-image-and-resource" "tools/call" "ship-r
   '(.isError // false) == false' \
   '.content | length == 3' \
   '.content[0].type == "text"' \
-  '.content[0].text | test("\(IMO-9321483\) is ")' \
+  '.content[0].text | endswith("(IMO-9321483) is active.")' \
   '.content[1].type == "image"' \
   '.content[1].mimeType == "image/png"' \
   '.content[1].data | startswith("iVBORw0KGgo")' \
