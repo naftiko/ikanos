@@ -14,50 +14,127 @@
 package io.ikanos.engine.util;
 
 import java.io.IOException;
+import java.io.UncheckedIOException;
+import java.util.Collections;
 import java.util.IdentityHashMap;
 import java.util.Map;
+import java.util.Set;
 import tools.jackson.databind.JsonNode;
 
 /**
  * Bounds the result a call builds from its mappings.
  *
- * <p>A mapping writes the node it selects under its target without copying it, so many entries
- * (written by hand, or expanded from mapping sets: paths times uses) can place one large upstream
- * value under thousands of targets. The tree stays small, but its serialized form, and any deep
- * copy of it, grows with every reference. {@link #require} measures that form before anything
- * copies or serializes it, each node once, and fails the call past
- * {@link BinarySize#DEFAULT_MAX_BINARY_SIZE_BYTES}, the bound a consumed MCP response is held
- * to, when the result repeats its nodes: more than twice the size of its distinct nodes. A large
- * upstream answer mapped once is not refused.</p>
+ * <p>Many entries (written by hand, or expanded from mapping sets: paths times uses) can each
+ * place a large upstream value under their own target: the same node when the entry selects the
+ * whole answer ({@code $}), or a copy of it when it selects a field path. Either way the result,
+ * its shaped copy and its serialized form grow with every placement. A {@link Budget} is charged
+ * each value as it is placed, before the next one is resolved, and fails the call once the result
+ * passes {@link BinarySize#DEFAULT_MAX_BINARY_SIZE_BYTES} (the bound a consumed MCP response is
+ * held to) plus twice the size of the outputs the entries read, so a large upstream answer mapped
+ * once is not refused.</p>
  */
 public final class MappedOutputSize {
 
-    /** The most characters a call's mapped result may serialize to. */
+    /** The most characters a mapped result may add beyond twice the outputs it reads. */
     public static final long MAX_CHARS = BinarySize.DEFAULT_MAX_BINARY_SIZE_BYTES;
+
+    /** Saturation of a size, far above any bound, so sums never overflow. */
+    private static final long CAP = Long.MAX_VALUE / 4;
 
     private MappedOutputSize() {
     }
 
     /**
-     * Fails when {@code result} would serialize to more than {@link #MAX_CHARS} characters.
+     * Starts the budget of one mapped result.
      *
-     * @param result the mapped result, before it is shaped or serialized
-     * @param what what built it, for the message
-     * @throws IOException when the result is too large
+     * @param what what builds the result, for the message
+     * @param sources the outputs its entries read (more can be added with
+     *        {@link Budget#read})
+     * @return a fresh budget bounded by {@link #MAX_CHARS}
      */
-    public static void require(JsonNode result, String what) throws IOException {
-        require(result, what, MAX_CHARS);
+    public static Budget budget(String what, JsonNode... sources) {
+        return budget(what, MAX_CHARS, sources);
     }
 
-    static void require(JsonNode result, String what, long max) throws IOException {
-        long size = sizeOf(result, new IdentityHashMap<>(), max + 1);
-        // A large answer mapped once (or twice) is not an amplification: only a result that
-        // repeats its own nodes more than that is refused
-        if (size > max && size > 2 * distinctSizeOf(result,
-                java.util.Collections.newSetFromMap(new IdentityHashMap<>()))) {
-            throw new IOException(what + " would be more than " + max + " characters: its"
-                    + " mappings place the same values under too many targets. Map fewer"
-                    + " targets, or select a smaller value");
+    static Budget budget(String what, long max, JsonNode... sources) {
+        Budget budget = new Budget(what, max);
+        for (JsonNode source : sources) {
+            budget.read(source);
+        }
+        return budget;
+    }
+
+    /**
+     * The running size of one mapped result. Not thread-safe: one budget per call.
+     */
+    public static final class Budget {
+
+        private final String what;
+        private final long max;
+        private final Set<JsonNode> sources = Collections.newSetFromMap(new IdentityHashMap<>());
+        private final Map<JsonNode, Long> known = new IdentityHashMap<>();
+        private long total;
+        private long limit = -1;
+
+        private Budget(String what, long max) {
+            this.what = what;
+            this.max = max;
+        }
+
+        /**
+         * Records an output the entries read: the result may hold twice its size beyond the
+         * bound.
+         */
+        public void read(JsonNode source) {
+            if (source != null && sources.add(source)) {
+                limit = -1;
+            }
+        }
+
+        /**
+         * Charges a value placed in the result, counted as often as it is placed.
+         *
+         * @throws TooLargeException once the result passes its limit
+         */
+        public void charge(JsonNode placed) {
+            charge(sizeOf(placed, known));
+        }
+
+        /**
+         * Charges {@code characters} of the result, such as the key a value is placed under.
+         *
+         * @throws TooLargeException once the result passes its limit
+         */
+        public void charge(long characters) {
+            total = Math.min(CAP, total + characters);
+            if (total <= max) {
+                return;
+            }
+            if (limit < 0) {
+                // Computed once the result passes the bound, then again only when an entry
+                // reads another output
+                Set<JsonNode> seen = Collections.newSetFromMap(new IdentityHashMap<>());
+                long read = 0;
+                for (JsonNode source : sources) {
+                    read = Math.min(CAP, read + distinctSizeOf(source, seen));
+                }
+                limit = Math.min(CAP, max + 2 * read);
+            }
+            if (total > limit) {
+                throw new TooLargeException(new IOException(what + " would be more than "
+                        + limit + " characters: its mappings place the same values under too"
+                        + " many targets. Map fewer targets, or select a smaller value"));
+            }
+        }
+    }
+
+    /** Thrown by a {@link Budget} once the mapped result passes its limit. */
+    public static final class TooLargeException extends UncheckedIOException {
+
+        private static final long serialVersionUID = 1L;
+
+        TooLargeException(IOException cause) {
+            super(cause.getMessage(), cause);
         }
     }
 
@@ -65,9 +142,9 @@ public final class MappedOutputSize {
      * About how many characters the distinct nodes of {@code node} serialize to: each container
      * counted once, however often the tree references it.
      */
-    static long distinctSizeOf(JsonNode node, java.util.Set<JsonNode> seen) {
+    static long distinctSizeOf(JsonNode node, Set<JsonNode> seen) {
         if (node == null || !node.isContainer()) {
-            return sizeOf(node, Map.of(), Long.MAX_VALUE);
+            return sizeOf(node, Map.of());
         }
         if (!seen.add(node)) {
             return 0;
@@ -75,11 +152,12 @@ public final class MappedOutputSize {
         long total = 2;
         if (node.isObject()) {
             for (Map.Entry<String, JsonNode> member : node.properties()) {
-                total += member.getKey().length() + 4 + distinctSizeOf(member.getValue(), seen);
+                total = Math.min(CAP, total + member.getKey().length() + 4
+                        + distinctSizeOf(member.getValue(), seen));
             }
         } else {
             for (JsonNode element : node) {
-                total += 1 + distinctSizeOf(element, seen);
+                total = Math.min(CAP, total + 1 + distinctSizeOf(element, seen));
             }
         }
         return total;
@@ -87,16 +165,15 @@ public final class MappedOutputSize {
 
     /**
      * About how many characters {@code node} serializes to, counting a node as often as the
-     * tree references it, and at most {@code cap}. Each container is measured once, in
-     * {@code known}, so a node shared by many targets costs one walk.
+     * tree references it. Each container is measured once, in {@code known}, so a node placed
+     * under many targets costs one walk.
      */
-    static long sizeOf(JsonNode node, Map<JsonNode, Long> known, long cap) {
+    static long sizeOf(JsonNode node, Map<JsonNode, Long> known) {
         if (node == null) {
             return 4;
         }
         if (!node.isContainer()) {
-            return Math.min(node.isString() ? node.asString().length() + 2
-                    : node.toString().length(), cap);
+            return node.isString() ? node.asString().length() + 2L : node.toString().length();
         }
         Long size = known.get(node);
         if (size != null) {
@@ -105,20 +182,14 @@ public final class MappedOutputSize {
         long total = 2;
         if (node.isObject()) {
             for (Map.Entry<String, JsonNode> member : node.properties()) {
-                if (total >= cap) {
-                    break;
-                }
-                total += member.getKey().length() + 4 + sizeOf(member.getValue(), known, cap);
+                total = Math.min(CAP,
+                        total + member.getKey().length() + 4 + sizeOf(member.getValue(), known));
             }
         } else {
             for (JsonNode element : node) {
-                if (total >= cap) {
-                    break;
-                }
-                total += 1 + sizeOf(element, known, cap);
+                total = Math.min(CAP, total + 1 + sizeOf(element, known));
             }
         }
-        total = Math.min(total, cap);
         known.put(node, total);
         return total;
     }

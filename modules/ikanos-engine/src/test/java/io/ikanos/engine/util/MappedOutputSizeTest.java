@@ -16,7 +16,6 @@ package io.ikanos.engine.util;
 import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 
-import java.io.IOException;
 import org.junit.jupiter.api.Test;
 import io.ikanos.spec.util.IkanosMappers;
 import tools.jackson.databind.node.ObjectNode;
@@ -30,21 +29,51 @@ class MappedOutputSizeTest {
     }
 
     @Test
-    void requireShouldRefuseOneValuePlacedUnderManyTargetsPastTheBound() {
+    void budgetShouldRefuseOneValuePlacedUnderManyTargetsPastTheBound() {
         ObjectNode value = valueOf(1_000);
-        ObjectNode result = IkanosMappers.json().createObjectNode();
-        for (int i = 0; i < 100; i++) {
-            result.set("t" + i, value);
-        }
+        MappedOutputSize.Budget budget = MappedOutputSize.budget("test", 10_000, value);
 
-        assertThrows(IOException.class, () -> MappedOutputSize.require(result, "test", 10_000));
+        assertThrows(MappedOutputSize.TooLargeException.class, () -> {
+            for (int i = 0; i < 100; i++) {
+                budget.charge(value);
+            }
+        });
     }
 
     @Test
-    void requireShouldAcceptALargeValueMappedOnce() {
-        ObjectNode result = IkanosMappers.json().createObjectNode();
-        result.set("all", valueOf(20_000));
+    void budgetShouldRefuseDistinctCopiesPastTheBound() {
+        ObjectNode value = valueOf(1_000);
+        MappedOutputSize.Budget budget = MappedOutputSize.budget("test", 10_000, value);
 
-        assertDoesNotThrow(() -> MappedOutputSize.require(result, "test", 10_000));
+        assertThrows(MappedOutputSize.TooLargeException.class, () -> {
+            for (int i = 0; i < 100; i++) {
+                budget.charge(value.deepCopy());
+            }
+        });
+    }
+
+    @Test
+    void budgetShouldAcceptALargeValueMappedOnce() {
+        ObjectNode value = valueOf(20_000);
+        MappedOutputSize.Budget budget = MappedOutputSize.budget("test", 10_000, value);
+
+        assertDoesNotThrow(() -> budget.charge(value.deepCopy()));
+    }
+
+    @Test
+    void budgetShouldAllowTwiceTheOutputsItReads() {
+        ObjectNode first = valueOf(20_000);
+        ObjectNode second = valueOf(20_000);
+        MappedOutputSize.Budget budget = MappedOutputSize.budget("test", 10_000, first);
+        budget.charge(first);
+        budget.charge(first);
+
+        budget.read(second);
+
+        assertDoesNotThrow(() -> budget.charge(second));
+        assertThrows(MappedOutputSize.TooLargeException.class, () -> {
+            budget.charge(second);
+            budget.charge(second);
+        });
     }
 }

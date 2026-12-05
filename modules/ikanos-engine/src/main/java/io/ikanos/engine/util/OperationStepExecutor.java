@@ -856,17 +856,22 @@ public class OperationStepExecutor {
 
         // When the raw output is an array, augment each element with projected fields
         // instead of applying the mapping to the array root (which would collapse it).
+        // One budget for the whole projection: later steps convert it whole into the run's
+        // parameters, and each mapping places a copy of what it selects
+        MappedOutputSize.Budget budget =
+                MappedOutputSize.budget("The projected output of the step", rawOutput);
         if (rawOutput.isArray()) {
             ArrayNode resultArray = mapper.createArrayNode();
             for (JsonNode element : rawOutput) {
+                budget.charge(element);
                 ObjectNode augmented =
                         element.isObject() ? ((ObjectNode) element).deepCopy()
                                 : mapper.createObjectNode();
                 for (OutputParameterSpec outputParameter : outputParameters) {
                     if (outputParameter.getName() != null
                             && !outputParameter.getName().isBlank()) {
-                        JsonNode mapped = Resolver.resolveOutputMappings(outputParameter, element,
-                                mapper);
+                        JsonNode mapped = Resolver.resolveChargedOutputMappings(outputParameter,
+                                element, mapper, budget);
                         if (mapped != null) {
                             augmented.set(outputParameter.getName(), mapped);
                         }
@@ -874,7 +879,6 @@ public class OperationStepExecutor {
                 }
                 resultArray.add(augmented);
             }
-            requireBounded(resultArray);
             return resultArray;
         }
 
@@ -882,7 +886,9 @@ public class OperationStepExecutor {
         JsonNode unnamed = null;
 
         for (OutputParameterSpec outputParameter : outputParameters) {
-            JsonNode mapped = Resolver.resolveOutputMappings(outputParameter, rawOutput, mapper);
+            JsonNode mapped =
+                    Resolver.resolveChargedOutputMappings(outputParameter, rawOutput, mapper,
+                            budget);
 
             if (mapped == null) {
                 mapped = NullNode.instance;
@@ -896,23 +902,10 @@ public class OperationStepExecutor {
         }
 
         if (!projected.isEmpty()) {
-            requireBounded(projected);
             return projected;
         }
 
         return unnamed != null ? unnamed : rawOutput;
-    }
-
-    /**
-     * Fails a consumed output projection that would serialize past the bound: later steps
-     * convert it whole into the run's parameters.
-     */
-    private static void requireBounded(JsonNode projected) {
-        try {
-            MappedOutputSize.require(projected, "The projected output of the step");
-        } catch (IOException e) {
-            throw new java.io.UncheckedIOException(e);
-        }
     }
 
     /**
@@ -1095,19 +1088,31 @@ public class OperationStepExecutor {
         }
 
         ObjectNode result = mapper.createObjectNode();
+        // Each entry is charged as it is placed, before the next one is resolved: entries
+        // (paths times uses of mapping sets) can place one value, or copies of it, under many
+        // targets, and shaping then copies the result and serializing writes it out
+        MappedOutputSize.Budget budget =
+                MappedOutputSize.budget("The result of the step mappings");
 
-        for (StepOutputMappingSpec mapping : mappings) {
-            JsonNode resolved = resolveJsonPathFromStepContext(mapping.getValue(), stepContext);
-            if (resolved != null) {
-                setNestedField(result, mapping.getTarget(), resolved);
+        try {
+            for (StepOutputMappingSpec mapping : mappings) {
+                budget.read(stepOutputRead(mapping.getValue(), stepContext));
+                JsonNode resolved =
+                        resolveJsonPathFromStepContext(mapping.getValue(), stepContext);
+                if (resolved != null) {
+                    String target = mapping.getTarget();
+                    budget.charge((target == null ? 0 : target.length()) + 4L);
+                    budget.charge(resolved);
+                    setNestedField(result, target, resolved);
+                }
             }
+        } catch (MappedOutputSize.TooLargeException e) {
+            throw e.getCause();
         }
 
         if (result.isEmpty()) {
             return null;
         }
-        // Before shaping copies it: entries can place one value under many targets
-        MappedOutputSize.require(result, "The result of the step mappings");
 
         return mapper.writeValueAsString(
                 Resolver.shapeStepOutput(outputParameters, result, mapper));
@@ -1164,14 +1169,7 @@ public class OperationStepExecutor {
         }
 
         String path = value.substring(2);
-        int stepNameEnd = path.length();
-        for (int i = 0; i < path.length(); i++) {
-            char c = path.charAt(i);
-            if (c == '.' || c == '[') {
-                stepNameEnd = i;
-                break;
-            }
-        }
+        int stepNameEnd = stepNameEnd(path);
 
         JsonNode stepOutput = stepContext.getStepOutput(path.substring(0, stepNameEnd));
         if (stepOutput == null) {
@@ -1183,6 +1181,28 @@ public class OperationStepExecutor {
             return NullNode.instance;
         }
         return resolved.isMissingNode() ? null : resolved;
+    }
+
+    /** The end of the step name at the start of {@code path} (a value without its {@code $.}). */
+    private static int stepNameEnd(String path) {
+        for (int i = 0; i < path.length(); i++) {
+            char c = path.charAt(i);
+            if (c == '.' || c == '[') {
+                return i;
+            }
+        }
+        return path.length();
+    }
+
+    /**
+     * The step output a {@code $.<step-name>...} value reads, or {@code null} when it reads none.
+     */
+    private static JsonNode stepOutputRead(String value, StepExecutionContext stepContext) {
+        if (value == null || !value.startsWith("$.")) {
+            return null;
+        }
+        String path = value.substring(2);
+        return stepContext.getStepOutput(path.substring(0, stepNameEnd(path)));
     }
 
     /**
@@ -1253,9 +1273,15 @@ public class OperationStepExecutor {
     private String firstMapped(JsonNode root, List<OutputParameterSpec> outputParameters)
             throws IOException {
         for (OutputParameterSpec outputParam : outputParameters) {
-            JsonNode mapped = Resolver.resolveExposedOutputMappings(outputParam, root, mapper);
+            JsonNode mapped;
+            try {
+                // Charged as each value is placed, so it fails before the result grows past
+                // the bound
+                mapped = Resolver.resolveExposedOutputMappings(outputParam, root, mapper);
+            } catch (MappedOutputSize.TooLargeException e) {
+                throw e.getCause();
+            }
             if (mapped != null && !(mapped instanceof NullNode)) {
-                MappedOutputSize.require(mapped, "The mapped output");
                 return mapper.writeValueAsString(mapped);
             }
         }
