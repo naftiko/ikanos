@@ -28,6 +28,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.TreeSet;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.function.Supplier;
 import io.ikanos.engine.exposes.mcp.InputRequests;
 import tools.jackson.databind.node.ObjectNode;
@@ -143,10 +144,17 @@ public abstract class McpCallHandler {
         ObjectNode answers = collectAnswers(params, state);
         ObjectNode carried = state != null ? state.carried().deepCopy()
                 : MAPPER.createObjectNode();
+        Set<String> addressed = ConcurrentHashMap.newKeySet();
         try {
             return new HandlerSuccessResult(ExecutionInputs.replaying(byPath(answers),
-                    byPath(carried), run::get));
+                    byPath(carried), addressed, run::get));
         } catch (InputRequiredException e) {
+            if (state == null) {
+                // A first call seals only the early answers an elicit step of a run that started
+                // could take, as a journal keeps them (#1320): an entry for a flow called later,
+                // an upstream's key or a URL mode step is dropped, never answered on a retry.
+                answers.retain(addressed);
+            }
             // Only a mode the client declared may be sent, whoever asks: a step or an upstream.
             HandlerResult missing = missingElicitationModes(idNode, params, label, e.modes());
             if (missing != null) {
@@ -264,13 +272,17 @@ public abstract class McpCallHandler {
 
     /**
      * Answers carried by the sealed {@code requestState}, plus this round's {@code inputResponses}
-     * for keys that are outstanding. Responses to other keys are ignored, as MRTR requires.
+     * for keys that are outstanding. Responses to other keys are ignored, as MRTR requires. A
+     * first call, without a state, takes the responses it sends before any question, those that
+     * accept a form ({@link InlineRounds#earlyAnswers}): a step it reaches is answered by the
+     * one under its key, and the others are ignored (SEP-2322, #1320). If the call asks, only
+     * those an elicit step of a run that started could take are sealed ({@link #inRounds}).
      *
      * @throws IllegalArgumentException when the state fails verification
      */
     ObjectNode collectAnswers(JsonNode params, McpRequestState.Content state) {
         if (state == null) {
-            return MAPPER.createObjectNode();
+            return InlineRounds.earlyAnswers(params.get("inputResponses"));
         }
         ObjectNode answers = state.answers().deepCopy();
         JsonNode responses = params.path("inputResponses");
