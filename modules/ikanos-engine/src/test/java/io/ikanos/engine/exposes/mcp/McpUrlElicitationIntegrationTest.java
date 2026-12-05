@@ -229,7 +229,6 @@ class McpUrlElicitationIntegrationTest {
         request.put("method", "tools/call");
         ObjectNode params = (ObjectNode) jsonMapper.readTree(paramsJson);
         ObjectNode meta = params.putObject("_meta");
-        meta.putIfAbsent("io.modelcontextprotocol/clientCapabilities", meta.objectNode());
         meta.put("io.modelcontextprotocol/protocolVersion", ProtocolDispatcher.MCP_PROTOCOL_VERSION);
         meta.putObject("io.modelcontextprotocol/clientCapabilities")
                 .set("elicitation", jsonMapper.readTree(elicitation));
@@ -449,7 +448,6 @@ class McpUrlElicitationIntegrationTest {
         request.put("method", "resources/read");
         ObjectNode params = (ObjectNode) jsonMapper.readTree(paramsJson);
         ObjectNode meta = params.putObject("_meta");
-        meta.putIfAbsent("io.modelcontextprotocol/clientCapabilities", meta.objectNode());
         meta.put("io.modelcontextprotocol/protocolVersion", ProtocolDispatcher.MCP_PROTOCOL_VERSION);
         meta.putObject("io.modelcontextprotocol/clientCapabilities")
                 .set("elicitation", jsonMapper.readTree(elicitation));

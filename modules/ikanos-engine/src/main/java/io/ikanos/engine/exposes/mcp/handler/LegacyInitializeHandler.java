@@ -25,6 +25,7 @@ import static io.ikanos.engine.exposes.mcp.ProtocolDispatcher.SUPPORTED_PROTOCOL
 import static io.ikanos.engine.exposes.mcp.ProtocolDispatcher.putSupportedProtocolVersions;
 import static io.ikanos.engine.exposes.mcp.model.JsonRpcError.METHOD_NOT_FOUND;
 import static io.ikanos.engine.exposes.mcp.model.JsonRpcError.UNSUPPORTED_PROTOCOL_VERSION;
+import static io.ikanos.engine.exposes.mcp.processor.RequestMetaValidator.PROTOCOL_VERSION_META_KEY;
 import static io.ikanos.engine.util.JsonRpcResponseBuilder.buildJsonRpcError;
 
 /**
@@ -55,9 +56,6 @@ public class LegacyInitializeHandler extends McpCallHandler {
     private static final String MESSAGE_FORMAT = "Unsupported protocol version%s: this server supports "
             + "only MCP %s, which has no initialize handshake";
 
-    /** The {@code _meta} key a stateless (2026-07-28) client names its version in. */
-    private static final String STATELESS_VERSION_KEY = "io.modelcontextprotocol/protocolVersion";
-
     private static final String STATELESS_MESSAGE = "Method not found: initialize. MCP %s has no "
             + "initialize handshake: call server/discover instead";
 
@@ -67,7 +65,7 @@ public class LegacyInitializeHandler extends McpCallHandler {
 
     @Override
     public HandlerResult handle(JsonNode requestBody) {
-        if (requestBody.path("params").path("_meta").has(STATELESS_VERSION_KEY)) {
+        if (requestBody.path("params").path("_meta").has(PROTOCOL_VERSION_META_KEY)) {
             return new HandlerFailureResult(METHOD_NOT_FOUND, buildJsonRpcError(
                     requestBody.get("id"), METHOD_NOT_FOUND.getCode(), STATELESS_MESSAGE.formatted(
                             String.join(", ", SUPPORTED_PROTOCOL_VERSIONS))));

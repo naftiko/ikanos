@@ -135,7 +135,6 @@ class McpElicitMessageIntegrationTest {
         request.put("method", "tools/call");
         ObjectNode params = (ObjectNode) jsonMapper.readTree(paramsJson);
         ObjectNode meta = params.putObject("_meta");
-        meta.putIfAbsent("io.modelcontextprotocol/clientCapabilities", meta.objectNode());
         meta.put("io.modelcontextprotocol/protocolVersion", ProtocolDispatcher.MCP_PROTOCOL_VERSION);
         meta.putObject("io.modelcontextprotocol/clientCapabilities").putObject("elicitation");
         request.set("params", params);

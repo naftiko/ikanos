@@ -359,7 +359,8 @@ class McpToolOutputSchemaDispatchTest {
         ObjectNode request = (ObjectNode) JSON.readTree(requestJson);
         ObjectNode meta = ((ObjectNode) request.get("params")).putObject("_meta");
         meta.putObject("io.modelcontextprotocol/clientCapabilities");
-        meta.put("io.modelcontextprotocol/protocolVersion", ProtocolDispatcher.MCP_PROTOCOL_VERSION);
+        meta.put("io.modelcontextprotocol/protocolVersion",
+                ProtocolDispatcher.MCP_PROTOCOL_VERSION);
         return dispatcher().dispatch(request).responseBody();
     }
 
