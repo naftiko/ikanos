@@ -775,7 +775,7 @@ class McpOAuth2IntegrationTest {
             String tool) throws Exception {
         String body = "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/call\","
                 + "\"params\":{\"name\":\"" + tool + "\",\"arguments\":{},"
-                + "\"_meta\":{\"io.modelcontextprotocol/protocolVersion\":\""
+                + "\"_meta\":{\"io.modelcontextprotocol/clientCapabilities\":{},\"io.modelcontextprotocol/protocolVersion\":\""
                 + ProtocolDispatcher.MCP_PROTOCOL_VERSION + "\"}}}";
         try (HttpClient client = HttpClient.newHttpClient()) {
             return client.send(HttpRequest.newBuilder(URI.create(baseUrlFor(adapter)))
@@ -853,7 +853,7 @@ class McpOAuth2IntegrationTest {
             String arguments) throws Exception {
         String body = "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/call\","
                 + "\"params\":{\"name\":\"order-status\",\"arguments\":" + arguments + ","
-                + "\"_meta\":{\"io.modelcontextprotocol/protocolVersion\":\""
+                + "\"_meta\":{\"io.modelcontextprotocol/clientCapabilities\":{},\"io.modelcontextprotocol/protocolVersion\":\""
                 + ProtocolDispatcher.MCP_PROTOCOL_VERSION + "\"}}}";
         try (HttpClient client = HttpClient.newHttpClient()) {
             return client.send(HttpRequest.newBuilder(URI.create(baseUrlFor(adapter)))
@@ -1133,7 +1133,7 @@ class McpOAuth2IntegrationTest {
     private static String orderStatusCallBody() {
         return "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/call\","
                 + "\"params\":{\"name\":\"order-status\",\"arguments\":{},"
-                + "\"_meta\":{\"io.modelcontextprotocol/protocolVersion\":\""
+                + "\"_meta\":{\"io.modelcontextprotocol/clientCapabilities\":{},\"io.modelcontextprotocol/protocolVersion\":\""
                 + ProtocolDispatcher.MCP_PROTOCOL_VERSION + "\"}}}";
     }
 
@@ -1335,7 +1335,7 @@ class McpOAuth2IntegrationTest {
 
     private static String toolsListBody() {
         return "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/list\","
-                + "\"params\":{\"_meta\":{\"io.modelcontextprotocol/protocolVersion\":\""
+                + "\"params\":{\"_meta\":{\"io.modelcontextprotocol/clientCapabilities\":{},\"io.modelcontextprotocol/protocolVersion\":\""
                 + ProtocolDispatcher.MCP_PROTOCOL_VERSION + "\"}}}";
     }
 
@@ -1453,7 +1453,7 @@ class McpOAuth2IntegrationTest {
 
     private static String discoverBody() {
         return "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"server/discover\","
-                + "\"params\":{\"_meta\":{\"io.modelcontextprotocol/protocolVersion\":\""
+                + "\"params\":{\"_meta\":{\"io.modelcontextprotocol/clientCapabilities\":{},\"io.modelcontextprotocol/protocolVersion\":\""
                 + ProtocolDispatcher.MCP_PROTOCOL_VERSION + "\"}}}";
     }
 

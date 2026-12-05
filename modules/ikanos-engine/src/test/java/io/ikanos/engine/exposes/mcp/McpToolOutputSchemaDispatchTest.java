@@ -357,8 +357,9 @@ class McpToolOutputSchemaDispatchTest {
 
     private JsonNode dispatch(String requestJson) throws Exception {
         ObjectNode request = (ObjectNode) JSON.readTree(requestJson);
-        ((ObjectNode) request.get("params")).putObject("_meta").put(
-                "io.modelcontextprotocol/protocolVersion", ProtocolDispatcher.MCP_PROTOCOL_VERSION);
+        ObjectNode meta = ((ObjectNode) request.get("params")).putObject("_meta");
+        meta.putObject("io.modelcontextprotocol/clientCapabilities");
+        meta.put("io.modelcontextprotocol/protocolVersion", ProtocolDispatcher.MCP_PROTOCOL_VERSION);
         return dispatcher().dispatch(request).responseBody();
     }
 

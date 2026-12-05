@@ -107,7 +107,7 @@ class ToolsListHandlerGoldenTest {
         // A client that renders MCP Apps views, so app-only tools are listed too (#922)
         DispatchResult result = new ProtocolDispatcher(adapter).dispatch(JSON.readTree("""
                 {"jsonrpc":"2.0","id":1,"method":"tools/list","params":{"_meta":{
-                  "io.modelcontextprotocol/protocolVersion":"%s",
+                  "io.modelcontextprotocol/clientCapabilities": {}, "io.modelcontextprotocol/protocolVersion":"%s",
                   "io.modelcontextprotocol/clientCapabilities":{"extensions":{
                     "io.modelcontextprotocol/ui":{"mimeTypes":["text/html;profile=mcp-app"]}}}}}}
                 """.formatted(ProtocolDispatcher.MCP_PROTOCOL_VERSION)));

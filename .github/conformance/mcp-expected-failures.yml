@@ -26,17 +26,6 @@ server:
   - completion-complete:completion-complete
 
   # --- Stateless lifecycle (SEP-2575) ----------------------------------------------------------
-  # Missing _meta or protocol version answers -32020 instead of -32602. #1304
-  - server-stateless:sep-2575-request-meta-invalid-missing-meta
-  - server-stateless:sep-2575-request-meta-invalid-missing-protocol-version
-  # Missing client capabilities in _meta is accepted instead of rejected with -32602. #1304
-  - server-stateless:sep-2575-request-meta-invalid-missing-client-capabilities
-  # An invalid _meta is answered with HTTP 200 instead of 400. #1304
-  - server-stateless:sep-2575-http-server-meta-invalid-400
-  # initialize answers HTTP 400 and -32022 instead of 404 and -32601. #747, #1304
-  - server-stateless:sep-2575-http-server-method-not-found-404-initialize
-  # The diagnostic tool test_streaming_elicitation needs a response stream. #1304
-  - server-stateless:sep-2575-http-server-no-independent-requests-on-stream
 
   # --- Input requests (SEP-2322) ---------------------------------------------------------------
   # Needs elicitation, sampling and roots requests in one round, and elicit steps run in turn.

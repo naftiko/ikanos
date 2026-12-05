@@ -256,6 +256,7 @@ class ConsumedOAuth2RoundsIntegrationTest {
         ObjectNode params = request.putObject("params");
         params.put("uri", "crm://notes/latest");
         ObjectNode meta = params.putObject("_meta");
+        meta.putIfAbsent("io.modelcontextprotocol/clientCapabilities", meta.objectNode());
         meta.put("io.modelcontextprotocol/protocolVersion",
                 ProtocolDispatcher.MCP_PROTOCOL_VERSION);
         meta.putObject("io.modelcontextprotocol/clientCapabilities").putObject("elicitation");
@@ -312,6 +313,7 @@ class ConsumedOAuth2RoundsIntegrationTest {
             params.set("inputResponses", IkanosMappers.json().readTree(ACCEPT));
         }
         ObjectNode meta = params.putObject("_meta");
+        meta.putIfAbsent("io.modelcontextprotocol/clientCapabilities", meta.objectNode());
         meta.put("io.modelcontextprotocol/protocolVersion",
                 ProtocolDispatcher.MCP_PROTOCOL_VERSION);
         meta.putObject("io.modelcontextprotocol/clientCapabilities").putObject("elicitation");

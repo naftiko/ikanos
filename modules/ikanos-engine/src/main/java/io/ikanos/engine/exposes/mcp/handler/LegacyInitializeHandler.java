@@ -23,6 +23,7 @@ import java.util.List;
 
 import static io.ikanos.engine.exposes.mcp.ProtocolDispatcher.SUPPORTED_PROTOCOL_VERSIONS;
 import static io.ikanos.engine.exposes.mcp.ProtocolDispatcher.putSupportedProtocolVersions;
+import static io.ikanos.engine.exposes.mcp.model.JsonRpcError.METHOD_NOT_FOUND;
 import static io.ikanos.engine.exposes.mcp.model.JsonRpcError.UNSUPPORTED_PROTOCOL_VERSION;
 import static io.ikanos.engine.util.JsonRpcResponseBuilder.buildJsonRpcError;
 
@@ -39,6 +40,13 @@ import static io.ikanos.engine.util.JsonRpcResponseBuilder.buildJsonRpcError;
  * <p>Legacy clients send no MCP request headers and no {@code _meta}, so this handler has no
  * required headers and no pre- or post-processors. The constructor fixes that, so it cannot be
  * registered otherwise.</p>
+ *
+ * <p>A client of the stateless revision, which names its version in
+ * {@code _meta["io.modelcontextprotocol/protocolVersion"]}, is told instead that the method does
+ * not exist: SEP-2575 removed {@code initialize}, and a server answers a removed method with
+ * {@code -32601 Method not found}, which Streamable HTTP sends with {@code 404 Not Found}
+ * (#1304). The {@code _meta} version is what tells the two apart: a legacy client never sends it,
+ * and a stateless one always does.</p>
  */
 public class LegacyInitializeHandler extends McpCallHandler {
 
@@ -47,12 +55,23 @@ public class LegacyInitializeHandler extends McpCallHandler {
     private static final String MESSAGE_FORMAT = "Unsupported protocol version%s: this server supports "
             + "only MCP %s, which has no initialize handshake";
 
+    /** The {@code _meta} key a stateless (2026-07-28) client names its version in. */
+    private static final String STATELESS_VERSION_KEY = "io.modelcontextprotocol/protocolVersion";
+
+    private static final String STATELESS_MESSAGE = "Method not found: initialize. MCP %s has no "
+            + "initialize handshake: call server/discover instead";
+
     public LegacyInitializeHandler(McpServerAdapter adapter) {
         super(adapter, List.of(), List.of(), List.of());
     }
 
     @Override
     public HandlerResult handle(JsonNode requestBody) {
+        if (requestBody.path("params").path("_meta").has(STATELESS_VERSION_KEY)) {
+            return new HandlerFailureResult(METHOD_NOT_FOUND, buildJsonRpcError(
+                    requestBody.get("id"), METHOD_NOT_FOUND.getCode(), STATELESS_MESSAGE.formatted(
+                            String.join(", ", SUPPORTED_PROTOCOL_VERSIONS))));
+        }
         // Legacy clients declare their version in params.protocolVersion, not in _meta.
         String requested = requestBody.path("params").path("protocolVersion").asString("");
 

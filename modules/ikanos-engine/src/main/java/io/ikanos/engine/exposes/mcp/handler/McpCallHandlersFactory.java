@@ -75,9 +75,10 @@ public class McpCallHandlersFactory {
 
         ObjectMapper mapper = IkanosMappers.json();
         DispatchPreProcessor protocolsVersionsValidator = new ProtocolsVersionsValidator(mapper);
-        // Every method of the 2026-07-28 revision checks the version, then the other _meta values
+        // Every method of the 2026-07-28 revision checks that its _meta is complete and valid
+        // (-32602), then that its version is supported (-32022): SEP-2575
         List<DispatchPreProcessor> validators =
-                List.of(protocolsVersionsValidator, new RequestMetaValidator());
+                List.of(new RequestMetaValidator(), protocolsVersionsValidator);
         DispatchPostProcessor cacheDataAppender =
                 new CacheDataAppender(CacheHints.forServer(adapter.getMcpServerSpec()));
         // Resolve every resource's hints now, so an invalid one fails at startup, not on a read,

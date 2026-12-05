@@ -20,6 +20,7 @@ import io.ikanos.engine.exposes.mcp.model.HandlerFailureResult;
 import org.junit.jupiter.api.Test;
 
 import static io.ikanos.engine.exposes.mcp.ProtocolDispatcher.MCP_PROTOCOL_VERSION;
+import static io.ikanos.engine.exposes.mcp.model.JsonRpcError.METHOD_NOT_FOUND;
 import static io.ikanos.engine.exposes.mcp.model.JsonRpcError.UNSUPPORTED_PROTOCOL_VERSION;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.Mockito.mock;
@@ -73,5 +74,27 @@ class LegacyInitializeHandlerTest {
         assertThat(error.path("message").asString())
                 .startsWith("Unsupported protocol version:")
                 .contains(MCP_PROTOCOL_VERSION);
+    }
+
+    @Test
+    void handleShouldAnswerAStatelessClientWithMethodNotFound() throws Exception {
+        // Given: a 2026-07-28 client names its version in _meta, which a legacy client never does
+        JsonNode request = mapper.readTree("""
+                {"jsonrpc":"2.0","id":4,"method":"initialize","params":{"_meta":{
+                  "io.modelcontextprotocol/protocolVersion":"%s",
+                  "io.modelcontextprotocol/clientCapabilities":{}}}}
+                """.formatted(MCP_PROTOCOL_VERSION));
+
+        // When
+        HandlerFailureResult result = (HandlerFailureResult) handler.handle(request);
+
+        // Then: SEP-2575 removed initialize (#1304)
+        assertThat(result.rpcError()).isEqualTo(METHOD_NOT_FOUND);
+        JsonNode error = result.body().path("error");
+        assertThat(error.path("code").asInt()).isEqualTo(-32601);
+        assertThat(error.path("message").asString())
+                .startsWith("Method not found: initialize")
+                .contains("server/discover");
+        assertThat(result.body().path("id").asInt()).isEqualTo(4);
     }
 }

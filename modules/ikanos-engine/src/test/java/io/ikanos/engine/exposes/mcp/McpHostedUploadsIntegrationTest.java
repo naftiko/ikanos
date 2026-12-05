@@ -563,6 +563,7 @@ class McpHostedUploadsIntegrationTest {
     private JsonNode rpc(String method, String name, ObjectNode params, String token)
             throws Exception {
         ObjectNode meta = params.putObject("_meta");
+        meta.putIfAbsent("io.modelcontextprotocol/clientCapabilities", meta.objectNode());
         meta.put("io.modelcontextprotocol/protocolVersion",
                 ProtocolDispatcher.MCP_PROTOCOL_VERSION);
         meta.putObject("io.modelcontextprotocol/clientCapabilities").putObject("extensions")
