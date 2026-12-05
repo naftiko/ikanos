@@ -130,7 +130,7 @@ public class McpJsonBodyEscapingTest {
         ObjectNode params = request.putObject("params");
         params.put("name", tool);
         params.set("arguments", arguments);
-        params.putObject("_meta").put("io.modelcontextprotocol/protocolVersion",
+        ((ObjectNode) params.putObject("_meta").set("io.modelcontextprotocol/clientCapabilities", params.objectNode())).put("io.modelcontextprotocol/protocolVersion",
                 ProtocolDispatcher.MCP_PROTOCOL_VERSION);
 
         return dispatcher.dispatch(request).responseBody();

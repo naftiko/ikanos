@@ -206,6 +206,7 @@ public class McpUpstreamRoundsIntegrationTest {
 
     private JsonNode send(McpServerAdapter adapter, String method, ObjectNode params) {
         ObjectNode meta = params.putObject("_meta");
+        meta.putIfAbsent("io.modelcontextprotocol/clientCapabilities", meta.objectNode());
         meta.put("io.modelcontextprotocol/protocolVersion",
                 ProtocolDispatcher.MCP_PROTOCOL_VERSION);
         ObjectNode capabilities = meta.putObject("io.modelcontextprotocol/clientCapabilities");

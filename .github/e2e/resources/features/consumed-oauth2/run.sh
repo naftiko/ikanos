@@ -58,7 +58,7 @@ DISCOVERY_RESPONSE=$(curl -s "http://localhost:$PORT" \
   -H "MCP-Protocol-Version: $MCP_VERSION" \
   -H "Mcp-Method: tools/call" \
   -H "Mcp-Name: list-ships-discovered" \
-  -d "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/call\",\"params\":{\"name\":\"list-ships-discovered\",\"arguments\":{},\"_meta\":{\"io.modelcontextprotocol/protocolVersion\":\"$MCP_VERSION\"}}}" || true)
+  -d "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/call\",\"params\":{\"name\":\"list-ships-discovered\",\"arguments\":{},\"_meta\":{\"io.modelcontextprotocol/clientCapabilities\":{},\"io.modelcontextprotocol/protocolVersion\":\"$MCP_VERSION\"}}}" || true)
 DISCOVERY_ERROR=$(echo "$DISCOVERY_RESPONSE" | jq -r '.result.isError // false')
 DISCOVERY_LOG=$(docker logs "$IKANOS_CONTAINER" 2>&1 | grep "consumes 'upstream-mcp-discovery'" || true)
 if [ "$DISCOVERY_ERROR" = "true" ] \

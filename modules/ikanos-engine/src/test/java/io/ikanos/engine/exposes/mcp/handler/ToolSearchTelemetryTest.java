@@ -274,7 +274,7 @@ class ToolSearchTelemetryTest {
     void serverSpanShouldCarryTheVariant() throws Exception {
         new ProtocolDispatcher(adapter).dispatchWithTracing(JSON.readTree("""
                 {"jsonrpc":"2.0","id":1,"method":"tools/list","params":{"_meta":{
-                  "io.modelcontextprotocol/protocolVersion":"%s"}}}
+                  "io.modelcontextprotocol/clientCapabilities": {}, "io.modelcontextprotocol/protocolVersion":"%s"}}}
                 """.formatted(ProtocolDispatcher.MCP_PROTOCOL_VERSION)),
                 new Request(Method.POST, "http://localhost/mcp?tags=incidents"));
 

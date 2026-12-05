@@ -48,7 +48,7 @@ public class McpServerHintsIntegrationTest {
         McpServerAdapter adapter = (McpServerAdapter) capability.getServerAdapters().get(0);
 
         JsonNode response = new ProtocolDispatcher(adapter).dispatch(JSON.readTree(
-                "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/list\",\"params\":{\"_meta\":{\"io.modelcontextprotocol/protocolVersion\":\"%s\"}}}"
+                "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/list\",\"params\":{\"_meta\":{\"io.modelcontextprotocol/clientCapabilities\":{},\"io.modelcontextprotocol/protocolVersion\":\"%s\"}}}"
                         .formatted(ProtocolDispatcher.MCP_PROTOCOL_VERSION))).responseBody();
 
         annotationsByTool = new HashMap<>();

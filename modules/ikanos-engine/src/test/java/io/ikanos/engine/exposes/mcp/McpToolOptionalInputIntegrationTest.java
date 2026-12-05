@@ -137,7 +137,7 @@ class McpToolOptionalInputIntegrationTest {
         request.put("id", 1);
         request.put("method", method);
         ObjectNode params = request.putObject("params");
-        params.putObject("_meta").put("io.modelcontextprotocol/protocolVersion",
+        ((ObjectNode) params.putObject("_meta").set("io.modelcontextprotocol/clientCapabilities", params.objectNode())).put("io.modelcontextprotocol/protocolVersion",
                 ProtocolDispatcher.MCP_PROTOCOL_VERSION);
         return new ProtocolDispatcher(adapter).dispatch(request).responseBody();
     }

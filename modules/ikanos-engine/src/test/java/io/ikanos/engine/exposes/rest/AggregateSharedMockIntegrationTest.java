@@ -52,7 +52,7 @@ public class AggregateSharedMockIntegrationTest {
         JsonNode mcpResponse = dispatcher.dispatch(JSON.readTree(
                 "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/call\"," +
                         "\"params\":{\"name\":\"hello\",\"arguments\":{\"name\":\"Nina\"}," +
-                        "\"_meta\":{\"io.modelcontextprotocol/protocolVersion\":\"" + ProtocolDispatcher.MCP_PROTOCOL_VERSION + "\"}}}"))
+                        "\"_meta\":{\"io.modelcontextprotocol/clientCapabilities\":{},\"io.modelcontextprotocol/protocolVersion\":\"" + ProtocolDispatcher.MCP_PROTOCOL_VERSION + "\"}}}"))
                 .responseBody();
 
         assertFalse(mcpResponse.path("result").path("isError").asBoolean(),

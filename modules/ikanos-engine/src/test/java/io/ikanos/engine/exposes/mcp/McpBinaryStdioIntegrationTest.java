@@ -86,7 +86,7 @@ public class McpBinaryStdioIntegrationTest {
 
             String input = "{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"tools/call\","
                     + "\"params\":{\"name\":\"get-photo\",\"arguments\":{\"id\":\"p-1\"},"
-                    + "\"_meta\":{\"io.modelcontextprotocol/protocolVersion\":\""
+                    + "\"_meta\":{\"io.modelcontextprotocol/clientCapabilities\":{},\"io.modelcontextprotocol/protocolVersion\":\""
                     + ProtocolDispatcher.MCP_PROTOCOL_VERSION + "\"}}}\n";
 
             ByteArrayInputStream in =

@@ -225,7 +225,9 @@ class McpServerResourceTest {
                 HttpResponse<String> response = client.send(
                         HttpRequest.newBuilder(URI.create(baseUrl))
                                 .POST(HttpRequest.BodyPublishers.ofString(
-                                        "{\"jsonrpc\":\"2.0\",\"id\":9,\"method\":\"tools/list\",\"params\":{}}"))
+                                        "{\"jsonrpc\":\"2.0\",\"id\":9,\"method\":\"tools/list\",\"params\":{\"_meta\":{"
+                                                + "\"io.modelcontextprotocol/clientCapabilities\":{},"
+                                                + "\"io.modelcontextprotocol/protocolVersion\":\"2026-07-28\"}}}"))
                                 .header("Content-Type", "application/json")
                                 .build(),
                         HttpResponse.BodyHandlers.ofString());
@@ -251,7 +253,7 @@ class McpServerResourceTest {
                         HttpRequest.newBuilder(URI.create(baseUrl))
                                 .POST(HttpRequest.BodyPublishers.ofString(
                                         "{\"jsonrpc\":\"1.0\",\"id\":1,\"method\":\"tools/list\","
-                                                + "\"params\":{\"_meta\":{\"io.modelcontextprotocol/protocolVersion\":\""
+                                                + "\"params\":{\"_meta\":{\"io.modelcontextprotocol/clientCapabilities\":{},\"io.modelcontextprotocol/protocolVersion\":\""
                                                 + ProtocolDispatcher.MCP_PROTOCOL_VERSION + "\"}}}"))
                                 .header("Content-Type", "application/json")
                                 .header("MCP-Protocol-Version", ProtocolDispatcher.MCP_PROTOCOL_VERSION)
@@ -280,7 +282,7 @@ class McpServerResourceTest {
                                 .POST(HttpRequest.BodyPublishers.ofString(
                                         "{\"jsonrpc\":\"2.0\",\"method\":\"notifications/cancelled\","
                                                 + "\"params\":{\"requestId\":1,\"_meta\":{"
-                                                + "\"io.modelcontextprotocol/protocolVersion\":\""
+                                                + "\"io.modelcontextprotocol/clientCapabilities\":{},\"io.modelcontextprotocol/protocolVersion\":\""
                                                 + ProtocolDispatcher.MCP_PROTOCOL_VERSION + "\"}}}"))
                                 .header("Content-Type", "application/json")
                                 .header("MCP-Protocol-Version", ProtocolDispatcher.MCP_PROTOCOL_VERSION)
@@ -309,7 +311,7 @@ class McpServerResourceTest {
                         HttpRequest.newBuilder(URI.create(baseUrl))
                                 .POST(HttpRequest.BodyPublishers.ofString(
                                         "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"server/discover\","
-                                                + "\"params\":{\"_meta\":{\"io.modelcontextprotocol/protocolVersion\":\""
+                                                + "\"params\":{\"_meta\":{\"io.modelcontextprotocol/clientCapabilities\":{},\"io.modelcontextprotocol/protocolVersion\":\""
                                                 + ProtocolDispatcher.MCP_PROTOCOL_VERSION + "\"}}}"))
                                 .header("Content-Type", "application/json")
                                 .header("MCP-Protocol-Version", ProtocolDispatcher.MCP_PROTOCOL_VERSION)
@@ -346,7 +348,7 @@ class McpServerResourceTest {
                                 .POST(HttpRequest.BodyPublishers.ofString(
                                         "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/call\","
                                                 + "\"params\":{\"name\":\"query-database\",\"arguments\":{},"
-                                                + "\"_meta\":{\"io.modelcontextprotocol/protocolVersion\":\""
+                                                + "\"_meta\":{\"io.modelcontextprotocol/clientCapabilities\":{},\"io.modelcontextprotocol/protocolVersion\":\""
                                                 + ProtocolDispatcher.MCP_PROTOCOL_VERSION + "\"}}}"))
                                 .header("Content-Type", "application/json")
                                 .header("MCP-Protocol-Version", ProtocolDispatcher.MCP_PROTOCOL_VERSION)
@@ -376,7 +378,7 @@ class McpServerResourceTest {
                                 .POST(HttpRequest.BodyPublishers.ofString(
                                         "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/call\","
                                                 + "\"params\":{\"name\":\"query-database\",\"arguments\":{},"
-                                                + "\"_meta\":{\"io.modelcontextprotocol/protocolVersion\":\""
+                                                + "\"_meta\":{\"io.modelcontextprotocol/clientCapabilities\":{},\"io.modelcontextprotocol/protocolVersion\":\""
                                                 + ProtocolDispatcher.MCP_PROTOCOL_VERSION + "\"}}}"))
                                 .header("Content-Type", "application/json")
                                 .header("MCP-Protocol-Version", ProtocolDispatcher.MCP_PROTOCOL_VERSION)
@@ -388,6 +390,89 @@ class McpServerResourceTest {
                 assertEquals(400, response.statusCode());
                 JsonNode body = JSON.readTree(response.body());
                 assertEquals(-32020, body.path("error").path("code").asInt());
+            } finally {
+                adapter.stop();
+            }
+        }
+    }
+
+    static Stream<Arguments> statelessLifecycleErrors() {
+        String version = ProtocolDispatcher.MCP_PROTOCOL_VERSION;
+        String caps = "\"io.modelcontextprotocol/clientCapabilities\":{}";
+        String ver = "\"io.modelcontextprotocol/protocolVersion\":\"" + version + "\"";
+        return Stream.of(
+                // SEP-2575 (#1304): an incomplete _meta is Invalid params with 400, even though
+                // the MCP-Protocol-Version header names a version the body does not
+                Arguments.of("missing _meta", "tools/list", "{}", 400, -32602),
+                Arguments.of("missing protocolVersion", "tools/list",
+                        "{\"_meta\":{" + caps + "}}", 400, -32602),
+                Arguments.of("missing clientCapabilities", "tools/list",
+                        "{\"_meta\":{" + ver + "}}", 400, -32602),
+                Arguments.of("invalid logLevel", "tools/list",
+                        "{\"_meta\":{" + caps + "," + ver
+                                + ",\"io.modelcontextprotocol/logLevel\":\"verbose\"}}", 400, -32602),
+                // A removed method is Method not found with 404
+                Arguments.of("stateless initialize", "initialize",
+                        "{\"_meta\":{" + caps + "," + ver + "}}", 404, -32601),
+                Arguments.of("ping", "ping", "{\"_meta\":{" + caps + "," + ver + "}}", 404, -32601),
+                Arguments.of("logging/setLevel", "logging/setLevel",
+                        "{\"level\":\"debug\",\"_meta\":{" + caps + "," + ver + "}}", 404, -32601));
+    }
+
+    @ParameterizedTest(name = "{0}")
+    @MethodSource("statelessLifecycleErrors")
+    void postShouldAnswerStatelessLifecycleErrorsWithTheirCodeAndStatus(String scenario,
+            String method, String params, int status, int code) throws Exception {
+        McpServerAdapter adapter = startAdapterOnFreePort();
+        try (HttpClient client = HttpClient.newHttpClient()) {
+            try {
+                HttpResponse<String> response = client.send(
+                        HttpRequest.newBuilder(URI.create(baseUrlFor(adapter)))
+                                .POST(HttpRequest.BodyPublishers.ofString(
+                                        "{\"jsonrpc\":\"2.0\",\"id\":4,\"method\":\"" + method
+                                                + "\",\"params\":" + params + "}"))
+                                .header("Content-Type", "application/json")
+                                .header("Accept", "application/json, text/event-stream")
+                                .header("MCP-Protocol-Version", ProtocolDispatcher.MCP_PROTOCOL_VERSION)
+                                .header("Mcp-Method", method)
+                                .build(),
+                        HttpResponse.BodyHandlers.ofString());
+
+                assertEquals(status, response.statusCode(), scenario + ": " + response.body());
+                JsonNode body = JSON.readTree(response.body());
+                assertEquals(code, body.path("error").path("code").asInt(), response.body());
+                assertEquals(4, body.path("id").asInt());
+            } finally {
+                adapter.stop();
+            }
+        }
+    }
+
+    @Test
+    void postShouldAnswerAnUnsupportedVersionWithTheSupportedAndRequestedVersions()
+            throws Exception {
+        McpServerAdapter adapter = startAdapterOnFreePort();
+        try (HttpClient client = HttpClient.newHttpClient()) {
+            try {
+                HttpResponse<String> response = client.send(
+                        HttpRequest.newBuilder(URI.create(baseUrlFor(adapter)))
+                                .POST(HttpRequest.BodyPublishers.ofString(
+                                        "{\"jsonrpc\":\"2.0\",\"id\":5,\"method\":\"tools/list\","
+                                                + "\"params\":{\"_meta\":{"
+                                                + "\"io.modelcontextprotocol/clientCapabilities\":{},"
+                                                + "\"io.modelcontextprotocol/protocolVersion\":\"1900-01-01\"}}}"))
+                                .header("Content-Type", "application/json")
+                                .header("MCP-Protocol-Version", "1900-01-01")
+                                .header("Mcp-Method", "tools/list")
+                                .build(),
+                        HttpResponse.BodyHandlers.ofString());
+
+                assertEquals(400, response.statusCode(), response.body());
+                JsonNode error = JSON.readTree(response.body()).path("error");
+                assertEquals(-32022, error.path("code").asInt(), response.body());
+                assertEquals("1900-01-01", error.path("data").path("requested").asString());
+                assertEquals(ProtocolDispatcher.MCP_PROTOCOL_VERSION,
+                        error.path("data").path("supported").path(0).asString());
             } finally {
                 adapter.stop();
             }
