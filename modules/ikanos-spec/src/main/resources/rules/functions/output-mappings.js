@@ -2,8 +2,9 @@
  * Spectral custom function: output-mappings
  *
  * The load checks of the engine's OutputMappingValidator and JsonPathInputs (#1104) on the
- * output mappings a capability writes inline. An output bound with `schema:` is checked by the
- * `definitions` function instead. A mapping that does not compile is left to the engine, which
+ * output mappings a capability writes inline. Of an output bound with `schema:`, only the
+ * placeholders of its `mapping` and `mappings` are checked here: the `definitions` function checks
+ * its shape. A mapping that does not compile is left to the engine, which
  * reads it with Jayway.
  *
  * check: placement (errors)
@@ -154,7 +155,20 @@ function outputs(list, location, path, inputs, checkNames, report) {
  *     from each element, never through its mapping: an output and array items
  */
 function walkExposed(output, location, path, inputs, checkNames, readFromRoot, report) {
-  if (!output || typeof output !== "object" || output.schema !== undefined) {
+  if (!output || typeof output !== "object") {
+    return;
+  }
+  if (output.schema !== undefined) {
+    // Its shape is checked by the definitions function; its placeholders are checked here
+    placeholders(typeof output.mapping === "string" ? output.mapping : null, location,
+      path.concat("mapping"), inputs, checkNames, report);
+    if (output.mappings && typeof output.mappings === "object") {
+      for (const key of Object.keys(output.mappings)) {
+        const value = output.mappings[key];
+        placeholders(typeof value === "string" ? value : null, location,
+          path.concat("mappings", key), inputs, checkNames, report);
+      }
+    }
     return;
   }
   const mapping = typeof output.mapping === "string" ? output.mapping : null;
@@ -175,46 +189,7 @@ function walkExposed(output, location, path, inputs, checkNames, readFromRoot, r
       + " 'select: all' for the list of matches, or type object or a scalar type for one"
       + " element.", path.concat("select"));
   }
-  if (hasPlaceholders(mapping)) {
-    const scanned = scan(mapping);
-    const at = path.concat("mapping");
-    for (const name of scanned.quoted) {
-      report("inputs", location + ": {{" + name + "}} in mapping '" + mapping + "' is inside a"
-        + " quoted string or a regular expression, so it is literal text. To read the input,"
-        + " write it without quotes: the engine inserts it as a quoted literal.", at);
-    }
-    let misplaced = scanned.stray > 0;
-    if (scanned.stray > 0) {
-      report("placement", location + ": mapping '" + mapping + "' has a '{{' that opens no"
-        + " input placeholder. Write an input as {{name}}, inside a filter.", at);
-    }
-    for (const p of scanned.placeholders) {
-      if (!p.inFilter) {
-        misplaced = true;
-        report("placement", location + ": placeholder {{" + p.name + "}} in mapping '" + mapping
-          + "' is outside a filter. An input can only be compared in a filter, such as"
-          + " [?(@.number == {{" + p.name + "}})].", at);
-      } else if (p.inList) {
-        misplaced = true;
-        report("placement", location + ": placeholder {{" + p.name + "}} in mapping '" + mapping
-          + "' is inside a list. Pass the whole list as one input, such as [?(@.status in {{"
-          + p.name + "}})]: the engine writes each of its values as a literal.", at);
-      } else if (p.inProperty) {
-        misplaced = true;
-        report("placement", location + ": placeholder {{" + p.name + "}} in mapping '" + mapping
-          + "' is where a property name goes. An input can only be a value compared in a"
-          + " filter, such as [?(@.number == {{" + p.name + "}})].", at);
-      }
-    }
-    if (!misplaced && checkNames) {
-      for (const p of scanned.placeholders) {
-        if (!declared(p.name, inputs)) {
-          report("inputs", location + ": placeholder {{" + p.name + "}} in mapping '" + mapping
-            + "' names no declared input, so it reads null unless one is passed.", at);
-        }
-      }
-    }
-  }
+  placeholders(mapping, location, path.concat("mapping"), inputs, checkNames, report);
   if (output.items && typeof output.items === "object" && !Array.isArray(output.items)) {
     walkExposed(output.items, location, path.concat("items"), inputs, checkNames, true, report);
   }
@@ -225,6 +200,50 @@ function walkExposed(output, location, path, inputs, checkNames, readFromRoot, r
   for (const p of entries(output.properties)) {
     walkExposed(p.value, location, path.concat("properties", p.locator), inputs, checkNames,
       false, report);
+  }
+}
+
+/** The placeholder errors and warnings of one mapping, as JsonPathInputs and the validator. */
+function placeholders(mapping, location, at, inputs, checkNames, report) {
+  if (!hasPlaceholders(mapping)) {
+    return;
+  }
+  const scanned = scan(mapping);
+  for (const name of scanned.quoted) {
+    report("inputs", location + ": {{" + name + "}} in mapping '" + mapping + "' is inside a"
+      + " quoted string or a regular expression, so it is literal text. To read the input,"
+      + " write it without quotes: the engine inserts it as a quoted literal.", at);
+  }
+  let misplaced = scanned.stray > 0;
+  if (scanned.stray > 0) {
+    report("placement", location + ": mapping '" + mapping + "' has a '{{' that opens no"
+      + " input placeholder. Write an input as {{name}}, inside a filter.", at);
+  }
+  for (const p of scanned.placeholders) {
+    if (!p.inFilter) {
+      misplaced = true;
+      report("placement", location + ": placeholder {{" + p.name + "}} in mapping '" + mapping
+        + "' is outside a filter. An input can only be compared in a filter, such as"
+        + " [?(@.number == {{" + p.name + "}})].", at);
+    } else if (p.inList) {
+      misplaced = true;
+      report("placement", location + ": placeholder {{" + p.name + "}} in mapping '" + mapping
+        + "' is inside a list. Pass the whole list as one input, such as [?(@.status in {{"
+        + p.name + "}})]: the engine writes each of its values as a literal.", at);
+    } else if (p.inProperty) {
+      misplaced = true;
+      report("placement", location + ": placeholder {{" + p.name + "}} in mapping '" + mapping
+        + "' is where a property name goes. An input can only be a value compared in a"
+        + " filter, such as [?(@.number == {{" + p.name + "}})].", at);
+    }
+  }
+  if (!misplaced && checkNames) {
+    for (const p of scanned.placeholders) {
+      if (!declared(p.name, inputs)) {
+        report("inputs", location + ": placeholder {{" + p.name + "}} in mapping '" + mapping
+          + "' names no declared input, so it reads null unless one is passed.", at);
+      }
+    }
   }
 }
 
