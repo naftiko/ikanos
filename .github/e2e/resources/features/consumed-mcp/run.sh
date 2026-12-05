@@ -115,8 +115,57 @@ else
 fi
 
 # ── 4. An upstream task, polled by the consumer ───────────────────────────────
-run_mcp_test "upstream-task" "count-crew" "$PORT" '{"ship":"Aurora"}' "unused" \
-  '.report == "Crew of Aurora counted"'
+# count-crew is a task flow on the consumer: its run declares the tasks extension
+# upstream, whose flow expects more than the synchronous budget, so the call reaches the
+# upstream only as a task (-32021 without the extension). The caller polls the consumer.
+# mcp_task_request METHOD NAME PARAMS_JSON: one request to the consumer, from a client
+# that declares the tasks extension.
+mcp_task_request() {
+  local METHOD="$1" NAME="$2" PARAMS="$3"
+  local BODY
+  BODY=$(jq -cn --arg method "$METHOD" --arg version "$MCP_VERSION" --argjson params "$PARAMS" \
+    '{jsonrpc:"2.0", id:1, method:$method,
+      params: ($params + {_meta:{"io.modelcontextprotocol/protocolVersion":$version,
+        "io.modelcontextprotocol/clientCapabilities":
+          {extensions:{"io.modelcontextprotocol/tasks":{}}}}})}')
+  curl -s "http://localhost:$PORT" \
+    -H "Content-Type: application/json" \
+    -H "Accept: application/json, text/event-stream" \
+    -H "MCP-Protocol-Version: $MCP_VERSION" \
+    -H "Mcp-Method: $METHOD" \
+    -H "Mcp-Name: $NAME" \
+    -d "$BODY" || true
+}
+
+echo ""
+echo "  Test: upstream-task  (type: mcp, tool: count-crew, port: $PORT)"
+CREATED=$(mcp_task_request "tools/call" "count-crew" \
+  '{"name":"count-crew","arguments":{"ship":"Aurora"}}')
+TASK_ID=$(echo "$CREATED" | jq -r '.result.taskId // empty')
+if [ "$(echo "$CREATED" | jq -r '.result.resultType // empty')" != "task" ] \
+  || [ -z "$TASK_ID" ]; then
+  echo "  FAIL ✗ — expected a task handle, got: $CREATED"
+  FAILED=$((FAILED + 1))
+else
+  TASK=""
+  for _ in $(seq 1 60); do
+    TASK=$(mcp_task_request "tasks/get" "$TASK_ID" "$(jq -cn --arg id "$TASK_ID" '{taskId:$id}')")
+    case "$(echo "$TASK" | jq -r '.result.status // empty')" in
+      completed|failed|cancelled) break ;;
+    esac
+    sleep 0.5
+  done
+  if [ "$(echo "$TASK" | jq -r '.result.status // empty')" = "completed" ] \
+    && echo "$TASK" | jq -e '(.result.result.structuredContent.report
+         // (.result.result.content[0].text | fromjson? | .report))
+         == "Crew of Aurora counted"' > /dev/null; then
+    echo "  PASS ✓ — upstream-task (task $TASK_ID completed through the upstream's task)"
+    PASSED=$((PASSED + 1))
+  else
+    echo "  FAIL ✗ — expected the completed count, got: $TASK"
+    FAILED=$((FAILED + 1))
+  fi
+fi
 
 print_summary
 
