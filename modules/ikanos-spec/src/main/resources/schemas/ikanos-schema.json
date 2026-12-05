@@ -4491,7 +4491,7 @@
       ]
     },
     "OperationStepElicit": {
-      "description": "Asks the caller of the current invocation for input and continues with the answer as the step's output. Over MCP it becomes an `elicitation/create` input request. Under the `none` durability mode the flow is replayed from the start with the answers, so every step before it must be read-only. In `form` mode (the default) the caller answers `fields`; in `url` mode the caller is sent to a page to complete a step out of band, such as connecting an account or entering a payment method or an API key, which form mode must never ask for.",
+      "description": "Asks the caller of the current invocation for input and continues with the answer as the step's output. Over MCP it becomes an `elicitation/create` input request. Consecutive elicit steps whose `message`, `url` and `check` read none of each other are asked in one round, and the caller may answer them in part: only the unanswered ones are asked again. An accepted form answer that lacks a field, or holds one of another type or outside its `enum`, is asked again too. Under the `none` durability mode the flow is replayed from the start with the answers, so every step before it must be read-only. In `form` mode (the default) the caller answers `fields`; in `url` mode the caller is sent to a page to complete a step out of band, such as connecting an account or entering a payment method or an API key, which form mode must never ask for.",
       "allOf": [
         {
           "$ref": "#/$defs/OperationStepBase"
