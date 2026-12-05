@@ -89,6 +89,17 @@ class ResourceHandlerRefTest {
                             name:
                               type: string
                               value: "Numbered"
+                        by-code:
+                          description: "An order, by its kebab-case integer code."
+                          inputParameters:
+                            order-code:
+                              type: integer
+                              required: true
+                              description: "Order code"
+                          outputParameters:
+                            name:
+                              type: string
+                              value: "Coded"
                         by-filter:
                           description: "Orders matching a filter."
                           inputParameters:
@@ -294,6 +305,69 @@ class ResourceHandlerRefTest {
                 """));
 
         assertEquals("{\"name\":\"Numbered\"}", handler.read("orders://numbered/7").get(0).text);
+    }
+
+    @Test
+    void readShouldRefuseAValuePassedThroughWithThatIsNotOfTheInputType() throws Exception {
+        ResourceHandler handler = handlerOf(orderCapability(findFreePort(), """
+                coded:
+                  title: "Coded order"
+                  uri: "orders://coded/{order_code}"
+                  ref: "orders.by-code"
+                  with:
+                    order-code: "{{order_code}}"
+                """));
+
+        IllegalArgumentException e = assertThrows(IllegalArgumentException.class,
+                () -> handler.read("orders://coded/abc"));
+        assertTrue(e.getMessage().contains("must be an integer"), e.getMessage());
+    }
+
+    @Test
+    void flowInputsShouldReadAValuePassedThroughWithAsTheDeclaredIntegerOfTheInput()
+            throws Exception {
+        Capability capability = capabilityFromYaml(orderCapability(findFreePort(), """
+                coded:
+                  title: "Coded order"
+                  uri: "orders://coded/{order_code}"
+                  ref: "orders.by-code"
+                  with:
+                    order-code: "{{order_code}}"
+                """));
+
+        Map<String, Object> inputs = ResourceHandler.flowInputs(
+                capability.lookupFlow("orders.by-code"),
+                Map.of("order_code", "7", "order-code", "7"));
+
+        assertEquals(7, inputs.get("order-code"));
+    }
+
+    @Test
+    void loadShouldAcceptAVariablePassedOnByTheNamespaceAliasForm() throws Exception {
+        ResourceHandler handler = handlerOf(orderCapability(findFreePort(), """
+                coded:
+                  title: "Coded order"
+                  uri: "orders://coded/{order_code}"
+                  ref: "orders.by-code"
+                  with:
+                    order-code: "shop.order_code"
+                """));
+
+        assertEquals("{\"name\":\"Coded\"}", handler.read("orders://coded/7").get(0).text);
+    }
+
+    @Test
+    void loadShouldRefuseAVariablePassedThroughWithToAnObjectInput() {
+        IllegalArgumentException e = assertThrows(IllegalArgumentException.class,
+                () -> capabilityFromYaml(orderCapability(findFreePort(), """
+                        filtered:
+                          title: "Filtered orders"
+                          uri: "orders://filtered/{f}"
+                          ref: "orders.by-filter"
+                          with:
+                            filter: "{{f}}"
+                        """)));
+        assertTrue(e.getMessage().contains("through 'with' to input 'filter'"), e.getMessage());
     }
 
     @Test
