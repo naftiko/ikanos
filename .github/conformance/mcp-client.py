@@ -37,6 +37,7 @@ import sys
 import tempfile
 import time
 import urllib.error
+import urllib.parse
 import urllib.request
 
 try:
@@ -118,23 +119,24 @@ def plan(scenario, context):
     return {"test-tool": tool()}, "off", [("test-tool", {})]
 
 
-def authentication(scenario, context, env):
+def authentication(scenario, context, env, server_url=None):
     """The authentication an operator would declare with what the scenario gives, or None.
 
     Ikanos gets its own token with the client credentials grant, from a client it was registered
     as: it needs a client_id and a secret or a private key. Without them (a scenario that gives
     only an identity assertion, say) it declares nothing, and the call goes without a token.
 
-    The token endpoint: authorization server discovery only follows https:// URLs, and the
-    suite's servers are on http://localhost. An authorization server on the loopback interface is
-    declared with tokenEndpoint, as an operator who holds pre-registered credentials does, from
-    the server's documentation: here, the issuer the scenario names, with the suite's /token
-    route. So auth/pre-registration runs with the client credentials grant against that declared
-    token endpoint, not with an authorization code grant: the scenario only checks that the
-    token request carries the pre-registered credentials. Nothing is discovered, so the issuer
-    binding the scenario describes is the operator's own. A scenario that names no issuer
-    (auth/client-credentials-basic and -jwt) gives no token endpoint to declare: the capability
-    then fails to load, because an MCP adapter that discovers its token endpoint needs an issuer.
+    The token endpoint is discovered (#1337): the adapter reads the server's Protected Resource
+    Metadata and the authorization server's metadata, and binds its credentials to the issuer it
+    declares. Discovery only follows https:// URLs, and the suite's servers are on
+    http://localhost, so the adapter opts into allowLoopbackHttpDiscovery, which the engine takes
+    only for an endpoint on the loopback interface. The issuer is the one the scenario names
+    (auth/pre-registration). A scenario that names none (auth/client-credentials-basic and -jwt)
+    leaves it to the operator, who pins the authorization server its credentials were issued by:
+    here, the one the server's metadata lists when the capability is written (pinned_issuer()).
+    The engine then checks that binding itself, as for a named issuer. auth/pre-registration so
+    runs with the client credentials grant, not with an authorization code grant: the scenario
+    only checks that the token request carries the pre-registered credentials.
 
     Secrets go through binds, from environment variables, as the schema requires.
     """
@@ -142,11 +144,12 @@ def authentication(scenario, context, env):
                                             or context.get("private_key_pem")):
         return None
     auth = {"type": "oauth2", "grant": "clientCredentials", "clientId": context["client_id"]}
-    if context.get("issuer"):
-        issuer = context["issuer"].rstrip("/")
-        auth["tokenEndpoint"] = issuer + "/token"
+    issuer = context.get("issuer") or pinned_issuer(server_url)
+    if issuer:
+        auth["issuer"] = issuer
+        auth["allowLoopbackHttpDiscovery"] = True
         if context.get("private_key_pem"):
-            auth["assertionAudience"] = context["issuer"]
+            auth["assertionAudience"] = issuer
     if context.get("client_secret"):
         env["CONFORMANCE_CLIENT_SECRET"] = context["client_secret"]
         auth["clientSecret"] = "{{CLIENT_SECRET}}"
@@ -155,6 +158,26 @@ def authentication(scenario, context, env):
         auth["privateKey"] = "{{PRIVATE_KEY}}"
         auth["signingAlgorithm"] = context.get("signing_algorithm", "ES256")
     return auth
+
+
+def pinned_issuer(server_url):
+    """The authorization server the server's Protected Resource Metadata lists, or None.
+
+    What an operator looks up once, from the server's metadata or documentation, to name the
+    issuer its credentials belong to. Read at the path-aware well-known URI (RFC 9728 section 3.1).
+    """
+    if not server_url:
+        return None
+    parts = urllib.parse.urlsplit(server_url)
+    url = (f"{parts.scheme}://{parts.netloc}/.well-known/oauth-protected-resource"
+           f"{parts.path.rstrip('/')}")
+    try:
+        with urllib.request.urlopen(url, timeout=10) as response:
+            servers = json.loads(response.read().decode()).get("authorization_servers") or []
+    except (OSError, ValueError, AttributeError) as error:
+        log(f"no protected resource metadata at {url}: {error}")
+        return None
+    return servers[0] if servers and isinstance(servers[0], str) else None
 
 
 def json_type(value):
@@ -424,7 +447,7 @@ def main():
     context = json.loads(os.environ.get("MCP_CONFORMANCE_CONTEXT") or "{}")
     tools, discovery, calls = plan(scenario, context)
     env = {}
-    auth = authentication(scenario, context, env)
+    auth = authentication(scenario, context, env, server_url)
 
     work = os.environ.get("IKANOS_CLIENT_WORK") or tempfile.mkdtemp(prefix="ikanos-mcp-client-")
     os.makedirs(work, exist_ok=True)

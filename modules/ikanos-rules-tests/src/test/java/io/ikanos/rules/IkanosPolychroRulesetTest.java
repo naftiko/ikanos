@@ -1643,6 +1643,20 @@ public class IkanosPolychroRulesetTest {
             "ikanos-consumed-oauth2-authorization-server"), result.output());
     }
 
+    @Test
+    public void consumedOAuth2LoopbackDiscoveryRuleShouldFireOnEachMisuse() {
+        assertEquals(5, countFindings("rules/polychro-consumed-oauth2-loopback-violations.yaml",
+            "ikanos-consumed-oauth2-loopback-discovery"));
+    }
+
+    @Test
+    public void consumedOAuth2LoopbackDiscoveryRuleShouldNotFireOnALoopbackHarness() {
+        LintResult result = lintFixtureAtSeverity("rules/polychro-consumed-oauth2-compliant.yaml",
+            "info");
+        assertFalse(result.output().contains("ikanos-consumed-oauth2-loopback-discovery"),
+            result.output());
+    }
+
     // ────────────────────────────────────────────────────────────────
     // Cache hint rules (#1022)
     // ────────────────────────────────────────────────────────────────

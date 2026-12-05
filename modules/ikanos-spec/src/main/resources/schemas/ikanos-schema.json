@@ -5719,12 +5719,17 @@
         "tokenEndpoint": {
           "type": "string",
           "pattern": "^(https?://.+|\\{\\{[A-Za-z0-9_.-]+\\}\\})$",
-          "description": "Token endpoint of the authorization server. HTTPS, or HTTP on a loopback address for tests. Placeholders are resolved from `binds`, never from call parameters. Required on every consumed type but `ConsumesMcp`. Optional on `ConsumesMcp`: when left out, the token endpoint is found through the MCP server's Protected Resource Metadata (RFC 9728) and the authorization server's metadata, which must be served over HTTPS, and `issuer` is required. Declare `tokenEndpoint` for an authorization server on a loopback address (a gateway or a sidecar): it is not discovered."
+          "description": "Token endpoint of the authorization server. HTTPS, or HTTP on a loopback address for tests. Placeholders are resolved from `binds`, never from call parameters. Required on every consumed type but `ConsumesMcp`. Optional on `ConsumesMcp`: when left out, the token endpoint is found through the MCP server's Protected Resource Metadata (RFC 9728) and the authorization server's metadata, which must be served over HTTPS, and `issuer` is required. Declare `tokenEndpoint` for an authorization server on a loopback address (a gateway or a sidecar): it is not discovered. A test harness whose MCP server and authorization server both run on the loopback interface over plain HTTP can discover it with `allowLoopbackHttpDiscovery`."
         },
         "issuer": {
           "type": "string",
-          "pattern": "^(https://.+|\\{\\{[A-Za-z0-9_.-]+\\}\\})$",
-          "description": "`ConsumesMcp` only: issuer of the authorization server the credentials of this adapter were issued by (RFC 8414). Required when `tokenEndpoint` is left out. Discovery takes this entry of the MCP server's `authorization_servers` and fails when the server does not list it or when the authorization server's own metadata names another `issuer`, so a restart, a reload or a changed Protected Resource Metadata never sends the same credentials to another authorization server. May be a `binds` reference."
+          "pattern": "^(https://.+|http://(localhost|127\\.[0-9]{1,3}\\.[0-9]{1,3}\\.[0-9]{1,3}|\\[::1\\])(:[0-9]+)?(/.*)?|\\{\\{[A-Za-z0-9_.-]+\\}\\})$",
+          "description": "`ConsumesMcp` only: issuer of the authorization server the credentials of this adapter were issued by (RFC 8414). Required when `tokenEndpoint` is left out. Discovery takes this entry of the MCP server's `authorization_servers` and fails when the server does not list it or when the authorization server's own metadata names another `issuer`, so a restart, a reload or a changed Protected Resource Metadata never sends the same credentials to another authorization server. HTTPS; `http://` on a loopback address only with `allowLoopbackHttpDiscovery`. May be a `binds` reference."
+        },
+        "allowLoopbackHttpDiscovery": {
+          "type": "boolean",
+          "default": false,
+          "description": "`ConsumesMcp` only, for local test harnesses: lets authorization server discovery follow `http://` URLs (the Protected Resource Metadata, the authorization server metadata, the token endpoint and the `issuer`) whose host is on the loopback interface (`localhost`, `127.0.0.0/8`, `[::1]`). Refused unless the adapter's `endpoint` is itself on the loopback interface and `tokenEndpoint` is left out (otherwise nothing is discovered). An `http://` URL to any other host is refused all the same, and `https://` URLs are followed as without the flag. Off by default: discovery follows `https://` only, so that an upstream cannot point the token request at a listener on the loopback interface."
         },
         "clientId": {
           "type": "string",

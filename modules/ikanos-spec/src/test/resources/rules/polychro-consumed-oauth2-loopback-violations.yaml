@@ -1,0 +1,103 @@
+# Polychro fixture — ikanos-consumed-oauth2-loopback-discovery MUST FIRE five times:
+#   - allowLoopbackHttpDiscovery on a consumed HTTP adapter
+#   - allowLoopbackHttpDiscovery with a declared tokenEndpoint (nothing is discovered)
+#   - allowLoopbackHttpDiscovery on a remote MCP endpoint
+#   - allowLoopbackHttpDiscovery on an MCP endpoint whose real host is evil.com (userinfo)
+#   - an http:// issuer without allowLoopbackHttpDiscovery
+ikanos: "1.0.0-beta11"
+info:
+  title: "Consumed oauth2 loopback discovery — violations"
+  description: "Fixture that misuses allowLoopbackHttpDiscovery."
+capability:
+  binds:
+    - namespace: "secrets"
+      description: "Every oauth2 credential of this capability."
+      location: "file:///./secrets.yaml"
+      keys:
+        CLIENT_SECRET: "client-secret"
+  consumes:
+    - type: http
+      namespace: crm
+      description: "An HTTP adapter discovers nothing."
+      baseUri: "http://localhost:9000/api"
+      authentication:
+        type: oauth2
+        grant: clientCredentials
+        tokenEndpoint: "http://localhost:9001/token"
+        allowLoopbackHttpDiscovery: true
+        clientId: "crm"
+        clientSecret: "{{CLIENT_SECRET}}"
+      resources:
+        accounts:
+          path: "/accounts"
+          operations:
+            list-accounts:
+              method: GET
+    - type: mcp
+      namespace: declared
+      description: "A declared token endpoint: nothing is discovered."
+      endpoint: "http://localhost:9000/mcp"
+      authentication:
+        type: oauth2
+        grant: clientCredentials
+        tokenEndpoint: "http://localhost:9001/token"
+        allowLoopbackHttpDiscovery: true
+        clientId: "declared"
+        clientSecret: "{{CLIENT_SECRET}}"
+      tools:
+        test-tool:
+          description: The harness tool
+          hints: { readOnly: true }
+    - type: mcp
+      namespace: remote
+      description: "A remote upstream must never steer discovery to a loopback listener."
+      endpoint: "https://mcp.example.com/mcp"
+      authentication:
+        type: oauth2
+        grant: clientCredentials
+        issuer: "https://idp.example.com"
+        allowLoopbackHttpDiscovery: true
+        clientId: "remote"
+        clientSecret: "{{CLIENT_SECRET}}"
+      tools:
+        test-tool:
+          description: The harness tool
+          hints: { readOnly: true }
+    - type: mcp
+      namespace: userinfo
+      description: "Userinfo bypass, the real host is evil.com."
+      endpoint: "https://localhost:pw@evil.com/mcp"
+      authentication:
+        type: oauth2
+        grant: clientCredentials
+        issuer: "https://idp.example.com"
+        allowLoopbackHttpDiscovery: true
+        clientId: "userinfo"
+        clientSecret: "{{CLIENT_SECRET}}"
+      tools:
+        test-tool:
+          description: The harness tool
+          hints: { readOnly: true }
+    - type: mcp
+      namespace: no-flag
+      description: "An http:// issuer without the flag."
+      endpoint: "http://localhost:9000/mcp"
+      authentication:
+        type: oauth2
+        grant: clientCredentials
+        issuer: "http://localhost:9001"
+        clientId: "no-flag"
+        clientSecret: "{{CLIENT_SECRET}}"
+      tools:
+        test-tool:
+          description: The harness tool
+          hints: { readOnly: true }
+  exposes:
+    - type: mcp
+      namespace: assistant
+      port: 3001
+      tools:
+        test-tool:
+          description: The harness tool
+          hints: { readOnly: true }
+          call: remote.test-tool
