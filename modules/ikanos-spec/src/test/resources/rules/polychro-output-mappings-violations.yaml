@@ -26,7 +26,21 @@ capability:
     namespace: billing
     address: localhost
     port: 3000
+    definitions:
+      schemas:
+        record:
+          type: object
     tools:
+      schema-outside-filter:
+        description: A placeholder outside a filter beside schema
+        call: lago.list-invoices
+        inputParameters:
+          key:
+            type: string
+            description: Key
+        outputParameters:
+        - schema: record
+          mapping: $.records.{{key}}
       outside-filter:
         description: A placeholder outside a filter
         call: lago.list-invoices
