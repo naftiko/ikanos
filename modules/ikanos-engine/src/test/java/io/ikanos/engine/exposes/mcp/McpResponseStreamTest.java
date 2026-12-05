@@ -28,15 +28,14 @@ import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 import org.junit.jupiter.api.Test;
 import org.restlet.representation.Representation;
-import io.ikanos.engine.execution.Progress;
 import io.ikanos.engine.exposes.mcp.model.DispatchResult;
 import io.ikanos.spec.util.IkanosMappers;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
 import tools.jackson.databind.node.ObjectNode;
 
-/** How {@link McpProgressStream} ends a call over SSE (#1213). */
-class McpProgressStreamTest {
+/** How {@link McpResponseStream} ends a request over SSE (#1213, #73). */
+class McpResponseStreamTest {
 
     private static final ObjectMapper JSON = IkanosMappers.json();
     private static final JsonNode TOKEN = JSON.getNodeFactory().stringNode("progress-1");
@@ -46,15 +45,15 @@ class McpProgressStreamTest {
     void callThatThrowsAfterItsFirstNotificationShouldEndTheStreamWithAnInternalError()
             throws Exception {
         AtomicInteger released = new AtomicInteger();
-        McpProgressStream[] holder = new McpProgressStream[1];
+        McpResponseStream[] holder = new McpResponseStream[1];
         CountDownLatch started = new CountDownLatch(1);
-        holder[0] = McpProgressStream.start(JSON, TOKEN, ID, () -> {
+        holder[0] = McpResponseStream.start(JSON, ID, sink -> {
             try {
                 started.await(5, TimeUnit.SECONDS);
             } catch (InterruptedException e) {
                 Thread.currentThread().interrupt();
             }
-            holder[0].progress(0, 2, null);
+            sink.accept(McpProgress.notification(JSON, TOKEN, 0, 2, null));
             throw new IllegalStateException("the engine broke after the first step started");
         }, released::incrementAndGet);
         started.countDown();
@@ -77,8 +76,8 @@ class McpProgressStreamTest {
     void callThatEndsWithoutProgressShouldBeAnsweredAsBefore() throws Exception {
         AtomicInteger released = new AtomicInteger();
         ObjectNode body = JSON.createObjectNode().put("jsonrpc", "2.0").put("id", 7);
-        McpProgressStream stream = McpProgressStream.start(JSON, TOKEN, ID,
-                () -> new DispatchResult(body), released::incrementAndGet);
+        McpResponseStream stream = McpResponseStream.start(JSON, ID,
+                sink -> new DispatchResult(body), released::incrementAndGet);
 
         DispatchResult result = stream.awaitFirst();
 
@@ -89,7 +88,7 @@ class McpProgressStreamTest {
     @Test
     void callThatThrowsBeforeAnyProgressShouldRethrowItsException() throws Exception {
         AtomicInteger released = new AtomicInteger();
-        McpProgressStream stream = McpProgressStream.start(JSON, TOKEN, ID, () -> {
+        McpResponseStream stream = McpResponseStream.start(JSON, ID, sink -> {
             throw new IllegalArgumentException("refused");
         }, released::incrementAndGet);
 

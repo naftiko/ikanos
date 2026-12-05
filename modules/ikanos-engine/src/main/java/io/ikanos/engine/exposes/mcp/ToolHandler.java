@@ -58,6 +58,7 @@ import tools.jackson.core.JacksonException;
 import io.ikanos.spec.util.IkanosMappers;
 import io.ikanos.engine.execution.ExecutionLog;
 import io.ikanos.engine.execution.InputRequiredException;
+import io.ikanos.engine.execution.InteractionPendingException;
 
 /**
  * Handles MCP tool calls by delegating to consumed HTTP operations.
@@ -342,7 +343,8 @@ public class ToolHandler {
         } catch (Exception e) {
             status = "ERROR";
             // A question for the client is no failure: its step already said it waits for input
-            if (logged && !(e instanceof InputRequiredException)) {
+            if (logged && !(e instanceof InputRequiredException)
+                    && !(e instanceof InteractionPendingException)) {
                 ExecutionLog.log(ExecutionLog.Level.ERROR, ExecutionLog.CALL_LOGGER,
                         "Tool '" + toolName + "' failed after "
                                 + ExecutionLog.millisSince(startNanos) + " ms: "
