@@ -1,10 +1,11 @@
 ikanos: "1.0.0-beta11"
 
 # A consumed MCP adapter on Restlet's MCP client, against a second Ikanos as the
-# upstream (upstream.yml, started by run.sh). The durable mode journals every call, so
-# the client declares the tasks extension and serves an upstream task.
+# upstream (upstream.yml, started by run.sh). Only a journaled run, a task or an entry
+# that may ask, declares the tasks extension upstream: count-crew is a task flow here,
+# so its call reaches the upstream's task, which refuses a call without the extension.
 info:
-  display: "Harbor consumer"
+  title: "Harbor consumer"
   description: "Consumes the harbor upstream over MCP, for the consumed-mcp e2e feature."
 capability:
   consumes:
@@ -34,7 +35,7 @@ capability:
         outputParameters:
           report: { type: string, value: "$.report" }
   aggregates:
-  - display: "Operations"
+  - title: "Operations"
     namespace: ops
     flows:
       confirm-up:
@@ -49,6 +50,28 @@ capability:
         outputParameters:
           confirmed:
             type: boolean
+      count-crew:
+        description: "Count the crew of a ship through the upstream's task, as a task."
+        semantics:
+          interaction:
+            mode: task
+        inputParameters:
+          ship:
+            type: string
+            description: "Ship whose crew is counted."
+            required: true
+        steps:
+          count:
+            type: call
+            call: harbor.count-crew
+            with:
+              ship: "{{ship}}"
+        mappings:
+        - target: report
+          value: $.count.report
+        outputParameters:
+          report:
+            type: string
   exposes:
   - type: mcp
     address: "0.0.0.0"
@@ -68,13 +91,9 @@ capability:
         description: "Confirm a departure through the upstream, which asks the caller."
         ref: ops.confirm-up
       count-crew:
-        description: "Count the crew of a ship, through the upstream's task."
+        description: "Count the crew of a ship, as a task, through the upstream's task."
         hints: { readOnly: true }
-        call: harbor.count-crew
-        inputParameters:
-          ship: { type: string, required: true, description: "Ship whose crew is counted." }
-        with:
-          ship: "{{ship}}"
+        ref: ops.count-crew
   - type: control
     address: "localhost"
     port: 9101

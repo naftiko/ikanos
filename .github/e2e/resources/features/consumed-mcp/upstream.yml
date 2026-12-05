@@ -4,11 +4,11 @@ ikanos: "1.0.0-beta11"
 # starts before the consumer (capability.yml). It answers a plain call, asks a question
 # (an elicit step) and runs a tool as a task, the three paths of a consumed MCP adapter.
 info:
-  display: "Harbor upstream"
+  title: "Harbor upstream"
   description: "Upstream MCP server of the consumed-mcp e2e feature."
 capability:
   aggregates:
-  - display: "Harbor"
+  - title: "Harbor"
     namespace: harbor
     flows:
       greet:
@@ -42,6 +42,9 @@ capability:
         semantics:
           interaction:
             mode: task
+            # Above the 30 s synchronous budget: a call without the tasks extension gets
+            # -32021, so the consumer's call passes only through the upstream task
+            expectedDurationMs: 60000
         inputParameters:
           ship:
             type: string
