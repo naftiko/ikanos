@@ -1,0 +1,91 @@
+ikanos: 1.0.0-beta11
+info:
+  title: MCP Tool Content Asking Resource Capability
+  description: A tool whose content embeds, by a literal URI, a resource that asks for input (issue 1214)
+  tags:
+  - Test
+  - MCP
+  created: '2026-12-05'
+  modified: '2026-12-05'
+capability:
+  exposes:
+  - type: mcp
+    address: localhost
+    port: 9134
+    namespace: tool-content
+    description: Test MCP server whose tools return mixed content.
+    tools:
+      ship-report:
+        description: A text summary, a chart from the output and an embedded guideline file.
+        inputParameters:
+          ship-id:
+            type: string
+            description: The ship to report on
+            required: true
+        outputParameters:
+          summary:
+            type: string
+            value: Report for {{ship-id}}
+          chart:
+            type: string
+            value: iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==
+        content:
+        - text: '{{summary}}'
+        - image:
+            mimeType: image/png
+            data: '{{chart}}'
+        - resource: docs://guidelines/guidelines.md
+      chime:
+        description: A text block and a short sound.
+        outputParameters:
+          label:
+            type: string
+            value: Chime
+        content:
+        - text: '{{label}}'
+        - audio:
+            mimeType: audio/wav
+            data: UklGRiQAAABXQVZFZm10IBAAAAABAAEAQB8AAEAfAAABAAgAZGF0YQAAAAA=
+      embed:
+        description: Embeds the resource the caller names, after a text block.
+        inputParameters:
+          resourceUri:
+            type: string
+            description: URI of the resource to embed
+            required: true
+        outputParameters:
+          note:
+            type: string
+            value: Embedded resource
+        content:
+        - text: '{{note}}'
+        - resource: docs://confirm
+      plain:
+        description: A tool without declared content keeps its default result.
+        outputParameters:
+          note:
+            type: string
+            value: Plain result
+    resources:
+      guidelines:
+        title: Guidelines
+        description: Architecture guidelines and diagrams, served from files.
+        uri: docs://guidelines
+        location: file:///./src/test/resources/mcp/prompt-content
+      confirm:
+        title: Confirmation
+        description: Asks the caller for a confirmation, which a tool result cannot do.
+        uri: docs://confirm
+        steps:
+          confirm:
+            type: elicit
+            message: Please confirm
+            fields:
+              ok:
+                type: boolean
+        mappings:
+        - target: confirmed
+          value: $.confirm.ok
+        outputParameters:
+          confirmed:
+            type: boolean

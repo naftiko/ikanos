@@ -1,0 +1,53 @@
+# Polychro fixture — mixed-content MCP tool results (issue #1214) MUST FAIL linting: two
+# embedded URIs the adapter does not serve (no resource at the URI, a literal prefix no resource
+# starts with), an image whose data is not base64 and audio whose data is unpadded.
+ikanos: "1.0.0-beta11"
+info:
+  title: "MCP tool content — violations"
+  description: "Fixture with MCP tool content embedding undeclared resources and bad media."
+capability:
+  consumes:
+    - type: http
+      namespace: docs
+      description: "Documentation API."
+      baseUri: https://docs.example.test
+      resources:
+        page:
+          path: /pages/{{id}}
+          operations:
+            get-page:
+              method: GET
+  exposes:
+    - type: mcp
+      namespace: architecture
+      port: 3001
+      resources:
+        page:
+          title: "Page"
+          description: "A documentation page, read from the API."
+          uri: "docs://pages/{id}"
+          mimeType: "text/markdown"
+          call: docs.get-page
+          with:
+            id: "{{id}}"
+      tools:
+        report:
+          description: Build an architecture report.
+          inputParameters:
+            page:
+              type: string
+              description: "Page to embed"
+          outputParameters:
+            summary:
+              type: string
+              value: "Architecture report"
+          content:
+            - resource: "docs://guidelines/architecture.md"
+            - resource: "docs://pages/naming"
+            - image:
+                mimeType: image/png
+                data: "not base64!"
+            - resource: "elsewhere://{{page}}"
+            - audio:
+                mimeType: audio/wav
+                data: "UklGRg"
