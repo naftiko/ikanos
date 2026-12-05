@@ -1,0 +1,75 @@
+ikanos: "1.0.0-beta11"
+
+# Progress notifications on tools/call (#1213): a client that passes a
+# progressToken gets notifications/progress on an SSE response, one when the
+# steps start and one per finished step, then the result. A client without a
+# token gets the plain JSON answer.
+capability:
+  binds:
+  - namespace: "registry-env"
+    description: "Maritime Registry API credentials and config."
+    location: "file:///app/shared/secrets.yaml"
+    keys:
+      REGISTRY_TOKEN: "registry-bearer-token"
+      REGISTRY_VERSION: "registry-api-version"
+  - namespace: "bearer-env"
+    description: "Static bearer token for the MCP surface."
+    location: "file:///app/shared/secrets.yaml"
+    keys:
+      MCP_BEARER_TOKEN: "mcp-server-token"
+  consumes:
+  - namespace: registry
+    type: http
+    description: "Maritime Registry API (Microcks mock)."
+    baseUri: "http://localhost:8080/rest/naftiko-shipyard-maritime-registry-api/1.0.0-alpha2"
+    authentication:
+      type: bearer
+      token: "{{REGISTRY_TOKEN}}"
+    inputParameters:
+      Registry-Version:
+        in: header
+        value: "{{REGISTRY_VERSION}}"
+    resources:
+      ship:
+        path: "/ships/{{imo_number}}"
+        description: "One ship of the registry."
+        operations:
+          get-ship:
+            method: GET
+            description: "Reads a ship."
+            inputParameters:
+              imo_number:
+                in: path
+  exposes:
+  - type: mcp
+    address: "0.0.0.0"
+    port: 3001
+    namespace: fleet-tools
+    authentication:
+      type: bearer
+      token: "{{MCP_BEARER_TOKEN}}"
+    description: "Fleet tools that report their progress"
+    tools:
+      compare-ships:
+        description: "Reads two ships of the registry, one step each"
+        steps:
+          first-ship:
+            type: call
+            call: registry.get-ship
+            with:
+              imo_number: "IMO-9321483"
+          second-ship:
+            type: call
+            call: registry.get-ship
+            with:
+              imo_number: "IMO-9456781"
+        mappings:
+        - target: first
+          value: "$.first-ship.vessel_name"
+        - target: second
+          value: "$.second-ship.vessel_name"
+        outputParameters:
+          first:
+            type: string
+          second:
+            type: string

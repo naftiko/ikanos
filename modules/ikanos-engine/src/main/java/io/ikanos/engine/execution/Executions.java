@@ -78,7 +78,10 @@ public final class Executions {
             return run;
         }
         DurableScope scope = DurableScope.current();
-        StepInterpreter interpreter = new StepInterpreter(tree, run, nodeRunner);
+        // The caller asked for progress: report this run's steps, and none of the runs they start
+        StepProgress progress = StepProgress.start(Progress.take(), tree);
+        NodeRunner runner = progress != null ? progress.reporting(nodeRunner) : nodeRunner;
+        StepInterpreter interpreter = new StepInterpreter(tree, run, runner);
         // Carried into each action, which may run on a thread of its own: the flows a step calls
         // see the answers addressed under that step's path.
         ExecutionInputs.Snapshot inputs = ExecutionInputs.capture();
@@ -88,7 +91,7 @@ public final class Executions {
                 result = DIRECT.run(
                         new ExecutionRequest(nextId(), null, ExecutionInputs.current(), null),
                         interpreter, request -> ExecutionInputs.within(inputs, request.path(),
-                                () -> runNode(request.action(), run, nodeRunner)));
+                                () -> runNode(request.action(), run, runner)));
             } else {
                 // A task: each step is journaled, and one recorded by an earlier run is restored.
                 ExecutionId id = scope.nextExecutionId();
@@ -102,7 +105,7 @@ public final class Executions {
                                     scope.child(request.executionId(), request.path()),
                                     () -> ExecutionInputs.within(inputs, request.path(),
                                             () -> runJournaledNode(request.action(), run,
-                                                    nodeRunner)));
+                                                    runner)));
                         });
                 if (result instanceof ExecutionResult.Completed) {
                     // Recorded before this run started: walk the tree once against the journal,
@@ -122,6 +125,9 @@ public final class Executions {
             throw new InputRequiredException(asked.question.questions(), carry);
         }
         if (result instanceof ExecutionResult.Completed) {
+            if (progress != null) {
+                progress.complete();
+            }
             return run;
         }
         if (result instanceof ExecutionResult.Suspended suspended) {

@@ -22,6 +22,7 @@ import java.io.PrintStream;
 import java.nio.charset.StandardCharsets;
 import java.util.logging.Level;
 
+import io.ikanos.engine.execution.Progress;
 import io.ikanos.engine.exposes.mcp.model.DispatchResult;
 import org.restlet.Context;
 import tools.jackson.core.JacksonException;
@@ -85,7 +86,19 @@ public class StdioJsonRpcHandler implements Runnable {
                     // Extract W3C trace context from params._meta (stdio has no HTTP headers,
                     // so _meta is the only carrier — see McpMetaTraceContextBridge), create the
                     // SERVER span, and populate MDC identically to the Streamable HTTP transport.
-                    DispatchResult dispatchResult = dispatcher.dispatchWithTracing(request, null);
+                    // A tools/call with a progressToken gets its progress as notifications,
+                    // each on its own line before the response (#1213)
+                    JsonNode token = McpProgress.tokenOf(request);
+                    DispatchResult dispatchResult = token == null
+                            ? dispatcher.dispatchWithTracing(request, null)
+                            : Progress.reportingTo((progress, total, message) -> {
+                                synchronized (output) {
+                                    output.println(dispatcher.getMapper().writeValueAsString(
+                                            McpProgress.notification(dispatcher.getMapper(),
+                                                    token, progress, total, message)));
+                                    output.flush();
+                                }
+                            }, () -> dispatcher.dispatchWithTracing(request, null));
                     ObjectNode response = dispatchResult.responseBody();
 
                     // Notifications return null — no response to write
