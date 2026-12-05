@@ -657,6 +657,63 @@ class McpAnonymousAccessIntegrationTest {
         }
     }
 
+    @Test
+    void authenticatedCardShouldGetTheChallengeWithoutTokenWhenAuthenticationIsNotRequired()
+            throws Exception {
+        // card.authenticated: true still means a credential, even when the adapter lets
+        // anonymous requests through to its discovery methods and anonymous tools
+        int port = findFreePort();
+        String yaml = """
+                ikanos: "%s"
+                info:
+                  title: "Card shop"
+                  description: "An authenticated card next to guest tools"
+                  version: "1.0.0"
+                  publisher: "io.example"
+                capability:
+                  exposes:
+                    - type: "mcp"
+                      address: "127.0.0.1"
+                      port: %d
+                      namespace: "card-shop"
+                      description: "A shop whose card needs a token"
+                      authentication:
+                        type: "oauth2"
+                        authorizationServerUri: "http://127.0.0.1:%d"
+                        resource: "http://127.0.0.1:%d/mcp"
+                        required: false
+                      card:
+                        authenticated: true
+                      tools:
+                        - name: "public-tool"
+                          description: "Anyone may call it"
+                          authorization:
+                            access: "anonymous"
+                          outputParameters:
+                            - type: "string"
+                              value: "ok"
+                  consumes: []
+                """.formatted(IKANOS, port, mockAsPort, port);
+        McpServerAdapter adapter = startAdapter(yaml);
+        try (HttpClient client = HttpClient.newHttpClient()) {
+            URI card = URI.create("http://127.0.0.1:" + port + "/server-card");
+
+            HttpResponse<String> anonymous = client.send(HttpRequest.newBuilder(card).build(),
+                    HttpResponse.BodyHandlers.ofString());
+            assertEquals(401, anonymous.statusCode(), anonymous.body());
+            assertTrue(anonymous.headers().firstValue("WWW-Authenticate").orElse("")
+                    .contains("resource_metadata="));
+
+            HttpResponse<String> signedIn = client.send(HttpRequest.newBuilder(card)
+                    .header("Authorization", "Bearer "
+                            + token(adapter, new JWTClaimsSet.Builder().subject("bob")))
+                    .build(), HttpResponse.BodyHandlers.ofString());
+            assertEquals(200, signedIn.statusCode(), signedIn.body());
+        } finally {
+            adapter.stop();
+        }
+    }
+
     // ─── Fixtures ───────────────────────────────────────────────────────────────
 
     /**
