@@ -55,7 +55,7 @@ class RestletMcpServerStdioIntegrationTest {
     private static final String TASKS_CAPABILITY = """
             ikanos: "%s"
             info:
-              display: "Departure clearance"
+              title: "Departure clearance"
               description: "Tasks over stdio"
             capability:
               aggregates:

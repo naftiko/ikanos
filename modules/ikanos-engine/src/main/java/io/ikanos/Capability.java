@@ -435,20 +435,27 @@ public class Capability {
     }
 
     /**
-     * Completed when the stdio transport of an MCP adapter has ended, its input closed: the
-     * process should then exit (MCP 2026-07-28, stdio). Never completed without a stdio adapter.
+     * Completed when the capability is done with stdio: every adapter it exposes is a stdio MCP
+     * adapter, and the input of each has ended. The process should then exit (MCP 2026-07-28,
+     * stdio). Never completed when the capability exposes anything else (REST, control, an HTTP
+     * MCP adapter): the end of stdin, which a process started without one (a Kubernetes pod,
+     * {@code docker run} without {@code -i}) reads at once, then ends only that stdio transport,
+     * and the other adapters keep serving.
      *
-     * @return the end of the first stdio transport to end
+     * @return the end of the last stdio transport to end, of a stdio-only capability
      */
     public java.util.concurrent.CompletableFuture<Void> stdioEnded() {
-        java.util.concurrent.CompletableFuture<?>[] ends = getServerAdapters().stream()
-                .filter(adapter -> adapter instanceof io.ikanos.engine.exposes.mcp.McpServerAdapter
-                        mcp && mcp.getMcpServerSpec().isStdio())
+        List<ServerAdapter> adapters = getServerAdapters();
+        boolean onlyStdio = !adapters.isEmpty() && adapters.stream().allMatch(adapter ->
+                adapter instanceof io.ikanos.engine.exposes.mcp.McpServerAdapter mcp
+                        && mcp.getMcpServerSpec().isStdio());
+        if (!onlyStdio) {
+            return new java.util.concurrent.CompletableFuture<>();
+        }
+        return java.util.concurrent.CompletableFuture.allOf(adapters.stream()
                 .map(adapter -> ((io.ikanos.engine.exposes.mcp.McpServerAdapter) adapter)
                         .stdioEnded())
-                .toArray(java.util.concurrent.CompletableFuture[]::new);
-        return ends.length == 0 ? new java.util.concurrent.CompletableFuture<>()
-                : java.util.concurrent.CompletableFuture.anyOf(ends).thenApply(end -> null);
+                .toArray(java.util.concurrent.CompletableFuture[]::new));
     }
 
     public List<ServerAdapter> getServerAdapters() {
