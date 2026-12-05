@@ -20,11 +20,14 @@ import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.io.File;
+import java.nio.file.Files;
+import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.List;
 
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
 
@@ -35,6 +38,7 @@ import io.ikanos.Capability;
 import io.ikanos.engine.exposes.mcp.model.JsonRpcError;
 import io.ikanos.spec.IkanosSpec;
 import io.ikanos.spec.util.IkanosMappers;
+import io.ikanos.spec.util.VersionHelper;
 
 /**
  * {@code completion/complete} through the protocol dispatcher, from a capability whose prompt
@@ -114,14 +118,10 @@ class McpCompletionIntegrationTest {
             "{\"type\":\"ref/prompt\",\"name\":\"summarize-ship\"}|tone",
             // An unknown argument
             "{\"type\":\"ref/prompt\",\"name\":\"summarize-ship\"}|other",
-            // An unknown prompt, such as the conformance suite's snake_case name
-            "{\"type\":\"ref/prompt\",\"name\":\"test_prompt_with_arguments\"}|arg1",
             // A template variable without completions
             "{\"type\":\"ref/resource\",\"uri\":\"data://ships/{ship_class}/{ship_name}\"}|ship_name",
-            // A resource that is not a template
-            "{\"type\":\"ref/resource\",\"uri\":\"data://plain\"}|ship_class",
-            // An unknown template
-            "{\"type\":\"ref/resource\",\"uri\":\"data://unknown/{ship_class}\"}|ship_class"})
+            // A template variable that is not declared
+            "{\"type\":\"ref/resource\",\"uri\":\"data://ships/{ship_class}/{ship_name}\"}|other"})
     void completeShouldReturnNoValueWhenNothingIsDeclared(String refAndArgument)
             throws Exception {
         String[] parts = refAndArgument.split("\\|");
@@ -150,7 +150,13 @@ class McpCompletionIntegrationTest {
             // An argument without a name
             "{\"ref\":{\"type\":\"ref/prompt\",\"name\":\"summarize-ship\"},\"argument\":{\"value\":\"f\"}}",
             // A value that is not a string
-            "{\"ref\":{\"type\":\"ref/prompt\",\"name\":\"summarize-ship\"},\"argument\":{\"name\":\"ship_class\",\"value\":3}}"})
+            "{\"ref\":{\"type\":\"ref/prompt\",\"name\":\"summarize-ship\"},\"argument\":{\"name\":\"ship_class\",\"value\":3}}",
+            // An unknown prompt
+            "{\"ref\":{\"type\":\"ref/prompt\",\"name\":\"unknown-prompt\"},\"argument\":{\"name\":\"ship_class\",\"value\":\"\"}}",
+            // A resource that is not a template
+            "{\"ref\":{\"type\":\"ref/resource\",\"uri\":\"data://plain\"},\"argument\":{\"name\":\"ship_class\",\"value\":\"\"}}",
+            // A URI that matches no template
+            "{\"ref\":{\"type\":\"ref/resource\",\"uri\":\"data://unknown/{ship_class}\"},\"argument\":{\"name\":\"ship_class\",\"value\":\"\"}}"})
     void completeShouldRejectAMalformedRequest(String params) throws Exception {
         JsonNode response = dispatch("{\"jsonrpc\":\"2.0\",\"id\":7,\"method\":\"completion/complete\","
                 + "\"params\":" + params + "}");
@@ -161,21 +167,27 @@ class McpCompletionIntegrationTest {
     }
 
     @Test
-    void completeShouldCapTheValuesAtOneHundred() throws Exception {
+    void completeShouldCapTheValuesAtOneHundred(@TempDir Path dir) throws Exception {
         StringBuilder values = new StringBuilder();
         for (int i = 0; i < 150; i++) {
             values.append(i == 0 ? "" : ", ").append("v").append(i);
         }
-        File file = File.createTempFile("completions", ".yaml");
-        file.deleteOnExit();
-        java.nio.file.Files.writeString(file.toPath(), """
-                ikanos: 1.0.0-beta11
+        Path file = dir.resolve("completions.yaml");
+        Files.writeString(file, """
+                ikanos: "%s"
                 capability:
                   exposes:
                   - type: mcp
                     port: 9098
                     namespace: many
                     description: Many completion values
+                    tools:
+                      hello:
+                        description: Say hello
+                        outputParameters:
+                          msg:
+                            type: string
+                            value: hi
                     prompts:
                       pick:
                         title: Pick
@@ -188,8 +200,8 @@ class McpCompletionIntegrationTest {
                         template:
                         - role: user
                           content: Pick {{value}}
-                """.formatted(values));
-        dispatcher = dispatcherFor(file.getPath());
+                """.formatted(VersionHelper.getSchemaVersion(), values));
+        dispatcher = dispatcherFor(file.toString());
 
         JsonNode completion = completion("{\"type\":\"ref/prompt\",\"name\":\"pick\"}", "value", "v");
 
