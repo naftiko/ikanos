@@ -21,7 +21,6 @@ import io.ikanos.engine.consumes.Freshness;
 import io.ikanos.engine.exposes.mcp.McpErrors;
 import io.ikanos.engine.exposes.mcp.McpServerAdapter;
 import io.ikanos.engine.exposes.mcp.ResourceHandler;
-import io.ikanos.engine.exposes.mcp.SkillHandler;
 import io.ikanos.engine.exposes.mcp.model.HandlerFailureResult;
 import io.ikanos.engine.exposes.mcp.model.HandlerResult;
 import io.ikanos.engine.exposes.mcp.model.HandlerSuccessResult;
@@ -151,8 +150,7 @@ public class ResourcesReadHandler extends McpCallHandler {
     /** Reads a resource and returns its {@code ReadResourceResult}. */
     private ObjectNode readResource(String uri) throws Exception {
         // skill:// URIs are reserved for skills (SEP-2640) and served from their snapshot
-        boolean skill = SkillHandler.isSkillUri(uri)
-                && adapter.getSkillHandler() != null && !adapter.getSkillHandler().isEmpty();
+        boolean skill = adapter.servesSkill(uri);
         List<ResourceHandler.ResourceContent> contents = skill
                 ? List.of(adapter.getSkillHandler().read(uri))
                 : adapter.getResourceHandler().read(uri);

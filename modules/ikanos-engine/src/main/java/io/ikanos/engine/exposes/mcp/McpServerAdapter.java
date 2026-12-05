@@ -204,6 +204,16 @@ public class McpServerAdapter extends ServerAdapter {
                                 durability.runner(), id))
                 : null;
 
+        // Callers without a credential share one guest owner: say so when they can create state
+        // (#1291)
+        String guestWarning = GuestSharedState.warning(serverSpec,
+                tool -> taskService != null && isTaskTool(tool.getName()),
+                fileDownloads != null && fileDownloads.hostsDownloads(),
+                tool -> fileUploads != null && fileUploads.takesHostedUploads(tool.getName()));
+        if (guestWarning != null) {
+            LOGGER.log(Level.WARNING, guestWarning);
+        }
+
         if (serverSpec.isStdio() && serverSpec.getCard() != null) {
             throw new IllegalArgumentException("The mcp adapter '" + serverSpec.getNamespace()
                     + "' declares 'card' with transport stdio; server cards are served over"
@@ -314,18 +324,22 @@ public class McpServerAdapter extends ServerAdapter {
     /**
      * Wraps an authenticated card in the adapter-level {@code authorization} check, with the
      * same insufficient_scope challenge the MCP endpoint answers (the OAuth2 restlet in front
-     * turns the denial into it).
+     * turns the denial into it). A request let through without a credential
+     * ({@code authentication.required: false}, #1291) gets the authentication's challenge
+     * instead: {@code card.authenticated: true} asks for a credential whatever the adapter's
+     * {@code access}.
      */
     static Restlet authorizeCard(Context context, McpServerSpec serverSpec, Restlet card) {
         AuthorizationSpec requirement = AccessControl.effective(serverSpec, null);
-        if (requirement == null) {
-            return card;
-        }
-        Set<String> stillRequired =
-                AccessControl.requiredScopes(AccessControl.declaredIn(serverSpec));
+        Set<String> stillRequired = requirement == null ? Set.of()
+                : AccessControl.requiredScopes(AccessControl.declaredIn(serverSpec));
         return new Filter(context, card) {
             @Override
             protected int beforeHandle(Request request, Response response) {
+                if (AccessControl.isAnonymous(request)) {
+                    AccessControl.requireCredential(response);
+                    return STOP;
+                }
                 return AccessControl.enforce(requirement, stillRequired, request, response)
                         ? CONTINUE : STOP;
             }
@@ -650,6 +664,39 @@ public class McpServerAdapter extends ServerAdapter {
      */
     public AuthorizationSpec requirementFor(String toolName) {
         return AccessControl.effective(getMcpServerSpec(), toolHandler.toolSpec(toolName));
+    }
+
+    /**
+     * The requirement a {@code resources/read} of {@code uri} must meet: the {@code authorization}
+     * of the resource that serves it, as {@link ResourceHandler#find} picks it, else the adapter's.
+     * A {@code skill://} URI that the skills serve ({@link #servesSkill}) answers to the adapter's,
+     * even when a resource template also matches it ({@code {scheme}://{name}}), since that
+     * resource never serves it.
+     *
+     * @return the requirement, or {@code null} when nothing is required
+     */
+    public AuthorizationSpec resourceRequirementFor(String uri) {
+        return AccessControl.effectiveForResource(getMcpServerSpec(),
+                resourceHandler != null && !servesSkill(uri) ? resourceHandler.find(uri) : null);
+    }
+
+    /**
+     * Whether a read of {@code uri} is served by the skills rather than by a declared resource:
+     * {@code skill://} URIs are reserved for skills (SEP-2640) whenever the adapter has any.
+     */
+    public boolean servesSkill(String uri) {
+        return SkillHandler.isSkillUri(uri) && skillHandler != null && !skillHandler.isEmpty();
+    }
+
+    /**
+     * The requirement a {@code prompts/get} of {@code name} must meet: the prompt's
+     * {@code authorization}, else the adapter's.
+     *
+     * @return the requirement, or {@code null} when nothing is required
+     */
+    public AuthorizationSpec promptRequirementFor(String name) {
+        return AccessControl.effectiveForPrompt(getMcpServerSpec(),
+                promptHandler != null ? promptHandler.find(name) : null);
     }
 
     public ResourceHandler getResourceHandler() {

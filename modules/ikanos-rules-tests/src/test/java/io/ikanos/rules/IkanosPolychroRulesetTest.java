@@ -503,6 +503,59 @@ public class IkanosPolychroRulesetTest {
     }
 
     // ────────────────────────────────────────────────────────────────
+    // Anonymous access (#1291)
+    // ────────────────────────────────────────────────────────────────
+
+    @Test
+    public void authorizationRulesShouldNotFireOnAnonymousItemsOfAnOptionalAuthentication() {
+        LintResult result = lintFixture("rules/polychro-authorization-anonymous-compliant.yaml");
+        assertEquals(0, result.exitCode(), result.output());
+        assertFalse(result.output().contains("ikanos-authorization-"), result.output());
+    }
+
+    @Test
+    public void anonymousRuleShouldFireOnAnAnonymousToolWhenAuthenticationIsRequired() {
+        LintResult result = lintFixture("rules/polychro-authorization-anonymous-violations.yaml");
+        assertTrue(result.output().contains("'access: anonymous' on tool 'search-products' needs"),
+            result.output());
+    }
+
+    @Test
+    public void anonymousRuleShouldFireOnAnAccessWithoutAuthentication() {
+        LintResult result = lintFixture("rules/polychro-authorization-anonymous-violations.yaml");
+        assertTrue(result.output().contains("'access' on prompt 'assistant' needs"),
+            result.output());
+    }
+
+    @Test
+    public void scopesNotEnforcedRuleShouldFireWhenEveryAuthorizationIsAnAccessOnly() {
+        // As AccessControl.unenforcedScopesWarning: 'access' alone requires no scope.
+        assertRuleFires("rules/polychro-authorization-anonymous-violations.yaml",
+            "ikanos-oauth2-scopes-not-enforced");
+    }
+
+    @Test
+    public void anonymousSharedStateRuleShouldWarnOnAnonymousToolsThatCreateTasks() {
+        // As GuestSharedState: every caller without a credential shares them (#1291)
+        LintResult result = lintFixture("rules/polychro-anonymous-shared-state-violations.yaml");
+        assertTrue(result.output().contains("ikanos-anonymous-shared-state")
+            && result.output().contains("Its anonymous tools create tasks:"), result.output());
+    }
+
+    @Test
+    public void anonymousSharedStateRuleShouldWarnOnAnonymousToolsThatCreateHostedFiles() {
+        LintResult result = lintFixture("rules/polychro-anonymous-shared-state-violations.yaml");
+        assertTrue(result.output().contains(
+            "Its anonymous tools create download links and upload slots:"), result.output());
+    }
+
+    @Test
+    public void anonymousSharedStateRuleShouldNotFireWhenTheToolsThatCreateStateNeedACredential() {
+        LintResult result = lintFixture("rules/polychro-anonymous-shared-state-compliant.yaml");
+        assertFalse(result.output().contains("ikanos-anonymous-shared-state"), result.output());
+    }
+
+    // ────────────────────────────────────────────────────────────────
     // MCP Apps rules (SEP-1865)
     // ────────────────────────────────────────────────────────────────
 

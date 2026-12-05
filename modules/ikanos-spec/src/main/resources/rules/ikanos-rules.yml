@@ -653,11 +653,12 @@ rules:
   ikanos-authorization-oauth2:
     message: "{{error}}"
     description: >
-      An `authorization` block (on an adapter, a REST resource or operation, or an MCP
-      tool) is checked against the claims of the OAuth 2.1 token the adapter
-      validated. It needs `authentication: oauth2` on the adapter, and cannot be
-      used on the MCP stdio transport, which carries no token. The engine refuses
-      to start on the same problems.
+      The `scopes` and `claims` of an `authorization` block (on an adapter, a REST
+      resource or operation, or an MCP tool, resource or prompt) are checked against
+      the claims of the OAuth 2.1 token the adapter validated. They need
+      `authentication: oauth2` on the adapter; an `access` alone does not. No
+      `authorization` can be used on the MCP stdio transport, which carries no
+      token. The engine refuses to start on the same problems.
     severity: error
     recommended: true
     given: "$"
@@ -665,6 +666,42 @@ rules:
       function: exposes-authorization
       functionOptions:
         check: oauth2
+
+  ikanos-authorization-anonymous:
+    message: "{{error}}"
+    description: >
+      On an MCP adapter, `authorization.access: anonymous` lets a caller without a
+      credential call a tool, read a resource or get a prompt. It needs
+      `authentication.required: false` on the adapter, without which every request
+      must carry a credential, and any `access` needs `authentication` on the
+      adapter. The engine refuses to start on the same problems.
+    severity: error
+    recommended: true
+    given: "$"
+    then:
+      function: exposes-authorization
+      functionOptions:
+        check: anonymous
+
+  ikanos-anonymous-shared-state:
+    message: "{{error}}"
+    description: >
+      On an MCP adapter with `authentication.required: false`, every caller without
+      a credential gets the same guest owner. The tasks, hosted download links and
+      hosted upload slots its `access: anonymous` tools create are therefore shared
+      by all such callers: their IDs act as bearer capabilities, so a caller without
+      a credential who learns another's task ID or link token can use it, as the
+      holders of one shared `bearer` or `apikey` credential can. Tasks count under a
+      durability mode other than `none`; download links when `files` is declared with
+      an authentication a client resends to a link; upload slots with
+      `files.uploads.hosted: true`. The engine logs the same warning at load.
+    severity: warn
+    recommended: true
+    given: "$"
+    then:
+      function: exposes-authorization
+      functionOptions:
+        check: shared-state
 
   ikanos-authorization-scopes-declared:
     message: "{{error}}"

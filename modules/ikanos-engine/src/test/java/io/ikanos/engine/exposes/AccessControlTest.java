@@ -30,9 +30,12 @@ import org.restlet.Response;
 import org.restlet.data.Method;
 import org.restlet.data.Status;
 import com.nimbusds.jwt.JWTClaimsSet;
+import io.ikanos.spec.consumes.http.AuthenticationSpec;
 import io.ikanos.spec.consumes.http.BearerAuthenticationSpec;
 import io.ikanos.spec.consumes.http.OAuth2AuthenticationSpec;
 import io.ikanos.spec.exposes.AuthorizationSpec;
+import io.ikanos.spec.exposes.mcp.McpServerPromptSpec;
+import io.ikanos.spec.exposes.mcp.McpServerResourceSpec;
 import io.ikanos.spec.exposes.mcp.McpServerSpec;
 import io.ikanos.spec.exposes.mcp.McpServerToolSpec;
 import io.ikanos.spec.exposes.rest.RestServerOperationSpec;
@@ -472,5 +475,184 @@ class AccessControlTest {
 
         assertDoesNotThrow(() -> AccessControl.validate(adapter, false,
                 AccessControl.declaredIn(adapter)));
+    }
+
+    // ─── Anonymous access (#1291) ───────────────────────────────────────────────
+
+    private static AuthorizationSpec access(String access) {
+        AuthorizationSpec requirement = new AuthorizationSpec();
+        requirement.setAccess(access);
+        return requirement;
+    }
+
+    /** An MCP adapter with a tool {@code search} whose authorization is {@code toolAuthorization}. */
+    private static McpServerSpec mcpAdapter(AuthenticationSpec authentication,
+            AuthorizationSpec toolAuthorization) {
+        McpServerSpec adapter = new McpServerSpec();
+        adapter.setNamespace("shop");
+        adapter.setAuthentication(authentication);
+        McpServerToolSpec tool = new McpServerToolSpec("search", null, null);
+        tool.setAuthorization(toolAuthorization);
+        adapter.getTools().put("search", tool);
+        return adapter;
+    }
+
+    private static OAuth2AuthenticationSpec optionalOAuth2(String... scopes) {
+        OAuth2AuthenticationSpec oauth2 = oauth2(scopes);
+        oauth2.setRequired(false);
+        return oauth2;
+    }
+
+    @Test
+    void validateShouldAcceptAnonymousToolWhenAuthenticationIsNotRequired() {
+        McpServerSpec adapter = mcpAdapter(optionalOAuth2(), access("anonymous"));
+
+        assertDoesNotThrow(() -> AccessControl.validate(adapter, false,
+                AccessControl.declaredIn(adapter)));
+    }
+
+    @Test
+    void validateShouldAcceptAccessWithAnAuthenticationOtherThanOAuth2() {
+        BearerAuthenticationSpec bearer = new BearerAuthenticationSpec();
+        bearer.setRequired(false);
+        McpServerSpec adapter = mcpAdapter(bearer, access("anonymous"));
+
+        assertDoesNotThrow(() -> AccessControl.validate(adapter, false,
+                AccessControl.declaredIn(adapter)));
+    }
+
+    @Test
+    void validateShouldRefuseAnonymousToolWhenAuthenticationIsRequired() {
+        McpServerSpec adapter = mcpAdapter(oauth2(), access("anonymous"));
+
+        IllegalArgumentException error = assertThrows(IllegalArgumentException.class,
+                () -> AccessControl.validate(adapter, false, AccessControl.declaredIn(adapter)));
+        assertTrue(error.getMessage().contains("tool 'search'"), error.getMessage());
+        assertTrue(error.getMessage().contains("authentication.required: false"),
+                error.getMessage());
+    }
+
+    @Test
+    void validateShouldRefuseAnonymousAccessTogetherWithScopes() {
+        AuthorizationSpec requirement = scopes("orders.read");
+        requirement.setAccess("anonymous");
+        McpServerSpec adapter = mcpAdapter(optionalOAuth2("orders.read"), requirement);
+
+        IllegalArgumentException error = assertThrows(IllegalArgumentException.class,
+                () -> AccessControl.validate(adapter, false, AccessControl.declaredIn(adapter)));
+        assertTrue(error.getMessage().contains("never meet"), error.getMessage());
+    }
+
+    @Test
+    void validateShouldRefuseAccessWithoutAuthentication() {
+        McpServerSpec adapter = mcpAdapter(null, access("authenticated"));
+
+        IllegalArgumentException error = assertThrows(IllegalArgumentException.class,
+                () -> AccessControl.validate(adapter, false, AccessControl.declaredIn(adapter)));
+        assertTrue(error.getMessage().contains("needs 'authentication'"), error.getMessage());
+    }
+
+    @Test
+    void validateShouldRefuseAccessOnARestAdapter() {
+        RestServerSpec adapter = restAdapter(access("authenticated"));
+        adapter.setAuthentication(oauth2());
+
+        IllegalArgumentException error = assertThrows(IllegalArgumentException.class,
+                () -> AccessControl.validate(adapter, false, AccessControl.declaredIn(adapter)));
+        assertTrue(error.getMessage().contains("only an MCP adapter"), error.getMessage());
+    }
+
+    @Test
+    void validateShouldRefuseAnAdapterDefaultAnonymousWhenAuthenticationIsRequired() {
+        McpServerSpec adapter = mcpAdapter(oauth2(), null);
+        adapter.setAuthorization(access("anonymous"));
+
+        IllegalArgumentException error = assertThrows(IllegalArgumentException.class,
+                () -> AccessControl.validate(adapter, false, AccessControl.declaredIn(adapter)));
+        assertTrue(error.getMessage().contains("the adapter"), error.getMessage());
+    }
+
+    @Test
+    void validateOptionalAuthenticationShouldRefuseItOnARestAdapter() {
+        RestServerSpec adapter = restAdapter(null);
+        adapter.setAuthentication(optionalOAuth2());
+
+        IllegalArgumentException error = assertThrows(IllegalArgumentException.class,
+                () -> AccessControl.validateOptionalAuthentication(adapter));
+        assertTrue(error.getMessage().contains("only supported on an MCP adapter"),
+                error.getMessage());
+    }
+
+    @Test
+    void validateOptionalAuthenticationShouldAcceptItOnAnMcpAdapter() {
+        McpServerSpec adapter = mcpAdapter(optionalOAuth2(), null);
+
+        assertDoesNotThrow(() -> AccessControl.validateOptionalAuthentication(adapter));
+    }
+
+    @Test
+    void declaredInShouldCollectTheAuthorizationOfResourcesAndPrompts() {
+        McpServerSpec adapter = mcpAdapter(optionalOAuth2(), null);
+        McpServerResourceSpec resource = new McpServerResourceSpec();
+        resource.setAuthorization(access("anonymous"));
+        adapter.getResources().put("catalog", resource);
+        McpServerPromptSpec prompt = new McpServerPromptSpec();
+        prompt.setAuthorization(access("anonymous"));
+        adapter.getPrompts().put("assistant", prompt);
+
+        Map<String, AuthorizationSpec> declared = AccessControl.declaredIn(adapter);
+
+        assertTrue(declared.containsKey("resource 'catalog'"), declared.keySet().toString());
+        assertTrue(declared.containsKey("prompt 'assistant'"), declared.keySet().toString());
+    }
+
+    @Test
+    void effectiveShouldPreferThePromptAndResourceOverTheAdapter() {
+        McpServerSpec adapter = mcpAdapter(optionalOAuth2(), null);
+        adapter.setAuthorization(access("authenticated"));
+        McpServerPromptSpec prompt = new McpServerPromptSpec();
+        prompt.setAuthorization(access("anonymous"));
+        McpServerResourceSpec resource = new McpServerResourceSpec();
+
+        assertTrue(AccessControl.effectiveForPrompt(adapter, prompt).isAnonymous());
+        assertFalse(AccessControl.effectiveForResource(adapter, resource).isAnonymous(),
+                "A resource without authorization inherits the adapter's access");
+    }
+
+    @Test
+    void checkClaimsShouldAcceptACallerWithoutClaimsOnAnAnonymousRequirement() {
+        assertNull(AccessControl.check(access("anonymous"), (Map<String, Object>) null));
+    }
+
+    @Test
+    void checkClaimsShouldRefuseACallerWithoutClaimsOnAnAuthenticatedRequirement() {
+        assertNotNull(AccessControl.check(access("authenticated"), (Map<String, Object>) null));
+    }
+
+    @Test
+    void enforceShouldNotRequireClaimsForAnAccessOnlyRequirement() {
+        // A caller authenticated with basic or apikey carries no token claims
+        Request request = new Request(Method.POST, "http://localhost/");
+        Response response = new Response(request);
+
+        assertTrue(AccessControl.enforce(access("authenticated"), request, response));
+    }
+
+    @Test
+    void unenforcedScopesWarningShouldStillWarnWhenOnlyAnAccessIsDeclared() {
+        McpServerSpec adapter = mcpAdapter(optionalOAuth2("orders.read"), access("anonymous"));
+
+        assertNotNull(AccessControl.unenforcedScopesWarning(adapter,
+                AccessControl.declaredIn(adapter)));
+    }
+
+    @Test
+    void requireCredentialShouldMarkTheResponseForTheChallenge() {
+        Response response = new Response(new Request(Method.POST, "http://localhost/"));
+
+        AccessControl.requireCredential(response);
+
+        assertEquals(Status.CLIENT_ERROR_UNAUTHORIZED, response.getStatus());
+        assertTrue(AccessControl.isChallengeRequired(response));
     }
 }
