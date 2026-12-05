@@ -1,0 +1,54 @@
+ikanos: 1.0.0-beta11
+info:
+  title: MCP completions test capability
+  description: Prompt arguments and resource-template variables that declare completions (#1210)
+capability:
+  exposes:
+  - type: mcp
+    address: localhost
+    port: 9097
+    namespace: test-mcp-completions
+    description: Test MCP server for completion/complete.
+    resources:
+      ship:
+        title: Ship
+        uri: data://ships/{ship_class}/{ship_name}
+        description: A ship by class and name
+        mimeType: application/json
+        call: mock-api.get-ship
+        with:
+          ship_class: '{{ship_class}}'
+        completions:
+          ship_class:
+            values: [frigate, Freighter, cruiser]
+      plain:
+        title: Plain
+        uri: data://plain
+        description: A resource that is not a template
+        mimeType: application/json
+        call: mock-api.get-ship
+    prompts:
+      summarize-ship:
+        title: Summarize ship
+        description: Summarize a ship class
+        arguments:
+          ship_class:
+            description: The ship class
+            completions:
+              values: [frigate, Freighter, cruiser]
+          tone:
+            description: The tone, free text
+            required: false
+        template:
+        - role: user
+          content: Summarize the {{ship_class}} class in a {{tone}} tone.
+  consumes:
+  - type: http
+    namespace: mock-api
+    baseUri: http://localhost:8080/v1
+    resources:
+      ship:
+        path: ships/{{ship_class}}
+        operations:
+          get-ship:
+            method: GET

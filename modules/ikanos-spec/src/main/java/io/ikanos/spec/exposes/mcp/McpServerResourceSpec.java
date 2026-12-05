@@ -13,6 +13,7 @@
  */
 package io.ikanos.spec.exposes.mcp;
 
+import java.util.Collections;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -52,6 +53,9 @@ public class McpServerResourceSpec {
     private final AtomicReference<Integer> ttlMs = new AtomicReference<>();
     private final AtomicReference<String> cacheScope = new AtomicReference<>();
     private final AtomicReference<Boolean> ttlFromUpstream = new AtomicReference<>();
+    /** Completion values by template variable name, for {@code completion/complete}. */
+    private final Map<String, McpCompletionSpec> completions =
+            Collections.synchronizedMap(new LinkedHashMap<>());
 
     @JsonInclude(JsonInclude.Include.NON_EMPTY)
     @JsonDeserialize(using = OperationStepMapDeserializer.class)
@@ -131,6 +135,16 @@ public class McpServerResourceSpec {
 
     /** @return whether reads take their TTL from the upstream's caching headers */
     public boolean isTtlFromUpstream() { return Boolean.TRUE.equals(ttlFromUpstream.get()); }
+
+    /** @return completion values by template variable name, empty when none is declared */
+    @JsonInclude(JsonInclude.Include.NON_EMPTY)
+    public Map<String, McpCompletionSpec> getCompletions() { return completions; }
+    public void setCompletions(Map<String, McpCompletionSpec> completions) {
+        synchronized (this.completions) {
+            this.completions.clear();
+            if (completions != null) this.completions.putAll(completions);
+        }
+    }
 
     @JsonIgnore
     public boolean isStatic() { return location.get() != null; }

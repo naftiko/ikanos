@@ -138,6 +138,13 @@ public class McpCallHandlersFactory {
             handlers.add(new ResourcesDirectoryReadHandler(adapter, List.of(MCP_PROTOCOL_VERSION, MCP_METHOD),
                     List.of(protocolsVersionsValidator), List.of(cacheDataAppender, serverDataAppender)));
         }
+        // completion/complete exists only when a prompt argument or resource template declares
+        // completions, as the completions capability is advertised then only.
+        if (CompletionCompleteHandler.servesCompletions(spec)) {
+            handlers.add(new CompletionCompleteHandler(adapter,
+                    List.of(MCP_PROTOCOL_VERSION, MCP_METHOD),
+                    List.of(protocolsVersionsValidator), List.of(serverDataAppender)));
+        }
         // Tasks Extension (SEP-2663) methods exist only when a durable capability has task tools.
         if (adapter.servesTasks()) {
             handlers.add(new TasksGetHandler(adapter,

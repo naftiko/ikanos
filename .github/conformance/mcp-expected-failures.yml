@@ -27,10 +27,6 @@ server:
   - prompts-get-embedded-resource:prompts-get-embedded-resource
   - prompts-get-with-image:prompts-get-with-image
 
-  # --- Completion ----------------------------------------------------------------------------
-  # completion/complete is not implemented. #1210
-  - completion-complete:completion-complete
-
   # --- Transport -----------------------------------------------------------------------------
   # A request with a foreign Host or Origin header is answered, not rejected. #1209
   - dns-rebinding-protection:localhost-host-rebinding-rejected

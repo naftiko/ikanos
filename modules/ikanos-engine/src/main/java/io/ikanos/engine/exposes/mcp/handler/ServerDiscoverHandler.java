@@ -65,6 +65,11 @@ public class ServerDiscoverHandler extends McpCallHandler {
         if (!spec.getPrompts().isEmpty()) {
             capabilities.putObject("prompts");
         }
+        // completion/complete is served only when some prompt argument or resource template
+        // declares completions
+        if (CompletionCompleteHandler.servesCompletions(spec)) {
+            capabilities.putObject("completions");
+        }
         // Each extension adds its own entry to the one "extensions" object.
         ObjectNode extensions = MAPPER.createObjectNode();
         // MCP Apps (SEP-1865): advertised when any tool links a ui:// view. Load-time validation
