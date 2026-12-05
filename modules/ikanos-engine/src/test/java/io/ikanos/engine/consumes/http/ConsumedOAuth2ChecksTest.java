@@ -218,6 +218,123 @@ class ConsumedOAuth2ChecksTest {
         assertTrue(secure.isEmpty(), secure.toString());
     }
 
+    // ─── allowLoopbackHttpDiscovery (#1337) ───────────────────────────────────────────────────
+
+    private static IkanosSpec loopbackSpec(String endpoint, String issuer) throws Exception {
+        return IkanosMappers.lenientYaml().readValue("""
+                ikanos: "%s"
+                capability:
+                  consumes:
+                    - namespace: harness
+                      type: mcp
+                      endpoint: "%s"
+                      authentication:
+                        type: oauth2
+                        grant: clientCredentials
+                        issuer: "%s"
+                        allowLoopbackHttpDiscovery: true
+                        clientId: "harness"
+                        clientSecret: "{{CLIENT_SECRET}}"
+                  exposes: []
+                """.formatted(VersionHelper.getSchemaVersion(), endpoint, issuer),
+                IkanosSpec.class);
+    }
+
+    private static final Map<String, Object> SECRET = Map.of("CLIENT_SECRET", "s");
+
+    @Test
+    void unsupportedShouldRefuseAllowLoopbackHttpDiscoveryOnAnHttpAdapter() {
+        ConsumedOAuth2AuthenticationSpec flagged = valid();
+        flagged.setAllowLoopbackHttpDiscovery(true);
+
+        String refusal = ConsumedOAuth2Checks.unsupported(HTTP, flagged);
+
+        assertTrue(refusal != null && refusal.contains("allowLoopbackHttpDiscovery"), refusal);
+    }
+
+    @Test
+    void unsupportedShouldRefuseAllowLoopbackHttpDiscoveryWithADeclaredTokenEndpoint() {
+        ConsumedOAuth2AuthenticationSpec flagged = valid();
+        flagged.setAllowLoopbackHttpDiscovery(true);
+
+        String refusal = ConsumedOAuth2Checks.unsupported(mcp(), flagged);
+
+        assertTrue(refusal != null && refusal.contains("leave out tokenEndpoint"), refusal);
+    }
+
+    @Test
+    void unsupportedShouldAcceptAllowLoopbackHttpDiscoveryOnAnMcpAdapterThatDiscovers() {
+        ConsumedOAuth2AuthenticationSpec flagged = valid();
+        flagged.setTokenEndpoint(null);
+        flagged.setIssuer("http://localhost:9001");
+        flagged.setAllowLoopbackHttpDiscovery(true);
+
+        assertNull(ConsumedOAuth2Checks.unsupported(
+                new McpClientSpec("harness", "http://localhost:9000/mcp"), flagged));
+    }
+
+    @Test
+    void findBindingErrorsShouldRefuseAllowLoopbackHttpDiscoveryOnARemoteEndpoint()
+            throws Exception {
+        List<String> errors = ConsumedOAuth2Checks.findBindingErrors(
+                loopbackSpec("https://mcp.example.com/mcp", "https://idp.example.com"), SECRET);
+
+        assertEquals(1, errors.size(), errors.toString());
+        assertTrue(errors.get(0).contains("only for an endpoint on the loopback interface"),
+                errors.get(0));
+    }
+
+    @Test
+    void findBindingErrorsShouldRefuseAllowLoopbackHttpDiscoveryOnABoundRemoteEndpoint()
+            throws Exception {
+        IkanosSpec spec = loopbackSpec("{{MCP_URL}}", "http://localhost:9001");
+
+        List<String> remote = ConsumedOAuth2Checks.findBindingErrors(spec,
+                Map.of("MCP_URL", "http://localhost.evil.com/mcp", "CLIENT_SECRET", "s"));
+        List<String> userinfo = ConsumedOAuth2Checks.findBindingErrors(spec,
+                Map.of("MCP_URL", "http://localhost:pw@evil.com/mcp", "CLIENT_SECRET", "s"));
+
+        assertEquals(1, remote.size(), remote.toString());
+        assertEquals(1, userinfo.size(), userinfo.toString());
+    }
+
+    @Test
+    void findBindingErrorsShouldAcceptLoopbackHttpIssuerWithTheFlagOnALoopbackEndpoint()
+            throws Exception {
+        for (String host : List.of("localhost", "127.0.0.1", "127.1.2.3", "[::1]")) {
+            List<String> errors = ConsumedOAuth2Checks.findBindingErrors(
+                    loopbackSpec("http://" + host + ":9000/mcp", "http://" + host + ":9001"),
+                    SECRET);
+            assertTrue(errors.isEmpty(), host + ": " + errors);
+        }
+    }
+
+    @Test
+    void findBindingErrorsShouldRefuseAPlainHttpRemoteIssuerEvenWithTheFlag() throws Exception {
+        List<String> errors = ConsumedOAuth2Checks.findBindingErrors(
+                loopbackSpec("http://localhost:9000/mcp", "http://idp.example.com"), SECRET);
+
+        assertEquals(1, errors.size(), errors.toString());
+        assertTrue(errors.get(0).contains("http:// on the loopback interface"), errors.get(0));
+    }
+
+    @Test
+    void findBindingErrorsShouldStillAcceptAnHttpsIssuerWithTheFlag() throws Exception {
+        List<String> errors = ConsumedOAuth2Checks.findBindingErrors(
+                loopbackSpec("http://localhost:9000/mcp", "https://idp.example.com"), SECRET);
+
+        assertTrue(errors.isEmpty(), errors.toString());
+    }
+
+    @Test
+    void findBindingErrorsShouldNameTheFlagWhenALoopbackHttpIssuerLacksIt() throws Exception {
+        List<String> errors = ConsumedOAuth2Checks.findBindingErrors(
+                mcpSpec("http://localhost:9001"), SECRET);
+
+        assertEquals(1, errors.size(), errors.toString());
+        assertTrue(errors.get(0).contains("allowLoopbackHttpDiscovery"), errors.get(0));
+    }
+
     @Test
     void findBindingErrorsShouldIgnoreOtherCredentialTypes() throws Exception {
         IkanosSpec spec = spec("""

@@ -7,6 +7,8 @@
 #     fields, a public client (`none`), extra token request parameters, `resource` on MCP
 #   - ikanos-consumed-oauth2-binds-reference: every variable is a key of capability.binds,
 #     bare or with its namespace
+#   - ikanos-consumed-oauth2-loopback-discovery: allowLoopbackHttpDiscovery on a loopback
+#     MCP endpoint that discovers its token endpoint, with a loopback http:// issuer
 ikanos: "1.0.0-beta11"
 info:
   title: "Consumed oauth2 rules — compliant"
@@ -152,6 +154,21 @@ capability:
       tools:
         get-order:
           description: Retrieve one order
+          hints: { readOnly: true }
+    - type: mcp
+      namespace: harness
+      description: "A local test harness: discovery over plain HTTP on the loopback interface."
+      endpoint: "http://localhost:9000/mcp"
+      authentication:
+        type: oauth2
+        grant: clientCredentials
+        issuer: "http://127.0.0.1:9001"
+        allowLoopbackHttpDiscovery: true
+        clientId: "{{ORDERS_CLIENT_ID}}"
+        clientSecret: "{{ORDERS_CLIENT_SECRET}}"
+      tools:
+        test-tool:
+          description: The harness tool
           hints: { readOnly: true }
   exposes:
     - type: mcp

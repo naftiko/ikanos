@@ -40,27 +40,73 @@ public final class SecureUris {
     }
 
     /**
+     * Whether {@code uri} targets the loopback interface, whatever its scheme: its host is
+     * {@code localhost}, an IPv4 literal in {@code 127.0.0.0/8}, or {@code [::1]}. The host is
+     * read after any user information, so {@code http://localhost:pw@evil.com} is refused, and it
+     * must be the whole host: {@code localhost.evil.com} and {@code 127.0.0.1.nip.io} are not
+     * loopback. No name is resolved.
+     *
+     * @param uri an absolute URI
+     * @return {@code true} for a loopback host; {@code false} otherwise, also for a URI that does
+     *         not parse or has no host
+     */
+    public static boolean isLoopback(String uri) {
+        try {
+            return isLoopbackHost(URI.create(uri).getHost());
+        } catch (IllegalArgumentException | NullPointerException e) {
+            return false;
+        }
+    }
+
+    /**
+     * The one definition of a loopback host, for every check of this class. {@code host} is what
+     * {@link URI#getHost()} returns: {@code URI} refuses forms that Restlet's {@code Reference},
+     * which the client connector dials, would read as another host (such as a backslash before
+     * a {@code @}), so this must stay fed from {@code URI}. Non-canonical IPv4 forms (decimal,
+     * octal, hex, shortened) and IPv4-mapped IPv6 are refused, not interpreted.
+     */
+    static boolean isLoopbackHost(String host) {
+        if (host == null) {
+            return false;
+        }
+        if ("localhost".equalsIgnoreCase(host) || "[::1]".equals(host)
+                || "[0:0:0:0:0:0:0:1]".equals(host)) {
+            return true;
+        }
+        String[] octets = host.split("\\.", -1);
+        if (octets.length != 4 || !"127".equals(octets[0])) {
+            return false;
+        }
+        for (String octet : octets) {
+            if (octet.isEmpty() || octet.length() > 3 || !octet.chars().allMatch(c -> c >= '0'
+                    && c <= '9') || Integer.parseInt(octet) > 255) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    /**
+     * Whether {@code uri} is {@code https://}, or {@code http://} to the loopback interface as
+     * {@link #isLoopback(String)} reads it. For a URI the operator declared (a consumed MCP
+     * {@code endpoint}, an oauth2 {@code tokenEndpoint}), and for the URLs authorization
+     * discovery reads when the adapter opted into loopback HTTP discovery (#1337).
+     *
      * @param uri an absolute URI, after binding resolution
-     * @return {@code true} for {@code https://}, or for HTTP to {@code localhost},
-     *         {@code 127.0.0.1} or {@code [::1]}; {@code false} otherwise, also for a URI that
-     *         does not parse. The host is read after any user information, so
-     *         {@code http://localhost:pw@evil.com} is refused.
+     * @return {@code true} for {@code https://} or loopback {@code http://}; {@code false}
+     *         otherwise, also for a URI that does not parse. The host is read after any user
+     *         information, so {@code http://localhost:pw@evil.com} is refused.
      */
     public static boolean isHttpsOrLoopback(String uri) {
         URI parsed;
         try {
             parsed = URI.create(uri);
-        } catch (IllegalArgumentException e) {
+        } catch (IllegalArgumentException | NullPointerException e) {
             return false;
         }
         if ("https".equalsIgnoreCase(parsed.getScheme())) {
             return true;
         }
-        if (!"http".equalsIgnoreCase(parsed.getScheme())) {
-            return false;
-        }
-        String host = parsed.getHost();
-        return "localhost".equalsIgnoreCase(host) || "127.0.0.1".equals(host)
-                || "[::1]".equals(host);
+        return "http".equalsIgnoreCase(parsed.getScheme()) && isLoopbackHost(parsed.getHost());
     }
 }

@@ -19,6 +19,11 @@
  *   Protected Resource Metadata to discover it from, and `resource` is for a consumed MCP adapter
  *   only. A consumed MCP adapter that leaves `tokenEndpoint` out needs an `issuer`: the credentials
  *   belong to one authorization server, and the server's own metadata does not choose it.
+ * - `loopback-discovery`: `allowLoopbackHttpDiscovery` (#1337) is for a consumed MCP adapter that
+ *   discovers its token endpoint (no `tokenEndpoint`) and whose `endpoint` is itself on the
+ *   loopback interface (`localhost`, `127.0.0.0/8`, `[::1]`); an `http://` `issuer` needs the flag
+ *   (the schema already limits it to a loopback host). An `endpoint` taken whole from a binding is
+ *   checked by the engine when the capability loads.
  * - `binds-reference`: every variable of the `oauth2` fields must be a key of `capability.binds`,
  *   written bare or with its namespace. The token is shared by every caller of the adapter, so
  *   the fields render from the bindings only, never from a call parameter or a caller's claim
@@ -46,7 +51,7 @@ export default function consumedOAuth2(document, options) {
       }
       const authentication = entry.authentication;
       if (authentication && typeof authentication === "object" && authentication.type === "oauth2") {
-        results.push(...checkAdapter(entry.type, authentication,
+        results.push(...checkAdapter(entry, authentication,
           [...basePath, index, "authentication"], check, bindings));
       }
     });
@@ -60,7 +65,8 @@ function has(authentication, field) {
   return authentication[field] !== undefined && authentication[field] !== null;
 }
 
-function checkAdapter(adapterType, authentication, path, check, bindings) {
+function checkAdapter(entry, authentication, path, check, bindings) {
+  const adapterType = entry.type;
   switch (check) {
     case "client-authentication":
       return checkClientAuthentication(authentication, path);
@@ -68,6 +74,8 @@ function checkAdapter(adapterType, authentication, path, check, bindings) {
       return checkReservedParameters(adapterType, authentication, path);
     case "token-endpoint":
       return checkTokenEndpoint(adapterType, authentication, path);
+    case "loopback-discovery":
+      return checkLoopbackDiscovery(adapterType, entry, authentication, path);
     case "binds-reference":
       return checkBindsReference(authentication, path, bindings);
     default:
@@ -170,6 +178,54 @@ function checkTokenEndpoint(adapterType, authentication, path) {
     }];
   }
   return [];
+}
+
+// The host of a loopback URI, as the engine reads it (SecureUris.isLoopback): the whole host, after
+// any userinfo, so http://localhost:pw@evil.com/ and http://localhost.evil.com/ are not loopback.
+const LOOPBACK_URI =
+  /^https?:\/\/(localhost|127\.(25[0-5]|2[0-4][0-9]|1?[0-9]?[0-9])\.(25[0-5]|2[0-4][0-9]|1?[0-9]?[0-9])\.(25[0-5]|2[0-4][0-9]|1?[0-9]?[0-9])|\[::1\]|\[0:0:0:0:0:0:0:1\])(:[0-9]+)?(\/|$)/i;
+const WHOLE_BINDING = /^\{\{[A-Za-z0-9_.-]+\}\}$/;
+
+function checkLoopbackDiscovery(adapterType, entry, authentication, path) {
+  const results = [];
+  const flag = authentication.allowLoopbackHttpDiscovery;
+  const issuer = authentication.issuer;
+  if (adapterType === "http") {
+    if (flag !== undefined && flag !== null) {
+      results.push({
+        message: "'allowLoopbackHttpDiscovery' is for a consumed MCP adapter, which discovers its "
+          + "token endpoint.",
+        path: [...path, "allowLoopbackHttpDiscovery"],
+      });
+    }
+    return results;
+  }
+  if (flag === true) {
+    if (has(authentication, "tokenEndpoint")) {
+      results.push({
+        message: "'allowLoopbackHttpDiscovery' only applies to a discovered token endpoint: leave "
+          + "out 'tokenEndpoint', or the flag.",
+        path: [...path, "allowLoopbackHttpDiscovery"],
+      });
+    }
+    const endpoint = entry.endpoint;
+    if (typeof endpoint === "string" && !WHOLE_BINDING.test(endpoint)
+        && !LOOPBACK_URI.test(endpoint)) {
+      results.push({
+        message: "'allowLoopbackHttpDiscovery' is only for an 'endpoint' on the loopback "
+          + "interface (localhost, 127.0.0.0/8, [::1]): an upstream reached over the network must "
+          + "never steer the token request to a loopback listener.",
+        path: [...path, "allowLoopbackHttpDiscovery"],
+      });
+    }
+  } else if (typeof issuer === "string" && /^http:\/\//i.test(issuer)) {
+    results.push({
+      message: "An 'http://' 'issuer' needs 'allowLoopbackHttpDiscovery: true': discovery follows "
+        + "https:// only otherwise.",
+      path: [...path, "issuer"],
+    });
+  }
+  return results;
 }
 
 const VARIABLE = /\{\{\s*([A-Za-z0-9_][A-Za-z0-9_.-]*)\s*\}\}/g;
