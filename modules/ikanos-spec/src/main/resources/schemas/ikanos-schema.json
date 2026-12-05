@@ -404,7 +404,7 @@
     },
     "ConsumedOutputParameter": {
       "type": "object",
-      "description": "Extracts a named value from the raw API response for use in orchestration steps, and as the result of a direct `call:` whose exposing tool, resource, operation or flow declares no `outputParameters` of its own.\n\n**When to use** \u2014 Declare one entry per piece of data you need from the response. The `value` JsonPath expression is evaluated against the parsed response body.\n**Usage** \u2014 Extracted values are referenced by their key in step `with` mappings and `MappedOutputParameter` definitions.\n**Tip** \u2014 For array responses, use JsonPath wildcards (e.g. `$.results[*].id`) to extract a list.",
+      "description": "Extracts a named value from the raw API response for use in orchestration steps, and as the result of a direct `call:` when neither the exposing MCP tool, MCP resource or REST operation nor the flow it references declares `outputParameters`.\n\n**When to use** \u2014 Declare one entry per piece of data you need from the response. The `value` JsonPath expression is evaluated against the parsed response body.\n**Usage** \u2014 Extracted values are referenced by their key in step `with` mappings and `MappedOutputParameter` definitions.\n**Tip** \u2014 For array responses, use JsonPath wildcards (e.g. `$.results[*].id`) to extract a list.",
       "properties": {
         "type": {
           "type": "string",
@@ -3870,7 +3870,7 @@
           "additionalProperties": {
             "$ref": "#/$defs/ConsumedOutputParameter"
           },
-          "description": "Values extracted with JsonPath from the response document. A step that calls the operation reads them under their names; a direct `call:` returns them when the exposing tool, resource, operation or flow declares no `outputParameters` of its own."
+          "description": "Values extracted with JsonPath from the response document. A step that calls the operation reads them under their names. A direct `call:` returns them when neither the exposing MCP tool, MCP resource or REST operation nor the flow it references declares `outputParameters`."
         },
         "body": {
           "$ref": "#/$defs/RequestBody",
@@ -3983,7 +3983,7 @@
           "additionalProperties": {
             "$ref": "#/$defs/ConsumedOutputParameter"
           },
-          "description": "Values extracted from the response document with JsonPath. A step that calls the operation reads them under their names; a direct `call:` returns them when the exposing tool, resource, operation or flow declares no `outputParameters` of its own."
+          "description": "Values extracted from the response document with JsonPath. A step that calls the operation reads them under their names. A direct `call:` returns them when neither the exposing MCP tool, MCP resource or REST operation nor the flow it references declares `outputParameters`."
         },
         "validateOutput": {
           "type": [
@@ -4183,7 +4183,7 @@
           "additionalProperties": {
             "$ref": "#/$defs/ConsumedOutputParameter"
           },
-          "description": "Values extracted with JsonPath from the row document `{rows, out, rowCount, generatedKeys}`, such as `$.rows[0].name`, `$.out.balance`, or, for a write, `$.rowCount` (rows changed) and `$.generatedKeys[0].id`. A step that calls the operation reads them under their names; a direct `call:` returns them when the exposing tool, resource, operation or flow declares no `outputParameters` of its own."
+          "description": "Values extracted with JsonPath from the row document `{rows, out, rowCount, generatedKeys}`, such as `$.rows[0].name`, `$.out.balance`, or, for a write, `$.rowCount` (rows changed) and `$.generatedKeys[0].id`. A step that calls the operation reads them under their names. A direct `call:` returns them when neither the exposing MCP tool, MCP resource or REST operation nor the flow it references declares `outputParameters`."
         },
         "generatedKeys": {
           "type": "array",
@@ -6159,7 +6159,7 @@
           "additionalProperties": {
             "$ref": "#/$defs/ConsumedOutputParameter"
           },
-          "description": "Values extracted with JsonPath from the result document. A step that calls the operation reads them under their names; a direct `call:` returns them when the exposing tool, resource, operation or flow declares no `outputParameters` of its own."
+          "description": "Values extracted with JsonPath from the result document. A step that calls the operation reads them under their names. A direct `call:` returns them when neither the exposing MCP tool, MCP resource or REST operation nor the flow it references declares `outputParameters`."
         },
         "readOnly": {
           "type": "boolean",
@@ -6279,7 +6279,7 @@
           "additionalProperties": {
             "$ref": "#/$defs/ConsumedOutputParameter"
           },
-          "description": "Values extracted with JsonPath from the result document. A step that calls the operation reads them under their names; a direct `call:` returns them when the exposing tool, resource, operation or flow declares no `outputParameters` of its own."
+          "description": "Values extracted with JsonPath from the result document. A step that calls the operation reads them under their names. A direct `call:` returns them when neither the exposing MCP tool, MCP resource or REST operation nor the flow it references declares `outputParameters`."
         },
         "readOnly": {
           "type": "boolean",
@@ -6533,7 +6533,7 @@
           "additionalProperties": {
             "$ref": "#/$defs/ConsumedOutputParameter"
           },
-          "description": "Values extracted with JsonPath from the result document. A step that calls the operation reads them under their names; a direct `call:` returns them when the exposing tool, resource, operation or flow declares no `outputParameters` of its own."
+          "description": "Values extracted with JsonPath from the result document. A step that calls the operation reads them under their names. A direct `call:` returns them when neither the exposing MCP tool, MCP resource or REST operation nor the flow it references declares `outputParameters`."
         },
         "readOnly": {
           "type": "boolean",

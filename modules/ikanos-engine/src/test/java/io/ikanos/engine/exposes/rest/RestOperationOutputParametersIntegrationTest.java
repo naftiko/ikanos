@@ -72,6 +72,18 @@ class RestOperationOutputParametersIntegrationTest {
                         get-user:
                           description: "Get the user"
                           call: up.get-user
+                        user-steps:
+                          description: "Get the user in steps"
+                          steps:
+                            - type: call
+                              name: fetch
+                              call: up.get-user
+                        over-steps:
+                          description: "A single call to a flow with steps"
+                          call: agg.user-steps
+                        over-single:
+                          description: "A single call to a single-call flow"
+                          call: agg.get-user
                   consumes:
                     - namespace: up
                       type: http
@@ -119,6 +131,18 @@ class RestOperationOutputParametersIntegrationTest {
                             get:
                               method: GET
                               ref: agg.get-user
+                        ref-over-steps:
+                          path: "/ref-over-steps"
+                          operations:
+                            get:
+                              method: GET
+                              ref: agg.over-steps
+                        ref-over-single:
+                          path: "/ref-over-single"
+                          operations:
+                            get:
+                              method: GET
+                              ref: agg.over-single
                 """.formatted(VersionHelper.getSchemaVersion(), port), IkanosSpec.class);
         capability = new Capability(spec);
         serverSpec = (RestServerSpec) capability.getServerAdapters().get(0).getSpec();
@@ -149,6 +173,19 @@ class RestOperationOutputParametersIntegrationTest {
     void operationReferencingASingleCallFlowShouldGetTheConsumedOperationOnes()
             throws Exception {
         assertEquals(JSON.readTree("{\"name\": \"Alice\"}"), JSON.readTree(get("ref")));
+    }
+
+    @Test
+    void operationReferencingAFlowThatCallsAStepsFlowShouldGetTheRawDocument()
+            throws Exception {
+        assertEquals(JSON.readTree(USER), JSON.readTree(get("ref-over-steps")));
+    }
+
+    @Test
+    void operationReferencingAFlowThatCallsASingleCallFlowShouldGetTheConsumedOperationOnes()
+            throws Exception {
+        assertEquals(JSON.readTree("{\"name\": \"Alice\"}"),
+                JSON.readTree(get("ref-over-single")));
     }
 
     private static String get(String resource) throws Exception {

@@ -18,15 +18,19 @@ import java.util.ArrayList;
 import java.util.Deque;
 import java.util.concurrent.Callable;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
+import io.ikanos.Capability;
 import io.ikanos.engine.consumes.ConsumedResult;
 import io.ikanos.engine.observability.TelemetryBootstrap;
 import io.ikanos.engine.util.FileInputs;
 import io.ikanos.engine.util.InputDefaults;
 import io.ikanos.engine.util.OperationStepExecutor;
+import io.ikanos.engine.util.QualifiedName;
 import io.ikanos.engine.util.Resolver;
 import io.ikanos.spec.aggregates.AggregateFlowSpec;
 import io.ikanos.spec.InputParameterSpec;
@@ -207,6 +211,47 @@ public class AggregateFlow {
                 CALL_CHAIN.set(previous);
             }
         }
+    }
+
+    /**
+     * Whether this flow passes the result of a consumed operation through unchanged: it has a
+     * single {@code call:}, no {@code steps} and no {@code outputParameters} of its own, and its
+     * {@code call:} ends at a consumed operation, directly or through flows that pass their own
+     * operation's result through the same way. An exposure that references such a flow with
+     * {@code ref} answers as for a direct {@code call:} to that operation, so the operation's
+     * {@code outputParameters} apply when the exposure declares none (#1321).
+     *
+     * <p>A {@code call:} that names a flow with {@code steps} does not pass an operation's result
+     * through: the called flow's last step result is not the answer of a single call, so it stays
+     * unmapped, as it does when that flow is referenced directly.</p>
+     *
+     * @param capability the capability that resolves a {@code call:} naming a flow; may be
+     *                   {@code null}, in which case the call is taken as a consumed operation
+     * @return {@code true} when the flow passes a consumed operation's result through
+     */
+    public boolean passesOperationResultThrough(Capability capability) {
+        return passesOperationResultThrough(capability, new HashSet<>());
+    }
+
+    private boolean passesOperationResultThrough(Capability capability, Set<String> seen) {
+        if (spec.getCall() == null || (spec.getSteps() != null && !spec.getSteps().isEmpty())
+                || (spec.getOutputParameters() != null && !spec.getOutputParameters().isEmpty())
+                || !seen.add(getRef())) {
+            return false;
+        }
+        QualifiedName target = QualifiedName.parse(spec.getCall().getOperation());
+        if (capability == null || target == null || !capability.hasAggregate(target.namespace())
+                || isConsumedNamespace(capability, target.namespace())) {
+            // A consumed namespace wins over an aggregate one, as when the call is resolved
+            return true;
+        }
+        AggregateFlow called = capability.findFlow(target.namespace(), target.name());
+        return called != null && called.passesOperationResultThrough(capability, seen);
+    }
+
+    private static boolean isConsumedNamespace(Capability capability, String namespace) {
+        return capability.getClientAdapters() != null && capability.getClientAdapters().stream()
+                .anyMatch(adapter -> namespace.equals(adapter.getNamespace()));
     }
 
     /**

@@ -533,10 +533,8 @@ public class ToolHandler {
 
             // A single-call flow that shapes no output passes its operation's result through:
             // the operation's outputParameters then apply, as on a direct call (#1321)
-            boolean singleCall = fn.getCall() != null
-                    && (fn.getSteps() == null || fn.getSteps().isEmpty())
-                    && (fn.getOutputParameters() == null || fn.getOutputParameters().isEmpty());
-            return buildToolResult(toolSpec, result.lastResult, parameters, singleCall);
+            return buildToolResult(toolSpec, result.lastResult, parameters,
+                    fn.passesOperationResultThrough(capability));
         } catch (FileInputs.InvalidFileException e) {
             // A file the flow refused: an error result, as when the tool checks it itself
             return textResult(e.getMessage(), true);
