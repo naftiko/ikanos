@@ -30,6 +30,7 @@ import org.restlet.routing.Router;
 import tools.jackson.databind.ObjectMapper;
 import io.ikanos.Capability;
 import io.ikanos.engine.exposes.ServerAdapter;
+import io.ikanos.engine.util.OperationStepExecutor;
 import io.ikanos.spec.IkanosSpec;
 import io.ikanos.spec.util.IkanosMappers;
 import io.ikanos.spec.util.VersionHelper;
@@ -77,6 +78,37 @@ class ResourceHandlerRefTest {
                             name:
                               type: string
                               value: "Sample"
+                        by-number:
+                          description: "An order, by its kebab-case number."
+                          inputParameters:
+                            order-number:
+                              type: string
+                              required: true
+                              description: "Order number"
+                          outputParameters:
+                            name:
+                              type: string
+                              value: "Numbered"
+                        by-filter:
+                          description: "Orders matching a filter."
+                          inputParameters:
+                            filter:
+                              type: object
+                              description: "Filter"
+                          outputParameters:
+                            name:
+                              type: string
+                              value: "Filtered"
+                        confirm:
+                          description: "Asks the caller to confirm, then answers."
+                          steps:
+                            ask:
+                              type: elicit
+                              message: "Show the order?"
+                              fields:
+                                confirmed:
+                                  type: boolean
+                                  description: "Whether to show it"
                   exposes:
                     - type: "mcp"
                       address: "localhost"
@@ -127,7 +159,8 @@ class ResourceHandlerRefTest {
                       ref: "orders.get-order"
                     """));
 
-            assertThrows(Exception.class, () -> handler.read("orders://7"));
+            assertThrows(OperationStepExecutor.StepFailedException.class,
+                    () -> handler.read("orders://7"));
         } finally {
             server.stop();
         }
@@ -249,11 +282,67 @@ class ResourceHandlerRefTest {
         assertTrue(e.getMessage().contains("cannot also declare 'call:'"), e.getMessage());
     }
 
+    @Test
+    void loadShouldAcceptAVariablePassedToAKebabCaseInputThroughWith() throws Exception {
+        ResourceHandler handler = handlerOf(orderCapability(findFreePort(), """
+                numbered:
+                  title: "Numbered order"
+                  uri: "orders://numbered/{order_number}"
+                  ref: "orders.by-number"
+                  with:
+                    order-number: "{{order_number}}"
+                """));
+
+        assertEquals("{\"name\":\"Numbered\"}", handler.read("orders://numbered/7").get(0).text);
+    }
+
+    @Test
+    void loadShouldSuggestWithForARequiredKebabCaseInput() {
+        IllegalArgumentException e = assertThrows(IllegalArgumentException.class,
+                () -> capabilityFromYaml(orderCapability(findFreePort(), """
+                        numbered:
+                          title: "Numbered order"
+                          uri: "orders://numbered"
+                          ref: "orders.by-number"
+                        """)));
+        assertTrue(e.getMessage().contains("name it {order_number} and set"
+                + " 'with: { order-number: \"{{order_number}}\" }'"), e.getMessage());
+    }
+
+    @Test
+    void loadShouldRefuseATemplateVariableBoundToAnObjectInput() {
+        IllegalArgumentException e = assertThrows(IllegalArgumentException.class,
+                () -> capabilityFromYaml(orderCapability(findFreePort(), """
+                        filtered:
+                          title: "Filtered orders"
+                          uri: "orders://filtered/{filter}"
+                          ref: "orders.by-filter"
+                        """)));
+        assertTrue(e.getMessage().contains("A URI segment can only carry a scalar"),
+                e.getMessage());
+    }
+
+    @Test
+    void resourceMayElicitShouldFollowTheRefToAFlowThatAsks() throws Exception {
+        McpServerAdapter adapter = adapterOf(orderCapability(findFreePort(), """
+                confirmed:
+                  title: "Confirmed order"
+                  uri: "orders://confirmed"
+                  ref: "orders.confirm"
+                """));
+
+        assertTrue(adapter.resourceMayElicit("orders://confirmed"));
+    }
+
     private static ResourceHandler handlerOf(String yaml) throws Exception {
+        return adapterOf(yaml).getResourceHandler();
+    }
+
+    private static McpServerAdapter adapterOf(String yaml) throws Exception {
         Capability capability = capabilityFromYaml(yaml);
         for (ServerAdapter adapter : capability.getServerAdapters()) {
             if (adapter instanceof McpServerAdapter mcp) {
-                return mcp.getResourceHandler();
+                return mcp;
             }
         }
         throw new IllegalStateException("No MCP adapter");

@@ -14,11 +14,9 @@
 package io.ikanos.engine.aggregates;
 
 import java.util.HashMap;
-import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
-import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 import java.util.logging.Level;
 import org.restlet.Context;
@@ -57,9 +55,6 @@ import io.ikanos.spec.exposes.ServerSpec;
  * ({@link io.ikanos.spec.aggregates.RefInputs}).
  */
 public class AggregateRefResolver {
-
-    /** A {@code {name}} variable of a resource URI, as {@code ResourceHandler} matches it. */
-    private static final Pattern TEMPLATE_VARIABLE = Pattern.compile("\\{([a-zA-Z0-9_]+)\\}");
 
     /**
      * Validate all {@code ref} fields across adapter units in the given spec and derive
@@ -179,14 +174,21 @@ public class AggregateRefResolver {
 
         Map<String, InputParameterSpec> inputs = flow.getInputParameters() != null
                 ? flow.getInputParameters() : Map.of();
-        Set<String> variables = templateVariables(resource.getUri());
+        Set<String> variables = resource.getTemplateVariables();
+        Map<String, Object> with = resource.getWith() != null ? resource.getWith() : Map.of();
         for (String variable : variables) {
             InputParameterSpec input = inputs.get(variable);
             if (input == null) {
+                if (usedByWith(variable, with)) {
+                    // Passed through 'with', as {order_id} to the input order-id
+                    continue;
+                }
                 throw new IllegalArgumentException(label + " has the URI template variable '{"
                         + variable + "}', but flow '" + resource.getRef() + "' has no input '"
-                        + variable + "'. Each variable is passed as the flow input of the same"
-                        + " name: rename the variable or add the input to the flow.");
+                        + variable + "' and the resource's 'with' does not use it. A variable is"
+                        + " passed as the flow input of the same name, or through 'with'"
+                        + " ({{" + variable + "}}): rename it, add the input to the flow, or"
+                        + " map it in 'with'.");
             }
             if (!isScalar(input)) {
                 throw new IllegalArgumentException(label + " passes the URI template variable"
@@ -195,14 +197,19 @@ public class AggregateRefResolver {
                         + " boolean. A URI segment can only carry a scalar.");
             }
         }
-        Set<String> given = resource.getWith() != null ? resource.getWith().keySet() : Set.of();
         for (InputParameterSpec input : inputs.values()) {
+            String name = input.getName();
             if (input.isRequired() && input.getDefaultValue() == null
-                    && !variables.contains(input.getName()) && !given.contains(input.getName())) {
+                    && !variables.contains(name) && !with.containsKey(name)) {
+                String variable = name.replace('-', '_');
+                String hint = name.contains("-")
+                        ? " A URI variable cannot contain '-': name it {" + variable
+                                + "} and set 'with: { " + name + ": \"{{" + variable + "}}\" }'."
+                        : "";
                 throw new IllegalArgumentException(label + " uses 'ref: " + resource.getRef()
-                        + "', whose input '" + input.getName() + "' is required, but the"
-                        + " resource URI has no '{" + input.getName() + "}' variable and its"
-                        + " 'with' does not set it.");
+                        + "', whose input '" + name + "' is required, but the resource URI has"
+                        + " no '{" + name + "}' variable and its 'with' does not set it."
+                        + hint);
             }
         }
 
@@ -211,16 +218,16 @@ public class AggregateRefResolver {
         }
     }
 
-    /** @return the names of the {@code {name}} variables of a resource URI, in order */
-    static Set<String> templateVariables(String uri) {
-        Set<String> names = new LinkedHashSet<>();
-        if (uri != null) {
-            Matcher matcher = TEMPLATE_VARIABLE.matcher(uri);
-            while (matcher.find()) {
-                names.add(matcher.group(1));
-            }
+    /** @return whether a {@code with} value reads the variable ({@code {{name}}}), at any depth */
+    static boolean usedByWith(String variable, Object with) {
+        if (with instanceof Map<?, ?> map) {
+            return map.values().stream().anyMatch(value -> usedByWith(variable, value));
         }
-        return names;
+        if (with instanceof java.util.Collection<?> values) {
+            return values.stream().anyMatch(value -> usedByWith(variable, value));
+        }
+        return with instanceof String text && Pattern.compile(
+                "\\{\\{\\s*" + Pattern.quote(variable) + "\\s*\\}\\}").matcher(text).find();
     }
 
     /** @return whether a URI segment can carry the input: a scalar type, or no declared type */
