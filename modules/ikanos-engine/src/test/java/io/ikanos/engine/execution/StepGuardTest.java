@@ -343,6 +343,33 @@ public class StepGuardTest {
     }
 
     @Test
+    public void holdsShouldNotKeepALongPatternReadFromTheRun() {
+        // A pattern from a tool input, longer than any worth caching, with a small program
+        String filter = "[" + "a".repeat(StepGuard.MAX_CACHED_PATTERN_LENGTH) + "]";
+        String shortFilter = "[ab]c";
+
+        StepGuard.holds("publish", "title.matches(filter)",
+                Map.of("title", "abc", "filter", filter), 100_000);
+        StepGuard.holds("publish", "title.matches(filter)",
+                Map.of("title", "abc", "filter", shortFilter), 100_000);
+
+        assertFalse(StepGuard.isProgramSizeCached(filter));
+        assertTrue(StepGuard.isProgramSizeCached(shortFilter));
+    }
+
+    @Test
+    public void holdsShouldRefuseANameThatReadsTwoParameters() {
+        // get_ship names both get_ship and get-ship: neither is picked (GuardNames)
+        IllegalArgumentException error = assertThrows(IllegalArgumentException.class,
+                () -> StepGuard.holds("publish", "get_ship.count > 0",
+                        Map.of("get_ship", Map.of("count", 1), "get-ship", Map.of("count", 0)),
+                        100_000));
+
+        assertTrue(error.getMessage().contains("matches more than one name"),
+                error.getMessage());
+    }
+
+    @Test
     public void sizeOfShouldCountTheEntriesOfAMap() {
         assertEquals(3, StepGuard.sizeOf(Map.of("a", 1, "b", 2, "c", 3)));
     }
