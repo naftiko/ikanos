@@ -18,6 +18,8 @@ import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.junit.jupiter.api.Assumptions.assumeTrue;
+import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.List;
@@ -43,8 +45,122 @@ public class ResourceHandlerSafetyTest {
 
         IllegalArgumentException error = assertThrows(IllegalArgumentException.class,
                 () -> handler.read("data://docs/../secrets.txt"));
-        assertEquals("Path traversal detected for resource URI: data://docs/../secrets.txt",
-                error.getMessage());
+        // The same message as a missing file: the caller cannot tell whether a file is there
+        assertEquals("Unknown resource URI: data://docs/../secrets.txt", error.getMessage());
+    }
+
+    @Test
+    public void readShouldReportEscapingPathAsNotFoundWithRequestedUri() throws Exception {
+        Path docs = tempDir.resolve("docs");
+        Files.createDirectories(docs);
+        Files.writeString(tempDir.resolve("secrets.txt"), "do-not-read\n");
+
+        ResourceHandler handler = new ResourceHandler(null,
+                Map.of("docs", staticResource("docs", "data://docs", docs)), null);
+
+        ResourceNotFoundException error = assertThrows(ResourceNotFoundException.class,
+                () -> handler.read("data://docs/../secrets.txt"));
+        assertEquals("data://docs/../secrets.txt", error.getUri());
+        assertEquals("Unknown resource URI: data://docs/../secrets.txt", error.getMessage());
+    }
+
+    @Test
+    public void readShouldReportEscapingPathsToExistingAndMissingFilesAlike() throws Exception {
+        Path docs = tempDir.resolve("docs");
+        Files.createDirectories(docs);
+        Files.writeString(tempDir.resolve("secrets.txt"), "do-not-read");
+
+        ResourceHandler handler = new ResourceHandler(null,
+                Map.of("docs", staticResource("docs", "data://docs", docs)), null);
+
+        String existing = assertThrows(ResourceNotFoundException.class,
+                () -> handler.read("data://docs/../secrets.txt")).getMessage();
+        String missing = assertThrows(ResourceNotFoundException.class,
+                () -> handler.read("data://docs/../nowhere.txt")).getMessage();
+        assertEquals(existing.replace("secrets.txt", "nowhere.txt"), missing);
+    }
+
+    @Test
+    public void readShouldReportSymlinksOutOfLocationAndDanglingAlike() throws Exception {
+        Path docs = tempDir.resolve("docs");
+        Files.createDirectories(docs);
+        Path secrets = Files.writeString(tempDir.resolve("secrets.txt"), "do-not-read");
+        try {
+            Files.createSymbolicLink(docs.resolve("escape.txt"), secrets);
+            Files.createSymbolicLink(docs.resolve("dangling.txt"), tempDir.resolve("nowhere.txt"));
+        } catch (UnsupportedOperationException | IOException | SecurityException e) {
+            // Windows without the privilege to create symbolic links
+            assumeTrue(false, "Cannot create symbolic links here: " + e);
+        }
+
+        ResourceHandler handler = new ResourceHandler(null,
+                Map.of("docs", staticResource("docs", "data://docs", docs)), null);
+
+        // Inside the location as written, outside once resolved: the check after toRealPath
+        ResourceNotFoundException escape = assertThrows(ResourceNotFoundException.class,
+                () -> handler.read("data://docs/escape.txt"));
+        ResourceNotFoundException dangling = assertThrows(ResourceNotFoundException.class,
+                () -> handler.read("data://docs/dangling.txt"));
+        assertEquals("data://docs/escape.txt", escape.getUri());
+        assertEquals("Unknown resource URI: data://docs/escape.txt", escape.getMessage());
+        assertEquals("data://docs/dangling.txt", dangling.getUri());
+        assertEquals("Unknown resource URI: data://docs/dangling.txt", dangling.getMessage());
+    }
+
+    @Test
+    public void readShouldReportPathThroughRegularFileAsNotFound() throws Exception {
+        Path docs = tempDir.resolve("docs");
+        Files.createDirectories(docs);
+        Files.writeString(docs.resolve("some.jar"), "not a directory");
+
+        ResourceHandler handler = new ResourceHandler(null,
+                Map.of("docs", staticResource("docs", "data://docs", docs)), null);
+
+        // On Linux, toRealPath fails here with ENOTDIR, a plain FileSystemException
+        ResourceNotFoundException error = assertThrows(ResourceNotFoundException.class,
+                () -> handler.read("data://docs/some.jar/x"));
+        assertEquals("data://docs/some.jar/x", error.getUri());
+        assertEquals("Unknown resource URI: data://docs/some.jar/x", error.getMessage());
+    }
+
+    @Test
+    public void readShouldReportMissingFileUnderLocationAsNotFound() throws Exception {
+        Path docs = tempDir.resolve("docs");
+        Files.createDirectories(docs);
+
+        ResourceHandler handler = new ResourceHandler(null,
+                Map.of("docs", staticResource("docs", "data://docs", docs)), null);
+
+        ResourceNotFoundException error = assertThrows(ResourceNotFoundException.class,
+                () -> handler.read("data://docs/missing.md"));
+        assertEquals("data://docs/missing.md", error.getUri());
+        assertEquals("Unknown resource URI: data://docs/missing.md", error.getMessage());
+    }
+
+    @Test
+    public void readShouldReportMissingFileOutsideLocationAsNotFound() throws Exception {
+        Path docs = tempDir.resolve("docs");
+        Files.createDirectories(docs);
+
+        ResourceHandler handler = new ResourceHandler(null,
+                Map.of("docs", staticResource("docs", "data://docs", docs)), null);
+
+        ResourceNotFoundException error = assertThrows(ResourceNotFoundException.class,
+                () -> handler.read("data://docs/../nowhere.txt"));
+        assertEquals("data://docs/../nowhere.txt", error.getUri());
+    }
+
+    @Test
+    public void readShouldKeepInvalidSegmentAsPlainInvalidParams() throws Exception {
+        Path docs = tempDir.resolve("docs");
+        Files.createDirectories(docs);
+
+        ResourceHandler handler = new ResourceHandler(null,
+                Map.of("docs", staticResource("docs", "data://docs", docs)), null);
+
+        IllegalArgumentException error = assertThrows(IllegalArgumentException.class,
+                () -> handler.read("data://docs/a b.md"));
+        assertFalse(error instanceof ResourceNotFoundException);
     }
 
     @Test
@@ -118,9 +234,10 @@ public class ResourceHandlerSafetyTest {
         public void readShouldThrowForUnknownResourceUri() {
             ResourceHandler handler = new ResourceHandler(null, Map.of(), null);
 
-            IllegalArgumentException error = assertThrows(IllegalArgumentException.class,
+            ResourceNotFoundException error = assertThrows(ResourceNotFoundException.class,
                     () -> handler.read("data://unknown"));
             assertEquals("Unknown resource URI: data://unknown", error.getMessage());
+            assertEquals("data://unknown", error.getUri());
         }
 
         @Test

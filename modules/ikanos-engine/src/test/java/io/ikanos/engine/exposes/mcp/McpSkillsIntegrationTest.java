@@ -241,6 +241,17 @@ class McpSkillsIntegrationTest {
                 "{\"uri\":\"skill://fleet-ops/.env\"}").path("error");
 
         assertThat(error.path("code").asInt()).isEqualTo(-32602);
+        assertThat(error.path("data").path("uri").asString()).isEqualTo("skill://fleet-ops/.env");
+    }
+
+    @Test
+    void resourcesReadShouldPutRequestedUriInDataForUnknownSkillFile() throws Exception {
+        JsonNode error = dispatch(load(fleetCapability()), "resources/read",
+                "{\"uri\":\"skill://fleet-ops/missing.md\"}").path("error");
+
+        assertThat(error.path("code").asInt()).isEqualTo(-32602);
+        assertThat(error.path("data").path("uri").asString())
+                .isEqualTo("skill://fleet-ops/missing.md");
     }
 
     // ── resources/directory/read ─────────────────────────────────────────────────────────────────
@@ -282,6 +293,15 @@ class McpSkillsIntegrationTest {
             assertThat(dispatch(adapter, "resources/directory/read", params)
                     .path("error").path("code").asInt()).as(params).isEqualTo(-32602);
         }
+    }
+
+    @Test
+    void directoryReadShouldPutRequestedUriInDataForUnknownDirectory() throws Exception {
+        JsonNode error = dispatch(load(fleetCapability()), "resources/directory/read",
+                "{\"uri\":\"skill://other\"}").path("error");
+
+        assertThat(error.path("code").asInt()).isEqualTo(-32602);
+        assertThat(error.path("data").path("uri").asString()).isEqualTo("skill://other");
     }
 
     @Test

@@ -527,6 +527,32 @@ public class ResourcesPromptsIntegrationTest {
                 "Error field should be present for unknown prompt");
     }
 
+    @Test
+    public void testResourcesReadUnknownUriReturnsNotFoundWithDataUri() throws Exception {
+        ObjectNode response = dispatch("""
+                {"jsonrpc":"2.0","id":12,"method":"resources/read",
+                 "params":{"uri":"data://does-not-exist"}}
+                """);
+
+        JsonNode error = response.path("error");
+        assertEquals(-32602, error.path("code").asInt(), "SEP-2164 code is Invalid Params");
+        assertEquals("data://does-not-exist", error.path("data").path("uri").asString(),
+                "SEP-2164: the requested URI goes in data.uri");
+    }
+
+    @Test
+    public void testResourcesReadUriMatchingNoTemplateReturnsNotFoundWithDataUri()
+            throws Exception {
+        ObjectNode response = dispatch("""
+                {"jsonrpc":"2.0","id":13,"method":"resources/read",
+                 "params":{"uri":"data://users/42/settings"}}
+                """);
+
+        JsonNode error = response.path("error");
+        assertEquals(-32602, error.path("code").asInt());
+        assertEquals("data://users/42/settings", error.path("data").path("uri").asString());
+    }
+
     // ── McpResourceHandler unit tests ─────────────────────────────────────────────────────────────
 
     @Test

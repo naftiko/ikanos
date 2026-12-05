@@ -16,6 +16,7 @@ package io.ikanos.engine.exposes.mcp;
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
+import java.nio.file.NoSuchFileException;
 import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.Base64;
@@ -161,12 +162,14 @@ public class ResourceHandler {
      * @param uri the concrete resource URI requested by the agent
      * @return list of content items (typically one)
      * @throws IOException when reading a static file fails
-     * @throws IllegalArgumentException when no matching resource is found
+     * @throws ResourceNotFoundException when no resource serves this URI: none matches it, or
+     *         the file under a static resource is missing or outside its location
+     * @throws IllegalArgumentException when the URI is malformed for the matched resource
      */
     public List<ResourceContent> read(String uri) throws Exception {
         McpServerResourceSpec spec = find(uri);
         if (spec == null) {
-            throw new IllegalArgumentException("Unknown resource URI: " + uri);
+            throw new ResourceNotFoundException(uri, "Unknown resource URI: " + uri);
         }
         if (spec.isStatic()) {
             return withResourceMeta(spec, readStatic(spec, uri));
@@ -287,12 +290,36 @@ public class ResourceHandler {
             target = baseDir.resolve(relative).normalize();
         }
 
+        // Nothing is served outside the location: to the caller, a path that escapes it names no
+        // resource, whether or not a file is there, so both answer the same not-found
+        Path base = baseDir.normalize();
+        target = target.normalize();
+        if (!target.startsWith(base)) {
+            throw traversal(requestedUri);
+        }
+        // A missing file, or a path through a regular file (ENOTDIR on Linux, which toRealPath
+        // reports as a plain FileSystemException), names no resource either. A file that cannot
+        // be read (access denied) is not reported as missing: notExists is false for it.
+        for (Path parent = target.getParent(); parent != null && parent.startsWith(base)
+                && !parent.equals(base); parent = parent.getParent()) {
+            if (Files.isRegularFile(parent)) {
+                throw notFound(requestedUri);
+            }
+        }
+        if (Files.notExists(target)) {
+            throw notFound(requestedUri);
+        }
+
         // Containment check after resolving symlinks
         Path resolvedBase = baseDir.toRealPath();
-        Path resolvedTarget = target.toRealPath();
+        Path resolvedTarget;
+        try {
+            resolvedTarget = target.toRealPath();
+        } catch (NoSuchFileException e) {
+            throw notFound(requestedUri);
+        }
         if (!resolvedTarget.startsWith(resolvedBase)) {
-            throw new IllegalArgumentException(
-                    "Path traversal detected for resource URI: " + requestedUri);
+            throw traversal(requestedUri);
         }
 
         if (Files.isDirectory(resolvedTarget)) {
@@ -319,6 +346,20 @@ public class ResourceHandler {
 
         String text = Files.readString(resolvedTarget, StandardCharsets.UTF_8);
         return List.of(ResourceContent.text(requestedUri, mimeType, text));
+    }
+
+    private static ResourceNotFoundException notFound(String requestedUri) {
+        return new ResourceNotFoundException(requestedUri, "Unknown resource URI: " + requestedUri);
+    }
+
+    /**
+     * A path that escapes the location: logged on the server, answered to the caller as the
+     * not-found of any missing file, so that it cannot tell whether a file is there.
+     */
+    private static ResourceNotFoundException traversal(String requestedUri) {
+        Context.getCurrentLogger().warning(
+                "Path traversal detected for resource URI: " + requestedUri);
+        return notFound(requestedUri);
     }
 
     private List<ResourceDescriptor> listStaticFiles(McpServerResourceSpec spec) {
