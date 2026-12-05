@@ -168,6 +168,17 @@ public final class Elicitation {
     }
 
     /**
+     * Whether the state a replay carries holds the value the id of the URL mode question at
+     * {@code node} derives from ({@link #id}): only a call that asked it does.
+     */
+    static boolean idCarried(StepNode node) {
+        Object carried = ExecutionInputs.carried().get(
+                new NodePath(CARRY_PREFIX + ExecutionInputs.qualify(node.path()).value()));
+        return carried instanceof String
+                || carried instanceof JsonNode json && json.isString();
+    }
+
+    /**
      * What a URL mode step's {@code url} and {@code check} render against: the run's parameters
      * ({@link #parameters(StepRun)}), plus {@code elicitation.id}.
      */
