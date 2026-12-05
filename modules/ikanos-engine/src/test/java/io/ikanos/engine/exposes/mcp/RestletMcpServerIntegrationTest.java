@@ -450,7 +450,10 @@ class RestletMcpServerIntegrationTest {
         }
     }
 
-    /** Both servers advertise the same capabilities for the same capability. */
+    /**
+     * Both servers advertise the same capabilities for the same capability, but {@code logging}:
+     * the Restlet server does not stream log messages yet (#73), so it does not advertise them.
+     */
     @Test
     void serverDiscoverShouldAdvertiseTheCapabilitiesOfTheDefaultServer() throws Exception {
         McpServerAdapter onRestlet = start(RESOURCES, true);
@@ -459,8 +462,10 @@ class RestletMcpServerIntegrationTest {
             JsonNode capabilities = result(onRestlet, "server/discover",
                     JSON.createObjectNode(), null).path("capabilities");
 
-            assertEquals(result(onDefault, "server/discover", JSON.createObjectNode(), null)
-                    .path("capabilities"), capabilities);
+            JsonNode expected = result(onDefault, "server/discover", JSON.createObjectNode(), null)
+                    .path("capabilities").deepCopy();
+            ((tools.jackson.databind.node.ObjectNode) expected).remove("logging");
+            assertEquals(expected, capabilities);
         } finally {
             onRestlet.stop();
             onDefault.stop();
