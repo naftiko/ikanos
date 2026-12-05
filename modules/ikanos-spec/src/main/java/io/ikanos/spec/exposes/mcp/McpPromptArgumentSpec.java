@@ -34,6 +34,10 @@ public class McpPromptArgumentSpec {
     @JsonInclude(JsonInclude.Include.NON_NULL)
     private volatile Boolean required;
 
+    /** Values {@code completion/complete} suggests for this argument, or {@code null}. */
+    @JsonInclude(JsonInclude.Include.NON_NULL)
+    private volatile McpCompletionSpec completions;
+
     public McpPromptArgumentSpec() {}
 
     public String getName() {
@@ -66,6 +70,14 @@ public class McpPromptArgumentSpec {
 
     public void setRequired(Boolean required) {
         this.required = required;
+    }
+
+    public McpCompletionSpec getCompletions() {
+        return completions;
+    }
+
+    public void setCompletions(McpCompletionSpec completions) {
+        this.completions = completions;
     }
 
     /**

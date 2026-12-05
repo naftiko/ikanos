@@ -21,10 +21,6 @@ server:
   - prompts-get-embedded-resource:prompts-get-embedded-resource
   - prompts-get-with-image:prompts-get-with-image
 
-  # --- Completion ----------------------------------------------------------------------------
-  # completion/complete is not implemented. #1210
-  - completion-complete:completion-complete
-
   # --- Stateless lifecycle (SEP-2575) ----------------------------------------------------------
 
   # --- Input requests (SEP-2322) ---------------------------------------------------------------
