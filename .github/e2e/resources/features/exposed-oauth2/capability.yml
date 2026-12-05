@@ -133,6 +133,32 @@ capability:
         template:
         - role: user
           content: "Brief me on the ship {{imo}}: status, flag and next port call."
+      # Image and embedded-resource messages (#1212): the ship record is read from the
+      # registry through the ship resource below, the flag is a static 1x1 PNG.
+      ship_record:
+        title: "Ship record"
+        description: "Review the registry record and the flag of a ship of the fleet."
+        arguments:
+          imo:
+            description: "IMO number of the ship"
+        template:
+        - role: user
+          resource: "shipyard://ships/{{imo}}"
+        - role: user
+          image:
+            mimeType: "image/png"
+            data: "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg=="
+        - role: user
+          content: "Review the registry record and the flag above."
+    resources:
+      ship:
+        title: "Ship"
+        description: "The registry record of a ship, by IMO number."
+        uri: "shipyard://ships/{imo}"
+        mimeType: "application/json"
+        call: registry.get-ship
+        with:
+          imo_number: "{{imo}}"
 
   # Second expose: same tools, static bearer token, port 3002.
   # Tests that type: bearer authentication (401 on wrong token) works

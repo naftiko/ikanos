@@ -63,6 +63,11 @@ capability:
               method: "GET"
               outputRawFormat: "binary"
               outputMediaType: "application/octet-stream"
+        example-resource:
+          path: "/example-resource.txt"
+          operations:
+            get-example-resource:
+              method: "GET"
 
   aggregates:
     - namespace: "conformance"
@@ -272,6 +277,13 @@ capability:
           description: "Static files served from a directory, text and binary."
           uri: "test://files"
           location: "file:///./modules/ikanos-engine/src/test/resources/conformance/everything/files"
+        # Embedded by test_prompt_with_embedded_resource (#1212)
+        example-resource:
+          title: "Example resource"
+          description: "A text resource, embedded by a prompt."
+          uri: "test://example-resource"
+          mimeType: "text/plain"
+          call: "binary.get-example-resource"
       prompts:
         test_simple_prompt:
           title: "Simple prompt"
@@ -298,6 +310,28 @@ capability:
               description: "Topic to write about"
               required: false
           location: "file:///./modules/ikanos-engine/src/test/resources/conformance/everything/prompts/file-prompt.md"
+        # Image and embedded-resource messages (#1212)
+        test_prompt_with_image:
+          title: "Prompt with image"
+          description: "A prompt whose first message is a 1x1 PNG image."
+          template:
+            - role: "user"
+              image:
+                mimeType: "image/png"
+                data: "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg=="
+            - role: "user"
+              content: "Please analyze the image above."
+        test_prompt_with_embedded_resource:
+          title: "Prompt with embedded resource"
+          description: "A prompt whose first message embeds the resource the caller names."
+          arguments:
+            resourceUri:
+              description: "URI of the resource to embed"
+          template:
+            - role: "user"
+              resource: "{{resourceUri}}"
+            - role: "user"
+              content: "Please process the embedded resource above."
 
     - type: "rest"
       address: "localhost"

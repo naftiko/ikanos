@@ -19,6 +19,7 @@ import tools.jackson.databind.node.ObjectNode;
 import io.ikanos.engine.exposes.mcp.McpErrors;
 import io.ikanos.engine.exposes.mcp.McpServerAdapter;
 import io.ikanos.engine.exposes.mcp.PromptHandler;
+import io.ikanos.engine.exposes.mcp.ResourceHandler;
 import io.ikanos.engine.exposes.mcp.model.HandlerFailureResult;
 import io.ikanos.engine.exposes.mcp.model.HandlerSuccessResult;
 import io.ikanos.engine.exposes.mcp.model.HandlerResult;
@@ -79,9 +80,7 @@ public class PromptsGetHandler extends McpCallHandler {
             for (PromptHandler.RenderedMessage msg : messages) {
                 ObjectNode msgNode = MAPPER.createObjectNode();
                 msgNode.put("role", msg.role);
-                ObjectNode contentNode = msgNode.putObject("content");
-                contentNode.put("type", "text");
-                contentNode.put("text", msg.text);
+                writeContent(msgNode.putObject("content"), msg);
                 messagesArray.add(msgNode);
             }
 
@@ -93,6 +92,34 @@ public class PromptsGetHandler extends McpCallHandler {
         } catch (Exception e) {
             return new HandlerFailureResult(INTERNAL_ERROR,
                     McpErrors.internalError(idNode, "Error handling prompts/get", e));
+        }
+    }
+
+    /**
+     * Write the content block of a rendered message: text, image, or embedded resource (with
+     * text or a base64 blob, as {@code resources/read} returns it).
+     */
+    static void writeContent(ObjectNode contentNode, PromptHandler.RenderedMessage msg) {
+        if (msg.isImage()) {
+            contentNode.put("type", "image");
+            contentNode.put("data", msg.imageData);
+            contentNode.put("mimeType", msg.imageMimeType);
+        } else if (msg.isResource()) {
+            contentNode.put("type", "resource");
+            ResourceHandler.ResourceContent c = msg.resource;
+            ObjectNode resourceNode = contentNode.putObject("resource");
+            resourceNode.put("uri", c.uri);
+            if (c.mimeType != null) {
+                resourceNode.put("mimeType", c.mimeType);
+            }
+            if (c.blob != null) {
+                resourceNode.put("blob", c.blob);
+            } else {
+                resourceNode.put("text", c.text != null ? c.text : "");
+            }
+        } else {
+            contentNode.put("type", "text");
+            contentNode.put("text", msg.text);
         }
     }
 
