@@ -32,6 +32,14 @@ capability:
           description: Retrieve one invoice
           hints: { readOnly: true }
     - type: mcp
+      namespace: local-loopback-range
+      description: "Local MCP sidecar on another address of 127.0.0.0/8, as the engine reads loopback."
+      endpoint: http://127.0.0.2:9000/mcp
+      tools:
+        get-invoice:
+          description: Retrieve one invoice
+          hints: { readOnly: true }
+    - type: mcp
       namespace: local-ipv6
       description: "Local MCP sidecar on the IPv6 loopback."
       endpoint: http://[::1]:9000/mcp

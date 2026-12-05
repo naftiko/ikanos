@@ -59,27 +59,12 @@ public final class SecureUris {
     }
 
     /**
-     * Whether {@code uri} is {@code https://}, or {@code http://} to the loopback interface as
-     * {@link #isLoopback(String)} reads it. For the URLs authorization discovery reads when the
-     * adapter opted into loopback HTTP discovery (#1337).
-     *
-     * @param uri an absolute URI
-     * @return {@code true} for {@code https://} or loopback {@code http://}; {@code false}
-     *         otherwise, also for a URI that does not parse
+     * The one definition of a loopback host, for every check of this class. {@code host} is what
+     * {@link URI#getHost()} returns: {@code URI} refuses forms that Restlet's {@code Reference},
+     * which the client connector dials, would read as another host (such as a backslash before
+     * a {@code @}), so this must stay fed from {@code URI}. Non-canonical IPv4 forms (decimal,
+     * octal, hex, shortened) and IPv4-mapped IPv6 are refused, not interpreted.
      */
-    public static boolean isHttpsOrLoopbackHttp(String uri) {
-        URI parsed;
-        try {
-            parsed = URI.create(uri);
-        } catch (IllegalArgumentException | NullPointerException e) {
-            return false;
-        }
-        if ("https".equalsIgnoreCase(parsed.getScheme())) {
-            return true;
-        }
-        return "http".equalsIgnoreCase(parsed.getScheme()) && isLoopbackHost(parsed.getHost());
-    }
-
     static boolean isLoopbackHost(String host) {
         if (host == null) {
             return false;
@@ -102,27 +87,26 @@ public final class SecureUris {
     }
 
     /**
+     * Whether {@code uri} is {@code https://}, or {@code http://} to the loopback interface as
+     * {@link #isLoopback(String)} reads it. For a URI the operator declared (a consumed MCP
+     * {@code endpoint}, an oauth2 {@code tokenEndpoint}), and for the URLs authorization
+     * discovery reads when the adapter opted into loopback HTTP discovery (#1337).
+     *
      * @param uri an absolute URI, after binding resolution
-     * @return {@code true} for {@code https://}, or for HTTP to {@code localhost},
-     *         {@code 127.0.0.1} or {@code [::1]}; {@code false} otherwise, also for a URI that
-     *         does not parse. The host is read after any user information, so
-     *         {@code http://localhost:pw@evil.com} is refused.
+     * @return {@code true} for {@code https://} or loopback {@code http://}; {@code false}
+     *         otherwise, also for a URI that does not parse. The host is read after any user
+     *         information, so {@code http://localhost:pw@evil.com} is refused.
      */
     public static boolean isHttpsOrLoopback(String uri) {
         URI parsed;
         try {
             parsed = URI.create(uri);
-        } catch (IllegalArgumentException e) {
+        } catch (IllegalArgumentException | NullPointerException e) {
             return false;
         }
         if ("https".equalsIgnoreCase(parsed.getScheme())) {
             return true;
         }
-        if (!"http".equalsIgnoreCase(parsed.getScheme())) {
-            return false;
-        }
-        String host = parsed.getHost();
-        return "localhost".equalsIgnoreCase(host) || "127.0.0.1".equals(host)
-                || "[::1]".equals(host);
+        return "http".equalsIgnoreCase(parsed.getScheme()) && isLoopbackHost(parsed.getHost());
     }
 }
