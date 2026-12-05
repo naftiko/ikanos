@@ -64,6 +64,12 @@ capability:
             - role: user
               resource: "{{page}}"
             - role: user
+              resource: "docs://guidelines/{{page}}"
+            - role: user
+              resource: "docs://pages/{{page}}"
+            - role: user
+              resource: "skill://reviewing/{{page}}"
+            - role: user
               image:
                 mimeType: image/png
                 data: "{{diagram}}"

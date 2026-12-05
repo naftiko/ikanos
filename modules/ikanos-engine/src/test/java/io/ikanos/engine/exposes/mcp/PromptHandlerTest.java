@@ -309,15 +309,25 @@ public class PromptHandlerTest {
     }
 
     @Test
-    public void renderShouldPropagateUnknownResourceAsIllegalArgument() {
-        McpServerPromptSpec spec = prompt("guidelines", resource("docs://missing"));
+    public void renderShouldWrapFailedResourceReadWithItsUri() {
+        McpServerPromptSpec spec = prompt("guidelines", resource("docs://{{page}}"));
         PromptHandler handler = new PromptHandler(Map.of(spec.getName(), spec), uri -> {
             throw new IllegalArgumentException("Unknown resource URI: " + uri);
         });
 
-        IllegalArgumentException error = assertThrows(IllegalArgumentException.class,
-                () -> handler.render("guidelines", Map.of()));
-        assertTrue(error.getMessage().contains("docs://missing"), error.getMessage());
+        PromptHandler.EmbeddedResourceException error =
+                assertThrows(PromptHandler.EmbeddedResourceException.class,
+                        () -> handler.render("guidelines", Map.of("page", "missing")));
+        assertEquals("docs://missing", error.getUri());
+        assertInstanceOf(IllegalArgumentException.class, error.getCause());
+    }
+
+    @Test
+    public void renderShouldRejectUnpaddedImageData() {
+        McpServerPromptSpec spec = prompt("diagram", image("iVBORw0KGgo", "image/png"));
+        PromptHandler handler = new PromptHandler(Map.of(spec.getName(), spec));
+
+        assertThrows(IllegalArgumentException.class, () -> handler.render("diagram", Map.of()));
     }
 
     @Test

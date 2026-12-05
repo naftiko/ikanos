@@ -15,6 +15,7 @@ package io.ikanos.engine.exposes.mcp;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.net.http.HttpResponse;
@@ -126,6 +127,62 @@ class McpPromptContentIntegrationTest {
         assertEquals(-32602, error.path("code").asInt());
         assertTrue(error.path("message").asString().contains("docs://elsewhere"),
                 error.toString());
+    }
+
+    @Test
+    void promptsGetShouldAnswerUpstreamErrorWhenEmbeddedResourceUpstreamFails() throws Exception {
+        ObjectNode arguments = JSON.createObjectNode().put("resourceUri", "docs://pages/naming");
+
+        JsonNode error = error(client.getPrompt("embed_resource", arguments));
+
+        // As resources/read reports the same failed read, not as a generic internal error
+        assertEquals(-32603, error.path("code").asInt());
+        assertTrue(error.path("message").asString().startsWith("An upstream call failed"),
+                error.toString());
+    }
+
+    @Test
+    void promptsGetShouldRefuseEmbeddedResourceThatMayAskForInput() throws Exception {
+        ObjectNode arguments = JSON.createObjectNode().put("resourceUri", "docs://confirm");
+
+        HttpResponse<String> response = client.getPrompt("embed_resource", arguments);
+
+        JsonNode error = error(response);
+        assertEquals(-32603, error.path("code").asInt());
+        assertFalse(response.body().contains("inputRequests"),
+                "The resource's elicit step never runs: " + response.body());
+    }
+
+    @Test
+    void promptsGetShouldEmbedSkillFileAsTheSkillsSnapshotServesIt() throws Exception {
+        String uri = "skill://reviewing/SKILL.md";
+        ObjectNode arguments = JSON.createObjectNode().put("resourceUri", uri);
+
+        JsonNode resource = messages(client.getPrompt("embed_resource", arguments))
+                .path(0).path("content").path("resource");
+
+        ResourceHandler.ResourceContent expected = client.adapter().getSkillHandler().read(uri);
+        assertEquals(uri, resource.path("uri").asString());
+        assertEquals(expected.mimeType, resource.path("mimeType").asString());
+        assertEquals(expected.text, resource.path("text").asString());
+        assertTrue(expected.text.contains("reviewing"), expected.text);
+    }
+
+    @Test
+    void loadShouldFailWhenPromptEmbedsLiteralUriOfResourceThatMayAsk() {
+        Exception error = assertThrows(Exception.class, () -> McpHttpTestClient.start(
+                "src/test/resources/mcp/mcp-prompt-asking-resource-capability.yaml"));
+
+        assertTrue(messages(error).contains("embeds resource 'docs://confirm', which may ask"),
+                messages(error));
+    }
+
+    private static String messages(Throwable error) {
+        StringBuilder all = new StringBuilder();
+        for (Throwable t = error; t != null; t = t.getCause()) {
+            all.append(t.getMessage()).append(" | ");
+        }
+        return all.toString();
     }
 
     private static JsonNode messages(HttpResponse<String> response) throws Exception {

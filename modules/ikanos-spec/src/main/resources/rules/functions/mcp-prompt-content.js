@@ -2,18 +2,22 @@
  * Polychro rule function: mcp-prompt-content
  *
  * Checks the image and embedded-resource messages of the inline prompts of every exposed MCP
- * adapter (#1212). Messages whose value carries a {{arg}} placeholder are skipped: what they
- * render is only known at `prompts/get` time, where the engine checks it.
+ * adapter (#1212). What a value with a {{arg}} placeholder renders is only known at
+ * `prompts/get` time, where the engine checks it.
  *
  * Options:
  *   check: "resource"  a message's `resource` must be a URI the same adapter serves: a static
  *                      resource's URI or a file under it, a dynamic resource's URI, a URI matching
- *                      a resource template, or a `skill://` URI when the adapter publishes skills.
- *   check: "image"     a message's `image.data` must be valid base64.
+ *                      a resource template, or `skill://<name>/...` for a skill the adapter
+ *                      publishes. For a URI with a placeholder, only the literal text before the
+ *                      first placeholder is checked: some resource must be able to start with it.
+ *   check: "image"     a message's `image.data` must be valid, padded base64 (the engine refuses
+ *                      unpadded data too).
  *
  * Walks both `capability.exposes` and root-level `exposes` (shared section documents).
  */
 const PLACEHOLDER = /\{\{[^}]*\}\}/;
+const SKILL = "skill://";
 const BASE64 = /^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$/;
 
 export default function mcpPromptContent(targetVal, opts) {
@@ -58,10 +62,11 @@ function scanExposes(exposes, basePath, check, results) {
 
 function checkResource(adapter, promptName, message, path, results) {
   const uri = message.resource;
-  if (typeof uri !== "string" || uri === "" || PLACEHOLDER.test(uri)) {
+  if (typeof uri !== "string" || uri === "") {
     return;
   }
-  if (serves(adapter, uri)) {
+  const placeholder = uri.search(PLACEHOLDER);
+  if (placeholder >= 0 ? mayServe(adapter, uri.slice(0, placeholder)) : serves(adapter, uri)) {
     return;
   }
   results.push({
@@ -90,8 +95,8 @@ function checkImage(promptName, message, path, results) {
 
 /** Whether the adapter serves `uri`, by the rule resources/read uses to pick a resource. */
 function serves(adapter, uri) {
-  if (uri.startsWith("skill://")) {
-    return entries(adapter.skills).length > 0;
+  if (uri.startsWith(SKILL)) {
+    return publishesSkill(adapter, uri.slice(SKILL.length).split("/")[0]);
   }
   for (const [, resource] of entries(adapter.resources)) {
     if (!resource || typeof resource.uri !== "string") {
@@ -106,6 +111,41 @@ function serves(adapter, uri) {
     }
   }
   return false;
+}
+
+/**
+ * Whether some URI the adapter serves can start with `prefix`, the literal text of a URI before
+ * its first placeholder. A prefix without a complete scheme (`://`) is not checked.
+ */
+function mayServe(adapter, prefix) {
+  if (!prefix.includes("://")) {
+    return true;
+  }
+  if (prefix.startsWith(SKILL)) {
+    const rest = prefix.slice(SKILL.length);
+    const slash = rest.indexOf("/");
+    if (slash < 0) {
+      return entries(adapter.skills).some(([name]) => String(name).startsWith(rest));
+    }
+    return publishesSkill(adapter, rest.slice(0, slash));
+  }
+  for (const [, resource] of entries(adapter.resources)) {
+    if (!resource || typeof resource.uri !== "string") {
+      continue;
+    }
+    // A template can only be matched past its first {param}: compare literal parts only
+    const literal = resource.uri.split("{")[0];
+    const fixed = resource.location !== undefined || !resource.uri.includes("{");
+    if (literal.startsWith(prefix) || (prefix.startsWith(literal)
+        && (resource.location !== undefined || !fixed))) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function publishesSkill(adapter, name) {
+  return entries(adapter.skills).some(([key]) => String(key) === name);
 }
 
 /** Whether a resource URI, possibly a template with {param} parts, matches `uri`. */

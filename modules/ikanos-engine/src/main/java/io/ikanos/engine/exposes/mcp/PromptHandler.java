@@ -143,11 +143,11 @@ public class PromptHandler {
      * @param name      the prompt name
      * @param arguments key-value argument map (values are always treated as strings)
      * @return ordered list of rendered messages
-     * @throws IllegalArgumentException when the prompt is unknown, when a rendered image is not
-     *                                  valid base64, or when an embedded resource URI is not one
-     *                                  the adapter serves
-     * @throws IOException              when a file-based prompt cannot be read
-     * @throws Exception                when an embedded resource cannot be read
+     * @throws IllegalArgumentException  when the prompt is unknown, or when a rendered image is
+     *                                   not valid base64
+     * @throws EmbeddedResourceException when an embedded resource cannot be read (an unknown
+     *                                   URI included), with the read's failure as its cause
+     * @throws IOException               when a file-based prompt cannot be read
      */
     public List<RenderedMessage> render(String name, Map<String, Object> arguments)
             throws Exception {
@@ -222,14 +222,46 @@ public class PromptHandler {
             throw new IllegalArgumentException("Prompt '" + promptName
                     + "' embeds resource '" + uri + "', but this adapter serves no resources");
         }
+        List<ResourceHandler.ResourceContent> contents;
+        try {
+            contents = resourceReader.read(uri);
+        } catch (Exception e) {
+            throw new EmbeddedResourceException(promptName, uri, e);
+        }
         List<RenderedMessage> messages = new ArrayList<>();
-        for (ResourceHandler.ResourceContent content : resourceReader.read(uri)) {
+        for (ResourceHandler.ResourceContent content : contents) {
             messages.add(RenderedMessage.resource(role, content));
         }
         return messages;
     }
 
+    /**
+     * The read of a resource a prompt message embeds failed. It carries the URI that was read,
+     * so {@code prompts/get} reports the failure as {@code resources/read} reports a failed read
+     * of that URI.
+     */
+    public static class EmbeddedResourceException extends Exception {
+
+        private static final long serialVersionUID = 1L;
+
+        private final String uri;
+
+        public EmbeddedResourceException(String promptName, String uri, Throwable cause) {
+            super("Prompt '" + promptName + "' could not embed resource '" + uri + "'", cause);
+            this.uri = uri;
+        }
+
+        /** The URI of the embedded resource whose read failed. */
+        public String getUri() {
+            return uri;
+        }
+    }
+
     static boolean isBase64(String data) {
+        // Padded base64 only: some clients decode strictly, and Polychro checks the same
+        if (data.length() % 4 != 0) {
+            return false;
+        }
         try {
             Base64.getDecoder().decode(data);
             return true;
