@@ -423,7 +423,8 @@ class McpSkillsIntegrationTest {
         request.put("method", method);
         ObjectNode params = (ObjectNode) jsonMapper.readTree(paramsJson);
         params.putObject("_meta").put("io.modelcontextprotocol/protocolVersion",
-                ProtocolDispatcher.MCP_PROTOCOL_VERSION);
+                ProtocolDispatcher.MCP_PROTOCOL_VERSION)
+                .putObject("io.modelcontextprotocol/clientCapabilities");
         request.set("params", params);
         return new ProtocolDispatcher(adapter).dispatch(request).responseBody();
     }

@@ -163,7 +163,8 @@ jobs:
                   "method":"tools/list",
                   "params": {
                     "_meta": {
-                      "io.modelcontextprotocol/protocolVersion": "2026-07-28"
+                      "io.modelcontextprotocol/protocolVersion": "2026-07-28",
+                      "io.modelcontextprotocol/clientCapabilities": {}
                     }
                   }
                 }' || true)
@@ -207,7 +208,7 @@ jobs:
             # Any other MCP method (e.g. skills/list, skills/get); validations run on .result
             RPC_METHOD=$(yq -r ".tests[$i].method" $TEST_FILE)
             PARAMS=$(yq -o=json ".tests[$i].params // {}" $TEST_FILE \
-              | jq -c '. + {"_meta": {"io.modelcontextprotocol/protocolVersion": "2026-07-28"}}')
+              | jq -c '. + {"_meta": {"io.modelcontextprotocol/protocolVersion": "2026-07-28", "io.modelcontextprotocol/clientCapabilities": {}}}')
 
             echo "Calling MCP method: $RPC_METHOD"
 
@@ -243,7 +244,8 @@ jobs:
                   \"name\": \"$TOOL\",
                   \"arguments\": $ARGS,
                   \"_meta\": {
-                      \"io.modelcontextprotocol/protocolVersion\": \"2026-07-28\"
+                      \"io.modelcontextprotocol/protocolVersion\": \"2026-07-28\",
+                      \"io.modelcontextprotocol/clientCapabilities\": {}
                   }
                 }
               }")

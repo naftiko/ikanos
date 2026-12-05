@@ -123,6 +123,7 @@ class McpTasksIntegrationTest {
         request.put("method", method);
         ObjectNode params = (ObjectNode) jsonMapper.readTree(paramsJson);
         ObjectNode meta = params.putObject("_meta");
+        meta.putIfAbsent("io.modelcontextprotocol/clientCapabilities", meta.objectNode());
         meta.put("io.modelcontextprotocol/protocolVersion", ProtocolDispatcher.MCP_PROTOCOL_VERSION);
         if (declareTasks) {
             meta.putObject("io.modelcontextprotocol/clientCapabilities").putObject("extensions")

@@ -29,6 +29,7 @@ import io.ikanos.engine.exposes.mcp.model.DispatchResult;
 import io.ikanos.engine.exposes.mcp.model.JsonRpcCodeMapper;
 import io.ikanos.engine.exposes.mcp.model.JsonRpcError;
 import io.ikanos.engine.exposes.mcp.model.McpHeader;
+import io.ikanos.engine.exposes.mcp.processor.RequestMetaValidator;
 import io.ikanos.spec.exposes.AuthorizationSpec;
 import org.restlet.data.CacheDirective;
 import org.restlet.data.Disposition;
@@ -52,6 +53,7 @@ import java.util.logging.Level;
 
 import static io.ikanos.engine.exposes.mcp.model.JsonRpcError.HEADER_MISMATCH;
 import static io.ikanos.engine.exposes.mcp.model.JsonRpcError.INTERNAL_ERROR;
+import static io.ikanos.engine.exposes.mcp.model.JsonRpcError.INVALID_PARAMS;
 import static io.ikanos.engine.exposes.mcp.model.JsonRpcError.PARSE_ERROR;
 import static io.ikanos.engine.util.JsonRpcResponseBuilder.buildJsonRpcError;
 
@@ -94,6 +96,14 @@ public class McpServerResource extends ServerResource {
 
             JsonNode root = mapper.readTree(body);
             Series<Header> headers = getRequest().getHeaders();
+            // SEP-2575: a request without a complete _meta is invalid params (-32602, 400)
+            // before its headers are compared with a body value it lacks
+            Optional<String> invalidMeta = invalidMeta(root);
+            if (invalidMeta.isPresent()) {
+                setStatusCode(INVALID_PARAMS);
+                return toJsonRepresentation(mapper, buildJsonRpcError(root.get("id"),
+                        INVALID_PARAMS.getCode(), "Invalid params: " + invalidMeta.get()));
+            }
             Optional<String> error = validateHeaders(headers, root);
             if (error.isPresent()) {
                 setStatusCode(HEADER_MISMATCH);
@@ -194,6 +204,29 @@ public class McpServerResource extends ServerResource {
             }
         }
         return false;
+    }
+
+    /**
+     * What is wrong with the {@code _meta} of a request whose method checks it, or nothing: a
+     * malformed envelope or a notification is left to the dispatcher, a
+     * method without a handler is answered {@code -32601} by the dispatcher, and one whose
+     * handler does not check {@code _meta}, such as a legacy {@code initialize}, gets its own
+     * answer.
+     */
+    private Optional<String> invalidMeta(JsonNode requestBody) {
+        // The envelope comes first: a jsonrpc that is not "2.0" is answered -32600 by the
+        // dispatcher, and a notification (no id) gets no response at all, so 202
+        if (!ProtocolDispatcher.JSONRPC_VERSION.equals(requestBody.path("jsonrpc").asString(""))
+                || !requestBody.has("id")) {
+            return Optional.empty();
+        }
+        McpCallHandler handler =
+                getDispatcher().getMethodHandler(requestBody.path("method").asString(""));
+        if (handler == null || handler.getPreProcessors().stream()
+                .noneMatch(RequestMetaValidator.class::isInstance)) {
+            return Optional.empty();
+        }
+        return RequestMetaValidator.invalidMeta(requestBody);
     }
 
     private Optional<String> validateHeaders(Series<Header> headers, JsonNode requestBody) {

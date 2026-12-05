@@ -143,7 +143,8 @@ class McpUntypedInputIntegrationTest {
         request.put("id", 1);
         request.put("method", method);
         params.putObject("_meta").put("io.modelcontextprotocol/protocolVersion",
-                ProtocolDispatcher.MCP_PROTOCOL_VERSION);
+                ProtocolDispatcher.MCP_PROTOCOL_VERSION)
+                .putObject("io.modelcontextprotocol/clientCapabilities");
         request.set("params", params);
         return new ProtocolDispatcher(adapter).dispatch(request).responseBody();
     }

@@ -97,7 +97,8 @@ final class McpTestServer implements AutoCloseable {
     private HttpResponse<String> send(String query, String method, String name,
             ObjectNode params) throws Exception {
         params.putObject("_meta").put("io.modelcontextprotocol/protocolVersion",
-                ProtocolDispatcher.MCP_PROTOCOL_VERSION);
+                ProtocolDispatcher.MCP_PROTOCOL_VERSION)
+                .putObject("io.modelcontextprotocol/clientCapabilities");
         ObjectNode body = JSON.createObjectNode();
         body.put("jsonrpc", "2.0");
         body.put("id", nextId++);

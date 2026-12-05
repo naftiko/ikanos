@@ -651,7 +651,8 @@ public class ResourcesPromptsIntegrationTest {
                 ? (ObjectNode) request.get("params")
                 : request.putObject("params");
         params.putObject("_meta").put("io.modelcontextprotocol/protocolVersion",
-                ProtocolDispatcher.MCP_PROTOCOL_VERSION);
+                ProtocolDispatcher.MCP_PROTOCOL_VERSION)
+                .putObject("io.modelcontextprotocol/clientCapabilities");
 
         var dispatcher = new io.ikanos.engine.exposes.mcp.ProtocolDispatcher(adapter);
         return dispatcher.dispatch(request).responseBody();

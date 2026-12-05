@@ -222,7 +222,8 @@ public class Step3ShipyardMcpClientIntegrationTest
         try (HttpClient http = HttpClient.newHttpClient()) {
             String discoverBody = """
                     {"jsonrpc":"2.0","id":1,"method":"server/discover",
-                     "params":{"_meta":{"io.modelcontextprotocol/protocolVersion":"%s"}}}
+                     "params":{"_meta":{"io.modelcontextprotocol/clientCapabilities":{},
+                       "io.modelcontextprotocol/protocolVersion":"%s"}}}
                     """.formatted(io.ikanos.engine.exposes.mcp.ProtocolDispatcher.MCP_PROTOCOL_VERSION);
 
             // Correct token from secrets.yaml should be accepted (issue #482 fix)

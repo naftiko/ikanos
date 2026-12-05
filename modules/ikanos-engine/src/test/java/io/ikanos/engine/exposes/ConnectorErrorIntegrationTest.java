@@ -176,7 +176,8 @@ class ConnectorErrorIntegrationTest {
         ObjectNode params = request.putObject("params");
         params.put("uri", uri);
         params.putObject("_meta").put("io.modelcontextprotocol/protocolVersion",
-                ProtocolDispatcher.MCP_PROTOCOL_VERSION);
+                ProtocolDispatcher.MCP_PROTOCOL_VERSION)
+                .putObject("io.modelcontextprotocol/clientCapabilities");
         return new ProtocolDispatcher(mcp).dispatch(request).responseBody();
     }
 
@@ -190,7 +191,8 @@ class ConnectorErrorIntegrationTest {
         params.put("name", tool);
         params.putObject("arguments");
         params.putObject("_meta").put("io.modelcontextprotocol/protocolVersion",
-                ProtocolDispatcher.MCP_PROTOCOL_VERSION);
+                ProtocolDispatcher.MCP_PROTOCOL_VERSION)
+                .putObject("io.modelcontextprotocol/clientCapabilities");
         return new ProtocolDispatcher(mcp).dispatch(request).responseBody().path("result");
     }
 

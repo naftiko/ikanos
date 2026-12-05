@@ -18,15 +18,14 @@ import tools.jackson.databind.ObjectMapper;
 import tools.jackson.databind.node.ObjectNode;
 import io.ikanos.exception.ProcessorException;
 
-import static io.ikanos.engine.exposes.mcp.ProtocolDispatcher.JSONRPC_VERSION;
 import static io.ikanos.engine.exposes.mcp.ProtocolDispatcher.SUPPORTED_PROTOCOL_VERSIONS;
 import static io.ikanos.engine.exposes.mcp.ProtocolDispatcher.putSupportedProtocolVersions;
-import static io.ikanos.engine.exposes.mcp.model.JsonRpcError.INVALID_REQUEST;
 import static io.ikanos.engine.exposes.mcp.model.JsonRpcError.UNSUPPORTED_PROTOCOL_VERSION;
 import static io.ikanos.engine.util.JsonRpcResponseBuilder.buildJsonRpcError;
 
 /**
- * A pre-processor for validating the protocols' versions.
+ * A pre-processor for validating the protocol version a request names in its {@code _meta}. It
+ * runs after {@link JsonRpcVersionValidator} and {@link RequestMetaValidator}.
  */
 public class ProtocolsVersionsValidator implements DispatchPreProcessor {
 
@@ -38,16 +37,9 @@ public class ProtocolsVersionsValidator implements DispatchPreProcessor {
 
     @Override
     public void apply(JsonNode request) throws ProcessorException {
-        String jsonrpc = request.path("jsonrpc").asString("");
         JsonNode idNode = request.get("id");
         String bodyProtocolVersion = request.path("params").path("_meta")
-                .path("io.modelcontextprotocol/protocolVersion").asString("");
-
-        if (!JSONRPC_VERSION.equals(jsonrpc)) {
-            throw new ProcessorException("Invalid Request: jsonrpc must be '2.0', got %s".formatted(jsonrpc),
-                    INVALID_REQUEST, buildJsonRpcError(idNode, INVALID_REQUEST.getCode(),
-                    "Invalid Request: jsonrpc must be '2.0'"));
-        }
+                .path(RequestMetaValidator.PROTOCOL_VERSION_META_KEY).asString("");
 
         if (!SUPPORTED_PROTOCOL_VERSIONS.contains(bodyProtocolVersion)) {
             ObjectNode data = mapper.createObjectNode();

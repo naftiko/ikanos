@@ -179,7 +179,8 @@ public class McpOrchestratedStepFailureIntegrationTest {
         params.put("name", "pay");
         params.putObject("arguments").put("part_id", "p-1");
         params.putObject("_meta").put("io.modelcontextprotocol/protocolVersion",
-                ProtocolDispatcher.MCP_PROTOCOL_VERSION);
+                ProtocolDispatcher.MCP_PROTOCOL_VERSION)
+                .putObject("io.modelcontextprotocol/clientCapabilities");
 
         return dispatcher.dispatch(request).responseBody().path("result");
     }
@@ -197,7 +198,8 @@ public class McpOrchestratedStepFailureIntegrationTest {
         ObjectNode params = request.putObject("params");
         params.put("uri", "shop://payments/p-1");
         params.putObject("_meta").put("io.modelcontextprotocol/protocolVersion",
-                ProtocolDispatcher.MCP_PROTOCOL_VERSION);
+                ProtocolDispatcher.MCP_PROTOCOL_VERSION)
+                .putObject("io.modelcontextprotocol/clientCapabilities");
 
         return dispatcher.dispatch(request).responseBody();
     }

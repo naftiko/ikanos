@@ -125,7 +125,8 @@ public class McpPathParameterEncodingIntegrationTest {
         params.put("name", tool);
         params.putObject("arguments").put("page_id", pageId);
         params.putObject("_meta").put("io.modelcontextprotocol/protocolVersion",
-                ProtocolDispatcher.MCP_PROTOCOL_VERSION);
+                ProtocolDispatcher.MCP_PROTOCOL_VERSION)
+                .putObject("io.modelcontextprotocol/clientCapabilities");
 
         return dispatcher.dispatch(request).responseBody().path("result");
     }

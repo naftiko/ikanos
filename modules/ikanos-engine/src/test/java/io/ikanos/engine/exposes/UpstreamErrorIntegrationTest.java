@@ -234,7 +234,8 @@ class UpstreamErrorIntegrationTest {
         ObjectNode params = request.putObject("params");
         fill.accept(params);
         params.putObject("_meta").put("io.modelcontextprotocol/protocolVersion",
-                ProtocolDispatcher.MCP_PROTOCOL_VERSION);
+                ProtocolDispatcher.MCP_PROTOCOL_VERSION)
+                .putObject("io.modelcontextprotocol/clientCapabilities");
         return new ProtocolDispatcher(mcp).dispatch(request).responseBody();
     }
 

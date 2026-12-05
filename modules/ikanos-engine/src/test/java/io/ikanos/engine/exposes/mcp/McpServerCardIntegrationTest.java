@@ -455,7 +455,8 @@ class McpServerCardIntegrationTest {
 
     private static String discoverBody() {
         return "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"server/discover\","
-                + "\"params\":{\"_meta\":{\"io.modelcontextprotocol/protocolVersion\":\""
+                + "\"params\":{\"_meta\":{\"io.modelcontextprotocol/clientCapabilities\":{},"
+                + "\"io.modelcontextprotocol/protocolVersion\":\""
                 + ProtocolDispatcher.MCP_PROTOCOL_VERSION + "\"}}}";
     }
 

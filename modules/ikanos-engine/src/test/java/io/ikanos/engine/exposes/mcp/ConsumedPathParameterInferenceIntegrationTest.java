@@ -117,7 +117,8 @@ public class ConsumedPathParameterInferenceIntegrationTest {
         params.put("name", tool);
         params.set("arguments", arguments);
         params.putObject("_meta").put("io.modelcontextprotocol/protocolVersion",
-                ProtocolDispatcher.MCP_PROTOCOL_VERSION);
+                ProtocolDispatcher.MCP_PROTOCOL_VERSION)
+                .putObject("io.modelcontextprotocol/clientCapabilities");
         return dispatcher.dispatch(request).responseBody().path("result");
     }
 

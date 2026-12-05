@@ -294,7 +294,8 @@ class McpLoggingIntegrationTest {
 
         JsonNode result = dispatcher.dispatch(JSON.readTree("{\"jsonrpc\":\"2.0\",\"id\":1,"
                 + "\"method\":\"" + ServerDiscoverHandler.METHOD_NAME + "\",\"params\":{"
-                + "\"_meta\":{\"io.modelcontextprotocol/protocolVersion\":\""
+                + "\"_meta\":{\"io.modelcontextprotocol/clientCapabilities\":{},"
+                + "\"io.modelcontextprotocol/protocolVersion\":\""
                 + ProtocolDispatcher.MCP_PROTOCOL_VERSION + "\"}}}")).responseBody();
 
         assertTrue(result.path("result").path("capabilities").path("logging").isObject(),
@@ -311,7 +312,8 @@ class McpLoggingIntegrationTest {
                 "http://127.0.0.1:" + adapter.getMcpServerSpec().getPort() + "/"))
                 .POST(HttpRequest.BodyPublishers.ofString("{\"jsonrpc\":\"2.0\",\"id\":3,"
                         + "\"method\":\"logging/setLevel\",\"params\":{\"level\":\"debug\","
-                        + "\"_meta\":{\"io.modelcontextprotocol/protocolVersion\":\""
+                        + "\"_meta\":{\"io.modelcontextprotocol/clientCapabilities\":{},"
+                        + "\"io.modelcontextprotocol/protocolVersion\":\""
                         + ProtocolDispatcher.MCP_PROTOCOL_VERSION + "\"}}}"))
                 .header("Content-Type", "application/json")
                 .header("Accept", BOTH)
@@ -402,7 +404,8 @@ class McpLoggingIntegrationTest {
     private static String callBody(String tool, String level) {
         return "{\"jsonrpc\":\"2.0\",\"id\":7,\"method\":\"tools/call\","
                 + "\"params\":{\"name\":\"" + tool + "\",\"arguments\":{},"
-                + "\"_meta\":{\"io.modelcontextprotocol/protocolVersion\":\""
+                + "\"_meta\":{\"io.modelcontextprotocol/clientCapabilities\":{},"
+                + "\"io.modelcontextprotocol/protocolVersion\":\""
                 + ProtocolDispatcher.MCP_PROTOCOL_VERSION + "\""
                 + (level != null ? ",\"io.modelcontextprotocol/logLevel\":" + level : "")
                 + "}}}";

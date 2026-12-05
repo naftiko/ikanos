@@ -373,6 +373,7 @@ class McpToolSearchIntegrationTest {
                 new ProtocolDispatcher(McpTestServer.adapterOf(new Capability(spec)));
         JsonNode response = dispatcher.dispatch(JSON.readTree("""
                 {"jsonrpc":"2.0","id":1,"method":"tools/list","params":{"_meta":{
+                  "io.modelcontextprotocol/clientCapabilities": {},
                   "io.modelcontextprotocol/protocolVersion":"%s"}}}
                 """.formatted(ProtocolDispatcher.MCP_PROTOCOL_VERSION))).responseBody();
 

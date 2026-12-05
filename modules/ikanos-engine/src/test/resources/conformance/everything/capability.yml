@@ -153,6 +153,23 @@ capability:
           outputParameters:
             text:
               type: "string"
+        # Stateless lifecycle (SEP-2575, #1304): its answer to a client that declares elicitation
+        # is an input request in the response, never an independent request on the stream
+        test_streaming_elicitation:
+          description: "Asks for a confirmation, then answers."
+          steps:
+            confirm:
+              type: "elicit"
+              message: "Please confirm"
+              fields:
+                ok:
+                  type: "boolean"
+          mappings:
+            - target: "confirmed"
+              value: "$.confirm.ok"
+          outputParameters:
+            confirmed:
+              type: "boolean"
         # Progress (#1213): a client that passes a progressToken gets one notification when the
         # steps start (0/2) and one per finished step (1/2, 2/2), on an SSE response
         test_tool_with_progress:

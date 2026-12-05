@@ -308,6 +308,7 @@ abstract class AbstractShipyardMcpClientIntegrationTest {
                     && params.get("_meta").isObject()
                             ? (tools.jackson.databind.node.ObjectNode) params.get("_meta")
                             : params.putObject("_meta");
+            meta.putIfAbsent("io.modelcontextprotocol/clientCapabilities", meta.objectNode());
             meta.put("io.modelcontextprotocol/protocolVersion", ProtocolDispatcher.MCP_PROTOCOL_VERSION);
             return json.writeValueAsString(request);
         } catch (Exception e) {

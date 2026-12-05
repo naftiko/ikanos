@@ -270,6 +270,7 @@ class McpFileDownloadsIntegrationTest {
     private JsonNode rpc(String method, String name, ObjectNode params, boolean download)
             throws Exception {
         ObjectNode meta = params.putObject("_meta");
+        meta.putIfAbsent("io.modelcontextprotocol/clientCapabilities", meta.objectNode());
         meta.put("io.modelcontextprotocol/protocolVersion",
                 ProtocolDispatcher.MCP_PROTOCOL_VERSION);
         if (download) {

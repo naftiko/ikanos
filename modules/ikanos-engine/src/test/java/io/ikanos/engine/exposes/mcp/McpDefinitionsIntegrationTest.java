@@ -461,7 +461,8 @@ class McpDefinitionsIntegrationTest {
         request.put("method", "tools/list");
         ObjectNode params = request.putObject("params");
         params.putObject("_meta").put("io.modelcontextprotocol/protocolVersion",
-                ProtocolDispatcher.MCP_PROTOCOL_VERSION);
+                ProtocolDispatcher.MCP_PROTOCOL_VERSION)
+                .putObject("io.modelcontextprotocol/clientCapabilities");
         return jsonMapper.writeValueAsString(
                 new ProtocolDispatcher(adapter).dispatch(request).responseBody());
     }

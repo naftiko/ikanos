@@ -130,6 +130,7 @@ class McpServerAdapterFileToolsTest {
         request.put("id", 1);
         request.put("method", "tools/list");
         ObjectNode meta = request.putObject("params").putObject("_meta");
+        meta.putIfAbsent("io.modelcontextprotocol/clientCapabilities", meta.objectNode());
         meta.put("io.modelcontextprotocol/protocolVersion",
                 ProtocolDispatcher.MCP_PROTOCOL_VERSION);
         if (files) {

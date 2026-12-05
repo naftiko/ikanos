@@ -36,6 +36,7 @@ class ProtocolsVersionsValidatorTest {
                   "method": "tools/list",
                   "params": {
                     "_meta": {
+                      "io.modelcontextprotocol/clientCapabilities": {},
                       "io.modelcontextprotocol/protocolVersion": "%s"
                     }
                   }
@@ -55,6 +56,7 @@ class ProtocolsVersionsValidatorTest {
                   "method": "tools/list",
                   "params": {
                     "_meta": {
+                      "io.modelcontextprotocol/clientCapabilities": {},
                       "io.modelcontextprotocol/protocolVersion": "%s"
                     }
                   }
@@ -66,13 +68,16 @@ class ProtocolsVersionsValidatorTest {
                   "method": "tools/list",
                   "params": {
                     "_meta": {
+                      "io.modelcontextprotocol/clientCapabilities": {},
                       "io.modelcontextprotocol/protocolVersion": "2018-01-01"
                     }
                   }
                 }""".formatted(ProtocolDispatcher.JSONRPC_VERSION));
 
         // When, Then
-        Assertions.assertThrows(ProcessorException.class, () -> processor.apply(requestWithBadJsonRpcVersion));
+        // The envelope is JsonRpcVersionValidator's to check, ahead of the _meta (#1304)
+        Assertions.assertThrows(ProcessorException.class,
+                () -> new JsonRpcVersionValidator().apply(requestWithBadJsonRpcVersion));
         Assertions.assertThrows(ProcessorException.class, () -> processor.apply(requestWithBadProtocolVersion));
     }
 }
