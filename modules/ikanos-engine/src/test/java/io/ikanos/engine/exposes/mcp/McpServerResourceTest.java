@@ -227,9 +227,9 @@ class McpServerResourceTest {
                 HttpResponse<String> response = client.send(
                         HttpRequest.newBuilder(URI.create(baseUrl))
                                 .POST(HttpRequest.BodyPublishers.ofString(
-                                        "{\"jsonrpc\":\"2.0\",\"id\":9,\"method\":\"tools/list\",\"params\":{\"_meta\":{"
+                                        "{\"jsonrpc\":\"2.0\",\"id\":9,\"method\":\"tools/list\","
+                                                + "\"params\":{\"_meta\":{"
                                                 + CLIENT_CAPABILITIES
-                                                + ""
                                                 + "\"io.modelcontextprotocol/protocolVersion\":"
                                                 + "\"2026-07-28\"}}}"))
                                 .header("Content-Type", "application/json")
@@ -516,7 +516,6 @@ class McpServerResourceTest {
                                         "{\"jsonrpc\":\"2.0\",\"id\":5,\"method\":\"tools/list\","
                                                 + "\"params\":{\"_meta\":{"
                                                 + CLIENT_CAPABILITIES
-                                                + ""
                                                 + "\"io.modelcontextprotocol/protocolVersion\":"
                                                 + "\"1900-01-01\"}}}"))
                                 .header("Content-Type", "application/json")
