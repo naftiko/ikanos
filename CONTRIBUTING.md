@@ -47,6 +47,40 @@ bash ./scripts/pr-check-mac-linux.sh
   - **Bug Report** — for unexpected behavior or broken functionality
   - **Feature Request** — for new capabilities or improvements
 - Discuss the issue directly in the thread before starting implementation
+- To report a security vulnerability, do **not** open an issue: follow [SECURITY.md](SECURITY.md)
+
+### Issue triage
+
+Every new issue starts with the `needs confirmation` label: the issue forms add it, and the
+[triage workflow](.github/workflows/triage-new-issues.yml) adds it to an issue opened without any
+label. A maintainer then triages it within **[DECISION NEEDED: the triage time, for example 2
+business days, the SEP-1730 Tier 1 target]**:
+
+| Kind | Labels | Meaning |
+|---|---|---|
+| Type | `bug`, `enhancement`, `question` | What the issue is |
+| Status | `needs confirmation` | Not triaged yet |
+| | `needs repro` | Plausible, but needs steps or a capability that reproduce it |
+| | `ready for work` | Triaged and specified enough for anyone to pick up |
+| | `good first issue`, `help wanted` | Open to outside contributors |
+| Priority | `P0` | Highest priority, such as a security issue or a broken release: fixed first, within the fix time in [SECURITY.md](SECURITY.md#what-happens-next) **[DECISION NEEDED: public fix times by severity]** |
+| | `P1`, `P2`, `P3` | High, medium and low priority |
+
+Triage replaces `needs confirmation` with a status, keeps or corrects the type, and adds a priority
+to the issues the team plans to work on. The full label list is in
+[`.github/labels.yml`](.github/labels.yml).
+
+The `needs confirmation` label is added automatically, so it only says the issue was received: the
+triage time above is how long an issue keeps `needs confirmation` before a maintainer replaces it.
+
+### Project policies
+
+- [SECURITY.md](SECURITY.md): how to report a vulnerability, and the supported versions
+- [VERSIONING.md](VERSIONING.md) and [BREAKING_CHANGES.md](BREAKING_CHANGES.md): how releases are
+  numbered and how breaking changes are announced
+- [DEPENDENCY_POLICY.md](DEPENDENCY_POLICY.md): how dependencies are kept up to date and free of known
+  vulnerabilities
+- [ROADMAP.md](ROADMAP.md) and [CHANGELOG.md](CHANGELOG.md): what is coming, and what shipped
 
 ---
 

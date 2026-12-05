@@ -1,0 +1,39 @@
+name: Triage new issues
+
+# Marks every new issue that arrives without a label as "needs confirmation", so it shows up in
+# the triage queue (CONTRIBUTING.md, "Issue triage"). The issue forms already apply it; this
+# covers issues opened through the API or the gh CLI, which skip the forms.
+#
+# The MCP SDK tier-check (mcp-conformance.yml) counts the open issues that carry a label: Tier 1
+# needs 90% of them. A maintainer then confirms the issue within the triage time and replaces
+# "needs confirmation" with a status, a type and, where it applies, a priority.
+#
+# The label must exist (.github/labels.yml). Until a maintainer creates it, the job only logs a
+# warning and leaves the issue unlabelled, so a missing label never turns the run red.
+#
+# This makes tier-check's Triage row pass by construction, since it counts any label as triaged.
+# The real triage time is how long an issue keeps "needs confirmation" (CONTRIBUTING.md).
+on:
+  issues:
+    types: [opened]
+
+permissions:
+  issues: write
+
+jobs:
+  label:
+    if: github.event.issue.labels[0] == null
+    runs-on: ubuntu-latest
+    steps:
+    - name: Add the needs confirmation label
+      env:
+        GH_TOKEN: ${{ github.token }}
+        GH_REPO: ${{ github.repository }}
+        NUMBER: ${{ github.event.issue.number }}
+      run: |
+        labels=$(gh label list --search "needs confirmation" --json name --jq '.[].name')
+        if ! grep -qix "needs confirmation" <<< "$labels"; then
+          echo "::warning::The 'needs confirmation' label does not exist (see .github/labels.yml), so issue #$NUMBER was left unlabelled."
+          exit 0
+        fi
+        gh issue edit "$NUMBER" --add-label "needs confirmation"

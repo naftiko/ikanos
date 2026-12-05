@@ -1,0 +1,84 @@
+# The issue and pull request labels of naftiko/ikanos, declared in one place.
+#
+# Nothing syncs this file yet: a maintainer creates or edits the labels on GitHub to match it
+# (gh label create / gh label edit). The format (name, color, description) is the one read by
+# label-sync actions such as crazy-max/ghaction-github-labeler, so one can be added later.
+#
+# The MCP SDK tier-check (.github/workflows/mcp-conformance.yml, SEP-1730) requires the type,
+# status and priority labels marked "tier-check" below, matched by name without case.
+# How they are used: CONTRIBUTING.md, "Issue triage".
+
+# Type (tier-check)
+- name: bug
+  color: d73a4a
+  description: Something isn't working
+- name: enhancement
+  color: a2eeef
+  description: New feature or request
+- name: question
+  color: d876e3
+  description: Further information is requested
+
+# Status (tier-check)
+- name: needs confirmation
+  color: fbca04
+  description: Not triaged yet, waiting for a maintainer to confirm it
+- name: needs repro
+  color: f9d0c4
+  description: Confirmed as plausible, but needs steps or a capability that reproduce it
+- name: ready for work
+  color: 0e8a16
+  description: Triaged and specified enough for anyone to pick up
+- name: good first issue
+  color: 7057ff
+  description: Good for newcomers
+- name: help wanted
+  color: 008672
+  description: Extra attention is needed
+
+# Priority (tier-check). tier-check measures how fast P0 issues are closed (Tier 1: within 7 days);
+# the project's fix time is still to be decided (SECURITY.md, "What happens next").
+- name: P0
+  color: b60205
+  description: Highest priority, such as a security issue or a broken release. Fixed first
+- name: P1
+  color: d93f0b
+  description: High priority, planned for the next release
+- name: P2
+  color: fbca04
+  description: Medium priority, planned
+- name: P3
+  color: c5def5
+  description: Low priority, nice to have
+
+# Other labels already in use
+- name: documentation
+  color: 0075ca
+  description: Improvements or additions to documentation
+- name: duplicate
+  color: cfd3d7
+  description: This issue or pull request already exists
+- name: invalid
+  color: e4e669
+  description: This doesn't seem right
+- name: wontfix
+  color: ffffff
+  description: This will not be worked on
+- name: needs-grooming
+  color: 8B5CF6
+  description: Story is incomplete (empty/quasi-empty body) and must be groomed to the user-story contract
+- name: dependencies
+  color: 0366d6
+  description: Pull requests that update a dependency file
+- name: github_actions
+  color: "000000"
+  description: Pull requests that update GitHub Actions code
+- name: agentic-debt
+  color: D4A017
+  description: Filed by agent nurturing from an agent's debt inbox or memory
+- name: epic
+  color: 6F42C1
+  description: "Aggregation issue: tracks a set of stories via a checklist in its body"
+- name: security-posture
+  color: 5319E7
+  description: "Security hardening of shipped code: dependencies, secrets, defaults"

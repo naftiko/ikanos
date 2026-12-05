@@ -110,13 +110,18 @@ jobs:
       if: always() && steps.server.outcome == 'success'
       env:
         GITHUB_TOKEN: ${{ github.token }}
+        # The commit whose policy files (SECURITY.md, VERSIONING.md...) the Policy Signals row
+        # reads. Without it, tier-check reads the default branch, so a pull request that adds one
+        # would not show it. A SHA, not a branch name: a fork's branch is not in this repository.
+        POLICY_REF: ${{ github.event.pull_request.head.sha || github.sha }}
       run: |
         # tier-check exits 1 while any scored scenario fails: that is the gap it reports,
         # and the baseline step above is the gate. Fail only when it produced no scorecard.
         status=0
         npx --yes "@modelcontextprotocol/conformance@$CONFORMANCE_VERSION" tier-check \
           --repo "$GITHUB_REPOSITORY" --conformance-server-url "$SERVER_URL" \
-          --requirements "$REQUIREMENTS" --output markdown > tier-check.md || status=$?
+          --requirements "$REQUIREMENTS" --branch "$POLICY_REF" \
+          --output markdown > tier-check.md || status=$?
         if [ ! -s tier-check.md ]; then
           echo "tier-check produced no scorecard (exit $status)"
           exit 1

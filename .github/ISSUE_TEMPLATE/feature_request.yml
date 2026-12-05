@@ -1,6 +1,6 @@
 name: Feature Request
 description: Suggest a new feature or improvement for Ikanos
-labels: ["enhancement"]
+labels: ["enhancement", "needs confirmation"]
 body:
   - type: dropdown
     id: component
