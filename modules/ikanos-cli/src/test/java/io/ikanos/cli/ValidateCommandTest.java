@@ -1176,7 +1176,7 @@ public class ValidateCommandTest {
         assertDoesNotThrow(() -> Files.writeString(yaml, """
                 ikanos: "%s"
                 info:
-                  display: "Guarded step"
+                  title: "Guarded step"
                   description: "A step that runs only when its guard holds"
                 capability:
                   consumes:

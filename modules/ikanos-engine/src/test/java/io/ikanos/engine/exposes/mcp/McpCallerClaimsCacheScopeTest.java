@@ -269,7 +269,7 @@ class McpCallerClaimsCacheScopeTest {
                             value: "hi"
                     resources:
                       catalogue:
-                        display: "Catalogue"
+                        title: "Catalogue"
                         uri: "data://catalogue"
                         description: "The catalogue"
                         cacheScope: public
