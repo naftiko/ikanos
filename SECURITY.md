@@ -24,8 +24,10 @@ Please include, where you can:
 The maintainers acknowledge the report, confirm or decline it, agree on a fix and a disclosure date
 with you, and publish a GitHub security advisory with the fixed release.
 
-**[DECISION NEEDED: the time to acknowledge a report, and the time to fix a confirmed vulnerability
-by severity. SEP-1730 Tier 1 asks for security and critical bugs to be resolved within 7 days.]**
+**[DECISION NEEDED: public fix times by severity, and the time to acknowledge a report. They also
+apply to `P0` issues (see [CONTRIBUTING.md](CONTRIBUTING.md#issue-triage)) and to known
+vulnerabilities in the dependencies (see [DEPENDENCY_POLICY.md](DEPENDENCY_POLICY.md)). SEP-1730
+Tier 1 asks for security and critical bugs to be resolved within 7 days.]**
 
 ## Supported versions
 
