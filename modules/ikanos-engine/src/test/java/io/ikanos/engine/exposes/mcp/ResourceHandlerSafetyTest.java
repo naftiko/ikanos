@@ -43,8 +43,8 @@ public class ResourceHandlerSafetyTest {
 
         IllegalArgumentException error = assertThrows(IllegalArgumentException.class,
                 () -> handler.read("data://docs/../secrets.txt"));
-        assertEquals("Path traversal detected for resource URI: data://docs/../secrets.txt",
-                error.getMessage());
+        // The same message as a missing file: the caller cannot tell whether a file is there
+        assertEquals("Unknown resource URI: data://docs/../secrets.txt", error.getMessage());
     }
 
     @Test
@@ -59,6 +59,39 @@ public class ResourceHandlerSafetyTest {
         ResourceNotFoundException error = assertThrows(ResourceNotFoundException.class,
                 () -> handler.read("data://docs/../secrets.txt"));
         assertEquals("data://docs/../secrets.txt", error.getUri());
+        assertEquals("Unknown resource URI: data://docs/../secrets.txt", error.getMessage());
+    }
+
+    @Test
+    public void readShouldReportEscapingPathsToExistingAndMissingFilesAlike() throws Exception {
+        Path docs = tempDir.resolve("docs");
+        Files.createDirectories(docs);
+        Files.writeString(tempDir.resolve("secrets.txt"), "do-not-read");
+
+        ResourceHandler handler = new ResourceHandler(null,
+                Map.of("docs", staticResource("docs", "data://docs", docs)), null);
+
+        String existing = assertThrows(ResourceNotFoundException.class,
+                () -> handler.read("data://docs/../secrets.txt")).getMessage();
+        String missing = assertThrows(ResourceNotFoundException.class,
+                () -> handler.read("data://docs/../nowhere.txt")).getMessage();
+        assertEquals(existing.replace("secrets.txt", "nowhere.txt"), missing);
+    }
+
+    @Test
+    public void readShouldReportPathThroughRegularFileAsNotFound() throws Exception {
+        Path docs = tempDir.resolve("docs");
+        Files.createDirectories(docs);
+        Files.writeString(docs.resolve("some.jar"), "not a directory");
+
+        ResourceHandler handler = new ResourceHandler(null,
+                Map.of("docs", staticResource("docs", "data://docs", docs)), null);
+
+        // On Linux, toRealPath fails here with ENOTDIR, a plain FileSystemException
+        ResourceNotFoundException error = assertThrows(ResourceNotFoundException.class,
+                () -> handler.read("data://docs/some.jar/x"));
+        assertEquals("data://docs/some.jar/x", error.getUri());
+        assertEquals("Unknown resource URI: data://docs/some.jar/x", error.getMessage());
     }
 
     @Test
