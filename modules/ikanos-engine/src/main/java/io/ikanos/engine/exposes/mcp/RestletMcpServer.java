@@ -35,6 +35,7 @@ import io.ikanos.engine.exposes.mcp.model.HandlerFailureResult;
 import io.ikanos.engine.exposes.mcp.model.HandlerResult;
 import io.ikanos.engine.exposes.mcp.model.HandlerSuccessResult;
 import io.ikanos.engine.exposes.mcp.model.McpResultType;
+import io.ikanos.engine.exposes.mcp.files.McpFiles;
 import io.ikanos.engine.exposes.mcp.model.RequestClientCapabilities;
 import io.ikanos.engine.exposes.mcp.processor.CacheHints;
 import io.ikanos.engine.exposes.mcp.search.ToolSearchCatalog;
@@ -106,6 +107,16 @@ final class RestletMcpServer {
     private static final ObjectMapper JSON = IkanosMappers.json();
     /** The request attribute that says whether its client renders MCP Apps views. */
     private static final String RENDERS_VIEWS = "io.ikanos.mcp.rendersViews";
+    /** Request attribute: whether the client declares the files extension. */
+    private static final String SUPPORTS_FILES = "io.ikanos.mcp.supportsFiles";
+    /**
+     * What starts the {@code requestState} of an {@code upload_required} result: Ikanos seals that
+     * state itself, as on any server, and the SDK would refuse it on the retry, as one its codec
+     * did not seal, so {@link #uploadRetries()} takes it out of the SDK's way.
+     */
+    static final String UPLOAD_STATE_PREFIX = "ikanos-upload.";
+    /** Where {@link #uploadRetries()} carries the state of an upload retry past the SDK. */
+    static final String UPLOAD_STATE_META = "io.ikanos/uploadRequestState";
 
     /** JSON-RPC Invalid Request, the answer to a bad tool search mode. */
     static final int INVALID_REQUEST = -32600;
@@ -164,9 +175,11 @@ final class RestletMcpServer {
         // so the tag filter is a tool filter there
         ToolSearchCatalog catalog = adapter.getToolSearchCatalog();
         server.getInterceptors().add(requestContext(catalog));
+        server.getInterceptors().add(uploadRetries());
         server.getToolFilters().add(toolFilter(servesDeferred(catalog) ? catalog : null,
                 adapter.getToolTags()));
         server.getToolFilters().add(appOnlyFilter(appOnlyTools(adapter)));
+        server.getToolFilters().add(filesFilter(adapter));
         McpCallHandler calls = dispatcher.getMethodHandler(ToolsCallHandler.METHOD_NAME);
         // The meta-tools of deferred tool search come first, as tools/list writes them, and are
         // listed only to a request in that mode (see toolFilter); the handler answers their calls
@@ -257,6 +270,13 @@ final class RestletMcpServer {
         // OAuth Client Credentials (#1294): listed when the adapter accepts machine clients
         if (McpClientCredentialsExtension.advertisedBy(adapter.getMcpServerSpec())) {
             server.getExtensions().put(McpClientCredentialsExtension.EXTENSION_ID, Map.of());
+        }
+        // Files (experimental draft): advertised when the adapter opts in with a files block, with
+        // the settings ServerDiscoverHandler writes
+        if (adapter.getMcpServerSpec().getFiles() != null) {
+            server.getExtensions().put(McpFiles.EXTENSION_ID, JSON.convertValue(
+                    McpFiles.serverSettings(JSON, adapter.getMaxInlineBytes(),
+                            adapter.getFileUploads() != null), Map.class));
         }
         return server;
     }
@@ -470,12 +490,16 @@ final class RestletMcpServer {
         return entries;
     }
 
-    /** The name and version {@code server/discover} gives: the capability's. */
+    /**
+     * The name and version {@code server/discover} gives: the version of the server card
+     * (SEP-2127), {@code card.version}, else the capability's {@code info.version}.
+     */
     static McpSchema.Implementation serverInfo(
             io.ikanos.engine.exposes.mcp.McpServerAdapter adapter) {
         InfoSpec info = adapter.getCapability().getSpec().getInfo();
-        String version = info != null && info.getVersion() != null ? info.getVersion()
-                : "unspecified";
+        String resolved = ServerCardBuilder.resolveVersion(
+                adapter.getMcpServerSpec(), info);
+        String version = resolved != null ? resolved : "unspecified";
         return McpSchema.Implementation
                 .builder(adapter.getMcpServerSpec().getNamespace(), version).build();
     }
@@ -590,10 +614,13 @@ final class RestletMcpServer {
         return (message, context, chain) -> {
             Request http = context.transportRequest().orElse(null);
             if (message instanceof JsonRpc.JSONRPCRequest request) {
-                // What the client renders, for the tool filters, which see no request body
-                context.attributes().put(RENDERS_VIEWS, McpAppsMetadata.rendersViews(
-                        RequestClientCapabilities.from(request.params() == null ? null
-                                : JSON.valueToTree(request.params()))));
+                // What the client renders and fills, for the tool filters, which see no request
+                // body
+                RequestClientCapabilities capabilities = RequestClientCapabilities.from(
+                        request.params() == null ? null : JSON.valueToTree(request.params()));
+                context.attributes().put(RENDERS_VIEWS,
+                        McpAppsMetadata.rendersViews(capabilities));
+                context.attributes().put(SUPPORTS_FILES, capabilities.supportsFiles());
             }
             if (message instanceof JsonRpc.JSONRPCRequest request && http != null) {
                 try {
@@ -674,6 +701,56 @@ final class RestletMcpServer {
                 || Boolean.TRUE.equals(context.attributes().get(RENDERS_VIEWS)));
     }
 
+    /**
+     * Lists a tool that takes a file only to a client whose request declares the files
+     * extension, as {@code ToolsListHandler} does: another client could not fill its file
+     * argument. Like the tag filter, it limits discovery, not access.
+     */
+    static McpToolFilter filesFilter(io.ikanos.engine.exposes.mcp.McpServerAdapter adapter) {
+        return (context, tool) -> Mono.just(!adapter.takesFiles(tool.name())
+                || Boolean.TRUE.equals(context.attributes().get(SUPPORTS_FILES)));
+    }
+
+    /** The fields of an {@code upload_required} result, its {@code requestState} marked. */
+    static Map<String, Object> uploadRound(Map<String, Object> fields) {
+        if (fields.get("requestState") instanceof String state) {
+            Map<String, Object> marked = new LinkedHashMap<>(fields);
+            marked.put("requestState", UPLOAD_STATE_PREFIX + state);
+            return marked;
+        }
+        return fields;
+    }
+
+    /**
+     * Moves the {@code requestState} of a {@code tools/call} that retries an
+     * {@code upload_required} round into {@code _meta}, where the SDK does not open it, and
+     * {@link #handle} puts it back for Ikanos's handler, which opens and checks it as on any
+     * server. Any other {@code requestState} is left to the SDK's codec.
+     */
+    static McpInterceptor uploadRetries() {
+        return (message, context, chain) -> {
+            if (message instanceof JsonRpc.JSONRPCRequest request
+                    && ToolsCallHandler.METHOD_NAME.equals(request.method())
+                    && request.params() != null) {
+                JsonNode params = JSON.valueToTree(request.params());
+                JsonNode state = params.get("requestState");
+                if (params instanceof ObjectNode fields && state != null && state.isString()
+                        && state.asString().startsWith(UPLOAD_STATE_PREFIX)) {
+                    fields.remove("requestState");
+                    JsonNode meta = fields.get("_meta");
+                    ObjectNode carried = meta instanceof ObjectNode object ? object
+                            : fields.putObject("_meta");
+                    carried.put(UPLOAD_STATE_META,
+                            state.asString().substring(UPLOAD_STATE_PREFIX.length()));
+                    return chain.proceed(new JsonRpc.JSONRPCRequest(request.jsonrpc(),
+                            request.method(), request.id(), JSON.treeToValue(fields, Map.class)),
+                            context);
+                }
+            }
+            return chain.proceed(message, context);
+        };
+    }
+
     /** A request as the JSON-RPC envelope Ikanos reads. */
     static JsonNode envelope(Object id, String method, Object params) {
         Map<String, Object> envelope = new LinkedHashMap<>();
@@ -750,7 +827,13 @@ final class RestletMcpServer {
         body.put("jsonrpc", ProtocolDispatcher.JSONRPC_VERSION);
         body.put("id", 0);
         body.put("method", method);
-        body.set("params", JSON.valueToTree(mapper.convertValue(request, Map.class)));
+        JsonNode params = JSON.valueToTree(mapper.convertValue(request, Map.class));
+        if (params instanceof ObjectNode fields && fields.get("_meta") instanceof ObjectNode meta
+                && meta.has(UPLOAD_STATE_META)) {
+            // The state of an upload retry, carried past the SDK by uploadRetries
+            fields.set("requestState", meta.remove(UPLOAD_STATE_META));
+        }
+        body.set("params", params);
         Request http = Request.getCurrent();
         // The caller's validated claims, for {{auth.claims...}} templates (#998), as the default
         // server binds them around its dispatch
@@ -783,7 +866,7 @@ final class RestletMcpServer {
                     case TASK -> (O) new McpTaskResult(McpTask.fromFields((Map<String, ?>) fields));
                     // The out-of-band upload round of the files extension, which the SDK has
                     // no type for: written as the handler wrote it
-                    case UPLOAD_REQUIRED -> (O) new PassThroughResult(asFields(fields));
+                    case UPLOAD_REQUIRED -> (O) new PassThroughResult(uploadRound(asFields(fields)));
                 };
             }
         };
