@@ -36,10 +36,11 @@
   color: 008672
   description: Extra attention is needed
 
-# Priority (tier-check). P0 issues must be closed within 7 days.
+# Priority (tier-check). tier-check measures how fast P0 issues are closed (Tier 1: within 7 days);
+# the project's fix time is still to be decided (SECURITY.md, "What happens next").
 - name: P0
   color: b60205
-  description: Critical, such as a security issue or a broken release. Fixed within 7 days
+  description: Highest priority, such as a security issue or a broken release. Fixed first
 - name: P1
   color: d93f0b
   description: High priority, planned for the next release

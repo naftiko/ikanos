@@ -8,7 +8,11 @@ name: Triage new issues
 # needs 90% of them. A maintainer then confirms the issue within the triage time and replaces
 # "needs confirmation" with a status, a type and, where it applies, a priority.
 #
-# The label must exist (.github/labels.yml): until it does, this job fails.
+# The label must exist (.github/labels.yml). Until a maintainer creates it, the job only logs a
+# warning and leaves the issue unlabelled, so a missing label never turns the run red.
+#
+# This makes tier-check's Triage row pass by construction, since it counts any label as triaged.
+# The real triage time is how long an issue keeps "needs confirmation" (CONTRIBUTING.md).
 on:
   issues:
     types: [opened]
@@ -26,4 +30,10 @@ jobs:
         GH_TOKEN: ${{ github.token }}
         GH_REPO: ${{ github.repository }}
         NUMBER: ${{ github.event.issue.number }}
-      run: gh issue edit "$NUMBER" --add-label "needs confirmation"
+      run: |
+        labels=$(gh label list --search "needs confirmation" --json name --jq '.[].name')
+        if ! grep -qix "needs confirmation" <<< "$labels"; then
+          echo "::warning::The 'needs confirmation' label does not exist (see .github/labels.yml), so issue #$NUMBER was left unlabelled."
+          exit 0
+        fi
+        gh issue edit "$NUMBER" --add-label "needs confirmation"

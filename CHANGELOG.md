@@ -2,8 +2,9 @@
 
 The release notes of each Ikanos version are published on
 **[GitHub Releases](https://github.com/naftiko/ikanos/releases)**. They are written by hand from the
-commits of the release and list the new features, the fixes and, in a **Breaking** section, every
-breaking change with its migration steps (see [BREAKING_CHANGES.md](BREAKING_CHANGES.md)).
+commits of the release and describe the new features and the fixes. Each breaking change is flagged
+by an inline "⚠️ **Breaking change.**" callout under its feature, with its migration steps (see
+[BREAKING_CHANGES.md](BREAKING_CHANGES.md)).
 
 This file indexes them. For end-of-life dates and requirements, see the
 [Releases](https://shipyard.naftiko.io/ikanos/latest/releases/) page; for how versions are numbered,
