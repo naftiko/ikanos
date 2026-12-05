@@ -70,6 +70,21 @@ class McpEarlyInputResponsesIntegrationTest {
                           outputParameters: []
                       responses:
                         get-setup-status: '{"status":"done","paymentMethodId":"pm_123"}'
+                  aggregates:
+                    - namespace: desk
+                      flows:
+                        ask-confirm:
+                          description: Ask to confirm.
+                          steps:
+                            confirm:
+                              type: elicit
+                              message: Confirm?
+                              fields:
+                                ok: { type: boolean }
+                          mappings:
+                            - { target: ok, value: $.confirm.ok }
+                          outputParameters:
+                            ok: { type: boolean }
                   exposes:
                   - type: mcp
                     address: localhost
@@ -134,6 +149,25 @@ class McpEarlyInputResponsesIntegrationTest {
                             type: string
                           confirmed:
                             type: boolean
+                      greet-then-flow:
+                        description: Ask for a name, then confirm in a flow.
+                        steps:
+                          user-name:
+                            type: elicit
+                            requestKey: user_name
+                            message: What is your name?
+                            fields:
+                              name:
+                                type: string
+                          crew:
+                            type: call
+                            call: desk.ask-confirm
+                        mappings:
+                        - target: greeting
+                          value: $.user-name.name
+                        outputParameters:
+                          greeting:
+                            type: string
                       add-payment-method:
                         description: Add a payment method on the payment page.
                         steps:
@@ -316,5 +350,40 @@ class McpEarlyInputResponsesIntegrationTest {
         assertEquals("input_required", asked.path("resultType").asString(), asked.toString());
         assertEquals("url", asked.path("inputRequests").path("payment_method").path("params")
                 .path("mode").asString(), asked.toString());
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"none", "memory"})
+    void retryShouldTakeAnEarlyAnswerToATopLevelStepTheFirstCallDidNotReach(String mode)
+            throws Exception {
+        // The run of the tool's steps started on the first call: its journal, or the sealed
+        // state, keeps the early answer to a step it reaches only on the retry.
+        McpServerAdapter adapter = load(mode);
+        JsonNode asked = call(adapter, "greet-then-confirm", null,
+                "{\"steps/confirm\": {\"action\": \"accept\", \"content\": {\"ok\": true}}}");
+        assertEquals(List.of("user_name"), keys(asked), asked.toString());
+
+        JsonNode done = call(adapter, "greet-then-confirm", asked.path("requestState").asString(),
+                "{\"user_name\": " + ALICE + "}");
+
+        assertEquals("complete", done.path("resultType").asString(), done.toString());
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"none", "memory"})
+    void retryShouldAskAStepOfAFlowCalledOnlyAfterTheFirstQuestion(String mode)
+            throws Exception {
+        // The called flow's run never started on the first call, so no mode keeps an early
+        // answer for it: the step is asked, alike under none and memory.
+        McpServerAdapter adapter = load(mode);
+        JsonNode asked = call(adapter, "greet-then-flow", null,
+                "{\"steps/crew/steps/confirm\": {\"action\": \"accept\", \"content\": {\"ok\": true}}}");
+        assertEquals(List.of("user_name"), keys(asked), asked.toString());
+
+        JsonNode again = call(adapter, "greet-then-flow", asked.path("requestState").asString(),
+                "{\"user_name\": " + ALICE + "}");
+
+        assertEquals("input_required", again.path("resultType").asString(), again.toString());
+        assertEquals(List.of("steps/crew/steps/confirm"), keys(again));
     }
 }
