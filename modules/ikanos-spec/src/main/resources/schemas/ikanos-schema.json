@@ -2784,7 +2784,7 @@
     },
     "McpResource": {
       "type": "object",
-      "description": "An MCP resource definition. Exposes data that agents can read. Either dynamic (backed by consumed HTTP operations via call/steps) or static (served from local files via location).",
+      "description": "An MCP resource definition. Exposes data that agents can read. Either dynamic (backed by consumed operations via call/steps, or by an aggregate flow via ref) or static (served from local files via location).",
       "properties": {
         "title": {
           "type": "string",
@@ -2812,6 +2812,11 @@
           "type": "string",
           "description": "For dynamic resources: reference to the consumed operation. Format: {namespace}.{operationId}.",
           "pattern": "^[a-zA-Z0-9-]+\\.[a-zA-Z0-9-_.]+$"
+        },
+        "ref": {
+          "type": "string",
+          "description": "Reference to an aggregate flow, run on every read. Format: {aggregate-namespace}.{flow-name}. The flow provides the execution, so `call`, `steps`, `mappings` and `location` are not allowed next to `ref`. Each URI template variable is passed as the flow input of the same name, read as its declared type; every required flow input without a `default` must be a template variable or set by `with`. An explicit `description` overrides the flow's. `outputParameters` map the flow's last result, as for a resource with `call`.",
+          "pattern": "^[a-zA-Z0-9-]+\\.[a-zA-Z0-9-]+$"
         },
         "with": {
           "$ref": "#/$defs/WithInjector"
@@ -2867,12 +2872,12 @@
       },
       "required": [
         "title",
-        "uri",
-        "description"
+        "uri"
       ],
       "oneOf": [
         {
           "required": [
+            "description",
             "call"
           ],
           "type": "object",
@@ -2892,13 +2897,15 @@
             }
           },
           "not": {
-            "required": [
-              "location"
+            "anyOf": [
+              { "required": ["location"] },
+              { "required": ["ref"] }
             ]
           }
         },
         {
           "required": [
+            "description",
             "steps"
           ],
           "type": "object",
@@ -2912,13 +2919,47 @@
             }
           },
           "not": {
-            "required": [
-              "location"
+            "anyOf": [
+              { "required": ["location"] },
+              { "required": ["ref"] }
+            ]
+          }
+        },
+        {
+          "description": "An aggregate flow runs on every read; `description` is inherited from the flow when absent. Outputs map the flow's last result, as for `call`.",
+          "required": [
+            "ref"
+          ],
+          "type": "object",
+          "properties": {
+            "outputParameters": {
+              "type": "array",
+              "items": {
+                "$ref": "#/$defs/MappedOutputParameter",
+                "not": {
+                  "anyOf": [
+                    { "required": ["schema"] },
+                    { "required": ["mappings"] }
+                  ]
+                }
+              }
+            }
+          },
+          "not": {
+            "anyOf": [
+              { "required": ["call"] },
+              { "required": ["steps"] },
+              { "required": ["location"] },
+              {
+                "required": ["mappings"],
+                "properties": { "mappings": { "minItems": 1 } }
+              }
             ]
           }
         },
         {
           "required": [
+            "description",
             "location"
           ],
           "not": {
@@ -2931,6 +2972,11 @@
               {
                 "required": [
                   "steps"
+                ]
+              },
+              {
+                "required": [
+                  "ref"
                 ]
               }
             ]

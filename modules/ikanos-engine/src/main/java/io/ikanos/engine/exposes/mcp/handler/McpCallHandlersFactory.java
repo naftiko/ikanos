@@ -177,6 +177,9 @@ public class McpCallHandlersFactory {
         if (resource.getCall() != null && resource.getCall().getOperation() != null) {
             pending.add(resource.getCall().getOperation());
         }
+        if (resource.getRef() != null) {
+            pending.add(resource.getRef());
+        }
         for (OperationStepSpec step : resource.getSteps().values()) {
             if (step instanceof OperationStepCallSpec call && call.getCall() != null) {
                 pending.add(call.getCall());

@@ -1459,7 +1459,7 @@ public class Resolver {
      * Read a text value as the declared {@code integer}, {@code number} or {@code boolean} of its
      * input, as a JSON number or boolean is read from an MCP tool's arguments, so a flow receives
      * {@code 5} for {@code ?limit=5}, as it does over MCP, never {@code "5"}. Other types keep the
-     * text.
+     * text. MCP resource URI template variables passed to a flow are read the same way.
      *
      * @param spec the declared input
      * @param text the text read from the request
@@ -1469,7 +1469,7 @@ public class Resolver {
      *         {@code abc} for an {@code integer}; the message names the parameter but not the
      *         value, which is caller data
      */
-    static Object typedScalar(InputParameterSpec spec, String text, ObjectMapper mapper) {
+    public static Object typedScalar(InputParameterSpec spec, String text, ObjectMapper mapper) {
         String type = spec.getType() == null ? "" : spec.getType().toLowerCase();
         if (!"integer".equals(type) && !"number".equals(type) && !"boolean".equals(type)) {
             return text;

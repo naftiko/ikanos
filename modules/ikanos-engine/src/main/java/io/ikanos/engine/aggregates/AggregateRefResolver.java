@@ -14,15 +14,21 @@
 package io.ikanos.engine.aggregates;
 
 import java.util.HashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
 import java.util.logging.Level;
 import org.restlet.Context;
 import io.ikanos.spec.aggregates.AggregateFlowSpec;
 import io.ikanos.spec.aggregates.AggregateSpec;
 import io.ikanos.spec.CapabilitySpec;
 import io.ikanos.spec.IkanosSpec;
+import io.ikanos.spec.InputParameterSpec;
 import io.ikanos.spec.aggregates.SemanticsSpec;
+import io.ikanos.spec.exposes.mcp.McpServerResourceSpec;
 import io.ikanos.spec.exposes.mcp.McpServerSpec;
 import io.ikanos.spec.exposes.mcp.McpServerToolSpec;
 import io.ikanos.spec.exposes.mcp.McpToolHintsSpec;
@@ -32,8 +38,8 @@ import io.ikanos.spec.exposes.rest.RestServerSpec;
 import io.ikanos.spec.exposes.ServerSpec;
 
 /**
- * Validates aggregate flow references ({@code ref}) in adapter units (MCP tools, REST
- * operations) and derives MCP-specific metadata. Runs at capability load time, before server
+ * Validates aggregate flow references ({@code ref}) in adapter units (MCP tools and resources,
+ * REST operations) and derives MCP-specific metadata. Runs at capability load time, before server
  * startup.
  *
  * <p>
@@ -51,6 +57,9 @@ import io.ikanos.spec.exposes.ServerSpec;
  * ({@link io.ikanos.spec.aggregates.RefInputs}).
  */
 public class AggregateRefResolver {
+
+    /** A {@code {name}} variable of a resource URI, as {@code ResourceHandler} matches it. */
+    private static final Pattern TEMPLATE_VARIABLE = Pattern.compile("\\{([a-zA-Z0-9_]+)\\}");
 
     /**
      * Validate all {@code ref} fields across adapter units in the given spec and derive
@@ -74,6 +83,11 @@ public class AggregateRefResolver {
                 for (McpServerToolSpec tool : mcpSpec.getTools().values()) {
                     if (tool.getRef() != null) {
                         resolveMcpToolRef(tool, flowMap);
+                    }
+                }
+                for (McpServerResourceSpec resource : mcpSpec.getResources().values()) {
+                    if (resource.getRef() != null) {
+                        resolveMcpResourceRef(resource, flowMap);
                     }
                 }
             } else if (serverSpec instanceof RestServerSpec restSpec) {
@@ -136,6 +150,89 @@ public class AggregateRefResolver {
             McpToolHintsSpec derived = deriveHints(flow.getSemantics());
             tool.setHints(mergeHints(derived, tool.getHints()));
         }
+    }
+
+    /**
+     * Validate a ref on an MCP resource and inherit its description. The flow runs on every
+     * read with the URI template variables as its inputs ({@code ResourceHandler}), so each
+     * variable must name a scalar input of the flow, and each required input without a default
+     * must be a variable or be set by the resource's {@code with}. A flow that runs as a task is
+     * refused: a read cannot become one.
+     */
+    void resolveMcpResourceRef(McpServerResourceSpec resource,
+            Map<String, AggregateFlowSpec> flowMap) {
+        AggregateFlowSpec flow = lookupFlow(resource.getRef(), flowMap);
+        String label = "MCP resource '" + resource.getName() + "'";
+        rejectExecutionFields("MCP resource", resource.getName(), resource.getRef(),
+                resource.getCall() != null, resource.getSteps(), null);
+        if (resource.getLocation() != null) {
+            throw new IllegalArgumentException(label + " uses 'ref: " + resource.getRef()
+                    + "', so it cannot also declare 'location:'. A static resource serves files:"
+                    + " remove 'location:' or 'ref:'.");
+        }
+        if (flow.getSemantics() != null && flow.getSemantics().getInteraction() != null
+                && flow.getSemantics().getInteraction().isTask()) {
+            throw new IllegalArgumentException(label + " uses 'ref: " + resource.getRef()
+                    + "', a flow that runs as a task (semantics.interaction.mode: task). A"
+                    + " resource read cannot run as a task: expose the flow as a tool instead.");
+        }
+
+        Map<String, InputParameterSpec> inputs = flow.getInputParameters() != null
+                ? flow.getInputParameters() : Map.of();
+        Set<String> variables = templateVariables(resource.getUri());
+        for (String variable : variables) {
+            InputParameterSpec input = inputs.get(variable);
+            if (input == null) {
+                throw new IllegalArgumentException(label + " has the URI template variable '{"
+                        + variable + "}', but flow '" + resource.getRef() + "' has no input '"
+                        + variable + "'. Each variable is passed as the flow input of the same"
+                        + " name: rename the variable or add the input to the flow.");
+            }
+            if (!isScalar(input)) {
+                throw new IllegalArgumentException(label + " passes the URI template variable"
+                        + " '{" + variable + "}' to input '" + variable + "' of flow '"
+                        + resource.getRef() + "', which is not a string, number, integer or"
+                        + " boolean. A URI segment can only carry a scalar.");
+            }
+        }
+        Set<String> given = resource.getWith() != null ? resource.getWith().keySet() : Set.of();
+        for (InputParameterSpec input : inputs.values()) {
+            if (input.isRequired() && input.getDefaultValue() == null
+                    && !variables.contains(input.getName()) && !given.contains(input.getName())) {
+                throw new IllegalArgumentException(label + " uses 'ref: " + resource.getRef()
+                        + "', whose input '" + input.getName() + "' is required, but the"
+                        + " resource URI has no '{" + input.getName() + "}' variable and its"
+                        + " 'with' does not set it.");
+            }
+        }
+
+        if (resource.getDescription() == null || resource.getDescription().isEmpty()) {
+            resource.setDescription(flow.getDescription());
+        }
+    }
+
+    /** @return the names of the {@code {name}} variables of a resource URI, in order */
+    static Set<String> templateVariables(String uri) {
+        Set<String> names = new LinkedHashSet<>();
+        if (uri != null) {
+            Matcher matcher = TEMPLATE_VARIABLE.matcher(uri);
+            while (matcher.find()) {
+                names.add(matcher.group(1));
+            }
+        }
+        return names;
+    }
+
+    /** @return whether a URI segment can carry the input: a scalar type, or no declared type */
+    private static boolean isScalar(InputParameterSpec input) {
+        if (input.isFile()) {
+            return false;
+        }
+        String type = input.getType();
+        return type == null || switch (type.toLowerCase()) {
+            case "string", "number", "integer", "boolean" -> true;
+            default -> false;
+        };
     }
 
     /**
