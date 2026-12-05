@@ -41,10 +41,10 @@ import io.ikanos.spec.util.OperationStepSpec;
  * Which consumed write an exposed entry reaches: through its singleton {@code call:}, its steps,
  * the flow it references, and the flows those call, at any depth. A read-only entry must not
  * reach one: an MCP tool advertised as read-only, which a client calls without asking, an MCP
- * resource with a {@code call} or {@code steps}, which runs on every {@code resources/read}, an
- * MCP prompt with {@code steps}, which run on every {@code prompts/get}, a
- * REST operation with a safe method ({@code GET}, {@code HEAD}, {@code OPTIONS}, {@code TRACE}), or a
- * flow whose {@code semantics} say {@code safe: true}.
+ * resource with a {@code call}, {@code steps} or {@code ref}, which runs on every
+ * {@code resources/read}, an MCP prompt with {@code steps}, which run on every
+ * {@code prompts/get}, a REST operation with a safe method ({@code GET}, {@code HEAD},
+ * {@code OPTIONS}, {@code TRACE}), or a flow whose {@code semantics} say {@code safe: true}.
  *
  * <p>Which operation writes is asked of the client adapter that owns the namespace
  * ({@link ClientAdapter#isWriteOperation}): SQL procedures declared {@code readOnly: false}, and
@@ -130,7 +130,7 @@ public final class ConsumedWriteExposure {
     private static void validateResources(Capability capability, McpServerSpec mcp,
             Predicate<String> isWrite) {
         for (McpServerResourceSpec resource : mcp.getResources().values()) {
-            String write = writeReached(capability, null, resource.getCall(),
+            String write = writeReached(capability, resource.getRef(), resource.getCall(),
                     resource.getSteps(), isWrite);
             if (write != null) {
                 throw new IllegalArgumentException("MCP resource '" + resource.getName()

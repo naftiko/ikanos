@@ -28,20 +28,28 @@ import org.restlet.Context;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 import io.ikanos.Capability;
+import io.ikanos.engine.aggregates.AggregateFlow;
+import io.ikanos.engine.aggregates.FlowResult;
 import io.ikanos.engine.consumes.ConsumedResult;
 import io.ikanos.engine.consumes.Freshness;
 import io.ikanos.engine.util.BinarySize;
 import io.ikanos.engine.util.FileLocations;
 import io.ikanos.engine.exposes.CallerClaims;
 import io.ikanos.engine.util.OperationStepExecutor;
+import io.ikanos.engine.util.Resolver;
+import io.ikanos.spec.InputParameterSpec;
 import io.ikanos.spec.exposes.mcp.McpServerResourceSpec;
+import io.ikanos.spec.util.IkanosMappers;
+import tools.jackson.databind.ObjectMapper;
 
 /**
  * Handles MCP resource reads by serving either dynamic (HTTP-backed) or static (file-backed)
  * resources.
  *
  * <p><b>Dynamic resources</b> reuse {@link OperationStepExecutor} exactly like tools — the same
- * {@code call}/{@code steps}/{@code with} orchestration model applies.</p>
+ * {@code call}/{@code steps}/{@code with} orchestration model applies. A resource with
+ * {@code ref} runs its aggregate flow instead, with the URI template variables as the flow's
+ * inputs.</p>
  *
  * <p><b>Static resources</b> read files from a {@code file:///} directory with strict path
  * validation to prevent directory traversal.</p>
@@ -505,10 +513,17 @@ public class ResourceHandler {
     private List<ResourceContent> readDynamic(McpServerResourceSpec spec, String uri,
             Map<String, String> templateParams) throws Exception {
 
-        Map<String, Object> parameters = new HashMap<>(templateParams);
+        AggregateFlow flow = spec.getRef() != null ? capability.lookupFlow(spec.getRef()) : null;
+        Map<String, Object> parameters = flow != null
+                ? flowInputs(flow, templateParams)
+                : new HashMap<>(templateParams);
         // The caller's validated claims, for {{auth.claims...}} templates (#998)
         CallerClaims.putInto(parameters, CallerClaims.current());
         OperationStepExecutor.mergeWithParameters(spec.getWith(), parameters, namespace);
+
+        if (flow != null) {
+            return readFlow(spec, uri, flow, parameters);
+        }
 
         ConsumedResult found =
                 stepExecutor.execute(spec.getCall(), spec.getSteps(), parameters,
@@ -534,6 +549,59 @@ public class ResourceHandler {
         String mimeType = spec.getMimeType() != null ? spec.getMimeType() : "application/json";
         return List.of(ResourceContent.text(uri, mimeType, text)
                 .withFreshness(freshness(spec, found)));
+    }
+
+    /**
+     * The URI template variables as inputs of the flow a resource refers to: each is read as its
+     * input's declared {@code integer}, {@code number} or {@code boolean}, as a REST path value
+     * is, so the flow gets {@code 5} for {@code orders://5}, never {@code "5"}. The load checked
+     * that every variable names a scalar input ({@code AggregateRefResolver}).
+     *
+     * @throws IllegalArgumentException when a value is not of its input's type
+     */
+    static Map<String, Object> flowInputs(AggregateFlow flow, Map<String, String> templateParams) {
+        Map<String, InputParameterSpec> declared = new HashMap<>();
+        for (InputParameterSpec input : flow.getInputParameters()) {
+            declared.put(input.getName(), input);
+        }
+        ObjectMapper mapper = IkanosMappers.json();
+        Map<String, Object> inputs = new HashMap<>();
+        for (Map.Entry<String, String> entry : templateParams.entrySet()) {
+            InputParameterSpec input = declared.get(entry.getKey());
+            inputs.put(entry.getKey(), input != null
+                    ? Resolver.typedScalar(input, entry.getValue(), mapper)
+                    : entry.getValue());
+        }
+        return inputs;
+    }
+
+    /**
+     * Read a resource through its aggregate flow. A flow with mappings, or a mock flow, gives the
+     * content as is; otherwise the flow's last result is read as for a resource with
+     * {@code call}: an upstream error fails the read, a binary result is a blob, and the
+     * resource's {@code outputParameters} map a text one. The freshness stays unknown: the flow
+     * may call several upstreams, and no one answer speaks for the result.
+     */
+    private List<ResourceContent> readFlow(McpServerResourceSpec spec, String uri,
+            AggregateFlow flow, Map<String, Object> parameters) throws Exception {
+        FlowResult result = flow.execute(parameters);
+        String mimeType = spec.getMimeType() != null ? spec.getMimeType() : "application/json";
+        if (result.isMock()) {
+            ObjectMapper mapper = IkanosMappers.json();
+            return List.of(ResourceContent.text(uri, mimeType, mapper.writeValueAsString(
+                    result.mockOutput != null ? result.mockOutput : mapper.createObjectNode())));
+        }
+        if (result.hasMappedOutput()) {
+            return List.of(ResourceContent.text(uri, mimeType, result.mappedOutput));
+        }
+        ConsumedResult found = result.lastResult;
+        if (found != null) {
+            OperationStepExecutor.failIfUnsuccessful(spec.getName(), found);
+            if (found.operation().isBinary()) {
+                return readBinaryDynamic(spec, uri, found);
+            }
+        }
+        return List.of(ResourceContent.text(uri, mimeType, extractContent(spec, found, parameters)));
     }
 
     /**

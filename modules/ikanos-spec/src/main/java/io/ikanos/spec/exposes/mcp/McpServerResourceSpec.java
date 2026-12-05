@@ -50,6 +50,7 @@ public class McpServerResourceSpec {
     private final AtomicReference<String> description = new AtomicReference<>();
     private final AtomicReference<String> mimeType = new AtomicReference<>();
     private final AtomicReference<ServerCallSpec> call = new AtomicReference<>();
+    private final AtomicReference<String> ref = new AtomicReference<>();
     private final AtomicReference<Map<String, Object>> with = new AtomicReference<>();
     private final AtomicReference<String> location = new AtomicReference<>();
     private final AtomicReference<McpResourceUiSpec> ui = new AtomicReference<>();
@@ -91,6 +92,15 @@ public class McpServerResourceSpec {
     @JsonInclude(JsonInclude.Include.NON_NULL)
     public ServerCallSpec getCall() { return call.get(); }
     public void setCall(ServerCallSpec call) { this.call.set(call); }
+
+    /**
+     * The aggregate flow this resource exposes ({@code namespace.flow-name}), or {@code null}.
+     * The flow runs on every read, with the URI template variables as its inputs; the resource
+     * then declares no {@code call}, {@code steps} or {@code location}.
+     */
+    @JsonInclude(JsonInclude.Include.NON_NULL)
+    public String getRef() { return ref.get(); }
+    public void setRef(String ref) { this.ref.set(ref); }
 
     @JsonInclude(JsonInclude.Include.NON_NULL)
     public Map<String, Object> getWith() { return with.get(); }
