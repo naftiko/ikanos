@@ -40,7 +40,7 @@ import io.ikanos.spec.consumes.ClientSpec;
 import io.ikanos.spec.consumes.mcp.McpClientSpec;
 import io.ikanos.spec.exposes.ServerCallSpec;
 import io.ikanos.spec.util.OperationStepCallSpec;
-import io.ikanos.spec.util.OperationStepElicitSpec;
+import io.ikanos.spec.util.OperationStepInputRequestSpec;
 import io.ikanos.spec.util.OperationStepSpec;
 import java.util.HashSet;
 import java.util.Set;
@@ -588,7 +588,8 @@ public class OasExportBuilder {
 
     /**
      * Whether an operation may ask its caller for input: its steps, the flow it references, or
-     * the target of its singleton {@code call:}, hold an {@code elicit} step or call a consumed
+     * the target of its singleton {@code call:}, hold an {@code elicit}, {@code sample} or
+     * {@code roots} step or call a consumed
      * MCP tool declared {@code mayElicit: true}, directly or through the flows they call.
      */
     private boolean mayAsk(String ref, Map<String, OperationStepSpec> steps, Set<String> seen) {
@@ -600,7 +601,7 @@ public class OasExportBuilder {
             return false;
         }
         for (OperationStepSpec step : steps.values()) {
-            if (step instanceof OperationStepElicitSpec) {
+            if (step instanceof OperationStepInputRequestSpec) {
                 return true;
             }
             if (step instanceof OperationStepCallSpec call

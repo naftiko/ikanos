@@ -19,7 +19,8 @@ import tools.jackson.databind.JsonNode;
 import io.ikanos.spec.util.OperationStepElicitSpec;
 
 /**
- * Thrown when a run stops at {@code elicit} steps that have no answer yet. The exposed adapter
+ * Thrown when a run stops at {@code elicit}, {@code sample} or {@code roots} steps that have no
+ * answer yet. The exposed adapter
  * projects it (an MCP {@code InputRequiredResult}); adapters that cannot ask their caller treat
  * it as a failure.
  *
@@ -36,9 +37,12 @@ public class InputRequiredException extends RuntimeException {
      * @param key the question's key, unique within the request: an elicit step's
      *        {@code requestKey} or node path, or a consumed tool's question under the calling
      *        step's path
-     * @param step the elicit step, or {@code null} for a question an upstream asked
-     * @param request the upstream's {@code elicitation/create} request, passed through
-     *        unchanged, or {@code null} for an elicit step's own question
+     * @param step the elicit step, or {@code null} for a question an upstream asked or a
+     *        {@code sample} or {@code roots} step's request
+     * @param request the input request sent as is: an upstream's {@code elicitation/create}
+     *        request, passed through unchanged, or the {@code sampling/createMessage} or
+     *        {@code roots/list} request of a {@code sample} or {@code roots} step;
+     *        {@code null} for an elicit step's own question
      * @param message the elicit step's message, rendered against the run's parameters when the
      *        question was asked; when {@code null}, the step's name is shown, never its message
      *        as written, which may be an unrendered template
@@ -62,13 +66,14 @@ public class InputRequiredException extends RuntimeException {
         }
 
         /**
-         * The elicitation mode the question is asked in, {@code form} or {@code url}: an
-         * upstream's request names it (form when it names none), an elicit step declares it.
+         * What the client must declare to be asked the question: for an elicitation, the mode
+         * it is asked in, {@code form} or {@code url}, which an upstream's request names (form
+         * when it names none) and an elicit step declares; {@link ClientRequests#SAMPLING} for a
+         * sampling request and {@link ClientRequests#ROOTS} for a roots request.
          */
         public String mode() {
             if (request != null) {
-                return request.path("params").path("mode")
-                        .asString(OperationStepElicitSpec.FORM);
+                return ClientRequests.requirementOf(request);
             }
             return step != null && step.isUrlMode() ? OperationStepElicitSpec.URL
                     : OperationStepElicitSpec.FORM;
@@ -121,7 +126,10 @@ public class InputRequiredException extends RuntimeException {
         return carry == null ? List.of() : Elicitation.droppedAnswers(carry);
     }
 
-    /** The elicitation modes the questions are asked in, in the order they first appear. */
+    /**
+     * What the client must declare to be asked the questions ({@link Question#mode}), in the
+     * order they first appear.
+     */
     public java.util.Set<String> modes() {
         java.util.Set<String> modes = new java.util.LinkedHashSet<>();
         questions.forEach(question -> modes.add(question.mode()));

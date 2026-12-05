@@ -118,6 +118,19 @@ public final class RequestClientCapabilities {
         return elicitation.isObject() && elicitation.has(URL);
     }
 
+    /**
+     * Whether the request declares that the client can answer sampling requests
+     * ({@code sampling/createMessage}), a completion from its model.
+     */
+    public boolean supportsSampling() {
+        return capabilities.path("sampling").isObject();
+    }
+
+    /** Whether the request declares that the client can answer roots requests ({@code roots/list}). */
+    public boolean supportsRoots() {
+        return capabilities.path("roots").isObject();
+    }
+
     /** Whether the client can answer elicitation requests in {@code mode}, form or url. */
     public boolean supportsElicitation(String mode) {
         return URL.equals(mode) ? supportsUrlElicitation() : supportsFormElicitation();

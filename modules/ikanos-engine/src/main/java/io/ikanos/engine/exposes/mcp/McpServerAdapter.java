@@ -218,7 +218,7 @@ public class McpServerAdapter extends ServerAdapter {
                 if (mayElicit(tool)) {
                     throw new IllegalArgumentException("MCP tool '" + tool + "' takes files out of"
                             + " band (upload, or files.uploads.hosted) and may ask for input"
-                            + " (elicit): it cannot do both");
+                            + " (elicit, sample or roots): it cannot do both");
                 }
             }
         }
@@ -523,16 +523,16 @@ public class McpServerAdapter extends ServerAdapter {
     }
 
     /**
-     * Whether the tool's flow may ask its caller for input: it has an {@code elicit} step, or
-     * calls a flow that may, at any depth.
+     * Whether the tool's flow may ask its caller for input: it has an {@code elicit},
+     * {@code sample} or {@code roots} step, or calls a flow that may, at any depth.
      */
     public boolean mayElicit(String toolName) {
         return !elicitationModes(toolName).isEmpty();
     }
 
     /**
-     * The elicitation modes the tool's flow may ask its caller in, {@code form} and {@code url};
-     * empty when it cannot ask.
+     * What the tool's flow may ask its caller for: the elicitation modes {@code form} and
+     * {@code url}, {@code sampling} and {@code roots}; empty when it cannot ask.
      */
     public java.util.Set<String> elicitationModes(String toolName) {
         McpServerToolSpec toolSpec = getMcpServerSpec().getTools().get(toolName);

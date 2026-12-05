@@ -20,7 +20,7 @@ import java.util.concurrent.ConcurrentHashMap;
 import java.util.function.Predicate;
 import tools.jackson.databind.JsonNode;
 import io.ikanos.durable.NodePath;
-import io.ikanos.spec.util.OperationStepElicitSpec;
+import io.ikanos.spec.util.OperationStepInputRequestSpec;
 
 /**
  * The caller's answers to {@code elicit} steps, available to every run started by the current
@@ -189,9 +189,9 @@ public final class ExecutionInputs {
     }
 
     static String requestKeyOf(StepNode node) {
-        return node.kind() == StepNode.Kind.ELICIT
-                && node.step() instanceof OperationStepElicitSpec elicit
-                        ? elicit.getRequestKey() : null;
+        return node.kind().awaitsCaller()
+                && node.step() instanceof OperationStepInputRequestSpec asking
+                        ? asking.getRequestKey() : null;
     }
 
     private static <T> T run(Snapshot snapshot, Callable<T> work) throws Exception {

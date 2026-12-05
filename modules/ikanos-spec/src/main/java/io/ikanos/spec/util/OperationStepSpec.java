@@ -34,7 +34,9 @@ import io.ikanos.spec.scripting.OperationStepScriptSpec;
     @JsonSubTypes.Type(value = OperationStepCallSpec.class, name = "call"),
     @JsonSubTypes.Type(value = OperationStepLookupSpec.class, name = "lookup"),
     @JsonSubTypes.Type(value = OperationStepScriptSpec.class, name = "script"),
-    @JsonSubTypes.Type(value = OperationStepElicitSpec.class, name = "elicit")
+    @JsonSubTypes.Type(value = OperationStepElicitSpec.class, name = "elicit"),
+    @JsonSubTypes.Type(value = OperationStepSampleSpec.class, name = "sample"),
+    @JsonSubTypes.Type(value = OperationStepRootsSpec.class, name = "roots")
 })
 public abstract class OperationStepSpec {
 

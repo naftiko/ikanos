@@ -1705,6 +1705,62 @@ public class IkanosPolychroRulesetTest {
             "Expected no durability findings on the memory mode.\n" + output);
     }
 
+    // Sampling and roots input requests (#1211)
+
+    @Test
+    public void elicitSafetyRuleShouldCountSampleAndRootsStepsAsQuestions() {
+        LintResult result = lintFixture("rules/polychro-sample-roots-violations.yaml");
+        assertEquals(List.of(
+                "$.capability.exposes[0].tools.create-then-draft.steps.draft",
+                "$.capability.exposes[0].tools.create-then-roots.steps.workspace"),
+            result.output().lines()
+                .filter(line -> line.contains("ikanos-elicit-after-unsafe-requires-durability"))
+                .map(line -> line.substring(0, line.indexOf("  "))).sorted().toList(),
+            result.output());
+    }
+
+    @Test
+    public void requestKeyRuleShouldFireOnSampleAndRootsStepsUnderOneKey() {
+        LintResult result = lintFixture("rules/polychro-sample-roots-violations.yaml");
+        assertEquals(List.of("$.capability.exposes[0].tools.ask-twice"),
+            result.output().lines()
+                .filter(line -> line.contains("ikanos-elicit-request-key-unique"))
+                .map(line -> line.substring(0, line.indexOf("  "))).sorted().toList(),
+            result.output());
+    }
+
+    @Test
+    public void sampleNoBindingsRuleShouldFireOnABindingSentToTheModel() {
+        LintResult result = lintFixture("rules/polychro-sample-roots-violations.yaml");
+        assertEquals(2, findings(result, "ikanos-sample-no-bindings"),
+            "Expected one finding for the system prompt and one for the message. "
+                + result.output());
+    }
+
+    @Test
+    public void sampleAndRootsRulesShouldNotFireOnACompliantDocument() {
+        LintResult result = lintFixture("rules/polychro-sample-roots-compliant.yaml");
+        assertEquals(0, findings(result, "ikanos-sample-no-bindings"), result.output());
+        assertEquals(0, findings(result, "ikanos-elicit-request-key-unique"), result.output());
+        assertEquals(0, findings(result, "ikanos-elicit-after-unsafe-requires-durability"),
+            result.output());
+        assertEquals(0, findings(result, "ikanos-sample-roots-mcp-only"), result.output());
+    }
+
+    @Test
+    public void mcpOnlyRuleShouldFireOnRestOperationsThatReachSampleOrRootsSteps() {
+        LintResult result = lintFixture("rules/polychro-sample-roots-violations.yaml");
+        assertEquals(List.of(
+                "$.capability.exposes[1].resources.replies.operations.draft",
+                "$.capability.exposes[1].resources.workspace.operations.roots"),
+            result.output().lines()
+                .filter(line -> line.contains("ikanos-sample-roots-mcp-only"))
+                .map(line -> line.substring(0, line.indexOf("  "))).sorted().toList(),
+            result.output());
+        assertTrue(result.output().contains("Operation 'draft' reaches the sample step"
+                + " 'steps/draft'"), result.output());
+    }
+
     // URL mode elicitation (#1151)
 
     @Test

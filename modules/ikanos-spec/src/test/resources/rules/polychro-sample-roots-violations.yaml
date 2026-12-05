@@ -1,0 +1,106 @@
+ikanos: 1.0.0-beta11
+info:
+  title: Sample and roots violations
+  description: Negative fixture for the rules on sample and roots steps, under the none mode
+capability:
+  binds:
+  - namespace: secrets
+    keys:
+      SUPPORT_TOKEN: SUPPORT_TOKEN
+  consumes:
+  - type: http
+    namespace: desk
+    description: Support desk API
+    baseUri: https://desk.example.com
+    resources:
+      tickets:
+        path: /tickets
+        operations:
+          create-ticket:
+            method: POST
+  aggregates:
+  - namespace: support
+    flows:
+      draft-reply:
+        description: Ask the client's model for a reply, shared by an MCP tool and a REST operation
+        steps:
+          draft:
+            type: sample
+            messages:
+            - role: user
+              text: Draft a reply.
+            maxTokens: 100
+  exposes:
+  - type: mcp
+    address: localhost
+    port: 9317
+    namespace: support-desk
+    description: Support desk
+    tools:
+      create-then-draft:
+        description: Create a ticket, then ask the client's model, which replays the write
+        steps:
+          create:
+            type: call
+            call: desk.create-ticket
+          draft:
+            type: sample
+            messages:
+            - role: user
+              text: Draft a reply.
+            maxTokens: 100
+      create-then-roots:
+        description: Create a ticket, then ask for the roots, which replays the write
+        steps:
+          create:
+            type: call
+            call: desk.create-ticket
+          workspace:
+            type: roots
+      ask-twice:
+        description: Two steps that ask under one key
+        steps:
+          workspace:
+            type: roots
+            requestKey: context
+          draft:
+            type: sample
+            requestKey: context
+            messages:
+            - role: user
+              text: Draft a reply.
+            maxTokens: 100
+      leak:
+        description: A sample step that sends a credential to the client's model
+        steps:
+          draft:
+            type: sample
+            systemPrompt: "Use the token {{secrets.SUPPORT_TOKEN}}"
+            messages:
+            - role: user
+              text: "My token is {{SUPPORT_TOKEN}}"
+            maxTokens: 100
+      draft-reply:
+        description: The MCP side of the shared flow, which is fine
+        ref: support.draft-reply
+  - type: rest
+    address: localhost
+    port: 9318
+    namespace: support-api
+    resources:
+      replies:
+        path: /replies
+        operations:
+          draft:
+            method: POST
+            description: The REST side of the shared flow, which no REST caller can answer
+            ref: support.draft-reply
+      workspace:
+        path: /workspace
+        operations:
+          roots:
+            method: GET
+            description: A roots step on REST, which no REST caller can answer
+            steps:
+              workspace:
+                type: roots

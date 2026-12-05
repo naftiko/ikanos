@@ -1,0 +1,62 @@
+ikanos: 1.0.0-beta11
+info:
+  title: Sample and roots compliant
+  description: Positive fixture for the rules on sample and roots steps
+capability:
+  binds:
+  - namespace: secrets
+    keys:
+      SUPPORT_TOKEN: SUPPORT_TOKEN
+  consumes:
+  - type: http
+    namespace: desk
+    description: Support desk API
+    baseUri: https://desk.example.com
+    resources:
+      tickets:
+        path: /tickets/latest
+        operations:
+          get-ticket:
+            method: GET
+  exposes:
+  - type: mcp
+    address: localhost
+    port: 9318
+    namespace: support-desk
+    description: Support desk
+    tools:
+      read-then-draft:
+        description: Read a ticket, then ask the client's model to draft a reply
+        steps:
+          ticket:
+            type: call
+            call: desk.get-ticket
+          workspace:
+            type: roots
+            requestKey: client_roots
+          draft:
+            type: sample
+            requestKey: reply
+            systemPrompt: You answer for the support team.
+            messages:
+            - role: user
+              text: "Draft a reply to: {{ticket.body}}"
+            maxTokens: 400
+        mappings:
+        - target: reply
+          value: $.draft.text
+        outputParameters:
+          reply:
+            type: string
+  - type: rest
+    address: localhost
+    port: 9319
+    namespace: support-api
+    resources:
+      tickets:
+        path: /tickets/latest
+        operations:
+          latest:
+            method: GET
+            description: A REST operation that asks nothing, beside the MCP tool that samples
+            call: desk.get-ticket

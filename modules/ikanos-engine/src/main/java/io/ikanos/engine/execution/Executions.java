@@ -34,6 +34,8 @@ import io.ikanos.engine.consumes.ConsumedResult;
 import io.ikanos.engine.consumes.http.StandardRequestHeaders;
 import io.ikanos.engine.util.OperationStepExecutor;
 import io.ikanos.spec.util.OperationStepElicitSpec;
+import io.ikanos.spec.util.OperationStepRootsSpec;
+import io.ikanos.spec.util.OperationStepSampleSpec;
 import tools.jackson.databind.JsonNode;
 
 /**
@@ -132,7 +134,8 @@ public final class Executions {
             return run;
         }
         if (result instanceof ExecutionResult.Suspended suspended) {
-            // Only elicit steps await an update: the caller must answer them, under the full
+            // Only elicit, sample and roots steps await an update: the caller must answer them,
+            // under the full
             // path of the steps that called this run, or the step's requestKey. Each message is
             // rendered now, from the inputs and the outputs of the steps that ran before it. A
             // URL mode step's URL is rendered too, with the id of its question, the same on every
@@ -142,8 +145,18 @@ public final class Executions {
             throw new InputRequiredException(suspended.awaiting().stream()
                     .map(await -> {
                         StepNode node = (StepNode) await.request();
-                        OperationStepElicitSpec step = (OperationStepElicitSpec) node.step();
+                        String key = ExecutionInputs.keyOf(node, await.path()).value();
                         Map<String, Object> parameters = Elicitation.parameters(run);
+                        // A sample or roots step asks with a request of its own, rendered now.
+                        if (node.step() instanceof OperationStepSampleSpec sample) {
+                            return new InputRequiredException.Question(key, null,
+                                    ClientRequests.sampleRequest(sample, parameters));
+                        }
+                        if (node.step() instanceof OperationStepRootsSpec) {
+                            return new InputRequiredException.Question(key, null,
+                                    ClientRequests.rootsRequest());
+                        }
+                        OperationStepElicitSpec step = (OperationStepElicitSpec) node.step();
                         InputRequiredException.UrlRequest url = null;
                         if (step.isUrlMode()) {
                             String id = Elicitation.id(
@@ -154,8 +167,7 @@ public final class Executions {
                             Elicitation.dropEarlierVisits(node, visitOf(await.path(), node),
                                     carry);
                         }
-                        return new InputRequiredException.Question(
-                                ExecutionInputs.keyOf(node, await.path()).value(), step, null,
+                        return new InputRequiredException.Question(key, step, null,
                                 Elicitation.message(step, parameters), url);
                     })
                     .toList(), carry);

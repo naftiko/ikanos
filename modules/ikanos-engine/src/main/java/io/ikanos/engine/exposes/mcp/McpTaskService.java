@@ -497,6 +497,8 @@ public final class McpTaskService {
      *        questions: a key asked again in a later round is qualified with that round
      * @param workFor the tool call for a task's entry and arguments, as {@link #resume} takes
      * @return {@code false} for an unknown ID or another principal's task
+     * @throws IllegalArgumentException when a sampling or roots answer is malformed
+     *         ({@link InputRounds#checkAnswers}): nothing is delivered, and the task keeps waiting
      */
     public boolean update(String taskId, String principal, JsonNode responses,
             BiFunction<String, JsonNode, Callable<JsonNode>> workFor) {
@@ -544,6 +546,8 @@ public final class McpTaskService {
         if (answers.isEmpty()) {
             return true;
         }
+        // Refused before delivery, the task keeps waiting for a corrected answer.
+        InputRounds.checkAnswers(InputRounds.questions(view, round), answers);
         // Into the inbox first: a crash after it leaves the answers for the next run to read.
         runner.deliver(record.executionId(), ANSWERS.visit(round), answers);
         // The round that asked may still be finishing on its worker: let it end, so the answers

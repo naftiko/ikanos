@@ -40,6 +40,7 @@ import io.ikanos.engine.consumes.ConsumedInvocation;
 import io.ikanos.engine.consumes.ConsumedOperationView;
 import io.ikanos.engine.consumes.ConsumedResult;
 import io.ikanos.engine.consumes.http.StandardRequestHeaders;
+import io.ikanos.engine.execution.ClientRequests;
 import io.ikanos.engine.execution.Elicitation;
 import io.ikanos.engine.execution.ExecutionTree;
 import io.ikanos.engine.execution.Executions;
@@ -61,6 +62,8 @@ import io.ikanos.spec.exposes.rest.RestServerSpec;
 import io.ikanos.spec.util.OperationStepSpec;
 import io.ikanos.spec.util.OperationStepCallSpec;
 import io.ikanos.spec.util.OperationStepElicitSpec;
+import io.ikanos.spec.util.OperationStepRootsSpec;
+import io.ikanos.spec.util.OperationStepSampleSpec;
 import io.ikanos.spec.util.OperationStepLookupSpec;
 import io.ikanos.spec.scripting.OperationStepScriptSpec;
 import io.ikanos.spec.util.StepOutputMappingSpec;
@@ -558,6 +561,15 @@ public class OperationStepExecutor {
                 }
                 return applyAnswer(elicitStep, run.answer(node.path()), run);
             }
+            case OperationStepSampleSpec sampleStep -> {
+                // The client's completion, checked; only the members of its shape are kept.
+                return storeOutput(sampleStep.getName(),
+                        ClientRequests.sampleOutput(sampleStep, run.answer(node.path())), run);
+            }
+            case OperationStepRootsSpec rootsStep -> {
+                return storeOutput(rootsStep.getName(),
+                        ClientRequests.rootsOutput(rootsStep, run.answer(node.path())), run);
+            }
             default -> {
                 // Ignore unsupported step types
                 return null;
@@ -693,8 +705,13 @@ public class OperationStepExecutor {
     }
 
     private JsonNode storeAnswer(OperationStepElicitSpec step, JsonNode content, StepRun run) {
-        run.stepContext().storeStepOutput(step.getName(), content);
-        addStepOutputToParameters(run.runtimeParameters(), step.getName(), content);
+        return storeOutput(step.getName(), content, run);
+    }
+
+    /** Records the output of a step that asked its caller, under the step's name. */
+    private JsonNode storeOutput(String name, JsonNode content, StepRun run) {
+        run.stepContext().storeStepOutput(name, content);
+        addStepOutputToParameters(run.runtimeParameters(), name, content);
         return content;
     }
 

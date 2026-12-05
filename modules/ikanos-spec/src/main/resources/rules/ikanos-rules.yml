@@ -55,6 +55,7 @@ functions:
   - mcp-tool-description
   - sql-procedures
   - elicit-url
+  - sample-steps
   - consumed-oauth2
   - secure-uri
   - grpc-consumed-endpoint
@@ -375,9 +376,10 @@ rules:
         check: task-mode
 
   ikanos-elicit-after-unsafe-requires-durability:
-    message: "An `elicit` step after a call that is not read-only needs a durability mode."
+    message: "A step that asks the caller (`elicit`, `sample` or `roots`) after a call that is not read-only needs a durability mode."
     description: >
-      Under the `none` durability mode, an answer to an `elicit` step replays
+      Under the `none` durability mode, an answer to an `elicit` step (or to a
+      `sample` or `roots` step, which ask the caller too) replays
       the steps from the start with the answers collected so far (a stateless
       multi round-trip request). Every call before the question therefore runs
       again on each answer, which is only harmless when it is read-only: a
@@ -396,18 +398,36 @@ rules:
   ikanos-elicit-request-key-unique:
     message: "{{error}}"
     description: >
-      An `elicit` step that declares a `requestKey` is asked, and answered,
-      under that key as written, whatever the steps that call its flow. The
+      An `elicit`, `sample` or `roots` step that declares a `requestKey` is
+      asked, and answered, under that key as written, whatever the steps that call its flow. The
       answers of a request accumulate over its rounds, so two input requests
       one MCP tool or resource, or one REST operation, can make under the same
-      key would answer each other. Give each `elicit` step a `requestKey` of its
-      own, and don't reach a flow whose step declares one twice from one entry.
-      The engine refuses both at load.
+      key would answer each other. Give each step that asks (`elicit`, `sample`
+      or `roots`) a `requestKey` of its own, and don't reach a flow whose step
+      declares one twice from one entry. The engine refuses both at load.
     severity: error
     recommended: true
     given: "$"
     then:
       function: elicit-request-keys
+
+  ikanos-sample-roots-mcp-only:
+    message: "{{error}}"
+    description: >
+      A `sample` step asks the client's model for a completion and a `roots`
+      step asks for the client's roots: only an MCP client can answer them, and
+      only one that declares the `sampling` or `roots` capability. A REST caller
+      declares no capabilities, and has no roots. A REST operation must not
+      reach such a step, directly or through the flows it calls or references
+      (a flow shared with an MCP tool included): expose the flow through an MCP
+      tool only, or remove the step. The engine refuses it at load.
+    severity: error
+    recommended: true
+    given: "$"
+    then:
+      function: elicit-request-keys
+      functionOptions:
+        check: rest-mcp-only
 
   ikanos-sealing-key-must-bind:
     message: "{{error}}"
@@ -1683,6 +1703,21 @@ rules:
       function: elicit-url
       functionOptions:
         check: form-secrets
+
+  ikanos-sample-no-bindings:
+    message: "{{error}}"
+    description: >
+      A `sample` step sends its messages and its `systemPrompt` to the client,
+      which hands them to a model of its choice and may show them to its user
+      or log them. Never read a binding (`{{KEY}}`, `{{namespace.KEY}}`) in
+      them: a credential sent there leaves the server's control.
+    severity: error
+    recommended: true
+    given: "$"
+    then:
+      function: sample-steps
+      functionOptions:
+        check: no-bindings
 
   ikanos-mcp-trust-network-too-broad:
     message: "{{error}}"
