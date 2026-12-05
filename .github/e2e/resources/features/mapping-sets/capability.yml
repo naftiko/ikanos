@@ -1,0 +1,113 @@
+ikanos: "1.0.0-beta11"
+
+# Mapping sets (#1133): the MCP adapter declares how a registry ship binds its
+# schemas once, in two named mapping sets, and two tools reuse them beside
+# `schema:`. get-ship merges both sets; list-ships lists one set for each ship
+# and overrides one of its paths with its own `mappings`. run.sh checks the
+# shaped outputs against the Microcks mocks of get-ship and list-ships.
+capability:
+  binds:
+  - namespace: "registry-env"
+    description: "Maritime Registry API credentials and config."
+    location: "file:///app/shared/secrets.yaml"
+    keys:
+      REGISTRY_TOKEN: "registry-bearer-token"
+      REGISTRY_VERSION: "registry-api-version"
+  - namespace: "bearer-env"
+    description: "Static bearer token for the MCP surface."
+    location: "file:///app/shared/secrets.yaml"
+    keys:
+      MCP_BEARER_TOKEN: "mcp-server-token"
+  consumes:
+  - namespace: registry
+    type: http
+    description: "Maritime Registry API (Microcks mock)."
+    baseUri: "http://localhost:8080/rest/naftiko-shipyard-maritime-registry-api/1.0.0-alpha2"
+    authentication:
+      type: bearer
+      token: "{{REGISTRY_TOKEN}}"
+    inputParameters:
+      Registry-Version:
+        in: header
+        value: "{{REGISTRY_VERSION}}"
+    resources:
+      ships:
+        path: "/ships"
+        description: "Ships in the registry."
+        operations:
+          list-ships:
+            method: GET
+            description: "Lists every ship (the mock's fallback example has two)."
+      ship:
+        path: "/ships/{{imo_number}}"
+        description: "One ship of the registry."
+        operations:
+          get-ship:
+            method: GET
+            description: "Returns the details of one ship."
+            inputParameters:
+              imo_number:
+                in: path
+  exposes:
+  - type: mcp
+    address: "0.0.0.0"
+    port: 3001
+    namespace: fleet-tools
+    authentication:
+      type: bearer
+      token: "{{MCP_BEARER_TOKEN}}"
+    description: "Ship tools whose outputs are bound by named mapping sets"
+    definitions:
+      schemas:
+        ship-card:
+          type: object
+          properties:
+            imo: { type: string }
+            name: { type: string }
+            label: { type: string }
+        ship:
+          type: object
+          properties:
+            imo: { type: string }
+            name: { type: string }
+            label: { type: string }
+            specs:
+              type: object
+              properties:
+                tonnage: { type: number }
+                length: { type: number }
+      mappingSets:
+        # A registry ship, labelled with its operational status
+        ship-identity:
+          imo: "$.imo_number"
+          name: "$.vessel_name"
+          label: "$.operational_status"
+        # The specs of a registry ship's details
+        ship-specs:
+          specs.tonnage: "$.gross_tonnage"
+          specs.length: "$.dimensions.length_overall"
+    tools:
+      get-ship:
+        description: "Returns the identity, status and specs of one ship"
+        inputParameters:
+          imo:
+            type: string
+            required: true
+            description: "IMO number of the ship"
+        call: registry.get-ship
+        with:
+          imo_number: fleet-tools.imo
+        outputParameters:
+        - schema: ship
+          mappingSets: [ship-identity, ship-specs]
+      list-ships:
+        description: "Lists every ship, labelled with its vessel type"
+        call: registry.list-ships
+        outputParameters:
+        - type: array
+          mapping: "$"
+          items:
+            schema: ship-card
+            mappingSets: [ship-identity]
+            mappings:
+              label: "$.vessel_type"
