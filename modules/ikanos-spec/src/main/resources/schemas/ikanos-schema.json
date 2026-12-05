@@ -3156,11 +3156,11 @@
           "additionalProperties": {
             "$ref": "#/$defs/McpPromptArgument"
           },
-          "description": "Prompt arguments, keyed by argument name. A name is letters, digits, underscores and hyphens (`ship-id`, `ship_id`): it is the `{{name}}` placeholder the messages use, so it takes the characters a placeholder takes, and no wildcard."
+          "description": "Prompt arguments, keyed by argument name. A name is letters, digits, underscores and hyphens (`ship-id`, `ship_id`): it is the `{{name}}` placeholder the messages use, so it takes the characters a placeholder takes, and no wildcard. Only declared arguments are substituted into placeholders: an argument the caller sends that is not declared here is ignored. No argument may share the name of one of the prompt's steps."
         },
         "template": {
           "type": "array",
-          "description": "Inline prompt template as an array of messages. Each message has a role and content with {{arg}} placeholders, where arg names a declared argument. A placeholder with no argument value is left as written.",
+          "description": "Inline prompt template as an array of messages. Each message has a role and content with {{arg}} placeholders, filled from the declared arguments only (a placeholder with no argument value is left as written), and {{step-name.field}} placeholders, filled from the prompt's steps.",
           "items": {
             "$ref": "#/$defs/McpPromptMessage"
           },
@@ -3170,7 +3170,7 @@
           "type": "string",
           "format": "uri",
           "pattern": "^file:///",
-          "description": "File-based prompt: file:/// URI pointing to a file containing the prompt template with {{arg}} placeholders. Content becomes a single 'user' message. A relative URI (file:///./prompts/summary.md) is resolved against the working directory of the Ikanos process, as for 'binds', skills and static resources."
+          "description": "File-based prompt: file:/// URI pointing to a file containing the prompt template with {{arg}} placeholders. Content becomes a single 'user' message. Placeholders are filled from the declared arguments only, and from the prompt's steps. A relative URI (file:///./prompts/summary.md) is resolved against the working directory of the Ikanos process, as for 'binds', skills and static resources."
         },
         "authorization": {
           "$ref": "#/$defs/Authorization",

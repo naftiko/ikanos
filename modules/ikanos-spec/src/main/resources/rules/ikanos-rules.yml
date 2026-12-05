@@ -66,6 +66,7 @@ functions:
   - output-mappings
   - step-names-unique
   - flow-steps-structure
+  - mcp-prompt-steps
 
 rules:
 
@@ -1536,6 +1537,21 @@ rules:
     given: "$"
     then:
       function: mcp-ui-view-mime-type
+
+  ikanos-mcp-prompt-argument-step-name:
+    message: "{{error}}"
+    description: >
+      Only a prompt's declared arguments are rendered, and each of its steps
+      reaches the template under its own name (`{{step-name}}`,
+      `{{step-name.field}}`). An argument named like a step would let the
+      caller fill that step's placeholder whenever the step stores no output.
+      Rename the argument or the step. The engine refuses such a prompt when
+      the capability loads.
+    severity: error
+    recommended: true
+    given: "$"
+    then:
+      function: mcp-prompt-steps
 
   ikanos-mcp-ui-tool-output-parameters:
     message: "An MCP tool with `ui` should declare `outputParameters`."
