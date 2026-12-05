@@ -122,6 +122,28 @@ public class StepGuardValidatorTest {
     }
 
     @Test
+    void findWarningsShouldReportAGuardedStepBeforeAnEndThatEndsTheList() {
+        // A skipped alert leaves the answer to update, whether done is guarded or not
+        for (String done : List.of("", "  onlyIf: \"order.status == 'paid'\"\n")) {
+            List<String> warnings = StepGuardValidator.findWarnings(flow("""
+                    - name: update
+                      type: call
+                      what: shop.update-order
+                    - name: alert
+                      type: call
+                      what: notify.send
+                      onlyIf: "order.status == 'overdue'"
+                    - name: done
+                      type: end
+                    """ + done, false));
+
+            assertEquals(1, warnings.size(), warnings.toString());
+            assertTrue(warnings.get(0).contains("The last step 'alert' of flow 'billing.remind'"),
+                    warnings.get(0));
+        }
+    }
+
+    @Test
     void findWarningsShouldReportAGuardedLastStepOfAToolWithoutMappings() {
         IkanosSpec spec = IkanosMappers.lenientYaml().readValue("""
                 ikanos: "%s"
