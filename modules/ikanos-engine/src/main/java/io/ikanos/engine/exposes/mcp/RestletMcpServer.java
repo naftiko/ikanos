@@ -63,6 +63,8 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.Callable;
+import java.util.function.BiPredicate;
+import java.util.function.Predicate;
 import javax.crypto.Mac;
 import javax.crypto.SecretKey;
 import javax.crypto.spec.SecretKeySpec;
@@ -107,12 +109,10 @@ final class RestletMcpServer {
     private static final String SUPPORTS_FILES = "io.ikanos.mcp.supportsFiles";
     /**
      * What starts the {@code requestState} of an {@code upload_required} result: Ikanos seals that
-     * state itself, as on any server, and the SDK would refuse it on the retry, as one its codec
-     * did not seal, so {@link #uploadRetries()} takes it out of the SDK's way.
+     * state itself, as on any server, so {@link #uploadStates} claims it from the SDK's codec on
+     * the retry. No {@code input_required} state starts with it.
      */
     static final String UPLOAD_STATE_PREFIX = "ikanos-upload.";
-    /** Where {@link #uploadRetries()} carries the state of an upload retry past the SDK. */
-    static final String UPLOAD_STATE_META = "io.ikanos/uploadRequestState";
 
     /** JSON-RPC Invalid Request, the answer to a bad tool search mode. */
     static final int INVALID_REQUEST = -32600;
@@ -168,7 +168,7 @@ final class RestletMcpServer {
         // so the tag filter is a tool filter there
         ToolSearchCatalog catalog = adapter.getToolSearchCatalog();
         server.getInterceptors().add(requestContext(catalog));
-        server.getInterceptors().add(uploadRetries());
+        server.setApplicationRequestStates(uploadStates(adapter));
         server.getToolFilters().add(toolFilter(servesDeferred(catalog) ? catalog : null,
                 adapter.getToolTags()));
         server.getToolFilters().add(appOnlyFilter(appOnlyTools(adapter)));
@@ -696,33 +696,27 @@ final class RestletMcpServer {
     }
 
     /**
-     * Moves the {@code requestState} of a {@code tools/call} that retries an
-     * {@code upload_required} round into {@code _meta}, where the SDK does not open it, and
-     * {@link #handle} puts it back for Ikanos's handler, which opens and checks it as on any
-     * server. Any other {@code requestState} is left to the SDK's codec.
+     * Claims, from the SDK's codec, the {@code requestState} of a {@code tools/call} that retries
+     * an {@code upload_required} round: one that starts with {@link #UPLOAD_STATE_PREFIX}, on a
+     * tool that takes files. Restlet then passes it unchanged in {@code params.requestState}, and
+     * {@link #handle} gives it to Ikanos's handler, which opens and checks it as on any server
+     * (seal, expiry, principal, tool, arguments): the codec checks nothing on a claimed state. Any
+     * other {@code requestState} is left to the codec.
      */
-    static McpInterceptor uploadRetries() {
-        return (message, context, chain) -> {
-            if (message instanceof JsonRpc.JSONRPCRequest request
-                    && ToolsCallHandler.METHOD_NAME.equals(request.method())
-                    && request.params() != null) {
-                JsonNode params = JSON.valueToTree(request.params());
-                JsonNode state = params.get("requestState");
-                if (params instanceof ObjectNode fields && state != null && state.isString()
-                        && state.asString().startsWith(UPLOAD_STATE_PREFIX)) {
-                    fields.remove("requestState");
-                    JsonNode meta = fields.get("_meta");
-                    ObjectNode carried = meta instanceof ObjectNode object ? object
-                            : fields.putObject("_meta");
-                    carried.put(UPLOAD_STATE_META,
-                            state.asString().substring(UPLOAD_STATE_PREFIX.length()));
-                    return chain.proceed(new JsonRpc.JSONRPCRequest(request.jsonrpc(),
-                            request.method(), request.id(), JSON.treeToValue(fields, Map.class)),
-                            context);
-                }
-            }
-            return chain.proceed(message, context);
-        };
+    static BiPredicate<io.modelcontextprotocol.modern.server.McpRequestContext, String> uploadStates(
+            io.ikanos.engine.exposes.mcp.McpServerAdapter adapter) {
+        return (context, state) -> claimsUploadState(context.method(), context.primitiveName(),
+                state, adapter::takesFiles);
+    }
+
+    /**
+     * Whether a {@code requestState} is the state of an upload retry ({@link #uploadStates}): on a
+     * {@code tools/call} of a tool that takes files, starting with {@link #UPLOAD_STATE_PREFIX}.
+     */
+    static boolean claimsUploadState(String method, String tool, String state,
+            Predicate<String> takesFiles) {
+        return ToolsCallHandler.METHOD_NAME.equals(method) && tool != null && state != null
+                && state.startsWith(UPLOAD_STATE_PREFIX) && takesFiles.test(tool);
     }
 
     /** A request as the JSON-RPC envelope Ikanos reads. */
@@ -788,10 +782,11 @@ final class RestletMcpServer {
         body.put("id", 0);
         body.put("method", method);
         JsonNode params = JSON.valueToTree(mapper.convertValue(request, Map.class));
-        if (params instanceof ObjectNode fields && fields.get("_meta") instanceof ObjectNode meta
-                && meta.has(UPLOAD_STATE_META)) {
-            // The state of an upload retry, carried past the SDK by uploadRetries
-            fields.set("requestState", meta.remove(UPLOAD_STATE_META));
+        if (ToolsCallHandler.METHOD_NAME.equals(method) && params instanceof ObjectNode fields
+                && fields.get("requestState") instanceof JsonNode state && state.isString()
+                && state.asString().startsWith(UPLOAD_STATE_PREFIX)) {
+            // The state of an upload retry, claimed from the codec by uploadStates
+            fields.put("requestState", state.asString().substring(UPLOAD_STATE_PREFIX.length()));
         }
         body.set("params", params);
         Request http = Request.getCurrent();
