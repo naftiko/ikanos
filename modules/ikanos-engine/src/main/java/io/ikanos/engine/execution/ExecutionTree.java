@@ -27,6 +27,8 @@ import io.ikanos.spec.util.OperationStepEndSpec;
 import io.ikanos.spec.util.OperationStepChoiceSpec;
 import io.ikanos.spec.util.OperationStepForEachSpec;
 import io.ikanos.spec.util.OperationStepParallelSpec;
+import io.ikanos.spec.util.OperationStepRootsSpec;
+import io.ikanos.spec.util.OperationStepSampleSpec;
 
 /**
  * A compiled sequence of steps, walked by a {@link StepInterpreter}.
@@ -87,6 +89,8 @@ public final class ExecutionTree {
             case OperationStepParallelSpec parallel -> StepNode.Kind.PARALLEL;
             case OperationStepForEachSpec forEach -> StepNode.Kind.FOREACH;
             case OperationStepChoiceSpec choice -> StepNode.Kind.CHOICE;
+            case OperationStepSampleSpec sample -> StepNode.Kind.SAMPLE;
+            case OperationStepRootsSpec roots -> StepNode.Kind.ROOTS;
             case null, default -> StepNode.Kind.SKIP;
         };
     }

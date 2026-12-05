@@ -47,6 +47,10 @@ public record StepNode(NodePath path, Kind kind, OperationStepSpec step, int ind
         CHOICE,
         /** An {@code end} step: completes the run, as a success, without the steps after it. */
         END,
+        /** A {@code sample} step: a pause on the caller's model, resumed like an elicit step. */
+        SAMPLE,
+        /** A {@code roots} step: a pause on the caller's roots, resumed like an elicit step. */
+        ROOTS,
         /** A step type the engine does not run; ignored, as before. */
         SKIP;
 
@@ -54,6 +58,14 @@ public record StepNode(NodePath path, Kind kind, OperationStepSpec step, int ind
         public boolean isAction() {
             return this == CALL || this == SCRIPT || this == HANDLER || this == PARALLEL
                     || this == FOREACH || this == CHOICE;
+        }
+
+        /**
+         * Whether the node asks the caller and awaits its answer: an {@code elicit},
+         * {@code sample} or {@code roots} step.
+         */
+        public boolean awaitsCaller() {
+            return this == ELICIT || this == SAMPLE || this == ROOTS;
         }
     }
 

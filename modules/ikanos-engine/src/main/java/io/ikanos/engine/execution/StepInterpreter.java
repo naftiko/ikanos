@@ -84,7 +84,7 @@ public final class StepInterpreter implements Interpreter {
                 run.markEnded();
                 return List.of(new Command.Complete(null));
             }
-            if (node.kind() == StepNode.Kind.ELICIT) {
+            if (node.kind().awaitsCaller()) {
                 if (!run.isEvaluated(node.path())) {
                     // A URL mode step is asked again, under its next visit, each time its check
                     // says the interaction is not done: the latest answer decides.

@@ -1,8 +1,8 @@
 /**
  * Polychro rule function: elicit-request-keys
  *
- * An `elicit` step that declares a `requestKey` is asked, and answered, under that key as
- * written, whatever the steps that call its flow. The answers of a request accumulate over its
+ * An `elicit`, `sample` or `roots` step that declares a `requestKey` is asked, and answered,
+ * under that key as written, whatever the steps that call its flow. The answers of a request accumulate over its
  * rounds, so two input requests one exposed entry can make under the same key would answer each
  * other. For each MCP tool and resource and each REST operation, reports every `requestKey` the
  * entry reaches more than once: two steps declaring it, directly or through the flows it calls,
@@ -14,6 +14,10 @@
  * into an imported namespace are out of reach of a single-document lint and skipped. Mirrors the
  * engine's RequestKeyValidator.
  */
+
+/** The step types that ask the caller under their requestKey. */
+const ASKING_STEPS = new Set(["elicit", "sample", "roots"]);
+
 export default function elicitRequestKeys(targetVal) {
   if (!targetVal || typeof targetVal !== "object") {
     return;
@@ -126,7 +130,7 @@ function collectStep(key, step, base, walk, repeat, depth) {
     return;
   }
   const path = base + key;
-  if (step.type === "elicit" && typeof step.requestKey === "string") {
+  if (ASKING_STEPS.has(step.type) && typeof step.requestKey === "string") {
     declare(walk.declared, step.requestKey, path);
     if (repeat) {
       declare(walk.repeated, step.requestKey, path);

@@ -36,7 +36,7 @@ import io.ikanos.spec.exposes.rest.RestServerResourceSpec;
 import io.ikanos.spec.exposes.rest.RestServerSpec;
 import io.ikanos.spec.util.OperationStepCallSpec;
 import io.ikanos.spec.util.OperationStepChoiceSpec;
-import io.ikanos.spec.util.OperationStepElicitSpec;
+import io.ikanos.spec.util.OperationStepInputRequestSpec;
 import io.ikanos.spec.util.OperationStepEndSpec;
 import io.ikanos.spec.util.OperationStepForEachSpec;
 import io.ikanos.spec.util.OperationStepParallelSpec;
@@ -234,7 +234,7 @@ public final class StepGuardValidator {
                         + " inside a do, where it would end only the current item. End the flow"
                         + " after the forEach step.");
             }
-            if (step instanceof OperationStepElicitSpec && depth > 0) {
+            if (step instanceof OperationStepInputRequestSpec && depth > 0) {
                 errors.add("Step '" + step.getName() + "' in " + where + " asks the caller from"
                         + " inside a parallel track, a forEach step or a choice, where questions"
                         + " are not supported. Ask before that step.");

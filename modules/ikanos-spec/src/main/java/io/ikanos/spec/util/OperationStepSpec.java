@@ -42,7 +42,9 @@ import io.ikanos.spec.scripting.OperationStepScriptSpec;
     @JsonSubTypes.Type(value = OperationStepParallelSpec.class, name = "parallel"),
     @JsonSubTypes.Type(value = OperationStepSequenceSpec.class, name = "sequence"),
     @JsonSubTypes.Type(value = OperationStepForEachSpec.class, name = "forEach"),
-    @JsonSubTypes.Type(value = OperationStepChoiceSpec.class, name = "choice")
+    @JsonSubTypes.Type(value = OperationStepChoiceSpec.class, name = "choice"),
+    @JsonSubTypes.Type(value = OperationStepSampleSpec.class, name = "sample"),
+    @JsonSubTypes.Type(value = OperationStepRootsSpec.class, name = "roots")
 })
 @JsonPropertyOrder({"name", "type", "onlyIf"})
 public abstract class OperationStepSpec {

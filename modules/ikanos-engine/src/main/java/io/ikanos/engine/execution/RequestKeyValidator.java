@@ -33,14 +33,15 @@ import io.ikanos.spec.exposes.rest.RestServerSpec;
 import io.ikanos.spec.util.NestedSteps;
 import io.ikanos.spec.util.OperationStepCallSpec;
 import io.ikanos.spec.util.OperationStepChoiceSpec;
-import io.ikanos.spec.util.OperationStepElicitSpec;
+import io.ikanos.spec.util.OperationStepInputRequestSpec;
 import io.ikanos.spec.util.OperationStepForEachSpec;
 import io.ikanos.spec.util.OperationStepParallelSpec;
 import io.ikanos.spec.util.OperationStepSequenceSpec;
 import io.ikanos.spec.util.OperationStepSpec;
 
 /**
- * Load-time check of the {@code requestKey} of {@code elicit} steps.
+ * Load-time check of the {@code requestKey} of {@code elicit}, {@code sample} and {@code roots}
+ * steps.
  *
  * <p>A step that declares a {@code requestKey} is asked, and answered, under that key as written,
  * whatever the path of the steps that call its flow ({@link ExecutionInputs#keyOf}). The answers
@@ -112,9 +113,9 @@ public final class RequestKeyValidator {
         }
         for (Map.Entry<String, OperationStepSpec> entry : List.copyOf(steps.entrySet())) {
             OperationStepSpec step = entry.getValue();
-            if (step instanceof OperationStepElicitSpec elicit
-                    && elicit.getRequestKey() != null) {
-                checkFormat(elicit.getRequestKey(), label + ", step '"
+            if (step instanceof OperationStepInputRequestSpec asking
+                    && asking.getRequestKey() != null) {
+                checkFormat(asking.getRequestKey(), label + ", step '"
                         + (step.getName() != null ? step.getName() : entry.getKey()) + "'");
             }
             if (step instanceof NestedSteps nested) {
@@ -240,11 +241,11 @@ public final class RequestKeyValidator {
             String repeat, int depth) {
         String name = step != null && step.getName() != null ? step.getName() : key;
         String path = base + name;
-        if (step instanceof OperationStepElicitSpec elicit && elicit.getRequestKey() != null) {
-            checkFormat(elicit.getRequestKey(), "Step '" + name + "'");
-            declare(walk.declared, elicit.getRequestKey(), path);
+        if (step instanceof OperationStepInputRequestSpec asking && asking.getRequestKey() != null) {
+            checkFormat(asking.getRequestKey(), "Step '" + name + "'");
+            declare(walk.declared, asking.getRequestKey(), path);
             if (repeat != null) {
-                declare(walk.repeated, elicit.getRequestKey(), path);
+                declare(walk.repeated, asking.getRequestKey(), path);
             }
         } else if (step instanceof OperationStepCallSpec callStep
                 && callStep.getCall() != null) {
