@@ -141,7 +141,8 @@ class ObservabilityMcpHttpLayerTest {
                 """
                 {"jsonrpc":"2.0","id":1,"method":"tools/call",\
                 "params":{"name":"%s","arguments":{"location":"Paris"},\
-                "_meta":{"io.modelcontextprotocol/clientCapabilities":{},"io.modelcontextprotocol/protocolVersion":"%s"}}}"""
+                "_meta":{"io.modelcontextprotocol/clientCapabilities":{},
+                  "io.modelcontextprotocol/protocolVersion":"%s"}}}"""
                         .formatted(toolName, ProtocolDispatcher.MCP_PROTOCOL_VERSION),
                 MediaType.APPLICATION_JSON);
     }

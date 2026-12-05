@@ -124,8 +124,9 @@ public class ConsumedQueryParameterListIntegrationTest {
         ObjectNode params = request.putObject("params");
         params.put("name", "list-issues");
         params.set("arguments", arguments);
-        ((ObjectNode) params.putObject("_meta").set("io.modelcontextprotocol/clientCapabilities", params.objectNode())).put("io.modelcontextprotocol/protocolVersion",
-                ProtocolDispatcher.MCP_PROTOCOL_VERSION);
+        params.putObject("_meta").put("io.modelcontextprotocol/protocolVersion",
+                ProtocolDispatcher.MCP_PROTOCOL_VERSION)
+                .putObject("io.modelcontextprotocol/clientCapabilities");
         return dispatcher.dispatch(request).responseBody().path("result");
     }
 

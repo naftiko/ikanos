@@ -346,7 +346,8 @@ class SharedListenerIntegrationTest {
 
     private Reply mcpDiscover(String host, String path, String token) throws IOException {
         String body = "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"server/discover\","
-                + "\"params\":{\"_meta\":{\"io.modelcontextprotocol/clientCapabilities\":{},\"io.modelcontextprotocol/protocolVersion\":\""
+                + "\"params\":{\"_meta\":{\"io.modelcontextprotocol/clientCapabilities\":{},"
+                + "\"io.modelcontextprotocol/protocolVersion\":\""
                 + ProtocolDispatcher.MCP_PROTOCOL_VERSION + "\"}}}";
         byte[] bytes = body.getBytes(StandardCharsets.UTF_8);
         return send("POST " + path + " HTTP/1.1\r\nHost: " + host + "\r\n" + bearer(token)

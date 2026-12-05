@@ -37,7 +37,8 @@ import tools.jackson.databind.JsonNode;
 public class RequestMetaValidator implements DispatchPreProcessor {
 
     /** The {@code _meta} key of the protocol version of the request. */
-    public static final String PROTOCOL_VERSION_META_KEY = "io.modelcontextprotocol/protocolVersion";
+    public static final String PROTOCOL_VERSION_META_KEY =
+            "io.modelcontextprotocol/protocolVersion";
 
     @Override
     public void apply(JsonNode request) throws ProcessorException {

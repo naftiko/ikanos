@@ -114,9 +114,11 @@ public class ProtocolDispatcherNegativeTest {
     @ValueSource(strings = {
         "{}",
         "{\"io.modelcontextprotocol/clientCapabilities\":{}}",
-        "{\"io.modelcontextprotocol/clientCapabilities\":{},\"io.modelcontextprotocol/protocolVersion\":\"\"}",
+        "{\"io.modelcontextprotocol/clientCapabilities\":{},"
+                + "\"io.modelcontextprotocol/protocolVersion\":\"\"}",
         "{\"io.modelcontextprotocol/protocolVersion\":\"2026-07-28\"}",
-        "{\"io.modelcontextprotocol/protocolVersion\":\"2026-07-28\",\"io.modelcontextprotocol/clientCapabilities\":true}"
+        "{\"io.modelcontextprotocol/protocolVersion\":\"2026-07-28\","
+                + "\"io.modelcontextprotocol/clientCapabilities\":true}"
     })
     public void dispatchShouldAnswerAnIncompleteMetaWithInvalidParams(String meta)
             throws Exception {
@@ -128,6 +130,16 @@ public class ProtocolDispatcherNegativeTest {
         assertTrue(response.path("error").path("message").asString()
                 .startsWith("Invalid params: _meta is missing io.modelcontextprotocol/"),
                 response.toString());
+    }
+
+    @Test
+    public void dispatchShouldCheckTheEnvelopeBeforeTheMeta() throws Exception {
+        JsonNode response = dispatcher.dispatch(mapper.readTree("""
+                {"jsonrpc":"1.0","id":9,"method":"tools/list"}
+                """)).responseBody();
+
+        assertEquals(-32600, response.path("error").path("code").asInt(),
+                "#1304: a bad jsonrpc is Invalid Request, even without _meta: " + response);
     }
 
     @Test
@@ -202,7 +214,8 @@ public class ProtocolDispatcherNegativeTest {
                 """))).responseBody().path("result").path("supportedVersions");
         JsonNode rejectedVersion = dispatcher.dispatch(mapper.readTree("""
                 {"jsonrpc":"2.0","id":2,"method":"tools/list","params":{"_meta":{
-                  "io.modelcontextprotocol/clientCapabilities": {}, "io.modelcontextprotocol/protocolVersion":"1900-01-01"}}}
+                  "io.modelcontextprotocol/clientCapabilities": {},
+                  "io.modelcontextprotocol/protocolVersion":"1900-01-01"}}}
                 """)).responseBody().path("error").path("data").path("supported");
         JsonNode rejectedInitialize = dispatcher.dispatch(mapper.readTree("""
                 {"jsonrpc":"2.0","id":3,"method":"initialize","params":{"protocolVersion":"2025-11-25"}}
@@ -221,8 +234,9 @@ public class ProtocolDispatcherNegativeTest {
         ObjectNode params = request.has("params") && request.get("params").isObject()
                 ? (ObjectNode) request.get("params")
                 : request.putObject("params");
-        ((ObjectNode) params.putObject("_meta").set("io.modelcontextprotocol/clientCapabilities", params.objectNode())).put("io.modelcontextprotocol/protocolVersion",
-                ProtocolDispatcher.MCP_PROTOCOL_VERSION);
+        params.putObject("_meta").put("io.modelcontextprotocol/protocolVersion",
+                ProtocolDispatcher.MCP_PROTOCOL_VERSION)
+                .putObject("io.modelcontextprotocol/clientCapabilities");
         return mapper.writeValueAsString(request);
     }
 }

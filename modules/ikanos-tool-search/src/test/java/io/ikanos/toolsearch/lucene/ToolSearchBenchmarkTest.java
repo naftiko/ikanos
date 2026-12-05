@@ -90,8 +90,9 @@ class ToolSearchBenchmarkTest {
     }
 
     private static JsonNode dispatch(String method, ObjectNode params, ToolSearchMode mode) {
-        ((ObjectNode) params.putObject("_meta").set("io.modelcontextprotocol/clientCapabilities", params.objectNode())).put("io.modelcontextprotocol/protocolVersion",
-                ProtocolDispatcher.MCP_PROTOCOL_VERSION);
+        params.putObject("_meta").put("io.modelcontextprotocol/protocolVersion",
+                ProtocolDispatcher.MCP_PROTOCOL_VERSION)
+                .putObject("io.modelcontextprotocol/clientCapabilities");
         ObjectNode request = JSON.createObjectNode().put("jsonrpc", "2.0").put("id", 1)
                 .put("method", method);
         request.set("params", params);

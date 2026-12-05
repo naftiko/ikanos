@@ -515,7 +515,6 @@ class McpFileUploadsIntegrationTest {
     private JsonNode rpc(String method, String name, ObjectNode params, boolean upload)
             throws Exception {
         ObjectNode meta = params.putObject("_meta");
-        meta.putIfAbsent("io.modelcontextprotocol/clientCapabilities", meta.objectNode());
         meta.put("io.modelcontextprotocol/protocolVersion",
                 ProtocolDispatcher.MCP_PROTOCOL_VERSION);
         ObjectNode files = meta.putObject("io.modelcontextprotocol/clientCapabilities")
