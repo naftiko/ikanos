@@ -21,9 +21,11 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 import java.util.List;
 import java.util.Map;
 import org.junit.jupiter.api.Test;
+import io.ikanos.spec.InputParameterSpec;
 import io.ikanos.spec.exposes.mcp.McpServerToolSpec;
 import io.ikanos.spec.exposes.mcp.McpToolContentSpec;
 import io.modelcontextprotocol.spec.McpSchema;
+import tools.jackson.databind.node.StringNode;
 
 /**
  * Unit tests of a tool's declared {@code content} (#1214): the blocks that replace the default
@@ -51,6 +53,28 @@ class ToolHandlerContentTest {
         return new ToolHandler(null, Map.of("report", tool), "reports", null, null, 1024, READER);
     }
 
+    private static ToolHandler handlerWithInput(InputParameterSpec input,
+            McpToolContentSpec... content) {
+        McpServerToolSpec tool = new McpServerToolSpec("report", null, "Build a report.");
+        tool.setInputParameters(Map.of(input.getName(), input));
+        tool.setContent(List.of(content));
+        return new ToolHandler(null, Map.of("report", tool), "reports", null, null, 1024, READER);
+    }
+
+    private static InputParameterSpec stringInput(String name, String defaultValue) {
+        InputParameterSpec input = new InputParameterSpec();
+        input.setName(name);
+        input.setType("string");
+        if (defaultValue != null) {
+            input.setDefaultValue(StringNode.valueOf(defaultValue));
+        }
+        return input;
+    }
+
+    private static String text(McpSchema.CallToolResult result) {
+        return ((McpSchema.TextContent) result.content().get(0)).text();
+    }
+
     private static McpSchema.CallToolResult output(String json) {
         return ToolHandler.textResult(json, false);
     }
@@ -73,14 +97,59 @@ class ToolHandlerContentTest {
     }
 
     @Test
-    void withDeclaredContentShouldRenderOutputPropertiesAndArguments() {
+    void withDeclaredContentShouldRenderOutputProperties() {
         ToolHandler handler = handler(McpToolContentSpec.text("{{summary}} for {{ship}}"));
 
         McpSchema.CallToolResult result = handler.withDeclaredContent("report",
                 Map.of(), output("{\"summary\":\"Report\"}"));
 
         assertEquals("Report for ", ((McpSchema.TextContent) result.content().get(0)).text(),
-                "An undeclared argument is not read");
+                "A name neither the arguments nor the output carry renders empty");
+    }
+
+    @Test
+    void withDeclaredContentShouldRenderDeclaredArgument() {
+        ToolHandler handler = handlerWithInput(stringInput("ship", null),
+                McpToolContentSpec.text("Report for {{ship}}"));
+
+        McpSchema.CallToolResult result = handler.withDeclaredContent("report",
+                Map.of("ship", "Northern Star"), output("{\"summary\":\"Report\"}"));
+
+        assertEquals("Report for Northern Star", text(result));
+    }
+
+    @Test
+    void withDeclaredContentShouldApplyInputDefault() {
+        ToolHandler handler = handlerWithInput(stringInput("ship", "Unknown ship"),
+                McpToolContentSpec.text("Report for {{ship}}"));
+
+        McpSchema.CallToolResult result = handler.withDeclaredContent("report", Map.of(),
+                output("{\"summary\":\"Report\"}"));
+
+        assertEquals("Report for Unknown ship", text(result));
+    }
+
+    @Test
+    void withDeclaredContentShouldNotReadUndeclaredArgument() {
+        ToolHandler handler = handlerWithInput(stringInput("ship", null),
+                McpToolContentSpec.text("{{ship}}|{{secret}}"));
+
+        McpSchema.CallToolResult result = handler.withDeclaredContent("report",
+                Map.of("ship", "Northern Star", "secret", "injected"),
+                output("{\"summary\":\"Report\"}"));
+
+        assertEquals("Northern Star|", text(result));
+    }
+
+    @Test
+    void withDeclaredContentShouldPreferOutputPropertyOverArgumentOfSameName() {
+        ToolHandler handler = handlerWithInput(stringInput("ship", null),
+                McpToolContentSpec.text("Report for {{ship}}"));
+
+        McpSchema.CallToolResult result = handler.withDeclaredContent("report",
+                Map.of("ship", "IMO-1"), output("{\"ship\":\"Northern Star\"}"));
+
+        assertEquals("Report for Northern Star", text(result));
     }
 
     @Test
