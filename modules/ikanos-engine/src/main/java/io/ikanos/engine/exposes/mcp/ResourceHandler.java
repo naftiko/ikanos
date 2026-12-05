@@ -443,15 +443,13 @@ public class ResourceHandler {
             Map<String, String> templateParams) throws Exception {
 
         AggregateFlow flow = spec.getRef() != null ? capability.lookupFlow(spec.getRef()) : null;
-        Map<String, Object> parameters = flow != null
-                ? flowInputs(flow, templateParams)
-                : new HashMap<>(templateParams);
+        Map<String, Object> parameters = new HashMap<>(templateParams);
         // The caller's validated claims, for {{auth.claims...}} templates (#998)
         CallerClaims.putInto(parameters, CallerClaims.current());
         OperationStepExecutor.mergeWithParameters(spec.getWith(), parameters, namespace);
 
         if (flow != null) {
-            return readFlow(spec, uri, flow, parameters);
+            return readFlow(spec, uri, flow, flowInputs(flow, parameters));
         }
 
         ConsumedResult found =
@@ -481,24 +479,26 @@ public class ResourceHandler {
     }
 
     /**
-     * The URI template variables as inputs of the flow a resource refers to: each is read as its
-     * input's declared {@code integer}, {@code number} or {@code boolean}, as a REST path value
-     * is, so the flow gets {@code 5} for {@code orders://5}, never {@code "5"}. The load checked
-     * that every variable names a scalar input ({@code AggregateRefResolver}).
+     * The read's parameters as inputs of the flow a resource refers to: once {@code with} is
+     * merged, each text value of a flow input is read as the input's declared {@code integer},
+     * {@code number} or {@code boolean}, as a REST path value is, so the flow gets {@code 5} for
+     * {@code orders://5}, never {@code "5"}, whether the URI variable names the input or
+     * {@code with} passes it on ({@code order-id: "{{order_id}}"}). Other values are kept. The
+     * load checked that a URI value only reaches a scalar input ({@code AggregateRefResolver}).
      *
      * @throws IllegalArgumentException when a value is not of its input's type
      */
-    static Map<String, Object> flowInputs(AggregateFlow flow, Map<String, String> templateParams) {
+    static Map<String, Object> flowInputs(AggregateFlow flow, Map<String, ?> parameters) {
         Map<String, InputParameterSpec> declared = new HashMap<>();
         for (InputParameterSpec input : flow.getInputParameters()) {
             declared.put(input.getName(), input);
         }
         ObjectMapper mapper = IkanosMappers.json();
         Map<String, Object> inputs = new HashMap<>();
-        for (Map.Entry<String, String> entry : templateParams.entrySet()) {
+        for (Map.Entry<String, ?> entry : parameters.entrySet()) {
             InputParameterSpec input = declared.get(entry.getKey());
-            inputs.put(entry.getKey(), input != null
-                    ? Resolver.typedScalar(input, entry.getValue(), mapper)
+            inputs.put(entry.getKey(), input != null && entry.getValue() instanceof String text
+                    ? Resolver.typedScalar(input, text, mapper)
                     : entry.getValue());
         }
         return inputs;
