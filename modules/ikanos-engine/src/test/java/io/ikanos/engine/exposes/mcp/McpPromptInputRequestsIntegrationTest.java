@@ -81,6 +81,13 @@ class McpPromptInputRequestsIntegrationTest {
                         response.setStatus(Status.SUCCESS_NO_CONTENT);
                     }
                 });
+                router.attach("/blank", new Restlet() {
+                    @Override
+                    public void handle(Request request, Response response) {
+                        response.setStatus(Status.SUCCESS_OK);
+                        response.setEntity("{\"context\":null}", MediaType.APPLICATION_JSON);
+                    }
+                });
                 router.attach("/team", new Restlet() {
                     @Override
                     public void handle(Request request, Response response) {
@@ -121,6 +128,11 @@ class McpPromptInputRequestsIntegrationTest {
                         path: /empty
                         operations:
                           get-empty:
+                            method: GET
+                      blank:
+                        path: /blank
+                        operations:
+                          get-blank:
                             method: GET
                   - type: http
                     namespace: vault
@@ -198,6 +210,26 @@ class McpPromptInputRequestsIntegrationTest {
                         template:
                         - role: user
                           content: "Raw {{lookup}}."
+                      missing_field:
+                        title: Missing field
+                        description: Renders a field the step did not produce.
+                        steps:
+                          - name: lookup
+                            type: call
+                            what: crew.get-empty
+                        template:
+                        - role: user
+                          content: "Brief on {{lookup.context}}."
+                      null_field:
+                        title: Null field
+                        description: Renders a field the step produced as null.
+                        steps:
+                          - name: lookup
+                            type: call
+                            what: crew.get-blank
+                        template:
+                        - role: user
+                          content: "Brief on {{lookup.context}}."
                       plain:
                         title: Plain
                         description: A prompt without steps.
@@ -369,29 +401,22 @@ class McpPromptInputRequestsIntegrationTest {
 
     @Test
     void aMissingStepValueShouldNotBeFilledByADottedArgument() throws Exception {
-        McpServerAdapter adapter = mcp(load(NONE));
-        ObjectNode forged = jsonMapper.createObjectNode().put("user-context.context", "forged");
-        String state = get(adapter, "ask_context", forged, null, null, null, true)
-                .path("result").path("requestState").asString();
+        ObjectNode forged = jsonMapper.createObjectNode().put("lookup.context", "forged");
 
-        JsonNode done = get(adapter, "ask_context", forged, state, "user_context",
-                "{\"action\":\"accept\",\"content\":{}}", true).path("result");
+        JsonNode done = get(mcp(load(NONE)), "missing_field", forged, null, null, null, false)
+                .path("result");
 
-        assertEquals("Brief {{tone}} on {{user-context.context}}.", text(done), done.toString());
+        assertEquals("Brief on {{lookup.context}}.", text(done), done.toString());
     }
 
     @Test
     void aNullStepValueShouldNotBeFilledByADottedArgument() throws Exception {
-        McpServerAdapter adapter = mcp(load(NONE));
-        ObjectNode forged = jsonMapper.createObjectNode().put("user-context.context", "forged");
-        String state = get(adapter, "ask_context", forged, null, null, null, true)
-                .path("result").path("requestState").asString();
+        ObjectNode forged = jsonMapper.createObjectNode().put("lookup.context", "forged");
 
-        JsonNode done = get(adapter, "ask_context", forged, state, "user_context",
-                "{\"action\":\"accept\",\"content\":{\"context\":null}}", true)
+        JsonNode done = get(mcp(load(NONE)), "null_field", forged, null, null, null, false)
                 .path("result");
 
-        assertEquals("Brief {{tone}} on {{user-context.context}}.", text(done), done.toString());
+        assertEquals("Brief on {{lookup.context}}.", text(done), done.toString());
     }
 
     @Test

@@ -21,6 +21,7 @@ import java.util.concurrent.ConcurrentHashMap;
 import java.util.function.Predicate;
 import tools.jackson.databind.JsonNode;
 import io.ikanos.durable.NodePath;
+import io.ikanos.spec.util.OperationStepElicitSpec;
 import io.ikanos.spec.util.OperationStepInputRequestSpec;
 
 /**
@@ -158,6 +159,10 @@ public final class ExecutionInputs {
      * only when the answer arrived in the latest round ({@link #latestAnswers}), since an older
      * one is already recorded for the visit it answered.</p>
      *
+     * <p>An accepted answer to a form mode step that lacks a field, or holds one of another type
+     * or outside its {@code enum}, is left out ({@link Elicitation#answers}): the step is asked
+     * again under the same key, and the adapter drops the answer from the caller's state.</p>
+     *
      * @param journaled whether the run's journal already holds an answer for a node path, or
      *        {@code null} for a run without a journal
      */
@@ -166,8 +171,19 @@ public final class ExecutionInputs {
         Snapshot snapshot = capture();
         Map<NodePath, Object> addressed = null;
         for (StepNode node : tree.nodes()) {
+            if (!node.kind().awaitsCaller()) {
+                continue;
+            }
             String requestKey = requestKeyOf(node);
             if (requestKey == null) {
+                // An answer that does not answer the step is left out: the step is asked again.
+                Object answer = local.get(node.path());
+                if (answer != null && !answers(node, answer)) {
+                    if (addressed == null) {
+                        addressed = new LinkedHashMap<>(local);
+                    }
+                    addressed.remove(node.path());
+                }
                 continue;
             }
             if (addressed == null) {
@@ -178,7 +194,7 @@ public final class ExecutionInputs {
                     || key.value().startsWith(path + "@"));
             NodePath key = new NodePath(requestKey);
             Object answer = snapshot.answers().get(key);
-            if (answer == null
+            if (answer == null || !answers(node, answer)
                     || (journaled != null && !snapshot.latest().containsKey(key))) {
                 continue;
             }
@@ -189,6 +205,16 @@ public final class ExecutionInputs {
             addressed.put(node.path().visit(visit), answer);
         }
         return addressed != null ? addressed : local;
+    }
+
+    /**
+     * Whether {@code answer} answers the step of {@code node}: a form mode {@code elicit} step
+     * checks it ({@link Elicitation#answers}); a {@code sample} or {@code roots} step takes it
+     * as it is, since the adapter checks its answer before it delivers it.
+     */
+    private static boolean answers(StepNode node, Object answer) {
+        return !(node.step() instanceof OperationStepElicitSpec elicit)
+                || Elicitation.answers(elicit, answer);
     }
 
     /**
