@@ -183,7 +183,7 @@ function checkTokenEndpoint(adapterType, authentication, path) {
 // The host of a loopback URI, as the engine reads it (SecureUris.isLoopback): the whole host, after
 // any userinfo, so http://localhost:pw@evil.com/ and http://localhost.evil.com/ are not loopback.
 const LOOPBACK_URI =
-  /^https?:\/\/(localhost|127\.(25[0-5]|2[0-4][0-9]|1?[0-9]?[0-9])\.(25[0-5]|2[0-4][0-9]|1?[0-9]?[0-9])\.(25[0-5]|2[0-4][0-9]|1?[0-9]?[0-9])|\[::1\])(:[0-9]+)?(\/|$)/i;
+  /^https?:\/\/(localhost|127\.(25[0-5]|2[0-4][0-9]|1?[0-9]?[0-9])\.(25[0-5]|2[0-4][0-9]|1?[0-9]?[0-9])\.(25[0-5]|2[0-4][0-9]|1?[0-9]?[0-9])|\[::1\]|\[0:0:0:0:0:0:0:1\])(:[0-9]+)?(\/|$)/i;
 const WHOLE_BINDING = /^\{\{[A-Za-z0-9_.-]+\}\}$/;
 
 function checkLoopbackDiscovery(adapterType, entry, authentication, path) {

@@ -13,8 +13,10 @@
  * names `evil.com` and is refused. A value taken whole from a binding (`{{MCP_URL}}`) cannot be
  * checked at lint time, and the engine checks it when the capability loads.
  */
+// The loopback hosts the engine accepts (SecureUris.isLoopbackHost): localhost, an IPv4 literal in
+// 127.0.0.0/8, [::1] or its expanded form.
 const SECURE_URI =
-  /^(https:\/\/|http:\/\/(localhost|127\.0\.0\.1|\[::1\])(:[0-9]+)?(\/|$)|\{\{[A-Za-z0-9_.-]+\}\}$)/;
+  /^(https:\/\/|http:\/\/(localhost|127\.(25[0-5]|2[0-4][0-9]|1?[0-9]?[0-9])\.(25[0-5]|2[0-4][0-9]|1?[0-9]?[0-9])\.(25[0-5]|2[0-4][0-9]|1?[0-9]?[0-9])|\[::1\]|\[0:0:0:0:0:0:0:1\])(:[0-9]+)?(\/|$)|\{\{[A-Za-z0-9_.-]+\}\}$)/;
 
 export default function secureUri(document, options) {
   if (!document || typeof document !== "object") {

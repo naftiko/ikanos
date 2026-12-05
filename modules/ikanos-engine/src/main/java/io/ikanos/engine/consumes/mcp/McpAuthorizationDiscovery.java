@@ -254,7 +254,7 @@ final class McpAuthorizationDiscovery implements TokenEndpointDiscovery {
 
     private void requireSecure(String url, String what) {
         if (allowLoopbackHttp) {
-            if (!SecureUris.isHttpsOrLoopbackHttp(url)) {
+            if (!SecureUris.isHttpsOrLoopback(url)) {
                 throw new DiscoveryException(what + " must be https://, or http:// on the"
                         + " loopback interface with allowLoopbackHttpDiscovery, as the upstream"
                         + " chose it: " + url);
