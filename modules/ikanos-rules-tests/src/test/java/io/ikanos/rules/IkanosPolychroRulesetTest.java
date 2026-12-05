@@ -2365,8 +2365,7 @@ public class IkanosPolychroRulesetTest {
     public void sampleNoBindingsRuleShouldFireOnABindingSentToTheModel() {
         LintResult result = lintFixture("rules/polychro-sample-roots-violations.yaml");
         assertEquals(2, findings(result, "ikanos-sample-no-bindings"),
-            "Expected one finding for the system prompt and one for the message.
-"
+            "Expected one finding for the system prompt and one for the message. "
                 + result.output());
     }
 
