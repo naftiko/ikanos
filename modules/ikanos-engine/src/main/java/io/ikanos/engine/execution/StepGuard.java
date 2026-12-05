@@ -44,6 +44,7 @@ import dev.cel.common.values.CelByteString;
 import dev.cel.common.values.NullValue;
 import com.google.protobuf.ByteString;
 import io.ikanos.engine.util.CallerRoot;
+import io.ikanos.engine.util.GuardNames;
 import io.ikanos.engine.util.Resolver;
 import io.ikanos.spec.exposes.control.GuardManagementSpec;
 import io.ikanos.spec.util.IkanosMappers;
@@ -299,7 +300,14 @@ public final class StepGuard {
     /** The fewest instructions a pattern is charged, so a match costs one item per 16 characters. */
     static final int MIN_PROGRAM_SIZE = 16;
 
-    /** The compiled program size of each pattern met, by pattern. */
+    /**
+     * The longest pattern whose program size is cached. A pattern can come from the run (a tool
+     * input matched with {@code matches}), so a longer one is compiled each time rather than
+     * kept: the cache never holds more than {@link #CACHE_LIMIT} times this many characters.
+     */
+    static final int MAX_CACHED_PATTERN_LENGTH = 1_024;
+
+    /** The compiled program size of each short pattern met, by pattern. */
     private static final Map<String, Integer> PROGRAM_SIZES = new ConcurrentHashMap<>();
 
     /**
@@ -401,11 +409,19 @@ public final class StepGuard {
         } catch (RuntimeException e) {
             size = MIN_PROGRAM_SIZE;
         }
+        if (pattern.length() > MAX_CACHED_PATTERN_LENGTH) {
+            return size;
+        }
         if (PROGRAM_SIZES.size() >= CACHE_LIMIT) {
             PROGRAM_SIZES.clear();
         }
         PROGRAM_SIZES.put(pattern, size);
         return size;
+    }
+
+    /** Whether the program size of {@code pattern} is cached. */
+    static boolean isProgramSizeCached(String pattern) {
+        return PROGRAM_SIZES.containsKey(pattern);
     }
 
     /** Stops an evaluation past its budget, carrying the failure to report. */
@@ -634,23 +650,12 @@ public final class StepGuard {
     }
 
     /**
-     * The value of a top-level CEL name: the parameter of that name, or, for a name with an
-     * underscore that is no parameter, the parameter whose dashes it stands for
-     * ({@code get_ship} for {@code get-ship}).
+     * The value of a top-level CEL name, read as a body {@code $onlyIf} reads it
+     * ({@link GuardNames#lookup}): the parameter of that name, or the parameter whose dashes it
+     * stands for ({@code get_ship} for {@code get-ship}). A name that reads both is refused.
      */
     static Object lookup(Map<String, Object> parameters, String name) {
-        if (parameters.containsKey(name)) {
-            return parameters.get(name);
-        }
-        if (name.indexOf('_') >= 0) {
-            for (Map.Entry<String, Object> entry : parameters.entrySet()) {
-                if (entry.getKey() != null && entry.getKey().indexOf('-') >= 0
-                        && entry.getKey().replace('-', '_').equals(name)) {
-                    return entry.getValue();
-                }
-            }
-        }
-        return null;
+        return GuardNames.lookup(parameters, name);
     }
 
     /** Converts a run value to the types CEL reads: maps, lists, long, double, string, bool. */
