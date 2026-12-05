@@ -139,6 +139,10 @@ public final class ExecutionInputs {
      * only when the answer arrived in the latest round ({@link #latestAnswers}), since an older
      * one is already recorded for the visit it answered.</p>
      *
+     * <p>An accepted answer to a form mode step that lacks a field, or holds one of another type
+     * or outside its {@code enum}, is left out ({@link Elicitation#answers}): the step is asked
+     * again under the same key, and the adapter drops the answer from the caller's state.</p>
+     *
      * @param journaled whether the run's journal already holds an answer for a node path, or
      *        {@code null} for a run without a journal
      */
@@ -147,8 +151,20 @@ public final class ExecutionInputs {
         Snapshot snapshot = capture();
         Map<NodePath, Object> addressed = null;
         for (StepNode node : tree.nodes()) {
-            String requestKey = requestKeyOf(node);
+            if (node.kind() != StepNode.Kind.ELICIT
+                    || !(node.step() instanceof OperationStepElicitSpec elicit)) {
+                continue;
+            }
+            String requestKey = elicit.getRequestKey();
             if (requestKey == null) {
+                // An answer that does not answer the step is left out: the step is asked again.
+                Object answer = local.get(node.path());
+                if (answer != null && !Elicitation.answers(elicit, answer)) {
+                    if (addressed == null) {
+                        addressed = new LinkedHashMap<>(local);
+                    }
+                    addressed.remove(node.path());
+                }
                 continue;
             }
             if (addressed == null) {
@@ -159,7 +175,7 @@ public final class ExecutionInputs {
                     || key.value().startsWith(path + "@"));
             NodePath key = new NodePath(requestKey);
             Object answer = snapshot.answers().get(key);
-            if (answer == null
+            if (answer == null || !Elicitation.answers(elicit, answer)
                     || (journaled != null && !snapshot.latest().containsKey(key))) {
                 continue;
             }

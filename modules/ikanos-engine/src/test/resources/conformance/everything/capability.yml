@@ -78,15 +78,50 @@ capability:
             confirm:
               type: "elicit"
               message: "Please confirm"
+              # The suite's tasks scenarios answer {confirm: true}: an answer must hold every
+              # field, of its type, or it is asked again.
               fields:
-                ok:
+                confirm:
                   type: "boolean"
           mappings:
             - target: "confirmed"
-              value: "$.confirm.ok"
+              value: "$.confirm.confirm"
           outputParameters:
             confirmed:
               type: "boolean"
+        confirm-twice-in-task:
+          description: "Asks two independent questions in one round, then answers. Becomes a task for a client that declares the tasks extension."
+          semantics:
+            safe: true
+            interaction:
+              mode: "task"
+          steps:
+            first:
+              type: "elicit"
+              message: "First input"
+              fields:
+                name:
+                  type: "string"
+                confirm:
+                  type: "boolean"
+            second:
+              type: "elicit"
+              message: "Second input"
+              fields:
+                name:
+                  type: "string"
+                confirm:
+                  type: "boolean"
+          mappings:
+            - target: "first"
+              value: "$.first.name"
+            - target: "second"
+              value: "$.second.name"
+          outputParameters:
+            first:
+              type: "string"
+            second:
+              type: "string"
         compute-in-task:
           description: "Answers at once. Becomes a task for a client that declares the tasks extension."
           semantics:
@@ -172,7 +207,9 @@ capability:
             confirmed:
               type: "boolean"
         test_input_required_result_multi_round:
-          description: "Asks two questions, one round each."
+          # The two questions read nothing of each other, so both are asked in the first round;
+          # the suite answers the first only, so the second is asked again alone, then answered.
+          description: "Asks two questions; one answered per round, the other asked again."
           steps:
             step1:
               type: "elicit"
@@ -195,6 +232,25 @@ capability:
             name:
               type: "string"
             color:
+              type: "string"
+        test_input_required_result_multiple_inputs:
+          description: "Asks for the caller's name in one round with every other input request."
+          # The suite also expects a sampling request (greeting) and a roots request
+          # (client_roots) in the same round, which wait on #1211: elicit steps that read none
+          # of each other are asked in one round, but there are no sampling or roots steps yet.
+          steps:
+            user-name:
+              type: "elicit"
+              requestKey: "user_name"
+              message: "What is your name?"
+              fields:
+                name:
+                  type: "string"
+          mappings:
+            - target: "greeting"
+              value: "$.user-name.name"
+          outputParameters:
+            greeting:
               type: "string"
         test_input_required_result_tampered_state:
           description: "Asks for a confirmation; a tampered request state is rejected."
@@ -241,6 +297,9 @@ capability:
         confirm_delete:
           description: "Asks for a confirmation, as a task when the client declares the tasks extension."
           ref: "conformance.confirm-in-task"
+        multi_input:
+          description: "Asks two independent questions in one round, as a task when the client declares the tasks extension."
+          ref: "conformance.confirm-twice-in-task"
         slow_compute:
           description: "Computes a result, as a task when the client declares the tasks extension."
           ref: "conformance.compute-in-task"

@@ -449,6 +449,45 @@ public class McpTaskServiceTest {
                 "A retried update of round 2 never answers round 3");
     }
 
+    @Test
+    void aQualifiedKeyLeftUnansweredShouldKeepItsFormInTheNextRound() {
+        // #1308: steps/a is answered in round 1 and asked again in round 2, so it shows as
+        // steps/a@2; round 2 gets an answer to steps/b only, so round 3 asks the same question.
+        JournaledRunner runner = new JournaledRunner(
+                MemoryStoreProvider.openStores(Clock.systemUTC()), new JsonPayloadCodec(),
+                Clock.systemUTC(), "test");
+        McpTaskService rounds = new McpTaskService(runner, Clock.systemUTC(), null);
+        List<List<String>> asked = List.of(List.of("steps/a", "steps/b"),
+                List.of("steps/a", "steps/b"), List.of("steps/a"));
+        AtomicInteger round = new AtomicInteger();
+        Callable<JsonNode> work = () -> {
+            List<InputRequiredException.Question> questions = new java.util.ArrayList<>();
+            for (String key : asked.get(Math.min(round.getAndIncrement(), 2))) {
+                questions.add(new InputRequiredException.Question(key,
+                        new OperationStepElicitSpec("confirm", "Confirm?",
+                                Map.of("ok", Map.of("type", "boolean")))));
+            }
+            throw new InputRequiredException(questions);
+        };
+        String entry = "mrtr:ops/tools/call/ask";
+        ObjectNodeAnswers answers = new ObjectNodeAnswers();
+        InlineRounds.Round first = rounds.inRounds(entry, "alice", null, null, 0, null, work);
+        InlineRounds.Round second = rounds.inRounds(entry, "alice", null, first.executionId(),
+                first.round(), answers.to("steps/a"), work);
+        var view = runner.view(first.executionId());
+        assertEquals(List.of("steps/a@2", "steps/b"),
+                keys(InputRounds.taskQuestions(view, second.round())));
+
+        InlineRounds.Round third = rounds.inRounds(entry, "alice", null, first.executionId(),
+                second.round(), answers.to("steps/b"), work);
+        view = runner.view(first.executionId());
+
+        assertEquals(List.of("steps/a@2"), keys(InputRounds.taskQuestions(view, third.round())),
+                "The question round 2 showed and got no answer to keeps its key");
+        assertEquals("steps/a", InputRounds.taskAnswers(view, third.round(),
+                answers.to("steps/a@2")).propertyNames().iterator().next());
+    }
+
     private static List<String> keys(JsonNode node) {
         List<String> keys = new java.util.ArrayList<>();
         node.propertyNames().forEach(keys::add);

@@ -505,7 +505,9 @@ class McpMultiRoundTripIntegrationTest {
     void elicitMessageReadingAValueNothingProvidesShouldFailInsteadOfAsking() throws Exception {
         McpServerAdapter adapter = load(templated("Confirm the departure of {{vessel.name}}?"));
 
-        JsonNode response = answerTheCaptain(adapter);
+        // The message reads no earlier step, so the question is asked with the captain's, in
+        // the first round (#1308), which fails there.
+        JsonNode response = call(adapter, CALL, true, false);
 
         // The caller gets a tool error, not a question with a blank in it; the reason, a
         // capability mistake, goes to the server log rather than to the caller.

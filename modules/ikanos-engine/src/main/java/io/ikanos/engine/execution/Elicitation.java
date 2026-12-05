@@ -346,6 +346,75 @@ public final class Elicitation {
     }
 
     /**
+     * The top-level names an {@code elicit} step reads when it is asked or answered: those of
+     * its message, its URL and its check's {@code with} values. A step that reads none of the
+     * steps a round already asks is asked in that round too ({@link StepInterpreter}).
+     */
+    static Set<String> reads(OperationStepElicitSpec step) {
+        Set<String> names = new HashSet<>(Resolver.referencedNames(step.getMessage()));
+        names.addAll(Resolver.referencedNames(step.getUrl()));
+        if (step.getCheck() != null) {
+            collectReads(step.getCheck().getWith(), names);
+        }
+        return names;
+    }
+
+    private static void collectReads(Object value, Set<String> names) {
+        if (value instanceof String template) {
+            names.addAll(Resolver.referencedNames(template));
+        } else if (value instanceof Map<?, ?> map) {
+            map.values().forEach(nested -> collectReads(nested, names));
+        } else if (value instanceof java.util.Collection<?> items) {
+            items.forEach(nested -> collectReads(nested, names));
+        }
+    }
+
+    /**
+     * Whether {@code answer} answers the form mode {@code elicit} step {@code step}: an accepted
+     * answer must hold a value of the declared {@code type}, and one of its {@code enum} when it
+     * declares one, for every field, since every field is required. A declined or cancelled
+     * answer, and any answer to a URL mode step, which carries no content, answers it, and the
+     * step decides. An answer that does not is ignored, so the caller is asked again under the
+     * same key, as MCP's multi round-trip requests do for missing information (SEP-2322).
+     */
+    static boolean answers(OperationStepElicitSpec step, Object answer) {
+        if (step.isUrlMode() || step.getFields() == null || !(answer instanceof JsonNode node)
+                || !"accept".equals(node.path("action").asString(""))) {
+            return true;
+        }
+        JsonNode content = node.path("content");
+        for (Map.Entry<String, Object> field : step.getFields().entrySet()) {
+            JsonNode value = content.isObject() ? content.get(field.getKey()) : null;
+            if (value == null || value.isNull() || !matches(field.getValue(), value)) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    /** Whether {@code value} has the {@code type} and is one of the {@code enum} of a field. */
+    private static boolean matches(Object property, JsonNode value) {
+        if (!(property instanceof Map<?, ?> schema)) {
+            return true;
+        }
+        boolean typed = switch (String.valueOf(schema.get("type"))) {
+            case "string" -> value.isString();
+            case "number" -> value.isNumber();
+            case "integer" -> value.isIntegralNumber()
+                    || (value.isNumber() && value.decimalValue().stripTrailingZeros().scale() <= 0);
+            case "boolean" -> value.isBoolean();
+            default -> true;
+        };
+        if (!typed) {
+            return false;
+        }
+        if (schema.get("enum") instanceof java.util.Collection<?> values && !values.isEmpty()) {
+            return values.stream().anyMatch(allowed -> JSON.valueToTree(allowed).equals(value));
+        }
+        return true;
+    }
+
+    /**
      * Whether an exposed entry may ask its caller for input.
      *
      * @param ref the flow the entry references with {@code ref:}, or {@code null}
