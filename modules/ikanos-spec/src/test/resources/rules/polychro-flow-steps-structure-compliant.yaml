@@ -1,6 +1,6 @@
 ikanos: 1.0.0-beta11
 info:
-  display: Well-formed nested steps
+  title: Well-formed nested steps
   description: Positive fixture for the flow-steps-structure rules
 capability:
   consumes:
@@ -17,7 +17,7 @@ capability:
           list-stations:
             method: GET
   aggregates:
-  - display: weather flows
+  - title: weather flows
     namespace: weather
     flows:
       get-forecast:
