@@ -70,7 +70,7 @@ class McpProgressStreamTest {
         assertEquals(-32603, error.path("error").path("code").asInt(), error.toString());
         assertTrue(!error.path("error").path("message").asString().contains("broke"),
                 "the detail stays in the log");
-        assertEquals(1, released.get(), "the slot is given back once");
+        awaitReleased(released);
     }
 
     @Test
@@ -110,7 +110,10 @@ class McpProgressStreamTest {
         return events;
     }
 
-    /** The release runs in the call thread's finally, just after the outcome is queued. */
+    /**
+     * Waits for the release, which the call thread runs before it queues the outcome, then checks
+     * it ran once.
+     */
     private static void awaitReleased(AtomicInteger released) throws InterruptedException {
         long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5);
         while (released.get() == 0 && System.nanoTime() < deadline) {
