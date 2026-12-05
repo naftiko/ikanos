@@ -102,7 +102,7 @@ class ExecutionInputsTest {
 
         Map<NodePath, Object> seen = ExecutionInputs.with(answers,
                 () -> ExecutionInputs.within(ExecutionInputs.capture(), CREW,
-                        () -> ExecutionInputs.current(keyed("user_name"))));
+                        () -> ExecutionInputs.current(keyed("user_name"), null)));
 
         assertEquals(Map.of(CONFIRM, "yes"), seen);
     }
@@ -110,7 +110,7 @@ class ExecutionInputsTest {
     @Test
     void currentShouldIgnoreAnAnswerUnderThePathOfAStepWithARequestKey() throws Exception {
         Map<NodePath, Object> seen = ExecutionInputs.with(Map.of(CONFIRM, "by-path"),
-                () -> ExecutionInputs.current(keyed("user_name")));
+                () -> ExecutionInputs.current(keyed("user_name"), null));
 
         assertEquals(Map.of(), seen);
     }

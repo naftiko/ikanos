@@ -40,6 +40,8 @@ import org.restlet.data.Status;
 import org.restlet.routing.Router;
 
 import io.ikanos.Capability;
+import io.ikanos.engine.consumes.ClientAdapter;
+import io.ikanos.engine.consumes.fake.FakeClientSpec;
 import io.ikanos.engine.exposes.ServerAdapter;
 import io.ikanos.spec.IkanosSpec;
 import io.ikanos.spec.util.IkanosMappers;
@@ -431,5 +433,122 @@ class McpElicitRequestKeyIntegrationTest {
         assertTrue(refused.getMessage().contains("steps/ask/steps/user-name")
                 && refused.getMessage().contains("steps/ask-again/steps/user-name"),
                 refused.getMessage());
+    }
+
+    private static final String PENDING = "{\"status\":\"pending\"}";
+    private static final String DONE = "{\"status\":\"done\",\"paymentMethodId\":\"pm_123\"}";
+
+    private static String urlCapability(String mode) {
+        return """
+                ikanos: "%s"
+                info:
+                  title: "Paid projects"
+                  description: "A URL mode step asked again under its requestKey"
+                capability:
+                  consumes:
+                    - type: fake
+                      namespace: payments
+                      operations:
+                        get-setup-status:
+                          outputParameters: []
+                      responses:
+                        get-setup-status: '{"status":"pending"}'
+                  exposes:
+                  - type: mcp
+                    address: localhost
+                    port: 0
+                    namespace: billing-mcp
+                    description: Billing operations.
+                    tools:
+                      add-payment-method:
+                        description: Add a payment method on the payment page.
+                        steps:
+                          payment:
+                            type: elicit
+                            mode: url
+                            requestKey: payment_method
+                            message: Add a payment method.
+                            url: "https://billing.example.com/setup?ref={{elicitation.id}}"
+                            check:
+                              type: call
+                              call: payments.get-setup-status
+                              with:
+                                ref: "{{elicitation.id}}"
+                            outputParameters:
+                              paymentMethodId:
+                                type: string
+                        mappings:
+                        - target: paymentMethodId
+                          value: $.payment.paymentMethodId
+                        outputParameters:
+                          paymentMethodId:
+                            type: string
+                  - type: control
+                    address: localhost
+                    port: 0
+                    durability:
+                      mode: %s
+                      sealingKey: "%s"
+                """.formatted(IKANOS, mode, SEALING_KEY);
+    }
+
+    private JsonNode urlCall(McpServerAdapter adapter, JsonNode asked) throws Exception {
+        ObjectNode params = jsonMapper.createObjectNode();
+        params.put("name", "add-payment-method");
+        params.putObject("arguments");
+        if (asked != null) {
+            params.put("requestState", asked.path("requestState").asString());
+            params.putObject("inputResponses").set("payment_method",
+                    jsonMapper.readTree("{\"action\":\"accept\"}"));
+        }
+        ObjectNode meta = params.putObject("_meta");
+        meta.put("io.modelcontextprotocol/protocolVersion",
+                ProtocolDispatcher.MCP_PROTOCOL_VERSION);
+        meta.putObject("io.modelcontextprotocol/clientCapabilities").putObject("elicitation")
+                .putObject("url");
+        ObjectNode request = jsonMapper.createObjectNode();
+        request.put("jsonrpc", "2.0");
+        request.put("id", 1);
+        request.put("method", "tools/call");
+        request.set("params", params);
+        return new ProtocolDispatcher(adapter).dispatch(request).responseBody().path("result");
+    }
+
+    private static void setupStatus(Capability capability, String body) {
+        for (ClientAdapter adapter : capability.getClientAdapters()) {
+            if (adapter.getSpec() instanceof FakeClientSpec fake) {
+                fake.getResponses().put("get-setup-status", body);
+            }
+        }
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"none", "memory"})
+    void aUrlStepAskedAgainShouldBeAskedAndAnsweredUnderItsRequestKey(String mode)
+            throws Exception {
+        Capability capability = new Capability(
+                yamlMapper.readValue(urlCapability(mode), IkanosSpec.class));
+        try {
+            McpServerAdapter adapter = mcp(capability);
+            JsonNode first = urlCall(adapter, null);
+            assertEquals(List.of("payment_method"), keys(first), first.toString());
+            assertEquals("url", first.path("inputRequests").path("payment_method")
+                    .path("params").path("mode").asString(), first.toString());
+
+            // The page is not done yet: the check fails twice, and each visit is asked again
+            // under the same key.
+            JsonNode second = urlCall(adapter, first);
+            assertEquals(List.of("payment_method"), keys(second), second.toString());
+            JsonNode third = urlCall(adapter, second);
+            assertEquals(List.of("payment_method"), keys(third), third.toString());
+
+            setupStatus(capability, DONE);
+            JsonNode done = urlCall(adapter, third);
+
+            assertEquals("complete", done.path("resultType").asString(), done.toString());
+            assertTrue(done.toString().contains("pm_123"), done.toString());
+        } finally {
+            capability.stop();
+        }
     }
 }

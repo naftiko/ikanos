@@ -73,6 +73,32 @@ capability:
             call: registry.get-ship
             with:
               imo_number: "{{confirm.imo_number}}"
+      # The same flow with a requestKey: the caller is asked, and answers, under
+      # registry_confirmation instead of the step's path (#1306).
+      register-ship-keyed:
+        description: "Register a ship once its owner has confirmed it, asking under a request key"
+        steps:
+          confirm:
+            type: elicit
+            mode: url
+            requestKey: registry_confirmation
+            message: "Confirm the registration of the ship on the registry page."
+            url: "https://registry.shipyard.naftiko.io/confirm?ref={{elicitation.id}}"
+            check:
+              type: call
+              call: registry.get-registration
+              with:
+                imo_number: "IMO-9321483"
+                X-Interaction-Id: "{{elicitation.id}}"
+                X-Caller: "{{auth.claims.sub}}"
+            outputParameters:
+              imo_number:
+                type: string
+          ship:
+            type: call
+            call: registry.get-ship
+            with:
+              imo_number: "{{confirm.imo_number}}"
   exposes:
   - type: mcp
     address: "0.0.0.0"
@@ -88,3 +114,6 @@ capability:
       register-ship:
         description: "Register a ship once its owner has confirmed it on the registry page"
         ref: registration.register-ship
+      register-ship-keyed:
+        description: "Register a ship once its owner has confirmed it, asking under a request key"
+        ref: registration.register-ship-keyed

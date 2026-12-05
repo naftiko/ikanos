@@ -120,6 +120,27 @@ check "url-elicitation-completes-after-the-check" "$DONE" \
   '(.result.isError // false) == false' \
   '.result.content[0].text | fromjson | .imo_number == "IMO-9321483"'
 
+# ── 4. A step with a requestKey asks under that key, not under its path ──────
+TOOL="register-ship-keyed"
+REQUEST_KEY="registry_confirmation"
+KEYED=$(call_tool '{"arguments":{}}' '{"url":{}}')
+check "url-elicitation-asks-under-the-request-key" "$KEYED" \
+  '.result.resultType == "input_required"' \
+  ".result.inputRequests | keys == [\"$REQUEST_KEY\"]" \
+  ".result.inputRequests[\"$REQUEST_KEY\"].params.mode == \"url\"" \
+  ".result.inputRequests[\"$REQUEST_KEY\"].params.url | test(\"^https://registry\\\\.shipyard\\\\.naftiko\\\\.io/confirm\\\\?ref=[A-Za-z0-9_-]+$\")" \
+  '.result.requestState | type == "string"'
+
+# ── 5. Answering under the request key completes the call ─────────────────────
+KEYED_STATE=$(echo "$KEYED" | jq -r '.result.requestState // empty')
+KEYED_RETRY=$(jq -cn --arg state "$KEYED_STATE" --arg key "$REQUEST_KEY" \
+  '{arguments: {}, requestState: $state, inputResponses: {($key): {action: "accept"}}}')
+KEYED_DONE=$(call_tool "$KEYED_RETRY" '{"url":{}}')
+check "url-elicitation-completes-under-the-request-key" "$KEYED_DONE" \
+  '(.result.resultType // "complete") == "complete"' \
+  '(.result.isError // false) == false' \
+  '.result.content[0].text | fromjson | .imo_number == "IMO-9321483"'
+
 print_summary
 
 [ "$FAILED" -gt 0 ] && exit 1 || exit 0
