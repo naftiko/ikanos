@@ -1,0 +1,104 @@
+ikanos: 1.0.0-beta11
+info:
+  title: Output mapping compliant
+  description: Positive fixture for the output mapping placement and input rules
+  tags:
+  - test
+capability:
+  consumes:
+  - type: http
+    namespace: lago
+    description: Lago API
+    baseUri: https://api.example.com
+    resources:
+      invoices:
+        description: Invoices
+        path: /invoices
+        operations:
+          list-invoices:
+            method: GET
+            outputParameters:
+            - name: first-id
+              type: string
+              value: $.invoices[0].id
+  aggregates:
+  - namespace: shop
+    flows:
+      quote:
+        description: Quote a price
+        outputParameters:
+        - name: price
+          type: string
+          value: $9.99
+  exposes:
+  - type: mcp
+    namespace: billing
+    address: localhost
+    port: 3000
+    tools:
+      find-invoice:
+        description: The invoice with a number
+        call: lago.list-invoices
+        inputParameters:
+          number:
+            type: string
+            description: Invoice number
+        outputParameters:
+        - type: object
+          mapping: $.invoices[?(@.number == {{number}})]
+          select: single
+      find-invoice-id:
+        description: The id of the invoice with a number
+        call: lago.list-invoices
+        inputParameters:
+          number:
+            type: string
+            description: Invoice number
+        outputParameters:
+        - type: object
+          properties:
+            invoice:
+              type: object
+              mapping: $.invoices[?(@.number == {{number}})]
+              select: single
+      list-by-status:
+        description: The invoices with one of several statuses
+        call: lago.list-invoices
+        inputParameters:
+          statuses:
+            type: array
+            description: Statuses
+            items:
+              type: string
+        outputParameters:
+        - type: array
+          mapping: $.invoices[?(@.status in {{statuses}})]
+          select: all
+          items:
+            type: object
+      owned:
+        description: The invoices of the caller
+        call: lago.list-invoices
+        outputParameters:
+        - type: array
+          mapping: $.invoices[?(@.owner == {{auth.claims.sub}})]
+          items:
+            type: object
+      price:
+        description: A mock price
+        outputParameters:
+          price:
+            type: string
+            value: $9.99
+          total:
+            type: string
+            value: ${{amount}}
+    resources:
+      invoice:
+        uri: lago://invoices/{number}
+        description: The invoice with a number
+        call: lago.list-invoices
+        outputParameters:
+        - type: object
+          mapping: $.invoices[?(@.number == {{number}})]
+          select: single
