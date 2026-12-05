@@ -234,6 +234,45 @@ capability:
         - name: done
           type: end
           onlyIf: update.severe
+      last-before-end:
+        description: A guarded step before an end, which leaves the answer to the update when skipped
+        steps:
+        - name: update
+          type: call
+          what: weather-api.get-forecast
+        - name: alert
+          type: call
+          what: weather-api.list-stations
+          onlyIf: update.severe
+        - name: done
+          type: end
+      reserved-track:
+        description: A sequence track named outcome, whose output would replace the outcomes
+        semantics:
+          safe: true
+          idempotent: true
+        steps:
+        - name: find
+          type: call
+          what: weather-api.list-stations
+        - name: gather
+          type: parallel
+          tracks:
+          - name: profile
+            type: call
+            what: weather-api.get-forecast
+          - name: outcome
+            type: sequence
+            steps:
+            - name: history
+              type: call
+              what: weather-api.get-forecast
+        mappings:
+        - target: summary
+          value: $.find.summary
+        outputParameters:
+          summary:
+            type: string
       last-mapped:
         description: Mappings choose the answer
         steps:
@@ -287,3 +326,28 @@ capability:
           type: call
           what: weather-api.list-stations
           onlyIf: update.severe
+  - type: rest
+    namespace: weather-rest
+    port: 9301
+    description: Weather API over REST
+    resources:
+      by-outcome:
+        path: /forecasts/{outcome}
+        description: A resource whose path input is named outcome
+        inputParameters:
+          outcome:
+            in: path
+            type: string
+            description: The outcome to filter on
+        operations:
+          alert:
+            method: POST
+            description: An operation with a guarded last step and no mappings
+            steps:
+            - name: update
+              type: call
+              what: weather-api.get-forecast
+            - name: alert
+              type: call
+              what: weather-api.list-stations
+              onlyIf: update.severe
