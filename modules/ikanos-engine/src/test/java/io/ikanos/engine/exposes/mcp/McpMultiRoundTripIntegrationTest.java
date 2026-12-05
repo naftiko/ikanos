@@ -202,7 +202,8 @@ class McpMultiRoundTripIntegrationTest {
     }
 
     @Test
-    void inputResponsesWithoutRequestStateShouldBeIgnored() throws Exception {
+    void inputResponsesWithoutRequestStateShouldAnswerTheStepTheyAreKeyedFor() throws Exception {
+        // SEP-2322 (#1320): a first call takes the accepted forms it sends before any question.
         ObjectNode params = (ObjectNode) jsonMapper.readTree(CALL);
         params.putObject("inputResponses").set(KEY,
                 jsonMapper.readTree("{\"action\":\"accept\",\"content\":{\"confirmed\":true}}"));
@@ -210,7 +211,7 @@ class McpMultiRoundTripIntegrationTest {
         JsonNode result = call(load(capability("", "")), params.toString(), true, false)
                 .path("result");
 
-        assertEquals("input_required", result.path("resultType").asString());
+        assertEquals("complete", result.path("resultType").asString(), result.toString());
     }
 
     @Test

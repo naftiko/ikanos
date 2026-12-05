@@ -224,12 +224,12 @@ class RestletMcpServerRoundTripIntegrationTest {
     }
 
     @Test
-    void anAnswerWithoutAStateShouldBeIgnored() throws Exception {
+    void anAnswerSentBeforeItsRequestShouldBeTakenAsOnTheDefaultServer() throws Exception {
         try (Servers servers = new Servers(capability(""))) {
             JsonNode onRestlet = servers.restlet.call(arguments("VOY-1"), null, ACCEPT, true);
             JsonNode onDefault = servers.standard.call(arguments("VOY-1"), null, ACCEPT, true);
 
-            assertEquals("input_required", onRestlet.path("resultType").asString(),
+            assertEquals("complete", onRestlet.path("resultType").asString(),
                     onRestlet.toString());
             assertEquals(withoutState(onDefault), withoutState(onRestlet));
         }
