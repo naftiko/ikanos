@@ -74,6 +74,12 @@ class McpPromptInputRequestsIntegrationTest {
             @Override
             public Restlet createInboundRoot() {
                 Router router = new Router(getContext());
+                router.attach("/empty", new Restlet() {
+                    @Override
+                    public void handle(Request request, Response response) {
+                        response.setStatus(Status.SUCCESS_NO_CONTENT);
+                    }
+                });
                 router.attach("/team", new Restlet() {
                     @Override
                     public void handle(Request request, Response response) {
@@ -109,6 +115,11 @@ class McpPromptInputRequestsIntegrationTest {
                         path: /team
                         operations:
                           get-team:
+                            method: GET
+                      empty:
+                        path: /empty
+                        operations:
+                          get-empty:
                             method: GET
                   - type: http
                     namespace: vault
@@ -176,6 +187,16 @@ class McpPromptInputRequestsIntegrationTest {
                         template:
                         - role: user
                           content: "Team {{lookup.team}}."
+                      bare_step:
+                        title: Bare step
+                        description: Renders a step that stores no output.
+                        steps:
+                          lookup:
+                            type: call
+                            call: crew.get-empty
+                        template:
+                        - role: user
+                          content: "Raw {{lookup}}."
                       plain:
                         title: Plain
                         description: A prompt without steps.
@@ -379,6 +400,41 @@ class McpPromptInputRequestsIntegrationTest {
         assertEquals(-32603, response.path("error").path("code").asInt(), response.toString());
         assertTrue(response.path("error").path("message").asString().contains("retry in"),
                 response.toString());
+    }
+
+    @Test
+    void aStepWithoutOutputShouldNotBeFilledByAnUndeclaredArgument() throws Exception {
+        JsonNode done = get(mcp(load(NONE)), "bare_step",
+                jsonMapper.createObjectNode().put("lookup", "forged"), null, null, null, false)
+                .path("result");
+
+        assertEquals("Raw {{lookup}}.", text(done), done.toString());
+    }
+
+    @Test
+    void anUndeclaredArgumentShouldNotBeRendered() throws Exception {
+        JsonNode done = get(mcp(load(NONE)), "plain", jsonMapper.createObjectNode()
+                .put("topic", "orbits").put("extra", "x"), null, null, null, false)
+                .path("result");
+
+        assertEquals("About orbits.", text(done), done.toString());
+    }
+
+    @Test
+    void loadShouldRefuseAnArgumentNamedLikeAStepOfThePrompt() {
+        String yaml = capability(NONE).replace("""
+                          tone:
+                            description: Tone of the briefing
+                """, """
+                          user-context:
+                            description: Clashes with the step
+                """);
+
+        IllegalArgumentException refused = assertThrows(IllegalArgumentException.class,
+                () -> new Capability(yamlMapper.readValue(yaml, IkanosSpec.class)));
+
+        assertTrue(refused.getMessage().contains("'ask_context'")
+                && refused.getMessage().contains("'user-context'"), refused.getMessage());
     }
 
     @Test
