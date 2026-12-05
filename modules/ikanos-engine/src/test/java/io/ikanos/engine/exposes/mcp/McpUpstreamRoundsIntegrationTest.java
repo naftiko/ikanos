@@ -62,6 +62,8 @@ public class McpUpstreamRoundsIntegrationTest {
     private volatile String fixedReply;
     /** When set, the upstream answers tools/call with a task that asks with these requests. */
     private volatile String taskAsks;
+    /** When set, the upstream asks without a requestState until it gets an answer. */
+    private volatile boolean statelessAsk;
 
     private Component upstream;
     private int upstreamPort;
@@ -112,6 +114,15 @@ public class McpUpstreamRoundsIntegrationTest {
         states.add(params.path("requestState"));
         if (fixedReply != null) {
             return json.readTree(fixedReply);
+        }
+        if (statelessAsk) {
+            return json.readTree(params.path("inputResponses").has(upstreamKey)
+                    ? "{\"resultType\":\"complete\",\"content\":[{\"type\":\"text\","
+                            + "\"text\":\"cleared\"}],\"structuredContent\":{\"cleared\":true}}"
+                    : "{\"resultType\":\"input_required\",\"inputRequests\":{\"" + upstreamKey
+                            + "\":{\"method\":\"elicitation/create\",\"params\":{\"message\":"
+                            + "\"Confirm?\",\"requestedSchema\":{\"type\":\"object\","
+                            + "\"properties\":{}}}}}}");
         }
         String state = params.path("requestState").asString("");
         if (state.equals("r2")) {
@@ -375,6 +386,36 @@ public class McpUpstreamRoundsIntegrationTest {
                 "The upstream gets its own requestState back, not the answer: " + states);
         assertEquals("first", received.get(1).path(UPSTREAM_STATE).path("content")
                 .path("note").asString(), "and the answer to its question: " + received);
+    }
+
+    /**
+     * An upstream that asks without a requestState (SEP-2322): the caller's answer reaches it as
+     * inputResponses alone, with no requestState, and the call completes.
+     */
+    private void answersAnUpstreamThatSendsNoState(String durability) throws Exception {
+        statelessAsk = true;
+        McpServerAdapter adapter = start(durability);
+
+        JsonNode asked = call(adapter, null, null);
+        assertEquals("input_required", asked.path("resultType").asString(), asked.toString());
+        JsonNode done = call(adapter, asked, "{\"action\":\"accept\",\"content\":{}}");
+
+        assertEquals("complete", done.path("resultType").asString(), done.toString());
+        assertEquals(2, received.size(), received.toString());
+        assertEquals("accept", received.get(1).path("confirm").path("action").asString(),
+                "The upstream gets the answer: " + received);
+        assertTrue(states.get(1).isMissingNode(),
+                "and no requestState, as it sent none: " + states);
+    }
+
+    @Test
+    void anUpstreamAskingWithoutStateShouldGetItsAnswerUnderNone() throws Exception {
+        answersAnUpstreamThatSendsNoState("");
+    }
+
+    @Test
+    void anUpstreamAskingWithoutStateShouldGetItsAnswerInADurableMode() throws Exception {
+        answersAnUpstreamThatSendsNoState(MEMORY);
     }
 
     /** An upstream key that is no valid path, answered under the key the caller was shown. */
