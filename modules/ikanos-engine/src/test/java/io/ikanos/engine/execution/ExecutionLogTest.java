@@ -26,6 +26,7 @@ import org.junit.jupiter.api.Test;
 import io.ikanos.durable.NodePath;
 import io.ikanos.engine.util.OperationStepExecutor.StepFailedException;
 import io.ikanos.spec.util.OperationStepCallSpec;
+import io.ikanos.spec.util.OperationStepElicitSpec;
 import io.ikanos.spec.util.OperationStepLookupSpec;
 
 /** What the engine tells a listener about the steps of a call (#73). */
@@ -141,6 +142,24 @@ class ExecutionLogTest {
 
         assertEquals(ExecutionLog.Level.INFO, messages.get(messages.size() - 1).level());
         assertTrue(messages.stream().noneMatch(m -> m.level() == ExecutionLog.Level.ERROR));
+    }
+
+    @Test
+    void aUrlElicitTheUserHasNotFinishedShouldNotBeReportedAsFailed() {
+        StepNode elicit = new StepNode(NodePath.of("steps/sign-in"), StepNode.Kind.ELICIT,
+                new OperationStepElicitSpec("sign-in", "Sign in to the registry", null), 0);
+        NodeRunner runner = ExecutionLog.loggingTo(listener,
+                () -> ExecutionLog.logging((node, run) -> {
+                    throw new InteractionPendingException("Step 'sign-in' waits for the user");
+                }));
+
+        assertThrows(InteractionPendingException.class, () -> runner.run(elicit, new StepRun(null)));
+
+        Message last = messages.get(messages.size() - 1);
+        assertEquals(ExecutionLog.Level.INFO, last.level());
+        assertEquals("Step 'sign-in' (elicit) waits for input from the client", last.text());
+        assertTrue(messages.stream().noneMatch(m -> m.level() == ExecutionLog.Level.ERROR),
+                messages.toString());
     }
 
     @Test

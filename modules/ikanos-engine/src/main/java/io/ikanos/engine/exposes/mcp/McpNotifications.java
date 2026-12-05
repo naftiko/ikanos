@@ -16,6 +16,7 @@ package io.ikanos.engine.exposes.mcp;
 import java.util.function.Consumer;
 import java.util.function.Supplier;
 import io.ikanos.engine.execution.ExecutionLog;
+import io.ikanos.engine.execution.Progress;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
 import tools.jackson.databind.node.ObjectNode;
@@ -26,9 +27,10 @@ import tools.jackson.databind.node.ObjectNode;
  * stdio, events of an SSE response on Streamable HTTP ({@link McpResponseStream}).
  *
  * <p>This is the one place that reads what a request asked to be notified of and sets the engine
- * listeners that produce the notifications, for every transport. Today that is the log messages
- * of {@code io.modelcontextprotocol/logLevel} ({@link McpLogging}); another kind, such as the
- * progress of a {@code progressToken}, adds its listener here and nowhere else.</p>
+ * listeners that produce the notifications, for every transport: the log messages of
+ * {@code io.modelcontextprotocol/logLevel} ({@link McpLogging}, #73) and the progress of a
+ * {@code tools/call} {@code progressToken} ({@link McpProgress}, #1213). Another kind adds its
+ * listener here and nowhere else.</p>
  */
 final class McpNotifications {
 
@@ -37,7 +39,7 @@ final class McpNotifications {
 
     /** Whether {@code request} asks for any notification before its response. */
     static boolean requested(JsonNode request) {
-        return McpLogging.requestedLevel(request) != null;
+        return McpLogging.requestedLevel(request) != null || McpProgress.tokenOf(request) != null;
     }
 
     /**
@@ -47,10 +49,19 @@ final class McpNotifications {
      */
     static <T> T sendingTo(ObjectMapper mapper, JsonNode request, Consumer<ObjectNode> sink,
             Supplier<T> work) {
-        ExecutionLog.Level level = McpLogging.requestedLevel(request);
-        if (level == null) {
-            return work.get();
+        Supplier<T> notified = work;
+        JsonNode token = McpProgress.tokenOf(request);
+        if (token != null) {
+            Supplier<T> inner = notified;
+            notified = () -> Progress.reportingTo((progress, total, message) -> sink.accept(
+                    McpProgress.notification(mapper, token, progress, total, message)), inner);
         }
-        return ExecutionLog.loggingTo(McpLogging.listener(mapper, level, sink), work);
+        ExecutionLog.Level level = McpLogging.requestedLevel(request);
+        if (level != null) {
+            Supplier<T> inner = notified;
+            notified = () -> ExecutionLog.loggingTo(McpLogging.listener(mapper, level, sink),
+                    inner);
+        }
+        return notified.get();
     }
 }

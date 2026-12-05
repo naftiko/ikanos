@@ -145,6 +145,26 @@ class McpLoggingIntegrationTest {
     }
 
     @Test
+    void progressAndLogMessagesShouldShareTheResponseStream() throws Exception {
+        // One notification path (McpNotifications) sets both listeners (#73, #1213)
+        String body = callBody("ship-order", "\"info\"").replace(
+                "\"io.modelcontextprotocol/logLevel\"", "\"progressToken\":\"p-1\","
+                        + "\"io.modelcontextprotocol/logLevel\"");
+
+        HttpResponse<String> response = post(body, BOTH);
+
+        assertTrue(contentType(response).startsWith("text/event-stream"), contentType(response));
+        List<JsonNode> events = events(response.body());
+        List<String> methods = events.stream().map(e -> e.path("method").asString("")).toList();
+        assertEquals(List.of("notifications/message", "notifications/progress",
+                "notifications/progress", "notifications/progress", "notifications/message", ""),
+                methods, response.body());
+        assertEquals("p-1", events.get(1).path("params").path("progressToken").asString());
+        assertEquals(2, events.get(3).path("params").path("progress").asInt());
+        assertEquals(7, events.get(5).path("id").asInt());
+    }
+
+    @Test
     void singleCallToolShouldLogTheCallItself() throws Exception {
         HttpResponse<String> response = post(callBody("order-status", "\"debug\""), BOTH);
 
@@ -279,6 +299,35 @@ class McpLoggingIntegrationTest {
 
         assertTrue(result.path("result").path("capabilities").path("logging").isObject(),
                 result.toString());
+    }
+
+    @Test
+    void setLevelShouldStayAMethodThatDoesNotExist() throws Exception {
+        // MCP 2026-07-28 removed logging/setLevel: the level is per request. A client written for
+        // an earlier revision may send it on seeing the logging capability, and must be told the
+        // method does not exist (-32601, HTTP 404), not have it half work
+        post(callBody("order-status", null), BOTH);
+        HttpRequest setLevel = HttpRequest.newBuilder(URI.create(
+                "http://127.0.0.1:" + adapter.getMcpServerSpec().getPort() + "/"))
+                .POST(HttpRequest.BodyPublishers.ofString("{\"jsonrpc\":\"2.0\",\"id\":3,"
+                        + "\"method\":\"logging/setLevel\",\"params\":{\"level\":\"debug\","
+                        + "\"_meta\":{\"io.modelcontextprotocol/protocolVersion\":\""
+                        + ProtocolDispatcher.MCP_PROTOCOL_VERSION + "\"}}}"))
+                .header("Content-Type", "application/json")
+                .header("Accept", BOTH)
+                .header("MCP-Protocol-Version", ProtocolDispatcher.MCP_PROTOCOL_VERSION)
+                .header("Mcp-Method", "logging/setLevel")
+                .build();
+
+        HttpResponse<String> response;
+        try (HttpClient client = HttpClient.newHttpClient()) {
+            response = client.send(setLevel, HttpResponse.BodyHandlers.ofString());
+        }
+
+        assertEquals(404, response.statusCode(), response.body());
+        JsonNode body = JSON.readTree(response.body());
+        assertEquals(-32601, body.path("error").path("code").asInt(), response.body());
+        assertEquals(3, body.path("id").asInt());
     }
 
     private HttpResponse<String> post(String body, String accept) throws Exception {
