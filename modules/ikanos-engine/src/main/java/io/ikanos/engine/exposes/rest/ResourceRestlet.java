@@ -1375,11 +1375,16 @@ public class ResourceRestlet extends Restlet {
         for (OutputParameterSpec outputParameter : serverOp.getOutputParameters()) {
             if ("body".equalsIgnoreCase(inOrDefault(outputParameter))) {
                 ObjectMapper mapper = MAPPER;
-                JsonNode mapped = Resolver.resolveExposedOutputMappings(outputParameter, root,
-                        mapper, inputParameters);
+                JsonNode mapped;
+                try {
+                    // Charged as each value is placed, past the bound the call fails
+                    mapped = Resolver.resolveExposedOutputMappings(outputParameter, root,
+                            mapper, inputParameters);
+                } catch (MappedOutputSize.TooLargeException e) {
+                    throw e.getCause();
+                }
 
                 if (mapped != null && !(mapped instanceof NullNode)) {
-                    MappedOutputSize.require(mapped, "The mapped output");
                     return mapper.writeValueAsString(mapped);
                 }
                 selective |= OutputSelection.isSelective(outputParameter);
