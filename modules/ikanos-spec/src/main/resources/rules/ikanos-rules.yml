@@ -213,8 +213,9 @@ rules:
     description: >
       Guards read the outcome of each step under `outcome.<step>`. An input
       or a `with` key named `outcome` of a tool, a resource, an operation or a
-      flow with steps (for a REST operation, an input of its resource too), or
-      a step named `outcome`, would hide the outcomes; a forEach `as` of
+      flow with steps (for a REST operation, an input of its resource too), a
+      step named `outcome`, or a `sequence` track of that name, whose output
+      the group puts under its name, would hide the outcomes; a forEach `as` of
       `outcome` or `auth` (the caller's claims) would too. The engine refuses
       them when the capability loads.
     severity: error
@@ -247,8 +248,10 @@ rules:
       that does not hold, the answer is the result of the step before it.
       That is intended when the guarded step only has a side effect, such as
       an alert after an update; otherwise, declare `mappings` to choose the
-      answer. A guarded `end` and an MCP resource, which has no `mappings`,
-      are not reported. The engine warns too.
+      answer. The last step that is not an `end` is checked: an `end` is
+      never reported itself, and a step skipped before it leaves the answer
+      to the step before that one too. An MCP resource, which has no
+      `mappings`, is not reported. The engine warns too.
     severity: warn
     recommended: true
     given: "$"

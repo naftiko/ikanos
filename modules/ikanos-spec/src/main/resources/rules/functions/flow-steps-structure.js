@@ -29,8 +29,9 @@
  *   - "reserved-names": the name `outcome`, which the step outcomes
  *                       (`outcome.<step>`) use, given to an input or a `with`
  *                       key of a unit with steps (for a REST operation, an
- *                       input of its resource too), or to a step; and a
- *                       forEach `as` of `outcome` or `auth`.
+ *                       input of its resource too), to a step or to a
+ *                       `sequence` track; and a forEach `as` of `outcome`
+ *                       or `auth`.
  *   - "unreachable":    the first step after an unguarded `end` of its list,
  *                       which never runs (warning).
  *
@@ -305,6 +306,15 @@ function visitTracks(parallel, here, stepNames, trackOwners, ctx, outputs, check
     }
     const inner = { depth, noEnd: "track", siblings: others, outputs: new Set(outputs) };
     if (track.type === "sequence") {
+      // A one-step track is checked as its step; a sequence's own name only here
+      if (check === "reserved-names" && name === RESERVED_OUTCOME) {
+        results.push({
+          message: "Track '" + name + "' of parallel step '" + parallel.name + "' is named '"
+            + RESERVED_OUTCOME + "', which is reserved for the outcomes of the steps ("
+            + RESERVED_OUTCOME + ".<step>): its output would replace them. Rename it.",
+          path: at.concat("name"),
+        });
+      }
       if (check === "track-names" && name !== null && sameAsSibling(name, ctx.siblings)) {
         results.push({
           message: "Track '" + name + "' has the name of a track of an enclosing parallel"
@@ -426,15 +436,21 @@ function reservedInputs(unit, path, resource, resourcePath) {
 /**
  * With no mappings, a tool, a REST operation or a flow answers the result of
  * its last step that ran, so a skipped last step answers the result of the
- * step before it. Reports the `onlyIf` of such a last step, as
- * StepGuardValidator does, but not that of an `end` (it answers what the
- * steps before it gathered, run or skipped), nor in an MCP resource (its `uri`
- * tells it apart), which has no mappings to choose its answer.
+ * step before it. Reports the `onlyIf` of the last step that is not an `end`,
+ * as StepGuardValidator does: an `end` answers what the steps before it
+ * gathered, run or skipped, so it is never reported itself, and a step skipped
+ * before it leaves the answer to the step before that one too. Not in an MCP
+ * resource (its `uri` tells it apart), which has no mappings to choose its
+ * answer.
  */
 function guardedLastStep(unit, steps, path, results) {
-  const last = steps[steps.length - 1];
+  let index = steps.length - 1;
+  while (index >= 0 && isStep(steps[index]) && steps[index].type === "end") {
+    index--;
+  }
+  const last = steps[index];
   const mapped = Array.isArray(unit.mappings) && unit.mappings.length > 0;
-  if (mapped || typeof unit.uri === "string" || !isStep(last) || last.type === "end"
+  if (mapped || typeof unit.uri === "string" || !isStep(last)
       || last.onlyIf === undefined || last.onlyIf === null) {
     return;
   }
@@ -442,7 +458,7 @@ function guardedLastStep(unit, steps, path, results) {
     message: "The last step '" + (last.name || "(unnamed)") + "' has an onlyIf and its unit has"
       + " no mappings: when the step is skipped, the answer is the result of the last step"
       + " that ran. Declare mappings to choose the answer.",
-    path: path.concat(steps.length - 1, "onlyIf"),
+    path: path.concat(index, "onlyIf"),
   });
 }
 
