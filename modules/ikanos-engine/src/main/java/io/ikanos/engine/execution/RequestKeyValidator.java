@@ -24,6 +24,7 @@ import io.ikanos.spec.aggregates.AggregateFlowSpec;
 import io.ikanos.spec.aggregates.AggregateSpec;
 import io.ikanos.spec.exposes.ServerCallSpec;
 import io.ikanos.spec.exposes.ServerSpec;
+import io.ikanos.spec.exposes.mcp.McpServerPromptSpec;
 import io.ikanos.spec.exposes.mcp.McpServerResourceSpec;
 import io.ikanos.spec.exposes.mcp.McpServerSpec;
 import io.ikanos.spec.exposes.mcp.McpServerToolSpec;
@@ -83,6 +84,10 @@ public final class RequestKeyValidator {
                 for (McpServerResourceSpec resource : mcp.getResources().values()) {
                     check("MCP resource '" + resource.getName() + "'", null,
                             resource.getCall(), resource.getSteps(), flows);
+                }
+                for (McpServerPromptSpec prompt : mcp.getPrompts().values()) {
+                    check("MCP prompt '" + prompt.getName() + "'", null, null,
+                            prompt.getSteps(), flows);
                 }
             } else if (server instanceof RestServerSpec rest) {
                 for (RestServerResourceSpec resource : rest.getResources().values()) {

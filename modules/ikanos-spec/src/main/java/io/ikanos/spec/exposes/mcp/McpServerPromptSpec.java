@@ -21,6 +21,10 @@ import com.fasterxml.jackson.annotation.JsonIgnore;
 import com.fasterxml.jackson.annotation.JsonInclude;
 import tools.jackson.databind.annotation.JsonDeserialize;
 
+import io.ikanos.spec.util.OperationStepMapDeserializer;
+import io.ikanos.spec.util.OperationStepSpec;
+import io.ikanos.spec.util.StepOrder;
+
 /**
  * MCP Prompt Specification Element.
  *
@@ -32,6 +36,11 @@ import tools.jackson.databind.annotation.JsonDeserialize;
  *   <li><b>File-based</b> ({@code location}): prompt content loaded from a {@code file:///} URI;
  *       the file content becomes a single {@code user} role message.</li>
  * </ul>
+ *
+ * <p>Either kind may declare {@code steps}, run before the messages are rendered, as a dynamic
+ * resource runs its steps: each step's output is then available to the template as
+ * {@code {{step-name.field}}}. An {@code elicit} step makes {@code prompts/get} ask its caller
+ * for input in rounds, as {@code tools/call} does.</p>
  */
 public class McpServerPromptSpec {
 
@@ -52,6 +61,10 @@ public class McpServerPromptSpec {
 
     @JsonInclude(JsonInclude.Include.NON_NULL)
     private volatile String location;
+
+    @JsonInclude(JsonInclude.Include.NON_EMPTY)
+    @JsonDeserialize(using = OperationStepMapDeserializer.class)
+    private final Map<String, OperationStepSpec> steps = StepOrder.newSteps();
 
     public McpServerPromptSpec() {
         this.template = new java.util.concurrent.CopyOnWriteArrayList<>();
@@ -80,6 +93,15 @@ public class McpServerPromptSpec {
 
     public String getLocation() { return location; }
     public void setLocation(String location) { this.location = location; }
+
+    /** The steps run before the messages are rendered, keyed by step name; empty without. */
+    public Map<String, OperationStepSpec> getSteps() { return steps; }
+
+    public void setSteps(Map<String, OperationStepSpec> steps) {
+        if (steps == null) return;
+        StepOrder.requireOrdered(steps);
+        synchronized (this.steps) { this.steps.clear(); this.steps.putAll(steps); }
+    }
 
     @JsonIgnore
     public boolean isFileBased() { return location != null; }

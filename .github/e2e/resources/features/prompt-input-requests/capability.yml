@@ -1,0 +1,83 @@
+ikanos: "1.0.0-beta11"
+
+# Prompts that ask for input (#1307): a prompt's steps run before its messages
+# are rendered. Its elicit step makes prompts/get answer an InputRequiredResult,
+# and the retry carrying the answer renders it, with what a call step read,
+# into the template. The control port's memory durability journals the rounds,
+# so the lookup before the question runs once.
+capability:
+  binds:
+  - namespace: "registry-env"
+    description: "Maritime Registry API credentials and config."
+    location: "file:///app/shared/secrets.yaml"
+    keys:
+      REGISTRY_TOKEN: "registry-bearer-token"
+      REGISTRY_VERSION: "registry-api-version"
+  consumes:
+  - namespace: registry
+    type: http
+    baseUri: "http://localhost:8080/rest/naftiko-shipyard-maritime-registry-api/1.0.0-alpha2"
+    authentication:
+      type: bearer
+      token: "{{REGISTRY_TOKEN}}"
+    inputParameters:
+      Registry-Version:
+        in: header
+        value: "{{REGISTRY_VERSION}}"
+    resources:
+      ship:
+        path: "/ships/{{imo_number}}"
+        operations:
+          get-ship:
+            method: GET
+            inputParameters:
+              imo_number:
+                in: path
+  exposes:
+  - type: mcp
+    address: "0.0.0.0"
+    port: 3001
+    namespace: voyage-prompts
+    # NOTE: http:// is intentional for CI (plain-HTTP Keycloak), as in exposed-oauth2.
+    authentication:
+      type: oauth2
+      authorizationServerUri: "http://localhost:8180/realms/e2e-test"
+      resource: "http://ikanos-e2e"
+    description: "Voyage briefing prompts that ask the user for what they cannot infer"
+    tools:
+      # The readiness probe lists tools, so the adapter serves one.
+      get-ship:
+        description: "Read a ship of the registry"
+        hints:
+          readOnly: true
+        call: registry.get-ship
+        with:
+          imo_number: "IMO-9321483"
+    prompts:
+      voyage_briefing:
+        title: "Voyage briefing"
+        description: "Brief the crew of a ship on a voyage whose destination the user names."
+        arguments:
+          imo_number:
+            description: "IMO number of the ship"
+        steps:
+          ship:
+            type: call
+            call: registry.get-ship
+            with:
+              imo_number: "{{imo_number}}"
+          destination:
+            type: elicit
+            requestKey: destination
+            message: "Which port is the voyage bound for?"
+            fields:
+              port:
+                type: string
+        template:
+        - role: user
+          content: "Brief the crew of {{ship.imo_number}} on the voyage to {{destination.port}}."
+  - type: control
+    address: "localhost"
+    port: 3002
+    durability:
+      mode: memory

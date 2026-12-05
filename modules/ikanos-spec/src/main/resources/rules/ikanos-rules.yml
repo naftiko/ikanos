@@ -399,7 +399,7 @@ rules:
       An `elicit` step that declares a `requestKey` is asked, and answered,
       under that key as written, whatever the steps that call its flow. The
       answers of a request accumulate over its rounds, so two input requests
-      one MCP tool or resource, or one REST operation, can make under the same
+      one MCP tool, resource or prompt, or one REST operation, can make under the same
       key would answer each other. Give each `elicit` step a `requestKey` of its
       own, and don't reach a flow whose step declares one twice from one entry.
       The engine refuses both at load.
@@ -1064,8 +1064,8 @@ rules:
     description: >
       A SQL procedure with `readOnly: false` changes data. An exposed MCP tool
       that reaches it must not claim `hints.readOnly: true`, nor inherit it
-      from the `hints` of its MCP exposes block, an MCP resource must not
-      reach it, a REST operation that reaches it must not use GET or
+      from the `hints` of its MCP exposes block, an MCP resource or prompt
+      must not reach it, a REST operation that reaches it must not use GET or
       HEAD, and an aggregate flow that reaches it must not declare
       `semantics.safe: true`: agents and clients rely on those claims to call
       without asking. A target reaches a procedure through its `call`, its

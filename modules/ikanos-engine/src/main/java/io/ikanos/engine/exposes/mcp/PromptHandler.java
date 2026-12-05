@@ -39,8 +39,12 @@ import io.ikanos.spec.exposes.mcp.McpServerPromptSpec;
  */
 public class PromptHandler {
 
-    /** Matches {{argName}} placeholders — arg names are alphanumeric + underscore. */
-    private static final Pattern PLACEHOLDER = Pattern.compile("\\{\\{([a-zA-Z0-9_]+)\\}\\}");
+    /**
+     * Matches {{name}} placeholders: an argument name, or the dotted path of a value a step
+     * produced ({{step-name.field}}, see {@link PromptSteps}).
+     */
+    private static final Pattern PLACEHOLDER =
+            Pattern.compile("\\{\\{([a-zA-Z0-9_*-]+(?:\\.[a-zA-Z0-9_*-]+)*)\\}\\}");
 
     private final Map<String, McpServerPromptSpec> promptSpecs;
 
@@ -100,6 +104,13 @@ public class PromptHandler {
      */
     public List<McpServerPromptSpec> listAll() {
         return new ArrayList<>(promptSpecs.values());
+    }
+
+    /**
+     * The prompt named {@code name}, or {@code null} when there is none.
+     */
+    public McpServerPromptSpec find(String name) {
+        return name == null ? null : promptSpecs.get(name);
     }
 
     // ── Inline rendering ─────────────────────────────────────────────────────────────────────────
