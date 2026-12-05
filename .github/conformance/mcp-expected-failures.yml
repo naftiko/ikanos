@@ -51,10 +51,6 @@ server:
   - server-stateless:sep-2575-server-no-log-without-loglevel
 
   # --- Input requests (SEP-2322) ---------------------------------------------------------------
-  # Needs elicitation, sampling and roots requests in one round: independent elicit steps are
-  # asked together (#1308) and sample and roots steps exist (#1211), but a sample or roots step
-  # is asked alone. #1339
-  - input-required-result-multiple-input-requests:sep-2322-multiple-inputs-incomplete
   # Prompts can't ask for input: prompts/get never returns an InputRequiredResult. #1307
   - input-required-result-non-tool-request:sep-2322-non-tool-incomplete
   # inputResponses sent on a first call, without a requestState, are not read (a SHOULD): the

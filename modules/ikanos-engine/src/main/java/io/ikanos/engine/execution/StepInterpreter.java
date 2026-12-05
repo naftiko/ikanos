@@ -24,15 +24,15 @@ import io.ikanos.durable.Command;
 import io.ikanos.durable.ExecutionView;
 import io.ikanos.durable.Failure;
 import io.ikanos.durable.Interpreter;
-import io.ikanos.spec.util.OperationStepElicitSpec;
 
 /**
  * The Ikanos {@link Interpreter} for a sequence of steps.
  *
  * <p>It walks the tree in order: the first action without an outcome is scheduled; a failed
- * action fails the execution; the first {@code elicit} step without an answer awaits one, with
- * every {@code elicit} step right after it that reads none of the steps awaiting, so they are
- * asked in one round; a lookup is evaluated in place, since it only reads earlier
+ * action fails the execution; the first step that asks the caller ({@code elicit},
+ * {@code sample} or {@code roots}) without an answer awaits one, with every such step right
+ * after it that reads none of the steps awaiting ({@link Elicitation#reads}), so they are asked
+ * in one round; a lookup is evaluated in place, since it only reads earlier
  * outputs; when every node is done, the execution completes. The step outputs themselves stay in
  * the {@link StepRun}, which the {@link NodeRunner} updates as each step runs. On a journaled
  * execution, an action whose outcome an earlier run recorded is not run again: its output is
@@ -52,20 +52,17 @@ public final class StepInterpreter implements Interpreter {
 
     @Override
     public List<Command> next(ExecutionView view) {
-        // The questions of this round: the first elicit step without an answer, and each elicit
-        // step right after it that reads none of the steps already asked, so a caller answers
-        // independent questions in one round (SEP-2322). Any other step ends the round.
+        // The questions of this round: the first step without an answer that asks the caller
+        // (elicit, sample or roots), and each such step right after it that reads none of the
+        // steps already asked, so a caller answers independent input requests in one round
+        // (SEP-2322). Any other step ends the round.
         List<Command> asked = new ArrayList<>();
         Set<String> askedSteps = new HashSet<>();
-        boolean askedOther = false;
         for (StepNode node : tree.nodes()) {
             if (node.kind().awaitsCaller()) {
                 if (!run.isEvaluated(node.path())) {
-                    // Only elicit steps are asked together: a sample or roots step asks alone.
-                    if (!asked.isEmpty() && (node.kind() != StepNode.Kind.ELICIT
-                            || askedOther || !Collections.disjoint(
-                                    Elicitation.reads((OperationStepElicitSpec) node.step()),
-                                    askedSteps))) {
+                    if (!asked.isEmpty() && !Collections.disjoint(
+                            Elicitation.reads(node.step()), askedSteps)) {
                         break;
                     }
                     String stepName = node.step().getName();
@@ -77,7 +74,6 @@ public final class StepInterpreter implements Interpreter {
                     if (visit == dropped) {
                         asked.add(new Command.AwaitUpdate(node.path().visit(dropped + 1), node));
                         askedSteps.add(stepName);
-                        askedOther |= node.kind() != StepNode.Kind.ELICIT;
                         continue;
                     }
                     run.setAnswer(node.path(), view.update(node.path().visit(visit)).get());
@@ -86,7 +82,6 @@ public final class StepInterpreter implements Interpreter {
                     } catch (InteractionPendingException e) {
                         asked.add(new Command.AwaitUpdate(node.path().visit(visit + 1), node));
                         askedSteps.add(stepName);
-                        askedOther |= node.kind() != StepNode.Kind.ELICIT;
                         continue;
                     } catch (RuntimeException e) {
                         run.fail(e);

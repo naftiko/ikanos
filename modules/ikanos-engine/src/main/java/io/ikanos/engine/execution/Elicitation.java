@@ -358,9 +358,31 @@ public final class Elicitation {
     }
 
     /**
+     * The top-level names a step that asks its caller reads when it is asked or answered: an
+     * {@code elicit} step's ({@link #reads(OperationStepElicitSpec)}); those of a {@code sample}
+     * step's message texts and system prompt, the templates its request renders; none for a
+     * {@code roots} step, whose request is always the same. A step that reads none of the steps
+     * a round already asks is asked in that round too ({@link StepInterpreter}).
+     */
+    static Set<String> reads(OperationStepSpec step) {
+        if (step instanceof OperationStepElicitSpec elicit) {
+            return reads(elicit);
+        }
+        Set<String> names = new HashSet<>();
+        if (step instanceof OperationStepSampleSpec sample) {
+            if (sample.getMessages() != null) {
+                for (OperationStepSampleSpec.Message message : sample.getMessages()) {
+                    names.addAll(Resolver.referencedNames(message.getText()));
+                }
+            }
+            names.addAll(Resolver.referencedNames(sample.getSystemPrompt()));
+        }
+        return names;
+    }
+
+    /**
      * The top-level names an {@code elicit} step reads when it is asked or answered: those of
-     * its message, its URL and its check's {@code with} values. A step that reads none of the
-     * steps a round already asks is asked in that round too ({@link StepInterpreter}).
+     * its message, its URL and its check's {@code with} values.
      */
     static Set<String> reads(OperationStepElicitSpec step) {
         Set<String> names = new HashSet<>(Resolver.referencedNames(step.getMessage()));

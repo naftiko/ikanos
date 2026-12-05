@@ -3,7 +3,8 @@ ikanos: "1.0.0-beta11"
 # Batched input requests (#1308): elicit steps that read nothing of each other
 # are asked in one round, the caller may answer them in part, and an answer
 # that lacks a field is asked again. A step that reads an earlier answer is
-# asked in the next round.
+# asked in the next round. Sample and roots steps join the round on the same
+# rule, so one round can hold elicitation, sampling and roots requests (#1339).
 capability:
   aggregates:
   - namespace: voyage
@@ -45,6 +46,40 @@ capability:
             type: number
           confirmed:
             type: boolean
+      welcome:
+        description: "Ask the caller's name, a greeting from the client's model and the client's roots"
+        steps:
+          user-name:
+            type: elicit
+            requestKey: user_name
+            message: "What is your name?"
+            fields:
+              name:
+                type: string
+          greeting:
+            type: sample
+            requestKey: greeting
+            messages:
+            - role: user
+              text: "Generate a greeting"
+            maxTokens: 50
+          client-roots:
+            type: roots
+            requestKey: client_roots
+        mappings:
+        - target: "name"
+          value: "$.user-name.name"
+        - target: "greeting"
+          value: "$.greeting.text"
+        - target: "root"
+          value: "$.client-roots.roots[0].uri"
+        outputParameters:
+          name:
+            type: string
+          greeting:
+            type: string
+          root:
+            type: string
   exposes:
   - type: mcp
     address: "0.0.0.0"
@@ -60,3 +95,6 @@ capability:
       book-voyage:
         description: "Book a voyage once the ship, the crew and the confirmation are known"
         ref: voyage.book-voyage
+      welcome:
+        description: "Ask the caller's name, a greeting from the client's model and the client's roots"
+        ref: voyage.welcome

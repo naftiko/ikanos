@@ -31,7 +31,7 @@ CREW="crew_size"
 CONFIRM="steps/confirm"
 
 echo "================================================================"
-echo "Feature: batched-input-requests (several elicit steps in one round on :$PORT)"
+echo "Feature: batched-input-requests (several input requests in one round on :$PORT)"
 echo "================================================================"
 
 TOKEN=$(mint_token)
@@ -42,16 +42,20 @@ fi
 
 assert_ready mcp "$PORT" "$TOKEN"
 
+# The client capabilities each call declares.
+CAPABILITIES='{"elicitation":{"form":{}}}'
+
 # call_tool PARAMS_JSON
 # Sends tools/call for $TOOL with PARAMS_JSON (an object holding at least
-# "arguments"), declaring form elicitation, and prints the JSON-RPC response.
+# "arguments"), declaring $CAPABILITIES, and prints the JSON-RPC response.
 call_tool() {
   local BODY
   BODY=$(jq -cn --argjson params "$1" --arg tool "$TOOL" --arg version "$MCP_VERSION" \
+    --argjson capabilities "$CAPABILITIES" \
     '{jsonrpc: "2.0", id: 1, method: "tools/call",
       params: ($params + {name: $tool, _meta: {
         "io.modelcontextprotocol/protocolVersion": $version,
-        "io.modelcontextprotocol/clientCapabilities": {elicitation: {form: {}}}}})}')
+        "io.modelcontextprotocol/clientCapabilities": $capabilities}})}')
   # See run_mcp_test for why `|| true` is required here.
   curl -s "http://localhost:$PORT" \
     -H "Content-Type: application/json" \
@@ -129,6 +133,41 @@ check "batched-input-requests-completes" "$DONE" \
   '(.result.resultType // "complete") == "complete"' \
   '(.result.isError // false) == false' \
   '.result.content[0].text | fromjson | .ship == "Northern Star" and .crew == 12 and .confirmed == true'
+
+# ── 6. Elicitation, sampling and roots requests are asked in one round (#1339) ─
+TOOL="welcome"
+CAPABILITIES='{"elicitation":{"form":{}},"sampling":{},"roots":{}}'
+COMPLETION='{"role":"assistant","content":{"type":"text","text":"Hello there!"},"model":"test-model","stopReason":"endTurn"}'
+ROOTS='{"roots":[{"uri":"file:///test/root","name":"Test Root"}]}'
+MIXED=$(call_tool '{"arguments":{}}')
+check "batched-input-requests-mixed-one-round" "$MIXED" \
+  '.result.resultType == "input_required"' \
+  '.result.inputRequests | keys == ["client_roots", "greeting", "user_name"]' \
+  '.result.inputRequests.user_name.method == "elicitation/create"' \
+  '.result.inputRequests.greeting.method == "sampling/createMessage"' \
+  '.result.inputRequests.client_roots.method == "roots/list"'
+
+# ── 7. A partial answer asks again for the other two, under the same keys ─────
+MIXED_REST=$(retry "$MIXED" "$(jq -cn --argjson completion "$COMPLETION" \
+  '{greeting: $completion}')")
+check "batched-input-requests-mixed-asks-again-for-the-rest" "$MIXED_REST" \
+  '.result.resultType == "input_required"' \
+  '.result.inputRequests | keys == ["client_roots", "user_name"]'
+
+# ── 8. The other answers complete the call with all three ─────────────────────
+MIXED_DONE=$(retry "$MIXED_REST" "$(jq -cn --argjson roots "$ROOTS" \
+  '{user_name: {action: "accept", content: {name: "Alice"}}, client_roots: $roots}')")
+check "batched-input-requests-mixed-completes" "$MIXED_DONE" \
+  '(.result.resultType // "complete") == "complete"' \
+  '(.result.isError // false) == false' \
+  '.result.content[0].text | fromjson | .name == "Alice" and .greeting == "Hello there!" and .root == "file:///test/root"'
+
+# ── 9. A client without sampling gets -32021 for the mixed round ──────────────
+CAPABILITIES='{"elicitation":{"form":{}},"roots":{}}'
+MISSING=$(call_tool '{"arguments":{}}')
+check "batched-input-requests-mixed-missing-capability" "$MISSING" \
+  '.error.code == -32021' \
+  '.error.data.requiredCapabilities.sampling | type == "object"'
 
 print_summary
 
