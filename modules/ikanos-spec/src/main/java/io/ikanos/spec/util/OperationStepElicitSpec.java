@@ -38,7 +38,8 @@ import tools.jackson.databind.util.StdConverter;
  * it is.</p>
  */
 @JsonDeserialize(converter = OperationStepElicitSpec.ShapeCheck.class)
-public class OperationStepElicitSpec extends OperationStepSpec {
+public class OperationStepElicitSpec extends OperationStepSpec
+        implements OperationStepInputRequestSpec {
 
     /** The mode of a step that asks for {@code fields}, the default. */
     public static final String FORM = "form";
@@ -83,6 +84,7 @@ public class OperationStepElicitSpec extends OperationStepSpec {
      * ({@code steps/<name>}, under the path of the steps calling its flow). Unique among the
      * input requests one exposed entry can make, at any depth.
      */
+    @Override
     public String getRequestKey() {
         return requestKey;
     }

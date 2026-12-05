@@ -211,21 +211,67 @@ capability:
           outputParameters:
             confirmed:
               type: "boolean"
-        test_input_required_result_capabilities:
-          description: "Asks for a confirmation only when the client declares elicitation."
+        # Sampling and roots input requests (#1211)
+        test_input_required_result_sampling:
+          description: "Asks the client's model for the capital of France, then returns its answer."
           steps:
-            - name: "confirm"
-              type: "elicit"
-              message: "Please confirm"
-              fields:
-                ok:
-                  type: "boolean"
+            - name: "capital-question"
+              type: "sample"
+              # The suite answers under the first key it is asked under.
+              requestKey: "capital_question"
+              messages:
+                - role: "user"
+                  text: "What is the capital of France?"
+              maxTokens: 100
           mappings:
-            - target: "confirmed"
-              value: "$.confirm.ok"
+            - target: "answer"
+              value: "$.capital-question.text"
           outputParameters:
-            confirmed:
-              type: "boolean"
+            answer:
+              type: "string"
+        test_input_required_result_list_roots:
+          description: "Asks for the client's roots, then returns them."
+          steps:
+            - name: "client-roots"
+              type: "roots"
+              requestKey: "client_roots"
+          mappings:
+            - target: "roots"
+              value: "$.client-roots.roots"
+          outputParameters:
+            roots:
+              type: "array"
+        test_input_required_result_capabilities:
+          description: "Asks the client's model, which needs the client's sampling capability, never elicitation."
+          steps:
+            - name: "summary"
+              type: "sample"
+              messages:
+                - role: "user"
+                  text: "Summarize the capabilities of this client in one sentence."
+              maxTokens: 100
+          mappings:
+            - target: "summary"
+              value: "$.summary.text"
+          outputParameters:
+            summary:
+              type: "string"
+        # Diagnostic tool of server-stateless: a client that does not declare sampling gets -32021
+        test_missing_capability:
+          description: "Asks the client's model, so it needs the client's sampling capability."
+          steps:
+            - name: "completion"
+              type: "sample"
+              messages:
+                - role: "user"
+                  text: "Say hello."
+              maxTokens: 20
+          mappings:
+            - target: "text"
+              value: "$.completion.text"
+          outputParameters:
+            text:
+              type: "string"
         # Tasks (SEP-2663): the tools the suite's tasks scenarios call
         greet:
           description: "Greets someone, always synchronously."

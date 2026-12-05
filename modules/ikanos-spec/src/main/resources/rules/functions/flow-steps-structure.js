@@ -13,7 +13,7 @@
  *   - "end":            an `end` inside a parallel track or a forEach `do`,
  *                       choice paths nested in either included: it would end
  *                       only its track or the current item.
- *   - "elicit":         an `elicit` inside a parallel track, a forEach `do` or
+ *   - "elicit":         an `elicit`, `sample` or `roots` inside a parallel track, a forEach `do` or
  *                       a choice path, where questions are not supported.
  *   - "track-names":    a track named like a step of its list, like a track of
  *                       another parallel step of that list, or like a track of
@@ -43,8 +43,11 @@
  */
 
 const STEP_TYPES = new Set([
-  "call", "lookup", "script", "elicit", "end", "parallel", "sequence", "forEach", "choice",
+  "call", "lookup", "script", "elicit", "sample", "roots", "end", "parallel", "sequence",
+  "forEach", "choice",
 ]);
+/** The steps that ask the caller, which a track, a forEach do or a choice path cannot hold. */
+const ASKING = new Set(["elicit", "sample", "roots"]);
 const MAX_NESTING = 3;
 /** The root of the step outcomes (outcome.<step>), which nothing else may be named. */
 const RESERVED_OUTCOME = "outcome";
@@ -201,7 +204,7 @@ function visit(steps, path, ctx, check, results, single) {
         path: here.concat("type"),
       });
     }
-    if (check === "elicit" && step.type === "elicit" && ctx.depth > 0) {
+    if (check === "elicit" && ASKING.has(step.type) && ctx.depth > 0) {
       results.push({
         message: "Step '" + name + "' asks the caller from inside a parallel track, a forEach"
           + " step or a choice, where questions are not supported. Ask before that step.",

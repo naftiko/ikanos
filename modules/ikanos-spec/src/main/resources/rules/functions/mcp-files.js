@@ -667,12 +667,15 @@ function mayAsk(unit, asks) {
   return hasElicit(unit.steps, asks);
 }
 
-/** Whether a node holds a step that asks: `type: elicit`, or a `call` step whose `what` may ask. */
+/**
+ * Whether a node holds a step that asks: `type: elicit`, `sample` or `roots`, or a `call` step
+ * whose `what` may ask.
+ */
 function hasElicit(node, asks) {
   if (!node || typeof node !== "object") {
     return false;
   }
-  if (node.type === "elicit") {
+  if (node.type === "elicit" || node.type === "sample" || node.type === "roots") {
     return true;
   }
   if (node.type === "call" && typeof node.what === "string" && asks.has(node.what)) {

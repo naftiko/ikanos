@@ -1,0 +1,82 @@
+ikanos: "1.0.0-beta11"
+
+# Sampling and roots input requests (#1211): a sample step asks the client's
+# model for a completion (sampling/createMessage), a roots step asks for the
+# client's roots (roots/list). Each is sent only to a client that declares the
+# capability, and the answer becomes the step's output for later steps.
+capability:
+  binds:
+  - namespace: "registry-env"
+    description: "Maritime Registry API credentials and config."
+    location: "file:///app/shared/secrets.yaml"
+    keys:
+      REGISTRY_TOKEN: "registry-bearer-token"
+      REGISTRY_VERSION: "registry-api-version"
+  consumes:
+  - namespace: registry
+    type: http
+    baseUri: "http://localhost:8080/rest/naftiko-shipyard-maritime-registry-api/1.0.0-alpha2"
+    authentication:
+      type: bearer
+      token: "{{REGISTRY_TOKEN}}"
+    inputParameters:
+      Registry-Version:
+        in: header
+        value: "{{REGISTRY_VERSION}}"
+    resources:
+      ship:
+        path: "/ships/{{imo_number}}"
+        operations:
+          get-ship:
+            method: GET
+            inputParameters:
+              imo_number:
+                in: path
+  exposes:
+  - type: mcp
+    address: "0.0.0.0"
+    port: 3001
+    namespace: ship-briefing-tools
+    description: "Ship briefing tools that ask the client's model and the client's roots"
+    tools:
+      brief-ship:
+        description: "Read a ship from the registry, then ask the client's model to brief it"
+        steps:
+          ship:
+            type: call
+            call: registry.get-ship
+            with:
+              imo_number: "IMO-9321483"
+          briefing:
+            type: sample
+            requestKey: ship_briefing
+            systemPrompt: "You brief harbour masters in one sentence."
+            messages:
+            - role: user
+              text: "Brief the ship {{ship.imo_number}}."
+            maxTokens: 120
+        mappings:
+        - target: imo_number
+          value: "$.ship.imo_number"
+        - target: briefing
+          value: "$.briefing.text"
+        - target: model
+          value: "$.briefing.model"
+        outputParameters:
+          imo_number:
+            type: string
+          briefing:
+            type: string
+          model:
+            type: string
+      list-workspaces:
+        description: "Ask for the client's roots and return them"
+        steps:
+          workspace:
+            type: roots
+        mappings:
+        - target: roots
+          value: "$.workspace.roots"
+        outputParameters:
+          roots:
+            type: array

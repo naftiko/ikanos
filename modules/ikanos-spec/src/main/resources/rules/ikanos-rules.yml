@@ -56,6 +56,7 @@ functions:
   - mcp-tool-description
   - sql-procedures
   - elicit-url
+  - sample-steps
   - consumed-oauth2
   - secure-uri
   - grpc-consumed-endpoint
@@ -611,7 +612,8 @@ rules:
   ikanos-elicit-after-unsafe-requires-durability:
     message: "An `elicit` step after a call that is not read-only needs a durability mode."
     description: >
-      Under the `none` durability mode, an answer to an `elicit` step replays
+      Under the `none` durability mode, an answer to an `elicit` step (or to a
+      `sample` or `roots` step, which ask the caller too) replays
       the steps from the start with the answers collected so far (a stateless
       multi round-trip request). Every call before the question therefore runs
       again on each answer, which is only harmless when it is read-only: a
@@ -630,8 +632,8 @@ rules:
   ikanos-elicit-request-key-unique:
     message: "{{error}}"
     description: >
-      An `elicit` step that declares a `requestKey` is asked, and answered,
-      under that key as written, whatever the steps that call its flow. The
+      An `elicit`, `sample` or `roots` step that declares a `requestKey` is
+      asked, and answered, under that key as written, whatever the steps that call its flow. The
       answers of a request accumulate over its rounds, so two input requests
       one MCP tool or resource, or one REST operation, can make under the same
       key would answer each other. Give each `elicit` step a `requestKey` of its
@@ -1971,6 +1973,21 @@ rules:
       function: elicit-url
       functionOptions:
         check: form-secrets
+
+  ikanos-sample-no-bindings:
+    message: "{{error}}"
+    description: >
+      A `sample` step sends its messages and its `systemPrompt` to the client,
+      which hands them to a model of its choice and may show them to its user
+      or log them. Never read a binding (`{{KEY}}`, `{{namespace.KEY}}`) in
+      them: a credential sent there leaves the server's control.
+    severity: error
+    recommended: true
+    given: "$"
+    then:
+      function: sample-steps
+      functionOptions:
+        check: no-bindings
 
   ikanos-mcp-trust-network-too-broad:
     message: "{{error}}"
