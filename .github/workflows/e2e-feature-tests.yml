@@ -240,6 +240,13 @@ jobs:
           start_ikanos "$FEATURE_DIR/capability.yml"
           STATUS=0
           bash "$FEATURE_DIR/run.sh" || STATUS=1
+          # Every check above also passes on the default server: fail when the container
+          # did not take the flag, so the leg cannot pass on the default server unnoticed
+          if ! docker logs "$IKANOS_CONTAINER" 2>&1 \
+              | grep -q -- "Picked up JDK_JAVA_OPTIONS: $IKANOS_JAVA_OPTIONS"; then
+            echo "FAIL: the container did not pick up $IKANOS_JAVA_OPTIONS"
+            STATUS=1
+          fi
           cleanup_ikanos
           exit "$STATUS"
 
