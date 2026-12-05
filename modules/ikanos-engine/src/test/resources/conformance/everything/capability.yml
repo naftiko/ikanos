@@ -117,7 +117,7 @@ capability:
       address: "localhost"
       port: 3100
       namespace: "everything"
-      description: "MCP conformance fixture: tools, resources, resource templates, prompts, elicitation and tasks."
+      description: "MCP conformance fixture: tools, resources, resource templates, prompts, elicitation, logging and tasks."
       hints:
         readOnly: true
       tools:
@@ -139,6 +139,20 @@ capability:
         test_error_handling:
           description: "Always fails: its upstream answers 404."
           call: "loopback.get-missing"
+        # Logging (#73): runs a step, so a request that sets _meta logLevel gets log messages
+        # before the result, and one that sets none gets the plain result
+        test_logging_tool:
+          description: "Reads the static text in one step, logging what it does when asked to."
+          steps:
+            read-text:
+              type: "call"
+              call: "loopback.get-static-text"
+          mappings:
+            - target: "text"
+              value: "$.read-text.text"
+          outputParameters:
+            text:
+              type: "string"
         # Progress (#1213): a client that passes a progressToken gets one notification when the
         # steps start (0/2) and one per finished step (1/2, 2/2), on an SSE response
         test_tool_with_progress:
