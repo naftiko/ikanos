@@ -15,6 +15,7 @@ package io.ikanos.engine.exposes.mcp;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertTimeoutPreemptively;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import java.io.ByteArrayInputStream;
 import java.io.ByteArrayOutputStream;
@@ -24,6 +25,7 @@ import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
 import java.nio.charset.StandardCharsets;
+import java.time.Duration;
 import java.util.ArrayList;
 import java.util.Iterator;
 import java.util.List;
@@ -157,6 +159,86 @@ class McpProgressIntegrationTest {
     }
 
     @Test
+    void streamedCallShouldHoldItsSlotUntilTheToolEnds() throws Exception {
+        secondCallGate = new CountDownLatch(1);
+        startLimitedAdapter();
+        try (HttpClient client = HttpClient.newHttpClient()) {
+            HttpResponse<Stream<String>> response = client.send(request(
+                    callBody("ship-order", "\"progress-slot\""), BOTH),
+                    HttpResponse.BodyHandlers.ofLines());
+            Iterator<String> lines = response.body().iterator();
+            readUntilProgress(lines, 1);
+
+            // The response has started and the tool still runs: the one slot is taken
+            HttpResponse<String> refused = post(callBody("order-status", null), BOTH);
+            assertEquals(503, refused.statusCode(), refused.body());
+
+            secondCallGate.countDown();
+            while (lines.hasNext()) {
+                lines.next();
+            }
+        }
+        assertEquals(200, awaitAdmitted().statusCode(), "the slot is given back once the tool ends");
+    }
+
+    @Test
+    void streamedCallShouldGiveItsSlotBackWhenTheToolEndsAfterTheClientLeft() throws Exception {
+        secondCallGate = new CountDownLatch(1);
+        startLimitedAdapter();
+        try (HttpClient client = HttpClient.newHttpClient()) {
+            HttpResponse<java.io.InputStream> response = client.send(request(
+                    callBody("ship-order", "\"progress-gone\""), BOTH),
+                    HttpResponse.BodyHandlers.ofInputStream());
+            java.io.InputStream body = response.body();
+            readUntilProgress(new java.io.BufferedReader(new java.io.InputStreamReader(body,
+                    StandardCharsets.UTF_8)).lines().iterator(), 1);
+            // The client goes away while the second step waits on its upstream
+            body.close();
+        }
+
+        // The tool still runs, so it still holds the slot
+        HttpResponse<String> refused = post(callBody("order-status", null), BOTH);
+        assertEquals(503, refused.statusCode(), refused.body());
+
+        secondCallGate.countDown();
+        assertEquals(200, awaitAdmitted().statusCode(),
+                "the slot is given back once the tool ends, even with nobody reading");
+    }
+
+    /** A failure no tool error result catches, such as a broken engine invariant. */
+    private static final class BrokenEngine extends Error {
+        private static final long serialVersionUID = 1L;
+
+        BrokenEngine() {
+            super("the engine broke between two steps");
+        }
+    }
+
+    @Test
+    void callThatThrowsAfterItsFirstNotificationShouldEndTheStreamWithAnInternalError()
+            throws Exception {
+        adapter = adapter("address: \"127.0.0.1\"\n      port: " + findFreePort(),
+                builder -> builder.stepHandler("confirm-order", context -> {
+                    throw new BrokenEngine();
+                }));
+        adapter.start();
+
+        HttpResponse<String> response = assertTimeoutPreemptively(Duration.ofSeconds(20),
+                () -> post(callBody("ship-order", "\"progress-broken\""), BOTH));
+
+        assertEquals(200, response.statusCode(), response.body());
+        assertTrue(response.headers().firstValue("Content-Type").orElse("")
+                .startsWith("text/event-stream"), response.headers().toString());
+        List<JsonNode> events = events(response.body());
+        assertEquals(3, events.size(), response.body());
+        assertEquals(0, events.get(0).path("params").path("progress").asLong());
+        assertEquals(1, events.get(1).path("params").path("progress").asLong());
+        JsonNode error = events.get(2);
+        assertEquals(7, error.path("id").asInt(), "the error answers the request");
+        assertEquals(-32603, error.path("error").path("code").asInt(), error.toString());
+    }
+
+    @Test
     void integerTokenShouldBeEchoedAsAnInteger() throws Exception {
         HttpResponse<String> response = post(callBody("ship-order", "42"), BOTH);
 
@@ -262,6 +344,38 @@ class McpProgressIntegrationTest {
                 .build();
     }
 
+    private void startLimitedAdapter() throws Exception {
+        adapter = adapter("address: \"127.0.0.1\"\n      port: " + findFreePort()
+                + "\n      maxRequestsInProgress: 1");
+        adapter.start();
+    }
+
+    /** Reads SSE lines until the notification of {@code progress}. */
+    private static void readUntilProgress(Iterator<String> lines, long progress) {
+        while (lines.hasNext()) {
+            String line = lines.next();
+            if (line.startsWith("data:") && JSON.readTree(line.substring(5).trim())
+                    .path("params").path("progress").asLong(-1) == progress) {
+                return;
+            }
+        }
+        throw new AssertionError("no notification of progress " + progress);
+    }
+
+    /** Calls order-status until the adapter admits it again, for up to 10 seconds. */
+    private HttpResponse<String> awaitAdmitted() throws Exception {
+        long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(10);
+        HttpResponse<String> response;
+        do {
+            response = post(callBody("order-status", null), BOTH);
+            if (response.statusCode() != 503) {
+                return response;
+            }
+            Thread.sleep(50);
+        } while (System.nanoTime() < deadline);
+        return response;
+    }
+
     private void startAdapter() throws Exception {
         adapter = adapter("address: \"127.0.0.1\"\n      port: " + findFreePort());
         adapter.start();
@@ -289,6 +403,12 @@ class McpProgressIntegrationTest {
 
     /** An MCP server with a two-step tool and a single-call tool, on the given transport. */
     private McpServerAdapter adapter(String transportYaml) throws Exception {
+        return adapter(transportYaml, builder -> builder);
+    }
+
+    /** The same server, built with the step handlers {@code customize} registers. */
+    private McpServerAdapter adapter(String transportYaml,
+            java.util.function.UnaryOperator<Capability.Builder> customize) throws Exception {
         String yaml = """
                 ikanos: "%s"
                 capability:
@@ -331,7 +451,8 @@ class McpProgressIntegrationTest {
                               mapping: "$.status"
                 """.formatted(VersionHelper.getSchemaVersion(), upstreamPort, transportYaml);
         IkanosSpec spec = YAML.readValue(yaml, IkanosSpec.class);
-        return (McpServerAdapter) new Capability(spec).getServerAdapters().get(0);
+        return (McpServerAdapter) customize.apply(Capability.builder().spec(spec)).build()
+                .getServerAdapters().get(0);
     }
 
     private static int findFreePort() throws Exception {
