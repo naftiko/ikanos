@@ -299,22 +299,30 @@ class RestletMcpServerIntegrationTest {
     }
 
     /**
-     * A {@code subscriptions/listen} asking for resource updates gets an acknowledgment without
-     * {@code resourceSubscriptions}: Ikanos never sends {@code notifications/resources/updated},
-     * so it must not agree to send them.
+     * A {@code subscriptions/listen} asking for resource updates and list changes gets an
+     * acknowledgment without {@code resourceSubscriptions}, {@code toolsListChanged},
+     * {@code resourcesListChanged} or {@code promptsListChanged}: Ikanos never sends
+     * {@code notifications/resources/updated}, and its lists never change after start, so it
+     * must not agree to send them.
      */
     @Test
-    void subscriptionsListenShouldNotAcknowledgeResourceSubscriptions() throws Exception {
+    void subscriptionsListenShouldNotAcknowledgeWhatIkanosNeverSends() throws Exception {
         McpServerAdapter onRestlet = start(RESOURCES, true);
         try {
             ObjectNode notifications = JSON.createObjectNode();
             notifications.putArray("resourceSubscriptions")
                     .add("data://databases/pre-release/schema");
+            notifications.put("toolsListChanged", true);
+            notifications.put("resourcesListChanged", true);
+            notifications.put("promptsListChanged", true);
 
             JsonNode honoured = acknowledged(onRestlet, notifications).path("params")
                     .path("notifications");
 
-            assertFalse(honoured.has("resourceSubscriptions"), "honoured: " + honoured);
+            for (String field : new String[] {"resourceSubscriptions", "toolsListChanged",
+                "resourcesListChanged", "promptsListChanged"}) {
+                assertFalse(honoured.has(field), field + " honoured: " + honoured);
+            }
         } finally {
             onRestlet.stop();
         }
@@ -345,7 +353,7 @@ class RestletMcpServerIntegrationTest {
     void startShouldKeepTheFirstOfTwoResourcesWithTheSameUri() throws Exception {
         String yaml = Files.readString(Path.of(RESOURCES)).replace("    prompts:\n", """
                       schema-copy:
-                        display: Schema Copy
+                        title: Schema Copy
                         uri: data://databases/pre-release/schema
                         description: The same URI under another name
                         mimeType: text/plain
@@ -353,7 +361,7 @@ class RestletMcpServerIntegrationTest {
                         with:
                           datasource_id: test-db-id-123
                       profile-copy:
-                        display: Profile Copy
+                        title: Profile Copy
                         uri: data://users/{userId}/profile
                         description: The same template under another name
                         mimeType: text/plain
