@@ -17,9 +17,6 @@ server:
   - tools-call-mixed-content:tools-call-mixed-content
 
   # --- Prompts -------------------------------------------------------------------------------
-  # Prompt messages are text only: no embedded resource, no image. #1212
-  - prompts-get-embedded-resource:prompts-get-embedded-resource
-  - prompts-get-with-image:prompts-get-with-image
 
   # --- Stateless lifecycle (SEP-2575) ----------------------------------------------------------
 

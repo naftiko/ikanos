@@ -220,8 +220,9 @@ public class McpServerAdapter extends ServerAdapter {
         McpAppsMetadata.validate(serverSpec.getTools().values(),
                 serverSpec.getResources().values(), resourceHandler);
 
-        // Create the prompt handler (transport-agnostic)
-        this.promptHandler = new PromptHandler(serverSpec.getPrompts());
+        // Create the prompt handler (transport-agnostic); a message may embed a resource of this
+        // adapter, read as resources/read reads it (skill:// files included)
+        this.promptHandler = new PromptHandler(serverSpec.getPrompts(), this::readPromptResource);
 
         // Skills (SEP-2640): validated and snapshotted once, here, so a bad skill fails startup
         this.skillHandler = new SkillHandler(serverSpec.getSkills(), serverSpec.getTools().keySet(),
@@ -789,6 +790,23 @@ public class McpServerAdapter extends ServerAdapter {
 
     public PromptHandler getPromptHandler() {
         return promptHandler;
+    }
+
+    /**
+     * Read a resource a prompt message embeds: a {@code skill://} file from the skills snapshot
+     * when this adapter publishes skills, otherwise a declared resource, as
+     * {@code resources/read} does. A resource whose steps may ask for input is refused:
+     * {@code prompts/get} has no round trips to ask in (#1307).
+     */
+    List<ResourceHandler.ResourceContent> readPromptResource(String uri) throws Exception {
+        if (SkillHandler.isSkillUri(uri) && skillHandler != null && !skillHandler.isEmpty()) {
+            return List.of(skillHandler.read(uri));
+        }
+        if (resourceMayElicit(uri)) {
+            throw new IllegalStateException("Resource '" + uri
+                    + "' may ask for input, which a prompt that embeds it cannot do");
+        }
+        return resourceHandler.read(uri);
     }
 
     public SkillHandler getSkillHandler() {
