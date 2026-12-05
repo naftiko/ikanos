@@ -53,8 +53,6 @@ server:
   - server-stateless:sep-2575-missing-capability-http-400
   # The diagnostic tool test_streaming_elicitation needs a response stream. #1304
   - server-stateless:sep-2575-http-server-no-independent-requests-on-stream
-  # The diagnostic tool test_logging_tool needs MCP logging. #73
-  - server-stateless:sep-2575-server-no-log-without-loglevel
 
   # --- Input requests (SEP-2322) ---------------------------------------------------------------
   # An input request is keyed by the path of its elicit step (steps/user-name), and step names

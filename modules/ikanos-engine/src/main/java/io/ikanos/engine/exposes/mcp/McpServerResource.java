@@ -120,25 +120,25 @@ public class McpServerResource extends ServerResource {
             // resources (#998): taken from this request here, read once by the handlers.
             var claims = CallerClaims.of(getRequest());
             var request = getRequest();
-            // A tools/call with a progressToken, from a client that reads SSE: its progress
-            // goes out as notifications on the response stream, once there is any (#1213)
-            JsonNode token = acceptsEventStream(headers) ? McpProgress.tokenOf(root) : null;
             DispatchResult result;
-            if (token == null) {
-                result = CallerClaims.runAs(claims,
-                        () -> dispatcher.dispatchWithTracing(root, request));
-            } else {
-                // The call may outlive this method, streaming its progress: it holds the
-                // request's slot in maxRequestsInProgress until it ends, not until the response
+            // A request that asked for notifications, such as log messages (#73), from a client
+            // that reads SSE: they go out on the response stream, once there is any
+            if (acceptsEventStream(headers) && McpNotifications.requested(root)) {
+                // The request may outlive this method, streaming its notifications: it holds
+                // its slot in maxRequestsInProgress until it ends, not until the response
                 // starts (#920)
-                McpProgressStream stream = McpProgressStream.start(mapper, token,
-                        root.get("id"), () -> CallerClaims.runAs(claims,
-                                () -> dispatcher.dispatchWithTracing(root, request)),
+                McpResponseStream stream = McpResponseStream.start(mapper, root.get("id"),
+                        sink -> McpNotifications.sendingTo(mapper, root, sink,
+                                () -> CallerClaims.runAs(claims,
+                                        () -> dispatcher.dispatchWithTracing(root, request))),
                         RequestSlot.defer(request));
                 result = stream.awaitFirst();
                 if (result == null) {
                     return stream.representation();
                 }
+            } else {
+                result = CallerClaims.runAs(claims,
+                        () -> dispatcher.dispatchWithTracing(root, request));
             }
             if (result.isOnError()) {
                 setStatusCode(result.rpcError());

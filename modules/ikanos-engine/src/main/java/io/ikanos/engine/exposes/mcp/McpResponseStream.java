@@ -17,8 +17,8 @@ import java.io.IOException;
 import java.util.concurrent.BlockingQueue;
 import java.util.concurrent.LinkedBlockingQueue;
 import java.util.concurrent.atomic.AtomicBoolean;
-import java.util.function.Supplier;
-import io.ikanos.engine.execution.Progress;
+import java.util.function.Consumer;
+import java.util.function.Function;
 import io.ikanos.engine.exposes.mcp.model.DispatchResult;
 import org.restlet.data.ServerSentEvent;
 import org.restlet.representation.EventStreamRepresentation;
@@ -28,44 +28,42 @@ import tools.jackson.databind.ObjectMapper;
 import tools.jackson.databind.node.ObjectNode;
 
 /**
- * Runs a {@code tools/call} whose client passed a {@code progressToken}, and answers it on the
- * Streamable HTTP transport (#1213).
+ * Answers a request that asked for notifications ({@link McpNotifications}) on the Streamable
+ * HTTP transport: the notifications as SSE events while the request runs, then its response.
  *
- * <p>The call runs on a virtual thread of its own while the request thread waits for its first
- * notification or its end. A call that ends without progress, such as a single {@code call:} or
- * one refused before its steps run, is answered as any other, with a JSON body and its HTTP
- * status. A call that reports progress is answered with an SSE stream: each
- * {@code notifications/progress} as an event, as it happens, then the response as the last
- * event, as the 2026-07-28 transport allows on the request's own stream.</p>
+ * <p>The request runs on a virtual thread of its own while the request thread waits for its first
+ * notification or its end. A request that ends without a notification, such as one refused before
+ * any work, is answered as any other, with a JSON body and its HTTP status. Once a notification
+ * comes, the answer becomes an SSE stream: each notification as an event, as it happens, then the
+ * response as the last event, as the 2026-07-28 transport allows on the request's own stream. The
+ * stream knows nothing of what a notification says, so every kind goes through it.</p>
  */
-final class McpProgressStream implements Progress.Listener {
+final class McpResponseStream {
 
-    /** How the call ended: its result, or the exception it raised. */
+    /** How the request ended: its result, or the exception it raised. */
     private record Outcome(DispatchResult result, RuntimeException failure) {
     }
 
     private final ObjectMapper mapper;
-    private final JsonNode token;
     private final JsonNode requestId;
     private final BlockingQueue<Object> events = new LinkedBlockingQueue<>();
     private ObjectNode first;
 
-    private McpProgressStream(ObjectMapper mapper, JsonNode token, JsonNode requestId) {
+    private McpResponseStream(ObjectMapper mapper, JsonNode requestId) {
         this.mapper = mapper;
-        this.token = token;
         this.requestId = requestId;
     }
 
     /**
-     * Starts {@code call}, which dispatches the request, with its progress reported to the
-     * stream. The OpenTelemetry context of the request thread goes with it. {@code release} runs
-     * once the call has ended, however it ended, even when the client went away: it gives back the
-     * request's slot in the adapter's {@code maxRequestsInProgress}, which the call holds while it
-     * runs, streamed or not.
+     * Starts {@code call}, which dispatches the request and sends its notifications to the sink
+     * it is given. The OpenTelemetry context of the request thread goes with it. {@code release}
+     * runs once the call has ended, however it ended, even when the client went away: it gives
+     * back the request's slot in the adapter's {@code maxRequestsInProgress}, which the call
+     * holds while it runs, streamed or not.
      */
-    static McpProgressStream start(ObjectMapper mapper, JsonNode token, JsonNode requestId,
-            Supplier<DispatchResult> call, Runnable release) {
-        McpProgressStream stream = new McpProgressStream(mapper, token, requestId);
+    static McpResponseStream start(ObjectMapper mapper, JsonNode requestId,
+            Function<Consumer<ObjectNode>, DispatchResult> call, Runnable release) {
+        McpResponseStream stream = new McpResponseStream(mapper, requestId);
         // Given back before the outcome is queued, so the slot is free by the time the client
         // reads the answer; the finally covers a path that throws before that. Once only.
         AtomicBoolean released = new AtomicBoolean();
@@ -76,7 +74,7 @@ final class McpProgressStream implements Progress.Listener {
         };
         Runnable run = () -> {
             try {
-                DispatchResult result = Progress.reportingTo(stream, call);
+                DispatchResult result = call.apply(stream.events::add);
                 releaseOnce.run();
                 stream.events.add(new Outcome(result, null));
             } catch (RuntimeException e) {
@@ -91,7 +89,7 @@ final class McpProgressStream implements Progress.Listener {
             }
         };
         try {
-            Thread.ofVirtual().name("mcp-tools-call-progress")
+            Thread.ofVirtual().name("mcp-response-stream")
                     .start(io.opentelemetry.context.Context.current().wrap(run));
         } catch (RuntimeException | Error e) {
             releaseOnce.run();
@@ -100,17 +98,12 @@ final class McpProgressStream implements Progress.Listener {
         return stream;
     }
 
-    @Override
-    public void progress(long progress, long total, String message) {
-        events.add(McpProgress.notification(mapper, token, progress, total, message));
-    }
-
     /**
-     * Waits for the first notification or the end of the call.
+     * Waits for the first notification or the end of the request.
      *
-     * @return the result of a call that ended without progress, or {@code null} when it reported
-     *         progress: answer with {@link #representation()}
-     * @throws RuntimeException the exception the call raised, unchanged
+     * @return the result of a request that ended without a notification, or {@code null} when it
+     *         sent one: answer with {@link #representation()}
+     * @throws RuntimeException the exception the request raised, unchanged
      */
     DispatchResult awaitFirst() throws InterruptedException {
         Object event = events.take();
@@ -125,9 +118,8 @@ final class McpProgressStream implements Progress.Listener {
     }
 
     /**
-     * The SSE stream of a call that reported progress: the first notification, the ones that
-     * follow as they happen, then the response. A client that goes away stops the stream, not the
-     * call.
+     * The SSE stream of a request that sent notifications: the first one, those that follow as
+     * they happen, then the response. A client that goes away stops the stream, not the request.
      */
     Representation representation() {
         return new EventStreamRepresentation(sink -> {
@@ -153,7 +145,7 @@ final class McpProgressStream implements Progress.Listener {
             return events.take();
         } catch (InterruptedException e) {
             Thread.currentThread().interrupt();
-            throw new IOException("Interrupted while waiting for the tool call", e);
+            throw new IOException("Interrupted while waiting for the request", e);
         }
     }
 

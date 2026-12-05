@@ -54,7 +54,9 @@ import tools.jackson.databind.DeserializationFeature;
 import tools.jackson.databind.ObjectMapper;
 import tools.jackson.core.JacksonException;
 import io.ikanos.spec.util.IkanosMappers;
+import io.ikanos.engine.execution.ExecutionLog;
 import io.ikanos.engine.execution.InputRequiredException;
+import io.ikanos.engine.execution.InteractionPendingException;
 
 /**
  * Handles MCP tool calls by delegating to consumed HTTP operations.
@@ -270,6 +272,13 @@ public class ToolHandler {
         Span span = telemetry.startToolHandlerSpan(toolName);
         long startNanos = System.nanoTime();
         String status = "OK";
+        // A client that asked to see what the call does (#73): only a tool this adapter serves,
+        // so an unknown one keeps its plain protocol error
+        boolean logged = ExecutionLog.isActive() && toolSpecs.containsKey(toolName);
+        if (logged) {
+            ExecutionLog.log(ExecutionLog.Level.INFO, ExecutionLog.CALL_LOGGER,
+                    "Tool '" + toolName + "' started");
+        }
         try (Scope scope = span.makeCurrent();
                 OperationStepExecutor.UpstreamErrorBodies keep =
                         OperationStepExecutor.keepUpstreamErrorBodies()) {
@@ -291,10 +300,27 @@ public class ToolHandler {
                 status = "ERROR";
                 span.setStatus(io.opentelemetry.api.trace.StatusCode.ERROR, "tool returned error");
                 telemetry.getMetrics().recordRequestError("mcp", toolName, "handled_error");
+                if (logged) {
+                    ExecutionLog.log(ExecutionLog.Level.ERROR, ExecutionLog.CALL_LOGGER,
+                            "Tool '" + toolName + "' returned an error result after "
+                                    + ExecutionLog.millisSince(startNanos) + " ms");
+                }
+            } else if (logged) {
+                ExecutionLog.log(ExecutionLog.Level.INFO, ExecutionLog.CALL_LOGGER,
+                        "Tool '" + toolName + "' finished in "
+                                + ExecutionLog.millisSince(startNanos) + " ms");
             }
             return result;
         } catch (Exception e) {
             status = "ERROR";
+            // A question for the client is no failure: its step already said it waits for input
+            if (logged && !(e instanceof InputRequiredException)
+                    && !(e instanceof InteractionPendingException)) {
+                ExecutionLog.log(ExecutionLog.Level.ERROR, ExecutionLog.CALL_LOGGER,
+                        "Tool '" + toolName + "' failed after "
+                                + ExecutionLog.millisSince(startNanos) + " ms: "
+                                + ExecutionLog.failureOf(e));
+            }
             TelemetryBootstrap.recordError(span, e);
             telemetry.getMetrics().recordRequestError("mcp", toolName,
                     e.getClass().getSimpleName());
