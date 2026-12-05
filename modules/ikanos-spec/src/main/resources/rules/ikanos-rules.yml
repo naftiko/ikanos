@@ -60,6 +60,7 @@ functions:
   - body-markers
   - mcp-server-card
   - mcp-files
+  - output-mappings
 
 rules:
 
@@ -342,14 +343,19 @@ rules:
       `schema: name` in a mapped (call-mode) output must be bound by `mappings`:
       a path in the schema (property names joined by `.`, `[]` for an array's
       items) for every scalar, array and object without properties, each to a
-      JSONPath, which is the `mapping` that node carries once expanded. A path
-      the schema does not have, a binding the runtime never reads (object
-      items, below nested arrays, a `mapping` beside `schema:` on an output
-      object), a key beside `schema:` other than `mappings` and `mapping`, a
-      property name containing `.`, `[` or `]`, `mappings` without
-      `schema:`, and `schema:` or `mappings` in a mock output or an MCP
-      resource output are
-      errors too. The engine rejects the capability at startup otherwise.
+      JSONPath, which is the `mapping` that node carries once expanded. A
+      schema with nothing to bind (a scalar, an array of scalars, an object
+      without properties) takes `mapping` beside `schema:` alone, which
+      selects the value. A path the schema does not
+      have, a binding the runtime never reads (object items, below nested
+      arrays, a `mapping` beside `schema:` on an output object with
+      properties), a key beside `schema:` other than `mappings`, `mapping` and
+      `select`, `select` beside a schema that is an object with properties,
+      `select: first`, `last` or `single` beside an array schema whose
+      `mapping` ends with a filter or a wildcard, a property name containing
+      `.`, `[` or `]`, `mappings` without `schema:`, and `schema:` or
+      `mappings` in a mock output or an MCP resource output are errors too.
+      The engine rejects the capability at startup otherwise.
     severity: error
     recommended: true
     given: "$"
@@ -357,6 +363,49 @@ rules:
       function: definitions
       functionOptions:
         check: mappings
+
+  ikanos-output-mapping-placement:
+    message: "{{error}}"
+    description: >
+      An `{{input}}` placeholder in an output `mapping` reads the caller's
+      input as a value compared in a filter, written without quotes:
+      `$.invoices[?(@.number == {{invoice_number}})]`. A placeholder outside a
+      filter, where a property name goes (`@.{{x}}`, `@[{{x}}]`), inside a list
+      the author wrote (pass the whole list as one input instead), a `{{` that
+      opens no placeholder, and a placeholder in a consumed output, which has
+      no caller, are errors. So are `select` or a placeholder on an output
+      object with properties or on object items, which are read from the
+      response root or from each element, never through their mapping, and
+      `select: first`, `last` or `single` on an array output whose mapping
+      ends with a filter or a wildcard, whose matches are never lists. The
+      engine rejects the capability at startup otherwise. An output bound with
+      `schema:` is checked by `ikanos-definitions-mappings`; a mapping that is
+      not a valid JSONPath is reported by the engine and `ikanos validate`.
+    severity: error
+    recommended: true
+    given: "$"
+    then:
+      function: output-mappings
+      functionOptions:
+        check: placement
+
+  ikanos-output-mapping-inputs:
+    message: "{{error}}"
+    description: >
+      A placeholder in an output `mapping` should name an input the MCP tool,
+      MCP resource (a URI variable), REST operation or aggregate flow declares,
+      or a `with` key: otherwise it reads `null` unless one is passed. A `ref`
+      unit without inputs of its own takes its flow's, which are not checked
+      here. A `{{name}}` inside a quoted string or a regular expression is
+      literal text, never replaced: write the placeholder without quotes, the
+      engine inserts it as a quoted literal.
+    severity: warn
+    recommended: true
+    given: "$"
+    then:
+      function: output-mappings
+      functionOptions:
+        check: inputs
 
   ikanos-task-mode-requires-durability:
     message: "A flow in task mode needs a durability mode on the control port."

@@ -1,0 +1,117 @@
+ikanos: 1.0.0-beta11
+info:
+  title: Output mapping violations
+  description: Negative fixture for the output mapping placement and input rules
+  tags:
+  - test
+capability:
+  consumes:
+  - type: http
+    namespace: lago
+    description: Lago API
+    baseUri: https://api.example.com
+    resources:
+      invoices:
+        description: Invoices
+        path: /invoices
+        operations:
+          list-invoices:
+            method: GET
+            outputParameters:
+            - name: first-id
+              type: string
+              value: $.invoices[?(@.number == {{number}})].id
+  exposes:
+  - type: mcp
+    namespace: billing
+    address: localhost
+    port: 3000
+    tools:
+      outside-filter:
+        description: A placeholder outside a filter
+        call: lago.list-invoices
+        inputParameters:
+          key:
+            type: string
+            description: Key
+        outputParameters:
+        - type: string
+          mapping: $.values.{{key}}
+      property-name:
+        description: A placeholder where a property name goes
+        call: lago.list-invoices
+        inputParameters:
+          key:
+            type: string
+            description: Key
+        outputParameters:
+        - type: string
+          mapping: $.values[?(@[{{key}}] == 1)]
+      in-list:
+        description: A placeholder inside a list literal
+        call: lago.list-invoices
+        inputParameters:
+          status:
+            type: string
+            description: Status
+        outputParameters:
+        - type: array
+          mapping: "$.invoices[?(@.status in ['draft', {{status}}])]"
+          items:
+            type: object
+      stray-brace:
+        description: A brace that opens no placeholder
+        call: lago.list-invoices
+        outputParameters:
+        - type: object
+          mapping: "$.invoices[?(@.number == {{ 1 }})]"
+      object-with-properties:
+        description: Select on an output object with properties
+        call: lago.list-invoices
+        inputParameters:
+          number:
+            type: string
+            description: Invoice number
+        outputParameters:
+        - type: object
+          mapping: $.invoices[?(@.number == {{number}})]
+          select: single
+          properties:
+            id:
+              type: string
+              mapping: $.lago_id
+      array-single:
+        description: One element of a filter for an array output
+        call: lago.list-invoices
+        inputParameters:
+          number:
+            type: string
+            description: Invoice number
+        outputParameters:
+        - type: array
+          mapping: $.invoices[?(@.number == {{number}})]
+          select: single
+          items:
+            type: object
+      unknown-input:
+        description: A placeholder that names no input
+        call: lago.list-invoices
+        inputParameters:
+          number:
+            type: string
+            description: Invoice number
+        outputParameters:
+        - type: object
+          mapping: $.invoices[?(@.number == {{numbr}})]
+          select: single
+      quoted-placeholder:
+        description: A placeholder inside quotes
+        call: lago.list-invoices
+        inputParameters:
+          number:
+            type: string
+            description: Invoice number
+        outputParameters:
+        - type: object
+          mapping: "$.invoices[?(@.number == '{{number}}')]"
+          select: first

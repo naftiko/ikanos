@@ -1853,6 +1853,53 @@ public class IkanosPolychroRulesetTest {
                 + result.output());
     }
 
+    @ParameterizedTest
+    @ValueSource(strings = {
+        "outside-filter': placeholder {{key}} in mapping '$.values.{{key}}' is outside a filter",
+        "property-name': placeholder {{key}} in mapping '$.values[?(@[{{key}}] == 1)]' is where"
+            + " a property name goes",
+        "in-list': placeholder {{status}} in mapping '$.invoices[?(@.status in ['draft',"
+            + " {{status}}])]' is inside a list",
+        "stray-brace': mapping '$.invoices[?(@.number == {{ 1 }})]' has a '{{' that opens no"
+            + " input placeholder",
+        "object-with-properties': an output object with properties, or object items, is read"
+            + " from the response root",
+        "array-single': 'select: single' on an array output keeps one match",
+        "Consumed adapter 'lago', operation 'list-invoices': mapping"
+            + " '$.invoices[?(@.number == {{number}})].id' reads an input"
+    })
+    public void outputMappingPlacementRuleShouldFireOnAMisplacedPlaceholderOrSelect(
+            String message) {
+        LintResult result = lintFixture("rules/polychro-output-mappings-violations.yaml");
+        assertTrue(result.exitCode() != 0, result.output());
+        assertTrue(result.output().lines().anyMatch(line ->
+                line.contains("ikanos-output-mapping-placement") && line.contains(message)),
+            "Expected ikanos-output-mapping-placement with: " + message + "\n"
+                + result.output());
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {
+        "unknown-input': placeholder {{numbr}} in mapping"
+            + " '$.invoices[?(@.number == {{numbr}})]' names no declared input",
+        "quoted-placeholder': {{number}} in mapping '$.invoices[?(@.number == '{{number}}')]'"
+            + " is inside a quoted string or a regular expression"
+    })
+    public void outputMappingInputsRuleShouldWarnOnAPlaceholderThatReadsNoInput(String message) {
+        LintResult result = lintFixture("rules/polychro-output-mappings-violations.yaml");
+        assertTrue(result.output().lines().anyMatch(line ->
+                line.contains("  warn  ikanos-output-mapping-inputs  ")
+                    && line.contains(message)),
+            "Expected ikanos-output-mapping-inputs with: " + message + "\n" + result.output());
+    }
+
+    @Test
+    public void outputMappingRulesShouldNotFireOnWellPlacedPlaceholdersAndStaticValues() {
+        LintResult result = lintFixture("rules/polychro-output-mappings-compliant.yaml");
+        assertFalse(result.output().contains("ikanos-output-mapping-"),
+            "Expected no output mapping findings for a compliant document.\n" + result.output());
+    }
+
     @Test
     public void definitionsReferenceRuleShouldFireOnUnknownAndWrongKindRestReferences() {
         LintResult result = lintFixture("rules/polychro-definitions-rest-violations.yaml");
