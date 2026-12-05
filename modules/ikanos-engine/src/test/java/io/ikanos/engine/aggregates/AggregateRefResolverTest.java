@@ -23,7 +23,9 @@ import io.ikanos.spec.aggregates.AggregateFlowSpec;
 import io.ikanos.spec.aggregates.AggregateSpec;
 import io.ikanos.spec.CapabilitySpec;
 import io.ikanos.spec.IkanosSpec;
+import io.ikanos.spec.aggregates.InteractionSpec;
 import io.ikanos.spec.aggregates.SemanticsSpec;
+import io.ikanos.spec.exposes.mcp.McpServerResourceSpec;
 import io.ikanos.spec.exposes.mcp.McpServerSpec;
 import io.ikanos.spec.exposes.mcp.McpServerToolSpec;
 import io.ikanos.spec.exposes.mcp.McpToolHintsSpec;
@@ -601,6 +603,96 @@ public class AggregateRefResolverTest {
         return new IkanosSpec("1.0.0-alpha1", null, cap);
     }
 
+    // ── MCP resource ref (#1342) ──
+
+    private static Map<String, AggregateFlowSpec> readFlow(SemanticsSpec semantics) {
+        AggregateFlowSpec flow = new AggregateFlowSpec();
+        flow.setName("read");
+        flow.setDescription("Read the data");
+        flow.setSemantics(semantics);
+        Map<String, AggregateFlowSpec> map = new HashMap<>();
+        map.put("data.read", flow);
+        return map;
+    }
+
+    private static McpServerResourceSpec refResource() {
+        McpServerResourceSpec resource = new McpServerResourceSpec();
+        resource.setName("data");
+        resource.setUri("data://current");
+        resource.setRef("data.read");
+        return resource;
+    }
+
+    @Test
+    void resolveMcpResourceRefShouldInheritTheFlowDescription() {
+        McpServerResourceSpec resource = refResource();
+
+        resolver.resolveMcpResourceRef(resource, readFlow(null));
+
+        assertEquals("Read the data", resource.getDescription());
+    }
+
+    @Test
+    void resolveMcpResourceRefShouldKeepAnExplicitDescription() {
+        McpServerResourceSpec resource = refResource();
+        resource.setDescription("Current data");
+
+        resolver.resolveMcpResourceRef(resource, readFlow(null));
+
+        assertEquals("Current data", resource.getDescription());
+    }
+
+    @Test
+    void resolveMcpResourceRefShouldRejectLocation() {
+        McpServerResourceSpec resource = refResource();
+        resource.setLocation("file:///tmp/data");
+
+        IllegalArgumentException ex = assertThrows(IllegalArgumentException.class,
+                () -> resolver.resolveMcpResourceRef(resource, readFlow(null)));
+        assertTrue(ex.getMessage().contains("cannot also declare 'location:'"));
+    }
+
+    @Test
+    void resolveMcpResourceRefShouldRejectAFlowThatRunsAsATask() {
+        SemanticsSpec semantics = new SemanticsSpec();
+        semantics.setInteraction(new InteractionSpec("task", null));
+
+        IllegalArgumentException ex = assertThrows(IllegalArgumentException.class,
+                () -> resolver.resolveMcpResourceRef(refResource(), readFlow(semantics)));
+        assertTrue(ex.getMessage().contains("cannot run as a task"));
+    }
+
+    @Test
+    void usedByWithShouldFindAVariableReadByATopLevelWithValue() {
+        assertTrue(AggregateRefResolver.usedByWith("order_id",
+                Map.of("order-id", "{{ order_id }}")));
+    }
+
+    @Test
+    void usedByWithShouldIgnoreANestedWithValueThatIsPassedOnAsWritten() {
+        assertFalse(AggregateRefResolver.usedByWith("order_id",
+                Map.of("filter", Map.of("order-id", "{{ order_id }}"))));
+    }
+
+    @Test
+    void usedByWithShouldFindTheNamespaceAliasForm() {
+        assertTrue(AggregateRefResolver.usedByWith("order_id",
+                Map.of("order-id", "shop.order_id"), "shop"));
+    }
+
+    @Test
+    void resolveMcpResourceRefShouldRejectAFlowDeclaredUnsafe() {
+        SemanticsSpec semantics = new SemanticsSpec();
+        semantics.setSafe(false);
+
+        IllegalArgumentException ex = assertThrows(IllegalArgumentException.class,
+                () -> resolver.resolveMcpResourceRef(refResource(), readFlow(semantics)));
+        assertTrue(ex.getMessage().contains("semantics.safe: false"));
+    }
+
+    @Test
+    void usedByWithShouldIgnoreAVariableNoWithValueReads() {
+        assertFalse(AggregateRefResolver.usedByWith("order_id", Map.of("order-id", "42")));
+    }
+
 }
-
-

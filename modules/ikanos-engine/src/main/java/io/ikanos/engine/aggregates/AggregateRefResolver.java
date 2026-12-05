@@ -16,13 +16,17 @@ package io.ikanos.engine.aggregates;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
+import java.util.regex.Pattern;
 import java.util.logging.Level;
 import org.restlet.Context;
 import io.ikanos.spec.aggregates.AggregateFlowSpec;
 import io.ikanos.spec.aggregates.AggregateSpec;
 import io.ikanos.spec.CapabilitySpec;
 import io.ikanos.spec.IkanosSpec;
+import io.ikanos.spec.InputParameterSpec;
 import io.ikanos.spec.aggregates.SemanticsSpec;
+import io.ikanos.spec.exposes.mcp.McpServerResourceSpec;
 import io.ikanos.spec.exposes.mcp.McpServerSpec;
 import io.ikanos.spec.exposes.mcp.McpServerToolSpec;
 import io.ikanos.spec.exposes.mcp.McpToolHintsSpec;
@@ -32,8 +36,8 @@ import io.ikanos.spec.exposes.rest.RestServerSpec;
 import io.ikanos.spec.exposes.ServerSpec;
 
 /**
- * Validates aggregate flow references ({@code ref}) in adapter units (MCP tools, REST
- * operations) and derives MCP-specific metadata. Runs at capability load time, before server
+ * Validates aggregate flow references ({@code ref}) in adapter units (MCP tools and resources,
+ * REST operations) and derives MCP-specific metadata. Runs at capability load time, before server
  * startup.
  *
  * <p>
@@ -74,6 +78,11 @@ public class AggregateRefResolver {
                 for (McpServerToolSpec tool : mcpSpec.getTools().values()) {
                     if (tool.getRef() != null) {
                         resolveMcpToolRef(tool, flowMap);
+                    }
+                }
+                for (McpServerResourceSpec resource : mcpSpec.getResources().values()) {
+                    if (resource.getRef() != null) {
+                        resolveMcpResourceRef(resource, flowMap, mcpSpec.getNamespace());
                     }
                 }
             } else if (serverSpec instanceof RestServerSpec restSpec) {
@@ -136,6 +145,150 @@ public class AggregateRefResolver {
             McpToolHintsSpec derived = deriveHints(flow.getSemantics());
             tool.setHints(mergeHints(derived, tool.getHints()));
         }
+    }
+
+    /**
+     * Validate a ref on an MCP resource and inherit its description. The flow runs on every
+     * read with the URI template variables as its inputs ({@code ResourceHandler}), so each
+     * variable must name a scalar input of the flow, and each required input without a default
+     * must be a variable or be set by the resource's {@code with}. A flow that runs as a task is
+     * refused: a read cannot become one.
+     */
+    void resolveMcpResourceRef(McpServerResourceSpec resource,
+            Map<String, AggregateFlowSpec> flowMap) {
+        resolveMcpResourceRef(resource, flowMap, null);
+    }
+
+    /**
+     * As {@link #resolveMcpResourceRef(McpServerResourceSpec, Map)}, for a resource of the MCP
+     * adapter {@code namespace}, whose {@code with} may pass a variable on as
+     * {@code <namespace>.<variable>} too.
+     */
+    void resolveMcpResourceRef(McpServerResourceSpec resource,
+            Map<String, AggregateFlowSpec> flowMap, String namespace) {
+        AggregateFlowSpec flow = lookupFlow(resource.getRef(), flowMap);
+        String label = "MCP resource '" + resource.getName() + "'";
+        rejectExecutionFields("MCP resource", resource.getName(), resource.getRef(),
+                resource.getCall() != null, resource.getSteps(), null);
+        if (resource.getLocation() != null) {
+            throw new IllegalArgumentException(label + " uses 'ref: " + resource.getRef()
+                    + "', so it cannot also declare 'location:'. A static resource serves files:"
+                    + " remove 'location:' or 'ref:'.");
+        }
+        if (flow.getSemantics() != null && flow.getSemantics().getInteraction() != null
+                && flow.getSemantics().getInteraction().isTask()) {
+            throw new IllegalArgumentException(label + " uses 'ref: " + resource.getRef()
+                    + "', a flow that runs as a task (semantics.interaction.mode: task). A"
+                    + " resource read cannot run as a task: expose the flow as a tool instead.");
+        }
+        if (flow.getSemantics() != null && Boolean.FALSE.equals(flow.getSemantics().getSafe())) {
+            throw new IllegalArgumentException(label + " uses 'ref: " + resource.getRef()
+                    + "', a flow that declares semantics.safe: false. A resource read must not"
+                    + " change data, and it runs on every read: expose the flow as a tool"
+                    + " instead.");
+        }
+
+        Map<String, InputParameterSpec> inputs = flow.getInputParameters() != null
+                ? flow.getInputParameters() : Map.of();
+        Set<String> variables = resource.getTemplateVariables();
+        Map<String, Object> with = resource.getWith() != null ? resource.getWith() : Map.of();
+        for (String variable : variables) {
+            InputParameterSpec input = inputs.get(variable);
+            if (input == null) {
+                if (usedByWith(variable, with, namespace)) {
+                    // Passed through 'with', as {order_id} to the input order-id
+                    continue;
+                }
+                throw new IllegalArgumentException(label + " has the URI template variable '{"
+                        + variable + "}', but flow '" + resource.getRef() + "' has no input '"
+                        + variable + "' and the resource's 'with' does not use it. A variable is"
+                        + " passed as the flow input of the same name, or through 'with'"
+                        + " ({{" + variable + "}}): rename it, add the input to the flow, or"
+                        + " map it in 'with'.");
+            }
+            if (!isScalar(input)) {
+                throw new IllegalArgumentException(label + " passes the URI template variable"
+                        + " '{" + variable + "}' to input '" + variable + "' of flow '"
+                        + resource.getRef() + "', which is not a string, number, integer or"
+                        + " boolean. A URI segment can only carry a scalar.");
+            }
+        }
+        for (Map.Entry<String, Object> entry : with.entrySet()) {
+            InputParameterSpec input = inputs.get(entry.getKey());
+            if (input == null || isScalar(input) || !(entry.getValue() instanceof String)) {
+                continue;
+            }
+            for (String variable : variables) {
+                if (usedByWith(variable, entry.getValue(), namespace)) {
+                    throw new IllegalArgumentException(label + " passes the URI template"
+                            + " variable '{" + variable + "}' through 'with' to input '"
+                            + entry.getKey() + "' of flow '" + resource.getRef() + "', which is"
+                            + " not a string, number, integer or boolean. A URI segment can only"
+                            + " carry a scalar.");
+                }
+            }
+        }
+        for (InputParameterSpec input : inputs.values()) {
+            String name = input.getName();
+            if (input.isRequired() && input.getDefaultValue() == null
+                    && !variables.contains(name) && !with.containsKey(name)) {
+                String variable = name.replace('-', '_');
+                String hint = name.contains("-")
+                        ? " A URI variable cannot contain '-': name it {" + variable
+                                + "} and set 'with: { " + name + ": \"{{" + variable + "}}\" }'."
+                        : "";
+                throw new IllegalArgumentException(label + " uses 'ref: " + resource.getRef()
+                        + "', whose input '" + name + "' is required, but the resource URI has"
+                        + " no '{" + name + "}' variable and its 'with' does not set it."
+                        + hint);
+            }
+        }
+
+        if (resource.getDescription() == null || resource.getDescription().isEmpty()) {
+            resource.setDescription(flow.getDescription());
+        }
+    }
+
+    /** @return whether a top-level {@code with} value reads the variable ({@code {{name}}}) */
+    static boolean usedByWith(String variable, Object with) {
+        return usedByWith(variable, with, null);
+    }
+
+    /**
+     * @return whether a top-level {@code with} value reads the variable: as a template
+     *         ({@code {{name}}}), or as the alias {@code <namespace>.<name>}. Only top-level
+     *         strings count, since {@code OperationStepExecutor.mergeWithParameters} resolves
+     *         nothing else: a nested value is passed on as written.
+     */
+    static boolean usedByWith(String variable, Object with, String namespace) {
+        if (with instanceof Map<?, ?> map) {
+            return map.values().stream()
+                    .anyMatch(value -> readsVariable(variable, value, namespace));
+        }
+        return readsVariable(variable, with, namespace);
+    }
+
+    private static boolean readsVariable(String variable, Object value, String namespace) {
+        if (!(value instanceof String text)) {
+            return false;
+        }
+        if (namespace != null && text.equals(namespace + "." + variable)) {
+            return true;
+        }
+        return Pattern.compile("\\{\\{\\s*" + Pattern.quote(variable) + "\\s*\\}\\}")
+                .matcher(text).find();
+    }
+
+    /** @return whether a URI segment can carry the input: a scalar type, or no declared type */
+    private static boolean isScalar(InputParameterSpec input) {
+        if (input.isFile()) {
+            return false;
+        }
+        String type = input.getType();
+        return type == null || switch (type.toLowerCase()) {
+            case "string", "number", "integer", "boolean" -> true;
+            default -> false;
+        };
     }
 
     /**

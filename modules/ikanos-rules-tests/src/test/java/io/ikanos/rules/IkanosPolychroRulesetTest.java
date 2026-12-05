@@ -167,6 +167,17 @@ public class IkanosPolychroRulesetTest {
     }
 
     @Test
+    public void semanticsConsistencyRuleShouldWarnWhenAResourceReferencesAnUnsafeFlow()
+            throws IOException {
+        LintResult result =
+            lintFixtureAtSeverity("rules/polychro-semantics-inconsistent.yaml", "warn");
+
+        assertTrue(result.output().contains("resources.cache-cleared.ref"),
+            "Expected a warning on the resource that references weather.clear-cache.\n"
+                + result.output());
+    }
+
+    @Test
     public void semanticsConsistencyRuleShouldNotWarnWhenHintsAreConsistent()
             throws IOException {
         LintResult result = lint("src/test/resources/rules/polychro-semantics-consistent.yaml");
@@ -1042,7 +1053,7 @@ public class IkanosPolychroRulesetTest {
 
     @Test
     public void cacheTtlFromUpstreamRuleShouldWarnWhereItHasNoEffect() {
-        assertEquals(5, countFindings("rules/polychro-cache-hints-violations.yaml",
+        assertEquals(6, countFindings("rules/polychro-cache-hints-violations.yaml",
             "ikanos-cache-ttl-from-upstream-no-effect"));
     }
 
@@ -1213,9 +1224,9 @@ public class IkanosPolychroRulesetTest {
     @Test
     public void bodyOnlyIfClaimsCachePublicRuleShouldFireForAPublicResourceReachingAClaim() {
         LintResult result = lintFixture("rules/polychro-body-markers-violations.yaml");
-        assertEquals(2, findings(result, "ikanos-body-onlyif-claims-cache-public"),
-            "Expected the resource that calls registry.roster and the one that reaches it"
-                + " through a flow.\n" + result.output());
+        assertEquals(3, findings(result, "ikanos-body-onlyif-claims-cache-public"),
+            "Expected the resource that calls registry.roster and the two that reach it"
+                + " through a flow (a call step, and ref).\n" + result.output());
     }
 
     @Test
@@ -1310,7 +1321,7 @@ public class IkanosPolychroRulesetTest {
 
     @Test
     public void exposesCallNotFlowRuleShouldLetACallStepReachAFlow() {
-        // #828: only the unit's own call: is refused; an MCP resource has no ref.
+        // #828: only the unit's own call: is refused; a call step may name a flow.
         LintResult result = lintFixture("rules/polychro-tool-hints-flow-steps.yaml");
         assertEquals(0, findings(result, "ikanos-exposes-call-not-flow"), result.output());
     }

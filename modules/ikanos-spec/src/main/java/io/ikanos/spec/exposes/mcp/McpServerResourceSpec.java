@@ -14,8 +14,12 @@
 package io.ikanos.spec.exposes.mcp;
 
 import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.atomic.AtomicReference;
 
@@ -46,6 +50,7 @@ public class McpServerResourceSpec {
     private final AtomicReference<String> description = new AtomicReference<>();
     private final AtomicReference<String> mimeType = new AtomicReference<>();
     private final AtomicReference<ServerCallSpec> call = new AtomicReference<>();
+    private final AtomicReference<String> ref = new AtomicReference<>();
     private final AtomicReference<Map<String, Object>> with = new AtomicReference<>();
     private final AtomicReference<String> location = new AtomicReference<>();
     private final AtomicReference<McpResourceUiSpec> ui = new AtomicReference<>();
@@ -82,6 +87,15 @@ public class McpServerResourceSpec {
     @JsonInclude(JsonInclude.Include.NON_NULL)
     public ServerCallSpec getCall() { return call.get(); }
     public void setCall(ServerCallSpec call) { this.call.set(call); }
+
+    /**
+     * The aggregate flow this resource exposes ({@code namespace.flow-name}), or {@code null}.
+     * The flow runs on every read, with the URI template variables as its inputs; the resource
+     * then declares no {@code call}, {@code steps} or {@code location}.
+     */
+    @JsonInclude(JsonInclude.Include.NON_NULL)
+    public String getRef() { return ref.get(); }
+    public void setRef(String ref) { this.ref.set(ref); }
 
     @JsonInclude(JsonInclude.Include.NON_NULL)
     public Map<String, Object> getWith() { return with.get(); }
@@ -139,5 +153,25 @@ public class McpServerResourceSpec {
     public boolean isTemplate() {
         String value = uri.get();
         return value != null && value.contains("{") && value.contains("}");
+    }
+
+    /**
+     * A {@code {name}} variable of a resource URI. Names follow RFC 6570, so they have no
+     * {@code -}: a kebab-case flow input is reached through {@code with}.
+     */
+    public static final Pattern TEMPLATE_VARIABLE = Pattern.compile("\\{([a-zA-Z0-9_]+)\\}");
+
+    /** @return the names of the {@code {name}} variables of the URI, in order */
+    @JsonIgnore
+    public Set<String> getTemplateVariables() {
+        Set<String> names = new LinkedHashSet<>();
+        String value = uri.get();
+        if (value != null) {
+            Matcher matcher = TEMPLATE_VARIABLE.matcher(value);
+            while (matcher.find()) {
+                names.add(matcher.group(1));
+            }
+        }
+        return names;
     }
 }

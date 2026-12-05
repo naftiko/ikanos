@@ -9,8 +9,8 @@
  *   - "cycles":    flows call each other in a cycle;
  *   - "exposes":   an exposed MCP tool or resource, or REST operation, uses
  *                  `call:` to reach a flow. Exposed units use `ref:`. A `call`
- *                  step may name a flow: an MCP resource has no `ref:`, and
- *                  the "semantics" check covers a tool's hints (#828);
+ *                  step may name a flow too; the "semantics" check covers a
+ *                  tool's hints (#828);
  *   - "semantics": a flow declares `safe: true` or `idempotent: true` but calls
  *                  a target that is not. A flow's effective semantics is the
  *                  conjunction of its own declaration and those of every target

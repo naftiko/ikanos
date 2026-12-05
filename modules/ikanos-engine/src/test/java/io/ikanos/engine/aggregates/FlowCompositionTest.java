@@ -423,7 +423,7 @@ class FlowCompositionTest {
     @Test
     void exposedToolStepCallingAFlowShouldRunTheFlow() throws Exception {
         // #828: only the tool's own call: may not name a flow. A call step may, as on an MCP
-        // resource, which has no ref; the lint checks the tool's hints against the flow instead.
+        // resource; the lint checks the tool's hints against the flow instead.
         String exposes = MCP_EXPOSES.replace("ref: payments.checkout", """
                 steps:
                             pay:

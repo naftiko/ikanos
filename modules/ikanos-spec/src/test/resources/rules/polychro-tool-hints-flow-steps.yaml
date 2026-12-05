@@ -73,7 +73,7 @@ capability:
       receipt:
         title: Receipt
         uri: shop://receipt
-        description: A resource has no ref, so a call step is how it reaches a flow
+        description: A call step may reach a flow, as ref does
         steps:
           pay:
             type: call
