@@ -1,0 +1,61 @@
+ikanos: "1.0.0-beta11"
+
+# Output selection (#1104): the tool lists every ship of the Microcks mock of
+# list-ships and keeps the one whose name is the caller's input, with an input
+# placeholder in the filter and `select: single`. run.sh checks the match, the
+# error when nothing matches, and that an input cannot change the filter.
+capability:
+  binds:
+  - namespace: "registry-env"
+    description: "Maritime Registry API credentials and config."
+    location: "file:///app/shared/secrets.yaml"
+    keys:
+      REGISTRY_TOKEN: "registry-bearer-token"
+      REGISTRY_VERSION: "registry-api-version"
+  - namespace: "bearer-env"
+    description: "Static bearer token for the MCP surface."
+    location: "file:///app/shared/secrets.yaml"
+    keys:
+      MCP_BEARER_TOKEN: "mcp-server-token"
+  consumes:
+  - namespace: registry
+    type: http
+    description: "Maritime Registry API (Microcks mock)."
+    baseUri: "http://localhost:8080/rest/naftiko-shipyard-maritime-registry-api/1.0.0-alpha2"
+    authentication:
+      type: bearer
+      token: "{{REGISTRY_TOKEN}}"
+    inputParameters:
+      Registry-Version:
+        in: header
+        value: "{{REGISTRY_VERSION}}"
+    resources:
+      ships:
+        path: "/ships"
+        description: "Ships in the registry."
+        operations:
+          list-ships:
+            method: GET
+            description: "Lists every ship (the mock's fallback example has two)."
+  exposes:
+  - type: mcp
+    address: "0.0.0.0"
+    port: 3001
+    namespace: ship-tools
+    authentication:
+      type: bearer
+      token: "{{MCP_BEARER_TOKEN}}"
+    description: "Ship lookup tools"
+    tools:
+      find-ship:
+        description: "Find the ship with a name and return it"
+        inputParameters:
+          name:
+            type: string
+            required: true
+            description: "Vessel name of the ship"
+        call: registry.list-ships
+        outputParameters:
+        - type: object
+          mapping: "$[?(@.vessel_name == {{name}})]"
+          select: single
