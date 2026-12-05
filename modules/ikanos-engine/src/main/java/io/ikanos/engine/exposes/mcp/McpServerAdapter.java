@@ -18,6 +18,7 @@ import io.ikanos.engine.aggregates.AggregateFlow;
 import io.ikanos.engine.exposes.AccessControl;
 import io.ikanos.spec.exposes.AuthorizationSpec;
 import io.ikanos.engine.exposes.ServerAdapter;
+import io.ikanos.engine.exposes.ServerHost;
 import io.ikanos.engine.exposes.mcp.search.ToolSearchCatalog;
 import io.ikanos.engine.exposes.mcp.search.ToolSearchProviders;
 import io.ikanos.engine.exposes.mcp.ServerCardBuilder.Template;
@@ -48,6 +49,7 @@ import java.util.Set;
 import java.util.concurrent.Callable;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.BiFunction;
+import java.util.function.Predicate;
 import java.util.logging.Level;
 import java.util.logging.Logger;
 import java.time.Clock;
@@ -297,10 +299,18 @@ public class McpServerAdapter extends ServerAdapter {
             // The gateway is the authentication boundary: refuse other peers before anything else.
             chain = new TrustedPeerFilter(context, identityResolver, chain);
         }
+        Predicate<String> cardPath = path -> false;
         if (limitedCard != null) {
-            chain = new ServerCardRoute(context, serverSpec.getPath(), limitedCard,
+            ServerCardRoute route = new ServerCardRoute(context, serverSpec.getPath(), limitedCard,
                     cardRestricted, chain);
+            cardPath = route::isCardPath;
+            chain = route;
         }
+        // Outermost, in front of the server card and authentication, so a rebound request gets
+        // no card and no challenge (#1209).
+        HostOriginPolicy policy = HostOriginPolicy.of(serverSpec,
+                ServerHost.resolveHosts(this, getCapability().getBindings()));
+        chain = new DnsRebindingFilter(context, policy, serverSpec.getNamespace(), cardPath, chain);
 
         String address = serverSpec.getAddress() != null ? serverSpec.getAddress() : "localhost";
         initServer(address, serverSpec.getPort(), chain);

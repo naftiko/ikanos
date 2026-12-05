@@ -259,6 +259,9 @@ capability:
     - type: "mcp"
       address: "0.0.0.0"
       port: 8765
+      # The names clients reach this adapter by: any other Host is refused (DNS rebinding).
+      allowedHosts:
+        - "mcp.photos.example.org"
       namespace: "photos-mcp"
       description: "Photo library MCP server that returns large files as download targets."
       maxBinarySize: "25MiB"

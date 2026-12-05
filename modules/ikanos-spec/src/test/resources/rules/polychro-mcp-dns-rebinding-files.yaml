@@ -1,0 +1,28 @@
+---
+# Polychro fixture — ikanos-mcp-dns-rebinding-public-address MUST FIRE.
+#
+# The adapter listens on every interface, declares no allowedHosts, and serves download links
+# on GET (files), where a browser sends no Origin.
+ikanos: "1.0.0-beta11"
+
+info:
+  title: "MCP DNS rebinding — download links on a public address"
+  description: "Fixture for the MCP DNS rebinding rule (issue #1209)."
+
+capability:
+  exposes:
+    - type: "mcp"
+      address: "0.0.0.0"
+      port: 3001
+      files:
+        downloads:
+          inlineThreshold: "1MiB"
+      namespace: "rebinding-mcp"
+      description: "MCP server used by the DNS rebinding rule fixtures."
+      tools:
+        hello:
+          description: "Say hello to the caller."
+          outputParameters:
+            msg:
+              type: "string"
+              value: "hi"

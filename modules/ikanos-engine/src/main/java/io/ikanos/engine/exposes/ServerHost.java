@@ -284,7 +284,7 @@ public class ServerHost {
      *
      * @return the lower-cased host names, empty for any host
      */
-    static List<String> resolveHosts(ServerAdapter adapter, Map<String, Object> bindings) {
+    public static List<String> resolveHosts(ServerAdapter adapter, Map<String, Object> bindings) {
         List<String> hosts = adapter.getSpec().getHosts();
         if (hosts == null || hosts.isEmpty()) {
             return List.of();

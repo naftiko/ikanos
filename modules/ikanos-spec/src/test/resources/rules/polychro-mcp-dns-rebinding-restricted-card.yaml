@@ -1,0 +1,30 @@
+---
+# Polychro fixture — ikanos-mcp-dns-rebinding-public-address MUST FIRE.
+#
+# The adapter listens on every interface, declares no allowedHosts, and serves a server card
+# restricted to its callers (card.authenticated) on GET, where a browser sends no Origin.
+ikanos: "1.0.0-beta11"
+
+info:
+  title: "MCP DNS rebinding — restricted server card on a public address"
+  description: "Fixture for the MCP DNS rebinding rule (issue #1209)."
+
+capability:
+  exposes:
+    - type: "mcp"
+      address: "0.0.0.0"
+      port: 3001
+      authentication:
+        type: "bearer"
+        token: "{{MCP_TOKEN}}"
+      card:
+        authenticated: true
+      namespace: "rebinding-mcp"
+      description: "MCP server used by the DNS rebinding rule fixtures."
+      tools:
+        hello:
+          description: "Say hello to the caller."
+          outputParameters:
+            msg:
+              type: "string"
+              value: "hi"
