@@ -690,7 +690,7 @@ public class AwsSigV4IntegrationTest {
         client.start();
         try {
             RestletUpstreamTransport transport = new RestletUpstreamTransport(client,
-                    "http://localhost:" + upstreamPort + "/mcp", auth, Map.of(),
+                    "http://localhost:" + upstreamPort + "/mcp", auth, Map.of(), null,
                     java.time.Duration.ofSeconds(10));
             transport.start();
 
