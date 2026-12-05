@@ -1,6 +1,6 @@
 ikanos: 1.0.0-beta11
 info:
-  display: More misplaced nested steps
+  title: More misplaced nested steps
   description: >-
     Negative fixture for the flow-steps-structure rules: the cases each rule
     description promises beyond the first fixture, one flow per rule
@@ -19,7 +19,7 @@ capability:
           list-stations:
             method: GET
   aggregates:
-  - display: weather flows
+  - title: weather flows
     namespace: weather
     flows:
       placements:

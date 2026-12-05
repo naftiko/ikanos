@@ -1,6 +1,6 @@
 ikanos: 1.0.0-beta11
 info:
-  display: Misplaced nested steps
+  title: Misplaced nested steps
   description: Negative fixture for the flow-steps-structure rules, one violation of each
 capability:
   consumes:
@@ -17,7 +17,7 @@ capability:
           list-stations:
             method: GET
   aggregates:
-  - display: weather flows
+  - title: weather flows
     namespace: weather
     flows:
       get-forecast:
