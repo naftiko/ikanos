@@ -1874,44 +1874,49 @@
       "additionalProperties": false
     },
     "AuthorizationNeedsOAuth2": {
-      "$comment": "An adapter-level `authorization` with scopes or claims reads the claims of a validated OAuth 2.1 token, so the adapter must use `authentication: oauth2`; `access` alone reads none. The engine and the ruleset (`ikanos-authorization-oauth2`) check the same for nested `authorization`.",
-      "if": {
-        "properties": {
-          "authorization": {
-            "anyOf": [
-              {
-                "required": [
-                  "scopes"
-                ]
-              },
-              {
-                "required": [
-                  "claims"
-                ]
-              }
-            ]
-          }
-        },
-        "required": [
-          "authorization"
-        ]
-      },
-      "then": {
-        "properties": {
-          "authentication": {
-            "properties": {
-              "type": {
-                "const": "oauth2"
+      "$comment": "An adapter-level `authorization` with scopes or claims reads the claims of a validated OAuth 2.1 token, so the adapter must use `authentication: oauth2`; `access` alone reads none. The engine and the ruleset (`ikanos-authorization-oauth2`) check the same for nested `authorization`. Written with `dependentSchemas` rather than an `if` on the `authorization` properties, which Polychro's validator does not evaluate correctly inside an adapter's `allOf`.",
+      "dependentSchemas": {
+        "authorization": {
+          "anyOf": [
+            {
+              "properties": {
+                "authorization": {
+                  "not": {
+                    "anyOf": [
+                      {
+                        "required": [
+                          "scopes"
+                        ]
+                      },
+                      {
+                        "required": [
+                          "claims"
+                        ]
+                      }
+                    ]
+                  }
+                }
               }
             },
-            "required": [
-              "type"
-            ]
-          }
-        },
-        "required": [
-          "authentication"
-        ]
+            {
+              "properties": {
+                "authentication": {
+                  "properties": {
+                    "type": {
+                      "const": "oauth2"
+                    }
+                  },
+                  "required": [
+                    "type"
+                  ]
+                }
+              },
+              "required": [
+                "authentication"
+              ]
+            }
+          ]
+        }
       }
     },
     "FilesAllowedOrigins": {
