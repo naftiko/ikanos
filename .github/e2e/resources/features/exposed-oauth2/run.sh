@@ -87,6 +87,19 @@ run_mcp_request_test "oauth2-prompts-get-snake-case" "prompts/get" "ship_brief" 
   '.messages[0].role == "user"' \
   '.messages[0].content.text == "Brief me on the ship IMO-9321483: status, flag and next port call."'
 
+# ── MCP prompt with an embedded resource and an image (#1212) ─────────────────
+run_mcp_request_test "oauth2-prompts-get-resource-and-image" "prompts/get" "ship_record" \
+  "$OAUTH2_PORT" '{"name":"ship_record","arguments":{"imo":"IMO-9321483"}}' "$VALID_TOKEN" \
+  '.messages | length == 3' \
+  '.messages[0].content.type == "resource"' \
+  '.messages[0].content.resource.uri == "shipyard://ships/IMO-9321483"' \
+  '.messages[0].content.resource.mimeType == "application/json"' \
+  '.messages[0].content.resource.text | fromjson | .imo_number == "IMO-9321483"' \
+  '.messages[1].content.type == "image"' \
+  '.messages[1].content.mimeType == "image/png"' \
+  '.messages[1].content.data | startswith("iVBORw0KGgo")' \
+  '.messages[2].content.text == "Review the registry record and the flag above."'
+
 # ── Bearer surface (port 3002) — static token validation ─────────────────────
 run_auth_test "bearer-valid-token-200"   "list-ships" "$BEARER_PORT" "{}" "$STATIC_TOKEN"             200
 run_auth_test "bearer-invalid-token-401" "list-ships" "$BEARER_PORT" "{}" "this-is-not-a-valid-token"  401

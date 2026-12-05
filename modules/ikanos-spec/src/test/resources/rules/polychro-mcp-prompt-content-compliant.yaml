@@ -1,0 +1,79 @@
+# Polychro fixture — image and embedded-resource prompt messages (issue #1212) MUST NOT FAIL
+# linting: each embedded URI is served by the adapter (a static file, a dynamic resource, a
+# template match, a skill file) or carries a placeholder, and each image is valid base64.
+ikanos: "1.0.0-beta11"
+info:
+  title: "MCP prompt content — compliant"
+  description: "Fixture with MCP prompt messages carrying images and embedded resources."
+capability:
+  consumes:
+    - type: http
+      namespace: docs
+      description: "Documentation API."
+      baseUri: https://docs.example.test
+      resources:
+        page:
+          path: /pages/{{id}}
+          operations:
+            get-page:
+              method: GET
+  exposes:
+    - type: mcp
+      namespace: architecture
+      port: 3001
+      tools:
+        get-page:
+          description: Read a documentation page.
+          call: docs.get-page
+      resources:
+        guidelines:
+          title: "Guidelines"
+          description: "Architecture guidelines, served from files."
+          uri: "docs://guidelines"
+          location: "file:///./docs/guidelines"
+        page:
+          title: "Page"
+          description: "A documentation page, read from the API."
+          uri: "docs://pages/{id}"
+          mimeType: "text/markdown"
+          call: docs.get-page
+          with:
+            id: "{{id}}"
+      skills:
+        reviewing:
+          description: "Review an architecture against the guidelines."
+          tools: [get-page]
+      prompts:
+        review-architecture:
+          title: "Review an architecture"
+          description: "Review a diagram against the guidelines."
+          arguments:
+            diagram:
+              description: "The diagram, as base64 PNG data"
+            page:
+              description: "URI of a documentation page to embed"
+          template:
+            - role: user
+              content: "Review this architecture against our guidelines."
+            - role: user
+              resource: "docs://guidelines/architecture.md"
+            - role: user
+              resource: "docs://pages/naming"
+            - role: user
+              resource: "skill://reviewing/SKILL.md"
+            - role: user
+              resource: "{{page}}"
+            - role: user
+              resource: "docs://guidelines/{{page}}"
+            - role: user
+              resource: "docs://pages/{{page}}"
+            - role: user
+              resource: "skill://reviewing/{{page}}"
+            - role: user
+              image:
+                mimeType: image/png
+                data: "{{diagram}}"
+            - role: user
+              image:
+                mimeType: image/png
+                data: "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg=="

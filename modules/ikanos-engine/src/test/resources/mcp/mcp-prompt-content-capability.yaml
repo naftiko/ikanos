@@ -1,0 +1,114 @@
+ikanos: 1.0.0-beta11
+info:
+  title: MCP Prompt Content Capability
+  description: Prompts whose messages carry images and embedded resources (issue 1212)
+  tags:
+  - Test
+  - MCP
+  created: '2026-12-04'
+  modified: '2026-12-04'
+capability:
+  exposes:
+  - type: mcp
+    address: localhost
+    port: 9133
+    namespace: prompt-content
+    description: Test MCP server whose prompts embed images and resources.
+    tools:
+      list-pages:
+        description: List documentation pages.
+        call: docs.list-pages
+    resources:
+      guidelines:
+        title: Guidelines
+        description: Architecture guidelines and diagrams, served from files.
+        uri: docs://guidelines
+        location: file:///./src/test/resources/mcp/prompt-content
+      page:
+        title: Page
+        description: A documentation page, from an upstream that refuses connections.
+        uri: docs://pages/{id}
+        mimeType: text/markdown
+        call: docs.get-page
+        with:
+          id: '{{id}}'
+      confirm:
+        title: Confirmation
+        description: Asks the caller for a confirmation, which a prompt cannot do.
+        uri: docs://confirm
+        steps:
+          confirm:
+            type: elicit
+            message: Please confirm
+            fields:
+              ok:
+                type: boolean
+        mappings:
+        - target: confirmed
+          value: $.confirm.ok
+        outputParameters:
+          confirmed:
+            type: boolean
+    skills:
+      reviewing:
+        description: Review an architecture against the guidelines.
+        tools:
+        - list-pages
+    prompts:
+      review_diagram:
+        title: Review a diagram
+        description: A static image, then a question.
+        template:
+        - role: user
+          image:
+            mimeType: image/png
+            data: iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==
+        - role: user
+          content: Please analyze the image above.
+      review_uploaded_diagram:
+        title: Review an uploaded diagram
+        description: An image the caller passes as base64.
+        arguments:
+          diagram:
+            description: The diagram, as base64 PNG data
+        template:
+        - role: user
+          image:
+            mimeType: image/png
+            data: '{{diagram}}'
+      review_against_guidelines:
+        title: Review against the guidelines
+        description: Embeds a text file of a static resource.
+        template:
+        - role: user
+          resource: docs://guidelines/guidelines.md
+        - role: user
+          content: Review this architecture against the guidelines above.
+      embed_resource:
+        title: Embed a resource
+        description: Embeds the resource the caller names.
+        arguments:
+          resourceUri:
+            description: URI of the resource to embed
+        template:
+        - role: assistant
+          resource: '{{resourceUri}}'
+  consumes:
+  - type: http
+    namespace: docs
+    # Nothing listens on the discard port: every call fails without an answer
+    baseUri: http://127.0.0.1:9/v1
+    resources:
+      pages:
+        path: pages
+        operations:
+          list-pages:
+            method: GET
+      page:
+        path: pages/{{id}}
+        operations:
+          get-page:
+            method: GET
+            inputParameters:
+              id:
+                in: path

@@ -1,0 +1,65 @@
+# Polychro fixture — image and embedded-resource prompt messages (issue #1212) MUST FAIL
+# linting: three embedded URIs the adapter does not serve (no resource at the URI, a skill the
+# adapter does not publish, a literal prefix no resource starts with) and two images whose data
+# is not base64 (not base64 at all, and unpadded).
+ikanos: "1.0.0-beta11"
+info:
+  title: "MCP prompt content — violations"
+  description: "Fixture with MCP prompt messages embedding undeclared resources and bad images."
+capability:
+  consumes:
+    - type: http
+      namespace: docs
+      description: "Documentation API."
+      baseUri: https://docs.example.test
+      resources:
+        page:
+          path: /pages/{{id}}
+          operations:
+            get-page:
+              method: GET
+  exposes:
+    - type: mcp
+      namespace: architecture
+      port: 3001
+      tools:
+        get-page:
+          description: Read a documentation page.
+          call: docs.get-page
+      resources:
+        page:
+          title: "Page"
+          description: "A documentation page, read from the API."
+          uri: "docs://pages/{id}"
+          mimeType: "text/markdown"
+          call: docs.get-page
+          with:
+            id: "{{id}}"
+      skills:
+        reviewing:
+          description: "Review an architecture against the guidelines."
+          tools: [get-page]
+      prompts:
+        review-architecture:
+          title: "Review an architecture"
+          description: "Review a diagram against the guidelines."
+          arguments:
+            page:
+              description: "Page to embed"
+          template:
+            - role: user
+              resource: "docs://guidelines/architecture.md"
+            - role: user
+              resource: "skill://typo/SKILL.md"
+            - role: user
+              resource: "docs://pages/naming"
+            - role: user
+              image:
+                mimeType: image/png
+                data: "not base64!"
+            - role: user
+              resource: "elsewhere://{{page}}"
+            - role: user
+              image:
+                mimeType: image/png
+                data: "iVBORw0KGgo"

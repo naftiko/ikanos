@@ -23,9 +23,6 @@ server:
   - sep-2164-resource-not-found:sep-2164-data-uri
 
   # --- Prompts -------------------------------------------------------------------------------
-  # Prompt messages are text only: no embedded resource, no image. #1212
-  - prompts-get-embedded-resource:prompts-get-embedded-resource
-  - prompts-get-with-image:prompts-get-with-image
 
   # --- Completion ----------------------------------------------------------------------------
   # completion/complete is not implemented. #1210

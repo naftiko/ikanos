@@ -21,6 +21,7 @@ import java.util.List;
 import java.util.Map;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
+import io.ikanos.spec.exposes.mcp.McpPromptImageSpec;
 import io.ikanos.spec.exposes.mcp.McpServerPromptSpec;
 import io.ikanos.spec.exposes.mcp.McpPromptMessageSpec;
 
@@ -57,7 +58,7 @@ public class PromptHandlerTest {
     }
 
     @Test
-    public void renderInlineShouldSubstituteArguments() throws IOException {
+    public void renderInlineShouldSubstituteArguments() throws Exception {
         McpPromptMessageSpec msg = new McpPromptMessageSpec();
         msg.setRole("user");
         msg.setContent("Hello {{name}}, you have {{count}} tasks");
@@ -76,7 +77,7 @@ public class PromptHandlerTest {
     }
 
     @Test
-    public void renderInlineShouldLeaveUnknownPlaceholdersUnchanged() throws IOException {
+    public void renderInlineShouldLeaveUnknownPlaceholdersUnchanged() throws Exception {
         McpPromptMessageSpec msg = new McpPromptMessageSpec();
         msg.setRole("user");
         msg.setContent("Hello {{name}}, you have {{unknown}} items");
@@ -94,7 +95,7 @@ public class PromptHandlerTest {
 
     @Test
     public void renderInlineShouldNotReinterpolateInjectedValues(@TempDir Path tempDir)
-            throws IOException {
+            throws Exception {
         McpPromptMessageSpec msg = new McpPromptMessageSpec();
         msg.setRole("user");
         msg.setContent("You said: {{message}}");
@@ -113,7 +114,7 @@ public class PromptHandlerTest {
 
     @Test
     public void renderFileBasedShouldLoadAndSubstitute(@TempDir Path tempDir)
-            throws IOException {
+            throws Exception {
         Path promptFile = tempDir.resolve("prompt.txt");
         Files.writeString(promptFile, "Analyze {{topic}} for {{audience}}");
 
@@ -132,7 +133,7 @@ public class PromptHandlerTest {
 
     @Test
     public void renderFileBasedShouldLoadAFileWhoseLocationIsRelativeToTheWorkingDirectory()
-            throws IOException {
+            throws Exception {
         // Relative to the working directory, as for binds, skills and resources: the module root
         Path promptFile = Path.of("target", "prompt-handler-test", "relative-prompt.txt");
         Files.createDirectories(promptFile.getParent());
@@ -170,6 +171,138 @@ public class PromptHandlerTest {
 
         assertEquals("Name: John Doe, Age: 30", result);
     }
+
+    // ── Image and embedded-resource messages (#1212) ─────────────────────────────────────────────
+
+    private static final String PIXEL =
+            "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==";
+
+    private static McpServerPromptSpec prompt(String name, McpPromptMessageSpec... messages) {
+        McpServerPromptSpec spec = new McpServerPromptSpec();
+        spec.setName(name);
+        for (McpPromptMessageSpec message : messages) {
+            spec.getTemplate().add(message);
+        }
+        return spec;
+    }
+
+    private static McpPromptMessageSpec image(String data, String mimeType) {
+        McpPromptMessageSpec msg = new McpPromptMessageSpec();
+        msg.setRole("user");
+        msg.setImage(new McpPromptImageSpec(data, mimeType));
+        return msg;
+    }
+
+    private static McpPromptMessageSpec resource(String uri) {
+        McpPromptMessageSpec msg = new McpPromptMessageSpec();
+        msg.setRole("assistant");
+        msg.setResource(uri);
+        return msg;
+    }
+
+    @Test
+    public void renderShouldReturnImageMessageWithStaticData() throws Exception {
+        McpServerPromptSpec spec = prompt("diagram", image(PIXEL, "image/png"),
+                new McpPromptMessageSpec("user", "Please analyze the image above."));
+        PromptHandler handler = new PromptHandler(Map.of(spec.getName(), spec));
+
+        List<PromptHandler.RenderedMessage> result = handler.render("diagram", Map.of());
+
+        assertEquals(2, result.size());
+        assertTrue(result.get(0).isImage());
+        assertEquals(PIXEL, result.get(0).imageData);
+        assertEquals("image/png", result.get(0).imageMimeType);
+        assertNull(result.get(0).text);
+        assertEquals("Please analyze the image above.", result.get(1).text);
+    }
+
+    @Test
+    public void renderShouldSubstituteImageDataFromArgument() throws Exception {
+        McpServerPromptSpec spec = prompt("diagram", image("{{diagram}}", "image/png"));
+        PromptHandler handler = new PromptHandler(Map.of(spec.getName(), spec));
+
+        List<PromptHandler.RenderedMessage> result =
+                handler.render("diagram", Map.of("diagram", PIXEL));
+
+        assertEquals(PIXEL, result.get(0).imageData);
+    }
+
+    @Test
+    public void renderShouldStripWhitespaceFromImageData() throws Exception {
+        McpServerPromptSpec spec = prompt("diagram",
+                image(PIXEL.substring(0, 20) + "\n  " + PIXEL.substring(20), "image/png"));
+        PromptHandler handler = new PromptHandler(Map.of(spec.getName(), spec));
+
+        assertEquals(PIXEL, handler.render("diagram", Map.of()).get(0).imageData);
+    }
+
+    @Test
+    public void renderShouldRejectImageDataThatIsNotBase64() {
+        McpServerPromptSpec spec = prompt("diagram", image("{{diagram}}", "image/png"));
+        PromptHandler handler = new PromptHandler(Map.of(spec.getName(), spec));
+
+        IllegalArgumentException error = assertThrows(IllegalArgumentException.class,
+                () -> handler.render("diagram", Map.of("diagram", "not base64!")));
+        assertTrue(error.getMessage().contains("not valid base64"), error.getMessage());
+    }
+
+    @Test
+    public void renderShouldRejectImageWhosePlaceholderHasNoArgument() {
+        McpServerPromptSpec spec = prompt("diagram", image("{{diagram}}", "image/png"));
+        PromptHandler handler = new PromptHandler(Map.of(spec.getName(), spec));
+
+        assertThrows(IllegalArgumentException.class, () -> handler.render("diagram", Map.of()));
+    }
+
+    @Test
+    public void renderShouldEmbedResourceReadFromAdapter() throws Exception {
+        McpServerPromptSpec spec = prompt("guidelines", resource("{{uri}}"));
+        List<String> reads = new java.util.ArrayList<>();
+        PromptHandler handler = new PromptHandler(Map.of(spec.getName(), spec), uri -> {
+            reads.add(uri);
+            return List.of(ResourceHandler.ResourceContent.text(uri, "text/plain", "Be kind."));
+        });
+
+        List<PromptHandler.RenderedMessage> result =
+                handler.render("guidelines", Map.of("uri", "docs://guidelines"));
+
+        assertEquals(List.of("docs://guidelines"), reads);
+        assertEquals(1, result.size());
+        assertEquals("assistant", result.get(0).role);
+        assertTrue(result.get(0).isResource());
+        assertEquals("docs://guidelines", result.get(0).resource.uri);
+        assertEquals("Be kind.", result.get(0).resource.text);
+    }
+
+    @Test
+    public void renderShouldWrapFailedResourceReadWithItsUri() {
+        McpServerPromptSpec spec = prompt("guidelines", resource("docs://{{page}}"));
+        PromptHandler handler = new PromptHandler(Map.of(spec.getName(), spec), uri -> {
+            throw new IllegalArgumentException("Unknown resource URI: " + uri);
+        });
+
+        PromptHandler.EmbeddedResourceException error =
+                assertThrows(PromptHandler.EmbeddedResourceException.class,
+                        () -> handler.render("guidelines", Map.of("page", "missing")));
+        assertEquals("docs://missing", error.getUri());
+        assertInstanceOf(IllegalArgumentException.class, error.getCause());
+    }
+
+    @Test
+    public void renderShouldRejectUnpaddedImageData() {
+        McpServerPromptSpec spec = prompt("diagram", image("iVBORw0KGgo", "image/png"));
+        PromptHandler handler = new PromptHandler(Map.of(spec.getName(), spec));
+
+        assertThrows(IllegalArgumentException.class, () -> handler.render("diagram", Map.of()));
+    }
+
+    @Test
+    public void renderShouldRejectResourceWhenAdapterCannotReadResources() {
+        McpServerPromptSpec spec = prompt("guidelines", resource("docs://guidelines"));
+        PromptHandler handler = new PromptHandler(Map.of(spec.getName(), spec));
+
+        IllegalArgumentException error = assertThrows(IllegalArgumentException.class,
+                () -> handler.render("guidelines", Map.of()));
+        assertTrue(error.getMessage().contains("docs://guidelines"), error.getMessage());
+    }
 }
-
-

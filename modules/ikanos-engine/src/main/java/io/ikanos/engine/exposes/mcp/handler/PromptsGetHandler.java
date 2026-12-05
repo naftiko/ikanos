@@ -14,6 +14,7 @@
 package io.ikanos.engine.exposes.mcp.handler;
 
 import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
 import tools.jackson.databind.node.ArrayNode;
 import tools.jackson.databind.node.ObjectNode;
 import io.ikanos.engine.exposes.mcp.McpErrors;
@@ -26,6 +27,7 @@ import io.ikanos.engine.exposes.mcp.model.McpHeader;
 import io.ikanos.engine.exposes.mcp.processor.DispatchPostProcessor;
 import io.ikanos.engine.exposes.mcp.processor.DispatchPreProcessor;
 import io.ikanos.engine.exposes.mcp.model.McpResultType;
+import io.ikanos.spec.util.IkanosMappers;
 import org.restlet.Context;
 
 import java.util.List;
@@ -40,6 +42,8 @@ import static io.ikanos.engine.util.JsonRpcResponseBuilder.buildJsonRpcError;
  * The prompts/get handler.
  */
 public class PromptsGetHandler extends McpCallHandler {
+
+    private static final ObjectMapper JSON = IkanosMappers.json();
 
     public static final String METHOD_NAME = "prompts/get";
 
@@ -79,20 +83,58 @@ public class PromptsGetHandler extends McpCallHandler {
             for (PromptHandler.RenderedMessage msg : messages) {
                 ObjectNode msgNode = MAPPER.createObjectNode();
                 msgNode.put("role", msg.role);
-                ObjectNode contentNode = msgNode.putObject("content");
-                contentNode.put("type", "text");
-                contentNode.put("text", msg.text);
+                writeContent(msgNode.putObject("content"), msg);
                 messagesArray.add(msgNode);
             }
 
             result.put(McpResultType.FIELD, McpResultType.COMPLETE.wireValue());
             return new HandlerSuccessResult(result);
+        } catch (PromptHandler.EmbeddedResourceException e) {
+            return embeddedResourceFailure(idNode, e);
         } catch (IllegalArgumentException e) {
             Context.getCurrentLogger().log(Level.SEVERE, "Error handling prompts/get", e);
             return new HandlerFailureResult(INVALID_PARAMS, buildJsonRpcError(idNode, INVALID_PARAMS.getCode(), "Invalid params: " + e.getMessage()));
         } catch (Exception e) {
             return new HandlerFailureResult(INTERNAL_ERROR,
                     McpErrors.internalError(idNode, "Error handling prompts/get", e));
+        }
+    }
+
+    /**
+     * The error of a prompt whose embedded resource could not be read: the error
+     * {@code resources/read} answers for that URI (token, scope, caller claim, upstream), invalid
+     * params for a URI the adapter does not serve, otherwise an internal error.
+     */
+    static HandlerResult embeddedResourceFailure(JsonNode idNode,
+            PromptHandler.EmbeddedResourceException e) {
+        Throwable cause = e.getCause();
+        HandlerResult known = ResourceReads.failure(idNode, e.getUri(), cause);
+        if (known != null) {
+            return known;
+        }
+        if (cause instanceof IllegalArgumentException) {
+            return new HandlerFailureResult(INVALID_PARAMS, buildJsonRpcError(idNode,
+                    INVALID_PARAMS.getCode(), "Invalid params: " + cause.getMessage()));
+        }
+        return new HandlerFailureResult(INTERNAL_ERROR,
+                McpErrors.internalError(idNode, "Error handling prompts/get", cause));
+    }
+
+    /**
+     * Write the content block of a rendered message: text, image, or embedded resource (written
+     * as {@code resources/read} writes a content item).
+     */
+    static void writeContent(ObjectNode contentNode, PromptHandler.RenderedMessage msg) {
+        if (msg.isImage()) {
+            contentNode.put("type", "image");
+            contentNode.put("data", msg.imageData);
+            contentNode.put("mimeType", msg.imageMimeType);
+        } else if (msg.isResource()) {
+            contentNode.put("type", "resource");
+            contentNode.set("resource", ResourceReads.contentNode(JSON, msg.resource));
+        } else {
+            contentNode.put("type", "text");
+            contentNode.put("text", msg.text);
         }
     }
 

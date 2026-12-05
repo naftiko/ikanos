@@ -18,12 +18,14 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
+import java.util.Base64;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 import io.ikanos.engine.util.FileLocations;
+import io.ikanos.spec.exposes.mcp.McpPromptImageSpec;
 import io.ikanos.spec.exposes.mcp.McpPromptMessageSpec;
 import io.ikanos.spec.exposes.mcp.McpServerPromptSpec;
 
@@ -32,7 +34,9 @@ import io.ikanos.spec.exposes.mcp.McpServerPromptSpec;
  *
  * <p><b>Inline prompts</b> substitute {@code {{arg}}} placeholders in the declared message list.
  * Argument values are treated as literal text — nested {@code {{...}}} in values are NOT
- * re-interpolated (prevents prompt injection).</p>
+ * re-interpolated (prevents prompt injection). A message renders as text, as an image (base64
+ * data checked after substitution) or as an embedded resource, read through the adapter's
+ * {@link ResourceReader} as {@code resources/read} would read it.</p>
  *
  * <p><b>File-based prompts</b> load the file at the {@code location} URI, substitute arguments,
  * and return the content as a single {@code user} role message.</p>
@@ -44,7 +48,30 @@ public class PromptHandler {
 
     private final Map<String, McpServerPromptSpec> promptSpecs;
 
+    /** Reads the resources that prompt messages embed; {@code null} when none can be read. */
+    private final ResourceReader resourceReader;
+
+    /**
+     * Reads a resource of the same MCP adapter, for a prompt message that embeds it.
+     */
+    @FunctionalInterface
+    public interface ResourceReader {
+
+        /**
+         * Read the resource at {@code uri}.
+         *
+         * @throws IllegalArgumentException when the adapter serves no resource at {@code uri}
+         * @throws Exception                when the read fails
+         */
+        List<ResourceHandler.ResourceContent> read(String uri) throws Exception;
+    }
+
     public PromptHandler(Map<String, McpServerPromptSpec> prompts) {
+        this(prompts, null);
+    }
+
+    public PromptHandler(Map<String, McpServerPromptSpec> prompts, ResourceReader resourceReader) {
+        this.resourceReader = resourceReader;
         this.promptSpecs = new ConcurrentHashMap<>();
         if (prompts == null) {
             return;
@@ -57,15 +84,51 @@ public class PromptHandler {
     }
 
     /**
-     * A rendered prompt message returned by {@link #render(String, Map)}.
+     * A rendered prompt message returned by {@link #render(String, Map)}: text, an image, or an
+     * embedded resource. Exactly one of {@code text}, {@code imageData} and {@code resource} is
+     * set.
      */
     public static class RenderedMessage {
         public final String role;
+        /** The text of a text message, or {@code null}. */
         public final String text;
+        /** The base64 data of an image message, or {@code null}. */
+        public final String imageData;
+        /** The media type of an image message, or {@code null}. */
+        public final String imageMimeType;
+        /** The contents of an embedded-resource message, or {@code null}. */
+        public final ResourceHandler.ResourceContent resource;
 
         public RenderedMessage(String role, String text) {
+            this(role, text, null, null, null);
+        }
+
+        private RenderedMessage(String role, String text, String imageData, String imageMimeType,
+                ResourceHandler.ResourceContent resource) {
             this.role = role;
             this.text = text;
+            this.imageData = imageData;
+            this.imageMimeType = imageMimeType;
+            this.resource = resource;
+        }
+
+        /** An image message. */
+        public static RenderedMessage image(String role, String data, String mimeType) {
+            return new RenderedMessage(role, null, data, mimeType, null);
+        }
+
+        /** An embedded-resource message. */
+        public static RenderedMessage resource(String role,
+                ResourceHandler.ResourceContent resource) {
+            return new RenderedMessage(role, null, null, null, resource);
+        }
+
+        public boolean isImage() {
+            return imageData != null;
+        }
+
+        public boolean isResource() {
+            return resource != null;
         }
     }
 
@@ -75,11 +138,14 @@ public class PromptHandler {
      * @param name      the prompt name
      * @param arguments key-value argument map (values are always treated as strings)
      * @return ordered list of rendered messages
-     * @throws IllegalArgumentException when the prompt is unknown
-     * @throws IOException              when a file-based prompt cannot be read
+     * @throws IllegalArgumentException  when the prompt is unknown, or when a rendered image is
+     *                                   not valid base64
+     * @throws EmbeddedResourceException when an embedded resource cannot be read (an unknown
+     *                                   URI included), with the read's failure as its cause
+     * @throws IOException               when a file-based prompt cannot be read
      */
     public List<RenderedMessage> render(String name, Map<String, Object> arguments)
-            throws IOException {
+            throws Exception {
 
         McpServerPromptSpec spec = promptSpecs.get(name);
         if (spec == null) {
@@ -105,13 +171,91 @@ public class PromptHandler {
     // ── Inline rendering ─────────────────────────────────────────────────────────────────────────
 
     private List<RenderedMessage> renderInline(McpServerPromptSpec spec,
-            Map<String, String> args) {
+            Map<String, String> args) throws Exception {
         List<RenderedMessage> messages = new ArrayList<>();
         for (McpPromptMessageSpec msg : spec.getTemplate()) {
-            String rendered = substitute(msg.getContent(), args);
-            messages.add(new RenderedMessage(msg.getRole(), rendered));
+            if (msg.hasImage()) {
+                messages.add(renderImage(spec.getName(), msg.getRole(), msg.getImage(), args));
+            } else if (msg.hasResource()) {
+                messages.addAll(renderResource(spec.getName(), msg.getRole(),
+                        substitute(msg.getResource(), args)));
+            } else {
+                messages.add(new RenderedMessage(msg.getRole(), substitute(msg.getContent(), args)));
+            }
         }
         return messages;
+    }
+
+    /**
+     * Render an image message. The data is checked once substituted, since an argument may carry
+     * it: MCP requires base64, and a client must not receive anything else as image data.
+     */
+    static RenderedMessage renderImage(String promptName, String role, McpPromptImageSpec image,
+            Map<String, String> args) {
+        String data = substitute(image.getData(), args).replaceAll("\\s", "");
+        if (data.isEmpty() || !isBase64(data)) {
+            throw new IllegalArgumentException(
+                    "Image data of prompt '" + promptName + "' is not valid base64");
+        }
+        return RenderedMessage.image(role, data, image.getMimeType());
+    }
+
+    /**
+     * Render an embedded-resource message: one message per content item the read returns (a
+     * read returns one).
+     */
+    List<RenderedMessage> renderResource(String promptName, String role, String uri)
+            throws Exception {
+        if (resourceReader == null) {
+            throw new IllegalArgumentException("Prompt '" + promptName
+                    + "' embeds resource '" + uri + "', but this adapter serves no resources");
+        }
+        List<ResourceHandler.ResourceContent> contents;
+        try {
+            contents = resourceReader.read(uri);
+        } catch (Exception e) {
+            throw new EmbeddedResourceException(promptName, uri, e);
+        }
+        List<RenderedMessage> messages = new ArrayList<>();
+        for (ResourceHandler.ResourceContent content : contents) {
+            messages.add(RenderedMessage.resource(role, content));
+        }
+        return messages;
+    }
+
+    /**
+     * The read of a resource a prompt message embeds failed. It carries the URI that was read,
+     * so {@code prompts/get} reports the failure as {@code resources/read} reports a failed read
+     * of that URI.
+     */
+    public static class EmbeddedResourceException extends Exception {
+
+        private static final long serialVersionUID = 1L;
+
+        private final String uri;
+
+        public EmbeddedResourceException(String promptName, String uri, Throwable cause) {
+            super("Prompt '" + promptName + "' could not embed resource '" + uri + "'", cause);
+            this.uri = uri;
+        }
+
+        /** The URI of the embedded resource whose read failed. */
+        public String getUri() {
+            return uri;
+        }
+    }
+
+    static boolean isBase64(String data) {
+        // Padded base64 only: some clients decode strictly, and Polychro checks the same
+        if (data.length() % 4 != 0) {
+            return false;
+        }
+        try {
+            Base64.getDecoder().decode(data);
+            return true;
+        } catch (IllegalArgumentException e) {
+            return false;
+        }
     }
 
     // ── File-based rendering ─────────────────────────────────────────────────────────────────────
