@@ -336,8 +336,8 @@ function callsOf(unit, path) {
 
 /**
  * Every step of a step list, depth first, with its locator relative to the
- * list: each step, then the tracks of a `parallel` step and the steps of a
- * `sequence`.
+ * list: each step, then the tracks of a `parallel` step, the steps of a
+ * `sequence` and the `do` of a `forEach`.
  */
 function allSteps(collection) {
   const all = [];
@@ -349,6 +349,11 @@ function allSteps(collection) {
           for (const [locator, nested] of allSteps(step[inner])) {
             all.push([[key, inner, ...locator], nested]);
           }
+        }
+      }
+      if (step.do && typeof step.do === "object" && !Array.isArray(step.do)) {
+        for (const [locator, nested] of allSteps([step.do])) {
+          all.push([[key, "do", ...locator.slice(1)], nested]);
         }
       }
     }
