@@ -117,8 +117,24 @@ public class McpServerResource extends ServerResource {
             // populate MDC, and delegate to the shared protocol dispatcher.
             // The caller's validated claims, for {{auth.claims...}} templates of tools and
             // resources (#998): taken from this request here, read once by the handlers.
-            DispatchResult result = CallerClaims.runAs(CallerClaims.of(getRequest()),
-                    () -> dispatcher.dispatchWithTracing(root, getRequest()));
+            var claims = CallerClaims.of(getRequest());
+            var request = getRequest();
+            // A tools/call with a progressToken, from a client that reads SSE: its progress
+            // goes out as notifications on the response stream, once there is any (#1213)
+            JsonNode token = acceptsEventStream(headers) ? McpProgress.tokenOf(root) : null;
+            DispatchResult result;
+            if (token == null) {
+                result = CallerClaims.runAs(claims,
+                        () -> dispatcher.dispatchWithTracing(root, request));
+            } else {
+                McpProgressStream stream = McpProgressStream.start(mapper, token,
+                        root.get("id"), () -> CallerClaims.runAs(claims,
+                                () -> dispatcher.dispatchWithTracing(root, request)));
+                result = stream.awaitFirst();
+                if (result == null) {
+                    return stream.representation();
+                }
+            }
             if (result.isOnError()) {
                 setStatusCode(result.rpcError());
             }
@@ -161,6 +177,18 @@ public class McpServerResource extends ServerResource {
         if (httpStatus != -1) {
             setStatus(Status.valueOf(httpStatus));
         }
+    }
+
+    /** Whether the client's {@code Accept} header takes an SSE stream. */
+    private static boolean acceptsEventStream(Series<Header> headers) {
+        for (Header header : headers) {
+            if ("Accept".equalsIgnoreCase(header.getName()) && header.getValue() != null
+                    && header.getValue().toLowerCase(java.util.Locale.ROOT)
+                            .contains("text/event-stream")) {
+                return true;
+            }
+        }
+        return false;
     }
 
     private Optional<String> validateHeaders(Series<Header> headers, JsonNode requestBody) {
