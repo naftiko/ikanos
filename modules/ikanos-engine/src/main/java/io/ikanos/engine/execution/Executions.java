@@ -90,7 +90,8 @@ public final class Executions {
             if (scope == null) {
                 result = DIRECT.run(
                         new ExecutionRequest(nextId(), null,
-                                ExecutionInputs.current(tree, null), null),
+                                withoutUnaskedUrlAnswers(tree,
+                                        ExecutionInputs.current(tree, null), false), null),
                         interpreter, request -> ExecutionInputs.within(inputs, request.path(),
                                 () -> runNode(request.action(), run, nodeRunner)));
             } else {
@@ -99,8 +100,9 @@ public final class Executions {
                 // An answer under a requestKey goes to the step's first visit this execution's
                 // journal has no answer for. The journal is read only for such an answer.
                 result = scope.runNested(
-                        new ExecutionRequest(id, null, ExecutionInputs.current(tree,
-                                answered(() -> scope.runner().view(id))), null),
+                        new ExecutionRequest(id, null, withoutUnaskedUrlAnswers(tree,
+                                ExecutionInputs.current(tree,
+                                        answered(() -> scope.runner().view(id))), true), null),
                         interpreter, request -> {
                             // Shutting down: stop before this action, leaving it to the next
                             // process.
@@ -179,6 +181,38 @@ public final class Executions {
                 return view.update(path).isPresent();
             }
         };
+    }
+
+    /**
+     * {@code answers} without those to a URL mode step never asked in this call, which only
+     * responses a first call sent before any question can be (#1320): the step is asked, with
+     * its URL, since the caller's consent is to a page it was shown. In a journaled run, such
+     * answers are those of round 0, before any round asked; without a journal, those to a step
+     * whose question id the state does not carry ({@link Elicitation#idCarried}), unless an
+     * earlier round found it done.
+     */
+    static Map<NodePath, Object> withoutUnaskedUrlAnswers(ExecutionTree tree,
+            Map<NodePath, Object> answers, boolean journaled) {
+        Map<NodePath, Object> kept = answers;
+        for (StepNode node : tree.nodes()) {
+            if (answers.isEmpty() || node.kind() != StepNode.Kind.ELICIT
+                    || !(node.step() instanceof OperationStepElicitSpec elicit)
+                    || !elicit.isUrlMode()) {
+                continue;
+            }
+            boolean asked = journaled ? ExecutionInputs.latestRound() > 0
+                    : Elicitation.idCarried(node) || Elicitation.finishedOutput(node) != null;
+            if (asked) {
+                continue;
+            }
+            String path = node.path().value();
+            if (kept == answers) {
+                kept = new LinkedHashMap<>(answers);
+            }
+            kept.keySet().removeIf(key -> key.value().equals(path)
+                    || key.value().startsWith(path + "@"));
+        }
+        return kept;
     }
 
     /** The visit of {@code node} that {@code awaited} names: 1 for the node's own path. */
