@@ -140,6 +140,74 @@ public class StepGuardValidatorTest {
                 warnings.get(0));
     }
 
+    @Test
+    void findWarningsShouldReportAGuardedLastStepOfARestOperationWithoutMappings() {
+        IkanosSpec spec = IkanosMappers.lenientYaml().readValue("""
+                ikanos: "%s"
+                capability:
+                  exposes:
+                    - type: rest
+                      port: 0
+                      namespace: billing-api
+                      resources:
+                        reminders:
+                          path: /reminders
+                          operations:
+                            remind:
+                              method: POST
+                              inputParameters:
+                                - name: overdue
+                                  in: query
+                                  type: boolean
+                                  description: Whether the order is overdue
+                              steps:
+                                - name: update
+                                  type: call
+                                  what: shop.update-order
+                                - name: alert
+                                  type: call
+                                  what: notify.send
+                                  onlyIf: overdue
+                """.formatted(IKANOS), IkanosSpec.class);
+
+        List<String> warnings = StepGuardValidator.findWarnings(spec);
+
+        assertEquals(1, warnings.size(), warnings.toString());
+        assertTrue(warnings.get(0).contains(
+                "The last step 'alert' of REST operation 'POST /reminders' has an onlyIf and the"
+                        + " operation has no mappings"), warnings.get(0));
+    }
+
+    @Test
+    void findWarningsShouldAcceptAGuardedLastStepOfAnMcpResource() {
+        // A resource has no mappings: its answer is always the last step that ran
+        IkanosSpec spec = IkanosMappers.lenientYaml().readValue("""
+                ikanos: "%s"
+                capability:
+                  exposes:
+                    - type: mcp
+                      port: 0
+                      namespace: billing-mcp
+                      description: Billing tools
+                      resources:
+                        reminder:
+                          uri: "billing://reminders/{overdue}"
+                          description: The reminder of an order
+                          steps:
+                            - name: update
+                              type: call
+                              what: shop.update-order
+                            - name: alert
+                              type: call
+                              what: notify.send
+                              onlyIf: "overdue == 'yes'"
+                """.formatted(IKANOS), IkanosSpec.class);
+
+        List<String> warnings = StepGuardValidator.findWarnings(spec);
+
+        assertTrue(warnings.isEmpty(), warnings.toString());
+    }
+
 
     @Test
     void findErrorsShouldReportAGuardThatDoesNotParse() {
