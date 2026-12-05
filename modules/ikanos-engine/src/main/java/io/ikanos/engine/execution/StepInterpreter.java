@@ -13,8 +13,12 @@
  */
 package io.ikanos.engine.execution;
 
+import java.util.ArrayList;
+import java.util.Collections;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Optional;
+import java.util.Set;
 import io.ikanos.durable.ActionOutcome;
 import io.ikanos.durable.Command;
 import io.ikanos.durable.ExecutionView;
@@ -25,7 +29,10 @@ import io.ikanos.durable.Interpreter;
  * The Ikanos {@link Interpreter} for a sequence of steps.
  *
  * <p>It walks the tree in order: the first action without an outcome is scheduled; a failed
- * action fails the execution; a lookup is evaluated in place, since it only reads earlier
+ * action fails the execution; the first step that asks the caller ({@code elicit},
+ * {@code sample} or {@code roots}) without an answer awaits one, with every such step right
+ * after it that reads none of the steps awaiting ({@link Elicitation#reads}), so they are asked
+ * in one round; a lookup is evaluated in place, since it only reads earlier
  * outputs; when every node is done, the execution completes. The step outputs themselves stay in
  * the {@link StepRun}, which the {@link NodeRunner} updates as each step runs. On a journaled
  * execution, an action whose outcome an earlier run recorded is not run again: its output is
@@ -45,29 +52,46 @@ public final class StepInterpreter implements Interpreter {
 
     @Override
     public List<Command> next(ExecutionView view) {
+        // The questions of this round: the first step without an answer that asks the caller
+        // (elicit, sample or roots), and each such step right after it that reads none of the
+        // steps already asked, so a caller answers independent input requests in one round
+        // (SEP-2322). Any other step ends the round.
+        List<Command> asked = new ArrayList<>();
+        Set<String> askedSteps = new HashSet<>();
         for (StepNode node : tree.nodes()) {
             if (node.kind().awaitsCaller()) {
                 if (!run.isEvaluated(node.path())) {
+                    if (!asked.isEmpty() && !Collections.disjoint(
+                            Elicitation.reads(node.step()), askedSteps)) {
+                        break;
+                    }
+                    String stepName = node.step().getName();
                     // A URL mode step is asked again, under its next visit, each time its check
                     // says the interaction is not done: the latest answer decides.
                     // Under none, the visits before the latest answered one are no longer carried.
                     int dropped = Elicitation.droppedVisits(node);
                     int visit = answeredVisits(view, node, dropped);
                     if (visit == dropped) {
-                        return List.of(new Command.AwaitUpdate(node.path().visit(dropped + 1),
-                                node));
+                        asked.add(new Command.AwaitUpdate(node.path().visit(dropped + 1), node));
+                        askedSteps.add(stepName);
+                        continue;
                     }
                     run.setAnswer(node.path(), view.update(node.path().visit(visit)).get());
                     try {
                         nodeRunner.run(node, run);
                     } catch (InteractionPendingException e) {
-                        return List.of(new Command.AwaitUpdate(node.path().visit(visit + 1),
-                                node));
+                        asked.add(new Command.AwaitUpdate(node.path().visit(visit + 1), node));
+                        askedSteps.add(stepName);
+                        continue;
                     } catch (RuntimeException e) {
                         run.fail(e);
                         return List.of(new Command.Fail(failureOf(e)));
                     }
                     run.markEvaluated(node.path());
+                }
+            } else if (!asked.isEmpty()) {
+                if (node.kind() != StepNode.Kind.SKIP) {
+                    break;
                 }
             } else if (node.kind() == StepNode.Kind.LOOKUP) {
                 if (!run.isEvaluated(node.path())) {
@@ -97,7 +121,7 @@ public final class StepInterpreter implements Interpreter {
                 }
             }
         }
-        return List.of(new Command.Complete(null));
+        return asked.isEmpty() ? List.of(new Command.Complete(null)) : asked;
     }
 
     /**

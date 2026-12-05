@@ -32,6 +32,8 @@ import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.restlet.Application;
 import org.restlet.Component;
 import org.restlet.Request;
@@ -506,6 +508,38 @@ public class RestInputRequestIntegrationTest {
         String location = recovered.getLocationRef().getPath();
         assertNotEquals(firstLocation, location, "The first round's handle answers nothing now");
         Response done = send(adapter, Method.POST, location, answer(recovered, "accept"));
+        assertEquals(Status.SUCCESS_OK, done.getStatus());
+        assertTrue(body(done).path("confirmed").asBoolean(), String.valueOf(body(done)));
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"none", "memory"})
+    void independentQuestionsShouldBeAskedTogetherAndAnsweredInPart(String mode)
+            throws Exception {
+        // #1308: the two elicit steps of confirm-twice read nothing of each other, so the first
+        // 202 asks both; answering one asks again for the other only, then the operation ends.
+        RestServerAdapter adapter = rest(load("none".equals(mode) ? NONE : MEMORY));
+        Response asked = send(adapter, Method.POST, "/twice", null);
+        assertEquals(java.util.List.of("steps/first", "steps/second"),
+                body(asked).path("inputRequests").propertyNames().stream().toList());
+
+        Response rest = send(adapter, Method.POST, asked.getLocationRef().getPath(),
+                "{\"inputResponses\":{\"steps/first\":{\"action\":\"accept\","
+                        + "\"content\":{\"confirmed\":true}}}}");
+        assertEquals(Status.SUCCESS_ACCEPTED, rest.getStatus());
+        assertEquals(java.util.List.of("steps/second"),
+                body(rest).path("inputRequests").propertyNames().stream().toList());
+
+        // An answer without its field is asked again under the same key.
+        Response again = send(adapter, Method.POST, rest.getLocationRef().getPath(),
+                "{\"inputResponses\":{\"steps/second\":{\"action\":\"accept\","
+                        + "\"content\":{}}}}");
+        assertEquals(Status.SUCCESS_ACCEPTED, again.getStatus());
+        assertEquals(java.util.List.of("steps/second"),
+                body(again).path("inputRequests").propertyNames().stream().toList());
+
+        Response done = send(adapter, Method.POST, again.getLocationRef().getPath(),
+                answer(again, "accept"));
         assertEquals(Status.SUCCESS_OK, done.getStatus());
         assertTrue(body(done).path("confirmed").asBoolean(), String.valueOf(body(done)));
     }

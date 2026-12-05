@@ -418,6 +418,68 @@ public class McpTaskInputIntegrationTest {
     }
 
     @Test
+    void aTaskAnsweredInPartShouldWaitOnTheRestUnderItsOwnKey() throws Exception {
+        // #1308: two elicit steps that read nothing of each other are asked in one round; a
+        // tasks/update answering one leaves the task waiting on the other, still under its key.
+        String yaml = yaml().replace("""
+                        mappings:
+                        - target: confirmed
+                """, """
+                          pilot:
+                            type: elicit
+                            message: Who pilots the ship out?
+                            fields:
+                              name:
+                                type: string
+                        mappings:
+                        - target: pilot
+                          value: $.pilot.name
+                        - target: confirmed
+                """);
+        Capability capability = new Capability(yamlMapper.readValue(yaml, IkanosSpec.class));
+        try {
+            McpServerAdapter adapter = mcp(capability);
+            String taskId = create(adapter);
+
+            JsonNode waiting = awaitSettled(adapter, taskId);
+            assertEquals(List.of(KEY, "steps/pilot"),
+                    waiting.path("inputRequests").propertyNames().stream().toList(),
+                    waiting.toString());
+
+            update(adapter, taskId, KEY, ACCEPT);
+            JsonNode rest = awaitInputRequests(adapter, taskId, 1);
+            assertEquals(List.of("steps/pilot"),
+                    rest.path("inputRequests").propertyNames().stream().toList(),
+                    rest.toString());
+
+            update(adapter, taskId, "steps/pilot",
+                    "{\"action\":\"accept\",\"content\":{\"name\":\"Ada\"}}");
+            JsonNode done = awaitSettled(adapter, taskId);
+            assertEquals("completed", done.path("status").asString(), done.toString());
+            assertTrue(done.path("result").toString().contains("Ada"), done.toString());
+            assertEquals(1, bookings.get(), "The slot booked before the questions is booked once");
+        } finally {
+            capability.getDurability().close();
+        }
+    }
+
+    /** Polls until the task waits on exactly {@code count} input requests. */
+    private JsonNode awaitInputRequests(McpServerAdapter adapter, String taskId, int count)
+            throws Exception {
+        Instant deadline = Instant.now().plus(Duration.ofSeconds(10));
+        JsonNode task = null;
+        while (Instant.now().isBefore(deadline)) {
+            task = get(adapter, taskId);
+            if ("input_required".equals(task.path("status").asString())
+                    && task.path("inputRequests").size() == count) {
+                return task;
+            }
+            Thread.sleep(20);
+        }
+        throw new AssertionError("Task " + taskId + " did not wait on " + count + ": " + task);
+    }
+
+    @Test
     void responsesToKeysTheTaskDoesNotWaitOnShouldBeIgnored() throws Exception {
         Capability capability = load();
         try {
