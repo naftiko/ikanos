@@ -143,7 +143,7 @@ public class SkillHandler {
     /**
      * Read one published skill file.
      *
-     * @throws IllegalArgumentException when no served skill publishes this URI
+     * @throws ResourceNotFoundException when no served skill publishes this URI
      */
     public ResourceHandler.ResourceContent read(String uri) {
         for (SkillManifest manifest : manifests.values()) {
@@ -161,7 +161,7 @@ public class SkillHandler {
                     ? content.withMeta(manifest.meta())
                     : content;
         }
-        throw new IllegalArgumentException("Unknown skill resource: " + uri);
+        throw new ResourceNotFoundException(uri, "Unknown skill resource: " + uri);
     }
 
     /**
@@ -171,7 +171,7 @@ public class SkillHandler {
      * @return the published files directly in the directory and its subdirectories (as
      *         {@value #DIRECTORY} entries), in manifest order: {@code SKILL.md} first, then by
      *         path
-     * @throws IllegalArgumentException when the URI is not a directory of a served skill
+     * @throws ResourceNotFoundException when the URI is not a directory of a served skill
      */
     public List<DirectoryChild> readDirectory(String uri) {
         String directory = uri != null && uri.endsWith("/")
@@ -207,7 +207,7 @@ public class SkillHandler {
                 return List.copyOf(children.values());
             }
         }
-        throw new IllegalArgumentException("Unknown skill directory: " + uri);
+        throw new ResourceNotFoundException(uri, "Unknown skill directory: " + uri);
     }
 
     /**

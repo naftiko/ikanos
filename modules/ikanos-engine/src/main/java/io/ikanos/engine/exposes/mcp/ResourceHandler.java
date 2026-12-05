@@ -16,6 +16,7 @@ package io.ikanos.engine.exposes.mcp;
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
+import java.nio.file.NoSuchFileException;
 import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.Base64;
@@ -161,12 +162,14 @@ public class ResourceHandler {
      * @param uri the concrete resource URI requested by the agent
      * @return list of content items (typically one)
      * @throws IOException when reading a static file fails
-     * @throws IllegalArgumentException when no matching resource is found
+     * @throws ResourceNotFoundException when no resource serves this URI: none matches it, or
+     *         the file under a static resource is missing or outside its location
+     * @throws IllegalArgumentException when the URI is malformed for the matched resource
      */
     public List<ResourceContent> read(String uri) throws Exception {
         McpServerResourceSpec spec = find(uri);
         if (spec == null) {
-            throw new IllegalArgumentException("Unknown resource URI: " + uri);
+            throw new ResourceNotFoundException(uri, "Unknown resource URI: " + uri);
         }
         if (spec.isStatic()) {
             return withResourceMeta(spec, readStatic(spec, uri));
@@ -289,9 +292,16 @@ public class ResourceHandler {
 
         // Containment check after resolving symlinks
         Path resolvedBase = baseDir.toRealPath();
-        Path resolvedTarget = target.toRealPath();
+        Path resolvedTarget;
+        try {
+            resolvedTarget = target.toRealPath();
+        } catch (NoSuchFileException e) {
+            throw new ResourceNotFoundException(requestedUri,
+                    "Unknown resource URI: " + requestedUri);
+        }
         if (!resolvedTarget.startsWith(resolvedBase)) {
-            throw new IllegalArgumentException(
+            // Nothing is served outside the location: to the caller, there is no such resource
+            throw new ResourceNotFoundException(requestedUri,
                     "Path traversal detected for resource URI: " + requestedUri);
         }
 

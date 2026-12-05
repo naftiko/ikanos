@@ -1,0 +1,77 @@
+ikanos: "1.0.0-beta11"
+
+# Resource not found (#1309, SEP-2164): resources/read for a URI that no
+# resource serves answers -32602 with the requested URI in data.uri. The
+# static resource reads the image's /app/lib directory, which always exists,
+# so run.sh can ask for a missing file and for a path that escapes it. The
+# template resource reads a ship from the registry mock.
+capability:
+  binds:
+  - namespace: "registry-env"
+    description: "Maritime Registry API credentials and config."
+    location: "file:///app/shared/secrets.yaml"
+    keys:
+      REGISTRY_TOKEN: "registry-bearer-token"
+      REGISTRY_VERSION: "registry-api-version"
+  - namespace: "bearer-env"
+    description: "Static bearer token for the MCP surface."
+    location: "file:///app/shared/secrets.yaml"
+    keys:
+      MCP_BEARER_TOKEN: "mcp-server-token"
+  consumes:
+  - namespace: registry
+    type: http
+    description: "Maritime Registry API (Microcks mock)."
+    baseUri: "http://localhost:8080/rest/naftiko-shipyard-maritime-registry-api/1.0.0-alpha2"
+    authentication:
+      type: bearer
+      token: "{{REGISTRY_TOKEN}}"
+    inputParameters:
+      Registry-Version:
+        in: header
+        value: "{{REGISTRY_VERSION}}"
+    resources:
+      ship:
+        path: "/ships/{{imo_number}}"
+        description: "One ship of the registry."
+        operations:
+          get-ship:
+            method: GET
+            description: "Reads a ship."
+            inputParameters:
+              imo_number:
+                in: path
+  exposes:
+  - type: mcp
+    address: "0.0.0.0"
+    port: 3001
+    namespace: registry-resources
+    authentication:
+      type: bearer
+      token: "{{MCP_BEARER_TOKEN}}"
+    description: "Registry ships and library files, as resources"
+    tools:
+      get-ship:
+        description: "Read a ship of the registry"
+        inputParameters:
+          imo_number:
+            type: string
+            required: true
+            description: "IMO number of the ship"
+        call: registry.get-ship
+        with:
+          imo_number: "{{imo_number}}"
+    resources:
+      library:
+        title: "Library"
+        uri: "data://lib"
+        description: "Files of the engine's library directory"
+        location: "file:///app/lib"
+      ship:
+        title: "Ship"
+        uri: "data://ships/{imo_number}"
+        description: "A ship of the registry, by IMO number"
+        mimeType: application/json
+        call: registry.get-ship
+        with:
+          imo_number: "{{imo_number}}"
