@@ -20,7 +20,7 @@
 #   MCP_SERVER_TOKEN  static fallback bearer token
 #   IKANOS_LIB_DIR    optional: directory of module jars mounted in /app/lib
 #   IKANOS_JAVA_OPTIONS  (optional) JVM options of the container, such as
-#                        -Dikanos.mcp.client=restlet
+#                        -Xmx512m
 
 MCP_VERSION="${MCP_VERSION:-2026-07-28}"
 
