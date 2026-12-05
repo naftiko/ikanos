@@ -13,6 +13,7 @@
  */
 package io.ikanos.bootstrap;
 
+import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -52,6 +53,101 @@ class CapabilityRuntimeStdioTest {
                         value: Hello
             """;
 
+    /** A stdio MCP adapter beside a REST adapter, whose port is filled in. */
+    private static final String STDIO_BESIDE_REST = """
+            ikanos: "%s"
+            capability:
+              aggregates:
+              - title: Side
+                namespace: side
+                flows:
+                  ping:
+                    description: Answer pong
+                    outputParameters:
+                      status:
+                        type: string
+                        value: pong
+              exposes:
+              - type: mcp
+                transport: stdio
+                namespace: stdio-side
+                tools:
+                  ping:
+                    description: Answer pong
+                    ref: side.ping
+              - type: rest
+                address: localhost
+                port: %d
+                namespace: side-rest
+                resources:
+                  ping:
+                    path: /ping
+                    description: Ping resource
+                    operations:
+                      ping:
+                        method: GET
+                        ref: side.ping
+            """;
+
+    /**
+     * Beside an HTTP adapter, the end of stdin, which a process started without one reads at once,
+     * ends only the stdio transport: the runtime keeps running and the REST adapter keeps serving.
+     */
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void runUntilShutdownShouldKeepServingHttpWhenStdinClosesBesideARestAdapter(
+            boolean onRestlet) throws Exception {
+        int port;
+        try (java.net.ServerSocket socket = new java.net.ServerSocket(0)) {
+            port = socket.getLocalPort();
+        }
+        Capability capability = build(STDIO_BESIDE_REST.formatted(
+                VersionHelper.getSchemaVersion(), port), onRestlet);
+        McpServerAdapter adapter = capability.getServerAdapters().stream()
+                .filter(McpServerAdapter.class::isInstance).map(McpServerAdapter.class::cast)
+                .findFirst().orElseThrow();
+        // No input at all, as a process started without stdin reads
+        adapter.useStdioStreams(new ByteArrayInputStream(new byte[0]),
+                new ByteArrayOutputStream());
+        Thread runtime = Thread.ofVirtual().start(() -> {
+            try {
+                new CapabilityRuntime().runUntilShutdown(capability);
+            } catch (Exception e) {
+                // reported by the assertions below
+            }
+        });
+        try {
+            adapter.stdioEnded().get(20, java.util.concurrent.TimeUnit.SECONDS);
+
+            runtime.join(Duration.ofSeconds(2));
+
+            assertTrue(runtime.isAlive(), "the runtime stopped when stdin closed");
+            java.net.http.HttpResponse<String> response = null;
+            try (java.net.http.HttpClient client = java.net.http.HttpClient.newHttpClient()) {
+                // The REST adapter may start after the stdio one has read its end of input
+                long deadline = System.nanoTime() + Duration.ofSeconds(10).toNanos();
+                while (response == null) {
+                    try {
+                        response = client.send(java.net.http.HttpRequest.newBuilder(
+                                java.net.URI.create("http://localhost:" + port + "/ping"))
+                                .GET().build(), java.net.http.HttpResponse.BodyHandlers.ofString());
+                    } catch (java.net.ConnectException notYet) {
+                        if (System.nanoTime() > deadline) {
+                            throw notYet;
+                        }
+                        Thread.sleep(100);
+                    }
+                }
+            }
+            assertEquals(200, response.statusCode(), response.body());
+            assertTrue(response.body().contains("pong"), response.body());
+        } finally {
+            capability.stop();
+            runtime.interrupt();
+            runtime.join(Duration.ofSeconds(10));
+        }
+    }
+
     @ParameterizedTest
     @ValueSource(booleans = {false, true})
     void runUntilShutdownShouldEndWhenStdinClosesAfterAnsweringItsRequests(boolean onRestlet)
@@ -88,8 +184,11 @@ class CapabilityRuntimeStdioTest {
     }
 
     private static Capability build(boolean onRestlet) throws Exception {
-        IkanosSpec spec = IkanosMappers.lenientYaml().readValue(
-                CAPABILITY.formatted(VersionHelper.getSchemaVersion()), IkanosSpec.class);
+        return build(CAPABILITY.formatted(VersionHelper.getSchemaVersion()), onRestlet);
+    }
+
+    private static Capability build(String yaml, boolean onRestlet) throws Exception {
+        IkanosSpec spec = IkanosMappers.lenientYaml().readValue(yaml, IkanosSpec.class);
         String previous = System.getProperty(McpServerAdapter.SERVER_PROPERTY);
         try {
             if (onRestlet) {
