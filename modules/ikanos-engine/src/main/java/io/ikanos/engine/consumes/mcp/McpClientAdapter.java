@@ -78,7 +78,10 @@ import tools.jackson.core.JacksonException;
  *   <li><b>Discovery</b> — with {@code discovery: verify}, {@link #start()} lists upstream tools,
  *       fails on a missing tool, an undeclared upstream argument, or an unmet required argument,
  *       and caches each {@code outputSchema} for validation. Upstream schemas are untrusted: only
- *       references inside the schema itself resolve, never a remote {@code $ref}.</li>
+ *       references inside the schema itself resolve, never a remote {@code $ref}. It also reads
+ *       each tool's {@code x-mcp-header} annotations (SEP-2243, {@link McpParamHeaders}): a
+ *       {@code tools/call} mirrors the annotated arguments into {@code Mcp-Param-*} headers, and
+ *       a tool with an invalid annotation is excluded with a warning, never called.</li>
  * </ul>
  */
 public class McpClientAdapter extends ClientAdapter {
@@ -105,6 +108,18 @@ public class McpClientAdapter extends ClientAdapter {
     private final String endpoint;
     private final McpStreamableHttpTransport transport;
     private final Map<String, Schema> outputSchemas = new ConcurrentHashMap<>();
+    /**
+     * The {@code x-mcp-header} annotations of each declared tool, as last listed (SEP-2243), or
+     * the reason they are invalid: one entry per tool, so a reader never sees half an update.
+     */
+    private final Map<String, ParamHeaderState> paramHeaders = new ConcurrentHashMap<>();
+
+    /**
+     * A listed tool's annotations, or the reason they are invalid when {@code rejected} is set:
+     * such a tool is never called.
+     */
+    private record ParamHeaderState(McpParamHeaders headers, String rejected) {
+    }
 
     public McpClientAdapter(Capability capability, McpClientSpec spec) {
         this(capability, spec, newClient(spec));
@@ -228,6 +243,68 @@ public class McpClientAdapter extends ClientAdapter {
      */
     public String getEndpoint() {
         return endpoint;
+    }
+
+    /**
+     * The {@code Mcp-Param-*} annotations of a declared tool, as the last {@code tools/list}
+     * gave them: {@link McpParamHeaders#NONE} when the tool was never listed (with
+     * {@code discovery: off}, until the upstream refuses a call with {@code HeaderMismatch}).
+     *
+     * @throws McpClientException when the upstream's annotations of that tool are invalid: such
+     *         a tool is excluded, and nothing is sent
+     */
+    McpParamHeaders paramHeaders(String toolName) {
+        ParamHeaderState state = paramHeaders.get(toolName);
+        if (state == null) {
+            return McpParamHeaders.NONE;
+        }
+        if (state.rejected() != null) {
+            throw new McpClientException("Upstream MCP tool " + getNamespace() + "." + toolName
+                    + " is excluded: its inputSchema has an invalid " + McpParamHeaders.KEYWORD
+                    + " (" + state.rejected() + ")");
+        }
+        return state.headers();
+    }
+
+    /**
+     * Lists the upstream tools again and reads a declared tool's annotations anew, after the
+     * upstream refused a call with {@code HeaderMismatch}: its {@code inputSchema} may have
+     * changed since it was listed, or never been listed (SEP-2243 asks the client to list the
+     * tools and retry).
+     *
+     * @param sent the annotations the refused call was sent with: compared with the listed ones,
+     *        not with the stored ones, which a concurrent refused call may already have updated
+     * @return whether the listed annotations differ from {@code sent}, so a retry may succeed
+     */
+    boolean relearnParamHeaders(String toolName, McpParamHeaders sent) {
+        for (JsonNode upstream : listTools()) {
+            if (toolName.equals(upstream.path("name").asString())) {
+                McpParamHeaders listed = learnParamHeaders(toolName, upstream);
+                return listed != null && !sent.paths().equals(listed.paths());
+            }
+        }
+        return false;
+    }
+
+    /**
+     * Reads the {@code x-mcp-header} annotations of a listed tool. Invalid ones exclude the tool
+     * with a warning naming it and the reason, as SEP-2243 requires, so one malformed tool does
+     * not stop the others from being used.
+     *
+     * @return the tool's annotations, or {@code null} when the tool is excluded
+     */
+    McpParamHeaders learnParamHeaders(String toolName, JsonNode upstream) {
+        try {
+            McpParamHeaders headers = McpParamHeaders.of(upstream.get("inputSchema"));
+            paramHeaders.put(toolName, new ParamHeaderState(headers, null));
+            return headers;
+        } catch (IllegalArgumentException invalid) {
+            paramHeaders.put(toolName, new ParamHeaderState(null, invalid.getMessage()));
+            Context.getCurrentLogger().warning("MCP tool " + getNamespace() + "." + toolName
+                    + " is excluded: the upstream's inputSchema has an invalid "
+                    + McpParamHeaders.KEYWORD + " (" + invalid.getMessage() + ")");
+            return null;
+        }
     }
 
     /** @return the cached upstream output schema for a tool, or {@code null} */
@@ -515,6 +592,10 @@ public class McpClientAdapter extends ClientAdapter {
             JsonNode upstream = byName.get(tool.getName());
             if (upstream == null) {
                 problems.add("tool '" + tool.getName() + "' not found upstream");
+                continue;
+            }
+            if (learnParamHeaders(tool.getName(), upstream) == null) {
+                // Excluded with a warning, not a failure: the other tools stay usable
                 continue;
             }
             JsonNode inputProps = upstream.path("inputSchema").path("properties");

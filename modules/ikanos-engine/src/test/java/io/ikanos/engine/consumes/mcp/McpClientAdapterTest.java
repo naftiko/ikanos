@@ -739,6 +739,183 @@ class McpClientAdapterTest {
                 JSON.createObjectNode().put("total", "not-a-number")));
     }
 
+    // --- SEP-2243: x-mcp-header annotations -------------------------------------------------
+
+    /** get-invoice as an upstream lists it, with the given annotations on its two arguments. */
+    private static String annotatedTool(String invoiceAnnotation, String localeAnnotation) {
+        return """
+                {"name":"get-invoice","inputSchema":{"type":"object","properties":{
+                  "invoice-id":{"type":"string"%s},
+                  "locale":{"type":"string"%s}},
+                 "required":["invoice-id"]}}""".formatted(
+                invoiceAnnotation == null ? "" : ",\"x-mcp-header\":\"" + invoiceAnnotation + "\"",
+                localeAnnotation == null ? "" : ",\"x-mcp-header\":\"" + localeAnnotation + "\"");
+    }
+
+    private static Response completeResult(JsonNode request) {
+        return json(200, rpcResult(request, "{\"content\":[],\"structuredContent\":"
+                + "{\"amount\":{\"total\":3}},\"resultType\":\"complete\"}"));
+    }
+
+    private static Response headerMismatch(JsonNode request) {
+        return json(400, "{\"jsonrpc\":\"2.0\",\"id\":" + request.path("id")
+                + ",\"error\":{\"code\":-32020,\"message\":\"Header mismatch: missing"
+                + " Mcp-Param-Invoice\"}}");
+    }
+
+    @Test
+    void toolsCallShouldMirrorAnnotatedArgumentsIntoMcpParamHeaders() throws Exception {
+        StubClient client = new StubClient();
+        client.answer = McpClientAdapterTest::completeResult;
+        McpClientAdapter adapter = adapter(client, "");
+        adapter.verify(List.of(upstreamTool(annotatedTool("Invoice", "Locale"))));
+
+        adapter.prepare("get-invoice", Map.of("invoice-id", "INV 1", "token", "s3cret")).invoke();
+
+        Request request = client.requests.get(0);
+        assertEquals("INV 1", request.getHeaders().getFirstValue("Mcp-Param-Invoice", true));
+        assertNull(request.getHeaders().getFirstValue("Mcp-Param-Locale", true),
+                "An absent argument sends no header");
+    }
+
+    @Test
+    void toolsCallShouldBase64AnAnnotatedValueThatIsNotHeaderSafe() throws Exception {
+        StubClient client = new StubClient();
+        client.answer = McpClientAdapterTest::completeResult;
+        McpClientAdapter adapter = adapter(client, "");
+        adapter.verify(List.of(upstreamTool(annotatedTool("Invoice", null))));
+
+        adapter.prepare("get-invoice", Map.of("invoice-id", "line1\nline2", "token", "s3cret"))
+                .invoke();
+
+        assertEquals("=?base64?bGluZTEKbGluZTI=?=",
+                client.requests.get(0).getHeaders().getFirstValue("Mcp-Param-Invoice", true));
+    }
+
+    @Test
+    void toolsCallShouldSendNoMcpParamHeaderForAToolWithoutAnnotations() throws Exception {
+        StubClient client = new StubClient();
+        client.answer = McpClientAdapterTest::completeResult;
+        McpClientAdapter adapter = adapter(client, "");
+        adapter.verify(List.of(upstreamTool(annotatedTool(null, null))));
+
+        adapter.prepare("get-invoice", Map.of("invoice-id", "INV-1", "token", "s3cret")).invoke();
+
+        assertTrue(client.requests.get(0).getHeaders().stream()
+                .noneMatch(header -> header.getName().startsWith("Mcp-Param-")));
+    }
+
+    @Test
+    void verifyShouldExcludeAToolWithAnInvalidAnnotationWithoutFailingDiscovery()
+            throws Exception {
+        StubClient client = new StubClient();
+        McpClientAdapter adapter = adapter(client, "");
+
+        adapter.verify(List.of(upstreamTool(annotatedTool("Region", "region"))));
+
+        McpClientException error = assertThrows(McpClientException.class, () -> adapter
+                .prepare("get-invoice", Map.of("invoice-id", "1", "token", "s3cret")).invoke());
+        assertTrue(error.getMessage().contains("is excluded"), error.getMessage());
+        assertTrue(error.getMessage().contains("repeats another annotation"), error.getMessage());
+        assertEquals(0, client.requests.size(), "An excluded tool is never called");
+    }
+
+    @Test
+    void verifyShouldStillReportOtherMismatchesOfAValidTool() throws Exception {
+        McpClientAdapter adapter = adapter(new StubClient(), "");
+
+        IllegalStateException error = assertThrows(IllegalStateException.class,
+                () -> adapter.verify(List.of(upstreamTool("""
+                        {"name":"get-invoice","inputSchema":{"type":"object","properties":{
+                          "invoice-id":{"type":"string","x-mcp-header":"Invoice"},
+                          "tenant":{"type":"string"}},"required":["tenant"]}}"""))));
+
+        assertTrue(error.getMessage().contains("argument 'locale' unknown upstream"),
+                error.getMessage());
+    }
+
+    @Test
+    void headerMismatchShouldListToolsAgainAndRetryWithTheNewHeaders() throws Exception {
+        StubClient client = new StubClient();
+        client.answer = req -> {
+            if ("tools/list".equals(req.path("method").asString())) {
+                return json(200, rpcResult(req,
+                        "{\"tools\":[" + annotatedTool("Invoice", null) + "]}"));
+            }
+            Request sent = client.requests.get(client.requests.size() - 1);
+            return sent.getHeaders().getFirstValue("Mcp-Param-Invoice", true) == null
+                    ? headerMismatch(req) : completeResult(req);
+        };
+
+        adapter(client, "").prepare("get-invoice",
+                Map.of("invoice-id", "INV-1", "token", "s3cret")).invoke();
+
+        assertEquals(3, client.requests.size(), "refused call, tools/list, retried call");
+        assertEquals("tools/list", JSON.readTree(client.bodies.get(1)).path("method").asString());
+        assertEquals("INV-1",
+                client.requests.get(2).getHeaders().getFirstValue("Mcp-Param-Invoice", true));
+    }
+
+    @Test
+    void relearnParamHeadersShouldCompareWithTheHeadersTheRefusedCallUsed() throws Exception {
+        StubClient client = new StubClient();
+        client.answer = req -> json(200, rpcResult(req,
+                "{\"tools\":[" + annotatedTool("Invoice", null) + "]}"));
+        McpClientAdapter adapter = adapter(client, "");
+        // A concurrent refused call already relisted the tool and stored its new annotations
+        adapter.verify(List.of(upstreamTool(annotatedTool("Invoice", null))));
+
+        assertTrue(adapter.relearnParamHeaders("get-invoice", McpParamHeaders.NONE),
+                "This call went without the header: a retry with it may succeed");
+        assertFalse(adapter.relearnParamHeaders("get-invoice",
+                adapter.paramHeaders("get-invoice")), "Sent with the listed headers already");
+    }
+
+    @Test
+    void headerMismatchShouldNotBeRetriedWhenTheAnnotationsDidNotChange() throws Exception {
+        StubClient client = new StubClient();
+        client.answer = req -> "tools/list".equals(req.path("method").asString())
+                ? json(200, rpcResult(req, "{\"tools\":[" + annotatedTool(null, null) + "]}"))
+                : headerMismatch(req);
+
+        McpClientException error = assertThrows(McpClientException.class, () -> adapter(client,
+                "").prepare("get-invoice", Map.of("invoice-id", "1", "token", "s3cret")).invoke());
+
+        assertTrue(error.getMessage().contains("refused the request headers"), error.getMessage());
+        assertEquals(2, client.requests.size(), "refused call and tools/list, no retry");
+    }
+
+    @Test
+    void headerMismatchShouldExcludeAToolWhoseRelistedAnnotationIsInvalid() throws Exception {
+        StubClient client = new StubClient();
+        client.answer = req -> "tools/list".equals(req.path("method").asString())
+                ? json(200, rpcResult(req, "{\"tools\":[" + annotatedTool("Bad Name", null)
+                        + "]}"))
+                : headerMismatch(req);
+        McpClientAdapter adapter = adapter(client, "");
+
+        assertThrows(McpClientException.class, () -> adapter
+                .prepare("get-invoice", Map.of("invoice-id", "1", "token", "s3cret")).invoke());
+        McpClientException error = assertThrows(McpClientException.class, () -> adapter
+                .prepare("get-invoice", Map.of("invoice-id", "1", "token", "s3cret")).invoke());
+
+        assertTrue(error.getMessage().contains("is excluded"), error.getMessage());
+        assertEquals(2, client.requests.size(), "The excluded tool is not called again");
+    }
+
+    @Test
+    void mcpNameShouldBeBase64WhenTheNameIsNotHeaderSafe() throws Exception {
+        StubClient client = new StubClient();
+        client.answer = req -> json(200, rpcResult(req, "{}"));
+        McpStreamableHttpTransport transport =
+                new McpStreamableHttpTransport(client, "https://billing.example.com/mcp", null);
+
+        transport.call("tools/call", "caf\u00e9", JSON.createObjectNode(), Map.of());
+
+        assertEquals("=?base64?Y2Fmw6k=?=",
+                client.requests.get(0).getHeaders().getFirstValue("Mcp-Name", true));
+    }
+
     private static Response listPage(JsonNode request, String nextCursor) {
         String next = nextCursor == null ? "" : ",\"nextCursor\":\"" + nextCursor + "\"";
         return json(200, rpcResult(request, "{\"tools\":[]" + next + "}"));

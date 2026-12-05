@@ -55,6 +55,11 @@ import tools.jackson.databind.node.ObjectNode;
  * step's path. An upstream that asks without the declaration fails the call. In a journaled run,
  * a send carries only the answers of the caller's latest round, and only once: an upstream that
  * asks the same key again, after rejecting an answer, asks the caller again.</p>
+ *
+ * <p>Every send mirrors the arguments the tool's {@code x-mcp-header} annotations designate into
+ * {@code Mcp-Param-*} headers ({@link McpParamHeaders}). A send the upstream refuses with
+ * {@code HeaderMismatch} lists the tools again and, when the tool's annotations changed, is sent
+ * once more with the new headers.</p>
  */
 final class UpstreamCall {
 
@@ -321,7 +326,21 @@ final class UpstreamCall {
         if (journaled) {
             capabilities.putObject("extensions").putObject(TASKS);
         }
-        return transport.call("tools/call", toolName, params, templates);
+        McpParamHeaders sent = adapter.paramHeaders(toolName);
+        try {
+            return transport.call("tools/call", toolName, params, templates, true,
+                    sent.headers(arguments));
+        } catch (McpStreamableHttpTransport.HeaderMismatchException e) {
+            // The tool's x-mcp-header annotations may have changed since it was listed, or never
+            // been listed (discovery: off): listed again, and sent once more if they differ from
+            // the ones this call used (SEP-2243). The refused request was not processed, so it
+            // is not sent twice.
+            if (!adapter.relearnParamHeaders(toolName, sent)) {
+                throw e;
+            }
+            return transport.call("tools/call", toolName, params, templates, true,
+                    adapter.paramHeaders(toolName).headers(arguments));
+        }
     }
 
     /** The reply of a {@code tools/call}, as the sub-run journals it. */

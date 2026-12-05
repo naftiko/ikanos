@@ -97,8 +97,9 @@ def plan(scenario, context):
             calls.append((call["name"], arguments))
         return tools, "verify", calls
     if scenario == "http-invalid-tool-headers":
-        # Every tool the scenario advertises with primitive arguments, valid or not: Ikanos
-        # reads no x-mcp-header, so it rejects none of them
+        # Every tool the scenario advertises with primitive arguments, valid or not. Discovery
+        # excludes the ones whose x-mcp-header is invalid, with a warning (#1338): their calls
+        # fail in Ikanos, never reaching the server, which the scenario allows (a client error)
         names = ["valid_tool", "invalid_empty_header", "invalid_number_header",
                  "invalid_duplicate_same_case", "invalid_duplicate_diff_case",
                  "invalid_space_in_name", "invalid_colon_in_name", "invalid_non_ascii_name",
