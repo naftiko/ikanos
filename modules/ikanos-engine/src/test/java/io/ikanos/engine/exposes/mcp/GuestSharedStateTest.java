@@ -119,7 +119,7 @@ class GuestSharedStateTest {
     }
 
     @Test
-    void noWarningWhenGuestsCannotCreateState() throws Exception {
+    void loadingShouldNotWarnWhenGuestsCannotCreateState() throws Exception {
         // No anonymous tool: guests only discover
         assertTrue(load(yaml(HEADER_KEY, "access: authenticated", HEADER_FILES, MEMORY)).isEmpty(),
                 logged.toString());
