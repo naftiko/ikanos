@@ -31,9 +31,9 @@ upgrade.
 - **In the commit.** The commit follows [Conventional Commits](https://www.conventionalcommits.org/)
   with a `!` after the type (for example `fix!: ...` or `feat!: ...`) and a `BREAKING CHANGE:`
   footer that says what changed and what to do.
-- **In the release notes.** The [release notes](https://github.com/naftiko/ikanos/releases) of the
-  release list every breaking change in a **Breaking** section, with the migration steps. See
-  [CHANGELOG.md](CHANGELOG.md).
+- **In the release notes.** In the [release notes](https://github.com/naftiko/ikanos/releases), each
+  breaking change is flagged by an inline `> ⚠️ **Breaking change.**` callout under the feature it
+  belongs to, with its migration steps. See [CHANGELOG.md](CHANGELOG.md).
 - **In the documentation.** The specification and the guides on the
   [Shipyard](https://shipyard.naftiko.io/ikanos/latest/) describe the new form.
 

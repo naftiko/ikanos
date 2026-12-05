@@ -63,12 +63,15 @@ business days, the SEP-1730 Tier 1 target]**:
 | | `needs repro` | Plausible, but needs steps or a capability that reproduce it |
 | | `ready for work` | Triaged and specified enough for anyone to pick up |
 | | `good first issue`, `help wanted` | Open to outside contributors |
-| Priority | `P0` | Critical, such as a security issue or a broken release: fixed within 7 days |
+| Priority | `P0` | Highest priority, such as a security issue or a broken release: fixed first, within the fix time in [SECURITY.md](SECURITY.md#what-happens-next) **[DECISION NEEDED: public fix times by severity]** |
 | | `P1`, `P2`, `P3` | High, medium and low priority |
 
 Triage replaces `needs confirmation` with a status, keeps or corrects the type, and adds a priority
 to the issues the team plans to work on. The full label list is in
 [`.github/labels.yml`](.github/labels.yml).
+
+The `needs confirmation` label is added automatically, so it only says the issue was received: the
+triage time above is how long an issue keeps `needs confirmation` before a maintainer replaces it.
 
 ### Project policies
 

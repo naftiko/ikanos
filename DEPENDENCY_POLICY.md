@@ -12,16 +12,13 @@ known vulnerabilities.
 
 ## How updates are found
 
-- **Dependabot** checks the Maven dependencies and the GitHub Actions every week
-  ([`.github/dependabot.yml`](.github/dependabot.yml)), with all the updates of one ecosystem grouped
-  together. Version-update pull requests are turned off (`open-pull-requests-limit: 0`), so updates
-  are not merged one by one as they appear.
-- **Dependabot security updates** are enabled: when an advisory affects a dependency, Dependabot
-  opens a pull request with the fixed version.
-- **After every release**, a maintainer reviews the pending updates: safe ones are merged, the ones
-  with breaking changes are planned as their own pull request, and the rest are closed with a reason.
-- Larger upgrades, such as a new major version of Restlet, Jackson or the JDK, are made in their own
-  pull request.
+- **Dependabot security updates** are enabled: when a GitHub security advisory affects a Maven
+  dependency or a GitHub Action, Dependabot opens a pull request with the fixed version.
+- **Dependabot version updates are turned off.** [`.github/dependabot.yml`](.github/dependabot.yml)
+  sets `open-pull-requests-limit: 0` for both ecosystems, so Dependabot opens no pull request for a
+  new version that fixes no advisory.
+- Other upgrades, such as a new version of Restlet, Jackson or the JDK, are made by hand, each in its
+  own pull request.
 
 ## Known vulnerabilities
 
@@ -29,22 +26,11 @@ The nightly quality gate ([`nightly-quality-gate.yml`](.github/workflows/nightly
 runs on `main` from Monday to Friday. It builds a CycloneDX SBOM of the Maven dependencies and scans
 it, the Docker image and the Dockerfile with Trivy. `HIGH` and `CRITICAL` findings turn it red.
 
-<!-- The table and the acceptance rules below are the public copy of the Naftiko "Vulnerability
-     Remediation Cadence" (golden-repo-naftiko, agents-shared/context/engineering.md, an internal
-     repository). Change them there first, then here. -->
+A finding is either fixed or explicitly accepted. An accepted finding is listed in
+[`.trivyignore`](.trivyignore) with its reason and a revisit date.
 
-A finding is either fixed or explicitly accepted, within these times (calendar days, from the first
-nightly that detects it):
-
-| Severity | Triage | Fix within | Longest acceptance, fix available | Longest acceptance, no upstream fix |
-|---|---|---|---|---|
-| `CRITICAL` | same day | 7 days | 7 days | 30 days |
-| `HIGH` | 1 business day | 14 days | 14 days | 30 days |
-| `MEDIUM` | monthly review | 30 days | not gated | not gated |
-| `LOW` | none | no deadline | not applicable | not applicable |
-
-An accepted finding is listed in [`.trivyignore`](.trivyignore) with its reason and a revisit date
-no later than the longest acceptance above. Renewing it takes a new, reviewed pull request.
+**[DECISION NEEDED: public fix times by severity, the same ones as in
+[SECURITY.md](SECURITY.md#what-happens-next).]**
 
 A secret found by Gitleaks is handled as an incident: it is revoked and replaced at once.
 
