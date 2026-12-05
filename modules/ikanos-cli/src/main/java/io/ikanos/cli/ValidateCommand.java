@@ -33,6 +33,7 @@ import io.ikanos.engine.exposes.mcp.McpResourceIdentifier;
 import io.ikanos.engine.exposes.mcp.InferredToolCallResolver;
 import io.ikanos.engine.exposes.rest.ForwardTrustedHeadersValidator;
 import io.ikanos.engine.exposes.rest.ForwardResponseHeaders;
+import io.ikanos.engine.execution.StepGuardValidator;
 import io.ikanos.engine.imports.RootSectionsValidator;
 import io.ikanos.spec.util.OperationStepMapDeserializer;
 import io.ikanos.engine.util.InputDefaults;
@@ -189,6 +190,9 @@ public class ValidateCommand implements Callable<Integer> {
             // Their examples too, read as the tool's inputSchema advertises them
             List<String> exampleErrors =
                     spec != null ? InputDefaults.findExampleErrors(spec) : List.of();
+            // Step guards (onlyIf) that do not parse as CEL, which the engine refuses at load
+            List<String> guardErrors =
+                    spec != null ? StepGuardValidator.findErrors(spec) : List.of();
             List<String> warnings = new ArrayList<>(definitions.warnings());
             // A body $onlyIf that matches more than one input of its caller (#1132)
             List<String> bodyConditionErrors = new ArrayList<>();
@@ -212,6 +216,7 @@ public class ValidateCommand implements Callable<Integer> {
                     warnings.addAll(BodyConditionValidator.findWarnings(spec));
                     bodyConditionErrors.addAll(BodyConditionValidator.findErrors(spec));
                 }
+                warnings.addAll(StepGuardValidator.findWarnings(spec));
             }
 
             // Display validation result.
@@ -220,7 +225,8 @@ public class ValidateCommand implements Callable<Integer> {
                     && definitions.errors().isEmpty()
                     && inferredCallErrors.isEmpty() && defaultErrors.isEmpty()
                     && authorizationErrors.isEmpty() && exampleErrors.isEmpty()
-                    && bodyConditionErrors.isEmpty()) {
+                    && bodyConditionErrors.isEmpty()
+                    && guardErrors.isEmpty()) {
                 System.out.println("✓ Validation successful!");
                 System.out.println("  File: " + filePath);
                 System.out.println("  Status: OK");
@@ -289,6 +295,10 @@ public class ValidateCommand implements Callable<Integer> {
                 }
                 for (String error : inferredCallErrors) {
                     System.err.println("\n  [" + errorCount + "] " + error);
+                    errorCount++;
+                }
+                for (String error : guardErrors) {
+                    System.err.println("\n  [" + errorCount + "] Invalid step guard: " + error);
                     errorCount++;
                 }
                 for (String error : defaultErrors) {

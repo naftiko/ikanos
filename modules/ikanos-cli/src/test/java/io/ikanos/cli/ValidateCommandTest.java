@@ -16,6 +16,7 @@ package io.ikanos.cli;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import java.io.ByteArrayOutputStream;
@@ -1169,6 +1170,69 @@ public class ValidateCommandTest {
                 "Root binds should not also be reported as a schema mismatch:\n" + err);
     }
 
+    /** A capability whose MCP tool runs one step guarded by {@code onlyIf}. */
+    private Path guardedStepCapability(String onlyIf) {
+        Path yaml = tempDir.resolve("guarded-step.yaml");
+        assertDoesNotThrow(() -> Files.writeString(yaml, """
+                ikanos: "%s"
+                info:
+                  title: "Guarded step"
+                  description: "A step that runs only when its guard holds"
+                capability:
+                  consumes:
+                    - type: "http"
+                      namespace: "api"
+                      baseUri: "https://api.example.com"
+                      resources:
+                        items:
+                          path: "/items"
+                          operations:
+                            list-items:
+                              method: "GET"
+                  exposes:
+                    - type: "mcp"
+                      port: 3000
+                      namespace: "tools"
+                      description: "Tools"
+                      tools:
+                        list:
+                          description: "List the items"
+                          steps:
+                            - name: "fetch"
+                              type: "call"
+                              what: "api.list-items"
+                              onlyIf: "%s"
+                          mappings:
+                            - target: "items"
+                              value: "$.fetch"
+                          outputParameters:
+                            items:
+                              type: "array"
+                """.formatted(IKANOS, onlyIf)));
+        return yaml;
+    }
+
+    @Test
+    public void callShouldReportAStepGuardThatDoesNotParse() {
+        int exitCode = new CommandLine(new ValidateCommand())
+                .execute(guardedStepCapability("auth.claims.sub ==").toString());
+
+        String err = errCapture.toString();
+        assertEquals(1, exitCode);
+        assertTrue(err.contains("Invalid step guard: The onlyIf of step 'fetch' in MCP tool 'list'"),
+                err);
+    }
+
+    @Test
+    public void callShouldWarnAboutAStepGuardThatReadsANameNothingProvides() {
+        int exitCode = new CommandLine(new ValidateCommand())
+                .execute(guardedStepCapability("ordr.status == 'open'").toString());
+
+        String out = outCapture.toString();
+        assertEquals(0, exitCode, errCapture.toString());
+        assertTrue(out.contains("reads 'ordr'"), out);
+    }
+
     @Test
     public void collectRemovedDisplayKeysShouldFindADisplayLeftOnAPromptArgument()
             throws Exception {
@@ -1433,6 +1497,28 @@ public class ValidateCommandTest {
         assertTrue(err.contains("Path: $.capability.exposes[0].tools.hello.display"), err);
         assertFalse(err.contains("must be valid to one and only one schema"),
                 "The generic schema mismatch should be gone: " + err);
+    }
+
+    @Test
+    public void callShouldWarnAboutAGuardedLastStepWithoutMappings() throws Exception {
+        Path yaml = guardedStepCapability("auth.claims.sub");
+        String mapped = Files.readString(yaml);
+        String unmapped = mapped.replace("""
+                          mappings:
+                            - target: "items"
+                              value: "$.fetch"
+                          outputParameters:
+                            items:
+                              type: "array"
+                """, "");
+        assertNotEquals(mapped, unmapped, "the fixture must lose its mappings");
+        Files.writeString(yaml, unmapped);
+
+        int exitCode = new CommandLine(new ValidateCommand()).execute(yaml.toString());
+
+        String out = outCapture.toString();
+        assertEquals(0, exitCode, errCapture.toString());
+        assertTrue(out.contains("The last step 'fetch' of MCP tool 'list' has an onlyIf"), out);
     }
 
     @Test
