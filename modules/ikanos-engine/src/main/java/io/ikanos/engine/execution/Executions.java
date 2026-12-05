@@ -84,9 +84,12 @@ public final class Executions {
             return run;
         }
         DurableScope scope = DurableScope.current();
-        // The caller asked for progress: report this run's steps, and none of the runs they start
+        // The caller asked for progress: report this run's steps, and none of the runs they
+        // start. The caller asked to see what the call does: report each step, here and in the
+        // flows the steps call (#73)
         StepProgress progress = StepProgress.start(Progress.take(), tree);
-        NodeRunner runner = progress != null ? progress.reporting(nodeRunner) : nodeRunner;
+        NodeRunner runner = ExecutionLog.logging(
+                progress != null ? progress.reporting(nodeRunner) : nodeRunner);
         StepInterpreter interpreter = new StepInterpreter(tree, run, runner);
         // Carried into each action, which may run on a thread of its own: the flows a step calls
         // see the answers addressed under that step's path.

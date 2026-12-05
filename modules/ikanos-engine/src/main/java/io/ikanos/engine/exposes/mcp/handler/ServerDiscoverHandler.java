@@ -66,6 +66,9 @@ public class ServerDiscoverHandler extends McpCallHandler {
         if (!spec.getPrompts().isEmpty()) {
             capabilities.putObject("prompts");
         }
+        // MCP logging (#73): any request may set io.modelcontextprotocol/logLevel in its _meta
+        // and get the log messages of what it runs before its response
+        capabilities.putObject("logging");
         // Each extension adds its own entry to the one "extensions" object.
         ObjectNode extensions = MAPPER.createObjectNode();
         // MCP Apps (SEP-1865): advertised when any tool links a ui:// view. Load-time validation

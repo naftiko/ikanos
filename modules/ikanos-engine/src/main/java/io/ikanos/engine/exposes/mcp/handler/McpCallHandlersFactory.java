@@ -35,6 +35,7 @@ import io.ikanos.engine.exposes.mcp.processor.CacheHints;
 import io.ikanos.engine.exposes.mcp.processor.DispatchPostProcessor;
 import io.ikanos.engine.exposes.mcp.processor.DispatchPreProcessor;
 import io.ikanos.engine.exposes.mcp.processor.ProtocolsVersionsValidator;
+import io.ikanos.engine.exposes.mcp.processor.RequestMetaValidator;
 import io.ikanos.engine.exposes.mcp.processor.ServerDataAppender;
 
 import java.util.ArrayDeque;
@@ -74,6 +75,9 @@ public class McpCallHandlersFactory {
 
         ObjectMapper mapper = IkanosMappers.json();
         DispatchPreProcessor protocolsVersionsValidator = new ProtocolsVersionsValidator(mapper);
+        // Every method of the 2026-07-28 revision checks the version, then the other _meta values
+        List<DispatchPreProcessor> validators =
+                List.of(protocolsVersionsValidator, new RequestMetaValidator());
         DispatchPostProcessor cacheDataAppender =
                 new CacheDataAppender(CacheHints.forServer(adapter.getMcpServerSpec()));
         // Resolve every resource's hints now, so an invalid one fails at startup, not on a read,
@@ -113,21 +117,21 @@ public class McpCallHandlersFactory {
 
         List<McpCallHandler> handlers = new ArrayList<>(List.of(
                 new ToolsListHandler(adapter, List.of(MCP_PROTOCOL_VERSION, MCP_METHOD),
-                        List.of(protocolsVersionsValidator), List.of(cacheDataAppender, serverDataAppender)),
+                        validators, List.of(cacheDataAppender, serverDataAppender)),
                 new ToolsCallHandler(adapter, List.of(MCP_PROTOCOL_VERSION, MCP_METHOD, MCP_NAME),
-                        List.of(protocolsVersionsValidator), List.of(serverDataAppender)),
+                        validators, List.of(serverDataAppender)),
                 new ResourcesListHandler(adapter, List.of(MCP_PROTOCOL_VERSION, MCP_METHOD),
-                        List.of(protocolsVersionsValidator), List.of(cacheDataAppender, serverDataAppender)),
+                        validators, List.of(cacheDataAppender, serverDataAppender)),
                 new ResourcesReadHandler(adapter, List.of(MCP_PROTOCOL_VERSION, MCP_METHOD, MCP_NAME),
-                        List.of(protocolsVersionsValidator), List.of(cacheDataAppender, serverDataAppender)),
+                        validators, List.of(cacheDataAppender, serverDataAppender)),
                 new ResourcesTemplatesListHandler(adapter, List.of(MCP_PROTOCOL_VERSION, MCP_METHOD),
-                        List.of(protocolsVersionsValidator), List.of(cacheDataAppender, serverDataAppender)),
+                        validators, List.of(cacheDataAppender, serverDataAppender)),
                 new PromptsListHandler(adapter, List.of(MCP_PROTOCOL_VERSION, MCP_METHOD),
-                        List.of(protocolsVersionsValidator), List.of(cacheDataAppender, serverDataAppender)),
+                        validators, List.of(cacheDataAppender, serverDataAppender)),
                 new PromptsGetHandler(adapter, List.of(MCP_PROTOCOL_VERSION, MCP_METHOD, MCP_NAME),
-                        List.of(protocolsVersionsValidator), List.of(serverDataAppender)),
+                        validators, List.of(serverDataAppender)),
                 new ServerDiscoverHandler(adapter, List.of(MCP_PROTOCOL_VERSION, MCP_METHOD),
-                        List.of(protocolsVersionsValidator), List.of(cacheDataAppender, serverDataAppender)),
+                        validators, List.of(cacheDataAppender, serverDataAppender)),
                 // Takes no headers or processors: legacy clients send neither MCP headers nor _meta.
                 new LegacyInitializeHandler(adapter)
         ));
@@ -135,23 +139,23 @@ public class McpCallHandlersFactory {
         // Skills Extension (SEP-2640) methods exist only when the server serves skills.
         if (adapter.getSkillHandler() != null && !adapter.getSkillHandler().isEmpty()) {
             handlers.add(new SkillsListHandler(adapter, List.of(MCP_PROTOCOL_VERSION, MCP_METHOD),
-                    List.of(protocolsVersionsValidator), List.of(cacheDataAppender, serverDataAppender)));
+                    validators, List.of(cacheDataAppender, serverDataAppender)));
             handlers.add(new SkillsGetHandler(adapter, List.of(MCP_PROTOCOL_VERSION, MCP_METHOD),
-                    List.of(protocolsVersionsValidator), List.of(cacheDataAppender, serverDataAppender)));
+                    validators, List.of(cacheDataAppender, serverDataAppender)));
             handlers.add(new ResourcesDirectoryReadHandler(adapter, List.of(MCP_PROTOCOL_VERSION, MCP_METHOD),
-                    List.of(protocolsVersionsValidator), List.of(cacheDataAppender, serverDataAppender)));
+                    validators, List.of(cacheDataAppender, serverDataAppender)));
         }
         // Tasks Extension (SEP-2663) methods exist only when a durable capability has task tools.
         if (adapter.servesTasks()) {
             handlers.add(new TasksGetHandler(adapter,
                     List.of(MCP_PROTOCOL_VERSION, MCP_METHOD, MCP_NAME),
-                    List.of(protocolsVersionsValidator), List.of(serverDataAppender)));
+                    validators, List.of(serverDataAppender)));
             handlers.add(new TasksCancelHandler(adapter,
                     List.of(MCP_PROTOCOL_VERSION, MCP_METHOD, MCP_NAME),
-                    List.of(protocolsVersionsValidator), List.of(serverDataAppender)));
+                    validators, List.of(serverDataAppender)));
             handlers.add(new TasksUpdateHandler(adapter,
                     List.of(MCP_PROTOCOL_VERSION, MCP_METHOD, MCP_NAME),
-                    List.of(protocolsVersionsValidator), List.of(serverDataAppender)));
+                    validators, List.of(serverDataAppender)));
         }
         return List.copyOf(handlers);
     }
