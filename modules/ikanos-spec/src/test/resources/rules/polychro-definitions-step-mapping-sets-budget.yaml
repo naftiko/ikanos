@@ -1,6 +1,6 @@
 ikanos: "1.0.0-beta11"
 info:
-  display: "Step mapping sets budget"
+  title: "Step mapping sets budget"
   description: "Mapping set entries charged to the expansion budget on each steps-mode use (#1150)."
   tags:
     - Test

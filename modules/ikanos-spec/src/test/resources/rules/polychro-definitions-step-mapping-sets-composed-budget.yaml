@@ -1,6 +1,6 @@
 ikanos: "1.0.0-beta11"
 info:
-  display: "Step mapping sets composed budget"
+  title: "Step mapping sets composed budget"
   description: "The text a steps-mode use of mapping sets composes, charged to the expansion budget (#1150)."
   tags:
     - Test
