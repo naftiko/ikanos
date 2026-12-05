@@ -57,10 +57,13 @@ final class McpProgressStream implements Progress.Listener {
 
     /**
      * Starts {@code call}, which dispatches the request, with its progress reported to the
-     * stream. The OpenTelemetry context of the request thread goes with it.
+     * stream. The OpenTelemetry context of the request thread goes with it. {@code release} runs
+     * once the call has ended, however it ended, even when the client went away: it gives back the
+     * request's slot in the adapter's {@code maxRequestsInProgress}, which the call holds while it
+     * runs, streamed or not.
      */
     static McpProgressStream start(ObjectMapper mapper, JsonNode token, JsonNode requestId,
-            Supplier<DispatchResult> call) {
+            Supplier<DispatchResult> call, Runnable release) {
         McpProgressStream stream = new McpProgressStream(mapper, token, requestId);
         Runnable run = () -> {
             try {
@@ -70,10 +73,17 @@ final class McpProgressStream implements Progress.Listener {
             } catch (Error e) {
                 stream.events.add(new Outcome(null, new IllegalStateException(e)));
                 throw e;
+            } finally {
+                release.run();
             }
         };
-        Thread.ofVirtual().name("mcp-tools-call-progress")
-                .start(io.opentelemetry.context.Context.current().wrap(run));
+        try {
+            Thread.ofVirtual().name("mcp-tools-call-progress")
+                    .start(io.opentelemetry.context.Context.current().wrap(run));
+        } catch (RuntimeException | Error e) {
+            release.run();
+            throw e;
+        }
         return stream;
     }
 
