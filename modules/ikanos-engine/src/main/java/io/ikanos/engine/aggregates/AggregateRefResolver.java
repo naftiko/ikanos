@@ -82,7 +82,7 @@ public class AggregateRefResolver {
                 }
                 for (McpServerResourceSpec resource : mcpSpec.getResources().values()) {
                     if (resource.getRef() != null) {
-                        resolveMcpResourceRef(resource, flowMap);
+                        resolveMcpResourceRef(resource, flowMap, mcpSpec.getNamespace());
                     }
                 }
             } else if (serverSpec instanceof RestServerSpec restSpec) {
@@ -156,6 +156,16 @@ public class AggregateRefResolver {
      */
     void resolveMcpResourceRef(McpServerResourceSpec resource,
             Map<String, AggregateFlowSpec> flowMap) {
+        resolveMcpResourceRef(resource, flowMap, null);
+    }
+
+    /**
+     * As {@link #resolveMcpResourceRef(McpServerResourceSpec, Map)}, for a resource of the MCP
+     * adapter {@code namespace}, whose {@code with} may pass a variable on as
+     * {@code <namespace>.<variable>} too.
+     */
+    void resolveMcpResourceRef(McpServerResourceSpec resource,
+            Map<String, AggregateFlowSpec> flowMap, String namespace) {
         AggregateFlowSpec flow = lookupFlow(resource.getRef(), flowMap);
         String label = "MCP resource '" + resource.getName() + "'";
         rejectExecutionFields("MCP resource", resource.getName(), resource.getRef(),
@@ -179,7 +189,7 @@ public class AggregateRefResolver {
         for (String variable : variables) {
             InputParameterSpec input = inputs.get(variable);
             if (input == null) {
-                if (usedByWith(variable, with)) {
+                if (usedByWith(variable, with, namespace)) {
                     // Passed through 'with', as {order_id} to the input order-id
                     continue;
                 }
@@ -195,6 +205,21 @@ public class AggregateRefResolver {
                         + " '{" + variable + "}' to input '" + variable + "' of flow '"
                         + resource.getRef() + "', which is not a string, number, integer or"
                         + " boolean. A URI segment can only carry a scalar.");
+            }
+        }
+        for (Map.Entry<String, Object> entry : with.entrySet()) {
+            InputParameterSpec input = inputs.get(entry.getKey());
+            if (input == null || isScalar(input) || !(entry.getValue() instanceof String)) {
+                continue;
+            }
+            for (String variable : variables) {
+                if (usedByWith(variable, entry.getValue(), namespace)) {
+                    throw new IllegalArgumentException(label + " passes the URI template"
+                            + " variable '{" + variable + "}' through 'with' to input '"
+                            + entry.getKey() + "' of flow '" + resource.getRef() + "', which is"
+                            + " not a string, number, integer or boolean. A URI segment can only"
+                            + " carry a scalar.");
+                }
             }
         }
         for (InputParameterSpec input : inputs.values()) {
@@ -220,11 +245,23 @@ public class AggregateRefResolver {
 
     /** @return whether a {@code with} value reads the variable ({@code {{name}}}), at any depth */
     static boolean usedByWith(String variable, Object with) {
+        return usedByWith(variable, with, null);
+    }
+
+    /**
+     * @return whether a {@code with} value reads the variable, at any depth: as a template
+     *         ({@code {{name}}}), or as the alias {@code <namespace>.<name>} that
+     *         {@code OperationStepExecutor.mergeWithParameters} also reads
+     */
+    static boolean usedByWith(String variable, Object with, String namespace) {
         if (with instanceof Map<?, ?> map) {
-            return map.values().stream().anyMatch(value -> usedByWith(variable, value));
+            return map.values().stream().anyMatch(value -> usedByWith(variable, value, namespace));
         }
         if (with instanceof java.util.Collection<?> values) {
-            return values.stream().anyMatch(value -> usedByWith(variable, value));
+            return values.stream().anyMatch(value -> usedByWith(variable, value, namespace));
+        }
+        if (namespace != null && (namespace + "." + variable).equals(with)) {
+            return true;
         }
         return with instanceof String text && Pattern.compile(
                 "\\{\\{\\s*" + Pattern.quote(variable) + "\\s*\\}\\}").matcher(text).find();

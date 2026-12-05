@@ -1598,8 +1598,8 @@ rules:
       content depend on the caller. An MCP resource whose results are
       `cacheScope: public` (declared, or `auto` on an adapter that neither
       authenticates nor identifies its callers) must not call such a consumed
-      adapter, directly, through its steps or through the aggregate flows they
-      call: a shared cache would hand one caller's content to another. The
+      adapter, directly, through its steps, through the aggregate flow its
+      `ref` names, or through the aggregate flows those call: a shared cache would hand one caller's content to another. The
       engine refuses it when the capability loads. Declare `cacheScope:
       private`.
     severity: error
