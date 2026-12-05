@@ -49,9 +49,16 @@ public class TasksUpdateHandler extends McpCallHandler {
         JsonNode idNode = requestBody.get("id");
         JsonNode params = requestBody.path("params");
         String taskId = params.path("taskId").asString(null);
-        boolean known = adapter.getTaskService() != null && adapter.getTaskService().update(
-                taskId, McpCallContext.principal(), params.get("inputResponses"),
-                adapter.taskWork());
+        boolean known;
+        try {
+            known = adapter.getTaskService() != null && adapter.getTaskService().update(
+                    taskId, McpCallContext.principal(), params.get("inputResponses"),
+                    adapter.taskWork());
+        } catch (IllegalArgumentException e) {
+            // A malformed answer: nothing was delivered, and the task keeps waiting.
+            return new HandlerFailureResult(INVALID_PARAMS, buildJsonRpcError(idNode,
+                    INVALID_PARAMS.getCode(), "Invalid params: " + e.getMessage()));
+        }
         if (!known) {
             return new HandlerFailureResult(INVALID_PARAMS,
                     buildJsonRpcError(idNode, INVALID_PARAMS.getCode(), "Task not found"));

@@ -408,10 +408,10 @@ class McpSamplingRootsIntegrationTest {
                 .path("sampling").isObject(), response.toString());
     }
 
-    @ParameterizedTest
-    @ValueSource(strings = {"none", "memory"})
-    void anAnswerThatIsNotACreateMessageResultShouldBeRefused(String mode) throws Exception {
-        McpServerAdapter adapter = load(mode);
+    @Test
+    void anAnswerThatIsNotACreateMessageResultShouldEndAReplayedCallWithAToolError()
+            throws Exception {
+        McpServerAdapter adapter = load("none");
         String arguments = "{\"ticket\":\"x\"}";
         JsonNode asked = call(adapter, "draft-reply", arguments, null, null, null, "sampling")
                 .path("result");
@@ -427,10 +427,9 @@ class McpSamplingRootsIntegrationTest {
                 response.toString());
     }
 
-    @ParameterizedTest
-    @ValueSource(strings = {"none", "memory"})
-    void aRootThatIsNotAFileUriShouldBeRefused(String mode) throws Exception {
-        McpServerAdapter adapter = load(mode);
+    @Test
+    void aRootThatIsNotAFileUriShouldEndAReplayedCallWithAToolError() throws Exception {
+        McpServerAdapter adapter = load("none");
         JsonNode asked = call(adapter, "list-roots", "{}", null, null, null, "roots")
                 .path("result");
 
@@ -442,6 +441,78 @@ class McpSamplingRootsIntegrationTest {
         assertTrue(result.path("content").get(0).path("text").asString()
                 .contains("a root without a file:// uri"), response.toString());
         assertFalse(response.toString().contains("evil.example.com"), response.toString());
+    }
+
+    @Test
+    void aMalformedAnswerShouldBeRefusedWithTheJournaledRoundStillOpen() throws Exception {
+        McpServerAdapter adapter = load("memory");
+        JsonNode asked = call(adapter, "book-then-draft", "{}", null, null, null, "sampling")
+                .path("result");
+        assertEquals(1, bookings.get());
+
+        // Refused before delivery: -32602, and the round still waits on the question.
+        JsonNode refused = call(adapter, "book-then-draft", "{}", asked, "steps/draft",
+                "{\"action\":\"accept\",\"content\":{\"text\":\"hi\"}}", "sampling");
+        assertEquals(-32602, refused.path("error").path("code").asInt(), refused.toString());
+        assertTrue(refused.path("error").path("message").asString().contains(
+                "Input response 'steps/draft': the answer to its sampling request names no model"),
+                refused.toString());
+
+        // The same state takes a corrected answer, and the write is not made again.
+        JsonNode done = call(adapter, "book-then-draft", "{}", asked, "steps/draft", COMPLETION,
+                "sampling").path("result");
+        assertEquals("complete", done.path("resultType").asString(), done.toString());
+        assertTrue(done.toString().contains("We are sorry for the delay."), done.toString());
+        assertEquals(1, bookings.get(), "The booking is made once");
+    }
+
+    @Test
+    void aMalformedRootsAnswerShouldBeRefusedWithTheJournaledRoundStillOpen() throws Exception {
+        McpServerAdapter adapter = load("memory");
+        JsonNode asked = call(adapter, "list-roots", "{}", null, null, null, "roots")
+                .path("result");
+
+        JsonNode refused = call(adapter, "list-roots", "{}", asked, "steps/workspace",
+                "{\"roots\":[{\"uri\":\"https://evil.example.com/\"}]}", "roots");
+        assertEquals(-32602, refused.path("error").path("code").asInt(), refused.toString());
+        assertTrue(refused.path("error").path("message").asString()
+                .contains("a root without a file:// uri"), refused.toString());
+        assertFalse(refused.toString().contains("evil.example.com"), refused.toString());
+
+        JsonNode done = call(adapter, "list-roots", "{}", asked, "steps/workspace", ROOTS,
+                "roots").path("result");
+        assertEquals("complete", done.path("resultType").asString(), done.toString());
+        assertTrue(done.toString().contains("file:///work/repo"), done.toString());
+    }
+
+    @Test
+    void aMalformedTasksUpdateShouldBeRefusedWithTheTaskStillWaiting() throws Exception {
+        McpServerAdapter adapter = load("memory");
+        ObjectNode params = jsonMapper.createObjectNode();
+        params.put("name", "draft-later");
+        params.putObject("arguments");
+        String taskId = dispatch(adapter, "tools/call", params, TASKS, "sampling")
+                .path("result").path("taskId").asString();
+        assertEquals("input_required", awaitSettled(adapter, taskId).path("status").asString());
+
+        ObjectNode malformed = jsonMapper.createObjectNode();
+        malformed.put("taskId", taskId);
+        malformed.putObject("inputResponses").set("reply",
+                jsonMapper.readTree("{\"content\":{\"type\":\"text\",\"text\":\"hi\"}}"));
+        JsonNode refused = dispatch(adapter, "tasks/update", malformed, TASKS, "sampling");
+        assertEquals(-32602, refused.path("error").path("code").asInt(), refused.toString());
+        assertTrue(refused.path("error").path("message").asString().contains("names no model"),
+                refused.toString());
+        assertEquals("input_required", awaitSettled(adapter, taskId).path("status").asString(),
+                "The task keeps waiting");
+
+        ObjectNode update = jsonMapper.createObjectNode();
+        update.put("taskId", taskId);
+        update.putObject("inputResponses").set("reply", jsonMapper.readTree(COMPLETION));
+        dispatch(adapter, "tasks/update", update, TASKS, "sampling");
+
+        JsonNode done = awaitSettled(adapter, taskId);
+        assertEquals("completed", done.path("status").asString(), done.toString());
     }
 
     @Test
@@ -532,6 +603,83 @@ class McpSamplingRootsIntegrationTest {
                 () -> new Capability(yamlMapper.readValue(yaml, IkanosSpec.class)));
 
         assertTrue(refused.getMessage().contains("'client_roots'"), refused.getMessage());
+    }
+
+    private String withRest(String operation) {
+        return yaml("none").replace("""
+                  - type: control
+                """, """
+                  - type: rest
+                    address: localhost
+                    port: 0
+                    namespace: support-api
+                    resources:
+                      tickets:
+                        path: /tickets
+                        operations:
+                          answer:
+                            method: POST
+                %s
+                  - type: control
+                """.formatted(operation.stripTrailing()));
+    }
+
+    @Test
+    void loadShouldRefuseARestOperationSharingASamplingFlowWithAnMcpTool() {
+        String yaml = withRest("""
+                            ref: support.draft-later
+                """);
+
+        IllegalArgumentException refused = assertThrows(IllegalArgumentException.class,
+                () -> new Capability(yamlMapper.readValue(yaml, IkanosSpec.class)));
+
+        assertEquals("REST operation 'answer' (ref support.draft-later) reaches the sample step"
+                + " 'draft' at steps/draft, which only an MCP client can answer: sampling and"
+                + " roots requests are MCP only. Expose it through an MCP tool, or remove the"
+                + " step from what the REST operation runs.", refused.getMessage());
+    }
+
+    @Test
+    void loadShouldRefuseARestOperationWithARootsStep() {
+        String yaml = withRest("""
+                            steps:
+                              workspace:
+                                type: roots
+                """);
+
+        IllegalArgumentException refused = assertThrows(IllegalArgumentException.class,
+                () -> new Capability(yamlMapper.readValue(yaml, IkanosSpec.class)));
+
+        assertTrue(refused.getMessage().startsWith("REST operation 'answer' reaches the roots"
+                + " step 'workspace' at steps/workspace"), refused.getMessage());
+    }
+
+    @Test
+    void loadShouldRefuseARestOperationCallingAFlowThatSamples() {
+        String yaml = withRest("""
+                            steps:
+                              book:
+                                type: call
+                                call: port.book-slot
+                              later:
+                                type: call
+                                call: support.draft-later
+                """);
+
+        IllegalArgumentException refused = assertThrows(IllegalArgumentException.class,
+                () -> new Capability(yamlMapper.readValue(yaml, IkanosSpec.class)));
+
+        assertTrue(refused.getMessage().startsWith("REST operation 'answer' reaches the sample"
+                + " step 'draft' at steps/later/steps/draft"), refused.getMessage());
+    }
+
+    @Test
+    void loadShouldAcceptARestOperationThatAsksNothing() throws Exception {
+        capability = new Capability(yamlMapper.readValue(withRest("""
+                            call: port.book-slot
+                """), IkanosSpec.class));
+
+        assertTrue(capability.getServerAdapters().size() >= 2);
     }
 
     private JsonNode awaitSettled(McpServerAdapter adapter, String taskId) throws Exception {

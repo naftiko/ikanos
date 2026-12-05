@@ -2376,6 +2376,21 @@ public class IkanosPolychroRulesetTest {
         assertEquals(0, findings(result, "ikanos-elicit-request-key-unique"), result.output());
         assertEquals(0, findings(result, "ikanos-elicit-after-unsafe-requires-durability"),
             result.output());
+        assertEquals(0, findings(result, "ikanos-sample-roots-mcp-only"), result.output());
+    }
+
+    @Test
+    public void mcpOnlyRuleShouldFireOnRestOperationsThatReachSampleOrRootsSteps() {
+        LintResult result = lintFixture("rules/polychro-sample-roots-violations.yaml");
+        assertEquals(List.of(
+                "$.capability.exposes[1].resources.replies.operations.draft",
+                "$.capability.exposes[1].resources.workspace.operations.roots"),
+            result.output().lines()
+                .filter(line -> line.contains("ikanos-sample-roots-mcp-only"))
+                .map(line -> line.substring(0, line.indexOf("  "))).sorted().toList(),
+            result.output());
+        assertTrue(result.output().contains("Operation 'draft' reaches the sample step"
+                + " 'steps/draft'"), result.output());
     }
 
     // URL mode elicitation (#1151)

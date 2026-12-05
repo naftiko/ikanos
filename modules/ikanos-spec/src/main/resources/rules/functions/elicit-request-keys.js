@@ -13,12 +13,21 @@
  * An entry with `ref` runs that flow only. Calls
  * into an imported namespace are out of reach of a single-document lint and skipped. Mirrors the
  * engine's RequestKeyValidator.
+ *
+ * Options:
+ *   check: "rest-mcp-only"  Instead, reports each REST operation that reaches a `sample` or
+ *                           `roots` step, directly or through the flows it calls or references:
+ *                           sampling and roots requests are MCP only, as the engine refuses at
+ *                           load (McpOnlyStepValidator).
  */
 
 /** The step types that ask the caller under their requestKey. */
 const ASKING_STEPS = new Set(["elicit", "sample", "roots"]);
+/** The step types that only an MCP client can answer. */
+const MCP_ONLY_STEPS = new Set(["sample", "roots"]);
 
-export default function elicitRequestKeys(targetVal) {
+export default function elicitRequestKeys(targetVal, options) {
+  const mcpOnly = !!(options && options.check === "rest-mcp-only");
   if (!targetVal || typeof targetVal !== "object") {
     return;
   }
@@ -37,7 +46,7 @@ export default function elicitRequestKeys(targetVal) {
     if (!adapter) {
       continue;
     }
-    if (adapter.type === "mcp") {
+    if (adapter.type === "mcp" && !mcpOnly) {
       for (const t of entries(adapter.tools)) {
         check("Tool '" + t.key + "'", t.value, true, flows,
           base.concat("tools", ...t.locator), results);
@@ -50,7 +59,7 @@ export default function elicitRequestKeys(targetVal) {
       for (const r of entries(adapter.resources)) {
         for (const o of entries(r.value && r.value.operations)) {
           check("Operation '" + o.key + "'", o.value, true, flows,
-            base.concat("resources", ...r.locator, "operations", ...o.locator), results);
+            base.concat("resources", ...r.locator, "operations", ...o.locator), results, mcpOnly);
         }
       }
     }
@@ -58,16 +67,29 @@ export default function elicitRequestKeys(targetVal) {
   return results;
 }
 
-function check(label, entry, mayRef, flows, path, results) {
+function check(label, entry, mayRef, flows, path, results, mcpOnly) {
   if (!entry || typeof entry !== "object") {
     return;
   }
-  const walk = { flows, declared: new Map(), repeated: new Map() }; // requestKey -> [step paths]
+  // requestKey -> [step paths]; mcpOnly lists the sample and roots steps reached, as "<type> <path>"
+  const walk = { flows, declared: new Map(), repeated: new Map(), mcpOnly: [] };
   if (mayRef && typeof entry.ref === "string") {
     collectFlow(entry.ref, "", walk, null, 0);
   } else {
     collectCall(entry.call, "", walk, null, 0);
     collectSteps(entry.steps, "steps/", walk, null, 0);
+  }
+  if (mcpOnly) {
+    for (const step of walk.mcpOnly) {
+      const [type, stepPath] = step.split(" ");
+      results.push({
+        message: label + " reaches the " + type + " step '" + stepPath + "', which only an MCP"
+          + " client can answer: expose it through an MCP tool, or remove the step from what"
+          + " the REST operation runs.",
+        path,
+      });
+    }
+    return;
   }
   for (const [key, paths] of walk.repeated) {
     results.push({
@@ -85,7 +107,7 @@ function check(label, entry, mayRef, flows, path, results) {
       results.push({
         message: label + " can ask for input twice under the requestKey '" + key + "' ("
           + paths.join(", ") + "): the answer to one would answer the other. Give each "
-          + "elicit step a requestKey of its own, or call its flow once.",
+          + "step that asks (elicit, sample or roots) a requestKey of its own, or call its flow once.",
         path,
       });
     }
@@ -130,6 +152,9 @@ function collectStep(key, step, base, walk, repeat, depth) {
     return;
   }
   const path = base + key;
+  if (MCP_ONLY_STEPS.has(step.type)) {
+    walk.mcpOnly.push(step.type + " " + path);
+  }
   if (ASKING_STEPS.has(step.type) && typeof step.requestKey === "string") {
     declare(walk.declared, step.requestKey, path);
     if (repeat) {

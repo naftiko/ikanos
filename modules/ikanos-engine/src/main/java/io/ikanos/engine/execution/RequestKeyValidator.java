@@ -141,7 +141,8 @@ public final class RequestKeyValidator {
         }
     }
 
-    private static Map<String, AggregateFlowSpec> flowsOf(CapabilitySpec capability) {
+    /** The flows of a capability by their qualified name, {@code <namespace>.<flow>}. */
+    static Map<String, AggregateFlowSpec> flowsOf(CapabilitySpec capability) {
         Map<String, AggregateFlowSpec> flows = new LinkedHashMap<>();
         if (capability.getAggregates() == null) {
             return flows;
