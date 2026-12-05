@@ -463,7 +463,13 @@ public class Converter {
 
     /**
      * Apply maximum length constraint to a JsonNode string value if specified in the spec.
-     * 
+     *
+     * <p>The length counts Unicode code points, not UTF-16 units, as JSON Schema {@code maxLength}
+     * does: a value is cut at a code-point boundary, so a character outside the Basic Multilingual
+     * Plane (an emoji such as U+1F600) is never split into a lone surrogate. A sequence of several
+     * code points (a flag, a skin-tone modifier, a ZWJ sequence) can still be cut between them. A
+     * negative or non-numeric length leaves the value unchanged.</p>
+     *
      * @param spec The output parameter specification containing maxLength constraint
      * @param node The JsonNode to potentially truncate
      * @return The node truncated to maxLength if applicable, or the original node
@@ -475,14 +481,24 @@ public class Converter {
 
         String maxLength = spec.getMaxLength();
         if (maxLength != null && node.isString()) {
+            int max;
             try {
-                int max = Integer.parseInt(maxLength);
-                String s = node.asString();
-                if (s.length() > max) {
-                    return MAPPER.getNodeFactory().stringNode(s.substring(0, max));
-                }
+                max = Integer.parseInt(maxLength.trim());
             } catch (NumberFormatException nfe) {
                 // ignore invalid maxLength
+                return node;
+            }
+
+            if (max < 0) {
+                // A negative length cannot cut anything, and it used to throw
+                // StringIndexOutOfBoundsException on every value it was applied to.
+                return node;
+            }
+
+            String s = node.asString();
+            if (s.codePointCount(0, s.length()) > max) {
+                return MAPPER.getNodeFactory()
+                        .stringNode(s.substring(0, s.offsetByCodePoints(0, max)));
             }
         }
 
