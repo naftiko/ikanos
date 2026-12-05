@@ -685,7 +685,7 @@ class McpOAuth2IntegrationTest {
         String yaml = """
                 ikanos: "%s"
                 info:
-                  display: "OAuth2 MCP Test"
+                  title: "OAuth2 MCP Test"
                   description: "OAuth2 task authorization integration test"
                 capability:
                   aggregates:
