@@ -1397,10 +1397,10 @@ public class IkanosPolychroRulesetTest {
     @Test
     public void bodyOnlyIfClaimsCachePublicRuleShouldFireForAPublicResourceReachingAClaim() {
         LintResult result = lintFixture("rules/polychro-body-markers-violations.yaml");
-        assertEquals(4, findings(result, "ikanos-body-onlyif-claims-cache-public"),
+        assertEquals(5, findings(result, "ikanos-body-onlyif-claims-cache-public"),
             "Expected the resource that calls registry.roster, the one that reaches it"
-                + " through a flow, the one that calls it in a parallel track and the one"
-                + " that calls it in a forEach do.\n"
+                + " through a flow, and those that call it in a parallel track, a forEach do"
+                + " and a choice path.\n"
                 + result.output());
     }
 
@@ -2111,8 +2111,9 @@ public class IkanosPolychroRulesetTest {
     public void filesTargetHttpsRuleShouldFireOnPlainHttpPresignVerifyAndDownloadCalls() {
         LintResult result = lintFixture(FILES_VIOLATIONS);
         String output = result.output();
-        // The call steps of flow export-steps: its own, and those in a track, a sequence and a do
-        assertEquals(10, findings(result, "ikanos-files-target-https"), output);
+        // The call steps of flow export-steps: its own, and those in a track, a sequence, a do
+        // and a choice path
+        assertEquals(11, findings(result, "ikanos-files-target-https"), output);
         assertTrue(output.contains("upload.presign of flow 'documents.import-scan' calls"
             + " 'storage.create-upload-url'"), output);
         assertTrue(output.contains("upload.verify of flow 'documents.import-scan' calls"
@@ -2133,6 +2134,8 @@ public class IkanosPolychroRulesetTest {
             "$.capability.aggregates[0].flows.export-steps.steps[1].tracks[1].steps[0].what");
         assertReportsAt(FILES_VIOLATIONS, "ikanos-files-target-https",
             "$.capability.aggregates[0].flows.export-steps.steps[2].do.what");
+        assertReportsAt(FILES_VIOLATIONS, "ikanos-files-target-https",
+            "$.capability.aggregates[0].flows.export-steps.steps[3].then.what");
     }
 
     @Test
