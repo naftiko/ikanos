@@ -476,4 +476,67 @@ class RestletUpstreamTransportTest {
             client.stop();
         }
     }
+
+    /**
+     * Calls that come while the first call starts the client share its start: against an upstream
+     * that never answers, they fail with it, rather than each running a start of its own after it.
+     */
+    @Test
+    void callsShouldShareTheStartInFlight() throws Exception {
+        org.restlet.Context context = new org.restlet.Context();
+        context.getParameters().set("followRedirects", "false");
+        org.restlet.Client client = new org.restlet.Client(context, Protocol.HTTP);
+        client.start();
+        List<java.net.Socket> accepted = new CopyOnWriteArrayList<>();
+        ExecutorService callers = Executors.newFixedThreadPool(2);
+        try (java.net.ServerSocket blackHole = new java.net.ServerSocket(0)) {
+            Thread acceptor = Thread.ofVirtual().start(() -> {
+                try {
+                    while (true) {
+                        // Reads nothing and answers nothing
+                        accepted.add(blackHole.accept());
+                    }
+                } catch (java.io.IOException closed) {
+                    // the test is over
+                }
+            });
+            RestletUpstreamTransport transport = new RestletUpstreamTransport(client,
+                    "http://localhost:" + blackHole.getLocalPort() + "/mcp", null, Map.of(),
+                    java.time.Duration.ofSeconds(2));
+            transport.open();
+            tools.jackson.databind.node.ObjectNode params = IkanosMappers.json().createObjectNode();
+            params.put("name", "get-invoice");
+            try {
+                Future<?> first = callers.submit(
+                        () -> transport.call("tools/call", "get-invoice", params, Map.of()));
+                long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(10);
+                while (accepted.isEmpty() && System.nanoTime() < deadline) {
+                    Thread.onSpinWait();
+                }
+                assertEquals(1, accepted.size(), "the first call's start reached no upstream");
+                Future<?> second = callers.submit(
+                        () -> transport.call("tools/call", "get-invoice", params, Map.of()));
+
+                for (Future<?> call : List.of(first, second)) {
+                    java.util.concurrent.ExecutionException failure = assertThrows(
+                            java.util.concurrent.ExecutionException.class,
+                            () -> call.get(20, TimeUnit.SECONDS));
+                    assertTrue(failure.getCause() instanceof McpClientException,
+                            String.valueOf(failure.getCause()));
+                }
+
+                assertEquals(1, accepted.size(), "the second call ran a start of its own");
+            } finally {
+                transport.stop();
+                blackHole.close();
+                acceptor.join(5000);
+                for (java.net.Socket socket : accepted) {
+                    socket.close();
+                }
+            }
+        } finally {
+            callers.shutdownNow();
+            client.stop();
+        }
+    }
 }

@@ -16,9 +16,10 @@ package io.ikanos.engine.consumes.mcp;
 import java.time.Duration;
 import java.util.LinkedHashMap;
 import java.util.Map;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.CompletionException;
 import org.restlet.Client;
 import io.ikanos.engine.consumes.http.ConsumedAuthentication;
-import io.ikanos.engine.consumes.oauth2.OAuth2TokenManager;
 import io.ikanos.engine.observability.OtelRestletBridge;
 import io.ikanos.engine.observability.TelemetryBootstrap;
 import io.ikanos.spec.consumes.http.AuthenticationSpec;
@@ -75,6 +76,11 @@ public final class RestletUpstreamTransport implements UpstreamTransport {
     private final Duration timeout;
     private org.restlet.ext.mcp.McpClientAdapter restlet;
     private McpAsyncClient modern;
+    /**
+     * The start in flight, which the calls that come during it join, or {@code null}: they share
+     * its outcome rather than each running a start of their own after it.
+     */
+    private CompletableFuture<McpAsyncClient> starting;
     /** Between {@link #open()} or {@link #start()} and {@link #stop()}: calls may connect. */
     private boolean open;
 
@@ -117,23 +123,80 @@ public final class RestletUpstreamTransport implements UpstreamTransport {
      *
      * @throws McpClientException when the upstream cannot be reached
      */
-    public synchronized void start() {
-        open = true;
+    public void start() {
+        synchronized (this) {
+            open = true;
+        }
         connected();
     }
 
     /**
-     * The started client, started now when no call started it yet. A start that fails is not
-     * kept: the next call tries again.
+     * The started client, started now when no call started it yet. The start, a
+     * {@code server/discover} probe bounded by the time limit of a request, runs outside the
+     * transport's monitor, and the calls that come during it share it: they all get its failure,
+     * at once, rather than each waiting for the one before to fail its own. A start that fails is
+     * not kept: the next call tries again.
      */
-    private synchronized McpAsyncClient connected() {
-        if (!open) {
-            throw new McpClientException("The Restlet MCP client for " + endpoint
-                    + " is not started");
+    private McpAsyncClient connected() {
+        CompletableFuture<McpAsyncClient> attempt;
+        boolean mine = false;
+        synchronized (this) {
+            if (!open) {
+                throw new McpClientException("The Restlet MCP client for " + endpoint
+                        + " is not started");
+            }
+            if (modern != null) {
+                return modern;
+            }
+            if (starting == null) {
+                starting = new CompletableFuture<>();
+                mine = true;
+            }
+            attempt = starting;
         }
-        if (modern != null) {
-            return modern;
+        if (mine) {
+            try {
+                attempt.complete(started(newAdapter(), attempt));
+            } catch (RuntimeException | Error e) {
+                // Whatever ends the start ends the calls that joined it, never leaves them waiting
+                synchronized (this) {
+                    if (starting == attempt) {
+                        starting = null;
+                    }
+                }
+                attempt.completeExceptionally(e);
+                throw e;
+            }
         }
+        try {
+            return attempt.join();
+        } catch (CompletionException e) {
+            // The failure of the start this call joined, as its own caller got it
+            throw e.getCause() instanceof RuntimeException failure ? failure : e;
+        }
+    }
+
+    /**
+     * Keeps a started adapter as the transport's client, unless {@link #stop()} came during its
+     * start: then it is stopped, and the start fails.
+     */
+    private McpAsyncClient started(org.restlet.ext.mcp.McpClientAdapter adapter,
+            CompletableFuture<McpAsyncClient> attempt) {
+        synchronized (this) {
+            if (starting == attempt) {
+                starting = null;
+                restlet = adapter;
+                modern = adapter.getModernClient();
+                return modern;
+            }
+        }
+        adapter.stop();
+        throw new McpClientException("The Restlet MCP client for " + endpoint
+                + " was stopped while it started");
+    }
+
+    /** A started Restlet client. */
+    private org.restlet.ext.mcp.McpClientAdapter newAdapter() {
         org.restlet.ext.mcp.McpClientAdapter adapter =
                 new org.restlet.ext.mcp.McpClientAdapter(client, endpoint);
         adapter.setProtocolVersion(org.restlet.ext.mcp.McpProtocol.MODERN_VERSION);
@@ -169,9 +232,7 @@ public final class RestletUpstreamTransport implements UpstreamTransport {
             throw new McpClientException("The Restlet MCP client cannot start on " + endpoint
                     + ": " + cause.getMessage(), cause);
         }
-        restlet = adapter;
-        modern = adapter.getModernClient();
-        return modern;
+        return adapter;
     }
 
     /**
@@ -199,6 +260,8 @@ public final class RestletUpstreamTransport implements UpstreamTransport {
     /** Stops the Restlet client; the connector is the adapter's to stop. */
     public synchronized void stop() {
         open = false;
+        // A start in flight stops the adapter it started, as none is kept
+        starting = null;
         if (restlet != null) {
             restlet.stop();
             restlet = null;
