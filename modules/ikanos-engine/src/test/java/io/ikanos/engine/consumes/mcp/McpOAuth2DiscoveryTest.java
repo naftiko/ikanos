@@ -14,6 +14,7 @@
 package io.ikanos.engine.consumes.mcp;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -29,6 +30,7 @@ import org.restlet.data.Header;
 import org.restlet.data.MediaType;
 import org.restlet.data.Protocol;
 import org.restlet.data.Status;
+import io.ikanos.engine.util.McpClientCredentialsExtension;
 import io.ikanos.spec.consumes.ClientSpec;
 import io.ikanos.spec.consumes.mcp.McpClientSpec;
 import io.ikanos.spec.util.IkanosMappers;
@@ -54,6 +56,7 @@ class McpOAuth2DiscoveryTest {
         final List<String> requested = new CopyOnWriteArrayList<>();
         final List<Form> tokenRequests = new CopyOnWriteArrayList<>();
         final List<String> mcpAuthorizations = new CopyOnWriteArrayList<>();
+        final List<JsonNode> mcpRequests = new CopyOnWriteArrayList<>();
         volatile boolean requireMoreScope;
         /** Where the MCP server's challenge says its metadata is. */
         volatile String metadataUrl = PRM;
@@ -118,6 +121,7 @@ class McpOAuth2DiscoveryTest {
             } catch (Exception e) {
                 throw new IllegalStateException(e);
             }
+            mcpRequests.add(rpc);
             method = rpc.path("method").asString();
             if (method.equals("tools/call") && requireMoreScope) {
                 response.setStatus(Status.CLIENT_ERROR_FORBIDDEN);
@@ -141,23 +145,36 @@ class McpOAuth2DiscoveryTest {
     }
 
     private static McpClientAdapter adapter(Upstream upstream) throws Exception {
+        return adapter(upstream, """
+                  grant: clientCredentials
+                  clientSecret: billing-secret
+                """);
+    }
+
+    /** An adapter whose {@code oauth2} authentication adds {@code grant} and its credentials. */
+    private static McpClientAdapter adapter(Upstream upstream, String grant) throws Exception {
         McpClientSpec spec = (McpClientSpec) IkanosMappers.yaml().readValue("""
                 type: mcp
                 namespace: billing
                 endpoint: "%s"
                 authentication:
                   type: oauth2
-                  grant: clientCredentials
                   issuer: "%s"
                   clientId: billing-client
-                  clientSecret: billing-secret
+                %s
                 discovery: verify
                 tools:
                   get-invoice:
                     description: Retrieve one invoice
                     hints: { readOnly: true }
-                """.formatted(MCP, ISSUER), ClientSpec.class);
+                """.formatted(MCP, ISSUER, grant.stripTrailing()), ClientSpec.class);
         return new McpClientAdapter(null, spec, upstream);
+    }
+
+    /** The extensions a request declares in its client capabilities. */
+    private static JsonNode extensions(JsonNode rpc) {
+        return rpc.path("params").path("_meta")
+                .path(McpStreamableHttpTransport.META_CLIENT_CAPABILITIES).path("extensions");
     }
 
     @Test
@@ -223,5 +240,43 @@ class McpOAuth2DiscoveryTest {
         assertTrue(upstream.requested.stream().noneMatch(url -> url.contains("evil.example.com")),
                 "Nothing reached the second authorization server: " + upstream.requested);
         assertEquals(List.of("tok-1", "tok-2"), upstream.mcpAuthorizations);
+    }
+
+    @Test
+    void everyCallShouldDeclareTheClientCredentialsExtensionWithClientCredentials()
+            throws Exception {
+        Upstream upstream = new Upstream();
+        McpClientAdapter adapter = adapter(upstream);
+        adapter.start();
+
+        adapter.prepare("get-invoice", Map.of()).invoke();
+
+        assertEquals(List.of("tools/list", "tools/call"), upstream.mcpRequests.stream()
+                .map(rpc -> rpc.path("method").asString()).toList());
+        for (JsonNode rpc : upstream.mcpRequests) {
+            JsonNode extension =
+                    extensions(rpc).path(McpClientCredentialsExtension.EXTENSION_ID);
+            assertTrue(extension.isObject() && extension.isEmpty(),
+                    "#1294: a clientCredentials call declares the extension: " + rpc);
+        }
+    }
+
+    @Test
+    void noCallShouldDeclareTheClientCredentialsExtensionWithRefreshToken() throws Exception {
+        Upstream upstream = new Upstream();
+        McpClientAdapter adapter = adapter(upstream, """
+                  grant: refreshToken
+                  clientSecret: billing-secret
+                  refreshToken: billing-refresh
+                """);
+        adapter.start();
+
+        adapter.prepare("get-invoice", Map.of()).invoke();
+
+        assertEquals(2, upstream.mcpRequests.size());
+        for (JsonNode rpc : upstream.mcpRequests) {
+            assertFalse(extensions(rpc).has(McpClientCredentialsExtension.EXTENSION_ID),
+                    "#1294: only clientCredentials declares the extension: " + rpc);
+        }
     }
 }

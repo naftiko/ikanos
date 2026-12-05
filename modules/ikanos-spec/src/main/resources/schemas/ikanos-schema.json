@@ -5239,6 +5239,11 @@
           ],
           "default": "jwks",
           "description": "How to validate incoming access tokens. 'jwks' (default): fetch the AS public keys and validate JWT signatures locally. 'introspection': call the AS token introspection endpoint (RFC 7662) for each request."
+        },
+        "machineClients": {
+          "type": "boolean",
+          "default": false,
+          "description": "Whether machine clients, which get their token with the OAuth `client_credentials` grant and no user, may call this adapter. On an MCP adapter over HTTP, `true` lists the OAuth Client Credentials extension (`io.modelcontextprotocol/oauth-client-credentials`) in `server/discover`, so such clients can tell. It only advertises: tokens are validated the same way whatever grant issued them, and the authorization server decides which clients get one. It has no effect on other adapters or on the stdio transport."
         }
       },
       "required": [

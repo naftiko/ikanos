@@ -1,0 +1,56 @@
+# Fixture: ikanos-oauth2-machine-clients-mcp MUST FIRE (issue #1294).
+#
+# - fleet-api: a REST adapter declares `machineClients: true`, which only MCP adapters advertise.
+# - fleet-stdio: an MCP adapter on the stdio transport declares `machineClients: true`.
+ikanos: "1.0.0-beta11"
+
+info:
+  title: "OAuth2 machine clients - violations"
+  description: "Negative fixture: machineClients where it has no effect."
+
+capability:
+  aggregates:
+    - namespace: "fleet"
+      title: "Fleet"
+      flows:
+        list-ships:
+          description: "Lists the ships."
+          outputParameters:
+            status:
+              type: "string"
+              value: "ok"
+  exposes:
+    - type: "rest"
+      port: 8080
+      path: "/api"
+      namespace: "fleet-api"
+      authentication:
+        type: "oauth2"
+        authorizationServerUri: "https://idp.example.org/realms/app"
+        resource: "https://app.example.org/api"
+        scopes: ["fleet.read"]
+        machineClients: true
+      authorization:
+        scopes: ["fleet.read"]
+      resources:
+        ships:
+          path: "/ships"
+          description: "The ships."
+          operations:
+            list-ships:
+              method: "GET"
+              description: "Lists the ships."
+              ref: "fleet.list-ships"
+    - type: "mcp"
+      transport: "stdio"
+      namespace: "fleet-stdio"
+      description: "Fleet tools over stdio."
+      authentication:
+        type: "oauth2"
+        authorizationServerUri: "https://idp.example.org/realms/app"
+        resource: "https://app.example.org/mcp"
+        machineClients: true
+      tools:
+        list-ships:
+          description: "Lists the ships."
+          ref: "fleet.list-ships"

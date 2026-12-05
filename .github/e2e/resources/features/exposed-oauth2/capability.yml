@@ -56,6 +56,10 @@ capability:
       type: oauth2
       authorizationServerUri: "http://localhost:8180/realms/e2e-test"
       resource: "http://ikanos-e2e"
+      # Machine clients welcome (#1294): the tokens below come from mint_token, a
+      # client_credentials grant, and server/discover lists the OAuth Client
+      # Credentials extension.
+      machineClients: true
     description: "Shipyard MCP tools for fleet management"
     # MCP Server Card (SEP-2127) at GET /server-card, public: under oauth2 its URL is the
     # resource above, the endpoint the Protected Resource Metadata publishes.

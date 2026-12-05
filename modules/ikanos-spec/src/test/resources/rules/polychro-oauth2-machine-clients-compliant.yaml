@@ -1,0 +1,60 @@
+# Fixture: ikanos-oauth2-machine-clients-mcp MUST NOT FIRE (issue #1294).
+#
+# - fleet-mcp: an MCP adapter over HTTP that accepts machine clients.
+# - fleet-api: a REST adapter that declares `machineClients: false`, the default.
+ikanos: "1.0.0-beta11"
+
+info:
+  title: "OAuth2 machine clients - compliant"
+  description: "Positive fixture: machineClients where it lists the client credentials extension."
+
+capability:
+  aggregates:
+    - namespace: "fleet"
+      title: "Fleet"
+      flows:
+        list-ships:
+          description: "Lists the ships."
+          outputParameters:
+            status:
+              type: "string"
+              value: "ok"
+  exposes:
+    - type: "mcp"
+      port: 8080
+      path: "/mcp"
+      namespace: "fleet-mcp"
+      description: "Fleet tools."
+      authentication:
+        type: "oauth2"
+        authorizationServerUri: "https://idp.example.org/realms/app"
+        resource: "https://app.example.org/mcp"
+        scopes: ["fleet.read"]
+        machineClients: true
+      authorization:
+        scopes: ["fleet.read"]
+      tools:
+        list-ships:
+          description: "Lists the ships."
+          ref: "fleet.list-ships"
+    - type: "rest"
+      port: 8080
+      path: "/api"
+      namespace: "fleet-api"
+      authentication:
+        type: "oauth2"
+        authorizationServerUri: "https://idp.example.org/realms/app"
+        resource: "https://app.example.org/api"
+        scopes: ["fleet.read"]
+        machineClients: false
+      authorization:
+        scopes: ["fleet.read"]
+      resources:
+        ships:
+          path: "/ships"
+          description: "The ships."
+          operations:
+            list-ships:
+              method: "GET"
+              description: "Lists the ships."
+              ref: "fleet.list-ships"
