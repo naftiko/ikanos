@@ -98,6 +98,11 @@ public class PromptsGetHandler extends McpCallHandler {
             return new HandlerFailureResult(INVALID_PARAMS, buildJsonRpcError(idNode,
                     INVALID_PARAMS.getCode(), "Invalid params: " + e.getMessage()));
         } catch (OperationStepExecutor.StepFailedException e) {
+            HandlerResult noToken = ResourcesReadHandler.tokenFailure(idNode,
+                    "Prompt '" + name + "'", e);
+            if (noToken != null) {
+                return noToken;
+            }
             CallerClaimMissingException missing = CallerClaimMissingException.find(e);
             if (missing != null) {
                 return new HandlerFailureResult(INVALID_PARAMS, buildJsonRpcError(idNode,
@@ -106,10 +111,20 @@ public class PromptsGetHandler extends McpCallHandler {
             return new HandlerFailureResult(INTERNAL_ERROR, McpErrors.upstreamError(idNode,
                     "Step failed for prompt '" + name + "'", e));
         } catch (IllegalArgumentException e) {
+            HandlerResult noToken = ResourcesReadHandler.tokenFailure(idNode,
+                    "Prompt '" + name + "'", e);
+            if (noToken != null) {
+                return noToken;
+            }
             Context.getCurrentLogger().log(Level.SEVERE, "Error handling prompts/get", e);
             return new HandlerFailureResult(INVALID_PARAMS, buildJsonRpcError(idNode, INVALID_PARAMS.getCode(), "Invalid params: " + e.getMessage()));
         } catch (Exception e) {
             Throwable cause = e instanceof RenderFailure ? e.getCause() : e;
+            HandlerResult noToken = ResourcesReadHandler.tokenFailure(idNode,
+                    "Prompt '" + name + "'", cause);
+            if (noToken != null) {
+                return noToken;
+            }
             CallerClaimMissingException missing = CallerClaimMissingException.find(cause);
             if (missing != null) {
                 return new HandlerFailureResult(INVALID_PARAMS, buildJsonRpcError(idNode,

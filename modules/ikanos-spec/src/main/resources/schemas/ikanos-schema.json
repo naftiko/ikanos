@@ -3184,7 +3184,7 @@
           "additionalProperties": {
             "$ref": "#/$defs/OperationStep"
           },
-          "description": "Orchestration steps run before the messages are rendered, keyed by step name. Each step's output is available to the template as {{step-name.field}}, and wins over an argument of the same name. An elicit step makes prompts/get ask its caller for input (an InputRequiredResult), in rounds, as tools/call does. A prompt must not reach a write.",
+          "description": "Orchestration steps run before the messages are rendered, keyed by step name. Each step's output is available to the template as {{step-name.field}}; a dotted placeholder is only ever filled by a step (or left as written), never by a caller argument. An elicit step makes prompts/get ask its caller for input (an InputRequiredResult), in rounds, as tools/call does. A prompt must not reach a write.",
           "minProperties": 1
         }
       },

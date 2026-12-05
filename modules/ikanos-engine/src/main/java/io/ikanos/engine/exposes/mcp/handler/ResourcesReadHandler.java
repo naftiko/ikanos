@@ -144,14 +144,23 @@ public class ResourcesReadHandler extends McpCallHandler {
      * the upstream are at fault, so it is neither invalid params nor an upstream failure.
      */
     private static HandlerResult tokenUnavailable(JsonNode idNode, String uri, Throwable error) {
+        return tokenFailure(idNode, "Resource '" + uri + "'", error);
+    }
+
+    /**
+     * The error of a run whose consumed {@code oauth2} adapter could not get an access token, or
+     * lacks a scope, for the entry {@code label} names; {@code null} when that is not why it
+     * failed. Shared with {@code prompts/get} (#1307).
+     */
+    static HandlerResult tokenFailure(JsonNode idNode, String label, Throwable error) {
         InsufficientScopeException insufficient = InsufficientScopeException.find(error);
         if (insufficient != null) {
             return new HandlerFailureResult(INTERNAL_ERROR, McpErrors.insufficientScope(idNode,
-                    "Resource '" + uri + "'", insufficient));
+                    label, insufficient));
         }
         TokenUnavailableException unavailable = TokenUnavailableException.find(error);
         return unavailable == null ? null : new HandlerFailureResult(INTERNAL_ERROR,
-                McpErrors.tokenUnavailable(idNode, "Resource '" + uri + "'", unavailable));
+                McpErrors.tokenUnavailable(idNode, label, unavailable));
     }
 
     /** Whether this read asks for input, or completes with answers the caller gave. */

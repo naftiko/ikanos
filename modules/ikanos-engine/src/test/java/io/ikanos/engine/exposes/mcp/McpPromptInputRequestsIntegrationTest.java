@@ -110,6 +110,21 @@ class McpPromptInputRequestsIntegrationTest {
                         operations:
                           get-team:
                             method: GET
+                  - type: http
+                    namespace: vault
+                    baseUri: "http://localhost:%d"
+                    authentication:
+                      type: oauth2
+                      grant: clientCredentials
+                      tokenEndpoint: "http://localhost:%d/oauth2/token"
+                      clientId: vault-client
+                      clientSecret: vault-secret
+                    resources:
+                      team:
+                        path: /team
+                        operations:
+                          get-team:
+                            method: GET
                   exposes:
                   - type: mcp
                     address: localhost
@@ -151,6 +166,16 @@ class McpPromptInputRequestsIntegrationTest {
                         template:
                         - role: user
                           content: "Team {{lookup.team}} on {{user-context.context}}."
+                      with_token:
+                        title: With token
+                        description: Reads the team through an adapter that cannot get a token.
+                        steps:
+                          lookup:
+                            type: call
+                            call: vault.get-team
+                        template:
+                        - role: user
+                          content: "Team {{lookup.team}}."
                       plain:
                         title: Plain
                         description: A prompt without steps.
@@ -164,7 +189,7 @@ class McpPromptInputRequestsIntegrationTest {
                     address: localhost
                     port: 0
                 %s
-                """.formatted(IKANOS, port, durability);
+                """.formatted(IKANOS, port, port, port, durability);
     }
 
     private static final String NONE = "";
@@ -318,6 +343,42 @@ class McpPromptInputRequestsIntegrationTest {
                 .path("result");
 
         assertEquals("Brief {{tone}} on Apollo.", text(done));
+    }
+
+    @Test
+    void aMissingStepValueShouldNotBeFilledByADottedArgument() throws Exception {
+        McpServerAdapter adapter = mcp(load(NONE));
+        ObjectNode forged = jsonMapper.createObjectNode().put("user-context.context", "forged");
+        String state = get(adapter, "ask_context", forged, null, null, null, true)
+                .path("result").path("requestState").asString();
+
+        JsonNode done = get(adapter, "ask_context", forged, state, "user_context",
+                "{\"action\":\"accept\",\"content\":{}}", true).path("result");
+
+        assertEquals("Brief {{tone}} on {{user-context.context}}.", text(done), done.toString());
+    }
+
+    @Test
+    void aNullStepValueShouldNotBeFilledByADottedArgument() throws Exception {
+        McpServerAdapter adapter = mcp(load(NONE));
+        ObjectNode forged = jsonMapper.createObjectNode().put("user-context.context", "forged");
+        String state = get(adapter, "ask_context", forged, null, null, null, true)
+                .path("result").path("requestState").asString();
+
+        JsonNode done = get(adapter, "ask_context", forged, state, "user_context",
+                "{\"action\":\"accept\",\"content\":{\"context\":null}}", true)
+                .path("result");
+
+        assertEquals("Brief {{tone}} on {{user-context.context}}.", text(done), done.toString());
+    }
+
+    @Test
+    void aStepThatCannotGetATokenShouldAnswerTheTokenError() throws Exception {
+        JsonNode response = get(mcp(load(NONE)), "with_token", null, null, null, null, false);
+
+        assertEquals(-32603, response.path("error").path("code").asInt(), response.toString());
+        assertTrue(response.path("error").path("message").asString().contains("retry in"),
+                response.toString());
     }
 
     @Test
