@@ -157,10 +157,17 @@ jobs:
           # The per-scenario summary and the baseline verdict, without color codes
           sed -n '/=== SUMMARY ===/,$p' baseline.log | sed 's/\x1b\[[0-9;]*m//g'
           echo '```'
-          echo
+        } >> "$GITHUB_STEP_SUMMARY"
+
+    - name: Publish the client baseline verdict
+      # A step of its own: the scorecard step needs the fixture server, the client leg doesn't
+      if: always() && steps.build.outcome == 'success'
+      run: |
+        {
           echo "## Client expected-failures baseline"
           echo
           echo '```'
+          # The per-scenario summary and the baseline verdict, without color codes
           sed -n '/=== SUITE SUMMARY ===/,$p' client-baseline.log 2>/dev/null \
             | sed 's/\x1b\[[0-9;]*m//g'
           echo '```'
