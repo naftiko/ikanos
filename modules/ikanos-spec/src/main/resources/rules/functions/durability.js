@@ -8,7 +8,8 @@
  *   - "task-mode":      a flow declares `semantics.interaction.mode: task` while
  *                       the capability runs under `none`: there is nowhere to
  *                       keep the task;
- *   - "elicit-safety":  under `none`, an `elicit` step follows a call step whose
+ *   - "elicit-safety":  under `none`, an `elicit`, `sample` or `roots` step (a step
+ *                       that asks the caller) follows a call step whose
  *                       target is not read-only. Without a journal, an answer
  *                       replays the steps from the start, so that call would run
  *                       again. A target is read-only when it is a consumed HTTP
@@ -29,6 +30,10 @@
  *   - "distributed-store": the `distributed` mode declares no `store`, or a
  *                       `store` without `url`.
  */
+
+/** The step types that ask the caller and replay the steps before them under `none`. */
+const ASKING_STEPS = new Set(["elicit", "sample", "roots"]);
+
 const MODE_STORE = { memory: "memory", local: "h2", distributed: "postgres" };
 const SAFE_METHODS = new Set(["GET", "HEAD", "OPTIONS"]);
 const MUSTACHE_PATTERN = /^\{\{\s*(?:([A-Za-z0-9_-]+)\.)?([A-Za-z0-9_-]+)\s*\}\}$/;
@@ -338,7 +343,7 @@ function flowAsks(flow, asks) {
   }
   for (const s of entries(flow.steps)) {
     const step = s.value;
-    if (step && (step.type === "elicit"
+    if (step && (ASKING_STEPS.has(step.type)
         || (step.type === "call" && typeof step.call === "string" && asks.has(step.call)))) {
       return true;
     }
@@ -389,7 +394,7 @@ function checkElicitSafety(capability) {
       }
       // A call to a consumed MCP tool or a flow that may ask is a question too: the questions
       // pass through, and the answer replays the steps before it.
-      const asksHere = step.type === "elicit"
+      const asksHere = ASKING_STEPS.has(step.type)
         || (step.type === "call" && typeof step.call === "string" && asks.has(step.call));
       if (asksHere && unsafeCall) {
         results.push({

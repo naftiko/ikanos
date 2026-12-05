@@ -23,6 +23,8 @@ import io.ikanos.spec.util.OperationStepCallSpec;
 import io.ikanos.spec.util.OperationStepLookupSpec;
 import io.ikanos.spec.util.OperationStepSpec;
 import io.ikanos.spec.util.OperationStepElicitSpec;
+import io.ikanos.spec.util.OperationStepRootsSpec;
+import io.ikanos.spec.util.OperationStepSampleSpec;
 
 /**
  * A compiled sequence of steps, walked by a {@link StepInterpreter}.
@@ -79,6 +81,8 @@ public final class ExecutionTree {
             case OperationStepLookupSpec lookup -> StepNode.Kind.LOOKUP;
             case OperationStepScriptSpec script -> StepNode.Kind.SCRIPT;
             case OperationStepElicitSpec elicit -> StepNode.Kind.ELICIT;
+            case OperationStepSampleSpec sample -> StepNode.Kind.SAMPLE;
+            case OperationStepRootsSpec roots -> StepNode.Kind.ROOTS;
             case null, default -> StepNode.Kind.SKIP;
         };
     }

@@ -46,7 +46,7 @@ public final class StepInterpreter implements Interpreter {
     @Override
     public List<Command> next(ExecutionView view) {
         for (StepNode node : tree.nodes()) {
-            if (node.kind() == StepNode.Kind.ELICIT) {
+            if (node.kind().awaitsCaller()) {
                 if (!run.isEvaluated(node.path())) {
                     // A URL mode step is asked again, under its next visit, each time its check
                     // says the interaction is not done: the latest answer decides.

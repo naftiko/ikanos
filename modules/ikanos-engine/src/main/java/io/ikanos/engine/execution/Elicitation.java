@@ -41,11 +41,14 @@ import io.ikanos.spec.consumes.mcp.McpClientToolSpec;
 import io.ikanos.spec.exposes.ServerCallSpec;
 import io.ikanos.spec.util.OperationStepCallSpec;
 import io.ikanos.spec.util.OperationStepElicitSpec;
+import io.ikanos.spec.util.OperationStepRootsSpec;
+import io.ikanos.spec.util.OperationStepSampleSpec;
 import io.ikanos.spec.util.OperationStepSpec;
 
 /**
  * Whether an exposed entry may ask its caller for input: its steps, the flow it references, or
- * the target of its singleton {@code call:}, hold an {@code elicit} step, or call a consumed MCP
+ * the target of its singleton {@code call:}, hold an {@code elicit}, {@code sample} or
+ * {@code roots} step, or call a consumed MCP
  * tool declared {@code mayElicit: true}, whose questions pass through, directly or through flows
  * they call, at any depth. Only such an entry needs the machinery of input requests; one that
  * cannot ask runs as before. Also renders the message an {@code elicit} step asks with and,
@@ -329,15 +332,24 @@ public final class Elicitation {
 
     private static String render(OperationStepElicitSpec step, String template, String what,
             Map<String, Object> parameters) {
-        return render(step, template, what, parameters, null);
+        return render(step.getName(), template, what, parameters, null);
     }
 
     private static String render(OperationStepElicitSpec step, String template, String what,
             Map<String, Object> parameters, java.util.function.UnaryOperator<String> encoder) {
+        return render(step.getName(), template, what, parameters, encoder);
+    }
+
+    /**
+     * Renders a template a step sends its caller against {@code parameters}, failing the step
+     * named {@code stepName} rather than send a variable nothing provides blank.
+     */
+    static String render(String stepName, String template, String what,
+            Map<String, Object> parameters, java.util.function.UnaryOperator<String> encoder) {
         Resolver.requireCallerValues(template, parameters);
         List<String> unresolved = Resolver.unresolvedVariables(template, parameters);
         if (!unresolved.isEmpty()) {
-            throw new IllegalStateException("Step '" + step.getName() + "': the " + what
+            throw new IllegalStateException("Step '" + stepName + "': the " + what
                     + " reads " + String.join(", ", unresolved)
                     + ", which no input or earlier step provides");
         }
@@ -359,10 +371,11 @@ public final class Elicitation {
     }
 
     /**
-     * The elicitation modes an exposed entry may ask its caller in, {@code form} and
-     * {@code url}: those of its {@code elicit} steps, and form for a consumed MCP tool declared
-     * {@code mayElicit: true}, whose questions pass through in form mode only. Empty when the
-     * entry cannot ask.
+     * What an exposed entry may ask its caller for, each a capability the caller must declare:
+     * the elicitation modes {@code form} and {@code url} of its {@code elicit} steps, and form
+     * for a consumed MCP tool declared {@code mayElicit: true}, whose questions pass through in
+     * form mode only; {@link ClientRequests#SAMPLING} for a {@code sample} step and
+     * {@link ClientRequests#ROOTS} for a {@code roots} step. Empty when the entry cannot ask.
      *
      * @param ref the flow the entry references with {@code ref:}, or {@code null}
      * @param call the entry's singleton {@code call:}, used when it references no flow; may be
@@ -416,6 +429,10 @@ public final class Elicitation {
             if (step instanceof OperationStepElicitSpec elicit) {
                 modes.add(elicit.isUrlMode() ? OperationStepElicitSpec.URL
                         : OperationStepElicitSpec.FORM);
+            } else if (step instanceof OperationStepSampleSpec) {
+                modes.add(ClientRequests.SAMPLING);
+            } else if (step instanceof OperationStepRootsSpec) {
+                modes.add(ClientRequests.ROOTS);
             } else if (step instanceof OperationStepCallSpec call && call.getCall() != null) {
                 collectTarget(capability, call.getCall(), seen, modes);
             }

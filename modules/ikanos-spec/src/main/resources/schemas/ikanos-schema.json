@@ -4341,7 +4341,9 @@
             "call",
             "lookup",
             "script",
-            "elicit"
+            "elicit",
+            "sample",
+            "roots"
           ]
         }
       },
@@ -4479,6 +4481,12 @@
         },
         {
           "$ref": "#/$defs/OperationStepElicit"
+        },
+        {
+          "$ref": "#/$defs/OperationStepSample"
+        },
+        {
+          "$ref": "#/$defs/OperationStepRoots"
         }
       ]
     },
@@ -4591,6 +4599,125 @@
                   }
                 ]
               }
+            }
+          }
+        }
+      ],
+      "unevaluatedProperties": false
+    },
+    "OperationStepSample": {
+      "description": "Asks the caller of the current invocation for a completion from its language model (MCP sampling) and continues with the answer as the step's output: `text`, the text of the completion, then `model`, `stopReason`, `role` and `content` as the client returned them. Over MCP it becomes a `sampling/createMessage` input request, sent only to a client that declares the `sampling` capability; otherwise the request is answered with `-32021`. The client, and usually its user, decides whether and how the request is answered, and with which model: treat the output as untrusted input. Under the `none` durability mode the flow is replayed from the start with the answers, so every step before it must be read-only, as before an `elicit` step.",
+      "allOf": [
+        {
+          "$ref": "#/$defs/OperationStepBase"
+        },
+        {
+          "properties": {
+            "type": {
+              "const": "sample"
+            },
+            "requestKey": {
+              "type": "string",
+              "description": "The key of the step's input request: the caller finds the request under it in `inputRequests` and answers under it in `inputResponses`. Defaults to the step's path, `steps/<name>`, prefixed with the path of the steps that call its flow. Declare it when a client expects a key of its own. Like an `elicit` step's, it must be unique among the input requests one exposed entry can make, and never contains `/` or `@`.",
+              "pattern": "^[A-Za-z_][A-Za-z0-9_.-]*$",
+              "maxLength": 128
+            },
+            "messages": {
+              "type": "array",
+              "description": "The conversation sent to the model, in order.",
+              "minItems": 1,
+              "items": {
+                "type": "object",
+                "properties": {
+                  "role": {
+                    "type": "string",
+                    "enum": ["user", "assistant"]
+                  },
+                  "text": {
+                    "type": "string",
+                    "description": "The text of the message: a Mustache template, rendered when the request is asked against the flow's inputs and the outputs of the steps that ran before it. A variable that nothing provides fails the step. It is sent to the client's model: never put a credential in it."
+                  }
+                },
+                "required": ["role", "text"],
+                "additionalProperties": false
+              }
+            },
+            "systemPrompt": {
+              "type": "string",
+              "description": "The system prompt the server asks for, a Mustache template rendered like a message's text. The client may change or ignore it."
+            },
+            "maxTokens": {
+              "type": "integer",
+              "minimum": 1,
+              "description": "The most tokens the model may generate."
+            },
+            "temperature": {
+              "type": "number",
+              "description": "The sampling temperature the server asks for. The client may ignore it."
+            },
+            "stopSequences": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              },
+              "description": "Sequences that stop the generation."
+            },
+            "modelPreferences": {
+              "type": "object",
+              "description": "The server's model preferences, sent as written. The client decides the model.",
+              "properties": {
+                "hints": {
+                  "type": "array",
+                  "items": {
+                    "type": "object",
+                    "properties": {
+                      "name": {
+                        "type": "string"
+                      }
+                    },
+                    "additionalProperties": false
+                  }
+                },
+                "costPriority": {
+                  "type": "number",
+                  "minimum": 0,
+                  "maximum": 1
+                },
+                "speedPriority": {
+                  "type": "number",
+                  "minimum": 0,
+                  "maximum": 1
+                },
+                "intelligencePriority": {
+                  "type": "number",
+                  "minimum": 0,
+                  "maximum": 1
+                }
+              },
+              "additionalProperties": false
+            }
+          },
+          "required": ["messages", "maxTokens"]
+        }
+      ],
+      "unevaluatedProperties": false
+    },
+    "OperationStepRoots": {
+      "description": "Asks the caller of the current invocation for its roots, the directories or files it exposes, and continues with them as the step's output, `{roots: [{uri, name}]}`; each `uri` is a `file://` URI. Over MCP it becomes a `roots/list` input request, sent only to a client that declares the `roots` capability; otherwise the request is answered with `-32021`. Under the `none` durability mode the flow is replayed from the start with the answers, so every step before it must be read-only, as before an `elicit` step.",
+      "allOf": [
+        {
+          "$ref": "#/$defs/OperationStepBase"
+        },
+        {
+          "properties": {
+            "type": {
+              "const": "roots"
+            },
+            "requestKey": {
+              "type": "string",
+              "description": "The key of the step's input request: the caller finds the request under it in `inputRequests` and answers under it in `inputResponses`. Defaults to the step's path, `steps/<name>`, prefixed with the path of the steps that call its flow. Declare it when a client expects a key of its own. Like an `elicit` step's, it must be unique among the input requests one exposed entry can make, and never contains `/` or `@`.",
+              "pattern": "^[A-Za-z_][A-Za-z0-9_.-]*$",
+              "maxLength": 128
             }
           }
         }

@@ -45,27 +45,17 @@ server:
   - server-stateless:sep-2575-http-server-meta-invalid-400
   # initialize answers HTTP 400 and -32022 instead of 404 and -32601. #747, #1304
   - server-stateless:sep-2575-http-server-method-not-found-404-initialize
-  # The diagnostic tool test_missing_capability needs a sampling input request. #1211, #1304
-  - server-stateless:sep-2575-server-rejects-undeclared-capability
-  - server-stateless:sep-2575-missing-capability-http-400
   # The diagnostic tool test_streaming_elicitation needs a response stream. #1304
   - server-stateless:sep-2575-http-server-no-independent-requests-on-stream
   # The diagnostic tool test_logging_tool needs MCP logging. #73
   - server-stateless:sep-2575-server-no-log-without-loglevel
 
   # --- Input requests (SEP-2322) ---------------------------------------------------------------
-  # No sampling/createMessage input request: Ikanos does not support sampling. #1211
-  - input-required-result-basic-sampling:sep-2322-sampling-incomplete
-  # No roots/list input request. #1211
-  - input-required-result-basic-list-roots:sep-2322-list-roots-incomplete
   # Needs elicitation, sampling and roots requests in one round, and elicit steps run in turn.
   # #1308, #1211
   - input-required-result-multiple-input-requests:sep-2322-multiple-inputs-incomplete
   # Prompts can't ask for input: prompts/get never returns an InputRequiredResult. #1307
   - input-required-result-non-tool-request:sep-2322-non-tool-incomplete
-  # A client declaring sampling but not elicitation gets -32021 instead of a sampling request.
-  # #1211
-  - input-required-result-capability-check:sep-2322-respect-client-capabilities
   # inputResponses sent on a first call, without a requestState, are not read (a SHOULD): the
   # answers a call takes are the ones its sealed state lists as pending, so the call asks.
   # #1320

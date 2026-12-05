@@ -33,6 +33,7 @@ import io.ikanos.engine.exposes.mcp.InputRequests;
 import tools.jackson.databind.node.ObjectNode;
 import io.ikanos.durable.ExecutionId;
 import io.ikanos.durable.NodePath;
+import io.ikanos.engine.execution.ClientRequests;
 import io.ikanos.engine.execution.ExecutionInputs;
 import io.ikanos.engine.execution.InputRequiredException;
 import io.ikanos.engine.exposes.mcp.McpCallContext;
@@ -174,44 +175,63 @@ public abstract class McpCallHandler {
     }
 
     /**
-     * A {@code -32021} error when the request does not declare every elicitation mode in
-     * {@code modes}, or {@code null} when it does. A server must not send a client a mode it did
-     * not declare, and an empty {@code elicitation: {}} declares form only. The error names the
-     * modes missing: as an empty {@code elicitation} when only form is and the client declares no
-     * elicitation at all, as before, and by name otherwise, so a client that declares only
-     * {@code url} reads that it lacks {@code form}.
+     * A {@code -32021} error when the request does not declare everything in {@code modes}, or
+     * {@code null} when it does: each elicitation mode ({@code form}, {@code url}), and the
+     * {@code sampling} and {@code roots} capabilities ({@link ClientRequests#SAMPLING},
+     * {@link ClientRequests#ROOTS}). A server must not send a client a request it did not
+     * declare, and an empty {@code elicitation: {}} declares form only. The error names what is
+     * missing in {@code requiredCapabilities}: the elicitation modes as an empty
+     * {@code elicitation} when only form is and the client declares no elicitation at all, as
+     * before, and by name otherwise, so a client that declares only {@code url} reads that it
+     * lacks {@code form}; {@code sampling: {}} and {@code roots: {}} for those.
      *
-     * @param modes the modes to be asked in; when empty, form, the mode of any question
+     * @param modes what is to be asked for; when empty, form, the mode of any question
      */
     protected HandlerResult missingElicitationModes(JsonNode idNode, JsonNode params,
             String label, Set<String> modes) {
         RequestClientCapabilities capabilities = RequestClientCapabilities.from(params);
+        Set<String> asked = modes.isEmpty() ? Set.of(OperationStepElicitSpec.FORM) : modes;
         Set<String> missing = new TreeSet<>();
-        for (String mode : modes.isEmpty() ? Set.of(OperationStepElicitSpec.FORM) : modes) {
-            if (!capabilities.supportsElicitation(mode)) {
+        for (String mode : asked) {
+            if (!ClientRequests.SAMPLING.equals(mode) && !ClientRequests.ROOTS.equals(mode)
+                    && !capabilities.supportsElicitation(mode)) {
                 missing.add(mode);
             }
         }
-        if (missing.isEmpty()) {
+        boolean noSampling = asked.contains(ClientRequests.SAMPLING)
+                && !capabilities.supportsSampling();
+        boolean noRoots = asked.contains(ClientRequests.ROOTS) && !capabilities.supportsRoots();
+        if (missing.isEmpty() && !noSampling && !noRoots) {
             return null;
         }
         ObjectNode required = MAPPER.createObjectNode();
-        ObjectNode elicitation = required.putObject("elicitation");
-        boolean formOnly = missing.equals(Set.of(OperationStepElicitSpec.FORM));
-        if (!formOnly || capabilities.supportsElicitation()) {
-            missing.forEach(elicitation::putObject);
+        List<String> needs = new ArrayList<>();
+        if (!missing.isEmpty()) {
+            ObjectNode elicitation = required.putObject("elicitation");
+            boolean formOnly = missing.equals(Set.of(OperationStepElicitSpec.FORM));
+            if (!formOnly || capabilities.supportsElicitation()) {
+                missing.forEach(elicitation::putObject);
+            }
+            if (missing.contains(OperationStepElicitSpec.URL)) {
+                needs.add("asks for input in URL mode; it needs the elicitation capability"
+                        + " with url");
+            } else if (capabilities.supportsElicitation()) {
+                needs.add("asks for input in form mode; it needs the elicitation capability"
+                        + " with form");
+            } else {
+                needs.add("asks for input; it needs the elicitation capability");
+            }
         }
-        String message;
-        if (missing.contains(OperationStepElicitSpec.URL)) {
-            message = label + " asks for input in URL mode; it needs the elicitation capability"
-                    + " with url";
-        } else if (capabilities.supportsElicitation()) {
-            message = label + " asks for input in form mode; it needs the elicitation capability"
-                    + " with form";
-        } else {
-            message = label + " asks for input; it needs the elicitation capability";
+        if (noSampling) {
+            required.putObject("sampling");
+            needs.add("asks the client's model for a completion; it needs the sampling"
+                    + " capability");
         }
-        return missingCapability(idNode, message, required);
+        if (noRoots) {
+            required.putObject("roots");
+            needs.add("asks for the client's roots; it needs the roots capability");
+        }
+        return missingCapability(idNode, label + " " + String.join(", and ", needs), required);
     }
 
     /**
