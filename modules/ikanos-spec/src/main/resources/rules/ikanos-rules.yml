@@ -165,12 +165,14 @@ rules:
       function: truthy
 
   ikanos-aggregate-semantics-consistency:
-    message: "Aggregate flow semantics must be consistent with MCP tool hints and REST operation methods."
+    message: "Aggregate flow semantics must be consistent with MCP tool hints, REST operation methods and MCP resources."
     description: >
       When an MCP tool or REST operation references an aggregate flow via `ref`,
       any explicit hints or HTTP methods should not contradict the flow's declared
       semantics. For example, a safe flow should not have destructive=true hints
-      or use a POST/DELETE method.
+      or use a POST/DELETE method. An MCP resource must not reference a flow
+      declared `safe: false`: a read must not change data, and the engine refuses
+      it at load.
     severity: warn
     recommended: true
     given: "$"

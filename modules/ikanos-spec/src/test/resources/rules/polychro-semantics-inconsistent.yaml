@@ -18,6 +18,11 @@ capability:
         outputParameters:
         - type: string
           mapping: $.forecast
+      clear-cache:
+        description: Clear the forecast cache (not safe)
+        semantics:
+          safe: false
+        call: weather-api.get-forecast
   consumes:
   - type: http
     namespace: weather-api
@@ -47,6 +52,11 @@ capability:
         hints:
           readOnly: false
           destructive: true
+    resources:
+      cache-cleared:
+        title: Cache cleared
+        uri: weather://cache-cleared
+        ref: weather.clear-cache
   - type: rest
     port: 8081
     namespace: weather-rest

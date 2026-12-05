@@ -167,6 +167,17 @@ public class IkanosPolychroRulesetTest {
     }
 
     @Test
+    public void semanticsConsistencyRuleShouldWarnWhenAResourceReferencesAnUnsafeFlow()
+            throws IOException {
+        LintResult result =
+            lintFixtureAtSeverity("rules/polychro-semantics-inconsistent.yaml", "warn");
+
+        assertTrue(result.output().contains("resources.cache-cleared.ref"),
+            "Expected a warning on the resource that references weather.clear-cache.\n"
+                + result.output());
+    }
+
+    @Test
     public void semanticsConsistencyRuleShouldNotWarnWhenHintsAreConsistent()
             throws IOException {
         LintResult result = lint("src/test/resources/rules/polychro-semantics-consistent.yaml");

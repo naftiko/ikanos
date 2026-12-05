@@ -181,6 +181,12 @@ public class AggregateRefResolver {
                     + "', a flow that runs as a task (semantics.interaction.mode: task). A"
                     + " resource read cannot run as a task: expose the flow as a tool instead.");
         }
+        if (flow.getSemantics() != null && Boolean.FALSE.equals(flow.getSemantics().getSafe())) {
+            throw new IllegalArgumentException(label + " uses 'ref: " + resource.getRef()
+                    + "', a flow that declares semantics.safe: false. A resource read must not"
+                    + " change data, and it runs on every read: expose the flow as a tool"
+                    + " instead.");
+        }
 
         Map<String, InputParameterSpec> inputs = flow.getInputParameters() != null
                 ? flow.getInputParameters() : Map.of();
@@ -243,28 +249,34 @@ public class AggregateRefResolver {
         }
     }
 
-    /** @return whether a {@code with} value reads the variable ({@code {{name}}}), at any depth */
+    /** @return whether a top-level {@code with} value reads the variable ({@code {{name}}}) */
     static boolean usedByWith(String variable, Object with) {
         return usedByWith(variable, with, null);
     }
 
     /**
-     * @return whether a {@code with} value reads the variable, at any depth: as a template
-     *         ({@code {{name}}}), or as the alias {@code <namespace>.<name>} that
-     *         {@code OperationStepExecutor.mergeWithParameters} also reads
+     * @return whether a top-level {@code with} value reads the variable: as a template
+     *         ({@code {{name}}}), or as the alias {@code <namespace>.<name>}. Only top-level
+     *         strings count, since {@code OperationStepExecutor.mergeWithParameters} resolves
+     *         nothing else: a nested value is passed on as written.
      */
     static boolean usedByWith(String variable, Object with, String namespace) {
         if (with instanceof Map<?, ?> map) {
-            return map.values().stream().anyMatch(value -> usedByWith(variable, value, namespace));
+            return map.values().stream()
+                    .anyMatch(value -> readsVariable(variable, value, namespace));
         }
-        if (with instanceof java.util.Collection<?> values) {
-            return values.stream().anyMatch(value -> usedByWith(variable, value, namespace));
+        return readsVariable(variable, with, namespace);
+    }
+
+    private static boolean readsVariable(String variable, Object value, String namespace) {
+        if (!(value instanceof String text)) {
+            return false;
         }
-        if (namespace != null && (namespace + "." + variable).equals(with)) {
+        if (namespace != null && text.equals(namespace + "." + variable)) {
             return true;
         }
-        return with instanceof String text && Pattern.compile(
-                "\\{\\{\\s*" + Pattern.quote(variable) + "\\s*\\}\\}").matcher(text).find();
+        return Pattern.compile("\\{\\{\\s*" + Pattern.quote(variable) + "\\s*\\}\\}")
+                .matcher(text).find();
     }
 
     /** @return whether a URI segment can carry the input: a scalar type, or no declared type */
