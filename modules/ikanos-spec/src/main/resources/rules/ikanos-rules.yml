@@ -610,7 +610,7 @@ rules:
         check: task-mode
 
   ikanos-elicit-after-unsafe-requires-durability:
-    message: "An `elicit` step after a call that is not read-only needs a durability mode."
+    message: "A step that asks the caller (`elicit`, `sample` or `roots`) after a call that is not read-only needs a durability mode."
     description: >
       Under the `none` durability mode, an answer to an `elicit` step (or to a
       `sample` or `roots` step, which ask the caller too) replays
@@ -636,16 +636,34 @@ rules:
       asked, and answered, under that key as written, whatever the steps that call its flow. The
       answers of a request accumulate over its rounds, so two input requests
       one MCP tool or resource, or one REST operation, can make under the same
-      key would answer each other. Give each `elicit` step a `requestKey` of its
-      own, and don't reach a flow whose step declares one twice from one entry.
-      A fixed `requestKey` inside a `forEach` or a `parallel` track would be
-      asked under by every iteration or track in one round: leave it out
-      there. The engine refuses all three at load.
+      key would answer each other. Give each step that asks (`elicit`, `sample`
+      or `roots`) a `requestKey` of its own, and don't reach a flow whose step
+      declares one twice from one entry. A fixed `requestKey` inside a `forEach`
+      or a `parallel` track would be asked under by every iteration or track in
+      one round: leave it out there. The engine refuses all three at load.
     severity: error
     recommended: true
     given: "$"
     then:
       function: elicit-request-keys
+
+  ikanos-sample-roots-mcp-only:
+    message: "{{error}}"
+    description: >
+      A `sample` step asks the client's model for a completion and a `roots`
+      step asks for the client's roots: only an MCP client can answer them, and
+      only one that declares the `sampling` or `roots` capability. A REST caller
+      declares no capabilities, and has no roots. A REST operation must not
+      reach such a step, directly or through the flows it calls or references
+      (a flow shared with an MCP tool included): expose the flow through an MCP
+      tool only, or remove the step. The engine refuses it at load.
+    severity: error
+    recommended: true
+    given: "$"
+    then:
+      function: elicit-request-keys
+      functionOptions:
+        check: rest-mcp-only
 
   ikanos-sealing-key-must-bind:
     message: "{{error}}"

@@ -151,9 +151,12 @@ public final class InlineRounds {
             if (record.status() == ExecutionStatus.SUSPENDED) {
                 ExecutionView view = runner.view(id);
                 int last = InputRounds.lastRound(view);
+                ObjectNode questions = InputRounds.questions(view, last);
                 ObjectNode answers = round == last
-                        ? InputRounds.answersTo(InputRounds.questions(view, last), responses)
+                        ? InputRounds.answersTo(questions, responses)
                         : MAPPER.createObjectNode();
+                // Refused before delivery, the round stays open for a corrected answer.
+                InputRounds.checkAnswers(questions, answers);
                 if (!answers.isEmpty()) {
                     runner.deliver(id, InputRounds.ANSWERS.visit(last), answers);
                 }

@@ -18,6 +18,18 @@ capability:
         operations:
           create-ticket:
             method: POST
+  aggregates:
+  - namespace: support
+    flows:
+      draft-reply:
+        description: Ask the client's model for a reply, shared by an MCP tool and a REST operation
+        steps:
+          draft:
+            type: sample
+            messages:
+            - role: user
+              text: Draft a reply.
+            maxTokens: 100
   exposes:
   - type: mcp
     address: localhost
@@ -68,3 +80,27 @@ capability:
             - role: user
               text: "My token is {{SUPPORT_TOKEN}}"
             maxTokens: 100
+      draft-reply:
+        description: The MCP side of the shared flow, which is fine
+        ref: support.draft-reply
+  - type: rest
+    address: localhost
+    port: 9318
+    namespace: support-api
+    resources:
+      replies:
+        path: /replies
+        operations:
+          draft:
+            method: POST
+            description: The REST side of the shared flow, which no REST caller can answer
+            ref: support.draft-reply
+      workspace:
+        path: /workspace
+        operations:
+          roots:
+            method: GET
+            description: A roots step on REST, which no REST caller can answer
+            steps:
+              workspace:
+                type: roots

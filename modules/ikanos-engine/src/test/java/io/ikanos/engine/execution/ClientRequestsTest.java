@@ -220,4 +220,37 @@ class ClientRequestsTest {
 
         assertTrue(e.getMessage().contains("workspace"), e.getMessage());
     }
+
+    @Test
+    void checkAnswerShouldRefuseAMalformedSamplingAnswerNamingItsKey() {
+        IllegalArgumentException refused = assertThrows(IllegalArgumentException.class,
+                () -> ClientRequests.checkAnswer("reply",
+                        json("{\"method\":\"sampling/createMessage\"}"),
+                        json("{\"content\":{\"type\":\"text\",\"text\":\"hi\"}}")));
+
+        assertEquals("Input response 'reply': the answer to its sampling request names no model",
+                refused.getMessage());
+    }
+
+    @Test
+    void checkAnswerShouldRefuseAMalformedRootsAnswer() {
+        IllegalArgumentException refused = assertThrows(IllegalArgumentException.class,
+                () -> ClientRequests.checkAnswer("steps/workspace",
+                        json("{\"method\":\"roots/list\"}"), json("{\"roots\":\"x\"}")));
+
+        assertTrue(refused.getMessage().startsWith("Input response 'steps/workspace'"),
+                refused.getMessage());
+    }
+
+    @Test
+    void checkAnswerShouldAcceptWellFormedAnswersAndLeaveElicitationToItsStep() {
+        ClientRequests.checkAnswer("reply", json("{\"method\":\"sampling/createMessage\"}"),
+                json("{\"role\":\"assistant\",\"model\":\"m\","
+                        + "\"content\":{\"type\":\"text\",\"text\":\"hi\"}}"));
+        ClientRequests.checkAnswer("roots", json("{\"method\":\"roots/list\"}"),
+                json("{\"roots\":[{\"uri\":\"file:///work\"}]}"));
+        ClientRequests.checkAnswer("confirm", json("{\"method\":\"elicitation/create\"}"),
+                json("\"anything\""));
+        ClientRequests.checkAnswer("unknown", null, json("{}"));
+    }
 }

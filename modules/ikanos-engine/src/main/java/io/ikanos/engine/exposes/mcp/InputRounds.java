@@ -33,6 +33,7 @@ import io.ikanos.durable.core.JournaledRunner;
 import io.ikanos.durable.store.ExecutionStatus;
 import io.ikanos.engine.consumes.mcp.InsufficientScopeException;
 import io.ikanos.engine.consumes.oauth2.TokenUnavailableException;
+import io.ikanos.engine.execution.ClientRequests;
 import io.ikanos.engine.execution.DurableScope;
 import io.ikanos.engine.execution.ExecutionInputs;
 import io.ikanos.engine.execution.InputRequiredException;
@@ -278,6 +279,24 @@ public final class InputRounds {
             used.addAll(keys.keySet());
         }
         return keys;
+    }
+
+    /**
+     * Checks each answer against the question it answers before it is delivered
+     * ({@link ClientRequests#checkAnswer}): a malformed sampling or roots answer is refused
+     * while the round is still open, instead of failing the run once delivered, after the writes
+     * the run made before asking. A corrected answer can still come in.
+     *
+     * @param questions the round's questions, by the keys it asked
+     * @param answers the answers to deliver, by the same keys
+     * @throws IllegalArgumentException naming the key and what is wrong with its answer
+     */
+    public static void checkAnswers(ObjectNode questions, ObjectNode answers) {
+        if (questions == null) {
+            return;
+        }
+        answers.properties().forEach(answer -> ClientRequests.checkAnswer(answer.getKey(),
+                questions.get(answer.getKey()), answer.getValue()));
     }
 
     /** The responses to the given questions, by key; others are left out. */
