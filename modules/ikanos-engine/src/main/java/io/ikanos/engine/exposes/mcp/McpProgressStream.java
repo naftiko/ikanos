@@ -16,6 +16,7 @@ package io.ikanos.engine.exposes.mcp;
 import java.io.IOException;
 import java.util.concurrent.BlockingQueue;
 import java.util.concurrent.LinkedBlockingQueue;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.function.Supplier;
 import io.ikanos.engine.execution.Progress;
 import io.ikanos.engine.exposes.mcp.model.DispatchResult;
@@ -65,23 +66,35 @@ final class McpProgressStream implements Progress.Listener {
     static McpProgressStream start(ObjectMapper mapper, JsonNode token, JsonNode requestId,
             Supplier<DispatchResult> call, Runnable release) {
         McpProgressStream stream = new McpProgressStream(mapper, token, requestId);
+        // Given back before the outcome is queued, so the slot is free by the time the client
+        // reads the answer; the finally covers a path that throws before that. Once only.
+        AtomicBoolean released = new AtomicBoolean();
+        Runnable releaseOnce = () -> {
+            if (released.compareAndSet(false, true)) {
+                release.run();
+            }
+        };
         Runnable run = () -> {
             try {
-                stream.events.add(new Outcome(Progress.reportingTo(stream, call), null));
+                DispatchResult result = Progress.reportingTo(stream, call);
+                releaseOnce.run();
+                stream.events.add(new Outcome(result, null));
             } catch (RuntimeException e) {
+                releaseOnce.run();
                 stream.events.add(new Outcome(null, e));
             } catch (Error e) {
+                releaseOnce.run();
                 stream.events.add(new Outcome(null, new IllegalStateException(e)));
                 throw e;
             } finally {
-                release.run();
+                releaseOnce.run();
             }
         };
         try {
             Thread.ofVirtual().name("mcp-tools-call-progress")
                     .start(io.opentelemetry.context.Context.current().wrap(run));
         } catch (RuntimeException | Error e) {
-            release.run();
+            releaseOnce.run();
             throw e;
         }
         return stream;
