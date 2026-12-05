@@ -14,7 +14,6 @@
 package io.ikanos.engine.consumes.mcp;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
-import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -22,8 +21,6 @@ import java.util.List;
 import java.util.Map;
 import java.util.concurrent.CopyOnWriteArrayList;
 import org.junit.jupiter.api.Test;
-import org.junit.jupiter.params.ParameterizedTest;
-import org.junit.jupiter.params.provider.ValueSource;
 import io.ikanos.engine.consumes.oauth2.TokenUnavailableException;
 import org.restlet.Client;
 import org.restlet.Request;
@@ -33,7 +30,6 @@ import org.restlet.data.Header;
 import org.restlet.data.MediaType;
 import org.restlet.data.Protocol;
 import org.restlet.data.Status;
-import io.ikanos.engine.util.McpClientCredentialsExtension;
 import io.ikanos.spec.consumes.ClientSpec;
 import io.ikanos.spec.consumes.mcp.McpClientSpec;
 import io.ikanos.spec.util.IkanosMappers;
@@ -174,26 +170,6 @@ class McpOAuth2DiscoveryTest {
         }
     }
 
-    /** On the default client, or on Restlet's ({@code -Dikanos.mcp.client=restlet}, #1256). */
-    private static McpClientAdapter adapter(Upstream upstream, boolean onRestlet)
-            throws Exception {
-        String previous = System.getProperty(McpClientAdapter.CLIENT_PROPERTY);
-        if (onRestlet) {
-            System.setProperty(McpClientAdapter.CLIENT_PROPERTY, McpClientAdapter.RESTLET_CLIENT);
-        } else {
-            System.clearProperty(McpClientAdapter.CLIENT_PROPERTY);
-        }
-        try {
-            return adapter(upstream);
-        } finally {
-            if (previous == null) {
-                System.clearProperty(McpClientAdapter.CLIENT_PROPERTY);
-            } else {
-                System.setProperty(McpClientAdapter.CLIENT_PROPERTY, previous);
-            }
-        }
-    }
-
     private static McpClientAdapter adapter(Upstream upstream) throws Exception {
         return adapter(upstream, """
                   grant: clientCredentials
@@ -221,20 +197,12 @@ class McpOAuth2DiscoveryTest {
         return new McpClientAdapter(null, spec, upstream);
     }
 
-    /** The extensions a request declares in its client capabilities. */
-    private static JsonNode extensions(JsonNode rpc) {
-        return rpc.path("params").path("_meta")
-                .path(McpStreamableHttpTransport.META_CLIENT_CAPABILITIES).path("extensions");
-    }
-
-    @ParameterizedTest
-    @ValueSource(booleans = {false, true})
-    void startUpShouldFindTheAuthorizationServerAndRequestResourceAndChallengedScope(
-            boolean onRestlet)
+    @Test
+    void startUpShouldFindTheAuthorizationServerAndRequestResourceAndChallengedScope()
             throws Exception {
         Upstream upstream = new Upstream();
 
-        adapter(upstream, onRestlet).start();
+        adapter(upstream).start();
 
         assertEquals(1, upstream.tokenRequests.size(), "tools/list at start-up fetched the token");
         Form form = upstream.tokenRequests.get(0);
@@ -244,11 +212,10 @@ class McpOAuth2DiscoveryTest {
         assertEquals(List.of("tok-1"), upstream.mcpAuthorizations);
     }
 
-    @ParameterizedTest
-    @ValueSource(booleans = {false, true})
-    void discoveryShouldRunOnceNoMatterHowManyCallsFollow(boolean onRestlet) throws Exception {
+    @Test
+    void discoveryShouldRunOnceNoMatterHowManyCallsFollow() throws Exception {
         Upstream upstream = new Upstream();
-        McpClientAdapter adapter = adapter(upstream, onRestlet);
+        McpClientAdapter adapter = adapter(upstream);
         adapter.start();
 
         adapter.prepare("get-invoice", Map.of()).invoke();
@@ -258,12 +225,11 @@ class McpOAuth2DiscoveryTest {
         assertEquals(1, upstream.tokenRequests.size(), "One token, shared");
     }
 
-    @ParameterizedTest
-    @ValueSource(booleans = {false, true})
-    void insufficientScopeShouldEndTheCallNamingTheScopesWithoutARetry(boolean onRestlet)
+    @Test
+    void insufficientScopeShouldEndTheCallNamingTheScopesWithoutARetry()
             throws Exception {
         Upstream upstream = new Upstream();
-        McpClientAdapter adapter = adapter(upstream, onRestlet);
+        McpClientAdapter adapter = adapter(upstream);
         adapter.start();
         upstream.requireMoreScope = true;
 
@@ -278,12 +244,11 @@ class McpOAuth2DiscoveryTest {
         assertEquals(2, upstream.mcpAuthorizations.size(), "tools/list, then the refused call");
     }
 
-    @ParameterizedTest
-    @ValueSource(booleans = {false, true})
-    void aLaterChallengePointingAtAnotherAuthorizationServerShouldReachNothing(boolean onRestlet)
+    @Test
+    void aLaterChallengePointingAtAnotherAuthorizationServerShouldReachNothing()
             throws Exception {
         Upstream upstream = new Upstream();
-        McpClientAdapter adapter = adapter(upstream, onRestlet);
+        McpClientAdapter adapter = adapter(upstream);
         adapter.start();
         // The server now refuses the token and points at metadata of another authorization server
         upstream.revoked = "tok-1";
@@ -303,55 +268,16 @@ class McpOAuth2DiscoveryTest {
      * call answers as a missing token: on Restlet's client too, which must not wrap it in an
      * upstream failure.
      */
-    @ParameterizedTest
-    @ValueSource(booleans = {false, true})
-    void aTokenEndpointThatFailsShouldEndTheCallWithTokenUnavailable(boolean onRestlet)
+    @Test
+    void aTokenEndpointThatFailsShouldEndTheCallWithTokenUnavailable()
             throws Exception {
         Upstream upstream = new Upstream();
-        McpClientAdapter adapter = adapter(upstream, onRestlet);
+        McpClientAdapter adapter = adapter(upstream);
         adapter.start();
         upstream.revoked = "tok-1";
         upstream.tokenEndpointDown = true;
 
         assertThrows(TokenUnavailableException.class,
                 () -> adapter.prepare("get-invoice", Map.of()).invoke());
-    }
-
-    @Test
-    void everyCallShouldDeclareTheClientCredentialsExtensionWithClientCredentials()
-            throws Exception {
-        Upstream upstream = new Upstream();
-        McpClientAdapter adapter = adapter(upstream);
-        adapter.start();
-
-        adapter.prepare("get-invoice", Map.of()).invoke();
-
-        assertEquals(List.of("tools/list", "tools/call"), upstream.mcpRequests.stream()
-                .map(rpc -> rpc.path("method").asString()).toList());
-        for (JsonNode rpc : upstream.mcpRequests) {
-            JsonNode extension =
-                    extensions(rpc).path(McpClientCredentialsExtension.EXTENSION_ID);
-            assertTrue(extension.isObject() && extension.isEmpty(),
-                    "#1294: a clientCredentials call declares the extension: " + rpc);
-        }
-    }
-
-    @Test
-    void noCallShouldDeclareTheClientCredentialsExtensionWithRefreshToken() throws Exception {
-        Upstream upstream = new Upstream();
-        McpClientAdapter adapter = adapter(upstream, """
-                  grant: refreshToken
-                  clientSecret: billing-secret
-                  refreshToken: billing-refresh
-                """);
-        adapter.start();
-
-        adapter.prepare("get-invoice", Map.of()).invoke();
-
-        assertEquals(2, upstream.mcpRequests.size());
-        for (JsonNode rpc : upstream.mcpRequests) {
-            assertFalse(extensions(rpc).has(McpClientCredentialsExtension.EXTENSION_ID),
-                    "#1294: only clientCredentials declares the extension: " + rpc);
-        }
     }
 }

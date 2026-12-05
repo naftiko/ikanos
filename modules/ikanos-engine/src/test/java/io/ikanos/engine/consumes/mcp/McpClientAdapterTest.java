@@ -33,6 +33,7 @@ import java.util.function.Function;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.restlet.Client;
 import org.restlet.Component;
 import org.restlet.Request;
 import org.restlet.Response;
@@ -840,7 +841,14 @@ class McpClientAdapterTest {
         int tokens;
 
         OAuth2StubClient() {
-            super(Protocol.HTTP);
+            super(noRedirects(), Protocol.HTTP);
+        }
+
+        /** Restlet's MCP client takes only a connector that does not follow redirects. */
+        private static org.restlet.Context noRedirects() {
+            org.restlet.Context context = new org.restlet.Context();
+            context.getParameters().set("followRedirects", "false");
+            return context;
         }
 
         @Override
@@ -866,15 +874,39 @@ class McpClientAdapterTest {
                 response.setStatus(Status.CLIENT_ERROR_UNAUTHORIZED);
                 return;
             }
+            JsonNode rpc = JSON.readTree(bodies.getLast());
+            String result = rpc.path("method").asString().equals("server/discover")
+                    // The probe Restlet's client sends when it starts
+                    ? "{\"supportedVersions\":[\"2026-07-28\"],\"capabilities\":{\"tools\":{}},"
+                            + "\"serverInfo\":{\"name\":\"billing\",\"version\":\"1\"},"
+                            + "\"resultType\":\"complete\"}"
+                    : "{\"tools\":[{\"name\":\"get-invoice\","
+                            + "\"inputSchema\":{\"type\":\"object\"}}]}";
             response.setStatus(Status.SUCCESS_OK);
-            response.setEntity("{\"jsonrpc\":\"2.0\",\"id\":1,\"result\":{\"tools\":"
-                    + "[{\"name\":\"get-invoice\",\"inputSchema\":{\"type\":\"object\"}}]}}",
-                    MediaType.APPLICATION_JSON);
+            response.setEntity("{\"jsonrpc\":\"2.0\",\"id\":" + rpc.path("id") + ",\"result\":"
+                    + result + "}", MediaType.APPLICATION_JSON);
         }
 
         @Override
         public synchronized void start() {
             // no connector
+        }
+
+        @Override
+        public boolean isStarted() {
+            // Restlet's MCP client takes only a started connector, and this one answers at once
+            return true;
+        }
+
+        /** The MCP method of each request sent past the token endpoint. */
+        List<String> methods() {
+            List<String> methods = new ArrayList<>();
+            for (int i = 0; i < requests.size(); i++) {
+                if (!requests.get(i).getResourceRef().getPath().endsWith("/token")) {
+                    methods.add(JSON.readTree(bodies.get(i)).path("method").asString());
+                }
+            }
+            return methods;
         }
     }
 
@@ -905,10 +937,13 @@ class McpClientAdapterTest {
 
         oauth2Adapter(client, "verify").start();
 
-        assertEquals(2, client.requests.size());
+        // token, then server/discover and tools/list, both with it
+        assertEquals(3, client.requests.size());
+        assertEquals(List.of("server/discover", "tools/list"), client.methods());
         Form token = new Form(client.bodies.get(0));
         assertEquals("https://billing.example.com/mcp", token.getFirstValue("resource"));
         assertEquals("mcp-token", client.requests.get(1).getChallengeResponse().getRawValue());
+        assertEquals("mcp-token", client.requests.get(2).getChallengeResponse().getRawValue());
     }
 
     @Test
@@ -939,6 +974,8 @@ class McpClientAdapterTest {
         OAuth2StubClient client = new OAuth2StubClient();
         client.tokenStatus = 503;
         McpClientAdapter adapter = oauth2Adapter(client, "off");
+        // With discovery off, the start sends nothing: the token is fetched by the call
+        adapter.start();
         JournaledRunner runner = new JournaledRunner(
                 MemoryStoreProvider.openStores(Clock.systemUTC()), new JsonPayloadCodec(),
                 Clock.systemUTC(), "test");
@@ -959,20 +996,12 @@ class McpClientAdapterTest {
 
         oauth2Adapter(client, "verify").start();
 
-        // token, tools/list refused, token renewed, tools/list again
-        assertEquals(4, client.requests.size());
-        assertEquals("mcp-token-2", client.requests.get(3).getChallengeResponse().getRawValue());
-    }
-
-    @Test
-    void outcomeOfShouldMapAJsonRpcErrorToTheOutcomeVocabulary() {
-        assertEquals("not-found", McpStreamableHttpTransport.outcomeOf(true, 200,
-                McpStreamableHttpTransport.RESOURCE_NOT_FOUND));
-        assertEquals("failure", McpStreamableHttpTransport.outcomeOf(true, 200, -32603));
-        assertEquals("throttled", McpStreamableHttpTransport.outcomeOf(false, 429, -32603));
-        assertEquals("not-found", McpStreamableHttpTransport.outcomeOf(false, 404, -32603));
-        assertEquals("unreachable", McpStreamableHttpTransport.outcomeOf(false, 1001, -32603));
-        assertEquals("failure", McpStreamableHttpTransport.outcomeOf(false, 500, -32603));
+        // token, server/discover refused, token renewed, server/discover again, tools/list
+        assertEquals(5, client.requests.size());
+        assertEquals(List.of("server/discover", "server/discover", "tools/list"),
+                client.methods());
+        assertEquals(2, client.tokens);
+        assertEquals("mcp-token-2", client.requests.get(4).getChallengeResponse().getRawValue());
     }
 
     @Test
