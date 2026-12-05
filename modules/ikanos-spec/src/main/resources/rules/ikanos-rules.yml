@@ -211,8 +211,7 @@ rules:
       `ref` derives the exposed unit's description, MCP hints, and input and
       output schemas from the flow. A `call:` to a flow would bypass all of
       that, so the engine rejects it at startup. This covers the unit's own
-      `call:` only: a `call` step may name a flow, which is how an MCP
-      resource (it has no `ref`) reaches one, and
+      `call:` only: a `call` step may name a flow, and
       `ikanos-flow-call-semantics-conservative` checks the hints of an MCP
       tool whose steps do.
     severity: error

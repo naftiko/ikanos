@@ -2815,7 +2815,7 @@
         },
         "ref": {
           "type": "string",
-          "description": "Reference to an aggregate flow, run on every read. Format: {aggregate-namespace}.{flow-name}. The flow provides the execution, so `call`, `steps`, `mappings` and `location` are not allowed next to `ref`. Each URI template variable is passed as the flow input of the same name, read as its declared type; every required flow input without a `default` must be a template variable or set by `with`. An explicit `description` overrides the flow's. `outputParameters` map the flow's last result, as for a resource with `call`.",
+          "description": "Reference to an aggregate flow, run on every read. Format: {aggregate-namespace}.{flow-name}. The flow provides the execution, so `call`, `steps`, `mappings` and `location` are not allowed next to `ref`. Each URI template variable is passed as the flow input of the same name, read as its declared type; a variable that names no input must be read by `with` (`{{name}}`), which is how a kebab-case input is reached, since variable names have no `-`; every required flow input without a `default` must be a template variable or set by `with`. An explicit `description` overrides the flow's. `outputParameters` map the flow's last result, as for a resource with `call`.",
           "pattern": "^[a-zA-Z0-9-]+\\.[a-zA-Z0-9-]+$"
         },
         "with": {
@@ -2867,7 +2867,7 @@
         "ttlFromUpstream": {
           "type": "boolean",
           "default": false,
-          "description": "For a resource with a single `call` to an HTTP operation: take `ttlMs` on `resources/read` from the upstream's caching headers. `Cache-Control: max-age` wins over `Expires`; `no-store` or `no-cache`, an invalid `max-age` and a non-2xx answer give 0; `Cache-Control: private` also makes `cacheScope` private. When the upstream gives no freshness, the resource's `ttlMs` (or the adapter's) applies. No effect on static resources, resources with `steps`, or MCP upstreams, which carry no caching headers."
+          "description": "For a resource with a single `call` to an HTTP operation: take `ttlMs` on `resources/read` from the upstream's caching headers. `Cache-Control: max-age` wins over `Expires`; `no-store` or `no-cache`, an invalid `max-age` and a non-2xx answer give 0; `Cache-Control: private` also makes `cacheScope` private. When the upstream gives no freshness, the resource's `ttlMs` (or the adapter's) applies. No effect on static resources, resources with `steps` or `ref` (an aggregate flow may call several upstreams), or MCP upstreams, which carry no caching headers."
         }
       },
       "required": [

@@ -18,8 +18,9 @@
  *   as the engine expands them. It can be intended, so it warns.
  * - `ttl-from-upstream-no-effect`: `ttlFromUpstream: true` on an MCP resource
  *   whose read does not come from a single HTTP answer: a static `location`,
- *   `steps`, or a call to an MCP consumed adapter. (A resource cannot call an
- *   aggregate flow: `ikanos-exposes-call-not-flow` already reports that.)
+ *   `steps`, a `ref` to an aggregate flow, or a call to an MCP consumed adapter.
+ *   (A resource's own `call:` cannot name a flow: `ikanos-exposes-call-not-flow`
+ *   already reports that.)
  *
  * Walks both `capability.*` and root-level sections (shared section documents).
  * Keyed maps and arrays are both accepted for robustness.
@@ -166,6 +167,9 @@ function ttlFromUpstreamNoEffect(resource, context) {
   }
   if (resource.steps) {
     return "with steps, no single upstream answer speaks for the result";
+  }
+  if (typeof resource.ref === "string") {
+    return "through an aggregate flow, no single upstream answer speaks for the result";
   }
   return typeof resource.call === "string" ? callTargetReason(resource.call, context) : null;
 }

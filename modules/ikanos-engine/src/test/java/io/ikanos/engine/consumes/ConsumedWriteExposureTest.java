@@ -244,6 +244,15 @@ class ConsumedWriteExposureTest {
     }
 
     @Test
+    void validateShouldRefuseAResourceWhoseRefReachesAWrite() {
+        IllegalArgumentException e = assertThrows(IllegalArgumentException.class,
+                () -> validate(spec("", mcpResource("ref: billing.settle"))));
+
+        assertTrue(e.getMessage().contains("MCP resource 'order'")
+                && e.getMessage().contains("orders.cancel-order"), e.getMessage());
+    }
+
+    @Test
     void validateShouldAcceptAResourceThatOnlyReads() {
         assertDoesNotThrow(() -> validate(spec("", mcpResource("call: orders.get-order"))));
     }

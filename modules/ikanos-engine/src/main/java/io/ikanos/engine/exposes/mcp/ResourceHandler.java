@@ -606,7 +606,7 @@ public class ResourceHandler {
 
         // Build a regex from the template URI
         StringBuilder regex = new StringBuilder("^");
-        Pattern varPattern = Pattern.compile("\\{([a-zA-Z0-9_]+)\\}");
+        Pattern varPattern = McpServerResourceSpec.TEMPLATE_VARIABLE;
         Matcher varMatcher = varPattern.matcher(specUri);
         List<String> varNames = new ArrayList<>();
         int last = 0;
