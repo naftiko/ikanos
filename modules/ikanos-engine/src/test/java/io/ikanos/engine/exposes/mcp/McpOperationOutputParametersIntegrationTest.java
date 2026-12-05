@@ -74,6 +74,18 @@ class McpOperationOutputParametersIntegrationTest {
                         get-user:
                           description: "Get the user"
                           call: up.get-user
+                        user-steps:
+                          description: "Get the user in steps"
+                          steps:
+                            - type: call
+                              name: fetch
+                              call: up.get-user
+                        over-steps:
+                          description: "A single call to a flow with steps"
+                          call: agg.user-steps
+                        over-single:
+                          description: "A single call to a single-call flow"
+                          call: agg.get-user
                   consumes:
                     - namespace: up
                       type: http
@@ -125,6 +137,12 @@ class McpOperationOutputParametersIntegrationTest {
                         ref-output:
                           description: "Single-call flow"
                           ref: agg.get-user
+                        ref-over-steps:
+                          description: "Single-call flow over a flow with steps"
+                          ref: agg.over-steps
+                        ref-over-single:
+                          description: "Single-call flow over a single-call flow"
+                          ref: agg.over-single
                       resources:
                         operation-resource:
                           uri: "users://operation"
@@ -192,6 +210,24 @@ class McpOperationOutputParametersIntegrationTest {
     void toolReferencingASingleCallFlowShouldGetTheOperationOutputParameters()
             throws Exception {
         McpSchema.CallToolResult result = tools.handleToolCall("ref-output", Map.of());
+
+        assertFalse(result.isError());
+        assertEquals(JSON.readTree("{\"name\": \"Alice\", \"region\": \"eu\"}"),
+                JSON.readTree(text(result)));
+    }
+
+    @Test
+    void toolReferencingAFlowThatCallsAStepsFlowShouldGetTheRawDocument() throws Exception {
+        McpSchema.CallToolResult result = tools.handleToolCall("ref-over-steps", Map.of());
+
+        assertFalse(result.isError());
+        assertEquals(JSON.readTree(USER), JSON.readTree(text(result)));
+    }
+
+    @Test
+    void toolReferencingAFlowThatCallsASingleCallFlowShouldGetTheOperationOutputParameters()
+            throws Exception {
+        McpSchema.CallToolResult result = tools.handleToolCall("ref-over-single", Map.of());
 
         assertFalse(result.isError());
         assertEquals(JSON.readTree("{\"name\": \"Alice\", \"region\": \"eu\"}"),

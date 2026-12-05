@@ -521,11 +521,8 @@ public class ResourceRestlet extends Restlet {
                 response.setStatus(statusOf(result.lastResult));
                 // A single-call flow that shapes no output passes its operation's result
                 // through: the operation's outputParameters then apply (#1321)
-                boolean singleCall = fn.getCall() != null
-                        && (fn.getSteps() == null || fn.getSteps().isEmpty())
-                        && (fn.getOutputParameters() == null
-                                || fn.getOutputParameters().isEmpty());
-                sendResponse(serverOp, response, result.lastResult, inputParameters, singleCall);
+                sendResponse(serverOp, response, result.lastResult, inputParameters,
+                        fn.passesOperationResultThrough(capability));
                 return true;
             }
 
