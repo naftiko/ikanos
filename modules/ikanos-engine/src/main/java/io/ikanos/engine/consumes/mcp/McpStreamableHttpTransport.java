@@ -40,6 +40,7 @@ import io.ikanos.engine.util.BinarySize;
 import io.ikanos.spec.consumes.http.AuthenticationSpec;
 import io.opentelemetry.context.propagation.TextMapSetter;
 import io.ikanos.spec.util.IkanosMappers;
+import io.ikanos.spec.util.VersionHelper;
 import tools.jackson.core.JacksonException;
 
 /**
@@ -47,8 +48,12 @@ import tools.jackson.core.JacksonException;
  *
  * <p>Each call is one JSON-RPC POST: no {@code initialize}, no session id, no stream held open. The
  * request carries the protocol version, the client capabilities (empty unless the call declares
- * them) and W3C trace context in {@code params._meta}, and the {@code MCP-Protocol-Version}, {@code Mcp-Method} and (for named
- * calls) {@code Mcp-Name} headers the specification requires to mirror the body. A
+ * them), the client information and W3C trace context in {@code params._meta}, and the
+ * {@code MCP-Protocol-Version}, {@code Mcp-Method} and (for named calls) {@code Mcp-Name} headers
+ * the specification requires to mirror the body. A request refused with
+ * {@code UnsupportedProtocolVersionError} by an upstream that lists {@value #PROTOCOL_VERSION}
+ * among the versions it supports is sent once more, with a new id: that is the version this
+ * client would retry with. A
  * {@code text/event-stream} reply is read incrementally, event by event, until the JSON-RPC
  * response matching the request id; the stream is then closed without waiting for the upstream
  * to end it. Every response body is capped at {@link #MAX_RESPONSE_CHARS} characters.</p>
@@ -68,6 +73,15 @@ public class McpStreamableHttpTransport {
      */
     public static final String META_CLIENT_CAPABILITIES =
             "io.modelcontextprotocol/clientCapabilities";
+
+    /**
+     * {@code _meta} key carrying the client's name and version, which the specification asks
+     * every request to include (a SHOULD).
+     */
+    public static final String META_CLIENT_INFO = "io.modelcontextprotocol/clientInfo";
+
+    /** Name the client gives itself in {@value #META_CLIENT_INFO}. */
+    static final String CLIENT_NAME = "ikanos";
 
     /** JSON-RPC error code for an unsupported protocol version. */
     public static final int UNSUPPORTED_PROTOCOL_VERSION = -32022;
@@ -141,11 +155,30 @@ public class McpStreamableHttpTransport {
      */
     public JsonNode call(String method, String name, ObjectNode params,
             Map<String, Object> templates, boolean withCredential) {
+        try {
+            return send(method, name, params, templates, withCredential);
+        } catch (UnsupportedVersionException e) {
+            if (!e.supported) {
+                throw e;
+            }
+            // The upstream lists the version it refused: retried once, under a new id, as a
+            // client retries with a version both sides support. A second refusal stands.
+            return send(method, name, params, templates, withCredential);
+        }
+    }
+
+    /** Send one JSON-RPC request, under a new id, and return its {@code result} object. */
+    private JsonNode send(String method, String name, ObjectNode params,
+            Map<String, Object> templates, boolean withCredential) {
         long id = ids.incrementAndGet();
         ObjectNode meta = params.withObjectProperty("_meta");
         meta.put(META_PROTOCOL_VERSION, PROTOCOL_VERSION);
         if (!meta.has(META_CLIENT_CAPABILITIES)) {
             meta.putObject(META_CLIENT_CAPABILITIES);
+        }
+        if (!meta.has(META_CLIENT_INFO)) {
+            meta.putObject(META_CLIENT_INFO).put("name", CLIENT_NAME)
+                    .put("version", VersionHelper.getEngineVersion());
         }
         TelemetryBootstrap.get().getOpenTelemetry().getPropagators().getTextMapPropagator()
                 .inject(OtelRestletBridge.currentContext(), meta, META_SETTER);
@@ -218,9 +251,10 @@ public class McpStreamableHttpTransport {
             int code = error.path("code").asInt();
             String message = error.path("message").asString("");
             if (code == UNSUPPORTED_PROTOCOL_VERSION) {
-                throw new McpClientException("Upstream MCP server at " + endpoint
+                throw new UnsupportedVersionException("Upstream MCP server at " + endpoint
                         + " does not support protocol " + PROTOCOL_VERSION + " (" + message
-                        + "). Only stateless upstreams are supported.");
+                        + "). Only stateless upstreams are supported.",
+                        lists(error.path("data").path("supported"), PROTOCOL_VERSION));
             }
             throw new McpClientException("Upstream MCP " + method + " failed: " + code + " "
                     + message);
@@ -247,6 +281,34 @@ public class McpStreamableHttpTransport {
         }
         JsonNode error = rpc.get("error");
         return error != null && error.isObject() && error.path("code").isIntegralNumber();
+    }
+
+    /** Whether {@code versions}, an array of strings, holds {@code version}. */
+    private static boolean lists(JsonNode versions, String version) {
+        for (JsonNode supported : versions) {
+            if (version.equals(supported.asString(null))) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /**
+     * An {@code UnsupportedProtocolVersionError}, telling whether the upstream lists
+     * {@value #PROTOCOL_VERSION} among the versions it supports, and so may take the request
+     * sent again.
+     */
+    static final class UnsupportedVersionException extends McpClientException {
+
+        private static final long serialVersionUID = 1L;
+
+        /** Whether the upstream lists {@value McpStreamableHttpTransport#PROTOCOL_VERSION}. */
+        final boolean supported;
+
+        UnsupportedVersionException(String message, boolean supported) {
+            super(message);
+            this.supported = supported;
+        }
     }
 
     /** A short, bounded, single-line excerpt of a response body, or an empty string. */

@@ -1,0 +1,53 @@
+# Expected failures of Ikanos's consumed MCP adapter (consumes: type: mcp) against the client
+# scenarios of the MCP conformance suite's 2026-07-28 requirement set, checked by the
+# mcp-conformance workflow. The client command is .github/conformance/mcp-client.py: for each
+# scenario, it runs a capability that consumes the suite's server and calls its tools.
+#
+# Same rules as the server baseline (mcp-expected-failures.yml): one entry per line, with the
+# reason and the issue that tracks the gap as a comment. The job fails when a check fails that is
+# not listed here (a regression) and when a listed entry passes (the baseline is stale: remove
+# the line). A WARNING counts as a failure. A whole scenario is listed when one gap fails all of
+# it, as <scenario>; otherwise one check, as <scenario>:<check-id>.
+#
+# Every scenario here is scored for Tier 1. The extension scenarios (client credentials,
+# enterprise-managed authorization, DPoP, workload identity) and the ones added after the
+# revision shipped are run and reported by tier-check but never gate the job.
+client:
+  # --- Authorization -------------------------------------------------------------------------
+  # A consumed adapter has no user agent: Ikanos gets its own token with the client credentials
+  # or refresh token grant, from a client it was registered as. It does no authorization code
+  # grant (with PKCE), no Dynamic Client Registration and no Client ID Metadata Document, which
+  # these scenarios need, so it calls the server without a token and stops at the 401. #1311
+  - auth/metadata-default
+  - auth/metadata-var1
+  - auth/metadata-var2
+  - auth/metadata-var3
+  - auth/basic-cimd
+  - auth/scope-from-www-authenticate
+  - auth/scope-from-scopes-supported
+  - auth/scope-omitted-when-undefined
+  - auth/scope-step-up
+  - auth/scope-retry-limit
+  - auth/token-endpoint-auth-basic
+  - auth/token-endpoint-auth-post
+  - auth/token-endpoint-auth-none
+  - auth/resource-mismatch
+  - auth/offline-access-scope
+  - auth/offline-access-not-supported
+  - auth/authorization-server-migration
+  - auth/iss-supported
+  - auth/iss-not-advertised
+  - auth/iss-supported-missing
+  - auth/iss-wrong-issuer
+  - auth/iss-unexpected
+  - auth/iss-normalized
+  - auth/metadata-issuer-mismatch
+  # auth/pre-registration is not listed: it passes with the client credentials grant against a
+  # declared loopback tokenEndpoint (see mcp-client.py, authentication()), not with an
+  # authorization code grant.
+
+  # --- Standard and custom headers (SEP-2243) ------------------------------------------------
+  # No x-mcp-header support: tool arguments are not mirrored into Mcp-Param-* headers, and a
+  # tool with an invalid x-mcp-header is not rejected. #1311
+  - http-custom-headers
+  - http-invalid-tool-headers

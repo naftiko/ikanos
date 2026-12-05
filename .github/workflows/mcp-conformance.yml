@@ -1,12 +1,17 @@
 name: MCP conformance
 
-# Runs the official MCP conformance suite against an Ikanos MCP server serving the
-# "everything" fixture in modules/ikanos-engine/src/test/resources/conformance/everything/.
+# Runs the official MCP conformance suite against both sides of Ikanos:
 #
-# - The server scenarios the 2026-07-28 revision requires are checked against the
-#   expected-failures baseline in .github/conformance/. The job fails on a failure the
-#   baseline doesn't list (a regression) and on a listed check that now passes (a stale
-#   baseline: remove the line).
+# - Server: an Ikanos MCP server serving the "everything" fixture in
+#   modules/ikanos-engine/src/test/resources/conformance/everything/.
+# - Client: the consumed MCP adapter (consumes: type: mcp), through
+#   .github/conformance/mcp-client.py, which runs a capability consuming the suite's server
+#   for each client scenario.
+#
+# - The scenarios the 2026-07-28 revision requires are checked against the expected-failures
+#   baselines in .github/conformance/, one per side. The job fails on a failure a baseline
+#   doesn't list (a regression) and on a listed check that now passes (a stale baseline:
+#   remove the line).
 # - tier-check runs the same scenarios and publishes its scorecard in the job summary,
 #   so the Tier 1 gap is visible on every run. It is a report, not a gate.
 #
@@ -25,7 +30,7 @@ on:
       - 'modules/ikanos-durable-*/src/main/**'
       - 'modules/ikanos-tool-approval/src/main/**'
       - '**/pom.xml'
-      - '.github/conformance/mcp-expected-failures.yml'
+      - '.github/conformance/**'
       - '.github/workflows/mcp-conformance.yml'
   pull_request:
     paths:
@@ -38,7 +43,7 @@ on:
       - 'modules/ikanos-durable-*/src/main/**'
       - 'modules/ikanos-tool-approval/src/main/**'
       - '**/pom.xml'
-      - '.github/conformance/mcp-expected-failures.yml'
+      - '.github/conformance/**'
       - '.github/workflows/mcp-conformance.yml'
   # Nightly, so drift from a change outside the paths above shows up within a day
   schedule:
@@ -57,7 +62,11 @@ env:
   REQUIREMENTS: 2026-07-28
   FIXTURE: modules/ikanos-engine/src/test/resources/conformance/everything/capability.yml
   BASELINE: .github/conformance/mcp-expected-failures.yml
+  CLIENT_BASELINE: .github/conformance/mcp-client-expected-failures.yml
   SERVER_URL: http://localhost:3100
+  # Per client scenario, counted from its start: the suite starts every scenario at once and
+  # the client command runs one Ikanos per CPU at a time, so a scenario may first wait its turn.
+  CLIENT_TIMEOUT_MS: 240000
 
 jobs:
   tier-check:
@@ -74,6 +83,7 @@ jobs:
         java-version: 25
 
     - name: Build project
+      id: build
       run: mvn package -DskipTests -q
 
     - name: Start the fixture server
@@ -106,16 +116,33 @@ jobs:
           --url "$SERVER_URL" --requirements "$REQUIREMENTS" \
           --expected-failures "$BASELINE" -o conformance-results | tee baseline.log
 
+    - name: Check the client scenarios against the baseline
+      # Independent of the server leg: run it even when that step failed
+      if: always() && steps.build.outcome == 'success'
+      env:
+        # The capability and the engine log of each scenario, uploaded below
+        IKANOS_CLIENT_WORK: ${{ runner.temp }}/mcp-client
+      run: |
+        set -o pipefail
+        npx --yes "@modelcontextprotocol/conformance@$CONFORMANCE_VERSION" client \
+          --command "python3 $GITHUB_WORKSPACE/.github/conformance/mcp-client.py" \
+          --requirements "$REQUIREMENTS" --timeout "$CLIENT_TIMEOUT_MS" \
+          --expected-failures "$CLIENT_BASELINE" -o conformance-client-results \
+          | tee client-baseline.log
+
     - name: Publish the tier-check scorecard
       if: always() && steps.server.outcome == 'success'
       env:
         GITHUB_TOKEN: ${{ github.token }}
+        IKANOS_CLIENT_WORK: ${{ runner.temp }}/mcp-client-tier-check
       run: |
         # tier-check exits 1 while any scored scenario fails: that is the gap it reports,
-        # and the baseline step above is the gate. Fail only when it produced no scorecard.
+        # and the baseline steps above are the gate. Fail only when it produced no scorecard.
         status=0
         npx --yes "@modelcontextprotocol/conformance@$CONFORMANCE_VERSION" tier-check \
           --repo "$GITHUB_REPOSITORY" --conformance-server-url "$SERVER_URL" \
+          --client-cmd "python3 $GITHUB_WORKSPACE/.github/conformance/mcp-client.py" \
+          --timeout "$CLIENT_TIMEOUT_MS" \
           --requirements "$REQUIREMENTS" --output markdown > tier-check.md || status=$?
         if [ ! -s tier-check.md ]; then
           echo "tier-check produced no scorecard (exit $status)"
@@ -132,12 +159,36 @@ jobs:
           echo '```'
         } >> "$GITHUB_STEP_SUMMARY"
 
+    - name: Publish the client baseline verdict
+      # A step of its own: the scorecard step needs the fixture server, the client leg doesn't
+      if: always() && steps.build.outcome == 'success'
+      run: |
+        {
+          echo "## Client expected-failures baseline"
+          echo
+          echo '```'
+          # The per-scenario summary and the baseline verdict, without color codes
+          sed -n '/=== SUITE SUMMARY ===/,$p' client-baseline.log 2>/dev/null \
+            | sed 's/\x1b\[[0-9;]*m//g'
+          echo '```'
+        } >> "$GITHUB_STEP_SUMMARY"
+
     - name: Upload the conformance results
       if: always() && steps.server.outcome == 'success'
       uses: actions/upload-artifact@v7
       with:
         name: mcp-conformance-results
         path: conformance-results/
+        if-no-files-found: ignore
+
+    - name: Upload the client conformance results
+      if: always() && steps.build.outcome == 'success'
+      uses: actions/upload-artifact@v7
+      with:
+        name: mcp-client-conformance-results
+        path: |
+          conformance-client-results/
+          ${{ runner.temp }}/mcp-client/
         if-no-files-found: ignore
 
     - name: Server log

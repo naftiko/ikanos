@@ -465,6 +465,77 @@ class McpClientAdapterTest {
 
         assertTrue(error.getMessage().contains("Only stateless upstreams are supported"),
                 error.getMessage());
+        assertEquals(1, client.requests.size(),
+                "An upstream that lists no version it supports is not asked again");
+    }
+
+    /** The error an upstream answers when it refuses the version, listing the ones it supports. */
+    private static Response unsupportedVersion(JsonNode request, String supported) {
+        return json(400, "{\"jsonrpc\":\"2.0\",\"id\":" + request.path("id")
+                + ",\"error\":{\"code\":-32022,\"message\":\"Unsupported protocol version\","
+                + "\"data\":{\"supported\":[" + supported + "],\"requested\":\"2026-07-28\"}}}");
+    }
+
+    @Test
+    void anUnsupportedVersionErrorListingOurVersionShouldBeRetriedOnceUnderANewId()
+            throws Exception {
+        StubClient client = new StubClient();
+        client.answer = req -> client.bodies.size() == 1
+                ? unsupportedVersion(req, "\"" + McpStreamableHttpTransport.PROTOCOL_VERSION + "\"")
+                : json(200, rpcResult(req, "{\"content\":[],\"structuredContent\":"
+                        + "{\"amount\":{\"total\":3}},\"resultType\":\"complete\"}"));
+
+        adapter(client, "").prepare("get-invoice",
+                Map.of("invoice-id", "INV-1", "token", "s3cret")).invoke();
+
+        assertEquals(2, client.bodies.size(), "The refused request is sent once more");
+        JsonNode first = JSON.readTree(client.bodies.get(0));
+        JsonNode retry = JSON.readTree(client.bodies.get(1));
+        assertFalse(first.path("id").equals(retry.path("id")), "The retry has an id of its own");
+        assertEquals(McpStreamableHttpTransport.PROTOCOL_VERSION, retry.path("params")
+                .path("_meta").path(McpStreamableHttpTransport.META_PROTOCOL_VERSION).asString());
+        assertEquals(McpStreamableHttpTransport.PROTOCOL_VERSION,
+                client.requests.get(1).getHeaders().getFirstValue("MCP-Protocol-Version"));
+    }
+
+    @Test
+    void anUnsupportedVersionErrorShouldNotBeRetriedMoreThanOnce() throws Exception {
+        StubClient client = new StubClient();
+        client.answer = req -> unsupportedVersion(req,
+                "\"" + McpStreamableHttpTransport.PROTOCOL_VERSION + "\"");
+
+        McpClientException error = assertThrows(McpClientException.class, () -> adapter(client,
+                "").prepare("get-invoice", Map.of("invoice-id", "1", "token", "s3cret")).invoke());
+
+        assertTrue(error.getMessage().contains("does not support protocol"), error.getMessage());
+        assertEquals(2, client.requests.size(), "A second refusal stands");
+    }
+
+    @Test
+    void anUnsupportedVersionErrorListingOnlyOtherVersionsShouldNotBeRetried() throws Exception {
+        StubClient client = new StubClient();
+        client.answer = req -> unsupportedVersion(req, "\"2025-11-25\"");
+
+        assertThrows(McpClientException.class, () -> adapter(client, "")
+                .prepare("get-invoice", Map.of("invoice-id", "1", "token", "s3cret")).invoke());
+
+        assertEquals(1, client.requests.size(), "No version both sides support: no retry");
+    }
+
+    @Test
+    void everyRequestShouldNameTheClientInMeta() throws Exception {
+        StubClient client = new StubClient();
+        client.answer = req -> json(200, rpcResult(req,
+                "{\"content\":[],\"structuredContent\":{},\"resultType\":\"complete\"}"));
+
+        adapter(client, "").prepare("get-invoice",
+                Map.of("invoice-id", "INV-1", "token", "s3cret")).invoke();
+
+        JsonNode clientInfo = JSON.readTree(client.bodies.get(0)).path("params").path("_meta")
+                .path(McpStreamableHttpTransport.META_CLIENT_INFO);
+        assertEquals("ikanos", clientInfo.path("name").asString(), clientInfo.toString());
+        assertEquals(VersionHelper.getEngineVersion(), clientInfo.path("version").asString(),
+                clientInfo.toString());
     }
 
     @Test
