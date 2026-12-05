@@ -16,7 +16,9 @@ package io.ikanos.engine.exposes.mcp.handler;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.node.ArrayNode;
 import tools.jackson.databind.node.ObjectNode;
+import io.ikanos.engine.exposes.mcp.McpErrors;
 import io.ikanos.engine.exposes.mcp.McpServerAdapter;
+import io.ikanos.engine.exposes.mcp.ResourceNotFoundException;
 import io.ikanos.engine.exposes.mcp.SkillHandler;
 import io.ikanos.engine.exposes.mcp.model.HandlerFailureResult;
 import io.ikanos.engine.exposes.mcp.model.HandlerResult;
@@ -59,6 +61,9 @@ public class ResourcesDirectoryReadHandler extends McpCallHandler {
         List<SkillHandler.DirectoryChild> children;
         try {
             children = adapter.getSkillHandler().readDirectory(uri);
+        } catch (ResourceNotFoundException e) {
+            // As resources/read does (SEP-2164): the requested URI goes in data.uri
+            return new HandlerFailureResult(INVALID_PARAMS, McpErrors.resourceNotFound(idNode, e));
         } catch (IllegalArgumentException e) {
             return new HandlerFailureResult(INVALID_PARAMS, buildJsonRpcError(idNode, INVALID_PARAMS.getCode(), "Invalid params: " + e.getMessage()));
         }

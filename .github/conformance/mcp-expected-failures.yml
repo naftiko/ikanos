@@ -18,10 +18,6 @@ server:
   # No notifications/progress from a running tool. #1213
   - tools-call-with-progress:tools-call-with-progress
 
-  # --- Resources -----------------------------------------------------------------------------
-  # The resource-not-found error has no data.uri (a SHOULD). #1309
-  - sep-2164-resource-not-found:sep-2164-data-uri
-
   # --- Prompts -------------------------------------------------------------------------------
   # Prompt names are kebab-case in the schema, so the suite's snake_case names can't be
   # declared (the fixture serves test-simple-prompt and test-prompt-with-arguments instead).

@@ -48,6 +48,60 @@ public class ResourceHandlerSafetyTest {
     }
 
     @Test
+    public void readShouldReportEscapingPathAsNotFoundWithRequestedUri() throws Exception {
+        Path docs = tempDir.resolve("docs");
+        Files.createDirectories(docs);
+        Files.writeString(tempDir.resolve("secrets.txt"), "do-not-read\n");
+
+        ResourceHandler handler = new ResourceHandler(null,
+                Map.of("docs", staticResource("docs", "data://docs", docs)), null);
+
+        ResourceNotFoundException error = assertThrows(ResourceNotFoundException.class,
+                () -> handler.read("data://docs/../secrets.txt"));
+        assertEquals("data://docs/../secrets.txt", error.getUri());
+    }
+
+    @Test
+    public void readShouldReportMissingFileUnderLocationAsNotFound() throws Exception {
+        Path docs = tempDir.resolve("docs");
+        Files.createDirectories(docs);
+
+        ResourceHandler handler = new ResourceHandler(null,
+                Map.of("docs", staticResource("docs", "data://docs", docs)), null);
+
+        ResourceNotFoundException error = assertThrows(ResourceNotFoundException.class,
+                () -> handler.read("data://docs/missing.md"));
+        assertEquals("data://docs/missing.md", error.getUri());
+        assertEquals("Unknown resource URI: data://docs/missing.md", error.getMessage());
+    }
+
+    @Test
+    public void readShouldReportMissingFileOutsideLocationAsNotFound() throws Exception {
+        Path docs = tempDir.resolve("docs");
+        Files.createDirectories(docs);
+
+        ResourceHandler handler = new ResourceHandler(null,
+                Map.of("docs", staticResource("docs", "data://docs", docs)), null);
+
+        ResourceNotFoundException error = assertThrows(ResourceNotFoundException.class,
+                () -> handler.read("data://docs/../nowhere.txt"));
+        assertEquals("data://docs/../nowhere.txt", error.getUri());
+    }
+
+    @Test
+    public void readShouldKeepInvalidSegmentAsPlainInvalidParams() throws Exception {
+        Path docs = tempDir.resolve("docs");
+        Files.createDirectories(docs);
+
+        ResourceHandler handler = new ResourceHandler(null,
+                Map.of("docs", staticResource("docs", "data://docs", docs)), null);
+
+        IllegalArgumentException error = assertThrows(IllegalArgumentException.class,
+                () -> handler.read("data://docs/a b.md"));
+        assertFalse(error instanceof ResourceNotFoundException);
+    }
+
+    @Test
     public void readShouldRejectDirectoryAsConcreteTarget() throws Exception {
         Path docs = tempDir.resolve("docs");
         Files.createDirectories(docs);
@@ -118,9 +172,10 @@ public class ResourceHandlerSafetyTest {
         public void readShouldThrowForUnknownResourceUri() {
             ResourceHandler handler = new ResourceHandler(null, Map.of(), null);
 
-            IllegalArgumentException error = assertThrows(IllegalArgumentException.class,
+            ResourceNotFoundException error = assertThrows(ResourceNotFoundException.class,
                     () -> handler.read("data://unknown"));
             assertEquals("Unknown resource URI: data://unknown", error.getMessage());
+            assertEquals("data://unknown", error.getUri());
         }
 
         @Test
