@@ -24,6 +24,7 @@ import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionException;
 import java.util.concurrent.ConcurrentHashMap;
 import org.restlet.Client;
+import org.restlet.ext.mcp.McpProtocol;
 import org.restlet.ext.mcp.McpTask;
 import org.restlet.ext.mcp.McpTasksClient;
 import io.modelcontextprotocol.modern.McpSchema;
@@ -35,6 +36,7 @@ import io.ikanos.engine.util.McpClientCredentialsExtension;
 import io.ikanos.engine.observability.TelemetryBootstrap;
 import io.ikanos.spec.consumes.http.AuthenticationSpec;
 import io.ikanos.spec.util.IkanosMappers;
+import io.ikanos.spec.util.VersionHelper;
 import io.modelcontextprotocol.json.McpJsonDefaults;
 import io.modelcontextprotocol.modern.client.McpAsyncClient;
 import io.opentelemetry.context.Scope;
@@ -80,6 +82,15 @@ public final class RestletUpstreamTransport {
      * {@code UpstreamCall} does for the elicitation capability and the tasks extension.
      */
     static final String META_CLIENT_CAPABILITIES = "io.modelcontextprotocol/clientCapabilities";
+
+    /**
+     * {@code _meta} key carrying the client's name and version, which MCP 2026-07-28 asks every
+     * request to include (a SHOULD). Restlet's client sets none, so the call customizer adds it.
+     */
+    static final String META_CLIENT_INFO = "io.modelcontextprotocol/clientInfo";
+
+    /** Name the client gives itself in {@value #META_CLIENT_INFO}. */
+    static final String CLIENT_NAME = "ikanos";
 
     private static final ObjectMapper JSON = IkanosMappers.json();
     private static final TypeReference<Map<String, Object>> MAP = new TypeReference<>() {};
@@ -260,7 +271,7 @@ public final class RestletUpstreamTransport {
     private org.restlet.ext.mcp.McpClientAdapter newAdapter(boolean asking) {
         org.restlet.ext.mcp.McpClientAdapter adapter =
                 new org.restlet.ext.mcp.McpClientAdapter(connector(), endpoint);
-        adapter.setProtocolVersion(org.restlet.ext.mcp.McpProtocol.MODERN_VERSION);
+        adapter.setProtocolVersion(McpProtocol.MODERN_VERSION);
         adapter.setRequestTimeout(timeout);
         // The engine's cap on a message, as the default transport's, not Restlet's 1 MiB
         adapter.setMaxMessageBytes(MAX_MESSAGE_BYTES);
@@ -271,18 +282,18 @@ public final class RestletUpstreamTransport {
             CallState state = context.<CallState>getOrDefault(CALL_STATE, null);
             if (state == null) {
                 // The probe of the start, which belongs to no call: only what the bindings fill
-                if (ConsumedAuthentication.canRender(authentication, startTemplates)) {
+                boolean credential =
+                        ConsumedAuthentication.canRender(authentication, startTemplates);
+                if (credential) {
                     ConsumedAuthentication.apply(authentication, tokens, null, request,
                             endpoint, startTemplates);
-                    declareClientCredentials(request);
                 }
+                completeMeta(request, credential);
                 return;
             }
             ConsumedAuthentication.apply(state.withCredential() ? authentication : null,
                     tokens, null, request, endpoint, state.templates());
-            if (state.withCredential()) {
-                declareClientCredentials(request);
-            }
+            completeMeta(request, state.withCredential());
             try (Scope ignored = state.telemetry().makeCurrent()) {
                 OtelRestletBridge.injectContext(request);
             }
@@ -392,25 +403,32 @@ public final class RestletUpstreamTransport {
     }
 
     /**
-     * Declares the OAuth Client Credentials extension (#1294) in the client capabilities of a
-     * request that carries a credential obtained with the {@code client_credentials} grant:
-     * Restlet 3.0.0-m4's client has no setting for the extensions it declares, so it is added to
-     * the request's body, in {@code _meta["io.modelcontextprotocol/clientCapabilities"]}, before
-     * the send. A request of any other authentication is left as it is.
+     * Completes the {@code _meta} of a request before the send, as Restlet 3.0.0-m4's client has
+     * no setting for either: the client information ({@value #META_CLIENT_INFO}, {@code ikanos}
+     * and the engine version) on every request, and, on a request that carries a credential
+     * obtained with the {@code client_credentials} grant, the OAuth Client Credentials extension
+     * (#1294) in {@code _meta["io.modelcontextprotocol/clientCapabilities"]}. A request without a
+     * JSON-RPC {@code _meta}, such as a token request, is left as it is.
      *
-     * @param request the request about to be sent, with its credential
+     * @param request the request about to be sent
+     * @param withCredential whether it carries the adapter's credential
      */
-    void declareClientCredentials(org.restlet.Request request) {
-        if (!McpClientCredentialsExtension.declaredBy(authentication)
-                || request.getEntity() == null) {
+    void completeMeta(org.restlet.Request request, boolean withCredential) {
+        if (request.getEntity() == null) {
             return;
         }
         String text = request.getEntityAsText();
-        JsonNode body = text == null ? null : JSON.readTree(text);
+        JsonNode body = text == null || text.isBlank() ? null : JSON.readTree(text);
         if (body instanceof ObjectNode message && message.path("params") instanceof ObjectNode params
                 && params.path("_meta") instanceof ObjectNode meta) {
-            meta.withObjectProperty(META_CLIENT_CAPABILITIES).withObjectProperty("extensions")
-                    .putObject(McpClientCredentialsExtension.EXTENSION_ID);
+            if (!meta.has(META_CLIENT_INFO)) {
+                meta.putObject(META_CLIENT_INFO).put("name", CLIENT_NAME)
+                        .put("version", VersionHelper.getEngineVersion());
+            }
+            if (withCredential && McpClientCredentialsExtension.declaredBy(authentication)) {
+                meta.withObjectProperty(META_CLIENT_CAPABILITIES).withObjectProperty("extensions")
+                        .putObject(McpClientCredentialsExtension.EXTENSION_ID);
+            }
             request.setEntity(new org.restlet.representation.StringRepresentation(
                     JSON.writeValueAsString(message), request.getEntity().getMediaType()));
         }
@@ -494,6 +512,16 @@ public final class RestletUpstreamTransport {
                 throw failure;
             }
             Throwable cause = Exceptions.unwrap(e);
+            if (cause instanceof io.modelcontextprotocol.modern.McpException mcp
+                    && mcp.error() != null
+                    && Integer.valueOf(McpSchema.ErrorCodes.UNSUPPORTED_PROTOCOL_VERSION)
+                            .equals(mcp.error().code())) {
+                // The client already sent it once more when the upstream listed this version
+                throw new McpClientException("Upstream MCP server at " + endpoint
+                        + " does not support protocol " + McpProtocol.MODERN_VERSION + " ("
+                        + mcp.error().message() + "). Only stateless upstreams are supported.",
+                        cause);
+            }
             throw new McpClientException("Upstream MCP " + method + " failed: "
                     + cause.getMessage(), cause);
         }
