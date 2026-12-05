@@ -45,18 +45,21 @@ public class PromptSteps {
     }
 
     /**
-     * The arguments the prompt is rendered with: the caller's arguments, then the values its
-     * steps produced, which win over an argument of the same name, so a caller cannot forge what
-     * a step reads from an upstream or asks of the user.
+     * The arguments the prompt is rendered with: the caller's arguments whose names have no dot,
+     * then the values its steps produced. A declared argument name never has a dot, while every
+     * step value's path does, so a caller cannot forge what a step reads from an upstream or asks
+     * of the user, not even a value the step left out ({@code null}, or a field its output lacks),
+     * nor a {@code {{auth.claims...}}} placeholder.
      *
-     * @param spec      the prompt
+     * @param spec      the prompt; may be {@code null}
      * @param arguments the caller's arguments; may be {@code null}
-     * @return the arguments to render with; the caller's own when the prompt has no steps
+     * @return the arguments to render with
      * @throws io.ikanos.engine.execution.InputRequiredException when a step asks for input
      */
     public Map<String, Object> run(McpServerPromptSpec spec, Map<String, Object> arguments) {
+        Map<String, Object> rendered = callerArguments(arguments);
         if (spec == null || spec.getSteps().isEmpty()) {
-            return arguments;
+            return rendered;
         }
         Map<String, Object> parameters = new HashMap<>();
         if (arguments != null) {
@@ -70,13 +73,26 @@ public class PromptSteps {
         if (last != null) {
             last.release();
         }
-        Map<String, Object> rendered = new LinkedHashMap<>();
-        if (arguments != null) {
-            rendered.putAll(arguments);
-        }
         result.stepContext.getAllStepOutputs()
                 .forEach((step, output) -> flatten(step, output, rendered));
         return rendered;
+    }
+
+    /**
+     * The caller's arguments without those whose name has a dot: no declared argument has one
+     * (the schema allows {@code [a-zA-Z0-9-_*]}), and a dotted placeholder names a step value or
+     * a claim, which only the engine may fill.
+     */
+    static Map<String, Object> callerArguments(Map<String, Object> arguments) {
+        Map<String, Object> kept = new LinkedHashMap<>();
+        if (arguments != null) {
+            arguments.forEach((key, value) -> {
+                if (key != null && key.indexOf('.') < 0) {
+                    kept.put(key, value);
+                }
+            });
+        }
+        return kept;
     }
 
     /**

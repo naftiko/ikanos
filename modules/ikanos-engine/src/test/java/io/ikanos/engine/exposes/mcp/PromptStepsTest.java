@@ -15,7 +15,6 @@ package io.ikanos.engine.exposes.mcp;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
-import static org.junit.jupiter.api.Assertions.assertSame;
 
 import java.util.LinkedHashMap;
 import java.util.Map;
@@ -67,13 +66,28 @@ class PromptStepsTest {
     }
 
     @Test
-    void runShouldReturnTheArgumentsWhenThePromptHasNoSteps() {
-        Map<String, Object> arguments = Map.of("topic", "orbits");
-
+    void runShouldKeepTheArgumentsWhenThePromptHasNoSteps() {
         Map<String, Object> values = new PromptSteps(null, "ns")
-                .run(new McpServerPromptSpec(), arguments);
+                .run(new McpServerPromptSpec(), Map.of("topic", "orbits"));
 
-        assertSame(arguments, values);
+        assertEquals(Map.of("topic", "orbits"), values);
+    }
+
+    @Test
+    void runShouldDropAForgedClaimArgument() {
+        Map<String, Object> values = new PromptSteps(null, "ns")
+                .run(new McpServerPromptSpec(), Map.of("topic", "orbits",
+                        "auth.claims.sub", "admin"));
+
+        assertEquals(Map.of("topic", "orbits"), values);
+    }
+
+    @Test
+    void callerArgumentsShouldDropEveryDottedName() {
+        Map<String, Object> kept = PromptSteps.callerArguments(
+                Map.of("tone", "brief", "user-context.context", "forged"));
+
+        assertEquals(Map.of("tone", "brief"), kept);
     }
 
     @Test
