@@ -49,7 +49,9 @@ public class McpOutputSelectIntegrationTest {
     private static final String INVOICES = """
             {"invoices": [
               {"lago_id": "id-1", "number": "RAF-1"},
-              {"lago_id": "id-12", "number": "RAF-12"}
+              {"lago_id": "id-12", "number": "RAF-12"},
+              {"lago_id": "id-dup-a", "number": "RAF-DUP"},
+              {"lago_id": "id-dup-b", "number": "RAF-DUP"}
             ]}""";
 
     private final String schemaVersion = VersionHelper.getSchemaVersion();
@@ -89,6 +91,15 @@ public class McpOutputSelectIntegrationTest {
 
         assertTrue(result.path("isError").asBoolean(), result::toString);
         assertEquals("No result matches the request",
+                result.path("content").get(0).path("text").asString());
+    }
+
+    @Test
+    void handleToolCallShouldAnswerAnErrorWhenSeveralInvoicesMatch() throws Exception {
+        JsonNode result = callTool("find-invoice", "RAF-DUP");
+
+        assertTrue(result.path("isError").asBoolean(), result::toString);
+        assertEquals("2 results match the request where one is expected",
                 result.path("content").get(0).path("text").asString());
     }
 
@@ -150,6 +161,14 @@ public class McpOutputSelectIntegrationTest {
         assertEquals(-32602, response.path("error").path("code").asInt(), response::toString);
         assertEquals("Invalid params: No result matches the request",
                 response.path("error").path("message").asString());
+    }
+
+    @Test
+    void readResourceShouldAnswerAnInternalErrorWhenSeveralInvoicesMatch() {
+        JsonNode response = readResource("lago://invoices/RAF-DUP");
+
+        assertEquals(-32603, response.path("error").path("code").asInt(), response::toString);
+        assertFalse(response.toString().contains("id-dup"), response::toString);
     }
 
     private JsonNode readResource(String uri) {

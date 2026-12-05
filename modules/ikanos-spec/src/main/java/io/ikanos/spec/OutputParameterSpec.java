@@ -47,6 +47,14 @@ public class OutputParameterSpec extends StructureSpec<OutputParameterSpec> {
     private volatile String select;
 
     /**
+     * Whether {@link #getMapping() mapping} was read from a named {@code value} starting with
+     * {@code $}, the JSONPath of a consumed output: in an exposed or aggregate output, such a
+     * {@code value} may be a static one ({@code "$9.99"}), so the load checks of mappings leave
+     * it alone there (#1104).
+     */
+    private volatile boolean mappingFromValue;
+
+    /**
      * Every key declared beside {@code schema:} (other than {@code name} and {@code $ref}),
      * with its value as declared. The deserializer drops a key it does not model (such as
      * {@code format}) and a value it ignores (such as an {@code enum} that is not a list), so
@@ -113,6 +121,17 @@ public class OutputParameterSpec extends StructureSpec<OutputParameterSpec> {
 
     public void setSelect(String select) {
         this.select = select;
+    }
+
+    /**
+     * @return whether the mapping was read from a {@code value} starting with {@code $}
+     */
+    public boolean isMappingFromValue() {
+        return mappingFromValue;
+    }
+
+    public void setMappingFromValue(boolean mappingFromValue) {
+        this.mappingFromValue = mappingFromValue;
     }
 
     /**
