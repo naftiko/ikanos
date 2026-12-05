@@ -281,6 +281,11 @@ public final class StepGuardValidator {
                         + " the flow hard to read and to trace.");
             }
             if (track.getValue() instanceof OperationStepSequenceSpec sequence) {
+                // A one-step track is checked as its step; a sequence's own name only here. The
+                // group puts each track's output under its name, which would replace the outcomes.
+                if (StepOutcomes.ROOT.equals(name)) {
+                    findings.errors().add(reserved("A track", inner));
+                }
                 // The sequence's own guard, evaluated before its steps run
                 checkGuards(sequence, trackVisible, trackOutcomes, inner, others, findings);
                 visit(sequence.getSteps(), trackVisible, trackOutcomes,
