@@ -838,6 +838,27 @@ public class IkanosPolychroRulesetTest {
             "ikanos-oauth2-scopes-not-enforced");
     }
 
+    @Test
+    public void anonymousSharedStateRuleShouldWarnOnAnonymousToolsThatCreateTasks() {
+        // As GuestSharedState: every caller without a credential shares them (#1291)
+        LintResult result = lintFixture("rules/polychro-anonymous-shared-state-violations.yaml");
+        assertTrue(result.output().contains("ikanos-anonymous-shared-state")
+            && result.output().contains("Its anonymous tools create tasks:"), result.output());
+    }
+
+    @Test
+    public void anonymousSharedStateRuleShouldWarnOnAnonymousToolsThatCreateHostedFiles() {
+        LintResult result = lintFixture("rules/polychro-anonymous-shared-state-violations.yaml");
+        assertTrue(result.output().contains(
+            "Its anonymous tools create download links and upload slots:"), result.output());
+    }
+
+    @Test
+    public void anonymousSharedStateRuleShouldNotFireWhenTheToolsThatCreateStateNeedACredential() {
+        LintResult result = lintFixture("rules/polychro-anonymous-shared-state-compliant.yaml");
+        assertFalse(result.output().contains("ikanos-anonymous-shared-state"), result.output());
+    }
+
     // ────────────────────────────────────────────────────────────────
     // MCP Apps rules (SEP-1865)
     // ────────────────────────────────────────────────────────────────

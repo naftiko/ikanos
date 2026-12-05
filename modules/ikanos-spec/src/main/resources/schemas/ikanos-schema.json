@@ -5508,7 +5508,7 @@
         "required": {
           "type": "boolean",
           "default": true,
-          "description": "Whether every request must carry a valid credential. `false` lets a request without one reach the adapter: discovery (`initialize`, the list methods, `ping`) and the tools, resources and prompts whose `authorization.access` is `anonymous` succeed without it, and any other call gets the `401` challenge it gets today, so the client signs in at that point. A request that carries a credential still has it checked, and an invalid one is refused. Only an MCP adapter accepts `false`: `ikanos validate` and the engine refuse it elsewhere, and the stdio transport, which runs no authentication, ignores it."
+          "description": "Whether every request must carry a valid credential. `false` lets a request without one reach the adapter: discovery (`initialize`, the list methods, `ping`) and the tools, resources and prompts whose `authorization.access` is `anonymous` succeed without it, and any other call gets the `401` challenge it gets today, so the client signs in at that point. A request that carries a credential still has it checked, and an invalid one is refused. Only an MCP adapter accepts `false`: `ikanos validate` and the engine refuse it elsewhere, and the stdio transport, which runs no authentication, ignores it. Every request without a credential has the same guest owner: the tasks, hosted download links and hosted upload slots that `anonymous` tools create are shared by all such requests, their IDs acting as bearer capabilities, and the engine warns about it at load."
         },
         "username": {
           "type": "string",
@@ -5535,7 +5535,7 @@
         "required": {
           "type": "boolean",
           "default": true,
-          "description": "Whether every request must carry a valid credential. `false` lets a request without one reach the adapter: discovery (`initialize`, the list methods, `ping`) and the tools, resources and prompts whose `authorization.access` is `anonymous` succeed without it, and any other call gets the `401` challenge it gets today, so the client signs in at that point. A request that carries a credential still has it checked, and an invalid one is refused. Only an MCP adapter accepts `false`: `ikanos validate` and the engine refuse it elsewhere, and the stdio transport, which runs no authentication, ignores it."
+          "description": "Whether every request must carry a valid credential. `false` lets a request without one reach the adapter: discovery (`initialize`, the list methods, `ping`) and the tools, resources and prompts whose `authorization.access` is `anonymous` succeed without it, and any other call gets the `401` challenge it gets today, so the client signs in at that point. A request that carries a credential still has it checked, and an invalid one is refused. Only an MCP adapter accepts `false`: `ikanos validate` and the engine refuse it elsewhere, and the stdio transport, which runs no authentication, ignores it. Every request without a credential has the same guest owner: the tasks, hosted download links and hosted upload slots that `anonymous` tools create are shared by all such requests, their IDs acting as bearer capabilities, and the engine warns about it at load."
         },
         "key": {
           "type": "string",
@@ -5574,7 +5574,7 @@
         "required": {
           "type": "boolean",
           "default": true,
-          "description": "Whether every request must carry a valid credential. `false` lets a request without one reach the adapter: discovery (`initialize`, the list methods, `ping`) and the tools, resources and prompts whose `authorization.access` is `anonymous` succeed without it, and any other call gets the `401` challenge it gets today, so the client signs in at that point. A request that carries a credential still has it checked, and an invalid one is refused. Only an MCP adapter accepts `false`: `ikanos validate` and the engine refuse it elsewhere, and the stdio transport, which runs no authentication, ignores it."
+          "description": "Whether every request must carry a valid credential. `false` lets a request without one reach the adapter: discovery (`initialize`, the list methods, `ping`) and the tools, resources and prompts whose `authorization.access` is `anonymous` succeed without it, and any other call gets the `401` challenge it gets today, so the client signs in at that point. A request that carries a credential still has it checked, and an invalid one is refused. Only an MCP adapter accepts `false`: `ikanos validate` and the engine refuse it elsewhere, and the stdio transport, which runs no authentication, ignores it. Every request without a credential has the same guest owner: the tasks, hosted download links and hosted upload slots that `anonymous` tools create are shared by all such requests, their IDs acting as bearer capabilities, and the engine warns about it at load."
         },
         "token": {
           "type": "string",
@@ -5597,7 +5597,7 @@
         "required": {
           "type": "boolean",
           "default": true,
-          "description": "Whether every request must carry a valid credential. `false` lets a request without one reach the adapter: discovery (`initialize`, the list methods, `ping`) and the tools, resources and prompts whose `authorization.access` is `anonymous` succeed without it, and any other call gets the `401` challenge it gets today, so the client signs in at that point. A request that carries a credential still has it checked, and an invalid one is refused. Only an MCP adapter accepts `false`: `ikanos validate` and the engine refuse it elsewhere, and the stdio transport, which runs no authentication, ignores it."
+          "description": "Whether every request must carry a valid credential. `false` lets a request without one reach the adapter: discovery (`initialize`, the list methods, `ping`) and the tools, resources and prompts whose `authorization.access` is `anonymous` succeed without it, and any other call gets the `401` challenge it gets today, so the client signs in at that point. A request that carries a credential still has it checked, and an invalid one is refused. Only an MCP adapter accepts `false`: `ikanos validate` and the engine refuse it elsewhere, and the stdio transport, which runs no authentication, ignores it. Every request without a credential has the same guest owner: the tasks, hosted download links and hosted upload slots that `anonymous` tools create are shared by all such requests, their IDs acting as bearer capabilities, and the engine warns about it at load."
         },
         "username": {
           "type": "string",
@@ -5624,7 +5624,7 @@
         "required": {
           "type": "boolean",
           "default": true,
-          "description": "Whether every request must carry a valid credential. `false` lets a request without one reach the adapter: discovery (`initialize`, the list methods, `ping`) and the tools, resources and prompts whose `authorization.access` is `anonymous` succeed without it, and any other call gets the `401` challenge it gets today, so the client signs in at that point. A request that carries a credential still has it checked, and an invalid one is refused. Only an MCP adapter accepts `false`: `ikanos validate` and the engine refuse it elsewhere, and the stdio transport, which runs no authentication, ignores it."
+          "description": "Whether every request must carry a valid credential. `false` lets a request without one reach the adapter: discovery (`initialize`, the list methods, `ping`) and the tools, resources and prompts whose `authorization.access` is `anonymous` succeed without it, and any other call gets the `401` challenge it gets today, so the client signs in at that point. A request that carries a credential still has it checked, and an invalid one is refused. Only an MCP adapter accepts `false`: `ikanos validate` and the engine refuse it elsewhere, and the stdio transport, which runs no authentication, ignores it. Every request without a credential has the same guest owner: the tasks, hosted download links and hosted upload slots that `anonymous` tools create are shared by all such requests, their IDs acting as bearer capabilities, and the engine warns about it at load."
         },
         "authorizationServerUri": {
           "type": "string",

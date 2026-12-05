@@ -30,6 +30,7 @@ import io.ikanos.engine.util.OutputMappingValidator;
 import io.ikanos.engine.consumes.http.ConsumedHeaderValidator;
 import io.ikanos.engine.definitions.DefinitionsExpander;
 import io.ikanos.engine.exposes.AccessControl;
+import io.ikanos.engine.exposes.mcp.GuestSharedState;
 import io.ikanos.engine.exposes.mcp.McpResourceIdentifier;
 import io.ikanos.engine.exposes.mcp.InferredToolCallResolver;
 import io.ikanos.engine.exposes.rest.ForwardTrustedHeadersValidator;
@@ -207,6 +208,8 @@ public class ValidateCommand implements Callable<Integer> {
                 warnings.addAll(AccessControl.findWarnings(spec));
                 // A resource no token can be bound to, for MCP authorization clients (#1153)
                 warnings.addAll(McpResourceIdentifier.findWarnings(spec));
+                // State that callers without a credential share as one guest (#1291)
+                warnings.addAll(GuestSharedState.findWarnings(spec));
                 // A body $onlyIf that names no input of its caller (#1132), on the expanded inputs
                 if (definitions.errors().isEmpty()) {
                     // As at load: a tool with no call reaches the operation it is named after

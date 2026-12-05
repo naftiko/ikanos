@@ -1,0 +1,82 @@
+---
+# Spectral fixture — ikanos-anonymous-shared-state MUST FIRE (twice).
+#
+# MCP adapters with `authentication.required: false` whose `access: anonymous` tools create state
+# that every caller without a credential shares as one guest owner (issue #1291): a task under the
+# memory durability mode, and hosted download links and upload slots.
+ikanos: "1.0.0-beta11"
+
+info:
+  title: "Anonymous shared state — violations"
+  description: "Negative fixture: anonymous tools that create tasks, download links and upload slots."
+
+capability:
+  aggregates:
+    - namespace: "departure"
+      flows:
+        clear:
+          description: "Clears a voyage."
+          semantics:
+            interaction:
+              mode: "task"
+          outputParameters:
+            status:
+              type: "string"
+              value: "cleared"
+        file-manifest:
+          description: "Files a manifest."
+          inputParameters:
+            manifest:
+              type: "file"
+              maxSize: "64KiB"
+              required: true
+              description: "The manifest."
+          outputParameters:
+            status:
+              type: "string"
+              value: "filed"
+  exposes:
+    - type: "mcp"
+      port: 8080
+      namespace: "guest-tasks"
+      description: "Anonymous task tools behind a static key."
+      authentication:
+        type: "apikey"
+        key: "X-Api-Key"
+        value: "{{secrets.KIOSK_KEY}}"
+        required: false
+      authorization:
+        access: "anonymous"
+      tools:
+        clear:
+          description: "Clears a voyage."
+          ref: "departure.clear"
+    - type: "mcp"
+      port: 8081
+      path: "/mcp"
+      namespace: "guest-files"
+      description: "Anonymous file tools next to signed-in ones."
+      authentication:
+        type: "oauth2"
+        authorizationServerUri: "https://idp.example.org/realms/port"
+        resource: "https://port.example.org/mcp"
+        required: false
+      files:
+        uploads:
+          hosted: true
+      tools:
+        file-manifest:
+          description: "Files a manifest."
+          ref: "departure.file-manifest"
+          authorization:
+            access: "anonymous"
+    - type: "control"
+      port: 8082
+      durability:
+        mode: "memory"
+        sealingKey: "{{secrets.IKANOS_SEALING_KEY}}"
+  binds:
+    - namespace: "secrets"
+      keys:
+        KIOSK_KEY: "kiosk-key"
+        IKANOS_SEALING_KEY: "ikanos-sealing-key"

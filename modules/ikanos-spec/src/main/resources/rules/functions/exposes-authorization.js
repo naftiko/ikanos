@@ -33,6 +33,14 @@
  *   effect. It only lists the OAuth Client Credentials extension in `server/discover`, so it applies
  *   to an MCP adapter over HTTP, and to no other adapter type (`control` included) nor to stdio.
  *   Twin of `McpClientCredentialsExtension.advertisedBy` in the engine.
+ * - `shared-state`: an MCP adapter with `authentication.required: false` whose `access: anonymous`
+ *   tools create state: tasks (a tool whose flow declares `semantics.interaction.mode: task`, under
+ *   a durability mode other than `none`), hosted download links (`files` with an authentication a
+ *   client resends to a link: `bearer`, `basic`, `oauth2` or a query `apikey`) or hosted upload
+ *   slots (`files.uploads.hosted: true` and a tool that takes a file, whose flow declares no
+ *   `upload`). Every caller without a credential shares that state as one guest owner, its IDs
+ *   acting as bearer capabilities (#1291). Flows are looked up in the document only. Twin of
+ *   `GuestSharedState` in the engine.
  *
  * Resources, operations and tools are read as maps keyed by name, or as lists of named entries.
  */
@@ -41,6 +49,9 @@ export default function exposesAuthorization(document, options) {
     return;
   }
   const check = options && options.check;
+  if (check === "shared-state") {
+    return checkSharedState(document);
+  }
   const results = [];
   const scan = (exposes, basePath) => {
     if (!Array.isArray(exposes)) {
@@ -169,6 +180,128 @@ function checkAnonymous(adapter, declared) {
     }
   });
   return results;
+}
+
+/** The `shared-state` check of every MCP adapter of a document (#1291). */
+function checkSharedState(document) {
+  const capability = document.capability && typeof document.capability === "object"
+    ? document.capability : {};
+  const durable = isDurable(capability);
+  const results = [];
+  const scan = (exposes, basePath) => {
+    if (!Array.isArray(exposes)) {
+      return;
+    }
+    exposes.forEach((adapter, index) => {
+      const shared = sharedState(adapter, capability, durable);
+      if (shared.length === 0) {
+        return;
+      }
+      const what = shared.length === 1 ? shared[0]
+        : shared.slice(0, -1).join(", ") + " and " + shared[shared.length - 1];
+      results.push({
+        message: `Its anonymous tools create ${what}: every caller without a credential shares `
+          + "them, as one guest owner. Their IDs act as bearer capabilities: a caller without a "
+          + "credential who learns one can use it. Require a credential on these tools to keep "
+          + "them per caller.",
+        path: [...basePath, index, "authentication", "required"],
+      });
+    });
+  };
+  scan(capability.exposes, ["capability", "exposes"]);
+  scan(document.exposes, ["exposes"]);
+  return results;
+}
+
+/** What the anonymous tools of an MCP adapter with `required: false` create, in message order. */
+function sharedState(adapter, capability, durable) {
+  if (!adapter || typeof adapter !== "object" || adapter.type !== "mcp"
+      || adapter.transport === "stdio") {
+    return [];
+  }
+  const authentication = adapter.authentication;
+  if (!authentication || typeof authentication !== "object" || !authentication.type
+      || authentication.required !== false) {
+    return [];
+  }
+  const files = adapter.files && typeof adapter.files === "object" ? adapter.files : null;
+  const hostsDownloads = Boolean(files) && resendsCredential(authentication);
+  const hostsUploads = Boolean(files && files.uploads && files.uploads.hosted === true);
+  let tasks = false;
+  let downloads = false;
+  let uploads = false;
+  entries(adapter.tools).forEach(([, tool]) => {
+    if (!tool || typeof tool !== "object") {
+      return;
+    }
+    // The nearest requirement applies: the tool's, else the adapter's
+    const requirement = tool.authorization && typeof tool.authorization === "object"
+      ? tool.authorization : adapter.authorization;
+    if (!requirement || typeof requirement !== "object" || requirement.access !== "anonymous") {
+      return;
+    }
+    const flow = flowOf(capability, tool.ref);
+    const interaction = flow && flow.semantics && flow.semantics.interaction;
+    tasks = tasks || (durable && Boolean(interaction) && interaction.mode === "task");
+    downloads = downloads || hostsDownloads;
+    uploads = uploads || (hostsUploads && !(flow && flow.upload)
+      && (takesFiles(tool) || takesFiles(flow)));
+  });
+  return [tasks && "tasks", downloads && "download links", uploads && "upload slots"]
+    .filter(Boolean);
+}
+
+/** Whether the capability's control port declares a durability mode other than `none`. */
+function isDurable(capability) {
+  const exposes = Array.isArray(capability.exposes) ? capability.exposes : [];
+  const control = exposes.find((adapter) => adapter && adapter.type === "control");
+  const mode = control && control.durability && control.durability.mode;
+  return typeof mode === "string" && mode.trim() !== "" && mode !== "none";
+}
+
+/** The flow of a tool's `ref` (`namespace.flow`) in the document, or `null`. */
+function flowOf(capability, ref) {
+  if (typeof ref !== "string") {
+    return null;
+  }
+  const dot = ref.indexOf(".");
+  if (dot <= 0 || dot === ref.length - 1) {
+    return null;
+  }
+  const namespace = ref.substring(0, dot);
+  const name = ref.substring(dot + 1);
+  for (const [, aggregate] of entries(capability.aggregates)) {
+    if (aggregate && aggregate.namespace === namespace) {
+      const found = entries(aggregate.flows).find(([key, , flowName]) =>
+        key === name || flowName === name);
+      return found && found[1] && typeof found[1] === "object" ? found[1] : null;
+    }
+  }
+  return null;
+}
+
+/** Whether a tool or a flow declares an input of `type: file`. */
+function takesFiles(unit) {
+  return Boolean(unit) && entries(unit.inputParameters)
+    .some(([, input]) => input && input.type === "file");
+}
+
+/**
+ * Whether a client resends the adapter's credential to a hosted link: `bearer`, `basic`, `oauth2`
+ * or an `apikey` in the query. Twin of `McpFileDownloads.resendsCredential`.
+ */
+function resendsCredential(authentication) {
+  switch (authentication.type) {
+    case "bearer":
+    case "basic":
+    case "oauth2":
+      return true;
+    case "apikey":
+      return typeof authentication.placement === "string"
+        && authentication.placement.toLowerCase() === "query";
+    default:
+      return false;
+  }
 }
 
 /** Whether an `authorization` requires scopes or claims of the token. */

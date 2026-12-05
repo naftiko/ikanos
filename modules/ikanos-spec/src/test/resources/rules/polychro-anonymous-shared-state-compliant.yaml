@@ -1,0 +1,88 @@
+---
+# Spectral fixture — ikanos-anonymous-shared-state MUST NOT FIRE.
+#
+# MCP adapters with `authentication.required: false` whose `access: anonymous` tools create no
+# state that callers without a credential would share (issue #1291): the task tool and the file
+# tool require a credential, and a header apikey keeps binary results inline (no download link).
+ikanos: "1.0.0-beta11"
+
+info:
+  title: "Anonymous shared state — compliant"
+  description: "Positive fixture: the tools that create state require a credential."
+
+capability:
+  aggregates:
+    - namespace: "departure"
+      flows:
+        clear:
+          description: "Clears a voyage."
+          semantics:
+            interaction:
+              mode: "task"
+          outputParameters:
+            status:
+              type: "string"
+              value: "cleared"
+        file-manifest:
+          description: "Files a manifest."
+          inputParameters:
+            manifest:
+              type: "file"
+              maxSize: "64KiB"
+              required: true
+              description: "The manifest."
+          outputParameters:
+            status:
+              type: "string"
+              value: "filed"
+  exposes:
+    - type: "mcp"
+      port: 8080
+      namespace: "guest-tasks"
+      description: "Anonymous task tools behind a static key."
+      authentication:
+        type: "apikey"
+        key: "X-Api-Key"
+        value: "{{secrets.KIOSK_KEY}}"
+        required: false
+      authorization:
+        access: "anonymous"
+      files: {}
+      tools:
+        clear:
+          description: "Clears a voyage."
+          ref: "departure.clear"
+          authorization:
+            access: "authenticated"
+        opening-hours:
+          description: "Tells the opening hours."
+          outputParameters:
+            - type: "string"
+              value: "9-17"
+    - type: "mcp"
+      port: 8081
+      path: "/mcp"
+      namespace: "guest-files"
+      description: "Anonymous file tools next to signed-in ones."
+      authentication:
+        type: "oauth2"
+        authorizationServerUri: "https://idp.example.org/realms/port"
+        resource: "https://port.example.org/mcp"
+        required: false
+      files:
+        uploads:
+          hosted: true
+      tools:
+        file-manifest:
+          description: "Files a manifest."
+          ref: "departure.file-manifest"
+    - type: "control"
+      port: 8082
+      durability:
+        mode: "memory"
+        sealingKey: "{{secrets.IKANOS_SEALING_KEY}}"
+  binds:
+    - namespace: "secrets"
+      keys:
+        KIOSK_KEY: "kiosk-key"
+        IKANOS_SEALING_KEY: "ikanos-sealing-key"
