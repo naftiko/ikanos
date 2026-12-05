@@ -683,6 +683,26 @@ rules:
       functionOptions:
         check: anonymous
 
+  ikanos-anonymous-shared-state:
+    message: "{{error}}"
+    description: >
+      On an MCP adapter with `authentication.required: false`, every caller without
+      a credential gets the same guest owner. The tasks, hosted download links and
+      hosted upload slots its `access: anonymous` tools create are therefore shared
+      by all such callers: their IDs act as bearer capabilities, so a caller without
+      a credential who learns another's task ID or link token can use it, as the
+      holders of one shared `bearer` or `apikey` credential can. Tasks count under a
+      durability mode other than `none`; download links when `files` is declared with
+      an authentication a client resends to a link; upload slots with
+      `files.uploads.hosted: true`. The engine logs the same warning at load.
+    severity: warn
+    recommended: true
+    given: "$"
+    then:
+      function: exposes-authorization
+      functionOptions:
+        check: shared-state
+
   ikanos-authorization-scopes-declared:
     message: "{{error}}"
     description: >

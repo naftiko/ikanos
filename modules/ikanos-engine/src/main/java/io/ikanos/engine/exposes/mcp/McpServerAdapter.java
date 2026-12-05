@@ -204,6 +204,16 @@ public class McpServerAdapter extends ServerAdapter {
                                 durability.runner(), id))
                 : null;
 
+        // Callers without a credential share one guest owner: say so when they can create state
+        // (#1291)
+        String guestWarning = GuestSharedState.warning(serverSpec,
+                tool -> taskService != null && isTaskTool(tool.getName()),
+                fileDownloads != null && fileDownloads.hostsDownloads(),
+                tool -> fileUploads != null && fileUploads.takesHostedUploads(tool.getName()));
+        if (guestWarning != null) {
+            LOGGER.log(Level.WARNING, guestWarning);
+        }
+
         if (serverSpec.isStdio() && serverSpec.getCard() != null) {
             throw new IllegalArgumentException("The mcp adapter '" + serverSpec.getNamespace()
                     + "' declares 'card' with transport stdio; server cards are served over"
