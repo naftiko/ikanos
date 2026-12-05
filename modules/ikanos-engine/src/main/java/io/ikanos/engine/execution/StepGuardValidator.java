@@ -59,7 +59,9 @@ import io.ikanos.spec.util.OperationStepSpec;
  * {@code mappings} is a <b>warning</b>: with no mappings, the answer is the result of the last
  * step that ran, so a skipped last step answers the result of the step before it. That is
  * intended when the guarded step only has a side effect, and {@code mappings} choose the answer
- * otherwise. An MCP resource has no {@code mappings}, so it is not checked.</li>
+ * otherwise. An MCP resource has no {@code mappings}, so it is not checked. An {@code end} is
+ * never reported itself: the last step that is not an {@code end} is checked, since a step
+ * skipped before an {@code end} leaves the answer to the step before it too.</li>
  * </ul>
  */
 public final class StepGuardValidator {
@@ -158,13 +160,15 @@ public final class StepGuardValidator {
     public static List<String> findWarnings(IkanosSpec spec) {
         List<String> warnings = new ArrayList<>();
         for (Container container : containers(spec)) {
+            // An end answers what the steps before it gathered, run or skipped: the step that
+            // decides the answer is the last one that is not an end
             OperationStepSpec last = null;
             for (OperationStepSpec step : container.steps().values()) {
-                last = step;
+                if (!(step instanceof OperationStepEndSpec)) {
+                    last = step;
+                }
             }
-            // A guarded end answers what the steps before it gathered, run or skipped
-            if (container.unmapped() && last != null && last.getOnlyIf() != null
-                    && !(last instanceof OperationStepEndSpec)) {
+            if (container.unmapped() && last != null && last.getOnlyIf() != null) {
                 warnings.add("The last step '" + last.getName() + "' of " + container.where()
                         + " has an onlyIf and the " + kind(container.where()) + " has no"
                         + " mappings: when the step is skipped, the answer is the result of the"
