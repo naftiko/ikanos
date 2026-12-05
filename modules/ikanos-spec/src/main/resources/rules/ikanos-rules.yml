@@ -1283,6 +1283,24 @@ rules:
       functionOptions:
         check: token-endpoint
 
+  ikanos-consumed-oauth2-loopback-discovery:
+    message: "{{error}}"
+    description: >
+      `allowLoopbackHttpDiscovery` lets a local test harness discover the token endpoint
+      over plain HTTP on the loopback interface. It is for a consumed MCP adapter that
+      leaves `tokenEndpoint` out and whose `endpoint` is itself on the loopback interface
+      (`localhost`, `127.0.0.0/8`, `[::1]`), so an upstream reached over the network never
+      gets to point the token request at a loopback listener. An `http://` `issuer` needs
+      the flag. An `endpoint` taken whole from a binding is checked by the engine when the
+      capability loads.
+    severity: error
+    recommended: true
+    given: "$"
+    then:
+      function: consumed-oauth2
+      functionOptions:
+        check: loopback-discovery
+
   ikanos-consumed-oauth2-binds-reference:
     message: "{{error}}"
     description: >

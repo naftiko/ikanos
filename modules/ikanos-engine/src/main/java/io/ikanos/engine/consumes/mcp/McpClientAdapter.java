@@ -155,12 +155,19 @@ public class McpClientAdapter extends ClientAdapter {
         if (spec.getAuthentication() instanceof ConsumedOAuth2AuthenticationSpec oauth2) {
             String resource = oauth2.getResource() != null ? oauth2.getResource()
                     : canonicalResource(endpoint);
+            if (oauth2.allowsLoopbackHttpDiscovery() && !SecureUris.isLoopback(endpoint)) {
+                // The load checks say so first; this holds whatever built the spec (#1337)
+                throw new IllegalArgumentException("consumes '" + spec.getNamespace()
+                        + "': allowLoopbackHttpDiscovery is only for an endpoint on the loopback"
+                        + " interface (localhost, 127.0.0.0/8, [::1])");
+            }
             // No tokenEndpoint: found through the server's Protected Resource Metadata (#1220)
             TokenEndpointDiscovery discovery =
                     oauth2.getTokenEndpoint() == null || oauth2.getTokenEndpoint().isBlank()
                             ? new McpAuthorizationDiscovery(client, endpoint,
                                     issuer(spec.getNamespace(), oauth2,
-                                            capability != null ? capability.getBindings() : null))
+                                            capability != null ? capability.getBindings() : null),
+                                    oauth2.allowsLoopbackHttpDiscovery())
                             : null;
             tokens = new OAuth2TokenManager(spec.getNamespace(), oauth2,
                     capability != null ? capability.getBindings() : null, resource, client,

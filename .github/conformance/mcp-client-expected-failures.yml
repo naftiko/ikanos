@@ -42,6 +42,7 @@ client:
   - auth/iss-unexpected
   - auth/iss-normalized
   - auth/metadata-issuer-mismatch
-  # auth/pre-registration is not listed: it passes with the client credentials grant against a
-  # declared loopback tokenEndpoint (see mcp-client.py, authentication()), not with an
-  # authorization code grant.
+  # auth/pre-registration is not listed: it passes with the client credentials grant, the token
+  # endpoint discovered over loopback HTTP (allowLoopbackHttpDiscovery, #1337) and bound to the
+  # issuer the scenario names (see mcp-client.py, authentication()), not with an authorization
+  # code grant.

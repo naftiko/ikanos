@@ -71,6 +71,7 @@ public class ConsumedOAuth2AuthenticationSpec extends AuthenticationSpec {
     private final AtomicReference<String> grant = new AtomicReference<>();
     private final AtomicReference<String> tokenEndpoint = new AtomicReference<>();
     private final AtomicReference<String> issuer = new AtomicReference<>();
+    private final AtomicReference<Boolean> allowLoopbackHttpDiscovery = new AtomicReference<>();
     private final AtomicReference<String> clientId = new AtomicReference<>();
     private final AtomicReference<String> clientAuthentication = new AtomicReference<>();
     private final AtomicReference<String> clientSecret = new AtomicReference<>();
@@ -120,6 +121,25 @@ public class ConsumedOAuth2AuthenticationSpec extends AuthenticationSpec {
 
     public void setIssuer(String issuer) {
         this.issuer.set(issuer);
+    }
+
+    /**
+     * @return whether discovery may follow plain {@code http://} URLs on the loopback interface,
+     *         as declared, or {@code null}; for an MCP adapter whose endpoint is itself loopback
+     *         (#1337)
+     */
+    @JsonInclude(JsonInclude.Include.NON_NULL)
+    public Boolean getAllowLoopbackHttpDiscovery() {
+        return allowLoopbackHttpDiscovery.get();
+    }
+
+    public void setAllowLoopbackHttpDiscovery(Boolean allowLoopbackHttpDiscovery) {
+        this.allowLoopbackHttpDiscovery.set(allowLoopbackHttpDiscovery);
+    }
+
+    /** @return {@code true} only when {@code allowLoopbackHttpDiscovery: true} is declared */
+    public boolean allowsLoopbackHttpDiscovery() {
+        return Boolean.TRUE.equals(allowLoopbackHttpDiscovery.get());
     }
 
     public String getClientId() {

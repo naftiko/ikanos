@@ -59,6 +59,12 @@ import tools.jackson.databind.JsonNode;
  * {@code issuer} and the {@code resource} and {@code issuer} checks, this keeps a server, or anyone
  * in between, from steering the client's credentials to another authorization server: they are
  * only ever sent to the one the operator named.</p>
+ *
+ * <p>With {@code allowLoopbackHttpDiscovery: true} (#1337, for local test harnesses), a URL may
+ * also be {@code http://} when its host is on the loopback interface. The adapter only takes the
+ * flag when its own endpoint is loopback, so an upstream reached over the network never gets to
+ * point the token request at a loopback listener: what it could steer to is the machine it
+ * already runs on. An {@code http://} URL to any other host is refused all the same.</p>
  */
 final class McpAuthorizationDiscovery implements TokenEndpointDiscovery {
 
@@ -68,6 +74,7 @@ final class McpAuthorizationDiscovery implements TokenEndpointDiscovery {
     private final Restlet client;
     private final String endpoint;
     private final String declaredIssuer;
+    private final boolean allowLoopbackHttp;
 
     /**
      * @param client   the adapter's client
@@ -79,9 +86,23 @@ final class McpAuthorizationDiscovery implements TokenEndpointDiscovery {
      *                 Server Binding")
      */
     McpAuthorizationDiscovery(Restlet client, String endpoint, String issuer) {
+        this(client, endpoint, issuer, false);
+    }
+
+    /**
+     * @param allowLoopbackHttp whether {@code http://} URLs on the loopback interface are
+     *                          followed too ({@code allowLoopbackHttpDiscovery}); ignored, and
+     *                          only {@code https://} followed, unless {@code endpoint} is itself
+     *                          loopback
+     */
+    McpAuthorizationDiscovery(Restlet client, String endpoint, String issuer,
+            boolean allowLoopbackHttp) {
         this.client = client;
         this.endpoint = endpoint;
         this.declaredIssuer = issuer;
+        // Checked again here, whatever the caller checked: the flag never applies to an upstream
+        // reached over the network
+        this.allowLoopbackHttp = allowLoopbackHttp && SecureUris.isLoopback(endpoint);
     }
 
     @Override
@@ -231,8 +252,14 @@ final class McpAuthorizationDiscovery implements TokenEndpointDiscovery {
         throw new DiscoveryException("no " + what + " at " + String.join(" or ", candidates));
     }
 
-    private static void requireSecure(String url, String what) {
-        if (!SecureUris.isHttps(url)) {
+    private void requireSecure(String url, String what) {
+        if (allowLoopbackHttp) {
+            if (!SecureUris.isHttpsOrLoopbackHttp(url)) {
+                throw new DiscoveryException(what + " must be https://, or http:// on the"
+                        + " loopback interface with allowLoopbackHttpDiscovery, as the upstream"
+                        + " chose it: " + url);
+            }
+        } else if (!SecureUris.isHttps(url)) {
             throw new DiscoveryException(what + " must be https://, as the upstream chose it: "
                     + url + ". An authorization server on a loopback address is declared with"
                     + " tokenEndpoint");
