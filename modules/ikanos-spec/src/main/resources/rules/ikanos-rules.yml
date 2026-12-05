@@ -60,6 +60,7 @@ functions:
   - body-markers
   - mcp-server-card
   - mcp-files
+  - mcp-completions
 
 rules:
 
@@ -1194,6 +1195,22 @@ rules:
       function: body-markers
       functionOptions:
         check: cache
+
+  # Completions (completion/complete) on exposed MCP resource templates
+
+  ikanos-mcp-resource-completions-template-variable:
+    message: "{{error}}"
+    description: >
+      The `completions` of an exposed MCP resource are keyed by the variables of
+      its URI template. Each key must be a `{variable}` of the resource's `uri`,
+      and a resource without a templated `uri` takes no `completions`:
+      `completion/complete` completes resource templates only. The engine would
+      never suggest those values.
+    severity: error
+    recommended: true
+    given: "$"
+    then:
+      function: mcp-completions
 
   # MCP Apps (SEP-1865) — interactive ui:// views linked from exposed MCP tools
 

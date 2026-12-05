@@ -285,6 +285,9 @@ capability:
           arguments:
             arg1:
               description: "First test argument"
+              # Serves completion/complete and advertises the completions capability (#1210)
+              completions:
+                values: ["test-value", "test-other", "sample"]
             arg2:
               description: "Second test argument"
           template:

@@ -2841,6 +2841,17 @@
           "type": "boolean",
           "default": false,
           "description": "For a resource with a single `call` to an HTTP operation: take `ttlMs` on `resources/read` from the upstream's caching headers. `Cache-Control: max-age` wins over `Expires`; `no-store` or `no-cache`, an invalid `max-age` and a non-2xx answer give 0; `Cache-Control: private` also makes `cacheScope` private. When the upstream gives no freshness, the resource's `ttlMs` (or the adapter's) applies. No effect on static resources, resources with `steps`, or MCP upstreams, which carry no caching headers."
+        },
+        "completions": {
+          "type": "object",
+          "description": "For resource templates: values that `completion/complete` suggests for the template's variables, keyed by variable name. Each key must be a `{variable}` of `uri`.",
+          "propertyNames": {
+            "pattern": "^[a-zA-Z0-9_]+$"
+          },
+          "additionalProperties": {
+            "$ref": "#/$defs/McpCompletion"
+          },
+          "minProperties": 1
         }
       },
       "required": [
@@ -3067,10 +3078,32 @@
           "type": "boolean",
           "description": "Whether the argument is required. Defaults to true.",
           "default": true
+        },
+        "completions": {
+          "$ref": "#/$defs/McpCompletion"
         }
       },
       "required": [
         "description"
+      ],
+      "additionalProperties": false
+    },
+    "McpCompletion": {
+      "type": "object",
+      "description": "Values that `completion/complete` suggests for a prompt argument or a resource-template variable. They are suggestions, not constraints: a client may still send another value. The server returns the values that start with what the client has typed (ignoring case), in the order declared, at most 100 at a time.",
+      "properties": {
+        "values": {
+          "type": "array",
+          "description": "The values to suggest, in the order to return them.",
+          "items": {
+            "type": "string"
+          },
+          "minItems": 1,
+          "uniqueItems": true
+        }
+      },
+      "required": [
+        "values"
       ],
       "additionalProperties": false
     },

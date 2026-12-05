@@ -1,0 +1,206 @@
+/**
+ * Copyright 2025-2026 Naftiko
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License"); you may not use this file except
+ * in compliance with the License. You may obtain a copy of the License at
+ *
+ * http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software distributed under the License
+ * is distributed on an "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express
+ * or implied. See the License for the specific language governing permissions and limitations under
+ * the License.
+ */
+package io.ikanos.engine.exposes.mcp.handler;
+
+import java.util.ArrayList;
+import java.util.List;
+import java.util.Locale;
+
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.node.ObjectNode;
+import io.ikanos.engine.exposes.mcp.McpServerAdapter;
+import io.ikanos.engine.exposes.mcp.model.HandlerFailureResult;
+import io.ikanos.engine.exposes.mcp.model.HandlerResult;
+import io.ikanos.engine.exposes.mcp.model.HandlerSuccessResult;
+import io.ikanos.engine.exposes.mcp.model.McpHeader;
+import io.ikanos.engine.exposes.mcp.model.McpResultType;
+import io.ikanos.engine.exposes.mcp.processor.DispatchPostProcessor;
+import io.ikanos.engine.exposes.mcp.processor.DispatchPreProcessor;
+import io.ikanos.spec.exposes.mcp.McpCompletionSpec;
+import io.ikanos.spec.exposes.mcp.McpPromptArgumentSpec;
+import io.ikanos.spec.exposes.mcp.McpServerPromptSpec;
+import io.ikanos.spec.exposes.mcp.McpServerResourceSpec;
+import io.ikanos.spec.exposes.mcp.McpServerSpec;
+
+import static io.ikanos.engine.exposes.mcp.model.JsonRpcError.INVALID_PARAMS;
+import static io.ikanos.engine.util.JsonRpcResponseBuilder.buildJsonRpcError;
+
+/**
+ * The {@code completion/complete} handler: suggests values for a prompt argument or a
+ * resource-template variable from the {@code completions} it declares.
+ *
+ * <p>The values returned are the declared ones that start with what the client has typed
+ * ({@code argument.value}, ignoring case), in the declared order, at most {@value #MAX_VALUES}
+ * of them, with the number of matches in {@code total} and {@code hasMore} set when some were
+ * left out.</p>
+ *
+ * <p>A known prompt or resource template whose argument declares no completions, or is not
+ * declared at all, gets an empty list: completions are hints, and the MCP spec lets a server
+ * answer with none. An unknown prompt name, a {@code ref/resource} URI that matches no resource
+ * template, and a malformed request get {@code -32602}, as the spec recommends.</p>
+ *
+ * <p>Registered, and the {@code completions} capability advertised, only when the adapter
+ * declares completions somewhere ({@link #servesCompletions(McpServerSpec)}).</p>
+ */
+public class CompletionCompleteHandler extends McpCallHandler {
+
+    public static final String METHOD_NAME = "completion/complete";
+
+    /** The most values one response may carry (MCP: "maximum 100 items"). */
+    static final int MAX_VALUES = 100;
+
+    static final String PROMPT_REF = "ref/prompt";
+    static final String RESOURCE_REF = "ref/resource";
+
+    public CompletionCompleteHandler(McpServerAdapter adapter,
+                                     List<McpHeader> requiredHeaders,
+                                     List<DispatchPreProcessor> preProcessors,
+                                     List<DispatchPostProcessor> postProcessors) {
+        super(adapter, requiredHeaders, preProcessors, postProcessors);
+    }
+
+    /**
+     * Whether {@code spec} declares completions on at least one prompt argument or resource
+     * template, so that the adapter serves {@code completion/complete}.
+     *
+     * @param spec the MCP adapter's spec
+     * @return {@code true} when some prompt argument or resource template declares completions
+     */
+    public static boolean servesCompletions(McpServerSpec spec) {
+        if (spec == null) {
+            return false;
+        }
+        for (McpServerPromptSpec prompt : spec.getPrompts().values()) {
+            for (McpPromptArgumentSpec argument : prompt.getArguments().values()) {
+                if (argument != null && argument.getCompletions() != null) {
+                    return true;
+                }
+            }
+        }
+        for (McpServerResourceSpec resource : spec.getResources().values()) {
+            if (resource.isTemplate() && !resource.getCompletions().isEmpty()) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    @Override
+    public HandlerResult handle(JsonNode requestBody) {
+        JsonNode idNode = requestBody.get("id");
+        JsonNode params = requestBody.get("params");
+        if (params == null || !params.isObject()) {
+            return invalid(idNode, "missing params");
+        }
+        JsonNode ref = params.get("ref");
+        if (ref == null || !ref.isObject()) {
+            return invalid(idNode, "ref is required");
+        }
+        JsonNode argument = params.get("argument");
+        if (argument == null || !argument.isObject() || !argument.path("name").isString()) {
+            return invalid(idNode, "argument.name is required");
+        }
+        JsonNode valueNode = argument.get("value");
+        if (valueNode != null && !valueNode.isString()) {
+            return invalid(idNode, "argument.value must be a string");
+        }
+        String argumentName = argument.get("name").asString();
+        String typed = valueNode == null ? "" : valueNode.asString();
+
+        String type = ref.path("type").asString("");
+        McpCompletionSpec completion;
+        if (PROMPT_REF.equals(type)) {
+            if (!ref.path("name").isString()) {
+                return invalid(idNode, "ref.name is required for " + PROMPT_REF);
+            }
+            String name = ref.get("name").asString();
+            McpServerPromptSpec prompt = prompt(name);
+            if (prompt == null) {
+                return invalid(idNode, "unknown prompt: " + name);
+            }
+            McpPromptArgumentSpec declared = prompt.getArguments().get(argumentName);
+            completion = declared == null ? null : declared.getCompletions();
+        } else if (RESOURCE_REF.equals(type)) {
+            if (!ref.path("uri").isString()) {
+                return invalid(idNode, "ref.uri is required for " + RESOURCE_REF);
+            }
+            String uri = ref.get("uri").asString();
+            McpServerResourceSpec template = template(uri);
+            if (template == null) {
+                return invalid(idNode, "unknown resource template: " + uri);
+            }
+            completion = template.getCompletions().get(argumentName);
+        } else {
+            return invalid(idNode, "ref.type must be " + PROMPT_REF + " or " + RESOURCE_REF);
+        }
+
+        List<String> matches = matching(completion, typed);
+        ObjectNode result = MAPPER.createObjectNode();
+        ObjectNode completionNode = result.putObject("completion");
+        matches.subList(0, Math.min(matches.size(), MAX_VALUES))
+                .forEach(completionNode.putArray("values")::add);
+        completionNode.put("total", matches.size());
+        completionNode.put("hasMore", matches.size() > MAX_VALUES);
+        result.put(McpResultType.FIELD, McpResultType.COMPLETE.wireValue());
+        return new HandlerSuccessResult(result);
+    }
+
+    /** The prompt named {@code name}, or null when the adapter declares none. */
+    private McpServerPromptSpec prompt(String name) {
+        for (McpServerPromptSpec prompt : adapter.getMcpServerSpec().getPrompts().values()) {
+            if (name.equals(prompt.getName())) {
+                return prompt;
+            }
+        }
+        return null;
+    }
+
+    /**
+     * The resource template whose URI template is {@code uriTemplate}, as
+     * {@code resources/templates/list} returns it, or null when none matches.
+     */
+    private McpServerResourceSpec template(String uriTemplate) {
+        for (McpServerResourceSpec resource : adapter.getMcpServerSpec().getResources().values()) {
+            if (resource.isTemplate() && uriTemplate.equals(resource.getUri())) {
+                return resource;
+            }
+        }
+        return null;
+    }
+
+    /** The declared values that start with {@code typed}, ignoring case, in declared order. */
+    static List<String> matching(McpCompletionSpec completion, String typed) {
+        List<String> matches = new ArrayList<>();
+        if (completion == null) {
+            return matches;
+        }
+        String prefix = typed.toLowerCase(Locale.ROOT);
+        for (String value : completion.getValues()) {
+            if (value != null && value.toLowerCase(Locale.ROOT).startsWith(prefix)) {
+                matches.add(value);
+            }
+        }
+        return matches;
+    }
+
+    private static HandlerResult invalid(JsonNode idNode, String message) {
+        return new HandlerFailureResult(INVALID_PARAMS, buildJsonRpcError(idNode,
+                INVALID_PARAMS.getCode(), "Invalid params: " + message));
+    }
+
+    @Override
+    public String getMethodName() {
+        return METHOD_NAME;
+    }
+}

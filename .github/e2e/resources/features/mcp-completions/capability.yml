@@ -1,0 +1,84 @@
+ikanos: "1.0.0-beta11"
+
+# completion/complete (#1210): a prompt argument and a resource-template
+# variable declare completion values, which the server filters by the prefix
+# the client sends, and server/discover advertises the completions capability.
+capability:
+  binds:
+  - namespace: "registry-env"
+    description: "Maritime Registry API credentials and config."
+    location: "file:///app/shared/secrets.yaml"
+    keys:
+      REGISTRY_TOKEN: "registry-bearer-token"
+      REGISTRY_VERSION: "registry-api-version"
+  - namespace: "bearer-env"
+    description: "Static bearer token for the MCP surface."
+    location: "file:///app/shared/secrets.yaml"
+    keys:
+      MCP_BEARER_TOKEN: "mcp-server-token"
+  consumes:
+  - namespace: registry
+    type: http
+    description: "Maritime Registry API (Microcks mock)."
+    baseUri: "http://localhost:8080/rest/naftiko-shipyard-maritime-registry-api/1.0.0-alpha2"
+    authentication:
+      type: bearer
+      token: "{{REGISTRY_TOKEN}}"
+    inputParameters:
+      Registry-Version:
+        in: header
+        value: "{{REGISTRY_VERSION}}"
+    resources:
+      ship:
+        path: "/ships/{{imo_number}}"
+        operations:
+          get-ship:
+            method: GET
+            inputParameters:
+              imo_number:
+                in: path
+  exposes:
+  - type: mcp
+    address: "0.0.0.0"
+    port: 3001
+    namespace: fleet-tools
+    authentication:
+      type: bearer
+      token: "{{MCP_BEARER_TOKEN}}"
+    description: "Fleet prompts and resources with argument completion"
+    tools:
+      get-ship:
+        description: "Get a ship by IMO number"
+        inputParameters:
+          imo_number:
+            type: string
+            required: true
+            description: "IMO number of the ship"
+        call: registry.get-ship
+    resources:
+      ship:
+        title: "Ship"
+        description: "A ship of the registry, by IMO number"
+        uri: "registry://ships/{imo_number}"
+        mimeType: "application/json"
+        call: registry.get-ship
+        with:
+          imo_number: "{{imo_number}}"
+        completions:
+          imo_number:
+            values: ["IMO-9321483", "IMO-9321484", "IMO-8814275"]
+    prompts:
+      summarize-ship-class:
+        title: "Summarize ship class"
+        description: "Summarize what a ship class is used for"
+        arguments:
+          ship_class:
+            description: "The ship class"
+            completions:
+              values: ["frigate", "Freighter", "cruiser", "tanker"]
+          tone:
+            description: "The tone of the summary, free text"
+            required: false
+        template:
+        - role: user
+          content: "Summarize what a {{ship_class}} is used for, in a {{tone}} tone."

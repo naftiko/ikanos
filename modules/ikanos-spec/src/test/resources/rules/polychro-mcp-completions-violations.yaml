@@ -1,0 +1,30 @@
+# Polychro fixture — ikanos-mcp-resource-completions-template-variable MUST FIRE:
+#   a template completes a name that is not one of its variables, and a resource that is not
+#   a template declares completions.
+ikanos: "1.0.0-beta11"
+info:
+  title: "MCP completions rules — violations"
+  description: "Fixture whose resource completions do not match the resource URIs."
+capability:
+  exposes:
+    - type: mcp
+      namespace: fleet
+      port: 3001
+      description: "Fleet MCP server."
+      resources:
+        ship:
+          title: Ship
+          description: A ship class.
+          uri: data://ships/{ship_class}
+          location: file:///opt/capabilities/fleet/ships
+          completions:
+            ship_type:
+              values: [frigate, cruiser]
+        guide:
+          title: Guide
+          description: The fleet guide.
+          uri: docs://guide
+          location: file:///opt/capabilities/fleet/guide
+          completions:
+            section:
+              values: [intro]
