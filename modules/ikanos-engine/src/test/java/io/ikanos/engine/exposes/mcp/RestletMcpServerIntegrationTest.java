@@ -425,13 +425,13 @@ class RestletMcpServerIntegrationTest {
     }
 
     @Test
-    void toolsListShouldTitleAToolWithADisplay() throws Exception {
+    void toolsListShouldListTheTitleOfATool() throws Exception {
         McpServerAdapter titled = start(TITLED);
         try {
             JsonNode listed = tools(titled);
 
             assertTrue(listed.toString().contains("\"title\":\"Read Data\""),
-                    "the tool's display is its title: " + listed);
+                    "the tool's title is listed: " + listed);
         } finally {
             titled.stop();
         }
@@ -472,7 +472,14 @@ class RestletMcpServerIntegrationTest {
                 JsonNode result = result(adapter, request[0], params.deepCopy(), null);
 
                 assertFalse(result.has("code"), request[0] + " " + request[1] + ": " + result);
-                assertFalse(result.isEmpty(), request[0] + " " + request[1] + ": " + result);
+                // Every result carries resultType: what each method serves is checked instead
+                if (request[0].equals("skills/get")) {
+                    assertTrue(result.path("skill").isObject(), "skills/get: " + result);
+                } else {
+                    assertTrue(result.path("resources").isArray()
+                            && !result.path("resources").isEmpty(),
+                            "resources/directory/read " + request[1] + ": " + result);
+                }
             }
         } finally {
             adapter.stop();
