@@ -115,6 +115,15 @@ public final class ConsumedOAuth2Checks {
             return "an MCP adapter that discovers its token endpoint needs an issuer: the"
                     + " authorization server its credentials belong to";
         }
+        if (oauth2.getAllowLoopbackHttpDiscovery() != null && !mcp) {
+            return "allowLoopbackHttpDiscovery is for consumes type mcp, which discovers its"
+                    + " token endpoint";
+        }
+        if (oauth2.allowsLoopbackHttpDiscovery() && !isBlank(oauth2.getTokenEndpoint())) {
+            // Nothing is discovered: the flag would only suggest a check that never runs
+            return "allowLoopbackHttpDiscovery only applies to a discovered token endpoint:"
+                    + " leave out tokenEndpoint, or the flag";
+        }
         if (!mcp && oauth2.getResource() != null) {
             return "resource is for consumes type mcp; send it through tokenRequestParameters";
         }
@@ -183,16 +192,37 @@ public final class ConsumedOAuth2Checks {
                 errors.add(where + " token endpoint must resolve to an https:// URI unless it"
                         + " targets localhost");
             }
+            boolean loopbackHttp = oauth2.allowsLoopbackHttpDiscovery();
+            String mcpEndpoint = client instanceof McpClientSpec mcp ? mcp.getEndpoint() : null;
+            if (loopbackHttp && mcpEndpoint != null && resolvable(mcpEndpoint, bindings)
+                    && !SecureUris.isLoopback(
+                            Resolver.resolveMustacheTemplate(mcpEndpoint, bindings))) {
+                // An upstream reached over the network must never steer the token request to
+                // a loopback listener (#1337)
+                errors.add(where + " allowLoopbackHttpDiscovery is only for an endpoint on the"
+                        + " loopback interface (localhost, 127.0.0.0/8, [::1]): this one is not");
+            }
             String issuer = oauth2.getIssuer();
-            if (issuer != null && Resolver.emptyVariables(issuer, bindings).isEmpty()
-                    && Resolver.namespaceVariables(issuer, bindings).isEmpty()
-                    && !SecureUris.isHttps(Resolver.resolveMustacheTemplate(issuer, bindings))) {
-                // Discovery refuses a plain-HTTP authorization server, so say so at load
-                errors.add(where + " issuer must resolve to an https:// URI: discovery does not"
-                        + " accept plain HTTP, not even on localhost");
+            if (issuer != null && resolvable(issuer, bindings)) {
+                String resolved = Resolver.resolveMustacheTemplate(issuer, bindings);
+                if (loopbackHttp && !SecureUris.isHttpsOrLoopbackHttp(resolved)) {
+                    errors.add(where + " issuer must resolve to an https:// URI, or http:// on"
+                            + " the loopback interface with allowLoopbackHttpDiscovery");
+                } else if (!loopbackHttp && !SecureUris.isHttps(resolved)) {
+                    // Discovery refuses a plain-HTTP authorization server, so say so at load
+                    errors.add(where + " issuer must resolve to an https:// URI: discovery does"
+                            + " not accept plain HTTP, unless the endpoint is on the loopback"
+                            + " interface and declares allowLoopbackHttpDiscovery");
+                }
             }
         }
         return errors;
+    }
+
+    /** Whether every variable of {@code template} is a binding, so it renders at load. */
+    private static boolean resolvable(String template, Map<String, Object> bindings) {
+        return Resolver.emptyVariables(template, bindings).isEmpty()
+                && Resolver.namespaceVariables(template, bindings).isEmpty();
     }
 
     /** Whether {@code value} is exactly one {@code binds} reference, as {@code SecretString}. */
