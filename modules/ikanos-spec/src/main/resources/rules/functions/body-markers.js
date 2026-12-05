@@ -570,7 +570,7 @@ function callTargets(unit) {
 
 /**
  * Every step of a step list, depth first: each step, then the tracks of a
- * `parallel` step and the steps of a `sequence`.
+ * `parallel` step, the steps of a `sequence` and the `do` of a `forEach`.
  */
 function allSteps(collection) {
   const all = [];
@@ -581,6 +581,9 @@ function allSteps(collection) {
         if (Array.isArray(step[inner])) {
           all.push(...allSteps(step[inner]));
         }
+      }
+      if (isObject(step.do)) {
+        all.push(...allSteps([step.do]));
       }
     }
   }

@@ -1,0 +1,62 @@
+ikanos: 1.0.0-beta11
+info:
+  title: Question after a write inside a forEach under none
+  description: >-
+    Negative fixture: under the none mode, a flow books a slot for each ship
+    inside the do of a forEach step, then calls a consumed MCP tool that may
+    ask. The answer replays the steps, so the bookings would run again. The
+    write is only inside the do, so the rule must walk it.
+capability:
+  consumes:
+  - type: http
+    namespace: port
+    description: Port Authority API
+    baseUri: https://port.example.com
+    resources:
+      slots:
+        path: /departure-slots
+        operations:
+          book-departure-slot:
+            method: POST
+  - type: mcp
+    namespace: customs
+    description: Customs capability
+    endpoint: https://customs.example.com/mcp
+    tools:
+      file-export-declaration:
+        description: File an export declaration
+        mayElicit: true
+  aggregates:
+  - title: departure flows
+    namespace: departure
+    flows:
+      book-all-then-declare:
+        description: Books a slot for each ship, then files a declaration that may ask
+        inputParameters:
+          ships:
+            type: array
+            description: The ships to book
+        steps:
+          - name: bookings
+            type: forEach
+            items: ships
+            as: ship
+            do:
+              type: sequence
+              steps:
+                - name: book-slot
+                  type: call
+                  what: port.book-departure-slot
+          - name: declare
+            type: call
+            what: customs.file-export-declaration
+  exposes:
+  - type: mcp
+    address: localhost
+    port: 9319
+    namespace: shipyard-ops
+    description: Shipyard operations
+    tools:
+      book-all-then-declare:
+        description: Book a slot for each ship, then file the declaration
+        ref: departure.book-all-then-declare

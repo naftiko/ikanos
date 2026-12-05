@@ -127,6 +127,8 @@ public final class StepInterpreter implements Interpreter {
                     if (node.kind() == StepNode.Kind.PARALLEL) {
                         ParallelTracks.restore(node.step().getName(),
                                 value instanceof JsonNode json ? json : null, run);
+                    } else if (node.kind() == StepNode.Kind.FOREACH) {
+                        ForEachRunner.restore(node.step().getName(), value, run);
                     } else {
                         run.restoreOutput(node.step() != null ? node.step().getName() : null,
                                 value, node.kind() == StepNode.Kind.CALL);
