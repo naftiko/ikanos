@@ -1,6 +1,6 @@
 ikanos: "1.0.0-beta11"
 info:
-  display: "Step mapping set limits"
+  title: "Step mapping set limits"
   description: "Mapping set text and step mapping targets bounded (#1150)."
   tags:
     - Test

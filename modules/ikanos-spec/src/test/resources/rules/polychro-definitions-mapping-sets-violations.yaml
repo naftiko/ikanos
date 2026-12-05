@@ -65,7 +65,7 @@ capability:
             crew[].fullName: "$.name"
       resources:
         flagship:
-          display: "Flagship"
+          title: "Flagship"
           description: "A resource whose step mappings list a mapping set."
           uri: "data://flagship"
           steps:
