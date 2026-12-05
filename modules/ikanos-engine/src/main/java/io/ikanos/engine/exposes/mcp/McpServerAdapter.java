@@ -364,18 +364,22 @@ public class McpServerAdapter extends ServerAdapter {
     /**
      * Wraps an authenticated card in the adapter-level {@code authorization} check, with the
      * same insufficient_scope challenge the MCP endpoint answers (the OAuth2 restlet in front
-     * turns the denial into it).
+     * turns the denial into it). A request let through without a credential
+     * ({@code authentication.required: false}, #1291) gets the authentication's challenge
+     * instead: {@code card.authenticated: true} asks for a credential whatever the adapter's
+     * {@code access}.
      */
     static Restlet authorizeCard(Context context, McpServerSpec serverSpec, Restlet card) {
         AuthorizationSpec requirement = AccessControl.effective(serverSpec, null);
-        if (requirement == null) {
-            return card;
-        }
-        Set<String> stillRequired =
-                AccessControl.requiredScopes(AccessControl.declaredIn(serverSpec));
+        Set<String> stillRequired = requirement == null ? Set.of()
+                : AccessControl.requiredScopes(AccessControl.declaredIn(serverSpec));
         return new Filter(context, card) {
             @Override
             protected int beforeHandle(Request request, Response response) {
+                if (AccessControl.isAnonymous(request)) {
+                    AccessControl.requireCredential(response);
+                    return STOP;
+                }
                 return AccessControl.enforce(requirement, stillRequired, request, response)
                         ? CONTINUE : STOP;
             }
