@@ -320,18 +320,40 @@ function restDownloads(model) {
   return found;
 }
 
-/** The `call` of a unit and the `what` of its `call` steps, with their paths. */
+/** The `call` of a unit and the `what` of its `call` steps, nested ones too, with their paths. */
 function callsOf(unit, path) {
   const calls = [];
   if (typeof unit.call === "string") {
     calls.push({ call: unit.call, callPath: [...path, "call"] });
   }
-  for (const [stepKey, step] of entries(unit.steps)) {
+  for (const [locator, step] of allSteps(unit.steps)) {
     if (step && step.type === "call" && typeof step.what === "string") {
-      calls.push({ call: step.what, callPath: [...path, "steps", stepKey, "what"] });
+      calls.push({ call: step.what, callPath: [...path, "steps", ...locator, "what"] });
     }
   }
   return calls;
+}
+
+/**
+ * Every step of a step list, depth first, with its locator relative to the
+ * list: each step, then the tracks of a `parallel` step and the steps of a
+ * `sequence`.
+ */
+function allSteps(collection) {
+  const all = [];
+  for (const [key, step] of entries(collection)) {
+    all.push([[key], step]);
+    if (step && typeof step === "object") {
+      for (const inner of ["tracks", "steps"]) {
+        if (Array.isArray(step[inner])) {
+          for (const [locator, nested] of allSteps(step[inner])) {
+            all.push([[key, inner, ...locator], nested]);
+          }
+        }
+      }
+    }
+  }
+  return all;
 }
 
 function checkOmitAllowlist(model) {
