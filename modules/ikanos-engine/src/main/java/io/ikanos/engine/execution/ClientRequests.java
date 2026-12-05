@@ -140,8 +140,12 @@ public final class ClientRequests {
      *         {@code assistant}
      */
     public static ObjectNode sampleOutput(OperationStepSampleSpec step, Object answer) {
+        return sampleOutput("Step '" + step.getName() + "': the answer to its sampling request ",
+                answer);
+    }
+
+    private static ObjectNode sampleOutput(String what, Object answer) {
         JsonNode result = tree(answer);
-        String what = "Step '" + step.getName() + "': the answer to its sampling request ";
         if (result == null || !result.isObject()) {
             throw new IllegalArgumentException(what + "is not a CreateMessageResult object");
         }
@@ -196,8 +200,12 @@ public final class ClientRequests {
      *         and, when present, a string name
      */
     public static ObjectNode rootsOutput(OperationStepRootsSpec step, Object answer) {
+        return rootsOutput("Step '" + step.getName() + "': the answer to its roots request ",
+                answer);
+    }
+
+    private static ObjectNode rootsOutput(String what, Object answer) {
         JsonNode result = tree(answer);
-        String what = "Step '" + step.getName() + "': the answer to its roots request ";
         if (result == null || !result.isObject() || !result.path("roots").isArray()) {
             throw new IllegalArgumentException(what + "is not a ListRootsResult with roots");
         }
@@ -219,6 +227,30 @@ public final class ClientRequests {
             }
         }
         return output;
+    }
+
+    /**
+     * Checks the answer {@code answer} to the input request {@code request}, asked under
+     * {@code key}, before it is delivered to a journaled run: a sampling answer must be a
+     * {@code CreateMessageResult} and a roots answer a {@code ListRootsResult}, as
+     * {@link #sampleOutput} and {@link #rootsOutput} check when the step runs. Checked first, a
+     * malformed answer is refused with the round still open, so a corrected answer can still
+     * come in; delivered, it would fail the run, after the writes before the question. An
+     * elicitation answer is not checked here: its step decides.
+     *
+     * @throws IllegalArgumentException naming the key and what is wrong with the answer
+     */
+    public static void checkAnswer(String key, JsonNode request, JsonNode answer) {
+        if (request == null) {
+            return;
+        }
+        String method = request.path("method").asString(ELICITATION_METHOD);
+        if (SAMPLING_METHOD.equals(method)) {
+            sampleOutput("Input response '" + key + "': the answer to its sampling request ",
+                    answer);
+        } else if (ROOTS_METHOD.equals(method)) {
+            rootsOutput("Input response '" + key + "': the answer to its roots request ", answer);
+        }
     }
 
     private static boolean isFileUri(String uri) {

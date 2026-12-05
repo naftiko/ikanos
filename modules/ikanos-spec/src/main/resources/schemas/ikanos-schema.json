@@ -4606,7 +4606,7 @@
       "unevaluatedProperties": false
     },
     "OperationStepSample": {
-      "description": "Asks the caller of the current invocation for a completion from its language model (MCP sampling) and continues with the answer as the step's output: `text`, the text of the completion, then `model`, `stopReason`, `role` and `content` as the client returned them. Over MCP it becomes a `sampling/createMessage` input request, sent only to a client that declares the `sampling` capability; otherwise the request is answered with `-32021`. The client, and usually its user, decides whether and how the request is answered, and with which model: treat the output as untrusted input. Under the `none` durability mode the flow is replayed from the start with the answers, so every step before it must be read-only, as before an `elicit` step.",
+      "description": "Asks the caller of the current invocation for a completion from its language model (MCP sampling) and continues with the answer as the step's output: `text`, the text of the completion, then `model`, `stopReason`, `role` and `content` as the client returned them. Over MCP it becomes a `sampling/createMessage` input request, sent only to a client that declares the `sampling` capability; otherwise the request is answered with `-32021`. MCP only: a REST caller declares no capabilities, so a REST operation that reaches this step, directly or through the flows it calls or references (a flow shared with an MCP tool included), fails to load. The client, and usually its user, decides whether and how the request is answered, and with which model: treat the output as untrusted input. Under the `none` durability mode the flow is replayed from the start with the answers, so every step before it must be read-only, as before an `elicit` step.",
       "allOf": [
         {
           "$ref": "#/$defs/OperationStepBase"
@@ -4703,7 +4703,7 @@
       "unevaluatedProperties": false
     },
     "OperationStepRoots": {
-      "description": "Asks the caller of the current invocation for its roots, the directories or files it exposes, and continues with them as the step's output, `{roots: [{uri, name}]}`; each `uri` is a `file://` URI. Over MCP it becomes a `roots/list` input request, sent only to a client that declares the `roots` capability; otherwise the request is answered with `-32021`. Under the `none` durability mode the flow is replayed from the start with the answers, so every step before it must be read-only, as before an `elicit` step.",
+      "description": "Asks the caller of the current invocation for its roots, the directories or files it exposes, and continues with them as the step's output, `{roots: [{uri, name}]}`; each `uri` is a `file://` URI. Over MCP it becomes a `roots/list` input request, sent only to a client that declares the `roots` capability; otherwise the request is answered with `-32021`. MCP only: a REST caller declares no capabilities, so a REST operation that reaches this step, directly or through the flows it calls or references (a flow shared with an MCP tool included), fails to load. Under the `none` durability mode the flow is replayed from the start with the answers, so every step before it must be read-only, as before an `elicit` step.",
       "allOf": [
         {
           "$ref": "#/$defs/OperationStepBase"

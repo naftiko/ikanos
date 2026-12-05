@@ -48,3 +48,15 @@ capability:
         outputParameters:
           reply:
             type: string
+  - type: rest
+    address: localhost
+    port: 9319
+    namespace: support-api
+    resources:
+      tickets:
+        path: /tickets/latest
+        operations:
+          latest:
+            method: GET
+            description: A REST operation that asks nothing, beside the MCP tool that samples
+            call: desk.get-ticket
