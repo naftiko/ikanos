@@ -597,7 +597,135 @@ class McpAnonymousAccessIntegrationTest {
         }
     }
 
+    @Test
+    void skillReadShouldGetTheChallengeWhenAnAnonymousResourceDeclaresItsUri() throws Exception {
+        // The skill handler serves skill:// URIs before any declared resource, so a resource
+        // template that also matches the URI must not lend the skill its access
+        try (RecordingUpstream upstream = new RecordingUpstream()) {
+            McpServerAdapter adapter = startSkillShop(upstream);
+            try {
+                HttpResponse<String> response = send(adapter, "resources/read",
+                        "skill://shop-guide/SKILL.md",
+                        "{\"uri\":\"skill://shop-guide/SKILL.md\"}", null);
+
+                assertEquals(401, response.statusCode(), response.body());
+                assertTrue(response.headers().firstValue("WWW-Authenticate").orElse("")
+                        .contains("resource_metadata="));
+            } finally {
+                adapter.stop();
+            }
+        }
+    }
+
+    @Test
+    void skillDirectoryReadShouldTakeTheAdapterScopesNotThoseOfAResourceOnItsUri()
+            throws Exception {
+        try (RecordingUpstream upstream = new RecordingUpstream()) {
+            McpServerAdapter adapter = startSkillShop(upstream);
+            try {
+                // The template matching the skill's directory URI asks for guide.read; the adapter
+                // for orders.read
+                String token = token(adapter, new JWTClaimsSet.Builder().subject("bob")
+                        .claim("scope", "guide.read"));
+                HttpResponse<String> response = send(adapter, "resources/directory/read",
+                        "skill://shop-guide", "{\"uri\":\"skill://shop-guide\"}",
+                        "Bearer " + token);
+
+                assertEquals(403, response.statusCode(), response.body());
+            } finally {
+                adapter.stop();
+            }
+        }
+    }
+
+    @Test
+    void skillReadShouldSucceedWithATokenThatCarriesTheAdapterScopes() throws Exception {
+        try (RecordingUpstream upstream = new RecordingUpstream()) {
+            McpServerAdapter adapter = startSkillShop(upstream);
+            try {
+                String token = token(adapter, new JWTClaimsSet.Builder().subject("bob")
+                        .claim("scope", "orders.read"));
+                HttpResponse<String> response = send(adapter, "resources/read",
+                        "skill://shop-guide/SKILL.md",
+                        "{\"uri\":\"skill://shop-guide/SKILL.md\"}", "Bearer " + token);
+
+                assertEquals(200, response.statusCode(), response.body());
+                assertTrue(response.body().contains("Guide a customer"), response.body());
+            } finally {
+                adapter.stop();
+            }
+        }
+    }
+
     // ─── Fixtures ───────────────────────────────────────────────────────────────
+
+    /**
+     * An OAuth2 MCP adapter with {@code required: false} whose own authorization requires
+     * {@code orders.read}, a skill {@code shop-guide}, and resource templates whose scheme is a
+     * parameter, so they also match the skill's {@code SKILL.md} URI (anonymous) and directory URI
+     * ({@code guide.read}): the load refuses a resource URI that starts with {@code skill://}, but
+     * not one of these.
+     */
+    private McpServerAdapter startSkillShop(RecordingUpstream upstream) throws Exception {
+        int port = findFreePort();
+        String yaml = """
+                ikanos: "%s"
+                info:
+                  title: "Skill shop"
+                  description: "A skill next to resources on skill URIs"
+                capability:
+                  exposes:
+                    - type: "mcp"
+                      address: "127.0.0.1"
+                      port: %d
+                      namespace: "skill-shop"
+                      description: "A shop with a guide skill"
+                      authentication:
+                        type: "oauth2"
+                        authorizationServerUri: "http://127.0.0.1:%d"
+                        resource: "http://127.0.0.1:%d/mcp"
+                        scopes: ["orders.read", "guide.read"]
+                        required: false
+                      authorization:
+                        scopes: ["orders.read"]
+                      tools:
+                        - name: "get-order"
+                          description: "An order"
+                          call: "shop.get-order"
+                          outputParameters:
+                            - type: "string"
+                              mapping: "$.status"
+                      resources:
+                        guide-file:
+                          title: "Guide file"
+                          description: "Shadowed by the skill"
+                          uri: "{scheme}://shop-guide/{file}"
+                          call: "shop.get-order"
+                          authorization:
+                            access: "anonymous"
+                        guide-directory:
+                          title: "Guide directory"
+                          description: "Shadowed by the skill"
+                          uri: "{scheme}://{name}"
+                          call: "shop.get-order"
+                          authorization:
+                            scopes: ["guide.read"]
+                      skills:
+                        shop-guide:
+                          description: "Guide a customer through the shop."
+                  consumes:
+                    - type: "http"
+                      namespace: "shop"
+                      baseUri: "%s"
+                      resources:
+                        order:
+                          path: "/orders/42"
+                          operations:
+                            get-order:
+                              method: "GET"
+                """.formatted(IKANOS, port, mockAsPort, port, upstream.baseUri());
+        return startAdapter(yaml);
+    }
 
     /**
      * An OAuth2 MCP shop with {@code required: false}: {@code search-products} and {@code my-cart}

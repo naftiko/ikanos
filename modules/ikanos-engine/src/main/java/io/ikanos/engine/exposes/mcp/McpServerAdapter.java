@@ -655,12 +655,23 @@ public class McpServerAdapter extends ServerAdapter {
     /**
      * The requirement a {@code resources/read} of {@code uri} must meet: the {@code authorization}
      * of the resource that serves it, as {@link ResourceHandler#find} picks it, else the adapter's.
+     * A {@code skill://} URI that the skills serve ({@link #servesSkill}) answers to the adapter's,
+     * even when a resource template also matches it ({@code {scheme}://{name}}), since that
+     * resource never serves it.
      *
      * @return the requirement, or {@code null} when nothing is required
      */
     public AuthorizationSpec resourceRequirementFor(String uri) {
         return AccessControl.effectiveForResource(getMcpServerSpec(),
-                resourceHandler != null ? resourceHandler.find(uri) : null);
+                resourceHandler != null && !servesSkill(uri) ? resourceHandler.find(uri) : null);
+    }
+
+    /**
+     * Whether a read of {@code uri} is served by the skills rather than by a declared resource:
+     * {@code skill://} URIs are reserved for skills (SEP-2640) whenever the adapter has any.
+     */
+    public boolean servesSkill(String uri) {
+        return SkillHandler.isSkillUri(uri) && skillHandler != null && !skillHandler.isEmpty();
     }
 
     /**
