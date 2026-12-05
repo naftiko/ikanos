@@ -925,6 +925,61 @@ public class IkanosPolychroRulesetTest {
                 + " lint clean.\n" + result.output());
     }
 
+    // ────────────────────────────────────────────────────────────────
+    // MCP tool mixed-content results (#1214)
+    // ────────────────────────────────────────────────────────────────
+
+    private static final String TOOL_CONTENT_VIOLATIONS =
+        "rules/polychro-mcp-tool-content-violations.yaml";
+
+    @Test
+    public void toolContentResourceRuleShouldFireForUriTheAdapterDoesNotServe() {
+        assertReportsAt(TOOL_CONTENT_VIOLATIONS, "ikanos-mcp-tool-content-resource-declared",
+            "$.capability.exposes[0].tools.report.content[0].resource");
+    }
+
+    @Test
+    public void toolContentResourceRuleShouldFireForLiteralPrefixNoResourceStartsWith() {
+        assertReportsAt(TOOL_CONTENT_VIOLATIONS, "ikanos-mcp-tool-content-resource-declared",
+            "$.capability.exposes[0].tools.report.content[3].resource");
+    }
+
+    @Test
+    public void toolContentResourceRuleShouldAcceptUriMatchingResourceTemplate() {
+        LintResult result = lintFixture(TOOL_CONTENT_VIOLATIONS);
+        assertEquals(2, findings(result, "ikanos-mcp-tool-content-resource-declared"),
+            "docs://pages/naming matches docs://pages/{id}: only two findings.\n"
+                + result.output());
+    }
+
+    @Test
+    public void toolContentBase64RuleShouldFireForImageDataThatIsNotBase64() {
+        assertReportsAt(TOOL_CONTENT_VIOLATIONS, "ikanos-mcp-tool-content-base64",
+            "$.capability.exposes[0].tools.report.content[2].image.data");
+    }
+
+    @Test
+    public void toolContentBase64RuleShouldFireForUnpaddedAudioData() {
+        assertReportsAt(TOOL_CONTENT_VIOLATIONS, "ikanos-mcp-tool-content-base64",
+            "$.capability.exposes[0].tools.report.content[4].audio.data");
+    }
+
+    @Test
+    public void promptContentRulesShouldIgnoreToolContent() {
+        LintResult result = lintFixture(TOOL_CONTENT_VIOLATIONS);
+        assertEquals(0, findings(result, "ikanos-mcp-prompt-resource-declared")
+                + findings(result, "ikanos-mcp-prompt-image-base64"),
+            "Tool content is reported by the tool rules only.\n" + result.output());
+    }
+
+    @Test
+    public void rulesetShouldAcceptServedResourcesAndBase64MediaInToolContent() {
+        LintResult result = lintFixture("rules/polychro-mcp-tool-content-compliant.yaml");
+        assertEquals(0, result.exitCode(),
+            "#1214: text, base64 media, placeholders and served resources must lint clean.\n"
+                + result.output());
+    }
+
     @Test
     public void skillAdapterRemovedRuleShouldFireForCapabilityExpose() {
         assertRuleFires("rules/polychro-skill-adapter-removed-violations.yaml",

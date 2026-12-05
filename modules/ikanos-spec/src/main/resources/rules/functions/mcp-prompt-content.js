@@ -2,8 +2,9 @@
  * Polychro rule function: mcp-prompt-content
  *
  * Checks the image and embedded-resource messages of the inline prompts of every exposed MCP
- * adapter (#1212). What a value with a {{arg}} placeholder renders is only known at
- * `prompts/get` time, where the engine checks it.
+ * adapter (#1212), and the image, audio and embedded-resource items of every tool's declared
+ * `content` (#1214), which take the same shapes. What a value with a {{name}} placeholder
+ * renders is only known at `prompts/get` or `tools/call` time, where the engine checks it.
  *
  * Options:
  *   check: "resource"  a message's `resource` must be a URI the same adapter serves: a static
@@ -13,6 +14,9 @@
  *                      first placeholder is checked: some resource must be able to start with it.
  *   check: "image"     a message's `image.data` must be valid, padded base64 (the engine refuses
  *                      unpadded data too).
+ *   check: "tool-resource"  the same as "resource", for a tool `content` item's `resource`.
+ *   check: "tool-media"     the same as "image", for a tool `content` item's `image.data` and
+ *                           `audio.data`.
  *
  * Walks both `capability.exposes` and root-level `exposes` (shared section documents).
  */
@@ -41,6 +45,10 @@ function scanExposes(exposes, basePath, check, results) {
     if (!adapter || adapter.type !== "mcp") {
       return;
     }
+    if (check === "tool-resource" || check === "tool-media") {
+      scanTools(adapter, [...basePath, index], check, results);
+      return;
+    }
     for (const [name, prompt] of entries(adapter.prompts)) {
       if (!prompt || !Array.isArray(prompt.template)) {
         continue;
@@ -51,7 +59,7 @@ function scanExposes(exposes, basePath, check, results) {
         }
         const path = [...basePath, index, "prompts", name, "template", position];
         if (check === "resource") {
-          checkResource(adapter, name, message, path, results);
+          checkResource(adapter, "Prompt '" + name + "'", message, path, results);
         } else if (check === "image") {
           checkImage(name, message, path, results);
         }
@@ -60,7 +68,29 @@ function scanExposes(exposes, basePath, check, results) {
   });
 }
 
-function checkResource(adapter, promptName, message, path, results) {
+function scanTools(adapter, adapterPath, check, results) {
+  for (const [name, tool] of entries(adapter.tools)) {
+    if (!tool || !Array.isArray(tool.content)) {
+      continue;
+    }
+    // A tool written as a list carries its name in `name`
+    const toolName = typeof tool.name === "string" ? tool.name : name;
+    tool.content.forEach((item, position) => {
+      if (!item || typeof item !== "object") {
+        return;
+      }
+      const path = [...adapterPath, "tools", name, "content", position];
+      if (check === "tool-resource") {
+        checkResource(adapter, "Tool '" + toolName + "'", item, path, results);
+      } else {
+        checkMedia("tool '" + toolName + "'", item, "image", path, results);
+        checkMedia("tool '" + toolName + "'", item, "audio", path, results);
+      }
+    });
+  }
+}
+
+function checkResource(adapter, owner, message, path, results) {
   const uri = message.resource;
   if (typeof uri !== "string" || uri === "") {
     return;
@@ -70,25 +100,29 @@ function checkResource(adapter, promptName, message, path, results) {
     return;
   }
   results.push({
-    message:
-      "Prompt '" + promptName + "' embeds resource '" + uri
-      + "', which this MCP adapter does not serve.",
+    message: owner + " embeds resource '" + uri + "', which this MCP adapter does not serve.",
     path: [...path, "resource"],
   });
 }
 
 function checkImage(promptName, message, path, results) {
-  const image = message.image;
-  if (!image || typeof image !== "object" || typeof image.data !== "string") {
+  checkMedia("prompt '" + promptName + "'", message, "image", path, results);
+}
+
+/** Checks the base64 `data` of an `image` or `audio` object. */
+function checkMedia(owner, holder, kind, path, results) {
+  const media = holder[kind];
+  if (!media || typeof media !== "object" || typeof media.data !== "string") {
     return;
   }
-  if (PLACEHOLDER.test(image.data)) {
+  if (PLACEHOLDER.test(media.data)) {
     return;
   }
-  if (!BASE64.test(image.data.replace(/\s/g, ""))) {
+  if (!BASE64.test(media.data.replace(/\s/g, ""))) {
     results.push({
-      message: "Image data of prompt '" + promptName + "' is not valid base64.",
-      path: [...path, "image", "data"],
+      message: (kind === "image" ? "Image" : "Audio") + " data of " + owner
+        + " is not valid base64.",
+      path: [...path, kind, "data"],
     });
   }
 }

@@ -15,6 +15,7 @@ package io.ikanos.engine.exposes.mcp;
 
 import java.io.IOException;
 import java.util.logging.Level;
+import java.util.ArrayList;
 import java.util.Base64;
 import java.util.Collections;
 import java.util.HashMap;
@@ -46,6 +47,7 @@ import io.ikanos.engine.util.Resolver;
 import io.ikanos.spec.InputParameterSpec;
 import io.ikanos.spec.aggregates.RefInputs;
 import io.ikanos.spec.exposes.mcp.McpServerToolSpec;
+import io.ikanos.spec.exposes.mcp.McpToolContentSpec;
 import io.opentelemetry.api.trace.Span;
 import io.opentelemetry.context.Scope;
 import tools.jackson.core.type.TypeReference;
@@ -109,6 +111,12 @@ public class ToolHandler {
      */
     private final long maxInlineBytes;
 
+    /**
+     * Reads the resources a tool's declared {@code content} embeds, as {@code resources/read}
+     * does; {@code null} when the adapter serves none.
+     */
+    private final PromptHandler.ResourceReader resourceReader;
+
     public ToolHandler(Capability capability, Map<String, McpServerToolSpec> tools) {
         this(capability, tools, null);
     }
@@ -132,6 +140,14 @@ public class ToolHandler {
     public ToolHandler(Capability capability, Map<String, McpServerToolSpec> tools,
             String exposeNamespace, String maxBinarySize, McpFileDownloads fileDownloads,
             long maxInlineBytes) {
+        this(capability, tools, exposeNamespace, maxBinarySize, fileDownloads, maxInlineBytes,
+                null);
+    }
+
+    public ToolHandler(Capability capability, Map<String, McpServerToolSpec> tools,
+            String exposeNamespace, String maxBinarySize, McpFileDownloads fileDownloads,
+            long maxInlineBytes, PromptHandler.ResourceReader resourceReader) {
+        this.resourceReader = resourceReader;
         this.fileDownloads = fileDownloads;
         this.maxInlineBytes = maxInlineBytes;
         this.capability = capability;
@@ -275,7 +291,8 @@ public class ToolHandler {
                         OperationStepExecutor.keepUpstreamErrorBodies()) {
             McpSchema.CallToolResult result;
             try {
-                result = doHandleToolCall(toolName, arguments);
+                result = withDeclaredContent(toolName, arguments,
+                        doHandleToolCall(toolName, arguments));
             } catch (Exception e) {
                 // A claim the caller's token does not carry (#998), found by a step, a flow or
                 // the tool's 'with': an error result naming it, never a protocol error
@@ -430,6 +447,152 @@ public class ToolHandler {
 
         // Map the response to MCP CallToolResult
         return buildToolResult(toolSpec, found);
+    }
+
+    /**
+     * Replace the content of a tool's result with the blocks its {@code content} declares
+     * (#1214), rendered against the tool's arguments and the top-level properties of its JSON
+     * output, in that order of precedence: the output wins on a shared name.
+     *
+     * <p>Only a successful result whose content is its output as text (one text block, or none
+     * for an empty answer) is changed, keeping its {@code structuredContent}. An error result, a
+     * binary block from an upstream with {@code outputRawFormat: binary} and a download target
+     * ({@code _meta}) are returned as they are. A block that cannot be rendered (image or audio
+     * data that is not base64, a resource the adapter does not serve or whose read fails) makes
+     * the whole result an error result, never a partial one.</p>
+     *
+     * @param toolName  the invoked tool name
+     * @param arguments the caller's arguments
+     * @param result    the tool's default result
+     * @return the result to send
+     */
+    McpSchema.CallToolResult withDeclaredContent(String toolName, Map<String, Object> arguments,
+            McpSchema.CallToolResult result) {
+        McpServerToolSpec toolSpec = toolSpec(toolName);
+        if (toolSpec == null || toolSpec.getContent().isEmpty() || result == null
+                || Boolean.TRUE.equals(result.isError()) || result.meta() != null
+                || !isOutputText(result.content())) {
+            return result;
+        }
+        Map<String, Object> values = new HashMap<>();
+        Map<String, Object> declared = InputDefaults.apply(getInputParameters(toolName),
+                declaredArguments(toolName, arguments));
+        if (declared != null) {
+            values.putAll(declared);
+        }
+        values.putAll(outputProperties(result.content()));
+
+        List<McpSchema.Content> blocks = new ArrayList<>();
+        try {
+            for (McpToolContentSpec item : toolSpec.getContent()) {
+                blocks.addAll(renderContent(toolName, item, values));
+            }
+        } catch (IllegalArgumentException e) {
+            return textResult(e.getMessage(), true);
+        } catch (Exception e) {
+            return errorResult("The content of the tool result could not be built",
+                    "Content of tool '" + toolName + "' could not be built", e);
+        }
+        return new McpSchema.CallToolResult(blocks, false, result.structuredContent(), null);
+    }
+
+    /** Whether a result's content is a tool output as text: one text block, or no block. */
+    private static boolean isOutputText(List<McpSchema.Content> content) {
+        return content == null || content.isEmpty()
+                || (content.size() == 1 && content.get(0) instanceof McpSchema.TextContent);
+    }
+
+    /**
+     * The top-level properties of the JSON object a text result carries, or none when it carries
+     * something else.
+     */
+    static Map<String, Object> outputProperties(List<McpSchema.Content> content) {
+        if (content == null || content.isEmpty()
+                || !(content.get(0) instanceof McpSchema.TextContent text)
+                || text.text() == null || text.text().isBlank()) {
+            return Map.of();
+        }
+        try {
+            JsonNode node = JSON.readTree(text.text());
+            if (node == null || !node.isObject()) {
+                return Map.of();
+            }
+            return JSON.convertValue(node, new TypeReference<Map<String, Object>>() {});
+        } catch (JacksonException | IllegalArgumentException e) {
+            return Map.of();
+        }
+    }
+
+    /**
+     * Render one declared content item as MCP content blocks: one block, or one embedded resource
+     * per content item a resource read returns (a read returns one).
+     *
+     * @throws IllegalArgumentException when image or audio data is not valid base64, or the
+     *                                  adapter serves no resource at the rendered URI
+     * @throws Exception                when the read of an embedded resource fails
+     */
+    List<McpSchema.Content> renderContent(String toolName, McpToolContentSpec item,
+            Map<String, Object> values) throws Exception {
+        if (item.getImage() != null) {
+            return List.of(McpSchema.ImageContent.builder(
+                    renderData(toolName, "Image", item.getImage().getData(), values),
+                    item.getImage().getMimeType()).build());
+        }
+        if (item.getAudio() != null) {
+            return List.of(McpSchema.AudioContent.builder(
+                    renderData(toolName, "Audio", item.getAudio().getData(), values),
+                    item.getAudio().getMimeType()).build());
+        }
+        if (item.getResource() != null) {
+            return embedResource(toolName,
+                    Resolver.resolveMustacheTemplate(item.getResource(), values));
+        }
+        String text = Resolver.resolveMustacheTemplate(item.getText(), values);
+        return List.of(textContent(text != null ? text : ""));
+    }
+
+    /**
+     * Render base64 data: checked once rendered, since an input or output may carry it. MCP
+     * requires base64, and a client must not receive anything else as image or audio data.
+     */
+    private static String renderData(String toolName, String kind, String template,
+            Map<String, Object> values) {
+        String rendered = Resolver.resolveMustacheTemplate(template, values);
+        String data = rendered != null ? rendered.replaceAll("\\s", "") : "";
+        if (data.isEmpty() || !PromptHandler.isBase64(data)) {
+            throw new IllegalArgumentException(
+                    kind + " data of tool '" + toolName + "' is not valid base64");
+        }
+        return data;
+    }
+
+    /**
+     * Embed the resource at {@code uri}, read from the same adapter as {@code resources/read}
+     * reads it.
+     */
+    private List<McpSchema.Content> embedResource(String toolName, String uri) throws Exception {
+        if (resourceReader == null) {
+            throw new IllegalArgumentException("Tool '" + toolName + "' embeds resource '" + uri
+                    + "', but this adapter serves no resources");
+        }
+        List<ResourceHandler.ResourceContent> contents;
+        try {
+            contents = resourceReader.read(uri);
+        } catch (IllegalArgumentException e) {
+            throw new IllegalArgumentException("Tool '" + toolName
+                    + "' could not embed resource '" + uri + "': " + e.getMessage(), e);
+        }
+        List<McpSchema.Content> blocks = new ArrayList<>();
+        for (ResourceHandler.ResourceContent c : contents) {
+            McpSchema.ResourceContents resource = c.blob != null
+                    ? McpSchema.BlobResourceContents.builder(c.uri, c.blob)
+                            .mimeType(c.mimeType).meta(c.meta).build()
+                    : McpSchema.TextResourceContents.builder(c.uri,
+                            c.text != null ? c.text : "").mimeType(c.mimeType).meta(c.meta)
+                            .build();
+            blocks.add(McpSchema.EmbeddedResource.builder(resource).build());
+        }
+        return blocks;
     }
 
     /**

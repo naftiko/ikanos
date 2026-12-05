@@ -12,9 +12,6 @@
 # extension, pending scenarios) are run and reported by tier-check but never gate the job.
 server:
   # --- Tools ---------------------------------------------------------------------------------
-  # No mixed content: a tool result is text or structured content, or a single image, audio
-  # or embedded-resource block from a binary upstream, never several kinds at once. #1214
-  - tools-call-mixed-content:tools-call-mixed-content
   # No notifications/progress from a running tool. #1213
   - tools-call-with-progress:tools-call-with-progress
 
