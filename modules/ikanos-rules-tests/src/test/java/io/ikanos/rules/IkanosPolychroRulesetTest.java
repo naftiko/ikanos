@@ -1327,6 +1327,47 @@ public class IkanosPolychroRulesetTest {
                 + result.output());
     }
 
+    // ────────────────────────────────────────────────────────────────
+    // MCP prompt image and embedded-resource messages (#1212)
+    // ────────────────────────────────────────────────────────────────
+
+    private static final String PROMPT_CONTENT_VIOLATIONS =
+        "rules/polychro-mcp-prompt-content-violations.yaml";
+
+    @Test
+    public void promptResourceRuleShouldFireForUriTheAdapterDoesNotServe() {
+        assertReportsAt(PROMPT_CONTENT_VIOLATIONS, "ikanos-mcp-prompt-resource-declared",
+            "$.capability.exposes[0].prompts.review-architecture.template[0].resource");
+    }
+
+    @Test
+    public void promptResourceRuleShouldFireForSkillUriOnAdapterWithoutSkills() {
+        assertReportsAt(PROMPT_CONTENT_VIOLATIONS, "ikanos-mcp-prompt-resource-declared",
+            "$.capability.exposes[0].prompts.review-architecture.template[1].resource");
+    }
+
+    @Test
+    public void promptResourceRuleShouldAcceptUriMatchingResourceTemplate() {
+        LintResult result = lintFixture(PROMPT_CONTENT_VIOLATIONS);
+        assertEquals(2, findings(result, "ikanos-mcp-prompt-resource-declared"),
+            "docs://pages/naming matches docs://pages/{id}: only two findings.\n"
+                + result.output());
+    }
+
+    @Test
+    public void promptImageRuleShouldFireForDataThatIsNotBase64() {
+        assertReportsAt(PROMPT_CONTENT_VIOLATIONS, "ikanos-mcp-prompt-image-base64",
+            "$.capability.exposes[0].prompts.review-architecture.template[3].image.data");
+    }
+
+    @Test
+    public void rulesetShouldAcceptServedResourcesAndBase64Images() {
+        LintResult result = lintFixture("rules/polychro-mcp-prompt-content-compliant.yaml");
+        assertEquals(0, result.exitCode(),
+            "#1212: served, templated and skill resources, placeholders and base64 images must"
+                + " lint clean.\n" + result.output());
+    }
+
     @Test
     public void skillAdapterRemovedRuleShouldFireForCapabilityExpose() {
         assertRuleFires("rules/polychro-skill-adapter-removed-violations.yaml",

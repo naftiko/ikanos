@@ -15,7 +15,10 @@ package io.ikanos.engine.exposes.mcp.handler;
 
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.ObjectNode;
 import io.ikanos.engine.exposes.mcp.McpServerAdapter;
+import io.ikanos.engine.exposes.mcp.PromptHandler;
+import io.ikanos.engine.exposes.mcp.ResourceHandler;
 import io.ikanos.engine.exposes.mcp.model.HandlerFailureResult;
 import org.junit.jupiter.api.Test;
 
@@ -44,5 +47,48 @@ class PromptsGetHandlerTest {
 
         // Then
         assertThat(result.rpcError()).isEqualTo(INVALID_PARAMS);
+    }
+
+    @Test
+    void writeContentShouldWriteImageBlock() {
+        ObjectNode content = mapper.createObjectNode();
+
+        PromptsGetHandler.writeContent(content,
+                PromptHandler.RenderedMessage.image("user", "iVBORw0KGgo=", "image/png"));
+
+        assertThat(content.toString())
+                .isEqualTo("{\"type\":\"image\",\"data\":\"iVBORw0KGgo=\",\"mimeType\":\"image/png\"}");
+    }
+
+    @Test
+    void writeContentShouldWriteEmbeddedTextResource() {
+        ObjectNode content = mapper.createObjectNode();
+
+        PromptsGetHandler.writeContent(content, PromptHandler.RenderedMessage.resource("user",
+                ResourceHandler.ResourceContent.text("test://example", "text/plain", "Hello")));
+
+        assertThat(content.path("type").asString()).isEqualTo("resource");
+        assertThat(content.path("resource").toString()).isEqualTo(
+                "{\"uri\":\"test://example\",\"mimeType\":\"text/plain\",\"text\":\"Hello\"}");
+    }
+
+    @Test
+    void writeContentShouldWriteEmbeddedBlobResource() {
+        ObjectNode content = mapper.createObjectNode();
+
+        PromptsGetHandler.writeContent(content, PromptHandler.RenderedMessage.resource("user",
+                ResourceHandler.ResourceContent.binary("test://pixel", "image/png", "iVBORw0KGgo=")));
+
+        assertThat(content.path("resource").path("blob").asString()).isEqualTo("iVBORw0KGgo=");
+        assertThat(content.path("resource").has("text")).isFalse();
+    }
+
+    @Test
+    void writeContentShouldWriteTextBlock() {
+        ObjectNode content = mapper.createObjectNode();
+
+        PromptsGetHandler.writeContent(content, new PromptHandler.RenderedMessage("user", "Hi"));
+
+        assertThat(content.toString()).isEqualTo("{\"type\":\"text\",\"text\":\"Hi\"}");
     }
 }
