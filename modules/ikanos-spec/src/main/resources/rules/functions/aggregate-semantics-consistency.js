@@ -2,7 +2,9 @@
  * Polychro rule function: aggregate-semantics-consistency
  *
  * Verifies that explicit MCP tool hints and REST operation methods do not
- * contradict the declared semantics of the aggregate flow they reference.
+ * contradict the declared semantics of the aggregate flow they reference, and
+ * that an MCP resource does not reference a flow declared `safe: false`: a
+ * resource read must not change data (the engine refuses it at load).
  *
  * In phase-2 / phase-3 of the unified import mechanism, several collections
  * were rescoped from arrays to keyed maps:
@@ -70,12 +72,31 @@ export default function aggregateSemanticsConsistency(targetVal) {
 
     if (adapter.type === "mcp") {
       checkMcpTools(adapter, adapterEntry.locator, flowIndex, results);
+      checkMcpResources(adapter, adapterEntry.locator, flowIndex, results);
     } else if (adapter.type === "rest") {
       checkRestOperations(adapter, adapterEntry.locator, flowIndex, results);
     }
   }
 
   return results;
+}
+
+function checkMcpResources(adapter, adapterLocator, flowIndex, results) {
+  for (const resourceEntry of toNamedEntries(adapter.resources, null)) {
+    const resource = resourceEntry.value;
+    if (!resource || typeof resource.ref !== "string") {
+      continue;
+    }
+    const entry = flowIndex.get(resource.ref);
+    if (entry && entry.semantics && entry.semantics.safe === false) {
+      results.push({
+        message:
+          "Flow '" + resource.ref + "' has semantics.safe=false but an MCP resource references it. A resource read must not change data: expose the flow as a tool instead.",
+        path: ["capability", "exposes", ...adapterLocator, "resources", ...resourceEntry.locator,
+          "ref"],
+      });
+    }
+  }
 }
 
 function checkMcpTools(adapter, adapterLocator, flowIndex, results) {

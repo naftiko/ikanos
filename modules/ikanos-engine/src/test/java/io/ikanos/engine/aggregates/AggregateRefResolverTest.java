@@ -663,9 +663,31 @@ public class AggregateRefResolverTest {
     }
 
     @Test
-    void usedByWithShouldFindAVariableReadByANestedWithValue() {
+    void usedByWithShouldFindAVariableReadByATopLevelWithValue() {
         assertTrue(AggregateRefResolver.usedByWith("order_id",
+                Map.of("order-id", "{{ order_id }}")));
+    }
+
+    @Test
+    void usedByWithShouldIgnoreANestedWithValueThatIsPassedOnAsWritten() {
+        assertFalse(AggregateRefResolver.usedByWith("order_id",
                 Map.of("filter", Map.of("order-id", "{{ order_id }}"))));
+    }
+
+    @Test
+    void usedByWithShouldFindTheNamespaceAliasForm() {
+        assertTrue(AggregateRefResolver.usedByWith("order_id",
+                Map.of("order-id", "shop.order_id"), "shop"));
+    }
+
+    @Test
+    void resolveMcpResourceRefShouldRejectAFlowDeclaredUnsafe() {
+        SemanticsSpec semantics = new SemanticsSpec();
+        semantics.setSafe(false);
+
+        IllegalArgumentException ex = assertThrows(IllegalArgumentException.class,
+                () -> resolver.resolveMcpResourceRef(refResource(), readFlow(semantics)));
+        assertTrue(ex.getMessage().contains("semantics.safe: false"));
     }
 
     @Test
