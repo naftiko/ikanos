@@ -1,0 +1,83 @@
+ikanos: "1.0.0-beta11"
+info:
+  title: "Long mapping set paths"
+  description: "A mapping set with a long path and many paths the schema lacks (#1133)."
+  tags:
+    - Test
+capability:
+  consumes:
+    - type: http
+      namespace: registry
+      description: "Ship registry API"
+      baseUri: "https://registry.acme.org"
+      resources:
+        ships:
+          path: "/ships"
+          description: "Ships"
+          operations:
+            get-ship:
+              method: GET
+  exposes:
+    - type: mcp
+      port: 3000
+      namespace: fleet
+      description: "Fleet tools"
+      definitions:
+        schemas:
+          ship:
+            type: object
+            properties:
+              imo: { type: string }
+              p0: { type: string }
+              p1: { type: string }
+              p2: { type: string }
+              p3: { type: string }
+              p4: { type: string }
+              p5: { type: string }
+              p6: { type: string }
+              p7: { type: string }
+              p8: { type: string }
+              p9: { type: string }
+              p10: { type: string }
+              p11: { type: string }
+        mappingSets:
+          wide:
+            imo: "$.imo"
+            pppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppp: "$.long"
+          other0:
+            imo: "$.imo"
+          other1:
+            imo: "$.imo"
+          other2:
+            imo: "$.imo"
+          other3:
+            imo: "$.imo"
+          other4:
+            imo: "$.imo"
+          other5:
+            imo: "$.imo"
+          other6:
+            imo: "$.imo"
+          other7:
+            imo: "$.imo"
+          other8:
+            imo: "$.imo"
+          other9:
+            imo: "$.imo"
+          other10:
+            imo: "$.imo"
+          other11:
+            imo: "$.imo"
+      tools:
+        get-ship:
+          description: "Get a ship."
+          call: registry.get-ship
+          outputParameters:
+            - schema: ship
+              mappingSets: [wide]
+        get-typo:
+          description: "Lists a mapping set the adapter does not declare."
+          call: registry.get-ship
+          outputParameters:
+            - schema: ship
+              mappingSets: [typo]
