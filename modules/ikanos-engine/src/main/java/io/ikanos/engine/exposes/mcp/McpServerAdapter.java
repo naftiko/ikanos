@@ -27,6 +27,8 @@ import io.ikanos.spec.consumes.http.AuthenticationSpec;
 import io.ikanos.spec.consumes.http.OAuth2AuthenticationSpec;
 import io.ikanos.engine.consumes.mcp.UpstreamTasks;
 import io.ikanos.spec.exposes.AuthorizationSpec;
+import io.ikanos.spec.exposes.mcp.McpPromptMessageSpec;
+import io.ikanos.spec.exposes.mcp.McpServerPromptSpec;
 import io.ikanos.spec.exposes.mcp.McpServerResourceSpec;
 import io.ikanos.spec.exposes.mcp.McpServerSpec;
 import io.ikanos.spec.exposes.mcp.McpServerToolSpec;
@@ -190,6 +192,7 @@ public class McpServerAdapter extends ServerAdapter {
         // Create the prompt handler (transport-agnostic); a message may embed a resource of this
         // adapter, read as resources/read reads it (skill:// files included)
         this.promptHandler = new PromptHandler(serverSpec.getPrompts(), this::readPromptResource);
+        requireEmbeddedResourcesThatDoNotAsk(serverSpec);
 
         // Skills (SEP-2640): validated and snapshotted once, here, so a bad skill fails startup
         this.skillHandler = new SkillHandler(serverSpec.getSkills(), serverSpec.getTools().keySet(),
@@ -659,6 +662,28 @@ public class McpServerAdapter extends ServerAdapter {
 
     public PromptHandler getPromptHandler() {
         return promptHandler;
+    }
+
+    /**
+     * Refuse to load a prompt that embeds, by a literal URI, a resource whose steps may ask for
+     * input: every {@code prompts/get} of it would fail (#1307). A URI with a placeholder is only
+     * known at render time, where {@link #readPromptResource} refuses it.
+     */
+    void requireEmbeddedResourcesThatDoNotAsk(McpServerSpec serverSpec) {
+        for (McpServerPromptSpec prompt : serverSpec.getPrompts().values()) {
+            if (prompt == null) {
+                continue;
+            }
+            for (McpPromptMessageSpec message : prompt.getTemplate()) {
+                String uri = message.getResource();
+                if (uri != null && !uri.contains("{{") && !SkillHandler.isSkillUri(uri)
+                        && resourceMayElicit(uri)) {
+                    throw new IllegalStateException("MCP prompt '" + prompt.getName()
+                            + "' embeds resource '" + uri + "', which may ask for input:"
+                            + " prompts/get cannot ask");
+                }
+            }
+        }
     }
 
     /**

@@ -26,7 +26,13 @@ import java.util.List;
 
 import static io.ikanos.engine.exposes.mcp.model.JsonRpcError.INVALID_PARAMS;
 import static org.assertj.core.api.Assertions.assertThat;
+import static io.ikanos.engine.exposes.mcp.model.JsonRpcError.INTERNAL_ERROR;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.when;
+import io.ikanos.engine.consumes.oauth2.TokenUnavailableException;
+import io.ikanos.engine.exposes.mcp.model.HandlerResult;
 import io.ikanos.spec.util.IkanosMappers;
 
 class PromptsGetHandlerTest {
@@ -81,6 +87,57 @@ class PromptsGetHandlerTest {
 
         assertThat(content.path("resource").path("blob").asString()).isEqualTo("iVBORw0KGgo=");
         assertThat(content.path("resource").has("text")).isFalse();
+    }
+
+    @Test
+    void handleShouldAnswerTokenUnavailableWhenEmbeddedResourceGetsNoToken() throws Exception {
+        PromptHandler prompts = mock();
+        when(adapter.getPromptHandler()).thenReturn(prompts);
+        when(prompts.render(anyString(), any())).thenThrow(new PromptHandler
+                .EmbeddedResourceException("guidelines", "docs://pages/naming",
+                        new TokenUnavailableException("docs", 30)));
+        JsonNode request = mapper.readTree("""
+                {"jsonrpc":"2.0","id":5,"method":"prompts/get","params":{"name":"guidelines"}}
+                """);
+
+        HandlerFailureResult result = (HandlerFailureResult) handler.handle(request);
+
+        // As resources/read reports a read whose consumed oauth2 adapter got no token (#260)
+        assertThat(result.rpcError()).isEqualTo(INTERNAL_ERROR);
+        assertThat(result.body().toString())
+                .contains("Could not get an access token for 'docs'").contains("retry in 30 s");
+    }
+
+    @Test
+    void embeddedResourceFailureShouldAnswerInvalidParamsForUnknownUri() {
+        HandlerResult result = PromptsGetHandler.embeddedResourceFailure(mapper.getNodeFactory()
+                .numberNode(6), new PromptHandler.EmbeddedResourceException("guidelines",
+                        "docs://missing",
+                        new IllegalArgumentException("Unknown resource URI: docs://missing")));
+
+        assertThat(((HandlerFailureResult) result).rpcError()).isEqualTo(INVALID_PARAMS);
+    }
+
+    @Test
+    void embeddedResourceFailureShouldAnswerInternalErrorForOtherFailures() {
+        HandlerResult result = PromptsGetHandler.embeddedResourceFailure(mapper.getNodeFactory()
+                .numberNode(7), new PromptHandler.EmbeddedResourceException("guidelines",
+                        "docs://confirm", new IllegalStateException("may ask for input")));
+
+        assertThat(((HandlerFailureResult) result).rpcError()).isEqualTo(INTERNAL_ERROR);
+    }
+
+    @Test
+    void writeContentShouldKeepMetaOfEmbeddedResource() {
+        ObjectNode content = mapper.createObjectNode();
+
+        PromptsGetHandler.writeContent(content, PromptHandler.RenderedMessage.resource("user",
+                ResourceHandler.ResourceContent.text("ui://card", "text/html;profile=mcp-app",
+                        "<p/>").withMeta(java.util.Map.of("ui", java.util.Map.of("prefersBorder",
+                                true)))));
+
+        assertThat(content.path("resource").path("_meta").path("ui").path("prefersBorder")
+                .asBoolean()).isTrue();
     }
 
     @Test

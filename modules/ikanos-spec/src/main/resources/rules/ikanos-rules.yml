@@ -1204,9 +1204,10 @@ rules:
       A prompt message's `resource` is embedded by reading it from the same MCP
       adapter, as `resources/read` would. A URI the adapter does not serve (no
       static resource at or above it, no dynamic resource or template matching
-      it, no skills for a `skill://` URI) fails every `prompts/get` of the prompt.
-      A URI with a {{arg}} placeholder is only known at render time and is not
-      checked.
+      it, no published skill of that name for a `skill://<name>/...` URI) fails
+      every `prompts/get` of the prompt. A URI with a {{arg}} placeholder is only
+      known at render time: only its literal text before the placeholder is
+      checked, which some served URI must be able to start with.
     severity: error
     recommended: true
     given: "$"
@@ -1219,7 +1220,7 @@ rules:
     message: "{{error}}"
     description: >
       MCP image content carries base64 data. A prompt message's `image.data` that
-      is not valid base64 fails every `prompts/get` of the prompt. Data with a
+      is not valid, padded base64 fails every `prompts/get` of the prompt. Data with a
       {{arg}} placeholder is only known at render time and is not checked.
     severity: error
     recommended: true
