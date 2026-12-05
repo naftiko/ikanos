@@ -290,19 +290,36 @@ public class ResourceHandler {
             target = baseDir.resolve(relative).normalize();
         }
 
+        // Nothing is served outside the location: to the caller, a path that escapes it names no
+        // resource, whether or not a file is there, so both answer the same not-found
+        Path base = baseDir.normalize();
+        target = target.normalize();
+        if (!target.startsWith(base)) {
+            throw traversal(requestedUri);
+        }
+        // A missing file, or a path through a regular file (ENOTDIR on Linux, which toRealPath
+        // reports as a plain FileSystemException), names no resource either. A file that cannot
+        // be read (access denied) is not reported as missing: notExists is false for it.
+        for (Path parent = target.getParent(); parent != null && parent.startsWith(base)
+                && !parent.equals(base); parent = parent.getParent()) {
+            if (Files.isRegularFile(parent)) {
+                throw notFound(requestedUri);
+            }
+        }
+        if (Files.notExists(target)) {
+            throw notFound(requestedUri);
+        }
+
         // Containment check after resolving symlinks
         Path resolvedBase = baseDir.toRealPath();
         Path resolvedTarget;
         try {
             resolvedTarget = target.toRealPath();
         } catch (NoSuchFileException e) {
-            throw new ResourceNotFoundException(requestedUri,
-                    "Unknown resource URI: " + requestedUri);
+            throw notFound(requestedUri);
         }
         if (!resolvedTarget.startsWith(resolvedBase)) {
-            // Nothing is served outside the location: to the caller, there is no such resource
-            throw new ResourceNotFoundException(requestedUri,
-                    "Path traversal detected for resource URI: " + requestedUri);
+            throw traversal(requestedUri);
         }
 
         if (Files.isDirectory(resolvedTarget)) {
@@ -329,6 +346,20 @@ public class ResourceHandler {
 
         String text = Files.readString(resolvedTarget, StandardCharsets.UTF_8);
         return List.of(ResourceContent.text(requestedUri, mimeType, text));
+    }
+
+    private static ResourceNotFoundException notFound(String requestedUri) {
+        return new ResourceNotFoundException(requestedUri, "Unknown resource URI: " + requestedUri);
+    }
+
+    /**
+     * A path that escapes the location: logged on the server, answered to the caller as the
+     * not-found of any missing file, so that it cannot tell whether a file is there.
+     */
+    private static ResourceNotFoundException traversal(String requestedUri) {
+        Context.getCurrentLogger().warning(
+                "Path traversal detected for resource URI: " + requestedUri);
+        return notFound(requestedUri);
     }
 
     private List<ResourceDescriptor> listStaticFiles(McpServerResourceSpec spec) {
