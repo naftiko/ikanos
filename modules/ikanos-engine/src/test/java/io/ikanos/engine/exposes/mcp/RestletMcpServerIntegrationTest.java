@@ -165,9 +165,9 @@ class RestletMcpServerIntegrationTest {
         }
     }
 
-    /** A request without {@code clientCapabilities} in {@code _meta} gets -32602 and 400 here. */
+    /** A request without {@code clientCapabilities} in {@code _meta} gets -32602 and 400 on both. */
     @Test
-    void requestsShouldNeedClientCapabilitiesOnTheRestletServerOnly() throws Exception {
+    void requestsShouldNeedClientCapabilitiesOnBothServers() throws Exception {
         ObjectNode meta = JSON.createObjectNode().put("io.modelcontextprotocol/protocolVersion",
                 VERSION);
 
@@ -178,7 +178,9 @@ class RestletMcpServerIntegrationTest {
 
         assertEquals(400, response.statusCode(), response.body());
         assertEquals(-32602, JSON.readTree(response.body()).path("error").path("code").asInt());
-        assertEquals(200, standardResponse.statusCode(), standardResponse.body());
+        assertEquals(400, standardResponse.statusCode(), standardResponse.body());
+        assertEquals(-32602,
+                JSON.readTree(standardResponse.body()).path("error").path("code").asInt());
     }
 
     /** {@code Accept} must list both {@code application/json} and {@code text/event-stream}. */

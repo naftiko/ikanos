@@ -312,7 +312,8 @@ class McpLoggingIntegrationTest {
                 "http://127.0.0.1:" + adapter.getMcpServerSpec().getPort() + "/"))
                 .POST(HttpRequest.BodyPublishers.ofString("{\"jsonrpc\":\"2.0\",\"id\":3,"
                         + "\"method\":\"logging/setLevel\",\"params\":{\"level\":\"debug\","
-                        + "\"_meta\":{\"io.modelcontextprotocol/protocolVersion\":\""
+                        + "\"_meta\":{\"io.modelcontextprotocol/clientCapabilities\":{},"
+                        + "\"io.modelcontextprotocol/protocolVersion\":\""
                         + ProtocolDispatcher.MCP_PROTOCOL_VERSION + "\"}}}"))
                 .header("Content-Type", "application/json")
                 .header("Accept", BOTH)
