@@ -72,11 +72,6 @@ class McpToolSearchAuthorizationIntegrationTest {
     private static McpServerAdapter adapter;
     private static String baseUrl;
 
-    /** Whether the adapter runs on the Restlet MCP server (#838), for the subclass that says so. */
-    protected boolean onRestlet() {
-        return false;
-    }
-
     @BeforeAll
     void start() throws Exception {
         signingKey = new RSAKeyGenerator(2048).keyID("tool-search-key").generate();
@@ -151,7 +146,7 @@ class McpToolSearchAuthorizationIntegrationTest {
                   consumes: []
                 """.formatted(VersionHelper.getSchemaVersion(), port, issuer, port);
         adapter = McpTestServer.adapterOf(new Capability(
-                IkanosMappers.lenientYaml().readValue(yaml, IkanosSpec.class)), onRestlet());
+                IkanosMappers.lenientYaml().readValue(yaml, IkanosSpec.class)));
         adapter.start();
     }
 

@@ -419,21 +419,59 @@ class McpAuthenticationIntegrationTest {
 
         assertTrue(head.toString().startsWith("HTTP/1.1 "), "Unexpected status line: " + head);
         int contentLength = -1;
+        boolean chunked = false;
         for (String line : head.toString().split("\r\n")) {
             if (line.regionMatches(true, 0, "Content-Length:", 0, 15)) {
                 contentLength = Integer.parseInt(line.substring(15).trim());
+            } else if (line.regionMatches(true, 0, "Transfer-Encoding:", 0, 18)
+                    && line.substring(18).trim().equalsIgnoreCase("chunked")) {
+                chunked = true;
             }
         }
-        assertTrue(contentLength >= 0, "Response should have a Content-Length: " + head);
-        in.readNBytes(contentLength);
+        // Restlet streams a 200 chunked; the authentication chain's 401 has a Content-Length
+        if (chunked) {
+            readChunkedBody(in);
+        } else {
+            assertTrue(contentLength >= 0,
+                    "Response should have a Content-Length or be chunked: " + head);
+            in.readNBytes(contentLength);
+        }
 
         return Integer.parseInt(head.substring(9, 12));
+    }
+
+    /** Reads a chunked body to its end, so the next response starts where it ends. */
+    private static void readChunkedBody(InputStream in) throws Exception {
+        while (true) {
+            int size = Integer.parseInt(readLine(in).split(";", 2)[0].trim(), 16);
+            if (size == 0) {
+                // The trailers, if any, end with an empty line
+                while (!readLine(in).isEmpty()) {
+                    // a trailer
+                }
+                return;
+            }
+            in.readNBytes(size);
+            readLine(in);
+        }
+    }
+
+    /** One CRLF-terminated line, without its terminator. */
+    private static String readLine(InputStream in) throws Exception {
+        StringBuilder line = new StringBuilder();
+        int b;
+        while ((b = in.read()) >= 0 && b != '\n') {
+            if (b != '\r') {
+                line.append((char) b);
+            }
+        }
+        return line.toString();
     }
 
     private static String discoverBody() {
         return "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"server/discover\","
                 + "\"params\":{\"_meta\":{\"io.modelcontextprotocol/protocolVersion\":\""
-                + ProtocolDispatcher.MCP_PROTOCOL_VERSION + "\"}}}";
+                + ProtocolDispatcher.MCP_PROTOCOL_VERSION + "\",\"io.modelcontextprotocol/clientCapabilities\":{}}}}";
     }
 
     private McpServerAdapter startBearerProtectedServer() throws Exception {

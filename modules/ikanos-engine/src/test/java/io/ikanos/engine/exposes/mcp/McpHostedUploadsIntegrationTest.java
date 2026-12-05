@@ -540,7 +540,16 @@ class McpHostedUploadsIntegrationTest {
         if (token != null) {
             request.header("Authorization", "Bearer " + token);
         }
-        return http.send(request.build(), HttpResponse.BodyHandlers.discarding()).statusCode();
+        if (token != null) {
+            return http.send(request.build(), HttpResponse.BodyHandlers.discarding())
+                    .statusCode();
+        }
+        // The 401 is sent before the body is read, so the server may close that connection: a
+        // client of its own keeps the next request off it
+        try (HttpClient once = HttpClient.newHttpClient()) {
+            return once.send(request.build(), HttpResponse.BodyHandlers.discarding())
+                    .statusCode();
+        }
     }
 
     private JsonNode callTool(ObjectNode arguments, String requestState, String token)
