@@ -45,11 +45,13 @@ public class PromptSteps {
     }
 
     /**
-     * The arguments the prompt is rendered with: the caller's arguments whose names have no dot,
-     * then the values its steps produced. A declared argument name never has a dot, while every
-     * step value's path does, so a caller cannot forge what a step reads from an upstream or asks
-     * of the user, not even a value the step left out ({@code null}, or a field its output lacks),
-     * nor a {@code {{auth.claims...}}} placeholder.
+     * The arguments the prompt is rendered with: the caller's values for the arguments the prompt
+     * declares, then the values its steps produced. An undeclared argument is dropped, and a
+     * declared one never shares a step's name ({@link #requireDistinctNames}) nor has a dot,
+     * while every step value's path starts with a step name. So a caller cannot forge what a step
+     * reads from an upstream or asks of the user, not even a value the step left out
+     * ({@code null}, a field its output lacks, or a step that stored no output at all), nor a
+     * {@code {{auth.claims...}}} placeholder.
      *
      * @param spec      the prompt; may be {@code null}
      * @param arguments the caller's arguments; may be {@code null}
@@ -57,14 +59,11 @@ public class PromptSteps {
      * @throws io.ikanos.engine.execution.InputRequiredException when a step asks for input
      */
     public Map<String, Object> run(McpServerPromptSpec spec, Map<String, Object> arguments) {
-        Map<String, Object> rendered = callerArguments(arguments);
+        Map<String, Object> rendered = declaredArguments(spec, arguments);
         if (spec == null || spec.getSteps().isEmpty()) {
             return rendered;
         }
-        Map<String, Object> parameters = new HashMap<>();
-        if (arguments != null) {
-            parameters.putAll(arguments);
-        }
+        Map<String, Object> parameters = new HashMap<>(rendered);
         // The caller's validated claims, for {{auth.claims...}} templates (#998)
         CallerClaims.putInto(parameters, CallerClaims.current());
         OperationStepExecutor.StepExecutionResult result =
@@ -79,20 +78,42 @@ public class PromptSteps {
     }
 
     /**
-     * The caller's arguments without those whose name has a dot: no declared argument has one
-     * (the schema allows {@code [a-zA-Z0-9-_*]}), and a dotted placeholder names a step value or
-     * a claim, which only the engine may fill.
+     * The caller's values for the arguments {@code spec} declares; every other argument is
+     * dropped, so only the engine fills a placeholder that names a step, a step value or a claim.
      */
-    static Map<String, Object> callerArguments(Map<String, Object> arguments) {
+    static Map<String, Object> declaredArguments(McpServerPromptSpec spec,
+            Map<String, Object> arguments) {
         Map<String, Object> kept = new LinkedHashMap<>();
-        if (arguments != null) {
+        if (spec != null && arguments != null) {
             arguments.forEach((key, value) -> {
-                if (key != null && key.indexOf('.') < 0) {
+                if (key != null && spec.getArguments().containsKey(key)) {
                     kept.put(key, value);
                 }
             });
         }
         return kept;
+    }
+
+    /**
+     * Refuse a prompt that declares an argument named like one of its steps: the caller's value
+     * would fill the step's placeholder whenever the step stores no output.
+     *
+     * @throws IllegalArgumentException naming the prompt and the name
+     */
+    public static void requireDistinctNames(Iterable<McpServerPromptSpec> prompts) {
+        for (McpServerPromptSpec prompt : prompts) {
+            if (prompt == null) {
+                continue;
+            }
+            for (String step : prompt.getSteps().keySet()) {
+                if (prompt.getArguments().containsKey(step)) {
+                    throw new IllegalArgumentException("MCP prompt '" + prompt.getName()
+                            + "' declares the argument '" + step + "' and a step of the same"
+                            + " name; rename one, so that the caller cannot fill what the step"
+                            + " produces");
+                }
+            }
+        }
     }
 
     /**

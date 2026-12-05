@@ -39,7 +39,8 @@ import io.ikanos.spec.util.StepOrder;
  *
  * <p>Either kind may declare {@code steps}, run before the messages are rendered, as a dynamic
  * resource runs its steps: each step's output is then available to the template as
- * {@code {{step-name.field}}}. An {@code elicit} step makes {@code prompts/get} ask its caller
+ * {@code {{step-name.field}}}. Only declared {@code arguments} are rendered, and none may share a
+ * step's name. An {@code elicit} step makes {@code prompts/get} ask its caller
  * for input in rounds, as {@code tools/call} does.</p>
  */
 public class McpServerPromptSpec {
