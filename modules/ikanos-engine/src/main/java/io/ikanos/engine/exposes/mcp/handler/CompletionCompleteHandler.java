@@ -45,10 +45,10 @@ import static io.ikanos.engine.util.JsonRpcResponseBuilder.buildJsonRpcError;
  * of them, with the number of matches in {@code total} and {@code hasMore} set when some were
  * left out.</p>
  *
- * <p>A prompt, resource template or argument that declares no completions gets an empty list
- * rather than an error: completions are hints a client asks for while the user types, and the
- * MCP spec lets a server answer with none. Only a malformed request is an error
- * ({@code -32602}).</p>
+ * <p>A known prompt or resource template whose argument declares no completions, or is not
+ * declared at all, gets an empty list: completions are hints, and the MCP spec lets a server
+ * answer with none. An unknown prompt name, a {@code ref/resource} URI that matches no resource
+ * template, and a malformed request get {@code -32602}, as the spec recommends.</p>
  *
  * <p>Registered, and the {@code completions} capability advertised, only when the adapter
  * declares completions somewhere ({@link #servesCompletions(McpServerSpec)}).</p>
@@ -124,12 +124,23 @@ public class CompletionCompleteHandler extends McpCallHandler {
             if (!ref.path("name").isString()) {
                 return invalid(idNode, "ref.name is required for " + PROMPT_REF);
             }
-            completion = promptCompletion(ref.get("name").asString(), argumentName);
+            String name = ref.get("name").asString();
+            McpServerPromptSpec prompt = prompt(name);
+            if (prompt == null) {
+                return invalid(idNode, "unknown prompt: " + name);
+            }
+            McpPromptArgumentSpec declared = prompt.getArguments().get(argumentName);
+            completion = declared == null ? null : declared.getCompletions();
         } else if (RESOURCE_REF.equals(type)) {
             if (!ref.path("uri").isString()) {
                 return invalid(idNode, "ref.uri is required for " + RESOURCE_REF);
             }
-            completion = resourceCompletion(ref.get("uri").asString(), argumentName);
+            String uri = ref.get("uri").asString();
+            McpServerResourceSpec template = template(uri);
+            if (template == null) {
+                return invalid(idNode, "unknown resource template: " + uri);
+            }
+            completion = template.getCompletions().get(argumentName);
         } else {
             return invalid(idNode, "ref.type must be " + PROMPT_REF + " or " + RESOURCE_REF);
         }
@@ -145,25 +156,24 @@ public class CompletionCompleteHandler extends McpCallHandler {
         return new HandlerSuccessResult(result);
     }
 
-    /** The completions of argument {@code argumentName} of prompt {@code name}, or null. */
-    private McpCompletionSpec promptCompletion(String name, String argumentName) {
+    /** The prompt named {@code name}, or null when the adapter declares none. */
+    private McpServerPromptSpec prompt(String name) {
         for (McpServerPromptSpec prompt : adapter.getMcpServerSpec().getPrompts().values()) {
             if (name.equals(prompt.getName())) {
-                McpPromptArgumentSpec argument = prompt.getArguments().get(argumentName);
-                return argument == null ? null : argument.getCompletions();
+                return prompt;
             }
         }
         return null;
     }
 
     /**
-     * The completions of variable {@code variable} of the resource template whose URI template
-     * is {@code uriTemplate}, as {@code resources/templates/list} returns it, or null.
+     * The resource template whose URI template is {@code uriTemplate}, as
+     * {@code resources/templates/list} returns it, or null when none matches.
      */
-    private McpCompletionSpec resourceCompletion(String uriTemplate, String variable) {
+    private McpServerResourceSpec template(String uriTemplate) {
         for (McpServerResourceSpec resource : adapter.getMcpServerSpec().getResources().values()) {
             if (resource.isTemplate() && uriTemplate.equals(resource.getUri())) {
-                return resource.getCompletions().get(variable);
+                return resource;
             }
         }
         return null;

@@ -9,6 +9,15 @@ capability:
     port: 9097
     namespace: test-mcp-completions
     description: Test MCP server for completion/complete.
+    tools:
+      get-ship:
+        description: Get a ship of a class
+        call: mock-api.get-ship
+        inputParameters:
+          ship_class:
+            type: string
+            required: true
+            description: The ship class
     resources:
       ship:
         title: Ship

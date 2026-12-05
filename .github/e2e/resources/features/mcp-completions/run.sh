@@ -97,6 +97,9 @@ check "completions-unknown-ref-type-32602" "$(mcp completion/complete \
   '{"ref":{"type":"ref/tool","name":"get-ship"},"argument":{"name":"imo_number","value":""}}')" \
   '.error.code == -32602'
 
+# ── 6. An unknown prompt name is rejected with -32602 ─────────────────────────
+check "completions-unknown-prompt-32602" "$(mcp completion/complete   '{"ref":{"type":"ref/prompt","name":"unknown-prompt"},"argument":{"name":"ship_class","value":""}}')"   '.error.code == -32602'
+
 print_summary
 
 [ "$FAILED" -gt 0 ] && exit 1 || exit 0
