@@ -68,7 +68,7 @@ class RestletMcpServerRoundTripIntegrationTest {
                         type: string
                         description: Voyage to confirm
                     steps:
-                      confirm:
+                      - name: confirm
                         type: elicit
                         message: Confirm the departure?
                         fields:
@@ -84,14 +84,14 @@ class RestletMcpServerRoundTripIntegrationTest {
                   confirm-twice:
                     description: Ask twice, the second question after the first answer.
                     steps:
-                      first:
+                      - name: first
                         type: elicit
                         message: First, confirm the departure?
                         fields:
                           confirmed:
                             type: boolean
                             description: Whether the departure is confirmed
-                      second:
+                      - name: second
                         type: elicit
                         message: Then, confirm the crew?
                         fields:
@@ -126,7 +126,7 @@ class RestletMcpServerRoundTripIntegrationTest {
                     uri: shipyard://departures/note
                     description: A departure note, confirmed by the duty officer.
                     steps:
-                      confirm:
+                      - name: confirm
                         type: elicit
                         message: Publish the departure note?
                         fields:
