@@ -459,6 +459,11 @@ class McpServerResourceTest {
         }
     }
 
+    /** Params whose _meta names the version of the headers but no clientCapabilities. */
+    private static final String INCOMPLETE_PARAMS = "\"params\":{\"_meta\":{"
+            + "\"io.modelcontextprotocol/protocolVersion\":\""
+            + ProtocolDispatcher.MCP_PROTOCOL_VERSION + "\"}}";
+
     @Test
     void postShouldCheckTheEnvelopeBeforeTheMeta() throws Exception {
         McpServerAdapter adapter = startAdapterOnFreePort();
@@ -466,11 +471,13 @@ class McpServerResourceTest {
             try {
                 HttpResponse<String> badVersion = client.send(
                         statelessPost(adapter, "tools/list",
-                                "{\"jsonrpc\":\"1.0\",\"id\":6,\"method\":\"tools/list\"}"),
+                                "{\"jsonrpc\":\"1.0\",\"id\":6,\"method\":\"tools/list\","
+                                        + INCOMPLETE_PARAMS + "}"),
                         HttpResponse.BodyHandlers.ofString());
                 HttpResponse<String> notification = client.send(
                         statelessPost(adapter, "tools/list",
-                                "{\"jsonrpc\":\"2.0\",\"method\":\"tools/list\"}"),
+                                "{\"jsonrpc\":\"2.0\",\"method\":\"tools/list\","
+                                        + INCOMPLETE_PARAMS + "}"),
                         HttpResponse.BodyHandlers.ofString());
 
                 // #1304: the JSON-RPC envelope comes before the _meta check
@@ -478,7 +485,7 @@ class McpServerResourceTest {
                 assertEquals(-32600, JSON.readTree(badVersion.body()).path("error").path("code")
                         .asInt(), badVersion.body());
                 assertEquals(202, notification.statusCode(),
-                        "a notification gets no response, even without _meta: "
+                        "a notification gets no response, even with an incomplete _meta: "
                                 + notification.body());
             } finally {
                 adapter.stop();
