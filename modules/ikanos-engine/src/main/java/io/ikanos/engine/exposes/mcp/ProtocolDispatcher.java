@@ -100,10 +100,12 @@ public class ProtocolDispatcher {
             ResourcesTemplatesListHandler.METHOD_NAME, "prompts/list",
             ServerDiscoverHandler.METHOD_NAME, SkillsListHandler.METHOD_NAME);
 
-    /** Methods that read one resource, which answer to the authorization of that resource. */
+    /**
+     * Methods that act on one resource, which answer to the authorization of that resource
+     * ({@code resources/directory/read} only reads skills, which answer to the adapter's).
+     */
     private static final Set<String> RESOURCE_METHODS = Set.of(ResourcesReadHandler.METHOD_NAME,
-            ResourcesDirectoryReadHandler.METHOD_NAME, "resources/subscribe",
-            "resources/unsubscribe");
+            "resources/subscribe", "resources/unsubscribe");
 
     /** Methods that act on a task, which answer to the authorization of the task's tool. */
     private static final Set<String> TASK_METHODS = Set.of(TasksGetHandler.METHOD_NAME,
@@ -383,7 +385,10 @@ public class ProtocolDispatcher {
         }
         String tool = null;
         String method = request != null ? request.path("method").asString("") : "";
-        if (RESOURCE_METHODS.contains(method)) {
+        if (ResourcesDirectoryReadHandler.METHOD_NAME.equals(method)) {
+            // Only ever reads skill directories, which answer to the adapter's requirement
+            return AccessControl.effective(serverSpec, null);
+        } else if (RESOURCE_METHODS.contains(method)) {
             return adapter.resourceRequirementFor(request.path("params").path("uri").asString(""));
         } else if (PromptsGetHandler.METHOD_NAME.equals(method)) {
             return adapter.promptRequirementFor(request.path("params").path("name").asString(""));
