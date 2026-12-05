@@ -46,5 +46,3 @@ server:
   # Needs elicitation, sampling and roots requests in one round, and elicit steps run in turn.
   # #1308, #1211
   - input-required-result-multiple-input-requests:sep-2322-multiple-inputs-incomplete
-  # Prompts can't ask for input: prompts/get never returns an InputRequiredResult. #1307
-  - input-required-result-non-tool-request:sep-2322-non-tool-incomplete

@@ -2274,6 +2274,35 @@ public class IkanosPolychroRulesetTest {
     }
 
     @Test
+    public void elicitRequestKeyRuleShouldFireOnAPromptThatAsksUnderAKeyTwice() {
+        // #1307: a prompt's steps are checked as a resource's are.
+        LintResult result = lintFixture("rules/polychro-mcp-prompt-steps-violations.yaml");
+        assertEquals(List.of("$.capability.exposes[0].prompts.ask_twice"),
+            result.output().lines()
+                .filter(line -> line.contains("ikanos-elicit-request-key-unique"))
+                .map(line -> line.substring(0, line.indexOf("  "))).toList(),
+            result.output());
+    }
+
+    @Test
+    public void sqlWriteExposureRuleShouldFireOnAPromptThatReachesAWrite() {
+        LintResult result = lintFixture("rules/polychro-mcp-prompt-steps-violations.yaml");
+        assertEquals(1, findings(result, "error  ikanos-sql-write-exposure"), result.output());
+        assertTrue(result.output().lines().anyMatch(line -> line.contains("ship_then_brief")
+                && line.contains("ikanos-sql-write-exposure")), result.output());
+    }
+
+    @Test
+    public void elicitSafetyRuleShouldFireOnAPromptThatAsksAfterAWriteUnderNone() {
+        LintResult result = lintFixture("rules/polychro-mcp-prompt-steps-violations.yaml");
+        assertEquals(1, findings(result, "ikanos-elicit-after-unsafe-requires-durability"),
+            result.output());
+        assertTrue(result.output().lines().anyMatch(line -> line.contains("book_then_ask")
+                && line.contains("ikanos-elicit-after-unsafe-requires-durability")),
+            result.output());
+    }
+
+    @Test
     public void elicitRequestKeyRuleShouldNotFireWhenEachEntryAsksUnderAKeyOnce() {
         LintResult result = lintFixture("rules/polychro-elicit-request-key-compliant.yaml");
         assertEquals(0, findings(result, "ikanos-elicit-request-key-unique"), result.output());

@@ -55,6 +55,10 @@ export default function elicitRequestKeys(targetVal, options) {
         check("Resource '" + r.key + "'", r.value, false, flows,
           base.concat("resources", ...r.locator), results);
       }
+      for (const p of entries(adapter.prompts)) {
+        check("Prompt '" + p.key + "'", p.value, false, flows,
+          base.concat("prompts", ...p.locator), results);
+      }
     } else if (adapter.type === "rest") {
       for (const r of entries(adapter.resources)) {
         for (const o of entries(r.value && r.value.operations)) {

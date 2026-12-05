@@ -654,6 +654,16 @@ public class McpServerAdapter extends ServerAdapter {
     }
 
     /**
+     * The elicitation modes the steps of the prompt named {@code name} may ask its caller in
+     * (#1307); empty when it cannot ask, as for a prompt without steps.
+     */
+    public java.util.Set<String> promptElicitationModes(String name) {
+        io.ikanos.spec.exposes.mcp.McpServerPromptSpec prompt = promptHandler.find(name);
+        return prompt == null ? java.util.Set.of()
+                : Elicitation.modes(getCapability(), null, null, prompt.getSteps());
+    }
+
+    /**
      * Whether the tool's flow declares {@code semantics.interaction.mode: task}. Only a tool that
      * references a flow with {@code ref:} can: inline steps carry no flow contract.
      */
