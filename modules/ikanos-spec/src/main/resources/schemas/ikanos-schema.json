@@ -3006,11 +3006,11 @@
           "additionalProperties": {
             "$ref": "#/$defs/McpPromptArgument"
           },
-          "description": "Prompt arguments, keyed by argument name."
+          "description": "Prompt arguments, keyed by argument name. Only declared arguments are substituted into placeholders: an argument the caller sends that is not declared here is ignored. No argument may share the name of one of the prompt's steps."
         },
         "template": {
           "type": "array",
-          "description": "Inline prompt template as an array of messages. Each message has a role and content with {{arg}} placeholders.",
+          "description": "Inline prompt template as an array of messages. Each message has a role and content with {{arg}} placeholders, filled from the declared arguments only, and {{step-name.field}} placeholders, filled from the prompt's steps.",
           "items": {
             "$ref": "#/$defs/McpPromptMessage"
           },
@@ -3020,7 +3020,18 @@
           "type": "string",
           "format": "uri",
           "pattern": "^file:///",
-          "description": "File-based prompt: file:/// URI pointing to a file containing the prompt template with {{arg}} placeholders. Content becomes a single 'user' message. A relative URI (file:///./prompts/summary.md) is resolved against the working directory of the Ikanos process, as for 'binds', skills and static resources."
+          "description": "File-based prompt: file:/// URI pointing to a file containing the prompt template with {{arg}} placeholders. Content becomes a single 'user' message. Placeholders are filled from the declared arguments only, and from the prompt's steps. A relative URI (file:///./prompts/summary.md) is resolved against the working directory of the Ikanos process, as for 'binds', skills and static resources."
+        },
+        "steps": {
+          "type": "object",
+          "propertyNames": {
+            "$ref": "#/$defs/IdentifierKebab"
+          },
+          "additionalProperties": {
+            "$ref": "#/$defs/OperationStep"
+          },
+          "description": "Orchestration steps run before the messages are rendered, keyed by step name. Each step's output is available to the template as {{step-name.field}}. Only the prompt's declared arguments are rendered, and none may share a step's name, so a step's placeholder is only ever filled by that step (or left as written), never by the caller. An elicit step makes prompts/get ask its caller for input (an InputRequiredResult), in rounds, as tools/call does. A prompt must not reach a write.",
+          "minProperties": 1
         }
       },
       "required": [

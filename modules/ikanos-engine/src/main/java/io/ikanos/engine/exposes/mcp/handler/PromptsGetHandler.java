@@ -19,6 +19,10 @@ import tools.jackson.databind.node.ObjectNode;
 import io.ikanos.engine.exposes.mcp.McpErrors;
 import io.ikanos.engine.exposes.mcp.McpServerAdapter;
 import io.ikanos.engine.exposes.mcp.PromptHandler;
+import io.ikanos.engine.exposes.mcp.PromptSteps;
+import io.ikanos.engine.execution.InputDeclinedException;
+import io.ikanos.engine.util.CallerClaimMissingException;
+import io.ikanos.engine.util.OperationStepExecutor;
 import io.ikanos.engine.exposes.mcp.model.HandlerFailureResult;
 import io.ikanos.engine.exposes.mcp.model.HandlerSuccessResult;
 import io.ikanos.engine.exposes.mcp.model.HandlerResult;
@@ -30,6 +34,7 @@ import org.restlet.Context;
 
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.logging.Level;
 
 import static io.ikanos.engine.exposes.mcp.model.JsonRpcError.INTERNAL_ERROR;
@@ -37,11 +42,17 @@ import static io.ikanos.engine.exposes.mcp.model.JsonRpcError.INVALID_PARAMS;
 import static io.ikanos.engine.util.JsonRpcResponseBuilder.buildJsonRpcError;
 
 /**
- * The prompts/get handler.
+ * The prompts/get handler. A prompt that declares steps runs them first, and one whose steps ask
+ * for input answers in rounds ({@link McpCallHandler#inRounds}), as {@code tools/call} does: an
+ * {@code InputRequiredResult} with a sealed {@code requestState}, then the rendered messages
+ * once the retry carries the answers (#1307).
  */
 public class PromptsGetHandler extends McpCallHandler {
 
     public static final String METHOD_NAME = "prompts/get";
+
+    /** Runs the steps a prompt declares before its messages are rendered; made on first use. */
+    private volatile PromptSteps promptSteps;
 
     public PromptsGetHandler(McpServerAdapter adapter,
                              List<McpHeader> requiredHeaders,
@@ -71,29 +82,113 @@ public class PromptsGetHandler extends McpCallHandler {
                     ? MAPPER.treeToValue(argumentsNode, Map.class)
                     : new java.util.HashMap<>();
 
-            List<PromptHandler.RenderedMessage> messages =
-                    adapter.getPromptHandler().render(name, arguments);
-
-            ObjectNode result = MAPPER.createObjectNode();
-            ArrayNode messagesArray = result.putArray("messages");
-            for (PromptHandler.RenderedMessage msg : messages) {
-                ObjectNode msgNode = MAPPER.createObjectNode();
-                msgNode.put("role", msg.role);
-                ObjectNode contentNode = msgNode.putObject("content");
-                contentNode.put("type", "text");
-                contentNode.put("text", msg.text);
-                messagesArray.add(msgNode);
+            // A prompt with steps may ask for input: multi round-trip, as for tools (#1307)
+            return inRounds(idNode, params, "Prompt '" + name + "'", name, argumentsNode,
+                    () -> {
+                        try {
+                            return renderPrompt(name, arguments);
+                        } catch (RuntimeException e) {
+                            throw e;
+                        } catch (Exception e) {
+                            throw new RenderFailure(e);
+                        }
+                    });
+        } catch (InputDeclinedException e) {
+            // The caller declined what a step asked: the request cannot be answered as asked
+            return new HandlerFailureResult(INVALID_PARAMS, buildJsonRpcError(idNode,
+                    INVALID_PARAMS.getCode(), "Invalid params: " + e.getMessage()));
+        } catch (OperationStepExecutor.StepFailedException e) {
+            HandlerResult noToken = ResourcesReadHandler.tokenFailure(idNode,
+                    "Prompt '" + name + "'", e);
+            if (noToken != null) {
+                return noToken;
             }
-
-            result.put(McpResultType.FIELD, McpResultType.COMPLETE.wireValue());
-            return new HandlerSuccessResult(result);
+            CallerClaimMissingException missing = CallerClaimMissingException.find(e);
+            if (missing != null) {
+                return new HandlerFailureResult(INVALID_PARAMS, buildJsonRpcError(idNode,
+                        INVALID_PARAMS.getCode(), "Invalid params: " + missing.getMessage()));
+            }
+            return new HandlerFailureResult(INTERNAL_ERROR, McpErrors.upstreamError(idNode,
+                    "Step failed for prompt '" + name + "'", e));
         } catch (IllegalArgumentException e) {
+            HandlerResult noToken = ResourcesReadHandler.tokenFailure(idNode,
+                    "Prompt '" + name + "'", e);
+            if (noToken != null) {
+                return noToken;
+            }
             Context.getCurrentLogger().log(Level.SEVERE, "Error handling prompts/get", e);
             return new HandlerFailureResult(INVALID_PARAMS, buildJsonRpcError(idNode, INVALID_PARAMS.getCode(), "Invalid params: " + e.getMessage()));
         } catch (Exception e) {
+            Throwable cause = e instanceof RenderFailure ? e.getCause() : e;
+            HandlerResult noToken = ResourcesReadHandler.tokenFailure(idNode,
+                    "Prompt '" + name + "'", cause);
+            if (noToken != null) {
+                return noToken;
+            }
+            CallerClaimMissingException missing = CallerClaimMissingException.find(cause);
+            if (missing != null) {
+                return new HandlerFailureResult(INVALID_PARAMS, buildJsonRpcError(idNode,
+                        INVALID_PARAMS.getCode(), "Invalid params: " + missing.getMessage()));
+            }
             return new HandlerFailureResult(INTERNAL_ERROR,
-                    McpErrors.internalError(idNode, "Error handling prompts/get", e));
+                    McpErrors.internalError(idNode, "Error handling prompts/get", cause));
         }
+    }
+
+    /**
+     * Runs the prompt's steps, if any ({@link PromptSteps}), then renders its messages with the
+     * caller's arguments and what the steps produced, as a {@code GetPromptResult}.
+     *
+     * @throws io.ikanos.engine.execution.InputRequiredException when a step asks for input
+     */
+    ObjectNode renderPrompt(String name, Map<String, Object> arguments) throws Exception {
+        PromptHandler prompts = adapter.getPromptHandler();
+        Map<String, Object> values = promptSteps().run(prompts.find(name), arguments);
+        List<PromptHandler.RenderedMessage> messages = prompts.render(name, values);
+
+        ObjectNode result = MAPPER.createObjectNode();
+        ArrayNode messagesArray = result.putArray("messages");
+        for (PromptHandler.RenderedMessage msg : messages) {
+            ObjectNode msgNode = MAPPER.createObjectNode();
+            msgNode.put("role", msg.role);
+            ObjectNode contentNode = msgNode.putObject("content");
+            contentNode.put("type", "text");
+            contentNode.put("text", msg.text);
+            messagesArray.add(msgNode);
+        }
+
+        result.put(McpResultType.FIELD, McpResultType.COMPLETE.wireValue());
+        return result;
+    }
+
+    private PromptSteps promptSteps() {
+        PromptSteps steps = promptSteps;
+        if (steps == null) {
+            // Two first calls at once may each make one: they are equivalent
+            steps = new PromptSteps(adapter.getCapability(),
+                    adapter.getMcpServerSpec().getNamespace());
+            promptSteps = steps;
+        }
+        return steps;
+    }
+
+    /** Carries a checked render failure through the round, unwrapped by {@link #handle}. */
+    private static final class RenderFailure extends RuntimeException {
+        private static final long serialVersionUID = 1L;
+
+        RenderFailure(Exception cause) {
+            super(cause);
+        }
+    }
+
+    @Override
+    protected boolean mayAsk(String name) {
+        return !askModes(name).isEmpty();
+    }
+
+    @Override
+    protected Set<String> askModes(String name) {
+        return adapter.promptElicitationModes(name);
     }
 
     @Override

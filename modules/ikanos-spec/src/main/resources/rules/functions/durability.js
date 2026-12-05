@@ -365,6 +365,10 @@ function stepContainers(capability) {
         containers.push({ label: "Resource '" + r.key + "'", steps: r.value && r.value.steps,
           path: base.concat("resources", ...r.locator, "steps") });
       }
+      for (const p of entries(adapter.prompts)) {
+        containers.push({ label: "Prompt '" + p.key + "'", steps: p.value && p.value.steps,
+          path: base.concat("prompts", ...p.locator, "steps") });
+      }
     } else if (adapter.type === "rest") {
       for (const r of entries(adapter.resources)) {
         for (const o of entries(r.value && r.value.operations)) {

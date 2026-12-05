@@ -243,6 +243,39 @@ class ConsumedWriteExposureTest {
                 && e.getMessage().contains("orders.cancel-order"), e.getMessage());
     }
 
+    private static String mcpPrompt(String target) {
+        return """
+                - type: mcp
+                  port: 0
+                  namespace: shop
+                  prompts:
+                    checkout:
+                      title: Checkout
+                      description: Brief the buyer on the order.
+                      steps:
+                        order:
+                          type: call
+                          %s
+                      template:
+                        - role: user
+                          content: "Order {{order.id}}."
+                """.formatted(target);
+    }
+
+    @Test
+    void validateShouldRefuseAPromptThatReachesAWrite() {
+        IllegalArgumentException e = assertThrows(IllegalArgumentException.class,
+                () -> validate(spec("", mcpPrompt("call: orders.cancel-order"))));
+
+        assertTrue(e.getMessage().contains("MCP prompt 'checkout'")
+                && e.getMessage().contains("orders.cancel-order"), e.getMessage());
+    }
+
+    @Test
+    void validateShouldAcceptAPromptThatOnlyReads() {
+        assertDoesNotThrow(() -> validate(spec("", mcpPrompt("call: orders.get-order"))));
+    }
+
     @Test
     void validateShouldAcceptAResourceThatOnlyReads() {
         assertDoesNotThrow(() -> validate(spec("", mcpResource("call: orders.get-order"))));

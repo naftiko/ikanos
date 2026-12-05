@@ -25,6 +25,7 @@ import io.ikanos.engine.aggregates.AggregateFlow;
 import io.ikanos.spec.CapabilitySpec;
 import io.ikanos.spec.exposes.ServerCallSpec;
 import io.ikanos.spec.exposes.ServerSpec;
+import io.ikanos.spec.exposes.mcp.McpServerPromptSpec;
 import io.ikanos.spec.exposes.mcp.McpServerResourceSpec;
 import io.ikanos.spec.exposes.mcp.McpServerSpec;
 import io.ikanos.spec.exposes.mcp.McpServerToolSpec;
@@ -39,7 +40,8 @@ import io.ikanos.spec.util.OperationStepSpec;
  * Which consumed write an exposed entry reaches: through its singleton {@code call:}, its steps,
  * the flow it references, and the flows those call, at any depth. A read-only entry must not
  * reach one: an MCP tool advertised as read-only, which a client calls without asking, an MCP
- * resource with a {@code call} or {@code steps}, which runs on every {@code resources/read}, a
+ * resource with a {@code call} or {@code steps}, which runs on every {@code resources/read}, an
+ * MCP prompt with {@code steps}, which run on every {@code prompts/get}, a
  * REST operation with a safe method ({@code GET}, {@code HEAD}, {@code OPTIONS}, {@code TRACE}), or a
  * flow whose {@code semantics} say {@code safe: true}.
  *
@@ -98,6 +100,7 @@ public final class ConsumedWriteExposure {
             if (server instanceof McpServerSpec mcp) {
                 validateTools(capability, mcp, isWrite);
                 validateResources(capability, mcp, isWrite);
+                validatePrompts(capability, mcp, isWrite);
             } else if (server instanceof RestServerSpec rest) {
                 validateOperations(capability, rest, isWrite);
             }
@@ -132,6 +135,19 @@ public final class ConsumedWriteExposure {
                 throw new IllegalArgumentException("MCP resource '" + resource.getName()
                         + "' of namespace '" + mcp.getNamespace() + "' reaches the consumed"
                         + " operation '" + write + "', which writes; reading a resource must not"
+                        + " change data, so expose the write as a tool instead");
+            }
+        }
+    }
+
+    private static void validatePrompts(Capability capability, McpServerSpec mcp,
+            Predicate<String> isWrite) {
+        for (McpServerPromptSpec prompt : mcp.getPrompts().values()) {
+            String write = writeReached(capability, null, null, prompt.getSteps(), isWrite);
+            if (write != null) {
+                throw new IllegalArgumentException("MCP prompt '" + prompt.getName()
+                        + "' of namespace '" + mcp.getNamespace() + "' reaches the consumed"
+                        + " operation '" + write + "', which writes; getting a prompt must not"
                         + " change data, so expose the write as a tool instead");
             }
         }

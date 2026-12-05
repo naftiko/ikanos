@@ -1,0 +1,131 @@
+# Spectral fixture — the steps of MCP prompts (#1307), checked as a resource's are.
+# MUST FIRE, once each:
+#   - ikanos-elicit-request-key-unique on the prompt `ask_twice`, whose two elicit
+#       steps share a requestKey
+#   - ikanos-sql-write-exposure on the prompt `ship_then_brief`, which reaches a
+#       SQL write procedure
+#   - ikanos-elicit-after-unsafe-requires-durability on the prompt `book_then_ask`,
+#       which asks after a POST under the none durability mode
+#   - ikanos-mcp-prompt-argument-step-name on the prompt `clash`, which declares
+#       an argument named like its step
+# MUST NOT FIRE on the prompt `look_up_then_ask`, which reads before it asks, nor
+# ikanos-mcp-prompt-argument-step-name on the prompts whose names are distinct.
+ikanos: "1.0.0-beta11"
+info:
+  title: "Prompt steps"
+  description: "Fixture where MCP prompts run steps before they render."
+capability:
+  consumes:
+    - type: sql
+      namespace: erp
+      description: "ERP database."
+      connection:
+        url: "{{JDBC_URL}}"
+        username: "{{DB_USER}}"
+        password: "{{DB_PASSWORD}}"
+      procedures:
+        mark-shipped:
+          description: Marks one paid order as shipped.
+          readOnly: false
+          statement: update orders set status = 'SHIPPED' where id = {{id}} and status = 'PAID'
+          inputParameters:
+            id: { type: string }
+          outputParameters:
+            updated: { type: number, value: "$.rowCount" }
+    - type: http
+      namespace: port
+      description: "Port authority API."
+      baseUri: "https://port.example.com"
+      resources:
+        slots:
+          path: /slots
+          operations:
+            list-slots:
+              method: GET
+            book-slot:
+              method: POST
+  exposes:
+    - type: mcp
+      namespace: briefing
+      description: Voyage briefings.
+      port: 3001
+      tools:
+        list-slots:
+          description: Lists the free slots.
+          hints: { readOnly: true }
+          call: port.list-slots
+      prompts:
+        ask_twice:
+          title: Ask twice
+          description: Asks twice under one key.
+          steps:
+            first:
+              type: elicit
+              requestKey: destination
+              message: Where to?
+              fields:
+                port: { type: string }
+            second:
+              type: elicit
+              requestKey: destination
+              message: Where to, again?
+              fields:
+                port: { type: string }
+          template:
+            - role: user
+              content: "To {{first.port}}."
+        ship_then_brief:
+          title: Ship then brief
+          description: Getting this prompt ships an order.
+          steps:
+            ship:
+              type: call
+              call: erp.mark-shipped
+          template:
+            - role: user
+              content: "Shipped."
+        book_then_ask:
+          title: Book then ask
+          description: Books a slot, then asks for the destination.
+          steps:
+            book:
+              type: call
+              call: port.book-slot
+            destination:
+              type: elicit
+              message: Where to?
+              fields:
+                port: { type: string }
+          template:
+            - role: user
+              content: "To {{destination.port}}."
+        look_up_then_ask:
+          title: Look up then ask
+          description: Reads the slots, then asks for the destination.
+          steps:
+            slots:
+              type: call
+              call: port.list-slots
+            destination:
+              type: elicit
+              message: Where to?
+              fields:
+                port: { type: string }
+          template:
+            - role: user
+              content: "To {{destination.port}}."
+        clash:
+          title: Clash
+          description: Declares an argument named like its step.
+          arguments:
+            destination:
+              description: The destination, which the step asks for too.
+          steps:
+            destination:
+              type: elicit
+              message: Where to?
+              fields:
+                port: { type: string }
+          template:
+            - role: user
+              content: "To {{destination.port}}."

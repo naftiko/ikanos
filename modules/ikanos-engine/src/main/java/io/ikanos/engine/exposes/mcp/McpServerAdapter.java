@@ -204,6 +204,9 @@ public class McpServerAdapter extends ServerAdapter {
                                 durability.runner(), id))
                 : null;
 
+        // A prompt's step values must not share a name with what its caller sends (#1307)
+        PromptSteps.requireDistinctNames(serverSpec.getPrompts().values());
+
         if (serverSpec.isStdio() && serverSpec.getCard() != null) {
             throw new IllegalArgumentException("The mcp adapter '" + serverSpec.getNamespace()
                     + "' declares 'card' with transport stdio; server cards are served over"
@@ -566,6 +569,16 @@ public class McpServerAdapter extends ServerAdapter {
             }
         }
         return java.util.Set.of();
+    }
+
+    /**
+     * The elicitation modes the steps of the prompt named {@code name} may ask its caller in
+     * (#1307); empty when it cannot ask, as for a prompt without steps.
+     */
+    public java.util.Set<String> promptElicitationModes(String name) {
+        io.ikanos.spec.exposes.mcp.McpServerPromptSpec prompt = promptHandler.find(name);
+        return prompt == null ? java.util.Set.of()
+                : Elicitation.modes(getCapability(), null, null, prompt.getSteps());
     }
 
     /**
