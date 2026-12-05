@@ -1,6 +1,6 @@
 ikanos: 1.0.0-beta11
 info:
-  display: Nested script step
+  title: Nested script step
   description: Negative fixture for ikanos-script-defaults-required
 capability:
   consumes:
@@ -15,7 +15,7 @@ capability:
           get-forecast:
             method: GET
   aggregates:
-  - display: weather flows
+  - title: weather flows
     namespace: weather
     flows:
       get-forecast:
