@@ -101,7 +101,7 @@ class RestletMcpServerTasksIntegrationTest {
         return """
                 ikanos: "%s"
                 info:
-                  display: "Departure clearance"
+                  title: "Departure clearance"
                   description: "Tasks parity test"
                 capability:
                   consumes:
