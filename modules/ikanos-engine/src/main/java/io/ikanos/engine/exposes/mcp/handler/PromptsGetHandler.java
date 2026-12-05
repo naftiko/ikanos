@@ -14,6 +14,7 @@
 package io.ikanos.engine.exposes.mcp.handler;
 
 import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
 import tools.jackson.databind.node.ArrayNode;
 import tools.jackson.databind.node.ObjectNode;
 import io.ikanos.engine.exposes.mcp.McpErrors;
@@ -31,6 +32,7 @@ import io.ikanos.engine.exposes.mcp.model.McpHeader;
 import io.ikanos.engine.exposes.mcp.processor.DispatchPostProcessor;
 import io.ikanos.engine.exposes.mcp.processor.DispatchPreProcessor;
 import io.ikanos.engine.exposes.mcp.model.McpResultType;
+import io.ikanos.spec.util.IkanosMappers;
 import org.restlet.Context;
 
 import java.util.List;
@@ -49,6 +51,8 @@ import static io.ikanos.engine.util.JsonRpcResponseBuilder.buildJsonRpcError;
  * once the retry carries the answers (#1307).
  */
 public class PromptsGetHandler extends McpCallHandler {
+
+    private static final ObjectMapper JSON = IkanosMappers.json();
 
     public static final String METHOD_NAME = "prompts/get";
 
@@ -121,6 +125,9 @@ public class PromptsGetHandler extends McpCallHandler {
             return new HandlerFailureResult(INVALID_PARAMS, buildJsonRpcError(idNode, INVALID_PARAMS.getCode(), "Invalid params: " + e.getMessage()));
         } catch (Exception e) {
             Throwable cause = e instanceof RenderFailure ? e.getCause() : e;
+            if (cause instanceof PromptHandler.EmbeddedResourceException embedded) {
+                return embeddedResourceFailure(idNode, embedded);
+            }
             HandlerResult noToken = ResourcesReadHandler.tokenFailure(idNode,
                     "Prompt '" + name + "'", cause);
             if (noToken != null) {
@@ -191,8 +198,28 @@ public class PromptsGetHandler extends McpCallHandler {
     }
 
     /**
-     * Write the content block of a rendered message: text, image, or embedded resource (with
-     * text or a base64 blob, as {@code resources/read} returns it).
+     * The error of a prompt whose embedded resource could not be read: the error
+     * {@code resources/read} answers for that URI (token, scope, caller claim, upstream), invalid
+     * params for a URI the adapter does not serve, otherwise an internal error.
+     */
+    static HandlerResult embeddedResourceFailure(JsonNode idNode,
+            PromptHandler.EmbeddedResourceException e) {
+        Throwable cause = e.getCause();
+        HandlerResult known = ResourceReads.failure(idNode, e.getUri(), cause);
+        if (known != null) {
+            return known;
+        }
+        if (cause instanceof IllegalArgumentException) {
+            return new HandlerFailureResult(INVALID_PARAMS, buildJsonRpcError(idNode,
+                    INVALID_PARAMS.getCode(), "Invalid params: " + cause.getMessage()));
+        }
+        return new HandlerFailureResult(INTERNAL_ERROR,
+                McpErrors.internalError(idNode, "Error handling prompts/get", cause));
+    }
+
+    /**
+     * Write the content block of a rendered message: text, image, or embedded resource (written
+     * as {@code resources/read} writes a content item).
      */
     static void writeContent(ObjectNode contentNode, PromptHandler.RenderedMessage msg) {
         if (msg.isImage()) {
@@ -201,17 +228,7 @@ public class PromptsGetHandler extends McpCallHandler {
             contentNode.put("mimeType", msg.imageMimeType);
         } else if (msg.isResource()) {
             contentNode.put("type", "resource");
-            ResourceHandler.ResourceContent c = msg.resource;
-            ObjectNode resourceNode = contentNode.putObject("resource");
-            resourceNode.put("uri", c.uri);
-            if (c.mimeType != null) {
-                resourceNode.put("mimeType", c.mimeType);
-            }
-            if (c.blob != null) {
-                resourceNode.put("blob", c.blob);
-            } else {
-                resourceNode.put("text", c.text != null ? c.text : "");
-            }
+            contentNode.set("resource", ResourceReads.contentNode(JSON, msg.resource));
         } else {
             contentNode.put("type", "text");
             contentNode.put("text", msg.text);

@@ -3372,7 +3372,7 @@
         "data": {
           "type": "string",
           "minLength": 1,
-          "description": "The base64-encoded image. Supports {{arg}} placeholders, so a prompt argument can carry the image; the rendered value must be valid base64, otherwise `prompts/get` fails with invalid params."
+          "description": "The base64-encoded image. Supports {{arg}} placeholders, so a prompt argument can carry the image; the rendered value must be valid, padded base64 (whitespace is ignored), otherwise `prompts/get` fails with invalid params."
         },
         "mimeType": {
           "type": "string",

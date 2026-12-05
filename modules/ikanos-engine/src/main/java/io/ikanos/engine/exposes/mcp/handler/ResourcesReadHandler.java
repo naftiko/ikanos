@@ -16,7 +16,6 @@ package io.ikanos.engine.exposes.mcp.handler;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.node.ArrayNode;
 import tools.jackson.databind.node.ObjectNode;
-import io.ikanos.engine.consumes.mcp.InsufficientScopeException;
 import io.ikanos.engine.consumes.Freshness;
 import io.ikanos.engine.exposes.mcp.McpErrors;
 import io.ikanos.engine.util.OutputSelectionException;
@@ -30,8 +29,6 @@ import io.ikanos.engine.exposes.mcp.model.McpHeader;
 import io.ikanos.engine.exposes.mcp.processor.CacheHints;
 import io.ikanos.engine.exposes.mcp.processor.DispatchPostProcessor;
 import io.ikanos.engine.exposes.mcp.processor.DispatchPreProcessor;
-import io.ikanos.engine.consumes.oauth2.TokenUnavailableException;
-import io.ikanos.engine.util.CallerClaimMissingException;
 import io.ikanos.engine.util.OperationStepExecutor;
 import io.ikanos.engine.exposes.mcp.model.McpResultType;
 import org.restlet.Context;
@@ -87,18 +84,8 @@ public class ResourcesReadHandler extends McpCallHandler {
             }
             return outcome;
         } catch (OperationStepExecutor.StepFailedException e) {
-            HandlerResult noToken = tokenUnavailable(idNode, uri, e);
-            if (noToken != null) {
-                return noToken;
-            }
-            // A claim the caller's token does not carry (#998) is the caller's, not the upstream's
-            CallerClaimMissingException missing = CallerClaimMissingException.find(e);
-            if (missing != null) {
-                return new HandlerFailureResult(INVALID_PARAMS, buildJsonRpcError(idNode,
-                        INVALID_PARAMS.getCode(), "Invalid params: " + missing.getMessage()));
-            }
-            return new HandlerFailureResult(INTERNAL_ERROR, McpErrors.upstreamError(idNode,
-                    "Step failed for resource '" + uri + "'", e));
+            // An upstream error, unless a token, a scope or a caller claim (#998) is at fault
+            return ResourceReads.failure(idNode, uri, e);
         } catch (OutputSelectionException e) {
             // A select: single output matched nothing: answered as an unknown resource is (#1104).
             // Several matches are the data's fault, not the caller's.
@@ -112,26 +99,17 @@ public class ResourcesReadHandler extends McpCallHandler {
             // SEP-2164: the requested URI goes in data.uri
             return new HandlerFailureResult(INVALID_PARAMS, McpErrors.resourceNotFound(idNode, e));
         } catch (IllegalArgumentException e) {
-            HandlerResult noToken = tokenUnavailable(idNode, uri, e);
-            if (noToken != null) {
-                return noToken;
-            }
-            if (CallerClaimMissingException.find(e) != null) {
-                return new HandlerFailureResult(INVALID_PARAMS, buildJsonRpcError(idNode,
-                        INVALID_PARAMS.getCode(), "Invalid params: " + e.getMessage()));
+            HandlerResult known = ResourceReads.failure(idNode, uri, e);
+            if (known != null) {
+                return known;
             }
             Context.getCurrentLogger().log(Level.SEVERE, "Error handling resources/read", e);
             return new HandlerFailureResult(INVALID_PARAMS, buildJsonRpcError(idNode, INVALID_PARAMS.getCode(), "Invalid params: " + e.getMessage()));
         } catch (Exception e) {
             Throwable cause = e instanceof ReadFailure ? e.getCause() : e;
-            HandlerResult noToken = tokenUnavailable(idNode, uri, cause);
-            if (noToken != null) {
-                return noToken;
-            }
-            CallerClaimMissingException missing = CallerClaimMissingException.find(cause);
-            if (missing != null) {
-                return new HandlerFailureResult(INVALID_PARAMS, buildJsonRpcError(idNode,
-                        INVALID_PARAMS.getCode(), "Invalid params: " + missing.getMessage()));
+            HandlerResult known = ResourceReads.failure(idNode, uri, cause);
+            if (known != null) {
+                return known;
             }
             return new HandlerFailureResult(INTERNAL_ERROR,
                     McpErrors.internalError(idNode, "Error handling resources/read", cause));
@@ -188,20 +166,7 @@ public class ResourcesReadHandler extends McpCallHandler {
         }
         ArrayNode contentsArray = result.putArray("contents");
         for (ResourceHandler.ResourceContent c : contents) {
-            ObjectNode contentNode = MAPPER.createObjectNode();
-            contentNode.put("uri", c.uri);
-            if (c.mimeType != null) {
-                contentNode.put("mimeType", c.mimeType);
-            }
-            if (c.blob != null) {
-                contentNode.put("blob", c.blob);
-            } else {
-                contentNode.put("text", c.text != null ? c.text : "");
-            }
-            if (c.meta != null) {
-                contentNode.set("_meta", MAPPER.valueToTree(c.meta));
-            }
-            contentsArray.add(contentNode);
+            contentsArray.add(ResourceReads.contentNode(MAPPER, c));
         }
         result.put(McpResultType.FIELD, McpResultType.COMPLETE.wireValue());
         return result;

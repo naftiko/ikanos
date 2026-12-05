@@ -1341,17 +1341,29 @@ public class IkanosPolychroRulesetTest {
     }
 
     @Test
-    public void promptResourceRuleShouldFireForSkillUriOnAdapterWithoutSkills() {
+    public void promptResourceRuleShouldFireForSkillTheAdapterDoesNotPublish() {
         assertReportsAt(PROMPT_CONTENT_VIOLATIONS, "ikanos-mcp-prompt-resource-declared",
             "$.capability.exposes[0].prompts.review-architecture.template[1].resource");
     }
 
     @Test
+    public void promptResourceRuleShouldFireForLiteralPrefixNoResourceStartsWith() {
+        assertReportsAt(PROMPT_CONTENT_VIOLATIONS, "ikanos-mcp-prompt-resource-declared",
+            "$.capability.exposes[0].prompts.review-architecture.template[4].resource");
+    }
+
+    @Test
     public void promptResourceRuleShouldAcceptUriMatchingResourceTemplate() {
         LintResult result = lintFixture(PROMPT_CONTENT_VIOLATIONS);
-        assertEquals(2, findings(result, "ikanos-mcp-prompt-resource-declared"),
-            "docs://pages/naming matches docs://pages/{id}: only two findings.\n"
+        assertEquals(3, findings(result, "ikanos-mcp-prompt-resource-declared"),
+            "docs://pages/naming matches docs://pages/{id}: only three findings.\n"
                 + result.output());
+    }
+
+    @Test
+    public void promptImageRuleShouldFireForUnpaddedData() {
+        assertReportsAt(PROMPT_CONTENT_VIOLATIONS, "ikanos-mcp-prompt-image-base64",
+            "$.capability.exposes[0].prompts.review-architecture.template[5].image.data");
     }
 
     @Test

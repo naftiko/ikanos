@@ -1,6 +1,7 @@
 # Polychro fixture — image and embedded-resource prompt messages (issue #1212) MUST FAIL
-# linting: two embedded URIs the adapter does not serve (no resource at the URI, and a skill
-# URI on an adapter without skills) and one image whose data is not base64.
+# linting: three embedded URIs the adapter does not serve (no resource at the URI, a skill the
+# adapter does not publish, a literal prefix no resource starts with) and two images whose data
+# is not base64 (not base64 at all, and unpadded).
 ikanos: "1.0.0-beta11"
 info:
   title: "MCP prompt content — violations"
@@ -34,18 +35,31 @@ capability:
           call: docs.get-page
           with:
             id: "{{id}}"
+      skills:
+        reviewing:
+          description: "Review an architecture against the guidelines."
+          tools: [get-page]
       prompts:
         review-architecture:
           title: "Review an architecture"
           description: "Review a diagram against the guidelines."
+          arguments:
+            page:
+              description: "Page to embed"
           template:
             - role: user
               resource: "docs://guidelines/architecture.md"
             - role: user
-              resource: "skill://reviewing/SKILL.md"
+              resource: "skill://typo/SKILL.md"
             - role: user
               resource: "docs://pages/naming"
             - role: user
               image:
                 mimeType: image/png
                 data: "not base64!"
+            - role: user
+              resource: "elsewhere://{{page}}"
+            - role: user
+              image:
+                mimeType: image/png
+                data: "iVBORw0KGgo"
