@@ -1314,15 +1314,12 @@
           "$ref": "#/$defs/WithInjector"
         },
         "steps": {
-          "type": "object",
-          "propertyNames": {
-            "$ref": "#/$defs/IdentifierKebab"
-          },
-          "additionalProperties": {
+          "type": "array",
+          "items": {
             "$ref": "#/$defs/OperationStep"
           },
-          "description": "Orchestration steps, keyed by step name.",
-          "minProperties": 1
+          "description": "Orchestration steps, run in the order they are listed. Step names are unique within the list.",
+          "minItems": 1
         },
         "mappings": {
           "type": "array",
@@ -2184,15 +2181,12 @@
           "$ref": "#/$defs/WithInjector"
         },
         "steps": {
-          "type": "object",
-          "propertyNames": {
-            "$ref": "#/$defs/IdentifierKebab"
-          },
-          "additionalProperties": {
+          "type": "array",
+          "items": {
             "$ref": "#/$defs/OperationStep"
           },
-          "description": "Orchestration steps, keyed by step name.",
-          "minProperties": 1
+          "description": "Orchestration steps, run in the order they are listed. Step names are unique within the list.",
+          "minItems": 1
         },
         "mappings": {
           "type": "array",
@@ -2790,15 +2784,12 @@
           "$ref": "#/$defs/WithInjector"
         },
         "steps": {
-          "type": "object",
-          "propertyNames": {
-            "$ref": "#/$defs/IdentifierKebab"
-          },
-          "additionalProperties": {
+          "type": "array",
+          "items": {
             "$ref": "#/$defs/OperationStep"
           },
-          "description": "Orchestration steps, keyed by step name.",
-          "minProperties": 1
+          "description": "Orchestration steps, run in the order they are listed. Step names are unique within the list.",
+          "minItems": 1
         },
         "mappings": {
           "type": "array",
@@ -3310,15 +3301,12 @@
         },
         "outputParameters": true,
         "steps": {
-          "type": "object",
-          "propertyNames": {
-            "$ref": "#/$defs/IdentifierKebab"
-          },
-          "additionalProperties": {
+          "type": "array",
+          "items": {
             "$ref": "#/$defs/OperationStep"
           },
-          "description": "Orchestration steps, keyed by step name.",
-          "minProperties": 1
+          "description": "Orchestration steps, run in the order they are listed. Step names are unique within the list.",
+          "minItems": 1
         },
         "mappings": {
           "type": "array",
@@ -3528,7 +3516,7 @@
       "properties": {
         "namespace": {
           "$ref": "#/$defs/IdentifierKebab",
-          "description": "Unique adapter identifier (kebab-case). Used as the call target: `call: namespace.resource.operation`. Must be unique within the file."
+          "description": "Unique adapter identifier (kebab-case). Used as the call target, `namespace.resource.operation`, in a unit's `call:` or a step's `what:`. Must be unique within the file."
         },
         "type": {
           "type": "string",
@@ -3624,7 +3612,7 @@
     },
     "ConsumedHttpResource": {
       "type": "object",
-      "description": "A logical resource group on the upstream API. Combines a path segment with a set of HTTP operations and optional shared parameters.\n\n**When to use** \u2014 Each distinct REST resource (e.g. `/databases`, `/pages/{id}`) maps to one `ConsumedHttpResource`. Group operations that share the same base path and lifecycle.\n**Naming** \u2014 `name` is used as part of the call reference: `call: namespace.resource-name.operation-name`.\n**See also** \u2014 `ConsumedHttpOperation` (individual method + body), `ConsumedInputParameter` (path/query/header params).",
+      "description": "A logical resource group on the upstream API. Combines a path segment with a set of HTTP operations and optional shared parameters.\n\n**When to use** \u2014 Each distinct REST resource (e.g. `/databases`, `/pages/{id}`) maps to one `ConsumedHttpResource`. Group operations that share the same base path and lifecycle.\n**Naming** \u2014 `name` is used as part of the call reference, `namespace.resource-name.operation-name`, in a unit's `call:` or a step's `what:`.\n**See also** \u2014 `ConsumedHttpOperation` (individual method + body), `ConsumedInputParameter` (path/query/header params).",
       "properties": {
         "title": {
           "type": "string",
@@ -3777,11 +3765,11 @@
     },
     "ConsumesMcp": {
       "type": "object",
-      "description": "Inline MCP server adapter. Declares a curated subset of an upstream MCP server's tools, callable from steps exactly like a consumed HTTP operation (`call: namespace.tool`).\n\n**When to use** \u2014 Compose a right-sized upstream MCP capability (for example another Ikanos capability's `exposes: type: mcp` surface) without bypassing its tool contract.\n**Execution model** \u2014 Stateless Streamable HTTP, MCP `2026-07-28`: one `tools/call` JSON-RPC POST per invocation, no `initialize` handshake and no session. The response document is `structuredContent` when present, otherwise the single text content (parsed as JSON when possible). Upstream tool descriptions and annotations are never forwarded to any exposed surface.\n**See also** \u2014 `ConsumesHttp`, `McpTool`.",
+      "description": "Inline MCP server adapter. Declares a curated subset of an upstream MCP server's tools, callable exactly like a consumed HTTP operation, from a unit's `call:` or a step's `what:` (`namespace.tool`).\n\n**When to use** \u2014 Compose a right-sized upstream MCP capability (for example another Ikanos capability's `exposes: type: mcp` surface) without bypassing its tool contract.\n**Execution model** \u2014 Stateless Streamable HTTP, MCP `2026-07-28`: one `tools/call` JSON-RPC POST per invocation, no `initialize` handshake and no session. The response document is `structuredContent` when present, otherwise the single text content (parsed as JSON when possible). Upstream tool descriptions and annotations are never forwarded to any exposed surface.\n**See also** \u2014 `ConsumesHttp`, `McpTool`.",
       "properties": {
         "namespace": {
           "$ref": "#/$defs/IdentifierKebab",
-          "description": "Unique adapter identifier (kebab-case). Used as the call target: `call: namespace.tool`."
+          "description": "Unique adapter identifier (kebab-case). Used as the call target, `namespace.tool`, in a unit's `call:` or a step's `what:`."
         },
         "type": {
           "type": "string",
@@ -3899,11 +3887,11 @@
     },
     "ConsumesSql": {
       "type": "object",
-      "description": "Inline relational database adapter. Declares the procedures a capability may call over JDBC, callable from steps exactly like a consumed HTTP operation (`call: namespace.procedure`).\n\n**When to use** \u2014 Read data that lives behind SQL, without custom Java or an ETL job.\n**Execution model** \u2014 Each call borrows a pooled connection, binds the step's values as JDBC bind variables, runs the procedure and returns one JSON row document, `{rows, rowCount}`. Only declared procedures are reachable; caller input never enters the SQL text. Ikanos ships no JDBC driver: the operator adds the driver for their database to the class path (in the image, the `/app/lib` extension directory).\n**See also** \u2014 `ConsumesHttp`, `ConsumesMcp`.",
+      "description": "Inline relational database adapter. Declares the procedures a capability may call over JDBC, callable exactly like a consumed HTTP operation, from a unit's `call:` or a step's `what:` (`namespace.procedure`).\n\n**When to use** \u2014 Read data that lives behind SQL, without custom Java or an ETL job.\n**Execution model** \u2014 Each call borrows a pooled connection, binds the step's values as JDBC bind variables, runs the procedure and returns one JSON row document, `{rows, rowCount}`. Only declared procedures are reachable; caller input never enters the SQL text. Ikanos ships no JDBC driver: the operator adds the driver for their database to the class path (in the image, the `/app/lib` extension directory).\n**See also** \u2014 `ConsumesHttp`, `ConsumesMcp`.",
       "properties": {
         "namespace": {
           "$ref": "#/$defs/IdentifierKebab",
-          "description": "Unique adapter identifier (kebab-case). Used as the call target: `call: namespace.procedure`."
+          "description": "Unique adapter identifier (kebab-case). Used as the call target, `namespace.procedure`, in a unit's `call:` or a step's `what:`."
         },
         "type": {
           "type": "string",
@@ -4330,6 +4318,10 @@
     "OperationStepBase": {
       "type": "object",
       "properties": {
+        "name": {
+          "$ref": "#/$defs/IdentifierKebab",
+          "description": "The step name, unique within its list. Later steps, templates and mappings read the step output under this name."
+        },
         "type": {
           "type": "string",
           "enum": [
@@ -4341,6 +4333,7 @@
         }
       },
       "required": [
+        "name",
         "type"
       ]
     },
@@ -4354,9 +4347,9 @@
             "type": {
               "const": "call"
             },
-            "call": {
+            "what": {
               "type": "string",
-              "description": "Reference to a consumed operation, or to another aggregate flow. Format: {namespace}.{name}, split on the first dot: the name may contain dots and underscores (consumed MCP tools are keyed by their upstream name).",
+              "description": "What the step calls: a consumed operation, or another aggregate flow. Format: {namespace}.{name}, split on the first dot: the name may contain dots and underscores (consumed MCP tools are keyed by their upstream name).",
               "pattern": "^[a-zA-Z0-9-]+\\.[a-zA-Z0-9-_.]+$"
             },
             "with": {
@@ -4364,7 +4357,7 @@
             }
           },
           "required": [
-            "call"
+            "what"
           ]
         }
       ],
@@ -4499,7 +4492,22 @@
               "description": "Required in `url` mode, refused in `form` mode. The page the caller opens: a Mustache template, rendered like `message`, that may also read `{{elicitation.id}}`, an opaque id of this question that stays the same on every retry, so the page and `check` can correlate the interaction. The id says nothing about who opens the page: anyone who has the URL can complete the interaction under it, so the binding to the caller belongs in `check` (see there). The scheme and the host, with any port, must be written in the template: a value substituted there is refused when the capability loads, since it could send the user to another site; a value after them is percent-encoded, so it stays one path segment or one query value. It must use `https://`; plain `http://` is accepted for a local host (`localhost`, `127.0.0.1`, `[::1]`), which is meant for development. Never put credentials, personal data or a pre-authenticated token in it; the page signs the user in itself."
             },
             "check": {
-              "$ref": "#/$defs/OperationStepCall",
+              "type": "object",
+              "properties": {
+                "type": {
+                  "const": "call"
+                },
+                "what": {
+                  "type": "string",
+                  "description": "The consumed operation the check calls. Format: {namespace}.{name}, split on the first dot.",
+                  "pattern": "^[a-zA-Z0-9-]+\\.[a-zA-Z0-9-_.]+$"
+                },
+                "with": {
+                  "$ref": "#/$defs/WithInjector"
+                }
+              },
+              "required": ["type", "what"],
+              "additionalProperties": false,
               "description": "Required in `url` mode, refused in `form` mode. The call that decides, on each retry after the caller accepted, whether the out-of-band step is done. Its `with` may read `{{elicitation.id}}`, and should also carry the caller's subject, such as `user: \"{{auth.claims.sub}}\"`: the upstream must return nothing when the user who completed the interaction under that id is not that subject, or a caller who forwards the URL would get the result of whoever completed it, such as another user's payment method. `auth.claims` exists only on an adapter declared with `authentication: oauth2`: the binding needs it on every adapter that exposes the flow, and without it the check fails closed, every call failing with a missing claim. On an adapter with another authentication or none, bind the interaction to the user some other way (the page signs the user in, and the upstream returns the result only to the user who completed it), since the id alone does not. It runs again on every retry, so it must be read-only. The step is done when the call's output has a non-null value for every `outputParameters` entry; otherwise the caller is asked again with the same URL."
             },
             "outputParameters": {
@@ -5452,7 +5460,7 @@
     },
     "FlowManagementSpec": {
       "type": "object",
-      "description": "Limits on aggregate flow execution. An aggregate flow may call another flow with `call: {namespace}.{flow-name}`; cycles are rejected at load time.",
+      "description": "Limits on aggregate flow execution. An aggregate flow may call another flow, `{namespace}.{flow-name}`, from its `call:` or a step's `what:`; cycles are rejected at load time.",
       "properties": {
         "maxCallDepth": {
           "type": "integer",
@@ -5668,7 +5676,7 @@
     },
     "ConsumesGrpc": {
       "type": "object",
-      "description": "Inline gRPC service adapter. Declares the unary methods of one service a capability may call, callable from steps exactly like a consumed HTTP operation (`call: namespace.procedure`).\n\n**Execution model** \u2014 Binary protobuf over HTTP/2, with the request and response messages taken from a local protobuf descriptor set. The response message becomes a JSON document in the proto3 JSON mapping, which `outputParameters` read with JsonPath. A request or response message is limited to 1 MiB, and an adapter runs at most 128 calls at once: a larger message, or a call beyond that limit, fails with status 429 (`RESOURCE_EXHAUSTED`) raised by Ikanos itself, not by the service. Requires the `ikanos-client-grpc` module at runtime.\n**See also** \u2014 `ConsumesGraphql`, `ConsumesSmithy`.",
+      "description": "Inline gRPC service adapter. Declares the unary methods of one service a capability may call, callable exactly like a consumed HTTP operation, from a unit's `call:` or a step's `what:` (`namespace.procedure`).\n\n**Execution model** \u2014 Binary protobuf over HTTP/2, with the request and response messages taken from a local protobuf descriptor set. The response message becomes a JSON document in the proto3 JSON mapping, which `outputParameters` read with JsonPath. A request or response message is limited to 1 MiB, and an adapter runs at most 128 calls at once: a larger message, or a call beyond that limit, fails with status 429 (`RESOURCE_EXHAUSTED`) raised by Ikanos itself, not by the service. Requires the `ikanos-client-grpc` module at runtime.\n**See also** \u2014 `ConsumesGraphql`, `ConsumesSmithy`.",
       "properties": {
         "namespace": {
           "$ref": "#/$defs/IdentifierKebab",
@@ -5826,7 +5834,7 @@
     },
     "ConsumesGraphql": {
       "type": "object",
-      "description": "Inline GraphQL API adapter. Declares static GraphQL documents a capability may send, callable from steps exactly like a consumed HTTP operation (`call: namespace.operation`).\n\n**Execution model** \u2014 One GraphQL-over-HTTP `POST` per call, with the step's values as variables: caller input never enters a document. The result document is `data`. A response is read up to 10 MiB: a larger one, or a response that is not a GraphQL result (an HTML page from a proxy, a JSON body with neither `data` nor `errors`), fails with status 502. Requires the `ikanos-client-graphql` module at runtime.\n**See also** \u2014 `ConsumesGrpc`, `ConsumesSmithy`.",
+      "description": "Inline GraphQL API adapter. Declares static GraphQL documents a capability may send, callable exactly like a consumed HTTP operation, from a unit's `call:` or a step's `what:` (`namespace.operation`).\n\n**Execution model** \u2014 One GraphQL-over-HTTP `POST` per call, with the step's values as variables: caller input never enters a document. The result document is `data`. A response is read up to 10 MiB: a larger one, or a response that is not a GraphQL result (an HTML page from a proxy, a JSON body with neither `data` nor `errors`), fails with status 502. Requires the `ikanos-client-graphql` module at runtime.\n**See also** \u2014 `ConsumesGrpc`, `ConsumesSmithy`.",
       "properties": {
         "namespace": {
           "$ref": "#/$defs/IdentifierKebab",
@@ -6026,7 +6034,7 @@
     },
     "ConsumesSmithy": {
       "type": "object",
-      "description": "Inline Smithy service adapter. Declares the operations of one Smithy service a capability may call, callable from steps exactly like a consumed HTTP operation (`call: namespace.operation`).\n\n**Execution model** \u2014 smithy-java's dynamic client loads a local Smithy model and calls the service in its own protocol (restJson1, awsJson1.0/1.1, restXml, awsQuery, rpcv2Cbor, rpcv2Json). The output structure becomes the result document. Streaming operations, whose input or output has a `@streaming` member (a streaming blob or an event stream), are not supported: the capability fails to load. Requires the `ikanos-client-smithy` module at runtime.\n**See also** \u2014 `ConsumesGrpc`, `ConsumesGraphql`.",
+      "description": "Inline Smithy service adapter. Declares the operations of one Smithy service a capability may call, callable exactly like a consumed HTTP operation, from a unit's `call:` or a step's `what:` (`namespace.operation`).\n\n**Execution model** \u2014 smithy-java's dynamic client loads a local Smithy model and calls the service in its own protocol (restJson1, awsJson1.0/1.1, restXml, awsQuery, rpcv2Cbor, rpcv2Json). The output structure becomes the result document. Streaming operations, whose input or output has a `@streaming` member (a streaming blob or an event stream), are not supported: the capability fails to load. Requires the `ikanos-client-smithy` module at runtime.\n**See also** \u2014 `ConsumesGrpc`, `ConsumesGraphql`.",
       "properties": {
         "namespace": {
           "$ref": "#/$defs/IdentifierKebab",

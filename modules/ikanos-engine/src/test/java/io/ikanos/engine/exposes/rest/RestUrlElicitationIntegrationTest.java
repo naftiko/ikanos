@@ -68,14 +68,14 @@ class RestUrlElicitationIntegrationTest {
                       add-payment-method:
                         description: Ask the customer to add a payment method on the payment page.
                         steps:
-                          payment:
+                          - name: payment
                             type: elicit
                             mode: url
                             message: Add a payment method.
                             url: "https://billing.example.com/setup?ref={{elicitation.id}}"
                             check:
                               type: call
-                              call: payments.get-setup-status
+                              what: payments.get-setup-status
                               with:
                                 ref: "{{elicitation.id}}"
                             outputParameters:

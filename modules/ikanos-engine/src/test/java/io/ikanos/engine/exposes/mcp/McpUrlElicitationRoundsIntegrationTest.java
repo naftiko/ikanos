@@ -80,41 +80,41 @@ class McpUrlElicitationRoundsIntegrationTest {
                       pay-then-confirm:
                         description: Add a payment method, confirm, then create the project.
                         steps:
-                          payment:
+                          - name: payment
                             type: elicit
                             mode: url
                             message: Add a payment method.
                             url: "https://billing.example.com/setup?ref={{elicitation.id}}"
                             check:
                               type: call
-                              call: payments.get-setup-status
+                              what: payments.get-setup-status
                               with:
                                 ref: "{{elicitation.id}}"
                             outputParameters:
                               paymentMethodId:
                                 type: string
-                          confirm:
+                          - name: confirm
                             type: elicit
                             message: Create the paid project?
                             fields:
                               confirmed:
                                 type: boolean
-                          create:
+                          - name: create
                             type: call
-                            call: payments.create-project
+                            what: payments.create-project
                             with:
                               paymentMethodId: "{{payment.paymentMethodId}}"
                       pay-only:
                         description: Add a payment method on the payment page.
                         steps:
-                          payment:
+                          - name: payment
                             type: elicit
                             mode: url
                             message: Add a payment method.
                             url: "https://billing.example.com/setup?ref={{elicitation.id}}"
                             check:
                               type: call
-                              call: payments.get-setup-status
+                              what: payments.get-setup-status
                               with:
                                 ref: "{{elicitation.id}}"
                             outputParameters:
@@ -129,18 +129,18 @@ class McpUrlElicitationRoundsIntegrationTest {
                       call-pay-then-confirm:
                         description: Pay through the flow that asks, confirm, then create.
                         steps:
-                          pay:
+                          - name: pay
                             type: call
-                            call: billing.pay-only
-                          confirm:
+                            what: billing.pay-only
+                          - name: confirm
                             type: elicit
                             message: Create the paid project?
                             fields:
                               confirmed:
                                 type: boolean
-                          create:
+                          - name: create
                             type: call
-                            call: payments.create-project
+                            what: payments.create-project
                             with:
                               paymentMethodId: "{{pay.paymentMethodId}}"
                       pay-then-confirm-task:
@@ -149,28 +149,28 @@ class McpUrlElicitationRoundsIntegrationTest {
                           interaction:
                             mode: task
                         steps:
-                          payment:
+                          - name: payment
                             type: elicit
                             mode: url
                             message: Add a payment method.
                             url: "https://billing.example.com/setup?ref={{elicitation.id}}"
                             check:
                               type: call
-                              call: payments.get-setup-status
+                              what: payments.get-setup-status
                               with:
                                 ref: "{{elicitation.id}}"
                             outputParameters:
                               paymentMethodId:
                                 type: string
-                          confirm:
+                          - name: confirm
                             type: elicit
                             message: Create the paid project?
                             fields:
                               confirmed:
                                 type: boolean
-                          create:
+                          - name: create
                             type: call
-                            call: payments.create-project
+                            what: payments.create-project
                             with:
                               paymentMethodId: "{{payment.paymentMethodId}}"
                   exposes:

@@ -172,9 +172,9 @@ public final class FleetFixture implements AutoCloseable {
                         hints:
                           readOnly: true
                         steps:
-                          count:
+                          - name: count
                             type: call
-                            call: registry.list-ships
+                            what: registry.list-ships
                         outputParameters:
                           total:
                             type: number
