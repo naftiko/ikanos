@@ -857,6 +857,21 @@ class McpClientAdapterTest {
     }
 
     @Test
+    void relearnParamHeadersShouldCompareWithTheHeadersTheRefusedCallUsed() throws Exception {
+        StubClient client = new StubClient();
+        client.answer = req -> json(200, rpcResult(req,
+                "{\"tools\":[" + annotatedTool("Invoice", null) + "]}"));
+        McpClientAdapter adapter = adapter(client, "");
+        // A concurrent refused call already relisted the tool and stored its new annotations
+        adapter.verify(List.of(upstreamTool(annotatedTool("Invoice", null))));
+
+        assertTrue(adapter.relearnParamHeaders("get-invoice", McpParamHeaders.NONE),
+                "This call went without the header: a retry with it may succeed");
+        assertFalse(adapter.relearnParamHeaders("get-invoice",
+                adapter.paramHeaders("get-invoice")), "Sent with the listed headers already");
+    }
+
+    @Test
     void headerMismatchShouldNotBeRetriedWhenTheAnnotationsDidNotChange() throws Exception {
         StubClient client = new StubClient();
         client.answer = req -> "tools/list".equals(req.path("method").asString())

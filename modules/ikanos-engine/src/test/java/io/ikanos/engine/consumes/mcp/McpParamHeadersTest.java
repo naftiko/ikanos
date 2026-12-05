@@ -236,6 +236,43 @@ class McpParamHeadersTest {
     }
 
     @ParameterizedTest
+    @ValueSource(strings = {"-9007199254740992", "-9223372036854775808",
+        "-9.223372036854775808E18"})
+    void headersShouldRefuseANegativeIntegerBelowTheSafeRange(String number) {
+        McpParamHeaders headers = McpParamHeaders.of(
+                oneProperty("{\"type\":\"integer\",\"x-mcp-header\":\"Big\"}"));
+
+        assertThrows(McpClientException.class,
+                () -> headers.headers(json("{\"value\":" + number + "}")));
+    }
+
+    @Test
+    void ofShouldEscapeControlCharactersOfAnUpstreamKeyInTheReason() {
+        String reason = invalidReason("{\"type\":\"object\",\"properties\":{\"a\\r\\nFORGED\":"
+                + "{\"type\":\"object\",\"x-mcp-header\":\"A\"}}}");
+
+        assertFalse(reason.contains("\r") || reason.contains("\n"), reason);
+        assertTrue(reason.contains("a\\u000d\\u000aFORGED"), reason);
+    }
+
+    @Test
+    void ofShouldEscapeControlCharactersOfAStrayLocationInTheReason() {
+        String reason = invalidReason("{\"type\":\"object\",\"$defs\":{\"x\\ny\":"
+                + "{\"type\":\"string\",\"x-mcp-header\":\"Value\"}}}");
+
+        assertFalse(reason.contains("\n"), reason);
+        assertTrue(reason.contains("/$defs/x\\u000ay"), reason);
+    }
+
+    @Test
+    void printableShouldCutALongLocation() {
+        String quoted = McpParamHeaders.printable("k".repeat(500));
+
+        assertEquals("k".repeat(200) + "...", quoted);
+        assertEquals("k".repeat(200), McpParamHeaders.printable("k".repeat(200)));
+    }
+
+    @ParameterizedTest
     @CsvSource({"42,42", "-7,-7", "42.0,42"})
     void formatShouldWriteAnIntegerInDecimal(String number, String expected) {
         assertEquals(expected, McpParamHeaders.format(json(number)));

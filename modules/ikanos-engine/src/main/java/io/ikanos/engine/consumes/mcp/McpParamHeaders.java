@@ -103,7 +103,7 @@ final class McpParamHeaders {
         collect(inputSchema, new ArrayList<>(), paths, lowerCase, reachable);
         String stray = stray(inputSchema, reachable, "");
         if (stray != null) {
-            throw new IllegalArgumentException(KEYWORD + " at " + stray
+            throw new IllegalArgumentException(KEYWORD + " at " + printable(stray)
                     + " is not on a property reached through properties only");
         }
         return paths.isEmpty() ? NONE : new McpParamHeaders(Collections.unmodifiableMap(paths));
@@ -127,11 +127,11 @@ final class McpParamHeaders {
             reachable.put(child, Boolean.TRUE);
             JsonNode annotation = child.get(KEYWORD);
             if (annotation != null) {
-                String name = check(annotation, child, String.join(".", childPath));
+                String where = printable(String.join(".", childPath));
+                String name = check(annotation, child, where);
                 if (!lowerCase.add(name.toLowerCase(Locale.ROOT))) {
                     throw new IllegalArgumentException(KEYWORD + " '" + name + "' on property '"
-                            + String.join(".", childPath)
-                            + "' repeats another annotation (case-insensitively)");
+                            + where + "' repeats another annotation (case-insensitively)");
                 }
                 paths.put(name, List.copyOf(childPath));
             }
@@ -187,6 +187,28 @@ final class McpParamHeaders {
             found = value;
         }
         return found;
+    }
+
+    /** Longest property path or schema location a reason quotes. */
+    private static final int MAX_QUOTED = 200;
+
+    /**
+     * A property path or schema location as a reason quotes it: its keys come from the
+     * upstream's schema, so anything outside visible ASCII and space is escaped as
+     * a Java escape of its UTF-16 code unit (no line break or control character reaches a log),
+     * and one longer than {@value #MAX_QUOTED} characters is cut.
+     */
+    static String printable(String text) {
+        StringBuilder out = new StringBuilder();
+        for (int i = 0; i < text.length() && out.length() <= MAX_QUOTED; i++) {
+            char c = text.charAt(i);
+            if (c < 0x20 || c > 0x7E) {
+                out.append(String.format("\\u%04x", (int) c));
+            } else {
+                out.append(c);
+            }
+        }
+        return out.length() > MAX_QUOTED ? out.substring(0, MAX_QUOTED) + "..." : out.toString();
     }
 
     /** Whether {@code name} is an RFC 9110 token: {@code 1*tchar}. */
@@ -306,8 +328,9 @@ final class McpParamHeaders {
         }
         if (value.isNumber()) {
             if (value.isIntegralNumber() || isWhole(value)) {
-                if (!value.canConvertToLong()
-                        || Math.abs(value.asLong()) > MAX_SAFE_INTEGER) {
+                // Compared on both sides: Math.abs(Long.MIN_VALUE) is still negative
+                if (!value.canConvertToLong() || value.asLong() > MAX_SAFE_INTEGER
+                        || value.asLong() < -MAX_SAFE_INTEGER) {
                     throw new McpClientException("Integer " + value
                             + " is outside the range an Mcp-Param header carries (+/-2^53-1)");
                 }

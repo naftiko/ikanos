@@ -326,14 +326,16 @@ final class UpstreamCall {
         if (journaled) {
             capabilities.putObject("extensions").putObject(TASKS);
         }
+        McpParamHeaders sent = adapter.paramHeaders(toolName);
         try {
             return transport.call("tools/call", toolName, params, templates, true,
-                    adapter.paramHeaders(toolName).headers(arguments));
+                    sent.headers(arguments));
         } catch (McpStreamableHttpTransport.HeaderMismatchException e) {
             // The tool's x-mcp-header annotations may have changed since it was listed, or never
-            // been listed (discovery: off): listed again, and sent once more if they changed
-            // (SEP-2243). The refused request was not processed, so it is not sent twice.
-            if (!adapter.relearnParamHeaders(toolName)) {
+            // been listed (discovery: off): listed again, and sent once more if they differ from
+            // the ones this call used (SEP-2243). The refused request was not processed, so it
+            // is not sent twice.
+            if (!adapter.relearnParamHeaders(toolName, sent)) {
                 throw e;
             }
             return transport.call("tools/call", toolName, params, templates, true,
