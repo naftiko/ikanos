@@ -637,6 +637,36 @@ public class StepGuardValidatorTest {
     }
 
     @Test
+    void findErrorsShouldReportASequenceTrackNamedOutcome() {
+        // Its output would replace the outcomes of find, so alert would never run
+        List<String> errors = StepGuardValidator.findErrors(flow("""
+                - name: find
+                  type: call
+                  what: notion.find
+                - name: gather
+                  type: parallel
+                  tracks:
+                    - name: profile
+                      type: call
+                      what: crm.get-profile
+                    - name: outcome
+                      type: sequence
+                      steps:
+                        - name: history
+                          type: call
+                          what: crm.get-history
+                - name: alert
+                  type: call
+                  what: notify.send
+                  onlyIf: "outcome.find == 'success'"
+                """));
+
+        assertEquals(1, errors.size(), errors.toString());
+        assertTrue(errors.get(0).startsWith("A track in flow 'billing.remind', parallel step"
+                + " 'gather' is named 'outcome', which is reserved"), errors.get(0));
+    }
+
+    @Test
     void findErrorsShouldReportAStepNamedOutcome() {
         List<String> errors = StepGuardValidator.findErrors(flow("""
                 - name: outcome
