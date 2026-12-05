@@ -174,7 +174,7 @@ class ConsumedOAuth2IntegrationTest {
                           steps:
                             - type: call
                               name: fetch
-                              call: "crm.list-accounts"
+                              what: "crm.list-accounts"
                   consumes:
                     - type: "http"
                       namespace: "crm"
