@@ -18,6 +18,8 @@ import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.junit.jupiter.api.Assumptions.assumeTrue;
+import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.List;
@@ -76,6 +78,33 @@ public class ResourceHandlerSafetyTest {
         String missing = assertThrows(ResourceNotFoundException.class,
                 () -> handler.read("data://docs/../nowhere.txt")).getMessage();
         assertEquals(existing.replace("secrets.txt", "nowhere.txt"), missing);
+    }
+
+    @Test
+    public void readShouldReportSymlinksOutOfLocationAndDanglingAlike() throws Exception {
+        Path docs = tempDir.resolve("docs");
+        Files.createDirectories(docs);
+        Path secrets = Files.writeString(tempDir.resolve("secrets.txt"), "do-not-read");
+        try {
+            Files.createSymbolicLink(docs.resolve("escape.txt"), secrets);
+            Files.createSymbolicLink(docs.resolve("dangling.txt"), tempDir.resolve("nowhere.txt"));
+        } catch (UnsupportedOperationException | IOException | SecurityException e) {
+            // Windows without the privilege to create symbolic links
+            assumeTrue(false, "Cannot create symbolic links here: " + e);
+        }
+
+        ResourceHandler handler = new ResourceHandler(null,
+                Map.of("docs", staticResource("docs", "data://docs", docs)), null);
+
+        // Inside the location as written, outside once resolved: the check after toRealPath
+        ResourceNotFoundException escape = assertThrows(ResourceNotFoundException.class,
+                () -> handler.read("data://docs/escape.txt"));
+        ResourceNotFoundException dangling = assertThrows(ResourceNotFoundException.class,
+                () -> handler.read("data://docs/dangling.txt"));
+        assertEquals("data://docs/escape.txt", escape.getUri());
+        assertEquals("Unknown resource URI: data://docs/escape.txt", escape.getMessage());
+        assertEquals("data://docs/dangling.txt", dangling.getUri());
+        assertEquals("Unknown resource URI: data://docs/dangling.txt", dangling.getMessage());
     }
 
     @Test
