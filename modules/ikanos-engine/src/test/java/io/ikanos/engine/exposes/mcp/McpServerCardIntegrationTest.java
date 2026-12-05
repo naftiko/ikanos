@@ -180,6 +180,7 @@ class McpServerCardIntegrationTest {
                             + adapter.getMcpServerSpec().getPort() + "/mcp"))
                     .POST(HttpRequest.BodyPublishers.ofString(discoverBody()))
                     .header("Content-Type", "application/json")
+                    .header("Accept", "application/json, text/event-stream")
                     .header("MCP-Protocol-Version", ProtocolDispatcher.MCP_PROTOCOL_VERSION)
                     .header("Mcp-Method", "server/discover").build(),
                     HttpResponse.BodyHandlers.ofString());
@@ -287,6 +288,7 @@ class McpServerCardIntegrationTest {
                             + adapter.getMcpServerSpec().getPort() + "/mcp"))
                     .POST(HttpRequest.BodyPublishers.ofString(discoverBody()))
                     .header("Content-Type", "application/json")
+                    .header("Accept", "application/json, text/event-stream")
                     .header("MCP-Protocol-Version", ProtocolDispatcher.MCP_PROTOCOL_VERSION)
                     .header("Mcp-Method", "server/discover").build(),
                     HttpResponse.BodyHandlers.ofString());
@@ -456,7 +458,8 @@ class McpServerCardIntegrationTest {
     private static String discoverBody() {
         return "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"server/discover\","
                 + "\"params\":{\"_meta\":{\"io.modelcontextprotocol/protocolVersion\":\""
-                + ProtocolDispatcher.MCP_PROTOCOL_VERSION + "\"}}}";
+                + ProtocolDispatcher.MCP_PROTOCOL_VERSION
+                + "\",\"io.modelcontextprotocol/clientCapabilities\":{}}}}";
     }
 
     private static int findFreePort() throws Exception {
