@@ -1,0 +1,62 @@
+ikanos: "1.0.0-beta11"
+
+# Batched input requests (#1308): elicit steps that read nothing of each other
+# are asked in one round, the caller may answer them in part, and an answer
+# that lacks a field is asked again. A step that reads an earlier answer is
+# asked in the next round.
+capability:
+  aggregates:
+  - namespace: voyage
+    title: "Voyage booking"
+    flows:
+      book-voyage:
+        description: "Book a voyage once the ship, the crew and the confirmation are known"
+        steps:
+          ship:
+            type: elicit
+            message: "Which ship sails?"
+            fields:
+              name:
+                type: string
+          crew:
+            type: elicit
+            requestKey: crew_size
+            message: "How many crew members sail?"
+            fields:
+              count:
+                type: integer
+          confirm:
+            type: elicit
+            message: "Book {{ship.name}} with {{crew.count}} crew?"
+            fields:
+              ok:
+                type: boolean
+        mappings:
+        - target: "ship"
+          value: "$.ship.name"
+        - target: "crew"
+          value: "$.crew.count"
+        - target: "confirmed"
+          value: "$.confirm.ok"
+        outputParameters:
+          ship:
+            type: string
+          crew:
+            type: integer
+          confirmed:
+            type: boolean
+  exposes:
+  - type: mcp
+    address: "0.0.0.0"
+    port: 3001
+    namespace: voyage-tools
+    # NOTE: http:// is intentional for CI (plain-HTTP Keycloak), as in exposed-oauth2.
+    authentication:
+      type: oauth2
+      authorizationServerUri: "http://localhost:8180/realms/e2e-test"
+      resource: "http://ikanos-e2e"
+    description: "Voyage booking tools that ask several questions in one round"
+    tools:
+      book-voyage:
+        description: "Book a voyage once the ship, the crew and the confirmation are known"
+        ref: voyage.book-voyage

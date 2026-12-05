@@ -371,6 +371,45 @@ class McpElicitRequestKeyIntegrationTest {
                 && refused.getMessage().contains("'user_name'"), refused.getMessage());
     }
 
+    @Test
+    void loadShouldRefuseTwoBatchedStepsWithTheSameRequestKey() {
+        // #1308: two elicit steps that read nothing of each other are asked in one round, where
+        // one key must name one input request.
+        String yaml = capability(NONE).replace("""
+                          greeting:
+                            type: string
+                      greet-by-path:
+                """, """
+                          greeting:
+                            type: string
+                      greet-crew:
+                        description: Ask two crew members at once.
+                        steps:
+                          captain:
+                            type: elicit
+                            requestKey: crew_name
+                            message: Who is the captain?
+                            fields:
+                              name:
+                                type: string
+                          pilot:
+                            type: elicit
+                            requestKey: crew_name
+                            message: Who is the pilot?
+                            fields:
+                              name:
+                                type: string
+                      greet-by-path:
+                """);
+
+        IllegalArgumentException refused = assertThrows(IllegalArgumentException.class,
+                () -> new Capability(yamlMapper.readValue(yaml, IkanosSpec.class)));
+
+        assertTrue(refused.getMessage().contains("'greet-crew'")
+                && refused.getMessage().contains("steps/captain")
+                && refused.getMessage().contains("steps/pilot"), refused.getMessage());
+    }
+
     @ParameterizedTest
     @ValueSource(strings = {"steps/confirm", "user_name@2", "2fa", "user name"})
     void loadShouldRefuseARequestKeyWithAnInvalidFormat(String requestKey) {

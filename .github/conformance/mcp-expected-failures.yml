@@ -58,8 +58,8 @@ server:
   - input-required-result-basic-sampling:sep-2322-sampling-incomplete
   # No roots/list input request. #1211
   - input-required-result-basic-list-roots:sep-2322-list-roots-incomplete
-  # Needs elicitation, sampling and roots requests in one round, and elicit steps run in turn.
-  # #1308, #1211
+  # Needs elicitation, sampling and roots requests in one round: independent elicit steps are
+  # asked together (#1308), but there are no sampling or roots requests yet. #1211
   - input-required-result-multiple-input-requests:sep-2322-multiple-inputs-incomplete
   # Prompts can't ask for input: prompts/get never returns an InputRequiredResult. #1307
   - input-required-result-non-tool-request:sep-2322-non-tool-incomplete
