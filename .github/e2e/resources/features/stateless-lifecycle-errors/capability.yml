@@ -1,0 +1,67 @@
+ikanos: "1.0.0-beta11"
+
+# SEP-2575 stateless lifecycle errors (#1304): every MCP 2026-07-28 request
+# carries a complete _meta, or gets -32602 with HTTP 400; an unsupported
+# version gets -32022 with the supported and requested versions; a removed
+# method such as initialize or ping gets -32601 with HTTP 404.
+capability:
+  binds:
+  - namespace: "registry-env"
+    description: "Maritime Registry API credentials and config."
+    location: "file:///app/shared/secrets.yaml"
+    keys:
+      REGISTRY_TOKEN: "registry-bearer-token"
+      REGISTRY_VERSION: "registry-api-version"
+  - namespace: "bearer-env"
+    description: "Static bearer token for the MCP surface."
+    location: "file:///app/shared/secrets.yaml"
+    keys:
+      MCP_BEARER_TOKEN: "mcp-server-token"
+  consumes:
+  - namespace: registry
+    type: http
+    description: "Maritime Registry API (Microcks mock)."
+    baseUri: "http://localhost:8080/rest/naftiko-shipyard-maritime-registry-api/1.0.0-alpha2"
+    authentication:
+      type: bearer
+      token: "{{REGISTRY_TOKEN}}"
+    inputParameters:
+      Registry-Version:
+        in: header
+        value: "{{REGISTRY_VERSION}}"
+    resources:
+      ship:
+        path: "/ships/{{imo_number}}"
+        description: "One ship of the registry."
+        operations:
+          get-ship:
+            method: GET
+            description: "Reads a ship."
+            inputParameters:
+              imo_number:
+                in: path
+  exposes:
+  - type: mcp
+    address: "0.0.0.0"
+    port: 3001
+    namespace: fleet-tools
+    authentication:
+      type: bearer
+      token: "{{MCP_BEARER_TOKEN}}"
+    description: "Fleet tools behind the stateless MCP lifecycle"
+    tools:
+      read-ship:
+        title: "Read a ship"
+        description: "Reads one ship of the registry"
+        steps:
+          ship:
+            type: call
+            call: registry.get-ship
+            with:
+              imo_number: "IMO-9321483"
+        mappings:
+        - target: name
+          value: "$.ship.vessel_name"
+        outputParameters:
+          name:
+            type: string

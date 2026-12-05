@@ -500,6 +500,7 @@ class FileInputsIntegrationTest {
     private JsonNode rpc(String method, String name, ObjectNode params, boolean files)
             throws Exception {
         ObjectNode meta = params.putObject("_meta");
+        meta.putIfAbsent("io.modelcontextprotocol/clientCapabilities", meta.objectNode());
         meta.put("io.modelcontextprotocol/protocolVersion",
                 ProtocolDispatcher.MCP_PROTOCOL_VERSION);
         if (files) {

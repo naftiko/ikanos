@@ -208,7 +208,7 @@ class McpTrustForwardedIntegrationTest {
     private static String toolCallBody() {
         return "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/call\","
                 + "\"params\":{\"name\":\"order-status\",\"arguments\":{},"
-                + "\"_meta\":{\"io.modelcontextprotocol/protocolVersion\":\""
+                + "\"_meta\":{\"io.modelcontextprotocol/clientCapabilities\":{},\"io.modelcontextprotocol/protocolVersion\":\""
                 + ProtocolDispatcher.MCP_PROTOCOL_VERSION + "\"}}}";
     }
 }

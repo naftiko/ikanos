@@ -352,6 +352,7 @@ class McpAppsIntegrationTest {
         request.put("method", method);
         ObjectNode params = (ObjectNode) jsonMapper.readTree(paramsJson);
         ObjectNode meta = params.putObject("_meta");
+        meta.putIfAbsent("io.modelcontextprotocol/clientCapabilities", meta.objectNode());
         meta.put("io.modelcontextprotocol/protocolVersion",
                 ProtocolDispatcher.MCP_PROTOCOL_VERSION);
         if (clientCapabilities != null) {
@@ -370,6 +371,7 @@ class McpAppsIntegrationTest {
         request.put("id", 1);
         request.put("method", "tools/list");
         ObjectNode meta = request.putObject("params").putObject("_meta");
+        meta.putIfAbsent("io.modelcontextprotocol/clientCapabilities", meta.objectNode());
         meta.put("io.modelcontextprotocol/protocolVersion",
                 ProtocolDispatcher.MCP_PROTOCOL_VERSION);
         if (clientCapabilities != null) {

@@ -102,7 +102,7 @@ public class StdioIntegrationTest {
         ObjectMapper mapper = IkanosMappers.lenientJson();
 
         String discoverRequest = "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"server/discover\","
-                + "\"params\":{\"_meta\":{\"io.modelcontextprotocol/protocolVersion\":\""
+                + "\"params\":{\"_meta\":{\"io.modelcontextprotocol/clientCapabilities\":{},\"io.modelcontextprotocol/protocolVersion\":\""
                 + ProtocolDispatcher.MCP_PROTOCOL_VERSION + "\"}}}";
 
         JsonNode request = mapper.readTree(discoverRequest);
@@ -127,7 +127,7 @@ public class StdioIntegrationTest {
         ObjectMapper mapper = IkanosMappers.lenientJson();
 
         String listRequest = "{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"tools/list\","
-                + "\"params\":{\"_meta\":{\"io.modelcontextprotocol/protocolVersion\":\""
+                + "\"params\":{\"_meta\":{\"io.modelcontextprotocol/clientCapabilities\":{},\"io.modelcontextprotocol/protocolVersion\":\""
                 + ProtocolDispatcher.MCP_PROTOCOL_VERSION + "\"}}}";
 
         JsonNode response = dispatcher.dispatch(mapper.readTree(listRequest)).responseBody();
@@ -140,7 +140,7 @@ public class StdioIntegrationTest {
     }
 
     @Test
-    public void testStdioUnsupportedProtocolVersionReturnsError() throws Exception {
+    public void testStdioRequestWithoutMetaReturnsInvalidParams() throws Exception {
         McpServerAdapter adapter = (McpServerAdapter) capability.getServerAdapters().get(0);
 
         ProtocolDispatcher dispatcher = new ProtocolDispatcher(adapter);
@@ -154,8 +154,8 @@ public class StdioIntegrationTest {
         JsonNode response = dispatcher.dispatch(mapper.readTree(requestWithoutVersion)).responseBody();
 
         assertNotNull(response);
-        assertEquals(-32022, response.path("error").path("code").asInt(),
-                "Missing/unsupported protocol version should return UnsupportedProtocolVersion (-32022)");
+        assertEquals(-32602, response.path("error").path("code").asInt(),
+                "#1304: a request without _meta gets Invalid params (-32602), as SEP-2575 says");
     }
 
     @Test
@@ -164,7 +164,7 @@ public class StdioIntegrationTest {
 
         ProtocolDispatcher dispatcher = new ProtocolDispatcher(adapter);
 
-        String metaSuffix = "\"_meta\":{\"io.modelcontextprotocol/protocolVersion\":\""
+        String metaSuffix = "\"_meta\":{\"io.modelcontextprotocol/clientCapabilities\":{},\"io.modelcontextprotocol/protocolVersion\":\""
                 + ProtocolDispatcher.MCP_PROTOCOL_VERSION + "\"}";
 
         // Build a multi-line input: server/discover + tools/list
@@ -206,7 +206,7 @@ public class StdioIntegrationTest {
     public void stdioShouldWriteNothingWhenMessageHasNoId() throws Exception {
         McpServerAdapter adapter = (McpServerAdapter) capability.getServerAdapters().get(0);
         ProtocolDispatcher dispatcher = new ProtocolDispatcher(adapter);
-        String metaSuffix = "\"_meta\":{\"io.modelcontextprotocol/protocolVersion\":\""
+        String metaSuffix = "\"_meta\":{\"io.modelcontextprotocol/clientCapabilities\":{},\"io.modelcontextprotocol/protocolVersion\":\""
                 + ProtocolDispatcher.MCP_PROTOCOL_VERSION + "\"}";
 
         // A notification, then a request: only the request is answered.

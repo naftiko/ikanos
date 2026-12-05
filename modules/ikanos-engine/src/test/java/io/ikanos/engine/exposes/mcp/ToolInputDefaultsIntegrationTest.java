@@ -173,7 +173,7 @@ public class ToolInputDefaultsIntegrationTest {
         request.put("method", method);
         ObjectNode body = params != null ? params.deepCopy() : request.putObject("params");
         request.set("params", body);
-        body.putObject("_meta").put("io.modelcontextprotocol/protocolVersion",
+        ((ObjectNode) body.putObject("_meta").set("io.modelcontextprotocol/clientCapabilities", body.objectNode())).put("io.modelcontextprotocol/protocolVersion",
                 ProtocolDispatcher.MCP_PROTOCOL_VERSION);
         return dispatcher.dispatch(request).responseBody().path("result");
     }

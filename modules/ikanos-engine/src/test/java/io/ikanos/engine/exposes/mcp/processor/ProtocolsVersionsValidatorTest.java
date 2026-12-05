@@ -36,7 +36,7 @@ class ProtocolsVersionsValidatorTest {
                   "method": "tools/list",
                   "params": {
                     "_meta": {
-                      "io.modelcontextprotocol/protocolVersion": "%s"
+                      "io.modelcontextprotocol/clientCapabilities": {}, "io.modelcontextprotocol/protocolVersion": "%s"
                     }
                   }
                 }""".formatted(ProtocolDispatcher.JSONRPC_VERSION, ProtocolDispatcher.MCP_PROTOCOL_VERSION));
@@ -55,7 +55,7 @@ class ProtocolsVersionsValidatorTest {
                   "method": "tools/list",
                   "params": {
                     "_meta": {
-                      "io.modelcontextprotocol/protocolVersion": "%s"
+                      "io.modelcontextprotocol/clientCapabilities": {}, "io.modelcontextprotocol/protocolVersion": "%s"
                     }
                   }
                 }""".formatted(ProtocolDispatcher.MCP_PROTOCOL_VERSION));
@@ -66,7 +66,7 @@ class ProtocolsVersionsValidatorTest {
                   "method": "tools/list",
                   "params": {
                     "_meta": {
-                      "io.modelcontextprotocol/protocolVersion": "2018-01-01"
+                      "io.modelcontextprotocol/clientCapabilities": {}, "io.modelcontextprotocol/protocolVersion": "2018-01-01"
                     }
                   }
                 }""".formatted(ProtocolDispatcher.JSONRPC_VERSION));

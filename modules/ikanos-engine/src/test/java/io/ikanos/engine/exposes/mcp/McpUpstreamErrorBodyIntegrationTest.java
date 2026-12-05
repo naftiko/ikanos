@@ -106,7 +106,7 @@ public class McpUpstreamErrorBodyIntegrationTest {
                 ObjectNode params = request.putObject("params");
                 params.put("name", "query");
                 params.putObject("arguments");
-                params.putObject("_meta").put("io.modelcontextprotocol/protocolVersion",
+                ((ObjectNode) params.putObject("_meta").set("io.modelcontextprotocol/clientCapabilities", params.objectNode())).put("io.modelcontextprotocol/protocolVersion",
                         ProtocolDispatcher.MCP_PROTOCOL_VERSION);
 
                 JsonNode response = dispatcher.dispatch(request).responseBody();
