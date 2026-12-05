@@ -4,7 +4,8 @@
 #   - ikanos-files-target-https on the presign and verify calls (storage is plain HTTP) and on
 #     the calls of the two download tools (exports is plain HTTP), directly and through a ref,
 #     and on the call of the REST download operation export-orders, and through the flows that
-#     the REST download operations export-via-flow (call) and export-via-steps (call step) ref;
+#     the REST download operations export-via-flow (call) and export-via-steps (call step) ref,
+#     whose flow also calls it in a parallel track and in a sequence track;
 #   - ikanos-files-omit-allowlist on the adapter, which returns credentials: omit targets
 #     without files.allowedOrigins, and on the REST adapter, whose download operation has no
 #     files.allowedOrigins either;
@@ -97,6 +98,18 @@ capability:
             - name: fetch
               type: "call"
               what: "exports.export-orders"
+            - name: copies
+              type: "parallel"
+              tracks:
+                - name: csv
+                  type: "call"
+                  what: "exports.export-orders"
+                - name: archive
+                  type: "sequence"
+                  steps:
+                    - name: fetch-archive
+                      type: "call"
+                      what: "exports.export-orders"
         mislabeled:
           description: "Declares accept on an input that is not a file."
           inputParameters:
