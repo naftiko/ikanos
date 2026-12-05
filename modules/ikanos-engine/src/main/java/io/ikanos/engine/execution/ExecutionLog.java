@@ -142,7 +142,9 @@ public final class ExecutionLog {
             listener.log(Level.DEBUG, STEPS_LOGGER,
                     step + " finished in " + millisSince(start) + " ms");
             return output;
-        } catch (InputRequiredException e) {
+        } catch (InputRequiredException | InteractionPendingException e) {
+            // A question to the client, or a URL-mode elicit the user has not finished yet: the
+            // call waits for the client, it did not fail
             listener.log(Level.INFO, STEPS_LOGGER, step + " waits for input from the client");
             throw e;
         } catch (RuntimeException e) {
