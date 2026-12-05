@@ -89,4 +89,26 @@ class RestletMcpServerTest {
     void stopWithinShouldSayAStopEndedInTime() throws Exception {
         assertTrue(McpServerAdapter.stopWithin(() -> null, Duration.ofSeconds(5), "test"));
     }
+
+    @Test
+    void claimsUploadStateShouldClaimAPrefixedStateOnAToolThatTakesFiles() {
+        assertTrue(RestletMcpServer.claimsUploadState("tools/call", "upload-report",
+                RestletMcpServer.UPLOAD_STATE_PREFIX + "sealed", "upload-report"::equals));
+    }
+
+    /** Any other state stays with the SDK's codec, which refuses one it did not seal. */
+    @Test
+    void claimsUploadStateShouldLeaveEveryOtherStateToTheCodec() {
+        String upload = RestletMcpServer.UPLOAD_STATE_PREFIX + "sealed";
+
+        assertFalse(RestletMcpServer.claimsUploadState("tools/call", "upload-report", "sealed",
+                "upload-report"::equals), "an input_required state must reach the codec");
+        assertFalse(RestletMcpServer.claimsUploadState("tools/call", "echo", upload,
+                "upload-report"::equals), "a tool that takes no files has no upload round");
+        assertFalse(RestletMcpServer.claimsUploadState("prompts/get", "upload-report", upload,
+                "upload-report"::equals), "only tools/call retries an upload round");
+        assertFalse(RestletMcpServer.claimsUploadState("tools/call", null, upload, tool -> true));
+        assertFalse(RestletMcpServer.claimsUploadState("tools/call", "upload-report", null,
+                tool -> true));
+    }
 }
