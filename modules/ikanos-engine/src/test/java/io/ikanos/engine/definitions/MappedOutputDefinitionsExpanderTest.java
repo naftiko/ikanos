@@ -556,7 +556,7 @@ class MappedOutputDefinitionsExpanderTest {
                 list-ships:
                   description: "List ships."
                   steps:
-                    ships: { type: call, call: erp.list-ships }
+                    - { name: ships, type: call, what: erp.list-ships }
                   mappings:
                     - target: flagship
                       value: "$.ships"
