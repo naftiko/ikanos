@@ -131,8 +131,8 @@ def authentication(scenario, context, env):
     token endpoint, not with an authorization code grant: the scenario only checks that the
     token request carries the pre-registered credentials. Nothing is discovered, so the issuer
     binding the scenario describes is the operator's own. A scenario that names no issuer
-    (auth/client-credentials-basic and -jwt) gives no token endpoint to declare: they keep the
-    discovery, which refuses http://.
+    (auth/client-credentials-basic and -jwt) gives no token endpoint to declare: the capability
+    then fails to load, because an MCP adapter that discovers its token endpoint needs an issuer.
 
     Secrets go through binds, from environment variables, as the schema requires.
     """
