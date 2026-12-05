@@ -641,8 +641,8 @@ public class McpServerAdapter extends ServerAdapter {
                     return java.util.Set.of();
                 }
             } else if (ResourceHandler.matchTemplate(resource.getUri(), uri) != null) {
-                return Elicitation.modes(getCapability(), null, resource.getCall(),
-                        resource.getSteps());
+                return Elicitation.modes(getCapability(), resource.getRef(),
+                        resource.getCall(), resource.getSteps());
             }
         }
         return java.util.Set.of();
