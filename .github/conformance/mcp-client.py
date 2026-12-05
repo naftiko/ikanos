@@ -28,7 +28,9 @@ logs go, default: a temporary directory).
 
 import json
 import os
+import re
 import shlex
+import signal
 import socket
 import subprocess
 import sys
@@ -117,13 +119,32 @@ def plan(scenario, context):
 def authentication(scenario, context, env):
     """The authentication an operator would declare with what the scenario gives, or None.
 
+    Ikanos gets its own token with the client credentials grant, from a client it was registered
+    as: it needs a client_id and a secret or a private key. Without them (a scenario that gives
+    only an identity assertion, say) it declares nothing, and the call goes without a token.
+
+    The token endpoint: authorization server discovery only follows https:// URLs, and the
+    suite's servers are on http://localhost. An authorization server on the loopback interface is
+    declared with tokenEndpoint, as an operator who holds pre-registered credentials does, from
+    the server's documentation: here, the issuer the scenario names, with the suite's /token
+    route. So auth/pre-registration runs with the client credentials grant against that declared
+    token endpoint, not with an authorization code grant: the scenario only checks that the
+    token request carries the pre-registered credentials. Nothing is discovered, so the issuer
+    binding the scenario describes is the operator's own. A scenario that names no issuer
+    (auth/client-credentials-basic and -jwt) gives no token endpoint to declare: they keep the
+    discovery, which refuses http://.
+
     Secrets go through binds, from environment variables, as the schema requires.
     """
-    if not context.get("client_id"):
+    if not context.get("client_id") or not (context.get("client_secret")
+                                            or context.get("private_key_pem")):
         return None
     auth = {"type": "oauth2", "grant": "clientCredentials", "clientId": context["client_id"]}
     if context.get("issuer"):
-        auth["issuer"] = context["issuer"]
+        issuer = context["issuer"].rstrip("/")
+        auth["tokenEndpoint"] = issuer + "/token"
+        if context.get("private_key_pem"):
+            auth["assertionAudience"] = context["issuer"]
     if context.get("client_secret"):
         env["CONFORMANCE_CLIENT_SECRET"] = context["client_secret"]
         auth["clientSecret"] = "{{CLIENT_SECRET}}"
@@ -232,11 +253,22 @@ def acquire_slot():
         time.sleep(0.2)
 
 
+# The running Ikanos, so that a signal stops it whatever the script was doing
+RUNNING = []
+
+
+def on_sigterm(signum, frame):
+    """The suite's timeout kills the client: unwind, so that finally stops Ikanos."""
+    raise SystemExit(143)
+
+
 def start(path, env, log_path):
     command = ["java", *JAVA_OPTS, "-jar", JAR, "serve", path]
     output = open(log_path, "w")
+    # A session of its own: stop() kills the whole group, whatever the JVM started
     process = subprocess.Popen(command, stdout=output, stderr=subprocess.STDOUT,
-                               env={**os.environ, **env})
+                               env={**os.environ, **env}, start_new_session=True)
+    RUNNING.append(process)
     deadline = time.time() + STARTUP_SECONDS
     while time.time() < deadline:
         with open(log_path, encoding="utf-8", errors="replace") as current:
@@ -250,12 +282,37 @@ def start(path, env, log_path):
 
 
 def stop(process):
-    if process.poll() is None:
-        process.terminate()
-        try:
-            process.wait(10)
-        except subprocess.TimeoutExpired:
-            process.kill()
+    if process in RUNNING:
+        RUNNING.remove(process)
+    if process.poll() is not None:
+        return
+    signal_group(process, signal.SIGTERM)
+    try:
+        process.wait(10)
+    except subprocess.TimeoutExpired:
+        signal_group(process, getattr(signal, "SIGKILL", signal.SIGTERM))
+        process.wait(5)
+
+
+def signal_group(process, sig):
+    try:
+        os.killpg(process.pid, sig)
+    except (AttributeError, ProcessLookupError, PermissionError):
+        # No process groups (Windows), or already gone
+        if process.poll() is None:
+            process.terminate() if sig == signal.SIGTERM else process.kill()
+
+
+# A bind failure: another process took the free port before Ikanos bound it
+BIND_FAILURE = re.compile(r"BindException|Address already in use")
+# What says why the engine failed: not the stack frames under it
+CAUSE = re.compile(r"\b(ERROR|WARN)\b|^\s*Caused by:|^Error:")
+
+
+def causes(log_path, limit=40):
+    with open(log_path, encoding="utf-8", errors="replace") as output:
+        lines = [line for line in output.read().splitlines() if CAUSE.search(line)]
+    return lines[-limit:]
 
 
 # --- Calling the exposed tools -------------------------------------------------------------------
@@ -370,18 +427,26 @@ def main():
     work = os.environ.get("IKANOS_CLIENT_WORK") or tempfile.mkdtemp(prefix="ikanos-mcp-client-")
     os.makedirs(work, exist_ok=True)
     stem = os.path.join(work, scenario.replace("/", "-") or "scenario")
+    signal.signal(signal.SIGTERM, on_sigterm)
     slot = acquire_slot()
     process = None
     try:
-        port = free_port()
-        with open(stem + ".yml", "w", encoding="utf-8") as file:
-            file.write(capability(server_url, port, tools, discovery, auth))
-        log(f"scenario {scenario}: Ikanos consumes {server_url}, exposes port {port}")
-        process = start(stem + ".yml", env, stem + ".log")
-        if process is None:
-            log("Ikanos did not start:")
+        # free_port() releases the port before Ikanos binds it: on a bind failure, once more
+        for attempt in (1, 2):
+            port = free_port()
+            with open(stem + ".yml", "w", encoding="utf-8") as file:
+                file.write(capability(server_url, port, tools, discovery, auth))
+            log(f"scenario {scenario}: Ikanos consumes {server_url}, exposes port {port}")
+            process = start(stem + ".yml", env, stem + ".log")
+            if process is not None:
+                break
             with open(stem + ".log", encoding="utf-8", errors="replace") as output:
-                sys.stderr.write(output.read())
+                text = output.read()
+            if attempt == 1 and BIND_FAILURE.search(text):
+                log(f"port {port} was taken before Ikanos bound it: another port")
+                continue
+            log("Ikanos did not start:")
+            sys.stderr.write(text)
             return 1
         driver = Driver(port)
         if calls == "mrtr":
@@ -391,12 +456,11 @@ def main():
                 driver.run(name, arguments)
         return 1 if driver.failures else 0
     finally:
+        for running in list(RUNNING):
+            stop(running)
         if process is not None:
-            stop(process)
-            with open(stem + ".log", encoding="utf-8", errors="replace") as output:
-                lines = output.read().splitlines()
-            # The engine's view of the upstream exchange, for the suite's stderr.txt
-            sys.stderr.write("\n".join(lines[-40:]) + "\n")
+            # Why the engine failed a call, if it did, for the suite's stderr.txt
+            sys.stderr.write("\n".join(causes(stem + ".log")) + "\n")
         if slot is not None:
             slot.close()
 
