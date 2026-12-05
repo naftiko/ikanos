@@ -3,7 +3,7 @@
 # whose only write sits in a sequence do, so the rule must walk the do to see it.
 ikanos: "1.0.0-beta11"
 info:
-  display: "Consumed SQL rules — a write inside a forEach do"
+  title: "Consumed SQL rules — a write inside a forEach do"
   description: "Fixture where a SQL write is reached inside the do of a forEach step."
 capability:
   consumes:

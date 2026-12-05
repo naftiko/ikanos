@@ -3,7 +3,7 @@
 # sits in a sequence do, so the rule must walk the do to see it.
 ikanos: "1.0.0-beta11"
 info:
-  display: "Flow call inside a forEach do"
+  title: "Flow call inside a forEach do"
   description: "Fixture where a forEach do calls a flow that does not exist."
 capability:
   consumes:

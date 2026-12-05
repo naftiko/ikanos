@@ -1,6 +1,6 @@
 ikanos: 1.0.0-beta11
 info:
-  display: Question after a write inside a forEach under none
+  title: Question after a write inside a forEach under none
   description: >-
     Negative fixture: under the none mode, a flow books a slot for each ship
     inside the do of a forEach step, then calls a consumed MCP tool that may
@@ -27,7 +27,7 @@ capability:
         description: File an export declaration
         mayElicit: true
   aggregates:
-  - display: departure flows
+  - title: departure flows
     namespace: departure
     flows:
       book-all-then-declare:
