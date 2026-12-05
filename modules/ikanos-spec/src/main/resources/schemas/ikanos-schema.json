@@ -4530,6 +4530,12 @@
               "type": "string",
               "description": "The question shown to the caller. Defaults to the step name. A Mustache template, rendered when the question is asked against the flow's inputs and the outputs of the steps that ran before it, such as `Delete '{{post.title}}' (#{{postId}})?`. A variable that nothing provides fails the step instead of reaching the caller blank: put a part that may be missing in a section, such as `{{#post.title}}'{{post.title}}'{{/post.title}}`."
             },
+            "requestKey": {
+              "type": "string",
+              "description": "The key of the step's input request: the caller finds the question under it in `inputRequests` (over MCP, and in the body of a REST `202`) and answers under it in `inputResponses`. Defaults to the step's path, `steps/<name>`, prefixed with the path of the steps that call its flow, such as `steps/crew/steps/confirm`. Declare it when a client expects a key of its own, such as `user_name`. It is used as written at any depth, so it must be unique among the input requests one exposed entry can make: two `elicit` steps with the same key that one MCP tool or resource, or one REST operation, reaches directly or through the flows it calls are refused at load, and so is a step with a key in a flow the entry calls twice. It never contains `/` or `@`, so it never collides with a path key.",
+              "pattern": "^[A-Za-z_][A-Za-z0-9_.-]*$",
+              "maxLength": 128
+            },
             "fields": {
               "type": "object",
               "description": "Required in `form` mode (the default), refused in `url` mode. The fields asked for, by name. Each value is a JSON Schema property with a primitive `type` (string, number, integer, boolean) and optionally a `description`. A string field may also declare an `enum` of strings, or a `format` among those MCP elicitation accepts (email, uri, date, date-time). Every field is required.",

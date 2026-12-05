@@ -48,6 +48,7 @@ functions:
   - exposes-hosts-binds-ref
   - definitions
   - durability
+  - elicit-request-keys
   - exposes-authorization
   - mcp-tool-input-examples
   - mcp-tool-search
@@ -391,6 +392,22 @@ rules:
       function: durability
       functionOptions:
         check: elicit-safety
+
+  ikanos-elicit-request-key-unique:
+    message: "{{error}}"
+    description: >
+      An `elicit` step that declares a `requestKey` is asked, and answered,
+      under that key as written, whatever the steps that call its flow. The
+      answers of a request accumulate over its rounds, so two input requests
+      one MCP tool or resource, or one REST operation, can make under the same
+      key would answer each other. Give each `elicit` step a `requestKey` of its
+      own, and don't reach a flow whose step declares one twice from one entry.
+      The engine refuses both at load.
+    severity: error
+    recommended: true
+    given: "$"
+    then:
+      function: elicit-request-keys
 
   ikanos-sealing-key-must-bind:
     message: "{{error}}"

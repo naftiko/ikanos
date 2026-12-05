@@ -30,6 +30,7 @@ import io.ikanos.engine.aggregates.Aggregate;
 import io.ikanos.engine.aggregates.AggregateFlow;
 import io.ikanos.engine.aggregates.AggregateRefResolver;
 import io.ikanos.engine.aggregates.FlowCallValidator;
+import io.ikanos.engine.execution.RequestKeyValidator;
 import io.ikanos.engine.definitions.DefinitionsExpander;
 import io.ikanos.engine.step.StepHandler;
 import io.ikanos.engine.step.StepHandlerRegistry;
@@ -196,6 +197,10 @@ public class Capability {
         // Validate calls between aggregate flows: known targets, no cycles, no `call:` from an
         // exposed unit to a flow (exposed units use `ref:`).
         FlowCallValidator.validate(spec);
+
+        // An elicit step's requestKey is used as written at any depth: refuse one an exposed
+        // entry could ask under twice. After the flow calls are known to have no cycle.
+        RequestKeyValidator.validate(spec);
 
         // Find management settings from the control adapter (if any) before building executors
         ScriptingManagementSpec resolvedScriptingSpec = null;

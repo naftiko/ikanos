@@ -33,8 +33,9 @@ public class InputRequiredException extends RuntimeException {
     /**
      * One question for the caller.
      *
-     * @param key the question's key, unique within the request: an elicit step's node path, or
-     *        a consumed tool's question under the calling step's path
+     * @param key the question's key, unique within the request: an elicit step's
+     *        {@code requestKey} or node path, or a consumed tool's question under the calling
+     *        step's path
      * @param step the elicit step, or {@code null} for a question an upstream asked
      * @param request the upstream's {@code elicitation/create} request, passed through
      *        unchanged, or {@code null} for an elicit step's own question

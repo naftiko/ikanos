@@ -229,6 +229,26 @@ public class RestInputRequestIntegrationTest {
                         outputParameters:
                           confirmed:
                             type: boolean
+                      book-then-keep:
+                        description: Book a slot, then ask to keep it, under its own key.
+                        steps:
+                          book-slot:
+                            type: call
+                            call: port.book-slot
+                          confirm:
+                            type: elicit
+                            requestKey: keep_slot
+                            message: Keep the booked slot?
+                            fields:
+                              confirmed:
+                                type: boolean
+                                description: Whether the slot is kept
+                        mappings:
+                        - target: confirmed
+                          value: $.confirm.confirmed
+                        outputParameters:
+                          confirmed:
+                            type: boolean
                       confirm-through-a-call:
                         description: Ask through the flow that asks.
                         steps:
@@ -265,6 +285,12 @@ public class RestInputRequestIntegrationTest {
                           twice:
                             method: POST
                             ref: departure.confirm-twice
+                      keyed:
+                        path: /keyed
+                        operations:
+                          keyed:
+                            method: POST
+                            ref: departure.book-then-keep
                       nested:
                         path: /nested
                         operations:
@@ -381,6 +407,41 @@ public class RestInputRequestIntegrationTest {
 
         assertEquals(Status.SUCCESS_OK, done.getStatus());
         assertTrue(body(done).path("confirmed").asBoolean(), String.valueOf(body(done)));
+    }
+
+    private static final String KEYED_ANSWER =
+            "{\"inputResponses\":{\"keep_slot\":{\"action\":\"accept\","
+                    + "\"content\":{\"confirmed\":true}}}}";
+
+    @Test
+    void postingTheAnswerUnderTheRequestKeyShouldCompleteTheOperationUnderNone()
+            throws Exception {
+        RestServerAdapter adapter = rest(load(NONE));
+        Response asked = send(adapter, Method.POST, "/keyed", null);
+        assertEquals(java.util.List.of("keep_slot"),
+                body(asked).path("inputRequests").propertyNames().stream().toList());
+
+        Response done = send(adapter, Method.POST, asked.getLocationRef().getPath(),
+                KEYED_ANSWER);
+
+        assertEquals(Status.SUCCESS_OK, done.getStatus());
+        assertTrue(body(done).path("confirmed").asBoolean(), String.valueOf(body(done)));
+    }
+
+    @Test
+    void postingTheAnswerUnderTheRequestKeyShouldCompleteTheOperationInADurableMode()
+            throws Exception {
+        RestServerAdapter adapter = rest(load(MEMORY));
+        Response asked = send(adapter, Method.POST, "/keyed", null);
+        assertEquals(java.util.List.of("keep_slot"),
+                body(asked).path("inputRequests").propertyNames().stream().toList());
+
+        Response done = send(adapter, Method.POST, asked.getLocationRef().getPath(),
+                KEYED_ANSWER);
+
+        assertEquals(Status.SUCCESS_OK, done.getStatus());
+        assertTrue(body(done).path("confirmed").asBoolean(), String.valueOf(body(done)));
+        assertEquals(1, bookings.get(), "The slot booked before the question is booked once");
     }
 
     @Test

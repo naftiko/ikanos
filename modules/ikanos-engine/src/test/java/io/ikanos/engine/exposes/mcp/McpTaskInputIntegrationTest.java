@@ -22,6 +22,7 @@ import java.net.ServerSocket;
 import java.nio.file.Path;
 import java.time.Duration;
 import java.time.Instant;
+import java.util.List;
 import java.util.Map;
 import java.util.concurrent.Callable;
 import java.util.concurrent.atomic.AtomicInteger;
@@ -254,6 +255,34 @@ public class McpTaskInputIntegrationTest {
             JsonNode ack = update(adapter, taskId, KEY, ACCEPT);
             assertEquals("complete", ack.path("result").path("resultType").asString(),
                     ack.toString());
+
+            JsonNode done = awaitSettled(adapter, taskId);
+            assertEquals("completed", done.path("status").asString(), done.toString());
+            assertTrue(done.path("result").toString().contains("\"confirmed\":true"),
+                    done.toString());
+            assertEquals(1, bookings.get(), "The slot booked before the question is booked once");
+        } finally {
+            capability.getDurability().close();
+        }
+    }
+
+    @Test
+    void aTaskShouldAskAndTakeItsAnswerUnderTheStepsRequestKey() throws Exception {
+        // #1306: the task's questions and tasks/update use the elicit step's requestKey.
+        String yaml = yaml().replace("type: elicit\n",
+                "type: elicit\n            requestKey: clearance\n");
+        Capability capability = new Capability(yamlMapper.readValue(yaml, IkanosSpec.class));
+        try {
+            McpServerAdapter adapter = mcp(capability);
+            String taskId = create(adapter);
+
+            JsonNode waiting = awaitSettled(adapter, taskId);
+            assertEquals("input_required", waiting.path("status").asString(), waiting.toString());
+            assertEquals(List.of("clearance"),
+                    waiting.path("inputRequests").propertyNames().stream().toList(),
+                    waiting.toString());
+
+            update(adapter, taskId, "clearance", ACCEPT);
 
             JsonNode done = awaitSettled(adapter, taskId);
             assertEquals("completed", done.path("status").asString(), done.toString());
