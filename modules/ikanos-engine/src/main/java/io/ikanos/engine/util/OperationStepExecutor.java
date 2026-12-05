@@ -902,6 +902,44 @@ public class OperationStepExecutor {
     }
 
     /**
+     * Apply the consumed operation's own {@code outputParameters} to the result of a direct
+     * {@code call:}, with the same mapping a step gets ({@link #resolveStepOutput}) (#1321).
+     *
+     * <p>An exposure calls this only when it declares no {@code outputParameters} of its own:
+     * those win. Nothing is mapped, so the caller returns the raw document as before, when the
+     * operation declares no {@code outputParameters}, when the call failed (an error body is not
+     * the document the operation describes), when there is no body, when the body is binary, or
+     * when it cannot be read as a document.</p>
+     *
+     * @param result the consumed result of the direct call (may be {@code null})
+     * @return the mapped JSON text, or {@code null} when nothing was mapped
+     */
+    public String mapOperationOutput(ConsumedResult result) {
+        if (result == null || !result.isSuccessful() || !result.hasBody()) {
+            return null;
+        }
+        ConsumedOperationView operation = result.operation();
+        if (operation == null || operation.isBinary() || operation.outputParameters() == null
+                || operation.outputParameters().isEmpty()) {
+            return null;
+        }
+        try {
+            // document() rather than the step's text parse: it is the same tree for JSON and
+            // native results, and it also honours the operation's outputRawFormat
+            JsonNode rawOutput = result.document();
+            if (rawOutput == null || rawOutput.isMissingNode()) {
+                return null;
+            }
+            JsonNode mapped = resolveStepOutput(operation, rawOutput);
+            return mapped == rawOutput ? null : mapper.writeValueAsString(mapped);
+        } catch (JacksonException | IOException e) {
+            logger.debug("Output of operation '" + operation.name()
+                    + "' is not a document; returning it unmapped", e);
+            return null;
+        }
+    }
+
+    /**
      * Prepare an invocation for a call specification ({@code namespace.operation}).
      *
      * @return the prepared invocation, or {@code null} when the call is absent, malformed, or

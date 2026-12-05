@@ -279,16 +279,20 @@ class FakeAdapterAcceptanceTest {
         List<ResourceHandler.ResourceContent> contents =
                 mcp().getResourceHandler().read("people://users/u-9");
 
+        // The resource declares no outputParameters: get-user's own apply (#1321)
         assertEquals(1, contents.size());
-        assertEquals("u-9", JSON.readTree(contents.get(0).text).path("id").asString());
+        assertEquals("u-9", JSON.readTree(contents.get(0).text).path("user-id").asString());
     }
 
     @Test
-    void restOperationShouldForwardUnmappedFakeBodyAndStatus() throws Exception {
+    void restOperationShouldForwardTheOperationOutputAndStatus() throws Exception {
         Response response = restGet("/users");
 
+        // The REST operation declares no outputParameters: get-user's own apply (#1321)
         assertEquals(Status.SUCCESS_OK, response.getStatus());
-        assertEquals("u-rest", JSON.readTree(response.getEntity().getText()).path("id").asString());
+        JsonNode body = JSON.readTree(response.getEntity().getText());
+        assertEquals("u-rest", body.path("user-id").asString());
+        assertEquals("t-2", body.path("team").asString());
     }
 
     /**

@@ -362,7 +362,7 @@ public class ResourceRestlet extends Restlet {
                     return true;
                 }
 
-                sendResponse(serverOp, response, found);
+                sendResponse(serverOp, response, found, true);
                 return true;
             } else if (canBuildMockResponse(serverOp)) {
                 // No HTTP client adapter found, use mock mode with static values
@@ -427,7 +427,7 @@ public class ResourceRestlet extends Restlet {
             if (found != null) {
                 // Return the response based on the last client request
                 response.setStatus(statusOf(found));
-                sendResponse(serverOp, response, found);
+                sendResponse(serverOp, response, found, false);
                 return true;
             } else if (canBuildMockResponse(serverOp)) {
                 // No HTTP client adapter found, use mock mode with static values
@@ -516,7 +516,10 @@ public class ResourceRestlet extends Restlet {
                 // An upstream error is answered as in call: and steps: mode (#879)
                 OperationStepExecutor.failIfUnsuccessful(serverOp.getRef(), result.lastResult);
                 response.setStatus(statusOf(result.lastResult));
-                sendResponse(serverOp, response, result.lastResult);
+                // A single-call flow that shapes no output passes its operation's result
+                // through: the operation's outputParameters then apply (#1321)
+                sendResponse(serverOp, response, result.lastResult,
+                        fn.passesOperationResultThrough(capability));
                 return true;
             }
 
@@ -706,6 +709,22 @@ public class ResourceRestlet extends Restlet {
 
     void sendResponse(RestServerOperationSpec serverOp, Response response,
             ConsumedResult found) {
+        sendResponse(serverOp, response, found, false);
+    }
+
+    /**
+     * Send the consumed result as the REST response.
+     *
+     * <p>The operation's own {@code outputParameters} win. Without them, a direct call
+     * ({@code directCall}) sends the consumed operation's {@code outputParameters} applied to
+     * the upstream document, as a step would get them (#1321). Otherwise the raw entity is
+     * forwarded.</p>
+     *
+     * @param directCall whether {@code found} is the result of a single direct {@code call:},
+     *                   rather than the last result of a sequence of steps
+     */
+    void sendResponse(RestServerOperationSpec serverOp, Response response,
+            ConsumedResult found, boolean directCall) {
         // Binary path: the consumed operation declared `outputRawFormat: binary`. Stream (or
         // buffer) the raw bytes under the size cap, return them with the resolved Content-Type,
         // and skip output mappings (they are nonsensical for raw bytes). See
@@ -729,7 +748,12 @@ public class ResourceRestlet extends Restlet {
                         "Failed to map output parameters", e);
             }
         } else {
-            response.setEntity(rawEntityOf(found));
+            String mapped = directCall ? stepExecutor.mapOperationOutput(found) : null;
+            if (mapped != null) {
+                response.setEntity(mapped, MediaType.APPLICATION_JSON);
+            } else {
+                response.setEntity(rawEntityOf(found));
+            }
         }
 
         commit(serverOp, response);

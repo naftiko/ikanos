@@ -27,6 +27,12 @@ import java.util.Map;
 
 import org.junit.jupiter.api.Test;
 import org.restlet.Request;
+import org.restlet.Response;
+import org.restlet.data.Status;
+import org.restlet.representation.StringRepresentation;
+import io.ikanos.engine.consumes.http.HttpConsumedResult;
+import io.ikanos.spec.OutputParameterSpec;
+import io.ikanos.spec.consumes.http.HttpClientOperationSpec;
 import org.restlet.data.MediaType;
 import org.restlet.data.Method;
 import io.ikanos.Capability;
@@ -34,6 +40,8 @@ import io.ikanos.spec.exposes.rest.RestServerSpec;
 import io.ikanos.spec.scripting.OperationStepScriptSpec;
 import io.ikanos.spec.util.OperationStepCallSpec;
 import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+import io.ikanos.spec.util.IkanosMappers;
 import tools.jackson.databind.node.JsonNodeFactory;
 
 /**
@@ -382,5 +390,81 @@ public class OperationStepExecutorTest {
             messages.append(cause.getMessage()).append(" | ");
         }
         return messages.toString();
+    }
+
+    // ── mapOperationOutput (#1321) ──────────────────────────────────────────────────────────────
+
+    private static HttpConsumedResult httpResult(String outputRawFormat, Status status,
+            String body, MediaType type, OutputParameterSpec... outputParameters) {
+        HttpClientOperationSpec operation = new HttpClientOperationSpec();
+        operation.setName("get-ship");
+        operation.setOutputRawFormat(outputRawFormat);
+        operation.getOutputParameters().addAll(List.of(outputParameters));
+        Response response = new Response(new Request());
+        response.setStatus(status);
+        if (body != null) {
+            response.setEntity(new StringRepresentation(body, type));
+        }
+        return new HttpConsumedResult(operation, response);
+    }
+
+    private static OutputParameterSpec named(String name, String mapping) {
+        return new OutputParameterSpec(name, "string", null, mapping);
+    }
+
+    private static final ObjectMapper JSON = IkanosMappers.json();
+
+    @Test
+    void mapOperationOutputShouldProjectTheNamedOutputParameters() throws Exception {
+        String mapped = new OperationStepExecutor(null).mapOperationOutput(httpResult(null,
+                Status.SUCCESS_OK, "{\"imo\": \"1\", \"vessel\": {\"name\": \"Sea Eagle\"}}",
+                MediaType.APPLICATION_JSON, named("name", "$.vessel.name")));
+
+        assertEquals(JSON.readTree("{\"name\": \"Sea Eagle\"}"), JSON.readTree(mapped));
+    }
+
+    @Test
+    void mapOperationOutputShouldMapANonJsonOutputRawFormat() throws Exception {
+        String mapped = new OperationStepExecutor(null).mapOperationOutput(httpResult("xml",
+                Status.SUCCESS_OK, "<ship><imo>1</imo><name>Sea Eagle</name></ship>",
+                MediaType.APPLICATION_XML, named("name", "$.name")));
+
+        assertEquals(JSON.readTree("{\"name\": \"Sea Eagle\"}"), JSON.readTree(mapped));
+    }
+
+    @Test
+    void mapOperationOutputShouldKeepArrayElementsAndAddTheNamedFields() throws Exception {
+        String mapped = new OperationStepExecutor(null).mapOperationOutput(httpResult(null,
+                Status.SUCCESS_OK, "[{\"id\": \"1\", \"n\": \"a\"}, {\"id\": \"2\", \"n\": \"b\"}]",
+                MediaType.APPLICATION_JSON, named("label", "$.n")));
+
+        assertEquals(JSON.readTree("[{\"id\": \"1\", \"n\": \"a\", \"label\": \"a\"},"
+                + " {\"id\": \"2\", \"n\": \"b\", \"label\": \"b\"}]"), JSON.readTree(mapped));
+    }
+
+    @Test
+    void mapOperationOutputShouldReturnNullForABodyThatIsNotADocument() {
+        assertNull(new OperationStepExecutor(null).mapOperationOutput(httpResult(null,
+                Status.SUCCESS_OK, "plain text, not JSON", MediaType.TEXT_PLAIN,
+                named("name", "$.name"))), "the raw text goes out");
+    }
+
+    @Test
+    void mapOperationOutputShouldReturnNullWithoutABody() {
+        assertNull(new OperationStepExecutor(null).mapOperationOutput(httpResult(null,
+                Status.SUCCESS_OK, null, null, named("name", "$.name"))));
+    }
+
+    @Test
+    void mapOperationOutputShouldReturnNullWhenTheOperationDeclaresNoOutputParameters() {
+        assertNull(new OperationStepExecutor(null).mapOperationOutput(httpResult(null,
+                Status.SUCCESS_OK, "{\"name\": \"Sea Eagle\"}", MediaType.APPLICATION_JSON)));
+    }
+
+    @Test
+    void mapOperationOutputShouldReturnNullForAFailedCall() {
+        assertNull(new OperationStepExecutor(null).mapOperationOutput(httpResult(null,
+                Status.SERVER_ERROR_INTERNAL, "{\"name\": \"boom\"}",
+                MediaType.APPLICATION_JSON, named("name", "$.name"))), "an error body is not mapped");
     }
 }
