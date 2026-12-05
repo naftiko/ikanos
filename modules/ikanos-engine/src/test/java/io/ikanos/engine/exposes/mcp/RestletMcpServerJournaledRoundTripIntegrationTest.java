@@ -121,10 +121,10 @@ class RestletMcpServerJournaledRoundTripIntegrationTest {
                             type: string
                             description: Voyage to book
                         steps:
-                          book-slot:
+                          - name: book-slot
                             type: call
-                            call: port.book-slot
-                          confirm:
+                            what: port.book-slot
+                          - name: confirm
                             type: elicit
                             message: Keep the booked slot?
                             fields:
@@ -152,10 +152,10 @@ class RestletMcpServerJournaledRoundTripIntegrationTest {
                         uri: shipyard://slots/note
                         description: Book a slot and publish its note, once confirmed.
                         steps:
-                          book-slot:
+                          - name: book-slot
                             type: call
-                            call: port.book-slot
-                          confirm:
+                            what: port.book-slot
+                          - name: confirm
                             type: elicit
                             message: Publish the slot note?
                             fields:

@@ -139,10 +139,10 @@ class RestletMcpServerTasksIntegrationTest {
                           interaction:
                             mode: task
                         steps:
-                          book-slot:
+                          - name: book-slot
                             type: call
-                            call: port.book-slot
-                          confirm:
+                            what: port.book-slot
+                          - name: confirm
                             type: elicit
                             message: Keep the booked slot?
                             fields:
