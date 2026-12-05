@@ -706,7 +706,7 @@ class RestletUpstreamTransportTest {
         org.restlet.Client client = new org.restlet.Client(context, Protocol.HTTP);
         client.start();
         RestletUpstreamTransport transport = new RestletUpstreamTransport(client,
-                "http://localhost:" + port + "/mcp", null, Map.of(),
+                "http://localhost:" + port + "/mcp", null, Map.of(), null,
                 java.time.Duration.ofMillis(500));
         transport.start();
         rendezvous = new CountDownLatch(2); // never reached by one call: the handler holds it
@@ -751,7 +751,7 @@ class RestletUpstreamTransportTest {
             });
             RestletUpstreamTransport transport = new RestletUpstreamTransport(client,
                     "http://localhost:" + blackHole.getLocalPort() + "/mcp", null, Map.of(),
-                    java.time.Duration.ofSeconds(2));
+                    null, java.time.Duration.ofSeconds(2));
             transport.open();
             tools.jackson.databind.node.ObjectNode params = IkanosMappers.json().createObjectNode();
             params.put("name", "get-invoice");

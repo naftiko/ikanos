@@ -28,6 +28,8 @@ import org.restlet.ext.mcp.McpTask;
 import org.restlet.ext.mcp.McpTasksClient;
 import io.modelcontextprotocol.modern.McpSchema;
 import io.ikanos.engine.consumes.http.ConsumedAuthentication;
+import io.ikanos.engine.consumes.oauth2.OAuth2TokenManager;
+import io.ikanos.engine.consumes.oauth2.TokenUnavailableException;
 import io.ikanos.engine.observability.OtelRestletBridge;
 import io.ikanos.engine.observability.TelemetryBootstrap;
 import io.ikanos.spec.consumes.http.AuthenticationSpec;
@@ -94,6 +96,8 @@ public final class RestletUpstreamTransport implements UpstreamTransport {
     private final AuthenticationSpec authentication;
     private final Map<String, Object> startTemplates;
     private final Duration timeout;
+    /** The token manager of an {@code oauth2} adapter, or {@code null}. */
+    private final OAuth2TokenManager tokens;
     private org.restlet.ext.mcp.McpClientAdapter restlet;
     private McpAsyncClient modern;
     private McpTasksClient tasks;
@@ -132,12 +136,14 @@ public final class RestletUpstreamTransport implements UpstreamTransport {
      * @param startTemplates what the credential's templates can read with no call: the bindings.
      *        Restlet probes {@code server/discover} when it starts, outside any call, and that
      *        request carries the credential only if these alone render it
+     * @param tokens the token manager of an {@code oauth2} adapter (#260), or {@code null}
      * @param timeout the time limit of a request
      */
     public RestletUpstreamTransport(Client client, String endpoint,
             AuthenticationSpec authentication, Map<String, Object> startTemplates,
-            Duration timeout) {
+            OAuth2TokenManager tokens, Duration timeout) {
         this.client = client;
+        this.tokens = tokens;
         this.endpoint = endpoint;
         this.authentication = authentication;
         this.startTemplates = startTemplates;
@@ -246,7 +252,7 @@ public final class RestletUpstreamTransport implements UpstreamTransport {
      */
     private org.restlet.ext.mcp.McpClientAdapter newAdapter(boolean asking) {
         org.restlet.ext.mcp.McpClientAdapter adapter =
-                new org.restlet.ext.mcp.McpClientAdapter(client, endpoint);
+                new org.restlet.ext.mcp.McpClientAdapter(connector(), endpoint);
         adapter.setProtocolVersion(org.restlet.ext.mcp.McpProtocol.MODERN_VERSION);
         adapter.setRequestTimeout(timeout);
         // The engine's cap on a message, as the default transport's, not Restlet's 1 MiB
@@ -260,13 +266,13 @@ public final class RestletUpstreamTransport implements UpstreamTransport {
             if (state == null) {
                 // The probe of the start, which belongs to no call: only what the bindings fill
                 if (ConsumedAuthentication.canRender(authentication, startTemplates)) {
-                    ConsumedAuthentication.apply(authentication, null, request, endpoint,
-                            startTemplates);
+                    ConsumedAuthentication.apply(authentication, tokens, null, request,
+                            endpoint, startTemplates);
                 }
                 return;
             }
             ConsumedAuthentication.apply(state.withCredential() ? authentication : null,
-                    null, request, endpoint, state.templates());
+                    tokens, null, request, endpoint, state.templates());
             try (Scope ignored = state.telemetry().makeCurrent()) {
                 OtelRestletBridge.injectContext(request);
             }
@@ -278,6 +284,10 @@ public final class RestletUpstreamTransport implements UpstreamTransport {
                 adapter.stop();
             } catch (RuntimeException stopFailure) {
                 e.addSuppressed(stopFailure);
+            }
+            RuntimeException refused = authorizationFailure(e);
+            if (refused != null) {
+                throw refused;
             }
             Throwable cause = Exceptions.unwrap(e);
             throw new McpClientException("The Restlet MCP client cannot start on " + endpoint
@@ -305,6 +315,70 @@ public final class RestletUpstreamTransport implements UpstreamTransport {
             }
             return askingTasks;
         }
+    }
+
+    /**
+     * What the Restlet client sends through: the adapter's connector, behind the client-side
+     * filter of an {@code oauth2} adapter (#1218, #1220), which renews a refused token and sends
+     * the request once more, and ends the call on {@code insufficient_scope}. Restlet's MCP client
+     * takes a {@code Client}, not a {@code Restlet}, so the filter sits in a {@code Client} with
+     * no connector of its own; each Restlet client of the transport gets one, over the same
+     * connector and token manager.
+     */
+    private Client connector() {
+        return tokens == null ? client : new AuthorizingClient(client, tokens);
+    }
+
+    /** A {@code Client} that sends through {@link McpAuthorizationFilter} to the connector. */
+    static final class AuthorizingClient extends Client {
+
+        private final Client next;
+        private final org.restlet.Restlet filter;
+
+        AuthorizingClient(Client next, OAuth2TokenManager tokens) {
+            // No protocol: no connector of its own, the requests go to next
+            super(next.getContext(), java.util.List.of());
+            this.next = next;
+            this.filter = new McpAuthorizationFilter(next, tokens);
+        }
+
+        @Override
+        public boolean isStarted() {
+            return next.isStarted();
+        }
+
+        @Override
+        public synchronized void start() {
+            // next is the adapter's to start
+        }
+
+        @Override
+        public synchronized void stop() {
+            // next is the adapter's to stop
+        }
+
+        @Override
+        public void handle(org.restlet.Request request, org.restlet.Response response) {
+            filter.handle(request, response);
+        }
+    }
+
+    /**
+     * The {@link TokenUnavailableException} or {@link InsufficientScopeException} in the cause
+     * chain of {@code error}, which Restlet's client wraps when the filter or the credential
+     * throws on its worker, or {@code null}.
+     */
+    static RuntimeException authorizationFailure(Throwable error) {
+        for (Throwable cause = error; cause != null; cause = cause.getCause()) {
+            if (cause instanceof TokenUnavailableException
+                    || cause instanceof InsufficientScopeException) {
+                return (RuntimeException) cause;
+            }
+            if (cause.getCause() == cause) {
+                break;
+            }
+        }
+        return null;
     }
 
     /**
@@ -380,9 +454,16 @@ public final class RestletUpstreamTransport implements UpstreamTransport {
                 default -> throw new McpClientException("Upstream MCP " + method
                         + " is not supported by the Restlet MCP client yet (#1256)");
             };
-        } catch (McpClientException e) {
-            throw e;
         } catch (RuntimeException e) {
+            // A missing token or an insufficient scope keeps its type: the call answers them as
+            // such, not as an upstream failure (UpstreamCall)
+            RuntimeException refused = authorizationFailure(e);
+            if (refused != null) {
+                throw refused;
+            }
+            if (e instanceof McpClientException failure) {
+                throw failure;
+            }
             Throwable cause = Exceptions.unwrap(e);
             throw new McpClientException("Upstream MCP " + method + " failed: "
                     + cause.getMessage(), cause);

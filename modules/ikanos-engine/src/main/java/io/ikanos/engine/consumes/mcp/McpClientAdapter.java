@@ -188,7 +188,7 @@ public class McpClientAdapter extends ClientAdapter {
                     spec.getAuthentication(),
                     ConsumedAuthentication.withBindings(null,
                             capability != null ? capability.getBindings() : null),
-                    RESTLET_REQUEST_TIMEOUT);
+                    tokens, RESTLET_REQUEST_TIMEOUT);
             this.transport = restletTransport;
         } else {
             this.restletTransport = null;
