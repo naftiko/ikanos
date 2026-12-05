@@ -48,14 +48,13 @@ import tools.jackson.databind.ObjectMapper;
 import tools.jackson.databind.node.ObjectNode;
 
 /**
- * The upstream transport on Restlet's {@code org.restlet.ext.mcp} client, selected with
- * {@code -Dikanos.mcp.client=restlet} (experimental, #1256). It speaks the {@code 2026-07-28}
- * revision only, as the default transport does.
+ * The upstream transport of a consumed MCP adapter, on Restlet's {@code org.restlet.ext.mcp}
+ * client (#1256). It speaks the {@code 2026-07-28} revision only.
  *
  * <p>It serves {@code tools/list} and {@code tools/call}. A call's credential, rendered from its
  * own parameters, and the caller's trace context travel with the call as a Reactor context
  * ({@code contextWrite}), which Restlet hands to {@code setCallCustomizer} on the worker that sends
- * the request. Differences from the default transport:</p>
+ * the request. What it serves and how it behaves:</p>
  * <ul>
  *   <li>A question of the upstream ({@code mayElicit}) is served: a call that declares
  *       {@code elicitation} declares it to the upstream, and each round, with the upstream's
@@ -72,7 +71,14 @@ import tools.jackson.databind.node.ObjectNode;
  *   <li>Restlet words its own failures, and does not follow redirects.</li>
  * </ul>
  */
-public final class RestletUpstreamTransport implements UpstreamTransport {
+public final class RestletUpstreamTransport {
+
+    /**
+     * {@code _meta} key of the capabilities the client declares on a request (MCP 2026-07-28
+     * requires it on every request). Empty unless the call declares its own, as
+     * {@code UpstreamCall} does for the elicitation capability and the tasks extension.
+     */
+    static final String META_CLIENT_CAPABILITIES = "io.modelcontextprotocol/clientCapabilities";
 
     private static final ObjectMapper JSON = IkanosMappers.json();
     private static final TypeReference<Map<String, Object>> MAP = new TypeReference<>() {};
@@ -150,7 +156,7 @@ public final class RestletUpstreamTransport implements UpstreamTransport {
         this.timeout = timeout;
     }
 
-    @Override
+    /** The upstream's endpoint, as resolved when the adapter was built. */
     public String getEndpoint() {
         return endpoint;
     }
@@ -440,7 +446,23 @@ public final class RestletUpstreamTransport implements UpstreamTransport {
         }
     }
 
-    @Override
+    /** {@link #call(String, String, ObjectNode, Map, boolean)} with the credential. */
+    public JsonNode call(String method, String name, ObjectNode params,
+            Map<String, Object> templates) {
+        return call(method, name, params, templates, true);
+    }
+
+    /**
+     * Sends one MCP request and returns its {@code result}.
+     *
+     * @param method the MCP method, e.g. {@code tools/call}
+     * @param name the tool or task name, or {@code null}
+     * @param params the request params (a {@code _meta} object is added)
+     * @param templates parameters for credential templates (already merged with bindings)
+     * @param withCredential {@code false} to send the request with no authentication
+     * @return the JSON-RPC {@code result}
+     * @throws McpClientException on transport, HTTP or JSON-RPC failure
+     */
     public JsonNode call(String method, String name, ObjectNode params,
             Map<String, Object> templates, boolean withCredential) {
         CallState state = new CallState(templates, withCredential,
@@ -485,7 +507,7 @@ public final class RestletUpstreamTransport implements UpstreamTransport {
      */
     private JsonNode callTool(ObjectNode params, Context context) {
         JsonNode capabilities = params.path("_meta")
-                .path(McpStreamableHttpTransport.META_CLIENT_CAPABILITIES);
+                .path(META_CLIENT_CAPABILITIES);
         Map<String, Object> arguments = JSON.convertValue(params.path("arguments"), MAP);
         if (capabilities.path("extensions").has(McpTask.EXTENSION_ID)) {
             return callToolAsTask(params, arguments, capabilities.has("elicitation"), context);
