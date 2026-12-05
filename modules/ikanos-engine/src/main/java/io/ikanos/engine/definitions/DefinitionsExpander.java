@@ -45,6 +45,7 @@ import io.ikanos.spec.exposes.mcp.McpServerToolSpec;
 import io.ikanos.spec.exposes.rest.RestServerOperationSpec;
 import io.ikanos.spec.exposes.rest.RestServerResourceSpec;
 import io.ikanos.spec.exposes.rest.RestServerSpec;
+import io.ikanos.spec.util.StepOutputMappingSpec;
 import io.ikanos.spec.util.StructureSpec;
 
 /**
@@ -85,6 +86,13 @@ import io.ikanos.spec.util.StructureSpec;
  *       sets of the definitions (#1133), each a map of such paths to JSONPaths. They merge by
  *       path, in order: a later set wins, and the reference's own {@code mappings} win last.
  *       The merged mappings bind the schema exactly as {@code mappings} alone would.</li>
+ *   <li>A steps-mode {@code mappings} entry may list {@code mappingSets} too (#1150): its
+ *       {@code target} roots the sets' paths and its {@code value} their JSONPaths. It expands to
+ *       one entry per leaf path of the merged sets, at its position, and an explicit entry of
+ *       the unit wins over an expanded one whose target is the same, an ancestor or a
+ *       descendant of its own (an explicit {@code flagship} drops every entry expanded under
+ *       it, an explicit {@code flagship.specs.tonnage} drops an expanded
+ *       {@code flagship.specs}), as the runtime sets each target whole.</li>
  * </ul>
  *
  * <p>The result is the inline equivalent: once expanded, a unit holds no reference, so
@@ -127,6 +135,13 @@ public final class DefinitionsExpander {
      * that use each other from overflowing the stack of the recursive expansion.
      */
     public static final int MAX_EXPANDED_DEPTH = 64;
+
+    /**
+     * Longest path and longest value of a mapping set, in characters (YAML's implicit-key
+     * limit). A use of a set copies its text into each entry it expands to, so a set's text is
+     * bounded where it is declared: a set listed by many entries costs its length each time.
+     */
+    public static final int MAX_MAPPING_SET_TEXT = 1024;
 
     /** Most entries an error quotes from a list of paths; the others are counted. */
     static final int MAX_QUOTED_ENTRIES = 10;
@@ -192,6 +207,35 @@ public final class DefinitionsExpander {
             }
             return out.append(']').toString();
         }
+    }
+
+    /**
+     * The root of a steps-mode mapping: {@code $.} and a step name, which
+     * {@code OperationStepExecutor.resolveJsonPathFromStepContext} reads up to the first
+     * {@code .} or {@code [}.
+     */
+    private static final Pattern STEP_ROOT = Pattern.compile("\\$\\.[^.\\[\\]\\s]+");
+
+    /**
+     * The nesting levels of a mapping path: its property names, plus one for each {@code []}
+     * step into an array's items. Counted without splitting the path, which may be long.
+     */
+    static int levels(String path) {
+        int levels = 1;
+        for (int i = 0; i < path.length(); i++) {
+            char c = path.charAt(i);
+            if (c == '.') {
+                levels++;
+            } else if (c == '[' && i + 1 < path.length() && path.charAt(i + 1) == ']') {
+                levels++;
+            }
+        }
+        return levels;
+    }
+
+    /** Whether a mapping set's path or value is longer than {@link #MAX_MAPPING_SET_TEXT}. */
+    private static boolean isTooLong(String text) {
+        return text != null && text.length() > MAX_MAPPING_SET_TEXT;
     }
 
     /** A bare definition name: no qualifier, no pointer. */
@@ -316,6 +360,11 @@ public final class DefinitionsExpander {
         private final Set<String> usedSets = new HashSet<>();
         private final Set<String> usedSchemas = new HashSet<>();
         private final Set<String> usedMappingSets = new HashSet<>();
+        /**
+         * The mapping sets that declare a path nested deeper than a schema may be, or a path or a
+         * value longer than {@link #MAX_MAPPING_SET_TEXT}: reported where declared, never used.
+         */
+        private final Set<String> deepMappingSets = new LinkedHashSet<>();
         private final Set<String> cyclic = new HashSet<>();
         private final Set<String> tooDeep = new HashSet<>();
         private final Set<String> checkedSchemas = new HashSet<>();
@@ -346,6 +395,15 @@ public final class DefinitionsExpander {
                     ? definitions.getSchemas() : Map.of();
             this.mappingSets = definitions != null && definitions.getMappingSets() != null
                     ? definitions.getMappingSets() : Map.of();
+            for (Map.Entry<String, Map<String, String>> set : this.mappingSets.entrySet()) {
+                for (Map.Entry<String, String> entry : set.getValue().entrySet()) {
+                    if (levels(entry.getKey()) > MAX_EXPANDED_DEPTH
+                            || isTooLong(entry.getKey()) || isTooLong(entry.getValue())) {
+                        deepMappingSets.add(set.getKey());
+                        break;
+                    }
+                }
+            }
             this.errors = errors;
             this.warnings = warnings;
             findCycles();
@@ -379,6 +437,7 @@ public final class DefinitionsExpander {
                 outputs = keyed;
             }
             tool.setOutputParameters(outputs);
+            expandStepMappings(location, tool.getMappings(), outputs, orchestrated);
         }
 
         void expandFlow(AggregateFlowSpec flow) {
@@ -395,6 +454,8 @@ public final class DefinitionsExpander {
             // A flow with neither call nor steps is a mock, whose outputs are static values
             flow.setOutputParameters(expandOutputs(location, orchestrated,
                     !orchestrated && flow.getCall() != null, flow.getOutputParameters()));
+            expandStepMappings(location, flow.getMappings(), flow.getOutputParameters(),
+                    orchestrated);
         }
 
         /**
@@ -443,6 +504,8 @@ public final class DefinitionsExpander {
             operation.setOutputParameters(expandOutputs(location, orchestrated,
                     !orchestrated && (operation.getCall() != null || operation.getRef() != null),
                     operation.getOutputParameters()));
+            expandStepMappings(location, operation.getMappings(),
+                    operation.getOutputParameters(), orchestrated);
         }
 
         /**
@@ -489,6 +552,37 @@ public final class DefinitionsExpander {
          */
         private void checkMappingSets() {
             for (Map.Entry<String, Map<String, String>> set : mappingSets.entrySet()) {
+                if (deepMappingSets.contains(set.getKey())) {
+                    Quoted deep = new Quoted();
+                    Quoted longPaths = new Quoted();
+                    Quoted longValues = new Quoted();
+                    for (Map.Entry<String, String> entry : set.getValue().entrySet()) {
+                        if (levels(entry.getKey()) > MAX_EXPANDED_DEPTH) {
+                            deep.add(entry.getKey(), null);
+                        }
+                        if (isTooLong(entry.getKey())) {
+                            longPaths.add(entry.getKey(), null);
+                        }
+                        if (isTooLong(entry.getValue())) {
+                            longValues.add(entry.getKey(), null);
+                        }
+                    }
+                    String where = owner + ", mapping set '" + set.getKey() + "' ";
+                    if (!deep.isEmpty()) {
+                        errors.add(where + "binds the path " + deep + ", nested deeper than "
+                                + MAX_EXPANDED_DEPTH + " levels, the most a schema may nest. The"
+                                + " set is not used.");
+                    }
+                    if (!longPaths.isEmpty()) {
+                        errors.add(where + "binds the path " + longPaths + ", longer than "
+                                + MAX_MAPPING_SET_TEXT + " characters. The set is not used.");
+                    }
+                    if (!longValues.isEmpty()) {
+                        errors.add(where + "binds " + longValues + " to a value longer than "
+                                + MAX_MAPPING_SET_TEXT + " characters. The set is not used.");
+                    }
+                    continue;
+                }
                 if (set.getValue().isEmpty()) {
                     errors.add(owner + ", mapping set '" + set.getKey() + "' declares no"
                             + " mapping. Declare it as a map of paths to JSONPaths.");
@@ -817,7 +911,7 @@ public final class DefinitionsExpander {
                 resolveListedMappingSets(property, location);
             }
             String name = use.getSchema();
-            ListedSets sets = listedSets(use, location);
+            ListedSets sets = listedSets(use.getMappingSets(), location);
             if (position == Position.UNREAD) {
                 if (lookupSchema(name, location) != null) {
                     markUsed(name);
@@ -876,6 +970,288 @@ public final class DefinitionsExpander {
         }
 
         /**
+         * Expand the steps-mode {@code mappings} entries of a unit that list
+         * {@code mappingSets} (#1150), in place. Such an entry roots the merged sets' paths:
+         * each leaf path becomes an entry whose {@code target} is the entry's target joined to
+         * the path, and whose {@code value} is the entry's value followed by the relative
+         * JSONPaths bound along the path, as a call-mode output reads them. A path with a
+         * descendant bound in the sets is not emitted itself: the runtime sets each target
+         * whole. An explicit entry of the unit for the same target, or for a target above or
+         * below it, wins: the runtime sets each target whole, in list order.
+         *
+         * @param outputs      the unit's expanded outputs, against which a target that names one
+         *                     of them is checked
+         * @param orchestrated whether the unit has steps; step mappings serve no other unit, so
+         *                     there the sets are only resolved, to report unknown names
+         */
+        void expandStepMappings(String location, List<StepOutputMappingSpec> mappings,
+                List<OutputParameterSpec> outputs, boolean orchestrated) {
+            if (mappings == null || mappings.isEmpty()) {
+                return;
+            }
+            if (!orchestrated) {
+                for (StepOutputMappingSpec mapping : mappings) {
+                    resolveMappingSets(mapping.getMappingSets(),
+                            location + ", mapping '" + mapping.getTarget() + "'");
+                }
+                return;
+            }
+            if (mappings.stream().allMatch(mapping -> mapping.getMappingSets().isEmpty())) {
+                return; // nothing to expand: the explicit targets are left as they load on main
+            }
+            Set<String> explicit = new HashSet<>();
+            boolean tooDeep = false;
+            for (StepOutputMappingSpec mapping : mappings) {
+                String target = mapping.getTarget();
+                if (target != null && levels(target) > MAX_EXPANDED_DEPTH) {
+                    // Its ancestors would cost the square of its depth
+                    errors.add(location + ", mapping '" + Quoted.cut(target) + "': a target nests"
+                            + " at most " + MAX_EXPANDED_DEPTH + " levels.");
+                    tooDeep = true;
+                } else if (mapping.getMappingSets().isEmpty() && target != null) {
+                    explicit.add(target);
+                }
+            }
+            if (tooDeep) {
+                return;
+            }
+            Set<String> explicitAncestors = ancestors(explicit);
+            List<StepOutputMappingSpec> expanded = new ArrayList<>();
+            boolean changed = false;
+            for (StepOutputMappingSpec mapping : mappings) {
+                if (mapping.getMappingSets().isEmpty()) {
+                    expanded.add(mapping);
+                    continue;
+                }
+                changed = true;
+                String where = location + ", mapping '"
+                        + (mapping.getTarget() != null ? Quoted.cut(mapping.getTarget()) : null)
+                        + "'";
+                for (StepOutputMappingSpec entry : expandStepMapping(mapping, where, outputs)) {
+                    if (!overlaps(explicit, explicitAncestors, entry.getTarget())) {
+                        expanded.add(entry);
+                    }
+                }
+            }
+            if (changed) {
+                mappings.clear();
+                mappings.addAll(expanded);
+            }
+        }
+
+        /** The entries one steps-mode mapping entry with {@code mappingSets} expands to. */
+        private List<StepOutputMappingSpec> expandStepMapping(StepOutputMappingSpec mapping,
+                String location, List<OutputParameterSpec> outputs) {
+            ListedSets sets = listedSets(mapping.getMappingSets(), location);
+            boolean unresolved = sets.unresolved();
+            String root = mapping.getValue() != null ? mapping.getValue().trim() : null;
+            if (unresolved || mapping.getTarget() == null || root == null
+                    || !STEP_ROOT.matcher(root).lookingAt()) {
+                if (!unresolved) {
+                    errors.add(location + ": 'mappingSets' needs 'target' and a 'value' JSONPath"
+                            + " ('$.<step>...'), the roots of the sets' paths.");
+                }
+                return List.of();
+            }
+            // Each entry the sets expand to copies the target and the value, so they are bounded
+            // as a set's paths and values are
+            if (isTooLong(mapping.getTarget()) || isTooLong(root)) {
+                errors.add(location + ": beside 'mappingSets', 'target' and 'value' are at most "
+                        + MAX_MAPPING_SET_TEXT + " characters each, as a mapping set's paths and"
+                        + " values are: each entry the sets expand to copies them.");
+                return List.of();
+            }
+            // Charged the entries of the sets it lists, as a mapped output is, before they are
+            // merged or checked: a set listed by many entries is multiplied by each use, so an
+            // entry past the budget costs only the names it lists. The entries emitted are at
+            // most as many
+            if (!withinBudget(sets.entries())) {
+                return List.of();
+            }
+            Map<String, String> values = new LinkedHashMap<>();
+            Map<String, String> origins = new HashMap<>();
+            for (Map.Entry<String, Map<String, String>> set : sets.sets()) {
+                for (Map.Entry<String, String> entry : set.getValue().entrySet()) {
+                    values.put(entry.getKey(), entry.getValue());
+                    origins.put(entry.getKey(), set.getKey());
+                }
+            }
+            Quoted items = new Quoted();
+            for (String path : values.keySet()) {
+                if (path.contains("[]")) {
+                    items.add(path, origins.get(path));
+                }
+            }
+            if (!items.isEmpty()) {
+                errors.add(location + ": " + items + " bind array items, which a steps-mode"
+                        + " mapping cannot reach: it sets each target whole. Map the array whole,"
+                        + " or bind its items in a call-mode output.");
+                return List.of();
+            }
+            // The runtime reads "$.ships." as the whole step output: drop the dot, or the
+            // composed paths would get two (a recursive descent)
+            if (root.endsWith(".")) {
+                root = root.substring(0, root.length() - 1);
+            }
+            Set<String> ancestors = ancestors(values.keySet());
+            // An entry's value composes the values bound along its path, each up to
+            // MAX_MAPPING_SET_TEXT characters, so it can be many times longer than any text of
+            // the document: the use is also charged one declaration per MAX_MAPPING_SET_TEXT
+            // characters of the targets and values it emits, before any is built
+            if (!withinBudget(composedLength(mapping.getTarget(), root, values, ancestors)
+                    / MAX_MAPPING_SET_TEXT)) {
+                return List.of();
+            }
+            List<StepOutputMappingSpec> entries = new ArrayList<>();
+            Quoted missing = new Quoted();
+            OutputParameterSpec output = outputNamed(outputs, mapping.getTarget());
+            for (String path : values.keySet()) {
+                if (ancestors.contains(path)) {
+                    continue; // only leaves are emitted
+                }
+                StringBuilder value = new StringBuilder(root);
+                String[] segments = path.split("\\.");
+                String prefix = "";
+                for (String segment : segments) {
+                    prefix = prefix.isEmpty() ? segment : prefix + "." + segment;
+                    String relative = values.get(prefix);
+                    if (relative != null) {
+                        // Relative to the parent's value, as in a call-mode output
+                        value.append(relativeSuffix(relative));
+                    }
+                }
+                if (output != null && !hasPath(output, segments)) {
+                    missing.add(path, origins.get(path));
+                }
+                entries.add(new StepOutputMappingSpec(mapping.getTarget() + "." + path,
+                        value.toString()));
+            }
+            if (!missing.isEmpty()) {
+                errors.add(location + ": output '" + output.getName() + "' has no path "
+                        + missing + ".");
+                return List.of();
+            }
+            return entries;
+        }
+
+        /**
+         * The characters of the targets and values a steps-mode entry expands to, computed
+         * without building them: for each leaf path, the entry's target, a dot and the path, and
+         * the root followed by the relative JSONPaths bound along the path.
+         *
+         * @param target    the entry's target
+         * @param root      the entry's value, without a trailing dot
+         * @param values    the merged sets, path to relative JSONPath
+         * @param ancestors the paths with a bound descendant, which are not emitted
+         */
+        static long composedLength(String target, String root, Map<String, String> values,
+                Set<String> ancestors) {
+            long total = 0;
+            for (String path : values.keySet()) {
+                if (ancestors.contains(path)) {
+                    continue;
+                }
+                total += target.length() + 1L + path.length() + root.length();
+                for (int dot = path.indexOf('.');; dot = path.indexOf('.', dot + 1)) {
+                    String relative = values.get(dot < 0 ? path : path.substring(0, dot));
+                    if (relative != null) {
+                        total += relativeSuffix(relative).length();
+                    }
+                    if (dot < 0) {
+                        break;
+                    }
+                }
+            }
+            return total;
+        }
+
+        /**
+         * The part of a relative JSONPath that follows its root: nothing for {@code $} and
+         * {@code $.}, which {@code Converter.jsonPathFind} reads as the root itself, and nothing
+         * for a value that is not a JSONPath, which its mapping set reports where declared.
+         */
+        static String relativeSuffix(String jsonPath) {
+            String trimmed = jsonPath.trim();
+            if (!trimmed.startsWith("$") || "$".equals(trimmed) || "$.".equals(trimmed)) {
+                return "";
+            }
+            return trimmed.substring(1);
+        }
+
+        /**
+         * Whether a target equals, contains or sits inside one of the explicit targets, at a cost
+         * proportional to the depth of the target, not to the number of explicit targets.
+         *
+         * @param explicit          the explicit targets of the unit
+         * @param explicitAncestors the proper ancestors of the explicit targets
+         * @param target            the target of an expanded entry
+         */
+        static boolean overlaps(Set<String> explicit, Set<String> explicitAncestors,
+                String target) {
+            // Equal to an explicit target, or one of its ancestors: an explicit target sits
+            // inside it
+            if (explicit.contains(target) || explicitAncestors.contains(target)) {
+                return true;
+            }
+            // Inside an explicit target: one of its own ancestors is explicit
+            for (int dot = target.indexOf('.'); dot >= 0; dot = target.indexOf('.', dot + 1)) {
+                if (explicit.contains(target.substring(0, dot))) {
+                    return true;
+                }
+            }
+            return false;
+        }
+
+        /** The proper ancestors of the given paths: those with a bound descendant. */
+        static Set<String> ancestors(Set<String> paths) {
+            Set<String> ancestors = new HashSet<>();
+            for (String path : paths) {
+                for (int dot = path.indexOf('.'); dot >= 0; dot = path.indexOf('.', dot + 1)) {
+                    ancestors.add(path.substring(0, dot));
+                }
+            }
+            return ancestors;
+        }
+
+        /** The output a steps-mode target names, by the target's first segment, or null. */
+        private static OutputParameterSpec outputNamed(List<OutputParameterSpec> outputs,
+                String target) {
+            if (outputs == null || target == null || target.contains(".")) {
+                return null;
+            }
+            for (OutputParameterSpec output : outputs) {
+                if (target.equals(output.getName())) {
+                    return output;
+                }
+            }
+            return null;
+        }
+
+        /**
+         * Whether an orchestrated output declares a property path. An object without properties
+         * takes any path, as the runtime sets it whole.
+         */
+        private static boolean hasPath(OutputParameterSpec output, String[] segments) {
+            OutputParameterSpec current = output;
+            for (String segment : segments) {
+                if (current == null || !"object".equals(current.getType())) {
+                    return false;
+                }
+                if (current.getProperties().isEmpty()) {
+                    return true;
+                }
+                OutputParameterSpec next = null;
+                for (OutputParameterSpec property : current.getProperties()) {
+                    if (segment.equals(property.getName())) {
+                        next = property;
+                    }
+                }
+                current = next;
+            }
+            return current != null;
+        }
+
+        /**
          * The mappings that bind one schema reference: its mapping sets merged by path, in
          * order, then its own {@code mappings}, which win last (#1133).
          *
@@ -902,14 +1278,15 @@ public final class DefinitionsExpander {
         }
 
         /**
-         * Resolve the mapping sets a schema reference lists and count their entries, at a cost
+         * Resolve the mapping sets a schema reference or a steps-mode entry lists and count their
+         * entries, at a cost
          * proportional to the names listed, not to the size of the sets.
          */
-        ListedSets listedSets(OutputParameterSpec use, String location) {
+        ListedSets listedSets(List<String> names, String location) {
             List<Map.Entry<String, Map<String, String>>> sets = new ArrayList<>();
             boolean unresolved = false;
             long entries = 0;
-            for (String name : use.getMappingSets()) {
+            for (String name : names) {
                 Map<String, String> set = resolveMappingSet(name, location);
                 if (set == null) {
                     unresolved = true;
@@ -1008,7 +1385,8 @@ public final class DefinitionsExpander {
                 return null;
             }
             usedMappingSets.add(name);
-            return set;
+            // Reported where it is declared: expanding it would cost the square of its depth
+            return deepMappingSets.contains(name) ? null : set;
         }
 
         /**

@@ -44,6 +44,7 @@ import io.ikanos.engine.observability.OtelRestletBridge;
 import io.ikanos.engine.observability.TelemetryBootstrap;
 import io.ikanos.engine.util.CallerClaimMissingException;
 import io.ikanos.engine.util.OperationStepExecutor;
+import io.ikanos.engine.util.MappedOutputSize;
 import io.ikanos.engine.util.Resolver;
 import io.ikanos.engine.util.Secrets;
 import io.ikanos.spec.InputParameterSpec;
@@ -1328,8 +1329,13 @@ public class ResourceRestlet extends Restlet {
         for (OutputParameterSpec outputParameter : serverOp.getOutputParameters()) {
             if ("body".equalsIgnoreCase(inOrDefault(outputParameter))) {
                 ObjectMapper mapper = MAPPER;
-                JsonNode mapped =
-                        Resolver.resolveExposedOutputMappings(outputParameter, root, mapper);
+                JsonNode mapped;
+                try {
+                    // Charged as each value is placed, past the bound the call fails
+                    mapped = Resolver.resolveExposedOutputMappings(outputParameter, root, mapper);
+                } catch (MappedOutputSize.TooLargeException e) {
+                    throw e.getCause();
+                }
 
                 if (mapped != null && !(mapped instanceof NullNode)) {
                     return mapper.writeValueAsString(mapped);

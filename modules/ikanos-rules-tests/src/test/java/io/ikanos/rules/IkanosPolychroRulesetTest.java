@@ -1602,7 +1602,7 @@ public class IkanosPolychroRulesetTest {
         String output = lintFixture(MAPPING_SETS).output();
         assertTrue(output.contains("Unknown mapping set 'ship-from-crm'. MCP adapter 'fleet'"
             + " declares ship-from-registry, ship-with-owner, ship-static, never-used,"
-            + " empty-set, mock-only, crew-items."), output);
+            + " empty-set, mock-only, crew-items, crew-names."), output);
         assertFalse(output.lines().anyMatch(line -> line.contains("unknown-set")
             && line.contains("leaves paths unbound")), output);
     }
@@ -1734,6 +1734,84 @@ public class IkanosPolychroRulesetTest {
             .filter(line -> line.contains("its definitions expand to more than 100000")).toList();
         assertEquals(1, lines.size(), output);
         assertTrue(lines.get(0).contains("ship-from-set"), output);
+    }
+
+    @Test
+    public void definitionsMappingsRuleShouldChargeTheEntriesOfAMappingSetInAStepMapping() {
+        // The grids spend 99,996 declarations; the steps-mode entry's set of five entries does
+        // not fit, as in the engine
+        String output = lintFixture("rules/polychro-definitions-step-mapping-sets-budget.yaml")
+            .output();
+        List<String> lines = output.lines()
+            .filter(line -> line.contains("its definitions expand to more than 100000")).toList();
+        assertEquals(1, lines.size(), output);
+        assertTrue(lines.get(0).contains("fleet-from-set"), output);
+    }
+
+    @Test
+    public void definitionsMappingsRuleShouldChargeTheTextAStepMappingSetUseComposes() {
+        // The grids spend 99,996 declarations and the set's four entries fit; the leaf's value
+        // composes the three 1,022-character values bound along its path, three declarations
+        // more, as in the engine
+        String output = lintFixture(
+            "rules/polychro-definitions-step-mapping-sets-composed-budget.yaml").output();
+        List<String> lines = output.lines()
+            .filter(line -> line.contains("its definitions expand to more than 100000")).toList();
+        assertEquals(1, lines.size(), output);
+        assertTrue(lines.get(0).contains("fleet-from-nested-set"), output);
+    }
+
+    @Test
+    public void definitionsMappingsRuleShouldBoundMappingSetTextAndStepMappingTargets() {
+        String output = lintFixture("rules/polychro-definitions-step-mapping-sets-limits.yaml")
+            .output();
+        // A set is reported where declared when a path nests too deep, or a path or value is long
+        assertTrue(output.lines().anyMatch(line -> line.contains("mapping set 'too-deep' binds the"
+            + " path [") && line.contains("nested deeper than 64 levels")), output);
+        assertTrue(output.lines().anyMatch(line -> line.contains("mapping set 'long-path' binds"
+            + " the path [" + "p".repeat(100) + "...], longer than 1024 characters")), output);
+        assertTrue(output.lines().anyMatch(line -> line.contains("mapping set 'long-value' binds"
+            + " [imo] to a value longer than 1024 characters")), output);
+        // An explicit target too deep is refused beside an entry that lists a set, not alone
+        assertTrue(output.lines().anyMatch(line -> line.contains("deep-target")
+            && line.contains("a target nests at most 64 levels")), output);
+        assertFalse(output.lines().anyMatch(line -> line.contains("no-sets")
+            && line.contains("nests at most")), output);
+        // Beside sets, a value is bounded as a set's text is: each expanded entry copies it
+        assertTrue(output.lines().anyMatch(line -> line.contains("long-root")
+            && line.contains("'target' and 'value' are at most 1024 characters")), output);
+    }
+
+    @Test
+    public void definitionsReferenceRuleShouldFireOnAnUnknownMappingSetInAStepMapping() {
+        String output = lintFixture(MAPPING_SETS).output();
+        assertTrue(output.lines().anyMatch(line -> line.contains("step-unknown-set")
+            && line.contains("Unknown mapping set 'ship-from-erp'.")), output);
+    }
+
+    @Test
+    public void definitionsMappingsRuleShouldFireOnAStepMappingPathTheOutputDoesNotHave() {
+        assertTrue(lintFixture(MAPPING_SETS).output().contains("Output 'flagship' has no path"
+            + " [owner (mapping set 'ship-with-owner')]."));
+    }
+
+    @Test
+    public void definitionsMappingsRuleShouldFireOnAStepMappingPathThroughArrayItems() {
+        assertTrue(lintFixture(MAPPING_SETS).output().contains("[crew[].fullName (mapping set"
+            + " 'crew-names')] bind array items, which a steps-mode mapping cannot reach"));
+    }
+
+    @Test
+    public void definitionsReferenceRuleShouldReadASingleMappingSetNameInAStepMapping() {
+        String output = lintFixture(MAPPING_SETS).output();
+        assertTrue(output.lines().anyMatch(line -> line.contains("step-one-set-name")
+            && line.contains("Unknown mapping set 'ship-from-nowhere'.")), output);
+    }
+
+    @Test
+    public void definitionsMappingsRuleShouldFireOnMappingSetsInAnMcpResourceStepMapping() {
+        assertTrue(lintFixture(MAPPING_SETS).output().contains("MCP adapter 'fleet', resource"
+            + " 'flagship': 'mappingSets' is not supported in an MCP resource's mappings."));
     }
 
     @Test
