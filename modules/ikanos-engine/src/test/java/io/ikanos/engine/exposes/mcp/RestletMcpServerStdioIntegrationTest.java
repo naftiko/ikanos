@@ -125,8 +125,13 @@ class RestletMcpServerStdioIntegrationTest {
             JsonNode greeting = restlet.result("tools/call", hello.deepCopy());
 
             assertFalse(greeting.path("isError").asBoolean(), "tool call failed: " + greeting);
+            // Neither tool declares an outputSchema: the result is the text content, as JSON
+            assertEquals("Hello, Ada!", JSON.readTree(greeting.path("content").path(0)
+                    .path("text").asString()).path("message").asString(), "greeting: " + greeting);
             JsonNode echoed = restlet.result("tools/call", echo);
-            assertFalse(echoed.isEmpty(), "empty result: " + echoed);
+            assertFalse(echoed.path("isError").asBoolean(), "tool call failed: " + echoed);
+            assertEquals("naftiko", JSON.readTree(echoed.path("content").path(0).path("text")
+                    .asString()).path("owner").asString(), "echoed: " + echoed);
         }
     }
 
