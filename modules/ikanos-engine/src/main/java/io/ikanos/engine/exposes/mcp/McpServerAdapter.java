@@ -247,6 +247,9 @@ public class McpServerAdapter extends ServerAdapter {
             LOGGER.log(Level.WARNING, guestWarning);
         }
 
+        // A prompt's step values must not share a name with what its caller sends (#1307)
+        PromptSteps.requireDistinctNames(serverSpec.getPrompts().values());
+
         if (serverSpec.isStdio() && serverSpec.getCard() != null) {
             throw new IllegalArgumentException("The mcp adapter '" + serverSpec.getNamespace()
                     + "' declares 'card' with transport stdio; server cards are served over"
