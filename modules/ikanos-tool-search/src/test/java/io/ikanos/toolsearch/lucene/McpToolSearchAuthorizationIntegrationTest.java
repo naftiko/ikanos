@@ -264,8 +264,9 @@ class McpToolSearchAuthorizationIntegrationTest {
         ObjectNode params = body.putObject("params");
         params.put("name", name);
         params.set("arguments", arguments);
-        ((ObjectNode) params.putObject("_meta").set("io.modelcontextprotocol/clientCapabilities", params.objectNode())).put("io.modelcontextprotocol/protocolVersion",
-                ProtocolDispatcher.MCP_PROTOCOL_VERSION);
+        params.putObject("_meta").put("io.modelcontextprotocol/protocolVersion",
+                ProtocolDispatcher.MCP_PROTOCOL_VERSION)
+                .putObject("io.modelcontextprotocol/clientCapabilities");
         try (HttpClient client = HttpClient.newHttpClient()) {
             return client.send(HttpRequest.newBuilder(URI.create(baseUrl))
                     .POST(HttpRequest.BodyPublishers.ofString(JSON.writeValueAsString(body)))

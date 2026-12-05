@@ -31,8 +31,10 @@ import tools.jackson.databind.ObjectMapper;
 class RequestMetaValidatorTest {
 
     private static final ObjectMapper JSON = IkanosMappers.json();
-    private static final String CAPS = "\"io.modelcontextprotocol/clientCapabilities\":{}";
-    private static final String VERSION = "\"io.modelcontextprotocol/protocolVersion\":\"2026-07-28\"";
+    private static final String CAPS_KEY = "\"io.modelcontextprotocol/clientCapabilities\"";
+    private static final String CAPS = CAPS_KEY + ":{}";
+    private static final String PV = "\"io.modelcontextprotocol/protocolVersion\"";
+    private static final String VERSION = PV + ":\"2026-07-28\"";
 
     private static JsonNode request(String params) {
         return JSON.readTree("{\"jsonrpc\":\"2.0\",\"id\":7,\"method\":\"tools/list\",\"params\":"
@@ -50,22 +52,28 @@ class RequestMetaValidatorTest {
 
     @Test
     void anUnsupportedVersionShouldBeLeftToTheVersionCheck() {
-        assertEquals(Optional.empty(), RequestMetaValidator.invalidMeta(request(
-                "{\"_meta\":{" + CAPS + ",\"io.modelcontextprotocol/protocolVersion\":\"1900-01-01\"}}")));
+        assertEquals(Optional.empty(), RequestMetaValidator.invalidMeta(
+                request("{\"_meta\":{" + CAPS + "," + PV + ":\"1900-01-01\"}}")));
     }
+
+    private static final String NO_VERSION =
+            "_meta is missing io.modelcontextprotocol/protocolVersion";
+    private static final String NO_CAPABILITIES =
+            "_meta is missing io.modelcontextprotocol/clientCapabilities";
 
     @ParameterizedTest
     @CsvSource(delimiter = '|', value = {
-        "{}                                                   | missing _meta",
-        "{\"_meta\":\"2026-07-28\"}                           | missing _meta",
-        "{\"_meta\":{CAPS}}                                   | _meta is missing io.modelcontextprotocol/protocolVersion",
-        "{\"_meta\":{CAPS,\"io.modelcontextprotocol/protocolVersion\":20260728}} | _meta is missing io.modelcontextprotocol/protocolVersion",
-        "{\"_meta\":{CAPS,\"io.modelcontextprotocol/protocolVersion\":\"\"}}     | _meta is missing io.modelcontextprotocol/protocolVersion",
-        "{\"_meta\":{VERSION}}                                | _meta is missing io.modelcontextprotocol/clientCapabilities",
-        "{\"_meta\":{VERSION,\"io.modelcontextprotocol/clientCapabilities\":[]}} | _meta is missing io.modelcontextprotocol/clientCapabilities"
+        "{}                                 | missing _meta",
+        "{\"_meta\":\"2026-07-28\"}         | missing _meta",
+        "{\"_meta\":{CAPS}}                 | " + NO_VERSION,
+        "{\"_meta\":{CAPS,PV:20260728}}     | " + NO_VERSION,
+        "{\"_meta\":{CAPS,PV:\"\"}}         | " + NO_VERSION,
+        "{\"_meta\":{VERSION}}              | " + NO_CAPABILITIES,
+        "{\"_meta\":{VERSION,CAPS_KEY:[]}}  | " + NO_CAPABILITIES
     })
     void anIncompleteMetaShouldBeInvalidParams(String params, String reason) {
-        JsonNode request = request(params.replace("CAPS", CAPS).replace("VERSION", VERSION));
+        JsonNode request = request(params.replace("CAPS_KEY", CAPS_KEY).replace("CAPS", CAPS)
+                .replace("VERSION", VERSION).replace("PV", PV));
 
         assertEquals(Optional.of(reason), RequestMetaValidator.invalidMeta(request));
         ProcessorException e = assertThrows(ProcessorException.class,
@@ -91,6 +99,8 @@ class RequestMetaValidatorTest {
         Optional<String> reason = RequestMetaValidator.invalidMeta(request("{\"_meta\":{" + CAPS
                 + "," + VERSION + ",\"io.modelcontextprotocol/logLevel\":\"verbose\"}}"));
 
-        assertTrue(reason.isPresent() && reason.get().startsWith("io.modelcontextprotocol/logLevel must be one of"), reason.toString());
+        assertTrue(reason.isPresent()
+                && reason.get().startsWith("io.modelcontextprotocol/logLevel must be one of"),
+                reason.toString());
     }
 }

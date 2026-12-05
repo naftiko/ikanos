@@ -357,8 +357,9 @@ class ProtocolDispatcherCoverageTest {
         ObjectNode params = request.has("params") && request.get("params").isObject()
                 ? (ObjectNode) request.get("params")
                 : request.putObject("params");
-        ((ObjectNode) params.putObject("_meta").set("io.modelcontextprotocol/clientCapabilities", params.objectNode())).put("io.modelcontextprotocol/protocolVersion",
-                ProtocolDispatcher.MCP_PROTOCOL_VERSION);
+        params.putObject("_meta").put("io.modelcontextprotocol/protocolVersion",
+                ProtocolDispatcher.MCP_PROTOCOL_VERSION)
+                .putObject("io.modelcontextprotocol/clientCapabilities");
         return JSON.writeValueAsString(request);
     }
 

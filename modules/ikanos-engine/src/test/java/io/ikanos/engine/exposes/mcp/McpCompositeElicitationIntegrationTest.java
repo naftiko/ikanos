@@ -292,7 +292,6 @@ public class McpCompositeElicitationIntegrationTest {
         request.put("id", 1);
         request.put("method", method);
         ObjectNode meta = params.putObject("_meta");
-        meta.putIfAbsent("io.modelcontextprotocol/clientCapabilities", meta.objectNode());
         meta.put("io.modelcontextprotocol/protocolVersion", ProtocolDispatcher.MCP_PROTOCOL_VERSION);
         ObjectNode capabilities = meta.putObject("io.modelcontextprotocol/clientCapabilities");
         capabilities.putObject("elicitation");

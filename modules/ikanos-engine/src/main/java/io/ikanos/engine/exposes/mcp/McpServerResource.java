@@ -208,11 +208,18 @@ public class McpServerResource extends ServerResource {
 
     /**
      * What is wrong with the {@code _meta} of a request whose method checks it, or nothing: a
+     * malformed envelope or a notification is left to the dispatcher, a
      * method without a handler is answered {@code -32601} by the dispatcher, and one whose
      * handler does not check {@code _meta}, such as a legacy {@code initialize}, gets its own
      * answer.
      */
     private Optional<String> invalidMeta(JsonNode requestBody) {
+        // The envelope comes first: a jsonrpc that is not "2.0" is answered -32600 by the
+        // dispatcher, and a notification (no id) gets no response at all, so 202
+        if (!ProtocolDispatcher.JSONRPC_VERSION.equals(requestBody.path("jsonrpc").asString(""))
+                || !requestBody.has("id")) {
+            return Optional.empty();
+        }
         McpCallHandler handler =
                 getDispatcher().getMethodHandler(requestBody.path("method").asString(""));
         if (handler == null || handler.getPreProcessors().stream()
