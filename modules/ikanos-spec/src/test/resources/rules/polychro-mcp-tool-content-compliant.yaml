@@ -1,0 +1,71 @@
+# Polychro fixture — mixed-content MCP tool results (issue #1214) MUST PASS linting: text,
+# a base64 image, base64 audio, data from a placeholder, and embedded resources the adapter
+# serves (a file under a static resource, a URI matching a template, a skill file, a templated
+# URI whose literal prefix a resource starts with).
+ikanos: "1.0.0-beta11"
+info:
+  title: "MCP tool content — compliant"
+  description: "Fixture with MCP tool content that embeds served resources and base64 media."
+capability:
+  consumes:
+    - type: http
+      namespace: docs
+      description: "Documentation API."
+      baseUri: https://docs.example.test
+      resources:
+        page:
+          path: /pages/{{id}}
+          operations:
+            get-page:
+              method: GET
+  exposes:
+    - type: mcp
+      namespace: architecture
+      port: 3001
+      resources:
+        guidelines:
+          title: "Guidelines"
+          description: "Architecture guidelines, served from files."
+          uri: "docs://guidelines"
+          location: "file:///./guidelines"
+        page:
+          title: "Page"
+          description: "A documentation page, read from the API."
+          uri: "docs://pages/{id}"
+          mimeType: "text/markdown"
+          call: docs.get-page
+          with:
+            id: "{{id}}"
+      skills:
+        reviewing:
+          description: "Review an architecture against the guidelines."
+          tools: [report]
+      tools:
+        report:
+          description: Build an architecture report.
+          inputParameters:
+            page:
+              type: string
+              description: "Page to embed"
+            chart:
+              type: string
+              description: "Chart, as base64 PNG data"
+          outputParameters:
+            summary:
+              type: string
+              value: "Architecture report"
+          content:
+            - text: "{{summary}}"
+            - image:
+                mimeType: image/png
+                data: "iVBORw0KGgo="
+            - image:
+                mimeType: image/png
+                data: "{{chart}}"
+            - audio:
+                mimeType: audio/wav
+                data: "UklGRg=="
+            - resource: "docs://guidelines/architecture.md"
+            - resource: "docs://pages/naming"
+            - resource: "skill://reviewing/SKILL.md"
+            - resource: "docs://pages/{{page}}"

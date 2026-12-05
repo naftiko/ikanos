@@ -1,0 +1,90 @@
+ikanos: "1.0.0-beta11"
+
+# Mixed-content tool results (#1214): ship-report reads a ship from the registry (Microcks
+# mock) and returns three content blocks in one result: a text summary rendered from its
+# mapped output, a static 1x1 PNG image, and the registry record embedded through the ship
+# resource of the same adapter.
+capability:
+  binds:
+  - namespace: "registry-env"
+    description: "Maritime Registry API credentials and config."
+    location: "file:///app/shared/secrets.yaml"
+    keys:
+      REGISTRY_TOKEN: "registry-bearer-token"
+      REGISTRY_VERSION: "registry-api-version"
+  - namespace: "bearer-env"
+    description: "Static bearer token for the MCP surface."
+    location: "file:///app/shared/secrets.yaml"
+    keys:
+      MCP_BEARER_TOKEN: "mcp-server-token"
+  consumes:
+  - namespace: registry
+    type: http
+    description: "Maritime Registry API (Microcks mock)."
+    baseUri: "http://localhost:8080/rest/naftiko-shipyard-maritime-registry-api/1.0.0-alpha2"
+    authentication:
+      type: bearer
+      token: "{{REGISTRY_TOKEN}}"
+    inputParameters:
+      Registry-Version:
+        in: header
+        value: "{{REGISTRY_VERSION}}"
+    resources:
+      ship:
+        path: "/ships/{{imo_number}}"
+        description: "A ship of the registry."
+        operations:
+          get-ship:
+            method: GET
+            description: "Reads a ship by IMO number."
+            inputParameters:
+              imo_number:
+                in: path
+  exposes:
+  - type: mcp
+    address: "0.0.0.0"
+    port: 3001
+    namespace: fleet-reports
+    authentication:
+      type: bearer
+      token: "{{MCP_BEARER_TOKEN}}"
+    description: "Fleet reports with mixed content"
+    tools:
+      ship-report:
+        title: "Ship report"
+        description: "Report on a ship: a summary, its flag and its registry record"
+        inputParameters:
+          imo:
+            type: string
+            required: true
+            description: "IMO number of the ship"
+        call: registry.get-ship
+        with:
+          imo_number: fleet-reports.imo
+        outputParameters:
+        - type: object
+          properties:
+            imo:
+              type: string
+              mapping: "$.imo_number"
+            name:
+              type: string
+              mapping: "$.vessel_name"
+            status:
+              type: string
+              mapping: "$.operational_status"
+        content:
+        - text: "{{name}} ({{imo}}) is {{status}}."
+        - image:
+            mimeType: "image/png"
+            data: "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg=="
+        - resource: "shipyard://ships/{{imo}}"
+    resources:
+      ship:
+        title: "Ship"
+        description: "The registry record of a ship, by IMO number."
+        uri: "shipyard://ships/{imo}"
+        mimeType: "application/json"
+        call: registry.get-ship
+        with:
+          imo_number: "{{imo}}"

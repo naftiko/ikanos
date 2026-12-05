@@ -89,6 +89,9 @@ public class McpServerToolSpec {
     @JsonInclude(JsonInclude.Include.NON_EMPTY)
     private final CopyOnWriteArrayList<String> tags = new CopyOnWriteArrayList<>();
 
+    /** The declared content blocks of the tool's result (#1214), in order; empty for the default. */
+    private final CopyOnWriteArrayList<McpToolContentSpec> content = new CopyOnWriteArrayList<>();
+
     /** Names of the input parameter sets of the namespace's {@code definitions} (#910). */
     @JsonInclude(JsonInclude.Include.NON_EMPTY)
     private final CopyOnWriteArrayList<String> inputParameterSets = new CopyOnWriteArrayList<>();
@@ -215,6 +218,19 @@ public class McpServerToolSpec {
         }
         return outputParametersKeyed.get() || outputParameters.stream()
                 .allMatch(param -> param.getValue() != null && param.getMapping() == null);
+    }
+
+    /**
+     * @return the content blocks declared for the tool's result (#1214), in order: text, image,
+     *         audio or embedded resource, each rendered against the tool's arguments and output.
+     *         Empty when the tool returns its default result (its output as text, or its binary
+     *         block).
+     */
+    @JsonInclude(JsonInclude.Include.NON_EMPTY)
+    public List<McpToolContentSpec> getContent() { return content; }
+    public void setContent(List<McpToolContentSpec> content) {
+        this.content.clear();
+        if (content != null) this.content.addAll(content);
     }
 
     @JsonInclude(JsonInclude.Include.NON_NULL)
