@@ -243,15 +243,19 @@ public final class InputRounds {
     /**
      * The keys of a round's questions as a task shows them, to the keys the round asked. Every
      * shown key is unique across the rounds: a key keeps its form only when no earlier round
-     * got an answer under it or showed it qualified, and is otherwise qualified ({@code key@n}, then {@code key@n.2},
-     * {@code key@n.3}...) until the form is used by no earlier round and no question of this
-     * one. So two questions never share a shown key, and an earlier round's key never answers
-     * a later question. The allocation is computed from round 1 on, so it is the same on every
+     * got an answer under it or showed it qualified, and is otherwise qualified
+     * ({@code key@n}, then {@code key@n.2}, {@code key@n.3}...) until the form is used by no
+     * earlier round and no question of this one. A key the previous round asked and got no
+     * answer to keeps the form that round showed, qualified or not: it is the same question.
+     * So two questions never share a shown key, and an earlier round's key never answers a
+     * later question. The allocation is computed from round 1 on, so it is the same on every
      * read, on any replica.
      */
     private static Map<String, String> taskKeys(ExecutionView view, int round) {
         java.util.Set<String> used = new java.util.HashSet<>();
         Map<String, String> keys = Map.of();
+        // The qualified forms the previous round showed and got no answer under, by asked key.
+        Map<String, String> unanswered = Map.of();
         for (int r = 1; r <= round; r++) {
             ObjectNode questions = questions(view, r);
             keys = new LinkedHashMap<>();
@@ -264,7 +268,10 @@ public final class InputRounds {
             taken.addAll(asked);
             Map<String, String> shownFor = new java.util.HashMap<>();
             for (String key : asked) {
-                if (used.contains(key)) {
+                String kept = unanswered.get(key);
+                if (kept != null) {
+                    shownFor.put(key, kept);
+                } else if (used.contains(key)) {
                     String shown = key + "@" + r;
                     for (int n = 2; taken.contains(shown); n++) {
                         shown = key + "@" + r + "." + n;
@@ -281,12 +288,16 @@ public final class InputRounds {
             // keeps its form. Only an answered key, and every qualified form, is used up.
             JsonNode answered = view.update(ANSWERS.visit(r))
                     .filter(JsonNode.class::isInstance).map(JsonNode.class::cast).orElse(null);
+            Map<String, String> next = new java.util.HashMap<>();
             for (String key : asked) {
                 if (answered != null && answered.has(key)) {
                     used.add(key);
+                } else if (shownFor.containsKey(key)) {
+                    next.put(key, shownFor.get(key));
                 }
             }
             used.addAll(shownFor.values());
+            unanswered = next;
         }
         return keys;
     }
