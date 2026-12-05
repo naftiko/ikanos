@@ -216,6 +216,159 @@ public class IkanosPolychroRulesetTest {
             "Expected no ikanos-steps-unique-names finding.\n" + result.output());
     }
 
+    // The structural checks of nested steps the engine makes at load (StepGuardValidator) and
+    // the schema cannot express: the violations fixture breaks each rule once.
+    private static final String STEPS_STRUCTURE_VIOLATIONS =
+        "rules/polychro-flow-steps-structure-violations.yaml";
+    private static final List<String> STEPS_STRUCTURE_RULES = List.of(
+        "ikanos-steps-sequence-placement", "ikanos-steps-end-placement",
+        "ikanos-steps-elicit-placement", "ikanos-steps-track-names",
+        "ikanos-steps-track-sibling-reads", "ikanos-steps-nesting-depth",
+        "ikanos-foreach-limit", "ikanos-steps-reserved-names", "ikanos-steps-unreachable",
+        "ikanos-steps-guarded-last-step");
+    // The cases each rule description promises beyond the first fixture, one flow per rule
+    private static final String STEPS_STRUCTURE_MORE_VIOLATIONS =
+        "rules/polychro-flow-steps-structure-violations-more.yaml";
+    private static final String FLOWS = "$.capability.aggregates[0].flows.";
+
+    /** The steps of the one flow of the structure fixtures. */
+    private static final String STEPS = "$.capability.aggregates[0].flows.get-forecast.steps";
+
+    /** Assert that {@code ruleId} reports exactly one finding, at {@code path}. */
+    private void assertFiresOnceOn(String fixturePath, String ruleId, String path) {
+        LintResult result = lintFixtureAtSeverity(fixturePath, "info");
+        List<String> lines = result.output().lines()
+            .filter(line -> line.contains("  " + ruleId + "  ")).toList();
+        assertEquals(1, lines.size(), "Expected one " + ruleId + " finding.\n" + result.output());
+        assertTrue(lines.get(0).startsWith(path + "  "),
+            "Expected the " + ruleId + " finding at " + path + ".\n" + result.output());
+    }
+
+    /** Assert that {@code ruleId} reports exactly one finding at each of {@code paths}. */
+    private void assertFiresOn(String fixturePath, String ruleId, List<String> paths) {
+        LintResult result = lintFixtureAtSeverity(fixturePath, "info");
+        List<String> found = result.output().lines()
+            .filter(line -> line.contains("  " + ruleId + "  "))
+            .map(line -> line.substring(0, line.indexOf("  ")))
+            .sorted().toList();
+        assertEquals(paths.stream().sorted().toList(), found,
+            "Unexpected " + ruleId + " findings.\n" + result.output());
+    }
+
+    @Test
+    public void endPlacementRuleShouldFireOnAnEndInADoAndInAChoicePathNestedInOne() {
+        assertFiresOn(STEPS_STRUCTURE_MORE_VIOLATIONS, "ikanos-steps-end-placement", List.of(
+            FLOWS + "placements.steps[1].do.steps[0].type",
+            FLOWS + "placements.steps[1].do.steps[2].then.steps[0].type"));
+    }
+
+    @Test
+    public void elicitPlacementRuleShouldFireOnAnElicitInADoAndInAChoicePath() {
+        // The elicit after the unguarded end of a top-level path never runs: as the engine,
+        // the rule does not check it
+        assertFiresOn(STEPS_STRUCTURE_MORE_VIOLATIONS, "ikanos-steps-elicit-placement", List.of(
+            FLOWS + "placements.steps[1].do.steps[1].type",
+            FLOWS + "placements.steps[1].do.steps[2].then.steps[1].type"));
+    }
+
+    @Test
+    public void trackNamesRuleShouldFireOnATrackNamedLikeATrackOfAnotherOrAnEnclosingGroup() {
+        assertFiresOn(STEPS_STRUCTURE_MORE_VIOLATIONS, "ikanos-steps-track-names", List.of(
+            FLOWS + "tracks.steps[1].tracks[0].name",
+            FLOWS + "tracks.steps[1].tracks[1].steps[0].tracks[0].name"));
+    }
+
+    @Test
+    public void trackSiblingReadsRuleShouldFireOnEachKindOfRead() {
+        assertFiresOn(STEPS_STRUCTURE_MORE_VIOLATIONS, "ikanos-steps-track-sibling-reads",
+            List.of(FLOWS + "reads.steps[1].tracks[1]", FLOWS + "reads.steps[1].tracks[2]",
+                FLOWS + "reads.steps[1].tracks[3]", FLOWS + "reads.steps[1].tracks[4]",
+                FLOWS + "reads.steps[1].tracks[5]"));
+    }
+
+    @Test
+    public void reservedNamesRuleShouldFireOnAnInputAWithKeyAStepATrackOrAnItemNamedOutcome() {
+        assertFiresOn(STEPS_STRUCTURE_MORE_VIOLATIONS, "ikanos-steps-reserved-names", List.of(
+            FLOWS + "reserved.inputParameters.outcome",
+            FLOWS + "reserved.steps[0].name",
+            FLOWS + "reserved.steps[1].as",
+            FLOWS + "reserved.steps[2].as",
+            FLOWS + "reserved-track.steps[1].tracks[1].name",
+            "$.capability.exposes[0].tools.forecast.with.outcome",
+            "$.capability.exposes[1].resources.by-outcome.inputParameters.outcome"));
+    }
+
+    @Test
+    public void unreachableRuleShouldWarnOnceOnTheFirstStepAfterAnUnguardedEnd() {
+        assertFiresOn(STEPS_STRUCTURE_MORE_VIOLATIONS, "ikanos-steps-unreachable", List.of(
+            FLOWS + "placements.steps[2].then.steps[1]",
+            FLOWS + "reserved.steps[4]"));
+    }
+
+    @Test
+    public void guardedLastStepRuleShouldWarnOnlyOnAUnitThatHasNoMappingsToChooseItsAnswer() {
+        // Not on a guarded end, a unit with mappings, nor an MCP resource, which has no mappings;
+        // on the last step that is not an end, and on a REST operation
+        assertFiresOn(STEPS_STRUCTURE_MORE_VIOLATIONS, "ikanos-steps-guarded-last-step",
+            List.of(FLOWS + "last-guard.steps[1].onlyIf",
+                FLOWS + "last-before-end.steps[1].onlyIf",
+                "$.capability.exposes[0].tools.alert.steps[1].onlyIf",
+                "$.capability.exposes[1].resources.by-outcome.operations.alert.steps[1].onlyIf"));
+    }
+
+    @Test
+    public void sequencePlacementRuleShouldFireOnASequenceWrittenAsAStepOfAList() {
+        assertFiresOnceOn(STEPS_STRUCTURE_VIOLATIONS, "ikanos-steps-sequence-placement",
+            STEPS + "[1].type");
+    }
+
+    @Test
+    public void endPlacementRuleShouldFireOnAnEndInsideAParallelTrack() {
+        assertFiresOnceOn(STEPS_STRUCTURE_VIOLATIONS, "ikanos-steps-end-placement",
+            STEPS + "[2].tracks[0].steps[1].type");
+    }
+
+    @Test
+    public void elicitPlacementRuleShouldFireOnAnElicitInsideAParallelTrack() {
+        assertFiresOnceOn(STEPS_STRUCTURE_VIOLATIONS, "ikanos-steps-elicit-placement",
+            STEPS + "[2].tracks[0].steps[2].type");
+    }
+
+    @Test
+    public void trackNamesRuleShouldFireOnATrackNamedLikeAStepOfItsList() {
+        assertFiresOnceOn(STEPS_STRUCTURE_VIOLATIONS, "ikanos-steps-track-names",
+            STEPS + "[2].tracks[2].name");
+    }
+
+    @Test
+    public void trackSiblingReadsRuleShouldFireOnATrackReadingAnotherTrackThroughWith() {
+        assertFiresOnceOn(STEPS_STRUCTURE_VIOLATIONS, "ikanos-steps-track-sibling-reads",
+            STEPS + "[2].tracks[1]");
+    }
+
+    @Test
+    public void nestingDepthRuleShouldWarnOnABodyNestedMoreThanThreeLevelsDeep() {
+        assertFiresOnceOn(STEPS_STRUCTURE_VIOLATIONS, "ikanos-steps-nesting-depth",
+            STEPS + "[3].do.tracks[0].then.do");
+    }
+
+    @Test
+    public void forEachLimitRuleShouldWarnOnAForEachOverAStepResultWithNoLimit() {
+        assertFiresOnceOn(STEPS_STRUCTURE_VIOLATIONS, "ikanos-foreach-limit",
+            STEPS + "[3].items");
+    }
+
+    @Test
+    public void stepsStructureRulesShouldNotFireOnWellFormedNestedSteps() {
+        LintResult result = lintFixtureAtSeverity(
+            "rules/polychro-flow-steps-structure-compliant.yaml", "info");
+
+        for (String ruleId : STEPS_STRUCTURE_RULES) {
+            assertEquals(0, findings(result, ruleId),
+                "Expected no " + ruleId + " finding.\n" + result.output());
+        }
+    }
+
     @Test
     public void capabilityNoRootSectionsRuleShouldFireWhenCapabilityDocumentHasRootBinds() {
         assertRuleFires("rules/capability-root-binds.yaml", "ikanos-capability-no-root-sections");
@@ -1244,10 +1397,10 @@ public class IkanosPolychroRulesetTest {
     @Test
     public void bodyOnlyIfClaimsCachePublicRuleShouldFireForAPublicResourceReachingAClaim() {
         LintResult result = lintFixture("rules/polychro-body-markers-violations.yaml");
-        assertEquals(4, findings(result, "ikanos-body-onlyif-claims-cache-public"),
+        assertEquals(5, findings(result, "ikanos-body-onlyif-claims-cache-public"),
             "Expected the resource that calls registry.roster, the one that reaches it"
-                + " through a flow, the one that calls it in a parallel track and the one"
-                + " that calls it in a forEach do.\n"
+                + " through a flow, and those that call it in a parallel track, a forEach do"
+                + " and a choice path.\n"
                 + result.output());
     }
 
@@ -1958,8 +2111,9 @@ public class IkanosPolychroRulesetTest {
     public void filesTargetHttpsRuleShouldFireOnPlainHttpPresignVerifyAndDownloadCalls() {
         LintResult result = lintFixture(FILES_VIOLATIONS);
         String output = result.output();
-        // The call steps of flow export-steps: its own, and those in a track, a sequence and a do
-        assertEquals(10, findings(result, "ikanos-files-target-https"), output);
+        // The call steps of flow export-steps: its own, and those in a track, a sequence, a do
+        // and a choice path
+        assertEquals(11, findings(result, "ikanos-files-target-https"), output);
         assertTrue(output.contains("upload.presign of flow 'documents.import-scan' calls"
             + " 'storage.create-upload-url'"), output);
         assertTrue(output.contains("upload.verify of flow 'documents.import-scan' calls"
@@ -1980,6 +2134,8 @@ public class IkanosPolychroRulesetTest {
             "$.capability.aggregates[0].flows.export-steps.steps[1].tracks[1].steps[0].what");
         assertReportsAt(FILES_VIOLATIONS, "ikanos-files-target-https",
             "$.capability.aggregates[0].flows.export-steps.steps[2].do.what");
+        assertReportsAt(FILES_VIOLATIONS, "ikanos-files-target-https",
+            "$.capability.aggregates[0].flows.export-steps.steps[3].then.what");
     }
 
     @Test

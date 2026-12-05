@@ -5,7 +5,7 @@
 #     the calls of the two download tools (exports is plain HTTP), directly and through a ref,
 #     and on the call of the REST download operation export-orders, and through the flows that
 #     the REST download operations export-via-flow (call) and export-via-steps (call step) ref,
-#     whose flow also calls it in a parallel track, in a sequence track and in a forEach do;
+#     whose flow also calls it in a parallel track, a sequence track, a forEach do and a choice;
 #   - ikanos-files-omit-allowlist on the adapter, which returns credentials: omit targets
 #     without files.allowedOrigins, and on the REST adapter, whose download operation has no
 #     files.allowedOrigins either;
@@ -114,6 +114,12 @@ capability:
               type: "forEach"
               items: "fetch"
               do:
+                type: "call"
+                what: "exports.export-orders"
+            - name: pick
+              type: "choice"
+              if: "fetch.partial"
+              then:
                 type: "call"
                 what: "exports.export-orders"
         mislabeled:
