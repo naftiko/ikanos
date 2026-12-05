@@ -287,13 +287,15 @@ public class IkanosPolychroRulesetTest {
     }
 
     @Test
-    public void reservedNamesRuleShouldFireOnAnInputAWithKeyAStepOrAnItemNamedOutcome() {
+    public void reservedNamesRuleShouldFireOnAnInputAWithKeyAStepATrackOrAnItemNamedOutcome() {
         assertFiresOn(STEPS_STRUCTURE_MORE_VIOLATIONS, "ikanos-steps-reserved-names", List.of(
             FLOWS + "reserved.inputParameters.outcome",
             FLOWS + "reserved.steps[0].name",
             FLOWS + "reserved.steps[1].as",
             FLOWS + "reserved.steps[2].as",
-            "$.capability.exposes[0].tools.forecast.with.outcome"));
+            FLOWS + "reserved-track.steps[1].tracks[1].name",
+            "$.capability.exposes[0].tools.forecast.with.outcome",
+            "$.capability.exposes[1].resources.by-outcome.inputParameters.outcome"));
     }
 
     @Test
@@ -305,10 +307,13 @@ public class IkanosPolychroRulesetTest {
 
     @Test
     public void guardedLastStepRuleShouldWarnOnlyOnAUnitThatHasNoMappingsToChooseItsAnswer() {
-        // Not on a guarded end, a unit with mappings, nor an MCP resource, which has no mappings
+        // Not on a guarded end, a unit with mappings, nor an MCP resource, which has no mappings;
+        // on the last step that is not an end, and on a REST operation
         assertFiresOn(STEPS_STRUCTURE_MORE_VIOLATIONS, "ikanos-steps-guarded-last-step",
             List.of(FLOWS + "last-guard.steps[1].onlyIf",
-                "$.capability.exposes[0].tools.alert.steps[1].onlyIf"));
+                FLOWS + "last-before-end.steps[1].onlyIf",
+                "$.capability.exposes[0].tools.alert.steps[1].onlyIf",
+                "$.capability.exposes[1].resources.by-outcome.operations.alert.steps[1].onlyIf"));
     }
 
     @Test
