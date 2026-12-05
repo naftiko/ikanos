@@ -1,6 +1,6 @@
 ikanos: "1.0.0-beta11"
 info:
-  display: "Long mapping set paths"
+  title: "Long mapping set paths"
   description: "A mapping set with a long path and many paths the schema lacks (#1133)."
   tags:
     - Test

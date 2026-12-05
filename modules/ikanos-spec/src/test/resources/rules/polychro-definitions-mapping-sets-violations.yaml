@@ -1,6 +1,6 @@
 ikanos: "1.0.0-beta11"
 info:
-  display: "Mapping set violations"
+  title: "Mapping set violations"
   description: "Mistakes in named mapping sets of mapped (call-mode) outputs (#1133)."
   tags:
     - Test
