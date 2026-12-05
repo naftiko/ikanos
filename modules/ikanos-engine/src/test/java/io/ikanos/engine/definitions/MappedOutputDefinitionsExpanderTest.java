@@ -1461,7 +1461,7 @@ class MappedOutputDefinitionsExpanderTest {
                             flag: "$.ais.flag"
                       resources:
                         flagship:
-                          display: "Flagship"
+                          title: "Flagship"
                           description: "The flagship."
                           uri: "data://flagship"
                           call: erp.get-ship

@@ -1,6 +1,6 @@
 ikanos: "1.0.0-beta11"
 info:
-  display: "Mapping sets budget"
+  title: "Mapping sets budget"
   description: "Mapping set entries charged to the expansion budget on each use (#1133)."
   tags:
     - Test
