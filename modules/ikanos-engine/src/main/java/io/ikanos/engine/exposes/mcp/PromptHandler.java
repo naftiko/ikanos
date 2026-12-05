@@ -40,11 +40,12 @@ import io.ikanos.spec.exposes.mcp.McpServerPromptSpec;
 public class PromptHandler {
 
     /**
-     * Matches {{argName}} placeholders. A name takes the characters of a prompt argument name
-     * ({@code McpPrompt.arguments} in the schema): letters, digits, underscores and hyphens, so
-     * {@code {{ship-id}}} is filled in like {@code {{ship_id}}} (#1347).
+     * Matches {{name}} placeholders: an argument name (letters, digits, underscores and hyphens,
+     * so {@code {{ship-id}}} is filled in like {@code {{ship_id}}}, #1347), or the dotted path of
+     * a value a step produced ({{step-name.field}}, see {@link PromptSteps}).
      */
-    private static final Pattern PLACEHOLDER = Pattern.compile("\\{\\{([a-zA-Z0-9_-]+)\\}\\}");
+    private static final Pattern PLACEHOLDER =
+            Pattern.compile("\\{\\{([a-zA-Z0-9_*-]+(?:\\.[a-zA-Z0-9_*-]+)*)\\}\\}");
 
     private final Map<String, McpServerPromptSpec> promptSpecs;
 

@@ -240,6 +240,17 @@ function checkExposure(targetVal) {
         }
       }
     }
+    if (adapter.type === "mcp" && isObject(adapter.prompts)) {
+      for (const [name, prompt] of Object.entries(adapter.prompts)) {
+        const write = writeReached(prompt, writes, flows);
+        if (write) {
+          results.push({
+            message: "MCP prompt '" + name + "' calls SQL write procedure '" + write + "'; getting a prompt must not change data.",
+            path: [...base, "prompts", name],
+          });
+        }
+      }
+    }
     if (adapter.type === "rest" && isObject(adapter.resources)) {
       for (const [resourceName, resource] of Object.entries(adapter.resources)) {
         const operations = isObject(resource) && isObject(resource.operations) ? resource.operations : {};

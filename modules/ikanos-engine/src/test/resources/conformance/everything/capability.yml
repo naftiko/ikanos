@@ -338,6 +338,22 @@ capability:
           template:
             - role: "user"
               content: "Prompt with arguments: arg1='{{arg1}}', arg2='{{arg2}}'"
+        # A prompt that asks for input before it renders (#1307)
+        test_input_required_result_prompt:
+          title: "Prompt that asks for input"
+          description: "Asks the caller for the context to use, then renders it."
+          steps:
+            user-context:
+              type: "elicit"
+              # The suite's reference server asks under the key user_context.
+              requestKey: "user_context"
+              message: "What context should the prompt use?"
+              fields:
+                context:
+                  type: "string"
+          template:
+            - role: "user"
+              content: "Use this context: {{user-context.context}}"
         test-file-prompt:
           title: "File prompt"
           description: "A prompt read from a file, with an optional argument."

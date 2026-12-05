@@ -3175,6 +3175,17 @@
         "authorization": {
           "$ref": "#/$defs/Authorization",
           "description": "Who may get this prompt (`prompts/get`): `access: anonymous` for a caller without a credential (with `authentication.required: false` on the adapter), or what the caller's validated token must carry: scopes, or claims such as roles and groups. Replaces the adapter's `authorization`. The prompt stays listed in `prompts/list` for every caller. Scopes and claims need `authentication: oauth2` on the adapter."
+        },
+        "steps": {
+          "type": "object",
+          "propertyNames": {
+            "$ref": "#/$defs/IdentifierKebab"
+          },
+          "additionalProperties": {
+            "$ref": "#/$defs/OperationStep"
+          },
+          "description": "Orchestration steps run before the messages are rendered, keyed by step name. Each step's output is available to the template as {{step-name.field}}, and wins over an argument of the same name. An elicit step makes prompts/get ask its caller for input (an InputRequiredResult), in rounds, as tools/call does. A prompt must not reach a write.",
+          "minProperties": 1
         }
       },
       "required": [
