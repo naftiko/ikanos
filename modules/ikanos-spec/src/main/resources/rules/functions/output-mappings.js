@@ -3,8 +3,9 @@
  *
  * The load checks of the engine's OutputMappingValidator and JsonPathInputs (#1104) on the
  * output mappings a capability writes inline. Of an output bound with `schema:`, only the
- * placeholders of its `mapping` and `mappings` are checked here: the `definitions` function checks
- * its shape. A mapping that does not compile is left to the engine, which
+ * placeholders of its `mapping` and of the mappings it binds the schema with (its `mappings`
+ * merged over the mapping sets it lists, #1133) are checked here: the `definitions` function
+ * checks its shape. A mapping that does not compile is left to the engine, which
  * reads it with Jayway.
  *
  * check: placement (errors)
@@ -68,6 +69,7 @@ export default function outputMappings(targetVal, options) {
       continue;
     }
     const serverPath = ["capability", "exposes"].concat(e.locator);
+    const sets = mappingSets(server);
     if (server.type === "mcp") {
       const adapter = "MCP adapter '" + server.namespace + "'";
       for (const t of entries(server.tools)) {
@@ -78,7 +80,7 @@ export default function outputMappings(targetVal, options) {
         addKeys(inputs, tool.with);
         outputs(tool.outputParameters, adapter + ", tool '" + t.key + "'",
           serverPath.concat("tools", t.locator, "outputParameters"), inputs, checkNames,
-          report);
+          sets, report);
       }
       for (const r of entries(server.resources)) {
         const resource = r.value || {};
@@ -90,7 +92,8 @@ export default function outputMappings(targetVal, options) {
         }
         addKeys(inputs, resource.with);
         outputs(resource.outputParameters, adapter + ", resource '" + r.key + "'",
-          serverPath.concat("resources", r.locator, "outputParameters"), inputs, true, report);
+          serverPath.concat("resources", r.locator, "outputParameters"), inputs, true, sets,
+          report);
       }
     } else if (server.type === "rest") {
       const adapter = "REST adapter '" + server.namespace + "'";
@@ -106,7 +109,7 @@ export default function outputMappings(targetVal, options) {
           addKeys(inputs, operation.with);
           outputs(operation.outputParameters, adapter + ", operation '" + o.key + "'",
             serverPath.concat("resources", r.locator, "operations", o.locator,
-              "outputParameters"), inputs, checkNames, report);
+              "outputParameters"), inputs, checkNames, sets, report);
         }
       }
     }
@@ -114,13 +117,14 @@ export default function outputMappings(targetVal, options) {
 
   for (const a of entries(capability.aggregates)) {
     const aggregate = a.value || {};
+    const sets = mappingSets(aggregate);
     for (const f of entries(aggregate.flows)) {
       const flow = f.value || {};
       const inputs = names(flow.inputParameters);
       addKeys(inputs, flow.with);
       outputs(flow.outputParameters, "Aggregate '" + aggregate.namespace + "', flow '" + f.key
         + "'", ["capability", "aggregates"].concat(a.locator, "flows", f.locator,
-        "outputParameters"), inputs, true, report);
+        "outputParameters"), inputs, true, sets, report);
     }
   }
   return results;
@@ -143,9 +147,9 @@ function walkConsumed(output, location, path, report) {
   }
 }
 
-function outputs(list, location, path, inputs, checkNames, report) {
+function outputs(list, location, path, inputs, checkNames, sets, report) {
   for (const out of entries(list)) {
-    walkExposed(out.value, location, path.concat(out.locator), inputs, checkNames, true,
+    walkExposed(out.value, location, path.concat(out.locator), inputs, checkNames, sets, true,
       report);
   }
 }
@@ -154,7 +158,8 @@ function outputs(list, location, path, inputs, checkNames, report) {
  * @param readFromRoot whether an object with properties here is read from the response root or
  *     from each element, never through its mapping: an output and array items
  */
-function walkExposed(output, location, path, inputs, checkNames, readFromRoot, report) {
+function walkExposed(output, location, path, inputs, checkNames, sets, readFromRoot,
+    report) {
   if (!output || typeof output !== "object") {
     return;
   }
@@ -162,12 +167,9 @@ function walkExposed(output, location, path, inputs, checkNames, readFromRoot, r
     // Its shape is checked by the definitions function; its placeholders are checked here
     placeholders(typeof output.mapping === "string" ? output.mapping : null, location,
       path.concat("mapping"), inputs, checkNames, report);
-    if (output.mappings && typeof output.mappings === "object") {
-      for (const key of Object.keys(output.mappings)) {
-        const value = output.mappings[key];
-        placeholders(typeof value === "string" ? value : null, location,
-          path.concat("mappings", key), inputs, checkNames, report);
-      }
+    const bound = boundMappings(output, path, sets);
+    for (const key of Object.keys(bound)) {
+      placeholders(bound[key].value, location, bound[key].at, inputs, checkNames, report);
     }
     return;
   }
@@ -191,16 +193,65 @@ function walkExposed(output, location, path, inputs, checkNames, readFromRoot, r
   }
   placeholders(mapping, location, path.concat("mapping"), inputs, checkNames, report);
   if (output.items && typeof output.items === "object" && !Array.isArray(output.items)) {
-    walkExposed(output.items, location, path.concat("items"), inputs, checkNames, true, report);
+    walkExposed(output.items, location, path.concat("items"), inputs, checkNames, sets, true,
+      report);
   }
   if (output.values && typeof output.values === "object") {
-    walkExposed(output.values, location, path.concat("values"), inputs, checkNames, false,
-      report);
+    walkExposed(output.values, location, path.concat("values"), inputs, checkNames, sets,
+      false, report);
   }
   for (const p of entries(output.properties)) {
     walkExposed(p.value, location, path.concat("properties", p.locator), inputs, checkNames,
-      false, report);
+      sets, false, report);
   }
+}
+
+/** The mapping sets an adapter or an aggregate declares in its definitions, by name. */
+function mappingSets(owner) {
+  const sets = Object.create(null);
+  const defs = owner && typeof owner.definitions === "object" ? owner.definitions : null;
+  const declared = defs && defs.mappingSets;
+  if (declared && typeof declared === "object" && !Array.isArray(declared)) {
+    for (const name of Object.keys(declared)) {
+      sets[name] = declared[name];
+    }
+  }
+  return sets;
+}
+
+/**
+ * The mappings that bind the schema of an output, as the engine merges them before it checks
+ * them (#1133): the mapping sets it lists by path, in order, a later set winning, then its own
+ * `mappings`, which win last. Each value comes with the path a finding points at: the entry of
+ * `mappings`, or the name of the set it comes from. An unknown set is left to the definitions
+ * function.
+ */
+function boundMappings(output, path, sets) {
+  const bound = Object.create(null);
+  const listed = output.mappingSets;
+  const names = listed === undefined || listed === null ? []
+    : Array.isArray(listed) ? listed : [listed];
+  names.forEach((name, index) => {
+    const key = name === null || typeof name !== "object" ? String(name) : null;
+    const set = key !== null && Object.prototype.hasOwnProperty.call(sets, key) ? sets[key]
+      : null;
+    if (!set || typeof set !== "object" || Array.isArray(set)) {
+      return;
+    }
+    const at = Array.isArray(listed) ? path.concat("mappingSets", index)
+      : path.concat("mappingSets");
+    for (const entry of Object.keys(set)) {
+      bound[entry] = { value: typeof set[entry] === "string" ? set[entry] : null, at };
+    }
+  });
+  if (output.mappings && typeof output.mappings === "object") {
+    for (const entry of Object.keys(output.mappings)) {
+      const value = output.mappings[entry];
+      bound[entry] = { value: typeof value === "string" ? value : null,
+        at: path.concat("mappings", entry) };
+    }
+  }
+  return bound;
 }
 
 /** The placeholder errors and warnings of one mapping, as JsonPathInputs and the validator. */
