@@ -139,6 +139,23 @@ capability:
         test_error_handling:
           description: "Always fails: its upstream answers 404."
           call: "loopback.get-missing"
+        # Progress (#1213): a client that passes a progressToken gets one notification when the
+        # steps start (0/2) and one per finished step (1/2, 2/2), on an SSE response
+        test_tool_with_progress:
+          description: "Reads the static text twice, reporting progress after each step."
+          steps:
+            first-read:
+              type: "call"
+              call: "loopback.get-static-text"
+            second-read:
+              type: "call"
+              call: "loopback.get-static-text"
+          mappings:
+            - target: "text"
+              value: "$.second-read.text"
+          outputParameters:
+            text:
+              type: "string"
         test_input_required_result_elicitation:
           description: "Asks for the caller's name, then greets them."
           steps:
