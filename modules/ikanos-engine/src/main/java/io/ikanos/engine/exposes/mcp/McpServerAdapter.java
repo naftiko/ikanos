@@ -32,6 +32,7 @@ import io.ikanos.spec.exposes.mcp.McpServerPromptSpec;
 import io.ikanos.spec.exposes.mcp.McpServerResourceSpec;
 import io.ikanos.spec.exposes.mcp.McpServerSpec;
 import io.ikanos.spec.exposes.mcp.McpServerToolSpec;
+import io.ikanos.spec.exposes.mcp.McpToolContentSpec;
 import io.ikanos.spec.exposes.mcp.McpToolHintsSpec;
 import io.modelcontextprotocol.spec.McpSchema;
 import org.restlet.Context;
@@ -147,9 +148,11 @@ public class McpServerAdapter extends ServerAdapter {
 
         // Create the tool handler first (transport-agnostic): it owns each tool's output
         // contract, which buildMcpTool() advertises as the MCP outputSchema.
+        // A tool's declared content may embed a resource of this adapter (#1214), read as
+        // resources/read reads it, once the resource handler below exists
         this.toolHandler = new ToolHandler(capability, serverSpec.getTools(),
                 serverSpec.getNamespace(), serverSpec.getMaxBinarySize(), fileDownloads,
-                maxInlineBytes);
+                maxInlineBytes, this::readEmbeddedResource);
         this.fileTools = fileTools(capability, serverSpec, toolHandler);
         this.fileUploads = McpFileUploads.of(capability, serverSpec,
                 toolHandler::getInputParameters, requestState, maxInlineBytes);
@@ -191,7 +194,8 @@ public class McpServerAdapter extends ServerAdapter {
 
         // Create the prompt handler (transport-agnostic); a message may embed a resource of this
         // adapter, read as resources/read reads it (skill:// files included)
-        this.promptHandler = new PromptHandler(serverSpec.getPrompts(), this::readPromptResource);
+        this.promptHandler = new PromptHandler(serverSpec.getPrompts(),
+                this::readEmbeddedResource);
         requireEmbeddedResourcesThatDoNotAsk(serverSpec);
 
         // Skills (SEP-2640): validated and snapshotted once, here, so a bad skill fails startup
@@ -665,19 +669,32 @@ public class McpServerAdapter extends ServerAdapter {
     }
 
     /**
-     * Refuse to load a prompt that embeds, by a literal URI, a resource whose steps may ask for
-     * input: every {@code prompts/get} of it would fail (#1307). A URI with a placeholder is only
-     * known at render time, where {@link #readPromptResource} refuses it.
+     * Refuse to load a prompt, or a tool's declared {@code content} (#1214), that embeds, by a
+     * literal URI, a resource whose steps may ask for input: every {@code prompts/get} of the
+     * prompt would fail (#1307), and every call of the tool would return an error result. A URI
+     * with a placeholder is only known at render time, where {@link #readEmbeddedResource}
+     * refuses it.
      */
     void requireEmbeddedResourcesThatDoNotAsk(McpServerSpec serverSpec) {
+        for (McpServerToolSpec tool : serverSpec.getTools().values()) {
+            if (tool == null) {
+                continue;
+            }
+            for (McpToolContentSpec item : tool.getContent()) {
+                if (item != null && literalUriMayAsk(item.getResource())) {
+                    throw new IllegalStateException("MCP tool '" + tool.getName()
+                            + "' embeds resource '" + item.getResource() + "', which may ask"
+                            + " for input: a tool result cannot ask for it");
+                }
+            }
+        }
         for (McpServerPromptSpec prompt : serverSpec.getPrompts().values()) {
             if (prompt == null) {
                 continue;
             }
             for (McpPromptMessageSpec message : prompt.getTemplate()) {
                 String uri = message.getResource();
-                if (uri != null && !uri.contains("{{") && !SkillHandler.isSkillUri(uri)
-                        && resourceMayElicit(uri)) {
+                if (literalUriMayAsk(uri)) {
                     throw new IllegalStateException("MCP prompt '" + prompt.getName()
                             + "' embeds resource '" + uri + "', which may ask for input:"
                             + " prompts/get cannot ask");
@@ -686,19 +703,27 @@ public class McpServerAdapter extends ServerAdapter {
         }
     }
 
+    /** Whether {@code uri} is a literal URI (no placeholder) of a resource that may ask. */
+    private boolean literalUriMayAsk(String uri) {
+        return uri != null && !uri.contains("{{") && !SkillHandler.isSkillUri(uri)
+                && resourceMayElicit(uri);
+    }
+
     /**
-     * Read a resource a prompt message embeds: a {@code skill://} file from the skills snapshot
-     * when this adapter publishes skills, otherwise a declared resource, as
-     * {@code resources/read} does. A resource whose steps may ask for input is refused:
-     * {@code prompts/get} has no round trips to ask in (#1307).
+     * Read a resource a prompt message or a tool's declared {@code content} embeds: a
+     * {@code skill://} file from the skills snapshot when this adapter publishes skills,
+     * otherwise a declared resource, as {@code resources/read} does. A resource whose steps may
+     * ask for input is refused: neither {@code prompts/get} nor a tool result built after the
+     * tool ran has round trips to ask in (#1307).
      */
-    List<ResourceHandler.ResourceContent> readPromptResource(String uri) throws Exception {
+    List<ResourceHandler.ResourceContent> readEmbeddedResource(String uri) throws Exception {
         if (SkillHandler.isSkillUri(uri) && skillHandler != null && !skillHandler.isEmpty()) {
             return List.of(skillHandler.read(uri));
         }
         if (resourceMayElicit(uri)) {
             throw new IllegalStateException("Resource '" + uri
-                    + "' may ask for input, which a prompt that embeds it cannot do");
+                    + "' may ask for input, which a prompt or tool result that embeds it"
+                    + " cannot do");
         }
         return resourceHandler.read(uri);
     }

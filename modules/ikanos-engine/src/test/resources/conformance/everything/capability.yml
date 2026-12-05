@@ -141,6 +141,19 @@ capability:
         test_embedded_resource:
           description: "Returns bytes that are neither image nor audio, as an embedded resource."
           call: "binary.get-blob"
+        # Mixed content (#1214): declared content blocks, the resource read from this adapter
+        test_multiple_content_types:
+          description: "Returns text, a 1x1 PNG image and an embedded resource in one result."
+          outputParameters:
+            summary:
+              type: "string"
+              value: "Multiple content types test:"
+          content:
+            - text: "{{summary}}"
+            - image:
+                mimeType: "image/png"
+                data: "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg=="
+            - resource: "test://example-resource"
         test_error_handling:
           description: "Always fails: its upstream answers 404."
           call: "loopback.get-missing"

@@ -1230,6 +1230,41 @@ rules:
       functionOptions:
         check: image
 
+  # MCP tools — mixed-content results (#1214)
+
+  ikanos-mcp-tool-content-resource-declared:
+    message: "{{error}}"
+    description: >
+      A tool `content` item's `resource` is embedded by reading it from the same
+      MCP adapter, as `resources/read` would. A URI the adapter does not serve (no
+      static resource at or above it, no dynamic resource or template matching
+      it, no published skill of that name for a `skill://<name>/...` URI) makes
+      every successful call of the tool an error result. A URI with a {{name}}
+      placeholder is only known at call time: only its literal text before the
+      placeholder is checked, which some served URI must be able to start with.
+    severity: error
+    recommended: true
+    given: "$"
+    then:
+      function: mcp-prompt-content
+      functionOptions:
+        check: tool-resource
+
+  ikanos-mcp-tool-content-base64:
+    message: "{{error}}"
+    description: >
+      MCP image and audio content carries base64 data. A tool `content` item's
+      `image.data` or `audio.data` that is not valid, padded base64 makes every
+      successful call of the tool an error result. Data with a {{name}}
+      placeholder is only known at call time and is not checked.
+    severity: error
+    recommended: true
+    given: "$"
+    then:
+      function: mcp-prompt-content
+      functionOptions:
+        check: tool-media
+
   # MCP Apps (SEP-1865) — interactive ui:// views linked from exposed MCP tools
 
   ikanos-mcp-ui-resource-mime-type:

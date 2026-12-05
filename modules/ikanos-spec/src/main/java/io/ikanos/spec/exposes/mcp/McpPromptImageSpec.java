@@ -14,10 +14,12 @@
 package io.ikanos.spec.exposes.mcp;
 
 /**
- * The image of an MCP prompt message, rendered as an MCP {@code ImageContent} block.
+ * The image of an MCP prompt message, or of a tool result content item
+ * ({@link McpToolContentSpec}), rendered as an MCP {@code ImageContent} block.
  *
  * <p>{@code data} is the base64-encoded image and may contain {@code {{arg}}} placeholders, so a
- * prompt argument can carry the image. {@code mimeType} is its media type ({@code image/png}).</p>
+ * prompt argument (or a tool's input or output) can carry the image. {@code mimeType} is its
+ * media type ({@code image/png}).</p>
  */
 public class McpPromptImageSpec {
 

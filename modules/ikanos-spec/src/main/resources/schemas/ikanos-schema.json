@@ -2216,6 +2216,14 @@
         "download": {
           "$ref": "#/$defs/McpToolDownload"
         },
+        "content": {
+          "type": "array",
+          "description": "The content blocks of the tool's `tools/call` result, in order: text, an image, audio or an embedded resource, so one result can carry several kinds of content (a text summary, a chart, a report). Each item supports {{name}} placeholders, resolved against the tool's arguments (with their defaults) and the top-level properties of its JSON output (mock, mapped or raw), the output winning on a shared name. The declared blocks replace the default text block that carries the output; `structuredContent` is still sent when the tool advertises an `outputSchema`. An error result, a binary result (an image, audio or blob from an upstream with `outputRawFormat: binary`) and a download target are returned as they are. Without `content`, the tool returns its default result.",
+          "items": {
+            "$ref": "#/$defs/McpToolContent"
+          },
+          "minItems": 1
+        },
         "authorization": {
           "$ref": "#/$defs/Authorization",
           "description": "What the caller's validated token must carry to call this tool (`tools/call`): scopes, or claims such as roles and groups. Replaces the adapter's `authorization`. The tool stays listed in `tools/list` for every caller; a call whose token does not meet it gets `403` with `insufficient_scope` and the required scopes, together with the scopes the token already holds that the adapter or another tool requires, so the client can ask its authorization server for a token that carries them without losing the others. Needs `authentication: oauth2` on the adapter."
@@ -3121,14 +3129,79 @@
       ],
       "additionalProperties": false
     },
-    "McpPromptImage": {
+    "McpToolContent": {
       "type": "object",
-      "description": "An image in an MCP prompt message, rendered as an MCP image content block. The image is given inline as base64 data: to embed an image a file or a consumed operation serves, declare it as a binary resource of the adapter and use the message's `resource` instead.",
+      "description": "A content block of an MCP tool result. An item carries exactly one kind of content: text (`text`), an image (`image`), audio (`audio`) or an embedded resource (`resource`), rendered in `tools/call` as an MCP text, image, audio or embedded-resource content block. Image and resource take the shapes of a prompt message's `image` and `resource`. Each supports {{name}} placeholders, resolved against the tool's arguments and the top-level properties of its JSON output.",
+      "properties": {
+        "text": {
+          "type": "string",
+          "description": "The text of the block. Supports {{name}} placeholders; an object or array value is written as JSON."
+        },
+        "image": {
+          "$ref": "#/$defs/McpPromptImage"
+        },
+        "audio": {
+          "$ref": "#/$defs/McpAudio"
+        },
+        "resource": {
+          "type": "string",
+          "minLength": 1,
+          "description": "URI of a resource this MCP adapter serves (a static or dynamic resource, a file under a static `location`, a URI matching a resource template, or a `skill://` file), embedded in the result with its contents as read by `resources/read`: text or a base64 blob, with its media type. Supports {{name}} placeholders, so an input or output can choose the resource. A URI the adapter does not serve, or a read that fails, makes the result an error result."
+        }
+      },
+      "oneOf": [
+        {
+          "required": [
+            "text"
+          ]
+        },
+        {
+          "required": [
+            "image"
+          ]
+        },
+        {
+          "required": [
+            "audio"
+          ]
+        },
+        {
+          "required": [
+            "resource"
+          ]
+        }
+      ],
+      "additionalProperties": false
+    },
+    "McpAudio": {
+      "type": "object",
+      "description": "Audio in an MCP tool result content item, rendered as an MCP audio content block, given inline as base64 data.",
       "properties": {
         "data": {
           "type": "string",
           "minLength": 1,
-          "description": "The base64-encoded image. Supports {{arg}} placeholders, so a prompt argument can carry the image; the rendered value must be valid, padded base64 (whitespace is ignored), otherwise `prompts/get` fails with invalid params."
+          "description": "The base64-encoded audio. Supports {{name}} placeholders; the rendered value must be valid, padded base64 (whitespace is ignored), otherwise the result is an error result."
+        },
+        "mimeType": {
+          "type": "string",
+          "pattern": "^audio/[a-zA-Z0-9.+-]+$",
+          "description": "The media type of the audio, such as `audio/wav` or `audio/mpeg`."
+        }
+      },
+      "required": [
+        "data",
+        "mimeType"
+      ],
+      "additionalProperties": false
+    },
+    "McpPromptImage": {
+      "type": "object",
+      "description": "An image in an MCP prompt message or tool result content item, rendered as an MCP image content block. The image is given inline as base64 data: to embed an image a file or a consumed operation serves, declare it as a binary resource of the adapter and use the item's `resource` instead.",
+      "properties": {
+        "data": {
+          "type": "string",
+          "minLength": 1,
+          "description": "The base64-encoded image. Supports {{arg}} placeholders, so a prompt argument (or a tool's input or output) can carry the image; the rendered value must be valid, padded base64 (whitespace is ignored), otherwise `prompts/get` fails with invalid params, and a tool returns an error result."
         },
         "mimeType": {
           "type": "string",
