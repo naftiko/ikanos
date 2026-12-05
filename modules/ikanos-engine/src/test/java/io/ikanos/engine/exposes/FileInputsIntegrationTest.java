@@ -503,10 +503,10 @@ class FileInputsIntegrationTest {
         meta.putIfAbsent("io.modelcontextprotocol/clientCapabilities", meta.objectNode());
         meta.put("io.modelcontextprotocol/protocolVersion",
                 ProtocolDispatcher.MCP_PROTOCOL_VERSION);
+        ObjectNode capabilities = meta.putObject("io.modelcontextprotocol/clientCapabilities");
         if (files) {
             // An inline-only client declares the extension with empty settings
-            meta.putObject("io.modelcontextprotocol/clientCapabilities").putObject("extensions")
-                    .putObject(FILES);
+            capabilities.putObject("extensions").putObject(FILES);
         }
         ObjectNode body = JSON.createObjectNode();
         body.put("jsonrpc", "2.0");
