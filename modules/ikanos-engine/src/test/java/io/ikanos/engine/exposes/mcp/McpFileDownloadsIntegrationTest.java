@@ -272,9 +272,10 @@ class McpFileDownloadsIntegrationTest {
         ObjectNode meta = params.putObject("_meta");
         meta.put("io.modelcontextprotocol/protocolVersion",
                 ProtocolDispatcher.MCP_PROTOCOL_VERSION);
+        ObjectNode capabilities = meta.putObject("io.modelcontextprotocol/clientCapabilities");
         if (download) {
-            meta.putObject("io.modelcontextprotocol/clientCapabilities").putObject("extensions")
-                    .putObject("io.modelcontextprotocol/files").putObject("download");
+            capabilities.putObject("extensions").putObject("io.modelcontextprotocol/files")
+                    .putObject("download");
         }
         ObjectNode body = JSON.createObjectNode();
         body.put("jsonrpc", "2.0");
