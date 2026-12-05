@@ -255,6 +255,36 @@ class McpBatchedInputRequestsIntegrationTest {
     }
 
     @ParameterizedTest
+    @ValueSource(strings = {"{}", "{\"name\":42}", "{\"name\":null}"})
+    void anInvalidAnswerToAStepKeyedByItsPathShouldBeAskedAgainUnderThatPath(String content)
+            throws Exception {
+        for (String mode : List.of("none", "memory")) {
+            Capability capability = load(mode);
+            try {
+                McpServerAdapter adapter = mcp(capability);
+                JsonNode asked = call(adapter, null, null);
+
+                JsonNode again = call(adapter, asked, accept(SHIP, content));
+                assertEquals("input_required", again.path("resultType").asString(),
+                        mode + ": " + again);
+                assertEquals(List.of(SHIP, CREW), keys(again), mode + ": " + again);
+
+                // The valid answer that follows is taken: the dependent step reads it.
+                JsonNode confirming = call(adapter, again, "{\"" + SHIP
+                        + "\":{\"action\":\"accept\",\"content\":{\"name\":\"Northern Star\"}},\""
+                        + CREW + "\":{\"action\":\"accept\",\"content\":"
+                        + "{\"count\":12,\"rank\":\"officer\"}}}");
+                assertEquals(List.of(CONFIRM), keys(confirming), mode + ": " + confirming);
+                assertEquals("Book Northern Star with 12 crew?", confirming.path("inputRequests")
+                        .path(CONFIRM).path("params").path("message").asString(),
+                        mode + ": " + confirming);
+            } finally {
+                capability.stop();
+            }
+        }
+    }
+
+    @ParameterizedTest
     @ValueSource(strings = {"none", "memory"})
     void aDeclinedAnswerInABatchShouldEndTheCall(String mode) throws Exception {
         Capability capability = load(mode);
