@@ -122,6 +122,17 @@ capability:
             status:
               type: string
               mapping: "$.operational_status"
+    # A snake_case prompt name, as the MCP server a capability re-implements may use (#1305).
+    prompts:
+      ship_brief:
+        title: "Ship brief"
+        description: "Brief an officer on a ship of the fleet."
+        arguments:
+          imo:
+            description: "IMO number of the ship"
+        template:
+        - role: user
+          content: "Brief me on the ship {{imo}}: status, flag and next port call."
 
   # Second expose: same tools, static bearer token, port 3002.
   # Tests that type: bearer authentication (401 on wrong token) works
