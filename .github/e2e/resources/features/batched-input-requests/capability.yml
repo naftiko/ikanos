@@ -42,7 +42,7 @@ capability:
           ship:
             type: string
           crew:
-            type: integer
+            type: number
           confirmed:
             type: boolean
   exposes:
