@@ -17,6 +17,8 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 
 import java.util.LinkedHashMap;
 import java.util.Map;
+import java.util.Set;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.atomic.AtomicReference;
 
 import org.junit.jupiter.api.Test;
@@ -135,5 +137,40 @@ class ExecutionInputsTest {
         });
 
         assertEquals(Map.of(CONFIRM, "yes"), seen.get());
+    }
+
+    @Test
+    void recordAddressedShouldKeepOnlyTheKeysAnElicitStepOfTheRunCouldTake() throws Exception {
+        // #1320: a call that replays seals only the early answers a journal would keep.
+        Set<String> addressed = ConcurrentHashMap.newKeySet();
+        ExecutionTree tree = keyed(null);
+        Map<NodePath, Object> answers = Map.of(
+                new NodePath("steps/crew/steps/confirm"), "answer",
+                new NodePath("steps/crew/steps/confirm@2"), "second",
+                new NodePath("steps/crew/steps/other"), "stray",
+                new NodePath("wrong_key"), "stray");
+
+        ExecutionInputs.replaying(answers, Map.of(), addressed,
+                () -> ExecutionInputs.within(ExecutionInputs.capture(), CREW, () -> {
+                    ExecutionInputs.recordAddressed(tree, ExecutionInputs.current(tree, null));
+                    return null;
+                }));
+
+        assertEquals(Set.of("steps/crew/steps/confirm", "steps/crew/steps/confirm@2"),
+                addressed);
+    }
+
+    @Test
+    void recordAddressedShouldRecordTheRequestKeyOfAStepThatDeclaresOne() throws Exception {
+        Set<String> addressed = ConcurrentHashMap.newKeySet();
+        ExecutionTree tree = keyed("user_name");
+
+        ExecutionInputs.replaying(Map.of(new NodePath("user_name"), "Alice"), Map.of(),
+                addressed, () -> {
+                    ExecutionInputs.recordAddressed(tree, ExecutionInputs.current(tree, null));
+                    return null;
+                });
+
+        assertEquals(Set.of("user_name"), addressed);
     }
 }

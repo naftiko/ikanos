@@ -15,6 +15,7 @@ package io.ikanos.engine.execution;
 
 import java.util.LinkedHashMap;
 import java.util.Map;
+import java.util.Set;
 import java.util.concurrent.Callable;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.function.Predicate;
@@ -45,15 +46,18 @@ public final class ExecutionInputs {
      * round's number (0 before any), the state a replay carries apart from the answers, such as
      * an upstream's {@code requestState}, and the path of the calling steps of the current run
      * ({@code null} at the top level), and the outputs of the URL mode steps found done so far
-     * by any run of the request, shared by all of them. Captured when a run starts and set again
-     * in each of its actions, which may run on a thread of their own.
+     * by any run of the request, shared by all of them, and the keys of the answers addressed to
+     * an {@code elicit} step of a run of the request that started ({@link #recordAddressed}),
+     * shared too. Captured when a run starts and set again in each of its actions, which may run
+     * on a thread of their own.
      */
     record Snapshot(Map<NodePath, Object> answers, Map<NodePath, Object> latest, int round,
-            Map<NodePath, Object> carried, NodePath caller, Map<String, JsonNode> finished) {
+            Map<NodePath, Object> carried, NodePath caller, Map<String, JsonNode> finished,
+            Set<String> addressed) {
     }
 
     private static final Snapshot EMPTY =
-            new Snapshot(Map.of(), Map.of(), 0, Map.of(), null, Map.of());
+            new Snapshot(Map.of(), Map.of(), 0, Map.of(), null, Map.of(), Set.of());
     private static final ThreadLocal<Snapshot> CURRENT = new ThreadLocal<>();
 
     private ExecutionInputs() {
@@ -75,6 +79,20 @@ public final class ExecutionInputs {
     }
 
     /**
+     * Runs {@code work} as {@link #replaying(Map, Map, Callable)} does, and adds to
+     * {@code addressed} the keys of the answers addressed to an {@code elicit} step of a run it
+     * started, whether or not the step was reached: those a journaled call would keep in its
+     * journal ({@link #recordAddressed}).
+     *
+     * @param addressed a thread-safe set, since a run's actions may run on threads of their own
+     */
+    public static <T> T replaying(Map<NodePath, Object> answers, Map<NodePath, Object> carried,
+            Set<String> addressed, Callable<T> work) throws Exception {
+        return run(new Snapshot(Map.copyOf(answers), Map.of(), 0, Map.copyOf(carried), null,
+                new ConcurrentHashMap<>(), addressed), work);
+    }
+
+    /**
      * Runs {@code work} with {@code answers} available to the runs it starts, of which
      * {@code latest} arrived in round {@code round} of a journaled call.
      */
@@ -91,7 +109,8 @@ public final class ExecutionInputs {
     public static <T> T with(Map<NodePath, Object> answers, Map<NodePath, Object> latest,
             int round, Map<NodePath, Object> carried, Callable<T> work) throws Exception {
         return run(new Snapshot(Map.copyOf(answers), Map.copyOf(latest), round,
-                Map.copyOf(carried), null, new ConcurrentHashMap<>()), work);
+                Map.copyOf(carried), null, new ConcurrentHashMap<>(),
+                ConcurrentHashMap.newKeySet()), work);
     }
 
     /** The answers and calling path of the current thread, to carry into the actions of a run. */
@@ -108,7 +127,7 @@ public final class ExecutionInputs {
         NodePath caller = snapshot.caller() == null ? step
                 : new NodePath(snapshot.caller().value() + "/" + step.value());
         return run(new Snapshot(snapshot.answers(), snapshot.latest(), snapshot.round(),
-                snapshot.carried(), caller, snapshot.finished()), work);
+                snapshot.carried(), caller, snapshot.finished(), snapshot.addressed()), work);
     }
 
     /** The answers addressed to the current run, keyed by its local paths; empty outside one. */
@@ -170,6 +189,33 @@ public final class ExecutionInputs {
             addressed.put(node.path().visit(visit), answer);
         }
         return addressed != null ? addressed : local;
+    }
+
+    /**
+     * Records the keys of the answers in {@code updates}, those a run of {@code tree} starts
+     * with ({@link #current(ExecutionTree, Predicate)}), that an {@code elicit} step of the run
+     * could take, under its path, a visit of it, or its {@code requestKey}: the answers a journal
+     * keeps for the run. A call that replays seals no other early answer (#1320).
+     */
+    static void recordAddressed(ExecutionTree tree, Map<NodePath, Object> updates) {
+        Snapshot snapshot = CURRENT.get();
+        if (snapshot == null || updates.isEmpty()) {
+            return;
+        }
+        String prefix = callerPrefix();
+        for (StepNode node : tree.nodes()) {
+            if (node.kind() != StepNode.Kind.ELICIT) {
+                continue;
+            }
+            String path = node.path().value();
+            String requestKey = requestKeyOf(node);
+            for (NodePath key : updates.keySet()) {
+                if (key.value().equals(path) || key.value().startsWith(path + "@")) {
+                    snapshot.addressed().add(requestKey != null ? requestKey
+                            : prefix + key.value());
+                }
+            }
+        }
     }
 
     /** The key under which the caller is asked for the {@code elicit} step at {@code path}. */

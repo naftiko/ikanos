@@ -88,10 +88,10 @@ public final class Executions {
         ExecutionResult result;
         try {
             if (scope == null) {
-                result = DIRECT.run(
-                        new ExecutionRequest(nextId(), null,
-                                withoutUnaskedUrlAnswers(tree,
-                                        ExecutionInputs.current(tree, null), false), null),
+                Map<NodePath, Object> updates = withoutUnaskedUrlAnswers(tree,
+                        ExecutionInputs.current(tree, null), false);
+                ExecutionInputs.recordAddressed(tree, updates);
+                result = DIRECT.run(new ExecutionRequest(nextId(), null, updates, null),
                         interpreter, request -> ExecutionInputs.within(inputs, request.path(),
                                 () -> runNode(request.action(), run, nodeRunner)));
             } else {
