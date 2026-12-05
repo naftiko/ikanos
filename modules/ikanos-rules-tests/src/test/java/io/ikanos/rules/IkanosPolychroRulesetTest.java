@@ -2303,6 +2303,18 @@ public class IkanosPolychroRulesetTest {
     }
 
     @Test
+    public void promptArgumentStepNameRuleShouldFireOnAnArgumentNamedLikeAStep() {
+        // #1307: mirrors the engine's PromptSteps.requireDistinctNames.
+        LintResult result = lintFixture("rules/polychro-mcp-prompt-steps-violations.yaml");
+        assertTrue(result.exitCode() != 0, "a clashing name fails the lint");
+        assertEquals(List.of("$.capability.exposes[0].prompts.clash.arguments.destination"),
+            result.output().lines()
+                .filter(line -> line.contains("ikanos-mcp-prompt-argument-step-name"))
+                .map(line -> line.substring(0, line.indexOf("  "))).toList(),
+            result.output());
+    }
+
+    @Test
     public void elicitRequestKeyRuleShouldNotFireWhenEachEntryAsksUnderAKeyOnce() {
         LintResult result = lintFixture("rules/polychro-elicit-request-key-compliant.yaml");
         assertEquals(0, findings(result, "ikanos-elicit-request-key-unique"), result.output());
