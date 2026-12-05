@@ -1,6 +1,6 @@
 ikanos: 1.0.0-beta11
 info:
-  display: Duplicate track names
+  title: Duplicate track names
   description: Negative fixture for ikanos-steps-unique-names
 capability:
   consumes:
@@ -15,7 +15,7 @@ capability:
           get-forecast:
             method: GET
   aggregates:
-  - display: weather flows
+  - title: weather flows
     namespace: weather
     flows:
       get-forecast:
