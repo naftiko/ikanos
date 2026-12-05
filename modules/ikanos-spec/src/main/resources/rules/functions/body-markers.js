@@ -547,7 +547,10 @@ function reached(unit, flows) {
   return namespaces;
 }
 
-/** The operations or flows a unit's `call` and its `call` steps' `what` name. */
+/**
+ * The operations or flows a unit's `call` and its `call` steps' `what` name,
+ * nested steps included.
+ */
 function callTargets(unit) {
   const targets = [];
   if (!isObject(unit)) {
@@ -557,12 +560,31 @@ function callTargets(unit) {
   if (call !== null) {
     targets.push(call.operation);
   }
-  for (const [, step] of entriesOf(unit.steps)) {
+  for (const step of allSteps(unit.steps)) {
     if (isObject(step) && step.type === "call" && typeof step.what === "string") {
       targets.push(step.what);
     }
   }
   return targets;
+}
+
+/**
+ * Every step of a step list, depth first: each step, then the tracks of a
+ * `parallel` step and the steps of a `sequence`.
+ */
+function allSteps(collection) {
+  const all = [];
+  for (const [, step] of entriesOf(collection)) {
+    all.push(step);
+    if (isObject(step)) {
+      for (const inner of ["tracks", "steps"]) {
+        if (Array.isArray(step[inner])) {
+          all.push(...allSteps(step[inner]));
+        }
+      }
+    }
+  }
+  return all;
 }
 
 /** `[name, value]` entries of a map, or of a list of items named by `name`. */
