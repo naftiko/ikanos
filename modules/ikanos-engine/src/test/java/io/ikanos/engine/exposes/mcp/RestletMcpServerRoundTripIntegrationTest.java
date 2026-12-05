@@ -55,7 +55,7 @@ class RestletMcpServerRoundTripIntegrationTest {
     private static final String CAPABILITY = """
             ikanos: "%s"
             info:
-              display: "Departure confirmation"
+              title: "Departure confirmation"
               description: "Multi round-trip parity test"
             capability:
               aggregates:

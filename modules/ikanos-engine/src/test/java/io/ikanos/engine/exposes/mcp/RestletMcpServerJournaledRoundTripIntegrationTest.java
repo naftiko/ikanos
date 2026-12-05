@@ -98,7 +98,7 @@ class RestletMcpServerJournaledRoundTripIntegrationTest {
         return """
                 ikanos: "%s"
                 info:
-                  display: "Departure booking"
+                  title: "Departure booking"
                   description: "A call that asks after a write"
                 capability:
                   consumes:
