@@ -16,6 +16,7 @@ package io.ikanos.engine.exposes.mcp;
 import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
+import java.util.LinkedHashMap;
 import java.util.Map;
 import java.util.Optional;
 import java.util.concurrent.Callable;
@@ -27,11 +28,13 @@ import io.ikanos.durable.ExecutionRequest;
 import io.ikanos.durable.ExecutionResult;
 import io.ikanos.durable.ExecutionView;
 import io.ikanos.durable.Failure;
+import io.ikanos.durable.NodePath;
 import io.ikanos.durable.core.JournaledRunner;
 import io.ikanos.durable.store.ExecutionRecord;
 import io.ikanos.durable.store.ExecutionStatus;
 import io.ikanos.engine.consumes.mcp.InsufficientScopeException;
 import io.ikanos.engine.consumes.oauth2.TokenUnavailableException;
+import io.ikanos.engine.execution.ExecutionInputs;
 import io.ikanos.engine.execution.InputRequiredException;
 import io.ikanos.spec.util.IkanosMappers;
 import tools.jackson.databind.JsonNode;
@@ -135,6 +138,10 @@ public final class InlineRounds {
             ExecutionId executionId, int round, JsonNode responses, Callable<JsonNode> work) {
         sweepUnanswered();
         ExecutionId id = executionId;
+        // A first round takes the responses sent before any question (#1320): the steps it
+        // reaches are answered by them, and their answers are journaled by the nested runs, so a
+        // later round restores them. Only the first round of a new execution runs here.
+        Map<NodePath, Object> early = id == null ? byPath(earlyAnswers(responses)) : Map.of();
         if (id == null) {
             id = ExecutionId.random();
             runner.start(ExecutionRequest.of(id, arguments), entry,
@@ -167,7 +174,8 @@ public final class InlineRounds {
         AtomicReference<RuntimeException> raised = new AtomicReference<>();
         Callable<JsonNode> watched = () -> {
             try {
-                return work.call();
+                return early.isEmpty() ? work.call()
+                        : ExecutionInputs.with(early, early, 0, ExecutionInputs.carried(), work);
             } catch (IllegalArgumentException e) {
                 // A missing consumed oauth2 token (#260) is not invalid params: keep it as thrown
                 if (TokenUnavailableException.find(e) != null) {
@@ -219,6 +227,35 @@ public final class InlineRounds {
             throw new IllegalArgumentException(failure.message());
         }
         throw new IllegalStateException(failure.message());
+    }
+
+    /**
+     * The responses a first call sends before any question that it may take (SEP-2322, #1320):
+     * those that accept a form, an object with {@code action: "accept"} and an object
+     * {@code content}. Any other entry is ignored, as an entry under a key no step asks under
+     * is, so the step it would answer is asked: a number or {@code null} instead of a response,
+     * a {@code decline} or {@code cancel} of a question never asked, and an {@code accept}
+     * without content, the consent a URL mode step takes only once its URL was shown.
+     */
+    public static ObjectNode earlyAnswers(JsonNode responses) {
+        ObjectNode answers = MAPPER.createObjectNode();
+        if (responses != null && responses.isObject()) {
+            responses.properties().forEach(e -> {
+                JsonNode response = e.getValue();
+                if (response.isObject()
+                        && "accept".equals(response.path("action").asString(null))
+                        && response.path("content").isObject()) {
+                    answers.set(e.getKey(), response);
+                }
+            });
+        }
+        return answers;
+    }
+
+    private static Map<NodePath, Object> byPath(ObjectNode values) {
+        Map<NodePath, Object> byPath = new LinkedHashMap<>();
+        values.properties().forEach(e -> byPath.put(new NodePath(e.getKey()), e.getValue()));
+        return byPath;
     }
 
     /** When the call's last round asked, or, recorded without the time, when the call started. */

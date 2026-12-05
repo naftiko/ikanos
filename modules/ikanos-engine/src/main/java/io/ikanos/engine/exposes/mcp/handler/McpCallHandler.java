@@ -284,13 +284,16 @@ public abstract class McpCallHandler {
 
     /**
      * Answers carried by the sealed {@code requestState}, plus this round's {@code inputResponses}
-     * for keys that are outstanding. Responses to other keys are ignored, as MRTR requires.
+     * for keys that are outstanding. Responses to other keys are ignored, as MRTR requires. A
+     * first call, without a state, takes the responses it sends before any question, those that
+     * accept a form ({@link InlineRounds#earlyAnswers}): a step it reaches is answered by the
+     * one under its key, and the others are ignored (SEP-2322, #1320).
      *
      * @throws IllegalArgumentException when the state fails verification
      */
     ObjectNode collectAnswers(JsonNode params, McpRequestState.Content state) {
         if (state == null) {
-            return MAPPER.createObjectNode();
+            return InlineRounds.earlyAnswers(params.get("inputResponses"));
         }
         ObjectNode answers = state.answers().deepCopy();
         JsonNode responses = params.path("inputResponses");

@@ -1,0 +1,69 @@
+ikanos: "1.0.0-beta11"
+
+# Input responses sent before their input request (SEP-2322, #1320): a first
+# tools/call, without a requestState, may carry inputResponses. The step it
+# reaches takes the accepted form under its key, and every other entry is
+# ignored, so the call completes without a round. Without a durability mode,
+# so the call replays its steps from the start in each round.
+capability:
+  binds:
+  - namespace: "registry-env"
+    description: "Maritime Registry API credentials and config."
+    location: "file:///app/shared/secrets.yaml"
+    keys:
+      REGISTRY_TOKEN: "registry-bearer-token"
+      REGISTRY_VERSION: "registry-api-version"
+  consumes:
+  - namespace: registry
+    type: http
+    baseUri: "http://localhost:8080/rest/naftiko-shipyard-maritime-registry-api/1.0.0-alpha2"
+    authentication:
+      type: bearer
+      token: "{{REGISTRY_TOKEN}}"
+    inputParameters:
+      Registry-Version:
+        in: header
+        value: "{{REGISTRY_VERSION}}"
+    resources:
+      ship:
+        path: "/ships/{{imo_number}}"
+        operations:
+          get-ship:
+            method: GET
+            inputParameters:
+              imo_number:
+                in: path
+  aggregates:
+  - namespace: registry-lookup
+    title: "Ship lookup"
+    flows:
+      look-up-ship:
+        description: "Look up the ship whose IMO number the caller gives"
+        steps:
+          ship-imo:
+            type: elicit
+            requestKey: ship_imo
+            message: "Which ship? Give its IMO number."
+            fields:
+              imo_number:
+                type: string
+          ship:
+            type: call
+            call: registry.get-ship
+            with:
+              imo_number: "{{ship-imo.imo_number}}"
+  exposes:
+  - type: mcp
+    address: "0.0.0.0"
+    port: 3001
+    namespace: registry-lookup-tools
+    # NOTE: http:// is intentional for CI (plain-HTTP Keycloak), as in exposed-oauth2.
+    authentication:
+      type: oauth2
+      authorizationServerUri: "http://localhost:8180/realms/e2e-test"
+      resource: "http://ikanos-e2e"
+    description: "Ship lookup tools that ask the caller which ship"
+    tools:
+      look-up-ship:
+        description: "Look up the ship whose IMO number the caller gives"
+        ref: registry-lookup.look-up-ship
