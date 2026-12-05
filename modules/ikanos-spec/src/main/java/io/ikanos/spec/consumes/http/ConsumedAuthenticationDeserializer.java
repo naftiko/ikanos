@@ -20,7 +20,8 @@ import tools.jackson.databind.ValueDeserializer;
 import tools.jackson.databind.jsontype.TypeDeserializer;
 
 /**
- * Reads the {@code authentication} of a consumed HTTP or MCP adapter (#1217).
+ * Reads the {@code authentication} of a consumed HTTP, MCP, gRPC, GraphQL or Smithy adapter
+ * (#1217, #1295).
  *
  * <p>{@code type: oauth2} means a different thing on each side: an exposed adapter validates the
  * tokens callers send ({@link OAuth2AuthenticationSpec}), a consumed adapter fetches its own

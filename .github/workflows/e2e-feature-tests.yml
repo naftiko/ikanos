@@ -124,11 +124,11 @@ jobs:
 
       # ── Optional modules ──────────────────────────────────────────────────────
       # The ikanos-client-* adapters are not in the image: an operator adds their
-      # -all jar to /app/lib. Build the gRPC one from this commit, in the same
-      # Maven image as the Dockerfile, for the features that consume gRPC. The
-      # image is read from the Dockerfile's build stage, so a JDK move there
+      # -all jar to /app/lib. Build the gRPC and GraphQL ones from this commit, in
+      # the same Maven image as the Dockerfile, for the features that consume them.
+      # The image is read from the Dockerfile's build stage, so a JDK move there
       # moves this build too.
-      - name: Build the ikanos-client-grpc module from this commit
+      - name: Build the ikanos-client-grpc and ikanos-client-graphql modules from this commit
         run: |
           BUILD_IMAGE=$(sed -n 's/^FROM \(maven:[^ ]*\) AS build$/\1/p' deployment/Dockerfile)
           if [ -z "$BUILD_IMAGE" ]; then
@@ -139,10 +139,12 @@ jobs:
           docker run --rm \
             -v "${GITHUB_WORKSPACE}:/src" -w /src \
             "${BUILD_IMAGE}" \
-            mvn -B -q -pl modules/ikanos-client-grpc -am package \
+            mvn -B -q -pl modules/ikanos-client-grpc,modules/ikanos-client-graphql -am package \
               -DskipTests -Djacoco.skip=true -Dmaven.javadoc.skip=true -Dmaven.source.skip=true
           mkdir -p "${RUNNER_TEMP}/ikanos-lib"
-          cp modules/ikanos-client-grpc/target/ikanos-client-grpc-*-all.jar "${RUNNER_TEMP}/ikanos-lib/"
+          cp modules/ikanos-client-grpc/target/ikanos-client-grpc-*-all.jar \
+            modules/ikanos-client-graphql/target/ikanos-client-graphql-*-all.jar \
+            "${RUNNER_TEMP}/ikanos-lib/"
           ls -l "${RUNNER_TEMP}/ikanos-lib"
 
       # ── Main loop ─────────────────────────────────────────────────────────────

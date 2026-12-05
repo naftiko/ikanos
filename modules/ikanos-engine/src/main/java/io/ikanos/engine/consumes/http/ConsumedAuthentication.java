@@ -44,8 +44,9 @@ import io.ikanos.spec.consumes.mcp.McpClientSpec;
 /**
  * Applies a consumed-side {@link AuthenticationSpec} to an outbound Restlet {@link Request}.
  *
- * <p>Shared by every consumed adapter that speaks HTTP on the wire (the HTTP adapter and the MCP
- * Streamable HTTP adapter), so credential handling has one implementation. Mustache templates in
+ * <p>Shared by every consumed adapter that speaks HTTP on the wire (the HTTP adapter, the MCP
+ * Streamable HTTP adapter, and the GraphQL and Smithy adapters), so credential handling has one
+ * implementation. Mustache templates in
  * credential fields are resolved against the call parameters plus the capability bindings.</p>
  */
 public final class ConsumedAuthentication {
@@ -375,11 +376,7 @@ public final class ConsumedAuthentication {
     public static List<String> findUnsupported(IkanosSpec spec) {
         List<String> errors = new ArrayList<>();
         for (ClientSpec client : consumedClients(spec)) {
-            AuthenticationSpec authentication = client instanceof HttpClientSpec http
-                    ? http.getAuthentication()
-                    : client instanceof McpClientSpec mcp ? mcp.getAuthentication()
-                    : client instanceof ContractClientSpec contract
-                            ? contract.getAuthentication() : null;
+            AuthenticationSpec authentication = authenticationOf(client);
             if (authentication == null) {
                 continue;
             }
@@ -408,6 +405,18 @@ public final class ConsumedAuthentication {
             }
         }
         return errors;
+    }
+
+    /**
+     * @param client a consumed adapter
+     * @return its adapter-level authentication: of an HTTP, MCP, gRPC, GraphQL or Smithy
+     *         adapter; {@code null} for none or for another type
+     */
+    static AuthenticationSpec authenticationOf(ClientSpec client) {
+        return client instanceof HttpClientSpec http ? http.getAuthentication()
+                : client instanceof McpClientSpec mcp ? mcp.getAuthentication()
+                : client instanceof ContractClientSpec contract ? contract.getAuthentication()
+                : null;
     }
 
     /**

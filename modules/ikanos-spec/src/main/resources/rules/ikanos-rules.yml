@@ -852,8 +852,8 @@ rules:
   ikanos-consumed-oauth2-authorization-server:
     message: "{{error}}"
     description: >
-      A consumed HTTP adapter needs a `tokenEndpoint`, since it has no Protected Resource
-      Metadata to discover it from, and takes no `resource` field (send `resource` or
+      A consumed HTTP, gRPC, GraphQL or Smithy adapter needs a `tokenEndpoint`, since it
+      has no Protected Resource Metadata to discover it from, and takes no `resource` field (send `resource` or
       `audience` through `tokenRequestParameters`). Only a consumed MCP adapter can leave
       `tokenEndpoint` out, and it then needs an `issuer`: its credentials belong to one
       authorization server, which the server's own metadata does not get to choose.

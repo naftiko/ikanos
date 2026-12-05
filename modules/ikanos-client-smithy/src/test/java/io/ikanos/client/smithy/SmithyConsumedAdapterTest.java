@@ -61,6 +61,7 @@ import io.opentelemetry.sdk.trace.export.SimpleSpanProcessor;
 import io.ikanos.engine.consumes.ClientAdapterRegistry;
 import io.ikanos.engine.consumes.ConsumedResult;
 import io.ikanos.engine.consumes.contract.ContractResult;
+import io.ikanos.engine.consumes.oauth2.TokenEndpoint;
 import io.ikanos.engine.observability.TelemetryBootstrap;
 import io.ikanos.spec.consumes.ClientSpec;
 import io.ikanos.spec.consumes.smithy.SmithyClientSpec;
@@ -80,6 +81,10 @@ class SmithyConsumedAdapterTest {
     /** The secret access key of the awsSigV4 tests, which the upstream checks signatures with. */
     private static final String SECRET = "secret";
 
+    /** A bearer token the upstream refuses with {@code 401}, or {@code null}. */
+    static final java.util.concurrent.atomic.AtomicReference<String> rejectedToken =
+            new java.util.concurrent.atomic.AtomicReference<>();
+
     /** Answers the operations of the Tracker service, deterministically. */
     static final class Tracker extends Restlet {
 
@@ -87,6 +92,11 @@ class SmithyConsumedAdapterTest {
         public void handle(Request request, Response response) {
             String path = request.getResourceRef().getPath();
             String query = request.getResourceRef().getQuery();
+            if (rejectedToken.get() != null
+                    && ("Bearer " + rejectedToken.get()).equals(header(request, "Authorization"))) {
+                response.setStatus(Status.CLIENT_ERROR_UNAUTHORIZED);
+                return;
+            }
             if (path.equals("/headers")) {
                 json(response, 200, "{\"authorization\":" + quoted(header(request,
                         "Authorization")) + ",\"tenant\":" + quoted(header(request, "X-Tenant"))
@@ -528,6 +538,88 @@ class SmithyConsumedAdapterTest {
             assertEquals("acme", result.document().get("tenant").asString());
         } finally {
             adapter.stop();
+        }
+    }
+
+    private static String oauth2(TokenEndpoint tokens) {
+        return """
+                authentication:
+                  type: oauth2
+                  grant: clientCredentials
+                  tokenEndpoint: "%s"
+                  clientId: tracker-client
+                  clientSecret: test-secret
+                inputParameters:
+                  X-Tenant: { in: header, value: acme }
+                """.formatted(tokens.uri());
+    }
+
+    @Test
+    void oauth2TokenShouldBeAppliedThroughConsumedAuthentication() throws Exception {
+        try (TokenEndpoint tokens = new TokenEndpoint()) {
+            SmithyConsumedAdapter adapter = started(spec(HEADERS, oauth2(tokens)));
+            try {
+                ConsumedResult first = call(adapter, "headers", Map.of());
+                ConsumedResult second = call(adapter, "headers", Map.of());
+
+                assertEquals(200, first.status(), String.valueOf(first.reason()));
+                assertEquals("Bearer tok-1", first.document().get("authorization").asString());
+                assertEquals("acme", first.document().get("tenant").asString());
+                assertEquals("Bearer tok-1", second.document().get("authorization").asString());
+                assertEquals(1, tokens.requests.get(), "the token is shared between calls");
+            } finally {
+                adapter.stop();
+            }
+        }
+    }
+
+    @Test
+    void oauth2TokenShouldOwnAuthorizationOverAStaticHeader() throws Exception {
+        try (TokenEndpoint tokens = new TokenEndpoint()) {
+            SmithyConsumedAdapter adapter = started(spec(HEADERS, oauth2(tokens)
+                    + "  Authorization: { in: header, value: \"Basic c3RhdGljOmhlYWRlcg==\" }\n"));
+            try {
+                ConsumedResult result = call(adapter, "headers", Map.of());
+
+                assertEquals(200, result.status(), String.valueOf(result.reason()));
+                assertEquals("Bearer tok-1", result.document().get("authorization").asString());
+                assertEquals(1, tokens.requests.get(), "no refusal, so no renewal");
+            } finally {
+                adapter.stop();
+            }
+        }
+    }
+
+    @Test
+    void oauth2ShouldRenewTheTokenAndSendTheRequestOnceMoreAfterA401() throws Exception {
+        rejectedToken.set("tok-1");
+        try (TokenEndpoint tokens = new TokenEndpoint()) {
+            SmithyConsumedAdapter adapter = started(spec(HEADERS, oauth2(tokens)));
+            try {
+                ConsumedResult result = call(adapter, "headers", Map.of());
+
+                assertEquals(200, result.status(), String.valueOf(result.reason()));
+                assertEquals("Bearer tok-2", result.document().get("authorization").asString());
+                assertEquals(2, tokens.requests.get());
+            } finally {
+                adapter.stop();
+            }
+        } finally {
+            rejectedToken.set(null);
+        }
+    }
+
+    @Test
+    void oauth2TokenEndpointFailureShouldThrowTokenUnavailable() throws Exception {
+        try (TokenEndpoint tokens = new TokenEndpoint()) {
+            tokens.status.set(503);
+            SmithyConsumedAdapter adapter = started(spec(HEADERS, oauth2(tokens)));
+            try {
+                assertThrows(io.ikanos.engine.consumes.oauth2.TokenUnavailableException.class,
+                        () -> call(adapter, "headers", Map.of()));
+            } finally {
+                adapter.stop();
+            }
         }
     }
 

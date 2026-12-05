@@ -76,8 +76,11 @@ import io.ikanos.engine.consumes.contract.ContractResult;
 import io.ikanos.engine.consumes.contract.UnionChoices;
 import io.ikanos.engine.consumes.http.ConsumedAuthentication;
 import io.ikanos.engine.consumes.http.StandardRequestHeaders;
+import io.ikanos.engine.consumes.oauth2.CallerKey;
+import io.ikanos.engine.consumes.oauth2.OAuth2TokenManager;
 import io.ikanos.engine.consumes.tunnel.Tunnel;
 import io.ikanos.engine.observability.OtelRestletBridge;
+import io.ikanos.engine.observability.TelemetryBootstrap;
 import io.ikanos.spec.InputParameterSpec;
 import io.ikanos.spec.consumes.graphql.GraphqlClientSpec;
 import io.ikanos.spec.consumes.graphql.GraphqlOperationSpec;
@@ -95,6 +98,15 @@ import io.ikanos.spec.util.IkanosMappers;
  * returns {@code data} as the result document. A response with {@code errors} and no
  * {@code data} (or only null top-level fields) fails with the status of its first error; with
  * some {@code data}, it fails unless {@code partialData: allow}.</p>
+ *
+ * <p>With {@code oauth2}, {@link ConsumedAuthentication} sends the adapter's access token. Many
+ * GraphQL servers refuse a token with a {@code 200} whose {@code errors} carry
+ * {@code extensions.code: UNAUTHENTICATED}, not with a {@code 401}: both renew the token and send
+ * the document once more, as a consumed HTTP adapter does on a {@code 401} (#1218, #1295). A
+ * document and its variables are in memory, so they can always be sent again. A {@code 200} is
+ * retried only for a refusal of the whole request: no {@code data}, and an
+ * {@code UNAUTHENTICATED} error without a {@code path}. A field error may come after a resolver,
+ * such as a mutation's, ran.</p>
  */
 public class GraphqlConsumedAdapter extends ContractClientAdapter {
 
@@ -129,6 +141,12 @@ public class GraphqlConsumedAdapter extends ContractClientAdapter {
     private volatile GraphqlClientAdapter client;
     private volatile Client restletClient;
 
+    /**
+     * The access token {@link #customize} put on the request of the current call, which a
+     * renewal names as the refused one. Set and read on the thread that runs the call.
+     */
+    private final ThreadLocal<String> sentToken = new ThreadLocal<>();
+
     public GraphqlConsumedAdapter(Capability capability, GraphqlClientSpec spec,
             Map<String, Tunnel> tunnels) {
         super(capability, spec, tunnels);
@@ -142,6 +160,8 @@ public class GraphqlConsumedAdapter extends ContractClientAdapter {
             built.put(operation.getName(), buildOperation(operation));
         }
         this.operations = Collections.unmodifiableMap(built);
+        initTokenManager(this.endpoint,
+                ConsumedAuthentication.clientContext(spec.getAuthentication()));
     }
 
     /** @return the resolved endpoint */
@@ -389,6 +409,7 @@ public class GraphqlConsumedAdapter extends ContractClientAdapter {
 
     @Override
     public void start() throws Exception {
+        startTokenClient();
         Client created = newRestletClient(endpoint,
                 ConsumedAuthentication.clientContext(getContractSpec().getAuthentication()),
                 List.of(Protocol.HTTP, Protocol.HTTPS));
@@ -414,8 +435,12 @@ public class GraphqlConsumedAdapter extends ContractClientAdapter {
         }
         Client created = restletClient;
         restletClient = null;
-        if (created != null) {
-            created.stop();
+        try {
+            if (created != null) {
+                created.stop();
+            }
+        } finally {
+            stopTokenClient();
         }
     }
 
@@ -425,9 +450,79 @@ public class GraphqlConsumedAdapter extends ContractClientAdapter {
      */
     void customize(Request request) {
         staticHeaders().forEach((name, value) -> StandardRequestHeaders.set(request, name, value));
-        ConsumedAuthentication.apply(getContractSpec().getAuthentication(), null, request,
+        OAuth2TokenManager tokens = getTokenManager();
+        ConsumedAuthentication.apply(getContractSpec().getAuthentication(), tokens, null, request,
                 endpoint, bindings());
+        if (tokens != null && request.getChallengeResponse() != null) {
+            sentToken.set(request.getChallengeResponse().getRawValue());
+        }
         OtelRestletBridge.injectContext(request);
+    }
+
+    /**
+     * Sends a document. With {@code oauth2}, a refusal of the token ({@link #isRefused}) renews
+     * it and sends the document once more, unless a refusal renewed the token a moment ago; the
+     * second answer is the call's, whatever it is.
+     *
+     * @throws io.ikanos.engine.consumes.oauth2.TokenUnavailableException when no token can be
+     *         obtained
+     */
+    ExecutionResult send(GraphqlClientAdapter adapter, ParsedDocument document,
+            Map<String, Object> variables) throws GraphqlTransportException {
+        OAuth2TokenManager tokens = getTokenManager();
+        if (tokens == null) {
+            return adapter.execute(document.text(), document.operationName(), variables);
+        }
+        ExecutionResult result = null;
+        GraphqlTransportException failure = null;
+        String refused;
+        try {
+            result = adapter.execute(document.text(), document.operationName(), variables);
+            if (!isRefused(result)) {
+                return result;
+            }
+        } catch (GraphqlTransportException e) {
+            if (!isRefused(e)) {
+                throw e;
+            }
+            failure = e;
+        } finally {
+            refused = sentToken.get();
+            sentToken.remove();
+        }
+        String renewed = refused != null ? tokens.renew(CallerKey.SERVICE, refused) : null;
+        if (renewed == null) {
+            if (failure != null) {
+                throw failure;
+            }
+            return result;
+        }
+        TelemetryBootstrap.get().getMetrics().recordOAuth2RetryOn401(getNamespace());
+        try {
+            return adapter.execute(document.text(), document.operationName(), variables);
+        } finally {
+            sentToken.remove();
+        }
+    }
+
+    /**
+     * Whether a GraphQL response refuses the request: no {@code data} at all, and an error whose
+     * {@code extensions.code} is {@code UNAUTHENTICATED} with no {@code path}, as Apollo and
+     * others answer with a {@code 200} when the token is refused before execution. A field error,
+     * even one that nulls every field ({@code {"data": {"createIssue": null}}}), may come after a
+     * resolver ran, such as a mutation's, so it is never retried.
+     */
+    static boolean isRefused(ExecutionResult result) {
+        List<GraphQLError> errors = result.getErrors();
+        return errors != null && result.getData() == null
+                && errors.stream().anyMatch(error -> "UNAUTHENTICATED".equals(codeOf(error))
+                        && (error.getPath() == null || error.getPath().isEmpty()));
+    }
+
+    /** Whether the endpoint refused the token with {@code 401}. */
+    static boolean isRefused(GraphqlTransportException e) {
+        return e.getStatus() != null
+                && Status.CLIENT_ERROR_UNAUTHORIZED.getCode() == e.getStatus().getCode();
     }
 
     @Override
@@ -501,8 +596,7 @@ public class GraphqlConsumedAdapter extends ContractClientAdapter {
         // Restlet's GraphQL client has no per-call timeout: the call runs on a virtual thread,
         // interrupted when timeoutMs elapses. The call carries the caller's OpenTelemetry
         // context, so that customize() sends its trace context
-        Callable<ExecutionResult> call =
-                () -> adapter.execute(document.text(), document.operationName(), variables);
+        Callable<ExecutionResult> call = () -> send(adapter, document, variables);
         Future<ExecutionResult> future = CALLS.submit(Context.current().wrap(call));
         try {
             ExecutionResult result = future.get(timeout, TimeUnit.MILLISECONDS);
@@ -518,6 +612,7 @@ public class GraphqlConsumedAdapter extends ContractClientAdapter {
                     e, null);
         } catch (ExecutionException e) {
             Throwable cause = e.getCause();
+            rethrowTokenUnavailable(cause);
             if (cause instanceof GraphqlTransportException transport) {
                 return transportFailure(operation, transport);
             }

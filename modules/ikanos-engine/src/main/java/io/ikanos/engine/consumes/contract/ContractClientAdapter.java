@@ -26,14 +26,20 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Set;
 import java.util.regex.Pattern;
 import org.restlet.Client;
 import org.restlet.Context;
+import org.restlet.data.Parameter;
 import org.restlet.data.Protocol;
 import io.ikanos.Capability;
 import io.ikanos.engine.consumes.ClientAdapter;
 import io.ikanos.engine.consumes.ConsumedOperationView;
 import io.ikanos.engine.consumes.http.ConsumedAuthentication;
+import io.ikanos.engine.consumes.http.HttpClientAdapter;
+import io.ikanos.engine.consumes.http.IkanosHttpClientHelper;
+import io.ikanos.engine.consumes.oauth2.OAuth2TokenManager;
+import io.ikanos.engine.consumes.oauth2.TokenUnavailableException;
 import io.ikanos.engine.consumes.tunnel.Tunnel;
 import io.ikanos.engine.consumes.tunnel.TunnelClientTransport;
 import io.ikanos.engine.consumes.tunnel.TunnelRouteTable;
@@ -47,6 +53,7 @@ import io.ikanos.spec.consumes.http.ApiKeyAuthenticationSpec;
 import io.ikanos.spec.consumes.http.AuthenticationSpec;
 import io.ikanos.spec.consumes.http.BasicAuthenticationSpec;
 import io.ikanos.spec.consumes.http.BearerAuthenticationSpec;
+import io.ikanos.spec.consumes.http.ConsumedOAuth2AuthenticationSpec;
 
 /**
  * Base of the consumed adapters described by a local contract file ({@code grpc},
@@ -55,8 +62,8 @@ import io.ikanos.spec.consumes.http.BearerAuthenticationSpec;
  * <p>It holds what the three share: placeholders resolved once from {@code binds}, the static
  * header {@code inputParameters}, the credential as headers, the contract file read from the
  * capability's directory with a size cap, the Restlet {@link Client} each adapter borrows (with
- * the {@code tunnel} routed through {@link TunnelClientTransport}), and {@code readOnly},
- * declared or derived from the contract.</p>
+ * the {@code tunnel} routed through {@link TunnelClientTransport}), {@code readOnly}, declared or
+ * derived from the contract, and the token manager of an {@code oauth2} adapter (#1295).</p>
  */
 public abstract class ContractClientAdapter extends ClientAdapter {
 
@@ -66,8 +73,20 @@ public abstract class ContractClientAdapter extends ClientAdapter {
     private static final Pattern LOOPBACK_IPV4 = Pattern.compile(
             "127(\\.(25[0-5]|2[0-4]\\d|1\\d\\d|[1-9]?\\d)){3}");
 
+    /**
+     * Parameters of an adapter's client context that the token client does not keep: the token
+     * endpoint speaks HTTP/1.1 or HTTPS, not the HTTP/2 prior knowledge of a gRPC channel.
+     */
+    static final Set<String> CHANNEL_ONLY_PARAMETERS = Set.of("httpClientTransportMode");
+
     private final Map<String, Tunnel> tunnels;
     private final Map<String, String> staticHeaders;
+
+    /** The token manager of an {@code oauth2} adapter, or {@code null}: see initTokenManager. */
+    private volatile OAuth2TokenManager tokens;
+
+    /** The client that sends the token requests of an {@code oauth2} adapter, or {@code null}. */
+    private volatile Client tokenClient;
 
     protected ContractClientAdapter(Capability capability, ContractClientSpec spec,
             Map<String, Tunnel> tunnels) {
@@ -119,14 +138,17 @@ public abstract class ContractClientAdapter extends ClientAdapter {
 
     /**
      * The credential as headers ({@code basic}, {@code bearer}, {@code apikey} in a header),
-     * rendered from the bindings: what gRPC metadata and Smithy interceptors send.
+     * rendered from the bindings: what gRPC metadata and Smithy interceptors send. An
+     * {@code oauth2} token is not one: it changes, and goes through {@link #getTokenManager}.
      *
-     * @return the headers, empty without authentication
+     * @return the headers, empty without authentication or with {@code oauth2}
      * @throws IllegalArgumentException for a credential that cannot be sent as a header
      */
     public Map<String, String> credentialHeaders() {
         AuthenticationSpec authentication = getContractSpec().getAuthentication();
-        if (authentication == null) {
+        if (authentication == null
+                || authentication instanceof ConsumedOAuth2AuthenticationSpec) {
+            // An oauth2 token is not a static header: each adapter sends the current one
             return Map.of();
         }
         String prefix = where() + " authentication";
@@ -269,6 +291,108 @@ public abstract class ContractClientAdapter extends ClientAdapter {
      */
     protected Client createClient(Context context, List<Protocol> protocols) {
         return new Client(context, protocols);
+    }
+
+    /**
+     * Creates the token manager of an {@code oauth2} adapter, and does nothing for another
+     * credential. Each adapter calls it from its constructor, once its endpoint is resolved.
+     *
+     * <p>The token requests go through a Restlet HTTP client of their own, built as the
+     * adapter's: it keeps the parameters of the adapter's client context (TLS settings, such as a
+     * trust store), except those only a gRPC channel needs, and routes the endpoint's host through
+     * the {@code tunnel}, so the token endpoint is reached the way the service is. Like the HTTP
+     * adapter's, it uses {@link IkanosHttpClientHelper}, and a token request never follows a
+     * redirect.</p>
+     *
+     * @param endpoint the resolved endpoint, whose host is tunneled
+     * @param context the context of the adapter's own client
+     */
+    protected void initTokenManager(String endpoint, Context context) {
+        if (!(getContractSpec().getAuthentication()
+                instanceof ConsumedOAuth2AuthenticationSpec oauth2)) {
+            return;
+        }
+        Context tokenContext = tokenClientContext(context);
+        Tunnel tunnel = tunnel();
+        if (tunnel != null) {
+            TunnelRouteTable routes = new TunnelRouteTable();
+            routes.register(URI.create(endpoint).getHost(), tunnel);
+            TunnelClientTransport.install(tokenContext, routes);
+        }
+        IkanosHttpClientHelper.ensureRegistered();
+        Client client = new Client(tokenContext, List.of(Protocol.HTTP, Protocol.HTTPS),
+                HttpClientAdapter.HTTP_CLIENT_HELPER_CLASS_NAME);
+        this.tokenClient = client;
+        this.tokens = new OAuth2TokenManager(getNamespace(), oauth2, bindings(), null, client);
+    }
+
+    /**
+     * The context of the token client: the parameters of the adapter's client context, but those
+     * of a gRPC channel, and never following redirects.
+     *
+     * @param context the context of the adapter's own client, may be {@code null}
+     * @return a new context
+     */
+    static Context tokenClientContext(Context context) {
+        Context tokenContext = new Context();
+        if (context != null) {
+            for (Parameter parameter : context.getParameters()) {
+                if (!CHANNEL_ONLY_PARAMETERS.contains(parameter.getName())) {
+                    tokenContext.getParameters().add(parameter.getName(), parameter.getValue());
+                }
+            }
+        }
+        tokenContext.getParameters().set("followRedirects", "false");
+        return tokenContext;
+    }
+
+    /** @return the token manager of an {@code oauth2} adapter, or {@code null} */
+    public OAuth2TokenManager getTokenManager() {
+        return tokens;
+    }
+
+    /** @return the client of the token requests of an {@code oauth2} adapter, or {@code null} */
+    public Client getTokenClient() {
+        return tokenClient;
+    }
+
+    /**
+     * Starts the client of the token requests, when there is one.
+     *
+     * @throws Exception when the client fails to start
+     */
+    protected void startTokenClient() throws Exception {
+        Client client = tokenClient;
+        if (client != null && !client.isStarted()) {
+            client.start();
+        }
+    }
+
+    /**
+     * Stops the client of the token requests, when there is one.
+     *
+     * @throws Exception when the client fails to stop
+     */
+    protected void stopTokenClient() throws Exception {
+        Client client = tokenClient;
+        if (client != null && client.isStarted()) {
+            client.stop();
+        }
+    }
+
+    /**
+     * Throws the {@link TokenUnavailableException} a failure carries, so that a call whose token
+     * could not be obtained is answered as such ({@code 503} with {@code Retry-After}, or an MCP
+     * error result), as on a consumed HTTP adapter, rather than as an upstream failure.
+     *
+     * @param failure what a call threw, may be {@code null}
+     * @throws TokenUnavailableException when {@code failure} carries one
+     */
+    protected static void rethrowTokenUnavailable(Throwable failure) {
+        TokenUnavailableException unavailable = TokenUnavailableException.find(failure);
+        if (unavailable != null) {
+            throw unavailable;
+        }
     }
 
     /** @return the started tunnel this adapter routes through, or {@code null} */

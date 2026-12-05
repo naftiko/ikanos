@@ -14,7 +14,8 @@
 #
 # Called by the workflow with these env vars already set:
 #   IKANOS_IMAGE, IKANOS_CONTAINER, SECRETS_DIR, KC_CLIENT_SECRET
-# prepare.sh has registered the Keycloak clients and started the upstream MCP server.
+# prepare.sh has registered the Keycloak clients, and started the upstream MCP server and the
+# upstream GraphQL API.
 # Exit code: 0 = all passed, 1 = at least one failure
 
 set -e
@@ -24,10 +25,10 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 source "$SCRIPT_DIR/../_lib/helpers.sh"
 
 PORT=3003
-trap 'docker rm -f ikanos-e2e-rs > /dev/null 2>&1 || true' EXIT
+trap 'docker rm -f ikanos-e2e-rs ikanos-e2e-gql > /dev/null 2>&1 || true' EXIT
 
 echo "================================================================"
-echo "Feature: consumed-oauth2 (tools on :$PORT, upstream MCP server on :3004)"
+echo "Feature: consumed-oauth2 (tools on :$PORT, API on :3005, upstream MCP server on :3004)"
 echo "================================================================"
 
 # The exposed surface is open: the tokens under test are the ones the adapters send upstream
@@ -70,6 +71,43 @@ else
   echo "  FAIL ✗ — expected an error result and a log line naming the plain-HTTP metadata URL"
   echo "    Response: $DISCOVERY_RESPONSE"
   echo "    Log: $DISCOVERY_LOG"
+  FAILED=$((FAILED + 1))
+fi
+
+# A contract adapter (#1295): the GraphQL API accepts only a token Keycloak accepts, and refuses
+# the first one it accepts with a 200 and an UNAUTHENTICATED error on the whole request. The call
+# succeeds with a renewed token: the adapter fetched and sent its token from the client module in
+# /app/lib, recognised the GraphQL refusal, renewed the token and sent the document once more.
+run_mcp_test "graphql-token-renewed-after-refusal" "whoami-graphql" "$PORT" "{}" "unused" \
+  'type == "object"' '.whoami.sub | length > 0' '.whoami.renewed == true'
+GQL_STATS=$(curl -s "http://localhost:3006/stats" || true)
+echo ""
+echo "  Test: graphql-one-refusal-one-answer  (upstream stats)"
+if echo "$GQL_STATS" | jq -e '.refusals == 1 and .answers == 1' > /dev/null 2>&1; then
+  echo "  PASS ✓ — graphql-one-refusal-one-answer"
+  PASSED=$((PASSED + 1))
+else
+  echo "  FAIL ✗ — expected one refusal and one answer: $GQL_STATS"
+  FAILED=$((FAILED + 1))
+fi
+
+# No token can be obtained (nothing listens on the token endpoint): the call answers 503 with
+# Retry-After, and the API is never called.
+echo ""
+echo "  Test: graphql-token-endpoint-down-503  (type: rest, GET :3005/graphql-down/whoami)"
+DOWN_HEADERS=$(curl -s -D - -o /dev/null "http://localhost:3005/graphql-down/whoami" || true)
+DOWN_STATUS=$(echo "$DOWN_HEADERS" | head -n 1 | awk '{print $2}')
+GQL_STATS_AFTER=$(curl -s "http://localhost:3006/stats" || true)
+if [ "$DOWN_STATUS" = "503" ] \
+  && echo "$DOWN_HEADERS" | grep -qi '^retry-after:' \
+  && [ "$GQL_STATS_AFTER" = "$GQL_STATS" ]; then
+  echo "  PASS ✓ — graphql-token-endpoint-down-503"
+  PASSED=$((PASSED + 1))
+else
+  echo "  FAIL ✗ — expected 503 with Retry-After, and no call to the API"
+  echo "    Status: $DOWN_STATUS"
+  echo "    Headers: $(echo "$DOWN_HEADERS" | tr -d '\r' | tr '\n' ' ')"
+  echo "    Upstream stats before: $GQL_STATS, after: $GQL_STATS_AFTER"
   FAILED=$((FAILED + 1))
 fi
 
