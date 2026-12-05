@@ -19,6 +19,11 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 import java.util.List;
 import java.util.Map;
 import org.junit.jupiter.api.Test;
+import org.slf4j.LoggerFactory;
+import ch.qos.logback.classic.Level;
+import ch.qos.logback.classic.Logger;
+import ch.qos.logback.classic.spi.ILoggingEvent;
+import ch.qos.logback.core.read.ListAppender;
 import io.ikanos.engine.exposes.CallerClaims;
 import io.ikanos.spec.OutputParameterSpec;
 import io.ikanos.spec.util.IkanosMappers;
@@ -66,6 +71,45 @@ class OutputSelectionTest {
                         Map.of("min", 15)));
 
         assertEquals(3, e.getMatches());
+    }
+
+    @Test
+    void extractShouldLogABoundMappingThatFailsAsAuthoredWithoutTheCallerValues()
+            throws Exception {
+        String authored = "$.invoices[?(@.number != {{customer_id}})].total.sum()";
+        Logger logger = (Logger) LoggerFactory.getLogger(Converter.class);
+        ListAppender<ILoggingEvent> appender = new ListAppender<>();
+        appender.start();
+        logger.addAppender(appender);
+        Level level = logger.getLevel();
+        logger.setLevel(Level.DEBUG);
+        try {
+            extract(spec("number", authored, null), Map.of("customer_id", "secret-one"));
+            extract(spec("number", authored, null), Map.of("customer_id", "secret-two"));
+        } finally {
+            logger.detachAppender(appender);
+            logger.setLevel(level);
+        }
+
+        List<ILoggingEvent> events = List.copyOf(appender.list);
+        assertTrue(events.stream().noneMatch(event -> event.getFormattedMessage()
+                .contains("secret") || event.getThrowableProxy() != null), events::toString);
+        assertEquals(1, events.stream().filter(event -> event.getLevel() == Level.WARN
+                && event.getFormattedMessage().contains(authored)).count(), events::toString);
+    }
+
+    @Test
+    void extractShouldApplyAFunctionAtTheEndOfADefinitePath() throws Exception {
+        JsonNode count = extract(spec("number", "$.invoices.length()", null), Map.of());
+
+        assertEquals(4, count.asInt(), count::toString);
+    }
+
+    @Test
+    void extractShouldResolveAFunctionAfterAFilterOrWildcardToNull() throws Exception {
+        assertTrue(extract(spec("number", "$.invoices[*].total.sum()", null), Map.of()).isNull());
+        assertTrue(extract(spec("number", "$.invoices[?(@.total > {{min}})].total.sum()", null),
+                Map.of("min", 15)).isNull());
     }
 
     @Test

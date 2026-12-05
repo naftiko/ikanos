@@ -252,7 +252,10 @@ public final class OutputMappingValidator {
             if (output == null) {
                 return;
             }
-            String mapping = output.getMapping();
+            // A named 'value' starting with '$' is read as a mapping, the JSONPath of a consumed
+            // output: here it may be a static value ("$9.99"), which the author never wrote as a
+            // mapping, so it is left as the runtime has always read it
+            String mapping = output.isMappingFromValue() ? null : output.getMapping();
             if (readFromRoot && "object".equalsIgnoreCase(output.getType())
                     && !output.getProperties().isEmpty()
                     && (output.getSelect() != null || JsonPathInputs.hasPlaceholders(mapping))) {

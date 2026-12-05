@@ -522,6 +522,20 @@ public class Converter {
      * input, quotes included.
      */
     static JsonNode jsonPathFind(JsonNode root, String mapping, boolean retryWithBrackets) {
+        return jsonPathFind(root, mapping, retryWithBrackets, null);
+    }
+
+    /**
+     * Same as {@link #jsonPathFind(JsonNode, String, boolean)}, for a mapping bound to the
+     * caller's inputs: a failure is logged, and remembered, under the mapping as authored, so
+     * that the log never carries the caller's values and each distinct input does not take a
+     * place in the set of mappings warned about (#1104).
+     *
+     * @param authored the mapping as written, with its placeholders, when {@code mapping} is its
+     *        bound text; {@code null} when {@code mapping} is as written
+     */
+    static JsonNode jsonPathFind(JsonNode root, String mapping, boolean retryWithBrackets,
+            String authored) {
         if (mapping == null || mapping.isEmpty()) {
             return MissingNode.getInstance();
         }
@@ -557,7 +571,11 @@ public class Converter {
             }
             // For any other exception, the path does not resolve: said once per mapping, so that
             // a mistake does not look like an absent value (#1104)
-            warnOnce(m, e);
+            if (authored != null) {
+                warnOnceBound(authored, e);
+            } else {
+                warnOnce(m, e);
+            }
             return MissingNode.getInstance();
         }
     }
@@ -569,9 +587,23 @@ public class Converter {
             java.util.concurrent.ConcurrentHashMap.newKeySet();
 
     /**
-     * Log a warning the first time a mapping fails to evaluate. A mapping with input placeholders
-     * is bound per call, so the set is bounded: past {@link #MAX_WARNED_MAPPINGS}, the failure is
-     * logged at debug level only.
+     * Log a warning the first time a mapping bound to the caller's inputs fails to evaluate,
+     * naming it as authored. The exception's message is left out: it may quote the bound text,
+     * and with it the caller's values.
+     */
+    static void warnOnceBound(String authored, Exception e) {
+        if (WARNED_MAPPINGS.size() < MAX_WARNED_MAPPINGS && WARNED_MAPPINGS.add(authored)) {
+            logger.warn("JSONPath mapping '{}' could not be evaluated with the caller's inputs and"
+                    + " resolves to null ({})", authored, e.getClass().getSimpleName());
+        } else {
+            logger.debug("JSONPath mapping '{}' could not be evaluated with the caller's inputs"
+                    + " ({})", authored, e.getClass().getSimpleName());
+        }
+    }
+
+    /**
+     * Log a warning the first time a mapping fails to evaluate. The set of mappings warned about
+     * is bounded: past {@link #MAX_WARNED_MAPPINGS}, the failure is logged at debug level only.
      */
     static void warnOnce(String mapping, Exception e) {
         if (WARNED_MAPPINGS.size() < MAX_WARNED_MAPPINGS && WARNED_MAPPINGS.add(mapping)) {

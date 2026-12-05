@@ -321,6 +321,86 @@ class OutputMappingValidatorTest {
         assertEquals(List.of(), OutputMappingValidator.findWarnings(spec));
     }
 
+    @Test
+    void findErrorsShouldIgnoreStaticMockValuesThatStartWithADollar() throws Exception {
+        String yaml = """
+                ikanos: "%s"
+                capability:
+                  aggregates:
+                    - namespace: shop
+                      flows:
+                        quote:
+                          description: "Quote a price."
+                          outputParameters:
+                            - name: price
+                              type: string
+                              value: "$9.99"
+                  exposes:
+                    - type: mcp
+                      port: 3000
+                      namespace: shop-mcp
+                      tools:
+                        get-price:
+                          description: "Get the price."
+                          inputParameters:
+                            amount: { type: string, description: "Amount." }
+                          outputParameters:
+                            price: { type: string, value: "$9.99" }
+                            total: { type: string, value: "${{amount}}" }
+                    - type: rest
+                      address: localhost
+                      port: 0
+                      namespace: shop-api
+                      resources:
+                        prices:
+                          path: "/prices"
+                          operations:
+                            get-price:
+                              method: GET
+                              outputParameters:
+                                - name: price
+                                  type: string
+                                  value: "$USD"
+                """.formatted(IKANOS);
+        IkanosSpec spec = IkanosMappers.yaml().readValue(yaml, IkanosSpec.class);
+
+        assertEquals(List.of(), OutputMappingValidator.findErrors(spec));
+        assertEquals(List.of(), OutputMappingValidator.findWarnings(spec));
+    }
+
+    @Test
+    void findErrorsShouldIgnoreAStaticValueThatStartsWithADollarInACallOutput()
+            throws Exception {
+        IkanosSpec spec = tool("""
+                outputParameters:
+                  - type: object
+                    properties:
+                      id: { type: string, mapping: "$.id" }
+                      currency: { type: string, value: "$USD" }
+                """, "");
+
+        assertEquals(List.of(), OutputMappingValidator.findErrors(spec));
+    }
+
+    @Test
+    void findErrorsShouldStillCheckAConsumedValueThatStartsWithADollar() throws Exception {
+        IkanosSpec spec = tool("""
+                outputParameters:
+                  - type: object
+                    mapping: "$"
+                """, """
+                              outputParameters:
+                                - name: first
+                                  type: string
+                                  value: "$.invoices[?(@.number == )]"
+                """);
+
+        List<String> errors = OutputMappingValidator.findErrors(spec);
+
+        assertEquals(1, errors.size(), errors::toString);
+        assertTrue(errors.get(0).contains("is not a valid JSONPath"), errors::toString);
+    }
+
     private static IkanosSpec tool(String toolBody, String consumedOperationExtra)
             throws Exception {
         String yaml = """

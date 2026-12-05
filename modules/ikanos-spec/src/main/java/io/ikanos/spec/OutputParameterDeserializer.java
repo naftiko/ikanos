@@ -65,6 +65,7 @@ public class OutputParameterDeserializer extends ValueDeserializer<OutputParamet
             // static/template strings — those must stay in setValue().
             if (node.has("name") && trimmedValue.startsWith("$") && !node.has("mapping")) {
                 spec.setMapping(rawValue);
+                spec.setMappingFromValue(true);
             } else {
                 spec.setValue(rawValue);
             }

@@ -52,7 +52,10 @@ public final class OutputSelection {
     public static JsonNode extract(OutputParameterSpec spec, JsonNode root,
             Map<String, Object> parameters) {
         String authored = spec.getMapping();
-        List<String> names = JsonPathInputs.names(authored);
+        // A named 'value' read as a mapping reads no input: in an exposed output it may be a
+        // static value ("${{amount}}"), which the load leaves unchecked
+        List<String> names = spec.isMappingFromValue() ? List.of()
+                : JsonPathInputs.names(authored);
         boolean bound = !names.isEmpty();
         for (String name : names) {
             // A caller claim is read with the checks of a template (#998): a claim the token
@@ -64,8 +67,10 @@ public final class OutputSelection {
         }
         String mapping = bound ? JsonPathInputs.bind(authored, parameters) : authored;
         // A bound mapping is read as written: the retry in bracket notation would rewrite the
-        // inserted inputs too, and the load requires bracket notation in such a mapping
-        return select(spec, mapping, Converter.jsonPathFind(root, mapping, !bound));
+        // inserted inputs too, and the load requires bracket notation in such a mapping. Its
+        // failure is logged as authored, without the caller's values
+        return select(spec, mapping,
+                Converter.jsonPathFind(root, mapping, !bound, bound ? authored : null));
     }
 
     /**
@@ -157,7 +162,8 @@ public final class OutputSelection {
         if (spec == null) {
             return false;
         }
-        if (spec.getSelect() != null || JsonPathInputs.hasPlaceholders(spec.getMapping())) {
+        if (spec.getSelect() != null || (!spec.isMappingFromValue()
+                && JsonPathInputs.hasPlaceholders(spec.getMapping()))) {
             return true;
         }
         if (isSelective(spec.getItems()) || isSelective(spec.getValues())) {

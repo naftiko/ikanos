@@ -14,6 +14,8 @@
 package io.ikanos.engine.exposes.rest;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.net.ServerSocket;
 
@@ -63,7 +65,9 @@ class RestOutputSelectIntegrationTest {
                     public void handle(Request request, Response response) {
                         response.setStatus(Status.SUCCESS_OK);
                         response.setEntity("{\"invoices\": [{\"number\": \"RAF-1\", \"total\": 10},"
-                                + " {\"number\": \"RAF-12\", \"total\": 20}]}",
+                                + " {\"number\": \"RAF-12\", \"total\": 20},"
+                                + " {\"number\": \"RAF-DUP\", \"total\": 30},"
+                                + " {\"number\": \"RAF-DUP\", \"total\": 40}]}",
                                 MediaType.APPLICATION_JSON);
                     }
                 };
@@ -167,6 +171,17 @@ class RestOutputSelectIntegrationTest {
 
         assertEquals(Status.CLIENT_ERROR_NOT_FOUND, response.getStatus());
         assertEquals("No result matches the request", response.getEntity().getText());
+    }
+
+    @Test
+    void operationShouldAnswerAServerErrorWithAReferenceWhenSeveralInvoicesMatch()
+            throws Exception {
+        Response response = get("invoice", "/invoices/RAF-DUP", "RAF-DUP");
+
+        assertEquals(Status.SERVER_ERROR_INTERNAL, response.getStatus());
+        String body = response.getEntity().getText();
+        assertTrue(body.startsWith("Failed to map output parameters (reference: "), body);
+        assertFalse(body.contains("RAF-DUP") || body.contains("total"), body);
     }
 
     @Test
