@@ -50,7 +50,9 @@ import tools.jackson.core.JacksonException;
  * request carries the protocol version, the client capabilities (empty unless the call declares
  * them), the client information and W3C trace context in {@code params._meta}, and the
  * {@code MCP-Protocol-Version}, {@code Mcp-Method} and (for named calls) {@code Mcp-Name} headers
- * the specification requires to mirror the body. A request refused with
+ * the specification requires to mirror the body, with the {@code Mcp-Param-*} headers of a
+ * {@code tools/call} its caller passes (SEP-2243); a name that is not header-safe goes
+ * Base64-encoded ({@link McpParamHeaders#encode(String)}). A request refused with
  * {@code UnsupportedProtocolVersionError} by an upstream that lists {@value #PROTOCOL_VERSION}
  * among the versions it supports is sent once more, with a new id: that is the version this
  * client would retry with. A
@@ -85,6 +87,13 @@ public class McpStreamableHttpTransport {
 
     /** JSON-RPC error code for an unsupported protocol version. */
     public static final int UNSUPPORTED_PROTOCOL_VERSION = -32022;
+
+    /**
+     * JSON-RPC error code of a request whose headers do not match its body ({@code HeaderMismatch},
+     * SEP-2243), such as a {@code tools/call} without the {@code Mcp-Param-*} headers the tool's
+     * current {@code inputSchema} designates.
+     */
+    public static final int HEADER_MISMATCH = -32020;
 
     private static final ObjectMapper JSON = IkanosMappers.json();
     private static final MediaType EVENT_STREAM = MediaType.valueOf("text/event-stream");
@@ -155,21 +164,32 @@ public class McpStreamableHttpTransport {
      */
     public JsonNode call(String method, String name, ObjectNode params,
             Map<String, Object> templates, boolean withCredential) {
+        return call(method, name, params, templates, withCredential, Map.of());
+    }
+
+    /**
+     * Same as {@link #call(String, String, ObjectNode, Map, boolean)}, with more headers: the
+     * {@code Mcp-Param-<Name>} headers of a {@code tools/call} (SEP-2243), already encoded.
+     *
+     * @param headers header names to values, sent as given
+     */
+    public JsonNode call(String method, String name, ObjectNode params,
+            Map<String, Object> templates, boolean withCredential, Map<String, String> headers) {
         try {
-            return send(method, name, params, templates, withCredential);
+            return send(method, name, params, templates, withCredential, headers);
         } catch (UnsupportedVersionException e) {
             if (!e.supported) {
                 throw e;
             }
             // The upstream lists the version it refused: retried once, under a new id, as a
             // client retries with a version both sides support. A second refusal stands.
-            return send(method, name, params, templates, withCredential);
+            return send(method, name, params, templates, withCredential, headers);
         }
     }
 
     /** Send one JSON-RPC request, under a new id, and return its {@code result} object. */
     private JsonNode send(String method, String name, ObjectNode params,
-            Map<String, Object> templates, boolean withCredential) {
+            Map<String, Object> templates, boolean withCredential, Map<String, String> headers) {
         long id = ids.incrementAndGet();
         ObjectNode meta = params.withObjectProperty("_meta");
         meta.put(META_PROTOCOL_VERSION, PROTOCOL_VERSION);
@@ -201,7 +221,11 @@ public class McpStreamableHttpTransport {
         request.getHeaders().set("MCP-Protocol-Version", PROTOCOL_VERSION);
         request.getHeaders().set("Mcp-Method", method);
         if (name != null) {
-            request.getHeaders().set("Mcp-Name", name);
+            // A name outside the header-safe characters goes Base64-encoded, as a parameter does
+            request.getHeaders().set("Mcp-Name", McpParamHeaders.encode(name));
+        }
+        if (headers != null) {
+            headers.forEach((header, value) -> request.getHeaders().set(header, value));
         }
         ConsumedAuthentication.apply(withCredential ? authentication : null, tokens, null,
                 request, endpoint, templates);
@@ -256,6 +280,10 @@ public class McpStreamableHttpTransport {
                         + "). Only stateless upstreams are supported.",
                         lists(error.path("data").path("supported"), PROTOCOL_VERSION));
             }
+            if (code == HEADER_MISMATCH) {
+                throw new HeaderMismatchException("Upstream MCP " + method
+                        + " refused the request headers: " + message);
+            }
             throw new McpClientException("Upstream MCP " + method + " failed: " + code + " "
                     + message);
         }
@@ -308,6 +336,19 @@ public class McpStreamableHttpTransport {
         UnsupportedVersionException(String message, boolean supported) {
             super(message);
             this.supported = supported;
+        }
+    }
+
+    /**
+     * A {@code HeaderMismatch} refusal: the upstream read headers that do not match the body, or
+     * missed one it expected. The request was not processed, so it may be sent again.
+     */
+    static final class HeaderMismatchException extends McpClientException {
+
+        private static final long serialVersionUID = 1L;
+
+        HeaderMismatchException(String message) {
+            super(message);
         }
     }
 
