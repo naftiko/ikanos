@@ -35,13 +35,15 @@ import io.ikanos.durable.NodePath;
 import io.ikanos.spec.util.IkanosMappers;
 import io.ikanos.spec.util.OperationStepCallSpec;
 import io.ikanos.spec.util.OperationStepElicitSpec;
+import io.ikanos.spec.util.OperationStepRootsSpec;
+import io.ikanos.spec.util.OperationStepSampleSpec;
 import io.ikanos.spec.util.OperationStepSpec;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
 
 /**
- * Batched input requests (#1308): which {@code elicit} steps a round asks together, and which
- * answers answer a step.
+ * Batched input requests (#1308, #1339): which {@code elicit}, {@code sample} and {@code roots}
+ * steps a round asks together, and which answers answer a step.
  */
 class ElicitationBatchTest {
 
@@ -210,5 +212,87 @@ class ElicitationBatchTest {
         List<Command> commands = next(steps, Map.of(), new ArrayList<>());
 
         assertEquals(List.of(NodePath.of("steps").child("ship")), awaited(commands));
+    }
+
+    private static OperationStepSampleSpec sample(String name, String text) {
+        return new OperationStepSampleSpec(name,
+                List.of(new OperationStepSampleSpec.Message("user", text)), 50);
+    }
+
+    @Test
+    void readsShouldNameWhatTheMessagesAndTheSystemPromptOfASampleStepRead() {
+        OperationStepSampleSpec step = new OperationStepSampleSpec("draft", List.of(
+                new OperationStepSampleSpec.Message("user", "Summarize {{ticket.body}}"),
+                new OperationStepSampleSpec.Message("assistant", "Noted."),
+                new OperationStepSampleSpec.Message("user", "For {{customer}}")), 50);
+        step.setSystemPrompt("You answer for {{team.name}}.");
+
+        assertEquals(Set.of("ticket", "customer", "team"), Elicitation.reads(step));
+    }
+
+    @Test
+    void readsShouldNameNothingForARootsStep() {
+        assertEquals(Set.of(), Elicitation.reads(new OperationStepRootsSpec("workspace")));
+    }
+
+    @Test
+    void readsShouldDispatchAnElicitStepToItsOwnTemplates() {
+        OperationStepSpec step = form("crew", "Crew for {{voyage}}?", stringField("count"));
+
+        assertEquals(Set.of("voyage"), Elicitation.reads(step));
+    }
+
+    @Test
+    void consecutiveIndependentElicitSampleAndRootsStepsShouldBeAwaitedTogether() {
+        Map<String, OperationStepSpec> steps = new LinkedHashMap<>();
+        steps.put("user-name", form("user-name", "What is your name?", stringField("name")));
+        steps.put("greeting", sample("greeting", "Generate a greeting"));
+        steps.put("client-roots", new OperationStepRootsSpec("client-roots"));
+
+        List<Command> commands = next(steps, Map.of(), new ArrayList<>());
+
+        assertEquals(List.of(NodePath.of("steps").child("user-name"),
+                NodePath.of("steps").child("greeting"),
+                NodePath.of("steps").child("client-roots")), awaited(commands));
+    }
+
+    @Test
+    void aSampleStepThatReadsAnAskedStepShouldEndTheBatch() {
+        Map<String, OperationStepSpec> steps = new LinkedHashMap<>();
+        steps.put("user-name", form("user-name", "What is your name?", stringField("name")));
+        steps.put("greeting", sample("greeting", "Greet {{user-name.name}}"));
+        steps.put("client-roots", new OperationStepRootsSpec("client-roots"));
+
+        List<Command> commands = next(steps, Map.of(), new ArrayList<>());
+
+        assertEquals(List.of(NodePath.of("steps").child("user-name")), awaited(commands));
+    }
+
+    @Test
+    void anElicitStepThatReadsAnAskedRootsStepShouldEndTheBatch() {
+        Map<String, OperationStepSpec> steps = new LinkedHashMap<>();
+        steps.put("workspace", new OperationStepRootsSpec("workspace"));
+        steps.put("pick", form("pick", "Use {{workspace.roots.0.uri}}?", stringField("ok")));
+
+        List<Command> commands = next(steps, Map.of(), new ArrayList<>());
+
+        assertEquals(List.of(NodePath.of("steps").child("workspace")), awaited(commands));
+    }
+
+    @Test
+    void anAnsweredSampleStepOfTheBatchShouldRunWhileTheOthersAreAwaited() {
+        Map<String, OperationStepSpec> steps = new LinkedHashMap<>();
+        steps.put("user-name", form("user-name", "What is your name?", stringField("name")));
+        steps.put("greeting", sample("greeting", "Generate a greeting"));
+        steps.put("client-roots", new OperationStepRootsSpec("client-roots"));
+        List<String> ran = new ArrayList<>();
+
+        List<Command> commands = next(steps, Map.of(NodePath.of("steps").child("greeting"),
+                json("{\"model\":\"m\",\"content\":{\"type\":\"text\",\"text\":\"Hi\"}}")),
+                ran);
+
+        assertEquals(List.of(NodePath.of("steps").child("user-name"),
+                NodePath.of("steps").child("client-roots")), awaited(commands));
+        assertEquals(List.of("greeting"), ran);
     }
 }

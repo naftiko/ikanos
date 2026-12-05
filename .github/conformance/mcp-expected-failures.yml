@@ -18,6 +18,3 @@ server:
   # --- Stateless lifecycle (SEP-2575) ----------------------------------------------------------
 
   # --- Input requests (SEP-2322) ---------------------------------------------------------------
-  # Needs elicitation, sampling and roots requests in one round: independent elicit steps are
-  # asked together (#1308), but a sampling or roots request does not join the round yet. #1339
-  - input-required-result-multiple-input-requests:sep-2322-multiple-inputs-incomplete

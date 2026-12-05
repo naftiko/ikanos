@@ -300,10 +300,8 @@ capability:
             color:
               type: "string"
         test_input_required_result_multiple_inputs:
-          description: "Asks for the caller's name in one round with every other input request."
-          # The suite also expects a sampling request (greeting) and a roots request
-          # (client_roots) in the same round, which wait on #1211: elicit steps that read none
-          # of each other are asked in one round, but there are no sampling or roots steps yet.
+          description: "Asks for the caller's name, a greeting from the client's model and the client's roots in one round."
+          # The three steps read nothing of each other, so they are asked in one round (#1339).
           steps:
             - name: "user-name"
               type: "elicit"
@@ -312,12 +310,30 @@ capability:
               fields:
                 name:
                   type: "string"
+            greeting:
+              type: "sample"
+              requestKey: "greeting"
+              messages:
+                - role: "user"
+                  text: "Generate a greeting"
+              maxTokens: 50
+            client-roots:
+              type: "roots"
+              requestKey: "client_roots"
           mappings:
-            - target: "greeting"
+            - target: "name"
               value: "$.user-name.name"
+            - target: "greeting"
+              value: "$.greeting.text"
+            - target: "roots"
+              value: "$.client-roots.roots"
           outputParameters:
+            name:
+              type: "string"
             greeting:
               type: "string"
+            roots:
+              type: "array"
         test_input_required_result_tampered_state:
           description: "Asks for a confirmation; a tampered request state is rejected."
           steps:
