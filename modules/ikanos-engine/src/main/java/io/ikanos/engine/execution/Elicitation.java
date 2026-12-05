@@ -221,9 +221,12 @@ public final class Elicitation {
      * whatever the number of rounds, instead of growing with each one.
      */
     static void dropEarlierVisits(StepNode node, int visit, Map<String, JsonNode> carry) {
-        if (visit > 2 && DurableScope.current() == null) {
+        // A step with a requestKey is asked every visit under that one key, so asking it again
+        // drops its latest answer too: the replay counts from the visit it awaits.
+        int kept = ExecutionInputs.requestKeyOf(node) != null ? 0 : 1;
+        if (visit > 1 + kept && DurableScope.current() == null) {
             carry.put(DROPPED_PREFIX + ExecutionInputs.qualify(node.path()).value(),
-                    JSON.getNodeFactory().numberNode(visit - 2));
+                    JSON.getNodeFactory().numberNode(visit - 1 - kept));
         }
     }
 

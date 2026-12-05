@@ -17,6 +17,7 @@ import java.util.LinkedHashMap;
 import java.util.Map;
 import java.util.concurrent.Callable;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.function.Predicate;
 import tools.jackson.databind.JsonNode;
 import io.ikanos.durable.NodePath;
 import io.ikanos.spec.util.OperationStepElicitSpec;
@@ -34,7 +35,7 @@ import io.ikanos.spec.util.OperationStepElicitSpec;
  * path ({@link #qualify(NodePath)}).</p>
  *
  * <p>An {@code elicit} step that declares a {@code requestKey} is asked, and answered, under that
- * key as written, at any depth ({@link #keyOf}, {@link #current(ExecutionTree)}): the load
+ * key as written, at any depth ({@link #keyOf}, {@link #current(ExecutionTree, Predicate)}): the load
  * refuses two such steps one exposed entry could reach with the same key.</p>
  */
 public final class ExecutionInputs {
@@ -129,11 +130,21 @@ public final class ExecutionInputs {
     /**
      * The answers addressed to the run of {@code tree}, keyed by its local paths: those of
      * {@link #current()}, except that an {@code elicit} step declaring a {@code requestKey} is
-     * answered under that key, wherever the run is, and never under its path.
+     * answered under that key, wherever the run is, and never under its path or a visit of it.
+     *
+     * <p>Every visit of a URL mode step asked again is asked under the same key, so the answer
+     * under it goes to the visit the step awaits: without a journal ({@code journaled} is
+     * {@code null}), the first one the replay still counts ({@link Elicitation#droppedVisits});
+     * in a journaled run, the first one {@code journaled} says has no answer recorded yet, and
+     * only when the answer arrived in the latest round ({@link #latestAnswers}), since an older
+     * one is already recorded for the visit it answered.</p>
+     *
+     * @param journaled whether the run's journal already holds an answer for a node path, or
+     *        {@code null} for a run without a journal
      */
-    static Map<NodePath, Object> current(ExecutionTree tree) {
+    static Map<NodePath, Object> current(ExecutionTree tree, Predicate<NodePath> journaled) {
         Map<NodePath, Object> local = current();
-        Map<NodePath, Object> answers = capture().answers();
+        Snapshot snapshot = capture();
         Map<NodePath, Object> addressed = null;
         for (StepNode node : tree.nodes()) {
             String requestKey = requestKeyOf(node);
@@ -143,11 +154,20 @@ public final class ExecutionInputs {
             if (addressed == null) {
                 addressed = new LinkedHashMap<>(local);
             }
-            addressed.remove(node.path());
-            Object answer = answers.get(new NodePath(requestKey));
-            if (answer != null) {
-                addressed.put(node.path(), answer);
+            String path = node.path().value();
+            addressed.keySet().removeIf(key -> key.value().equals(path)
+                    || key.value().startsWith(path + "@"));
+            NodePath key = new NodePath(requestKey);
+            Object answer = snapshot.answers().get(key);
+            if (answer == null
+                    || (journaled != null && !snapshot.latest().containsKey(key))) {
+                continue;
             }
+            int visit = Elicitation.droppedVisits(node) + 1;
+            while (journaled != null && journaled.test(node.path().visit(visit))) {
+                visit++;
+            }
+            addressed.put(node.path().visit(visit), answer);
         }
         return addressed != null ? addressed : local;
     }
@@ -168,7 +188,7 @@ public final class ExecutionInputs {
         return requestKey != null ? new NodePath(requestKey) : qualify(awaited);
     }
 
-    private static String requestKeyOf(StepNode node) {
+    static String requestKeyOf(StepNode node) {
         return node.kind() == StepNode.Kind.ELICIT
                 && node.step() instanceof OperationStepElicitSpec elicit
                         ? elicit.getRequestKey() : null;
