@@ -396,7 +396,8 @@ class McpProgressIntegrationTest {
     private static String callBody(String tool, String token) {
         return "{\"jsonrpc\":\"2.0\",\"id\":7,\"method\":\"tools/call\","
                 + "\"params\":{\"name\":\"" + tool + "\",\"arguments\":{},"
-                + "\"_meta\":{\"io.modelcontextprotocol/protocolVersion\":\""
+                + "\"_meta\":{\"io.modelcontextprotocol/clientCapabilities\":{},"
+                + "\"io.modelcontextprotocol/protocolVersion\":\""
                 + ProtocolDispatcher.MCP_PROTOCOL_VERSION + "\""
                 + (token != null ? ",\"progressToken\":" + token : "") + "}}}";
     }

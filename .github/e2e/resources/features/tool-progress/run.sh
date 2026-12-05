@@ -50,7 +50,8 @@ call_tool() {
   BODY=$(jq -cn --argjson meta "$META" --arg tool "$TOOL" --arg version "$MCP_VERSION" \
     '{jsonrpc: "2.0", id: 1, method: "tools/call",
       params: {name: $tool, arguments: {},
-        _meta: ({"io.modelcontextprotocol/protocolVersion": $version} + $meta)}}')
+        _meta: ({"io.modelcontextprotocol/protocolVersion": $version,
+          "io.modelcontextprotocol/clientCapabilities": {}} + $meta)}}')
   local HEADERS
   HEADERS=$(mktemp)
   local OUT

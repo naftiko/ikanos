@@ -181,7 +181,8 @@ public class McpOutputSelectIntegrationTest {
         ObjectNode params = request.putObject("params");
         params.put("uri", uri);
         params.putObject("_meta").put("io.modelcontextprotocol/protocolVersion",
-                ProtocolDispatcher.MCP_PROTOCOL_VERSION);
+                ProtocolDispatcher.MCP_PROTOCOL_VERSION)
+                .putObject("io.modelcontextprotocol/clientCapabilities");
         return dispatcher.dispatch(request).responseBody();
     }
 
@@ -209,7 +210,8 @@ public class McpOutputSelectIntegrationTest {
         params.put("name", tool);
         params.putObject("arguments").put("invoice_number", number);
         params.putObject("_meta").put("io.modelcontextprotocol/protocolVersion",
-                ProtocolDispatcher.MCP_PROTOCOL_VERSION);
+                ProtocolDispatcher.MCP_PROTOCOL_VERSION)
+                .putObject("io.modelcontextprotocol/clientCapabilities");
 
         return dispatcher.dispatch(request).responseBody().path("result");
     }
