@@ -21,6 +21,7 @@ import java.util.Map;
 import java.util.Set;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
+import io.ikanos.engine.util.GuardNames;
 import io.ikanos.engine.util.Resolver;
 import io.ikanos.spec.IkanosSpec;
 import io.ikanos.spec.InputParameterSpec;
@@ -140,7 +141,7 @@ public final class StepGuardValidator {
                 }
                 if (step.getName() != null) {
                     visible.add(step.getName());
-                    visible.add(step.getName().replace('-', '_'));
+                    visible.add(GuardNames.snake(step.getName()));
                 }
             }
         }
@@ -257,7 +258,7 @@ public final class StepGuardValidator {
             names.addAll(with.keySet());
         }
         for (String name : List.copyOf(names)) {
-            names.add(name.replace('-', '_'));
+            names.add(GuardNames.snake(name));
         }
         return names;
     }
