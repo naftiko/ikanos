@@ -2211,6 +2211,8 @@ public class IkanosPolychroRulesetTest {
         "outside-filter': placeholder {{key}} in mapping '$.values.{{key}}' is outside a filter",
         "schema-outside-filter': placeholder {{key}} in mapping '$.records.{{key}}' is outside"
             + " a filter",
+        "set-outside-filter': placeholder {{key}} in mapping '$.labels.{{key}}' is outside"
+            + " a filter",
         "property-name': placeholder {{key}} in mapping '$.values[?(@[{{key}}] == 1)]' is where"
             + " a property name goes",
         "in-list': placeholder {{status}} in mapping '$.invoices[?(@.status in ['draft',"
