@@ -22,6 +22,7 @@ import io.ikanos.engine.exposes.mcp.McpErrors;
 import io.ikanos.engine.util.OutputSelectionException;
 import io.ikanos.engine.exposes.mcp.McpServerAdapter;
 import io.ikanos.engine.exposes.mcp.ResourceHandler;
+import io.ikanos.engine.exposes.mcp.ResourceNotFoundException;
 import io.ikanos.engine.exposes.mcp.model.HandlerFailureResult;
 import io.ikanos.engine.exposes.mcp.model.HandlerResult;
 import io.ikanos.engine.exposes.mcp.model.HandlerSuccessResult;
@@ -107,6 +108,9 @@ public class ResourcesReadHandler extends McpCallHandler {
             }
             return new HandlerFailureResult(INTERNAL_ERROR,
                     McpErrors.internalError(idNode, "Error handling resources/read", e));
+        } catch (ResourceNotFoundException e) {
+            // SEP-2164: the requested URI goes in data.uri
+            return new HandlerFailureResult(INVALID_PARAMS, McpErrors.resourceNotFound(idNode, e));
         } catch (IllegalArgumentException e) {
             HandlerResult noToken = tokenUnavailable(idNode, uri, e);
             if (noToken != null) {

@@ -14,9 +14,11 @@
 package io.ikanos.engine.exposes.mcp;
 
 import static io.ikanos.engine.exposes.mcp.model.JsonRpcError.INTERNAL_ERROR;
+import static io.ikanos.engine.exposes.mcp.model.JsonRpcError.INVALID_PARAMS;
 import static io.ikanos.engine.util.JsonRpcResponseBuilder.buildJsonRpcError;
 import java.util.logging.Level;
 import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.node.JsonNodeFactory;
 import tools.jackson.databind.node.ObjectNode;
 import io.ikanos.engine.consumes.mcp.InsufficientScopeException;
 import io.ikanos.engine.consumes.oauth2.TokenUnavailableException;
@@ -72,5 +74,17 @@ public final class McpErrors {
         String ref = ErrorReference.record(Level.WARNING, logContext, cause);
         return buildJsonRpcError(id, INTERNAL_ERROR.getCode(),
                 ErrorReference.withReference("An upstream call failed", ref));
+    }
+
+    /**
+     * Build the SEP-2164 error for a URI that no resource serves: {@code -32602} (Invalid Params)
+     * with the requested URI in {@code data.uri}, so that a client can tell which read failed.
+     * It is the caller's mistake, so nothing is logged.
+     */
+    public static ObjectNode resourceNotFound(JsonNode id, ResourceNotFoundException cause) {
+        ObjectNode data = JsonNodeFactory.instance.objectNode();
+        data.put("uri", cause.getUri());
+        return buildJsonRpcError(id, INVALID_PARAMS.getCode(),
+                "Invalid params: " + cause.getMessage(), data);
     }
 }
