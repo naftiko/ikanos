@@ -165,6 +165,11 @@ def pinned_issuer(server_url):
 
     What an operator looks up once, from the server's metadata or documentation, to name the
     issuer its credentials belong to. Read at the path-aware well-known URI (RFC 9728 section 3.1).
+
+    The pin comes from the scenario's own server, seconds before Ikanos starts, so the issuer
+    binding cannot fail in the scenarios that use it (auth/client-credentials-basic and -jwt):
+    they measure discovery and the client credentials exchange, not the binding. This request is
+    the harness's own, unauthenticated, and reaches the server before the client's first one.
     """
     if not server_url:
         return None
@@ -177,7 +182,9 @@ def pinned_issuer(server_url):
     except (OSError, ValueError, AttributeError) as error:
         log(f"no protected resource metadata at {url}: {error}")
         return None
-    return servers[0] if servers and isinstance(servers[0], str) else None
+    if not isinstance(servers, list) or not servers or not isinstance(servers[0], str):
+        return None
+    return servers[0]
 
 
 def json_type(value):
