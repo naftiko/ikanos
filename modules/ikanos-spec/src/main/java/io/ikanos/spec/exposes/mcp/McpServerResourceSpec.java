@@ -13,6 +13,7 @@
  */
 package io.ikanos.spec.exposes.mcp;
 
+import java.util.Collections;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -56,6 +57,9 @@ public class McpServerResourceSpec {
     private final AtomicReference<String> cacheScope = new AtomicReference<>();
     private final AtomicReference<Boolean> ttlFromUpstream = new AtomicReference<>();
     private final AtomicReference<AuthorizationSpec> authorization = new AtomicReference<>();
+    /** Completion values by template variable name, for {@code completion/complete}. */
+    private final Map<String, McpCompletionSpec> completions =
+            Collections.synchronizedMap(new LinkedHashMap<>());
 
     @JsonInclude(JsonInclude.Include.NON_EMPTY)
     @JsonDeserialize(using = OperationStepMapDeserializer.class)
@@ -145,6 +149,16 @@ public class McpServerResourceSpec {
     public AuthorizationSpec getAuthorization() { return authorization.get(); }
     public void setAuthorization(AuthorizationSpec authorization) {
         this.authorization.set(authorization);
+    }
+
+    /** @return completion values by template variable name, empty when none is declared */
+    @JsonInclude(JsonInclude.Include.NON_EMPTY)
+    public Map<String, McpCompletionSpec> getCompletions() { return completions; }
+    public void setCompletions(Map<String, McpCompletionSpec> completions) {
+        synchronized (this.completions) {
+            this.completions.clear();
+            if (completions != null) this.completions.putAll(completions);
+        }
     }
 
     @JsonIgnore

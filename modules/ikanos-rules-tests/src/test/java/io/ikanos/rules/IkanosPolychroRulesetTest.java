@@ -901,6 +901,34 @@ public class IkanosPolychroRulesetTest {
     }
 
     // ────────────────────────────────────────────────────────────────
+    // MCP completions (#1210)
+    // ────────────────────────────────────────────────────────────────
+
+    @Test
+    public void completionsRuleShouldFireOnANameThatIsNotATemplateVariable() {
+        assertRuleFires("rules/polychro-mcp-completions-violations.yaml",
+            "ikanos-mcp-resource-completions-template-variable");
+        assertReportsAt("rules/polychro-mcp-completions-violations.yaml",
+            "ikanos-mcp-resource-completions-template-variable",
+            "$.capability.exposes[0].resources.ship.completions.ship_type");
+    }
+
+    @Test
+    public void completionsRuleShouldFireOnAResourceThatIsNotATemplate() {
+        assertReportsAt("rules/polychro-mcp-completions-violations.yaml",
+            "ikanos-mcp-resource-completions-template-variable",
+            "$.capability.exposes[0].resources.guide.completions");
+    }
+
+    @Test
+    public void completionsRuleShouldNotFireWhenEveryKeyIsATemplateVariable() {
+        LintResult result =
+            lintFixtureAtSeverity("rules/polychro-mcp-completions-compliant.yaml", "info");
+        assertFalse(result.output().contains("ikanos-mcp-resource-completions-"),
+            result.output());
+    }
+
+    // ────────────────────────────────────────────────────────────────
     // MCP tool input examples
     // ────────────────────────────────────────────────────────────────
 

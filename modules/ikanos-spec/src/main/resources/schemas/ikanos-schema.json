@@ -2991,6 +2991,17 @@
         "authorization": {
           "$ref": "#/$defs/Authorization",
           "description": "Who may read this resource (`resources/read`): `access: anonymous` for a caller without a credential (with `authentication.required: false` on the adapter), or what the caller's validated token must carry: scopes, or claims such as roles and groups. Replaces the adapter's `authorization`. The resource stays listed in `resources/list` for every caller. Scopes and claims need `authentication: oauth2` on the adapter."
+        },
+        "completions": {
+          "type": "object",
+          "description": "For resource templates: values that `completion/complete` suggests for the template's variables, keyed by variable name. Each key must be a `{variable}` of `uri`.",
+          "propertyNames": {
+            "pattern": "^[a-zA-Z0-9_]+$"
+          },
+          "additionalProperties": {
+            "$ref": "#/$defs/McpCompletion"
+          },
+          "minProperties": 1
         }
       },
       "required": [
@@ -3229,10 +3240,32 @@
           "type": "boolean",
           "description": "Whether the argument is required. Defaults to true.",
           "default": true
+        },
+        "completions": {
+          "$ref": "#/$defs/McpCompletion"
         }
       },
       "required": [
         "description"
+      ],
+      "additionalProperties": false
+    },
+    "McpCompletion": {
+      "type": "object",
+      "description": "Values that `completion/complete` suggests for a prompt argument or a resource-template variable. They are suggestions, not constraints: a client may still send another value. The server returns the values that start with what the client has typed (ignoring case), in the order declared, at most 100 at a time.",
+      "properties": {
+        "values": {
+          "type": "array",
+          "description": "The values to suggest, in the order to return them.",
+          "items": {
+            "type": "string"
+          },
+          "minItems": 1,
+          "uniqueItems": true
+        }
+      },
+      "required": [
+        "values"
       ],
       "additionalProperties": false
     },
