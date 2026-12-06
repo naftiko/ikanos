@@ -4364,7 +4364,8 @@
             "end",
             "parallel",
             "sequence",
-            "forEach"
+            "forEach",
+            "choice"
           ]
         }
       },
@@ -4392,7 +4393,7 @@
             },
             "successCriteria": {
               "type": "array",
-              "description": "Conditions under which the call's result counts as a success; any one is enough. Without them, the step succeeds on a 2xx answer only. Each is a guard, like `onlyIf`, that may read `outcome.<step>`: the protocol-neutral outcome of a call step, one of `success`, `not-found`, `throttled`, `unreachable` or `failure`. An HTTP call's outcome follows its status: `success` for 2xx, `not-found` for 404 and 410, `throttled` for 429, `unreachable` when no answer came, `failure` otherwise. A SQL call reports `unreachable` for a timeout or a lost connection. A consumed MCP call reports `failure` when its tool answers `isError`, `not-found` for the JSON-RPC resource-not-found error, and the HTTP mapping above when the server answers with an error status. A flow called by `what:` that has a single `call:` and returns a result passes on that call's outcome (such as `not-found`), and an orchestrated flow that returns reports `success`. A flow that fails, through a step inside it or an MCP call that throws, fails the step whatever its criteria. A step accepted with another outcome than `success` has no output. Reading `outcome.<step>` of a step that does not exist, has not run yet or records no outcome (only call steps do, and a parallel track holding one) is false, so the guard or criterion holds only if the rest of it does without that term, and validation warns about it.",
+              "description": "Conditions under which the call's result counts as a success; any one is enough. Without them, the step succeeds on a 2xx answer only. Each is a guard, like `onlyIf`, that may read `outcome.<step>`: the protocol-neutral outcome of a call step, one of `success`, `not-found`, `throttled`, `unreachable` or `failure`. An HTTP call's outcome follows its status: `success` for 2xx, `not-found` for 404 and 410, `throttled` for 429, `unreachable` when no answer came, `failure` otherwise. A SQL call reports `unreachable` for a timeout or a lost connection. A consumed MCP call reports `failure` when its tool answers `isError`, `not-found` for the JSON-RPC resource-not-found error, and the HTTP mapping above when the server answers with an error status. A flow called by `what:` that has a single `call:` and returns a result passes on that call's outcome (such as `not-found`), and an orchestrated flow that returns reports `success`. A flow that fails, through a step inside it or an MCP call that throws, fails the step whatever its criteria. A step accepted with another outcome than `success` has no output. Reading `outcome.<step>` of a step that does not exist, has not run yet or records no outcome (only call steps do, a choice whose path ends on one, and a parallel track holding either) is false, so the guard or criterion holds only if the rest of it does without that term, and validation warns about it.",
               "items": {
                 "type": "string",
                 "minLength": 1
@@ -4536,8 +4537,44 @@
         },
         {
           "$ref": "#/$defs/OperationStepForEach"
+        },
+        {
+          "$ref": "#/$defs/OperationStepChoice"
         }
       ]
+    },
+    "OperationStepChoice": {
+      "description": "Runs `then` when `if` holds, `else` otherwise: exactly one path runs, and this step's output is that path's output. Three paths nest a `choice` in `else`. Without `else`, a condition that does not hold runs nothing, and this step has no output.",
+      "allOf": [
+        {
+          "$ref": "#/$defs/OperationStepBase"
+        },
+        {
+          "properties": {
+            "type": {
+              "const": "choice"
+            },
+            "if": {
+              "type": "string",
+              "minLength": 1,
+              "description": "The condition, read like `onlyIf`: a bare name, or a CEL expression that gives true or false. A value or field the run does not have makes it false, so `else` runs, or nothing runs without an `else`."
+            },
+            "then": {
+              "$ref": "#/$defs/OperationStepAny",
+              "description": "The path run when `if` holds: one step, a `sequence`, or another `choice`. Its `name` is optional (`then` by default). An `end` reached in a path ends the whole flow."
+            },
+            "else": {
+              "$ref": "#/$defs/OperationStepAny",
+              "description": "The path run when `if` does not hold: one step, a `sequence`, or another `choice`. Its `name` is optional (`else` by default). An `end` reached in a path ends the whole flow."
+            }
+          },
+          "required": [
+            "if",
+            "then"
+          ]
+        }
+      ],
+      "unevaluatedProperties": false
     },
     "OperationStepForEach": {
       "description": "Runs `do` once for each item of a list, in order. Its output is the list of each item's output. If an item fails, this step fails.",
@@ -4640,7 +4677,7 @@
       "unevaluatedProperties": false
     },
     "OperationStepEnd": {
-      "description": "Ends the flow early, as a success: the steps after it do not run, and the output is built from what the steps before it gathered. Usually guarded with `onlyIf`. Not allowed inside a parallel track or a forEach `do`, where it would end only the track or the current item.",
+      "description": "Ends the flow early, as a success: the steps after it do not run, and the output is built from what the steps before it gathered. Usually guarded with `onlyIf`. Not allowed inside a parallel track or a forEach `do`, where it would end only the track or the current item. Reached in a `choice` path, it ends the whole flow, as in `if: unchanged` with `then: {type: end}`.",
       "allOf": [
         {
           "$ref": "#/$defs/OperationStepBase"
@@ -4656,7 +4693,7 @@
       "unevaluatedProperties": false
     },
     "OperationStepElicit": {
-      "description": "Asks the caller of the current invocation for input and continues with the answer as the step's output. Over MCP it becomes an `elicitation/create` input request. Under the `none` durability mode the flow is replayed from the start with the answers, so every step before it must be read-only. In `form` mode (the default) the caller answers `fields`; in `url` mode the caller is sent to a page to complete a step out of band, such as connecting an account or entering a payment method or an API key, which form mode must never ask for.",
+      "description": "Asks the caller of the current invocation for input and continues with the answer as the step's output. Over MCP it becomes an `elicitation/create` input request. Under the `none` durability mode the flow is replayed from the start with the answers, so every step before it must be read-only. In `form` mode (the default) the caller answers `fields`; in `url` mode the caller is sent to a page to complete a step out of band, such as connecting an account or entering a payment method or an API key, which form mode must never ask for. It is not allowed inside a parallel track, the `do` of a `forEach` step or a path of a `choice` step: ask before that step.",
       "allOf": [
         {
           "$ref": "#/$defs/OperationStepBase"

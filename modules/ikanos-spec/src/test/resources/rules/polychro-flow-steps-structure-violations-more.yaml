@@ -1,0 +1,353 @@
+ikanos: 1.0.0-beta11
+info:
+  title: More misplaced nested steps
+  description: >-
+    Negative fixture for the flow-steps-structure rules: the cases each rule
+    description promises beyond the first fixture, one flow per rule
+capability:
+  consumes:
+  - type: http
+    namespace: weather-api
+    description: Weather API
+    baseUri: https://weather.example.com
+    resources:
+      forecasts:
+        path: /forecast
+        operations:
+          get-forecast:
+            method: GET
+          list-stations:
+            method: GET
+  aggregates:
+  - title: weather flows
+    namespace: weather
+    flows:
+      placements:
+        description: An end and an elicit in a forEach do, and in a choice path nested in one
+        semantics:
+          safe: true
+          idempotent: true
+        steps:
+        - name: stations
+          type: call
+          what: weather-api.list-stations
+        - name: each-station
+          type: forEach
+          items: stations.items
+          as: station
+          limit: 5
+          do:
+            type: sequence
+            steps:
+            - name: stop-item
+              type: end
+              onlyIf: station.closed
+            - name: ask-item
+              type: elicit
+              message: Go on?
+              fields:
+                confirm:
+                  type: boolean
+            - name: pick
+              type: choice
+              if: station.active
+              then:
+                type: sequence
+                steps:
+                - name: stop-path
+                  type: end
+                  onlyIf: station.closed
+                - name: ask-path
+                  type: elicit
+                  message: Go on?
+                  fields:
+                    confirm:
+                      type: boolean
+        - name: top-pick
+          type: choice
+          if: stations.empty
+          then:
+            type: sequence
+            steps:
+            - name: finish
+              type: end
+            - name: late
+              type: elicit
+              message: Never asked, as the end before it always ends the flow
+              fields:
+                confirm:
+                  type: boolean
+        mappings:
+        - target: summary
+          value: $.stations.summary
+        outputParameters:
+          summary:
+            type: string
+      tracks:
+        description: Tracks named like a track of another parallel step, and of an enclosing one
+        semantics:
+          safe: true
+          idempotent: true
+        steps:
+        - name: first-group
+          type: parallel
+          tracks:
+          - name: north
+            type: call
+            what: weather-api.get-forecast
+          - name: south
+            type: call
+            what: weather-api.get-forecast
+        - name: second-group
+          type: parallel
+          tracks:
+          - name: north
+            type: call
+            what: weather-api.get-forecast
+          - name: outer
+            type: sequence
+            steps:
+            - name: inner-group
+              type: parallel
+              tracks:
+              - name: north
+                type: call
+                what: weather-api.get-forecast
+              - name: west
+                type: call
+                what: weather-api.get-forecast
+        mappings:
+        - target: summary
+          value: $.south.summary
+        outputParameters:
+          summary:
+            type: string
+      reads:
+        description: Tracks reading another track through each kind of value
+        semantics:
+          safe: true
+          idempotent: true
+        steps:
+        - name: table
+          type: call
+          what: weather-api.list-stations
+        - name: group
+          type: parallel
+          tracks:
+          - name: rates
+            type: call
+            what: weather-api.get-forecast
+          - name: by-index
+            type: lookup
+            index: rates
+            match: id
+            lookupValue: $.table.id
+            outputParameters:
+            - name
+          - name: by-value
+            type: lookup
+            index: table
+            match: id
+            lookupValue: $.rates.id
+            outputParameters:
+            - name
+          - name: scored
+            type: script
+            file: score.js
+            with:
+              rate: "{{rates.value}}"
+          - name: nested
+            type: call
+            what: weather-api.get-forecast
+            with:
+              filter:
+                rate: "{{rates.value}}"
+          - name: qualified
+            type: call
+            what: weather-api.get-forecast
+            with:
+              rate: weather.rates
+        mappings:
+        - target: summary
+          value: $.table.summary
+        outputParameters:
+          summary:
+            type: string
+      reserved:
+        description: The reserved names outcome and auth
+        semantics:
+          safe: true
+          idempotent: true
+        inputParameters:
+          outcome:
+            type: string
+          ids:
+            type: array
+        steps:
+        - name: outcome
+          type: call
+          what: weather-api.list-stations
+        - name: each-outcome
+          type: forEach
+          items: ids
+          as: outcome
+          do:
+            type: call
+            what: weather-api.get-forecast
+        - name: each-auth
+          type: forEach
+          items: ids
+          as: auth
+          do:
+            type: call
+            what: weather-api.get-forecast
+        - name: done
+          type: end
+        - name: after
+          type: call
+          what: weather-api.get-forecast
+        - name: also-after
+          type: call
+          what: weather-api.get-forecast
+        mappings:
+        - target: summary
+          value: $.done.summary
+        outputParameters:
+          summary:
+            type: string
+      last-guard:
+        description: A guarded last step and no mappings, so a skip answers the update
+        steps:
+        - name: update
+          type: call
+          what: weather-api.get-forecast
+        - name: alert
+          type: call
+          what: weather-api.list-stations
+          onlyIf: update.severe
+      last-end:
+        description: A guarded end answers what the steps before it gathered, run or skipped
+        steps:
+        - name: update
+          type: call
+          what: weather-api.get-forecast
+        - name: done
+          type: end
+          onlyIf: update.severe
+      last-before-end:
+        description: A guarded step before an end, which leaves the answer to the update when skipped
+        steps:
+        - name: update
+          type: call
+          what: weather-api.get-forecast
+        - name: alert
+          type: call
+          what: weather-api.list-stations
+          onlyIf: update.severe
+        - name: done
+          type: end
+      reserved-track:
+        description: A sequence track named outcome, whose output would replace the outcomes
+        semantics:
+          safe: true
+          idempotent: true
+        steps:
+        - name: find
+          type: call
+          what: weather-api.list-stations
+        - name: gather
+          type: parallel
+          tracks:
+          - name: profile
+            type: call
+            what: weather-api.get-forecast
+          - name: outcome
+            type: sequence
+            steps:
+            - name: history
+              type: call
+              what: weather-api.get-forecast
+        mappings:
+        - target: summary
+          value: $.find.summary
+        outputParameters:
+          summary:
+            type: string
+      last-mapped:
+        description: Mappings choose the answer
+        steps:
+        - name: update
+          type: call
+          what: weather-api.get-forecast
+        - name: alert
+          type: call
+          what: weather-api.list-stations
+          onlyIf: update.severe
+        mappings:
+        - target: summary
+          value: $.update.summary
+        outputParameters:
+          summary:
+            type: string
+  exposes:
+  - type: mcp
+    address: localhost
+    port: 9300
+    namespace: weather-mcp
+    description: Weather tools
+    tools:
+      forecast:
+        description: A tool with steps whose with names a key outcome
+        with:
+          outcome: fixed
+        steps:
+        - name: run
+          type: call
+          what: weather-api.get-forecast
+      alert:
+        description: A tool with a guarded last step and no mappings
+        steps:
+        - name: update
+          type: call
+          what: weather-api.get-forecast
+        - name: alert
+          type: call
+          what: weather-api.list-stations
+          onlyIf: update.severe
+    resources:
+      latest:
+        uri: weather://latest
+        description: A resource has no mappings, so it is not checked
+        steps:
+        - name: update
+          type: call
+          what: weather-api.get-forecast
+        - name: alert
+          type: call
+          what: weather-api.list-stations
+          onlyIf: update.severe
+  - type: rest
+    namespace: weather-rest
+    port: 9301
+    description: Weather API over REST
+    resources:
+      by-outcome:
+        path: /forecasts/{outcome}
+        description: A resource whose path input is named outcome
+        inputParameters:
+          outcome:
+            in: path
+            type: string
+            description: The outcome to filter on
+        operations:
+          alert:
+            method: POST
+            description: An operation with a guarded last step and no mappings
+            steps:
+            - name: update
+              type: call
+              what: weather-api.get-forecast
+            - name: alert
+              type: call
+              what: weather-api.list-stations
+              onlyIf: update.severe

@@ -1,0 +1,91 @@
+ikanos: 1.0.0-beta11
+info:
+  title: Misplaced nested steps
+  description: Negative fixture for the flow-steps-structure rules, one violation of each
+capability:
+  consumes:
+  - type: http
+    namespace: weather-api
+    description: Weather API
+    baseUri: https://weather.example.com
+    resources:
+      forecasts:
+        path: /forecast
+        operations:
+          get-forecast:
+            method: GET
+          list-stations:
+            method: GET
+  aggregates:
+  - title: weather flows
+    namespace: weather
+    flows:
+      get-forecast:
+        description: Each structural rule fires once in this flow
+        semantics:
+          safe: true
+          idempotent: true
+        steps:
+        - name: stations
+          type: call
+          what: weather-api.list-stations
+        - name: misplaced
+          type: sequence
+          steps:
+          - name: inner
+            type: call
+            what: weather-api.get-forecast
+        - name: gather
+          type: parallel
+          tracks:
+          - name: forecast
+            type: sequence
+            steps:
+            - name: first
+              type: call
+              what: weather-api.get-forecast
+            - name: stop
+              type: end
+              onlyIf: first.done
+            - name: ask
+              type: elicit
+              message: Go on?
+              fields:
+                confirm:
+                  type: boolean
+          - name: alerts
+            type: call
+            what: weather-api.get-forecast
+            with:
+              station: "{{forecast.station}}"
+          - name: stations
+            type: call
+            what: weather-api.get-forecast
+        - name: each-station
+          type: forEach
+          items: stations.items
+          as: station
+          do:
+            name: nest-1
+            type: parallel
+            tracks:
+            - name: nest-2
+              type: choice
+              if: station.active
+              then:
+                name: nest-3
+                type: forEach
+                items: station.sensors
+                limit: 5
+                do:
+                  type: call
+                  what: weather-api.get-forecast
+            - name: other
+              type: call
+              what: weather-api.get-forecast
+        mappings:
+        - target: summary
+          value: $.alerts.summary
+        outputParameters:
+          summary:
+            type: string

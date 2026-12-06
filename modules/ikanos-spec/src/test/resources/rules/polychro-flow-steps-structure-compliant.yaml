@@ -1,0 +1,99 @@
+ikanos: 1.0.0-beta11
+info:
+  title: Well-formed nested steps
+  description: Positive fixture for the flow-steps-structure rules
+capability:
+  consumes:
+  - type: http
+    namespace: weather-api
+    description: Weather API
+    baseUri: https://weather.example.com
+    resources:
+      forecasts:
+        path: /forecast
+        operations:
+          get-forecast:
+            method: GET
+          list-stations:
+            method: GET
+  aggregates:
+  - title: weather flows
+    namespace: weather
+    flows:
+      get-forecast:
+        description: A sequence track, a forEach with a limit, a choice that ends the flow
+        semantics:
+          safe: true
+          idempotent: true
+        inputParameters:
+          region:
+            type: string
+          station-ids:
+            type: array
+        steps:
+        - name: stations
+          type: call
+          what: weather-api.list-stations
+        - name: gather
+          type: parallel
+          tracks:
+          - name: forecast
+            type: sequence
+            steps:
+            - name: first
+              type: call
+              what: weather-api.get-forecast
+              with:
+                station: "{{stations.first}}"
+            - name: second
+              type: call
+              what: weather-api.get-forecast
+              with:
+                station: "{{first.next}}"
+          - name: alerts
+            type: call
+            what: weather-api.get-forecast
+            with:
+              region: "{{region}}"
+        - name: each-station
+          type: forEach
+          items: stations.items
+          as: station
+          limit: 10
+          do:
+            type: sequence
+            steps:
+            - name: check
+              type: choice
+              if: station.active
+              then:
+                type: call
+                what: weather-api.get-forecast
+        - name: each-input
+          type: forEach
+          items: station_ids
+          as: station-id
+          do:
+            type: call
+            what: weather-api.get-forecast
+        - name: stop-if-empty
+          type: end
+          onlyIf: stations.empty
+        - name: each-region
+          type: forEach
+          items: station_ids
+          as: region-id
+          do:
+            type: call
+            what: weather-api.get-forecast
+        - name: stop-early
+          type: choice
+          if: forecast.empty
+          then:
+            type: end
+        mappings:
+        - target: summary
+          value: $.alerts.summary
+        outputParameters:
+          summary:
+            type: string

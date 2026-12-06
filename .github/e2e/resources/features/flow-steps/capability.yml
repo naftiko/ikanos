@@ -1,0 +1,173 @@
+ikanos: "1.0.0-beta11"
+
+# Flow steps (#1166 to #1171) against the Maritime Registry mock: a guard
+# (`onlyIf`), success criteria with a step outcome, a `choice` whose `else`
+# path ends the flow, a `parallel` step with a call track and a sequence
+# track, and a `forEach` step with a limit. run.sh calls each tool and checks
+# which steps ran from the tool's answer.
+capability:
+  binds:
+  - namespace: "registry-env"
+    description: "Maritime Registry API credentials and config."
+    location: "file:///app/shared/secrets.yaml"
+    keys:
+      REGISTRY_TOKEN: "registry-bearer-token"
+      REGISTRY_VERSION: "registry-api-version"
+  - namespace: "bearer-env"
+    description: "Static bearer token for the MCP surface."
+    location: "file:///app/shared/secrets.yaml"
+    keys:
+      MCP_BEARER_TOKEN: "mcp-server-token"
+  consumes:
+  - namespace: registry
+    type: http
+    description: "Maritime Registry API (Microcks mock)."
+    baseUri: "http://localhost:8080/rest/naftiko-shipyard-maritime-registry-api/1.0.0-alpha2"
+    authentication:
+      type: bearer
+      token: "{{REGISTRY_TOKEN}}"
+    inputParameters:
+      Registry-Version:
+        in: header
+        value: "{{REGISTRY_VERSION}}"
+    resources:
+      ship:
+        path: "/ships/{{imo_number}}"
+        description: "One ship of the registry."
+        operations:
+          get-ship:
+            method: GET
+            description: "Reads a ship by IMO number."
+            inputParameters:
+              imo_number:
+                in: path
+      crew:
+        path: "/crew"
+        description: "Crew members."
+        operations:
+          list-crew:
+            method: GET
+            description: "Lists the crew members."
+      cargo:
+        path: "/cargo"
+        description: "Cargo items."
+        operations:
+          list-cargo:
+            method: GET
+            description: "Lists the cargo items."
+  aggregates:
+  - title: "Fleet flows"
+    namespace: fleet
+    flows:
+      ship-status:
+        description: "Reads a ship, its crew when asked, and the cargo of a known ship."
+        semantics:
+          safe: true
+          idempotent: true
+        inputParameters:
+          imo:
+            type: string
+            required: true
+            description: "IMO number of the ship"
+          with_crew:
+            type: boolean
+            description: "Also list the crew"
+        steps:
+        - name: find
+          type: call
+          what: registry.get-ship
+          with:
+            imo_number: "{{imo}}"
+          # The mock answers 400 for an IMO it does not know: accepted as a
+          # `failure` outcome, so the flow goes on and the choice below routes it.
+          successCriteria:
+          - "outcome.find == 'success' || outcome.find == 'failure'"
+        - name: crew
+          type: call
+          what: registry.list-crew
+          onlyIf: "with_crew == true && outcome.find == 'success'"
+        - name: route
+          type: choice
+          if: "outcome.find == 'success'"
+          then:
+            type: call
+            what: registry.list-cargo
+          else:
+            type: end
+        mappings:
+        - target: name
+          value: $.find.vessel_name
+        - target: crew
+          value: $.crew
+        - target: cargo
+          value: $.route
+        outputParameters:
+          name:
+            type: string
+          crew:
+            type: array
+          cargo:
+            type: array
+      fleet-overview:
+        description: "Reads the crew and cargo together, then each listed ship, two at most."
+        semantics:
+          safe: true
+          idempotent: true
+        inputParameters:
+          imos:
+            type: array
+            required: true
+            description: "IMO numbers of the ships"
+        steps:
+        - name: gather
+          type: parallel
+          tracks:
+          - name: roster
+            type: call
+            what: registry.list-crew
+          - name: manifest
+            type: sequence
+            steps:
+            - name: cargo-items
+              type: call
+              what: registry.list-cargo
+        - name: ships
+          type: forEach
+          items: imos
+          as: vessel
+          limit: 2
+          do:
+            type: call
+            what: registry.get-ship
+            with:
+              imo_number: "{{vessel}}"
+        mappings:
+        - target: crew
+          value: $.roster
+        - target: cargo
+          value: $.manifest
+        - target: ships
+          value: $.ships
+        outputParameters:
+          crew:
+            type: array
+          cargo:
+            type: array
+          ships:
+            type: array
+  exposes:
+  - type: mcp
+    address: "0.0.0.0"
+    port: 3001
+    namespace: fleet-tools
+    authentication:
+      type: bearer
+      token: "{{MCP_BEARER_TOKEN}}"
+    description: "Fleet tools built from flow steps"
+    tools:
+      ship-status:
+        description: "Reads a ship, its crew when asked, and the cargo of a known ship"
+        ref: fleet.ship-status
+      fleet-overview:
+        description: "Reads the crew and cargo together, then each listed ship, two at most"
+        ref: fleet.fleet-overview
