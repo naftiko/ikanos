@@ -12,13 +12,13 @@
 # the License.
 # run.sh — E2E tests for the consumed-mcp feature
 #
-# A consumed MCP adapter on Restlet's MCP client (-Dikanos.mcp.client=restlet), against a
-# second Ikanos as its upstream: a plain call, a question of the upstream passed to the
+# A consumed MCP adapter, on Restlet's MCP client, against a second Ikanos as its
+# upstream: a plain call, a question of the upstream passed to the
 # caller and answered (mayElicit), and an upstream task polled by the consumer.
 #
-# The workflow starts the consumer before this script, while its upstream is down: the
-# script starts the upstream, then starts the consumer again under the same container
-# name, on the Restlet client. The workflow stops it after.
+# The workflow starts the consumer before this script, while its upstream is down: with
+# discovery off, its client starts on the first call, so the script starts the upstream,
+# then calls the consumer. The workflow stops the consumer after.
 # Exit code: 0 = all passed, 1 = at least one failure
 
 set -e
@@ -30,14 +30,13 @@ source "$SCRIPT_DIR/../_lib/helpers.sh"
 PORT=3001
 UPSTREAM_PORT=3006
 UPSTREAM_CONTAINER=ikanos-e2e-upstream
-CLIENT_FLAG="-Dikanos.mcp.client=restlet"
 trap 'docker rm -f "$UPSTREAM_CONTAINER" > /dev/null 2>&1 || true' EXIT
 
 echo "================================================================"
 echo "Feature: consumed-mcp (tools on :$PORT, upstream Ikanos on :$UPSTREAM_PORT)"
 echo "================================================================"
 
-# ── 1. The upstream, then the consumer on the Restlet client ──────────────────
+# ── 1. The upstream, then the consumer, started before it ─────────────────────
 docker rm -f "$UPSTREAM_CONTAINER" > /dev/null 2>&1 || true
 docker run -d --name "$UPSTREAM_CONTAINER" --network host \
   -v "$SCRIPT_DIR/upstream.yml:/app/test.capability.yaml" \
@@ -46,24 +45,7 @@ if ! _wait_for_mcp "$UPSTREAM_PORT" "unused"; then
   docker logs "$UPSTREAM_CONTAINER" || true
   exit 1
 fi
-
-cleanup_ikanos
-docker run -d --name "$IKANOS_CONTAINER" --network host \
-  -e JAVA_TOOL_OPTIONS="$CLIENT_FLAG" \
-  -v "$SCRIPT_DIR/capability.yml:/app/test.capability.yaml" \
-  -v "${SECRETS_DIR}:/app/shared" \
-  "$IKANOS_IMAGE" serve /app/test.capability.yaml > /dev/null
 assert_ready mcp "$PORT" "unused"
-
-echo ""
-echo "  Test: restlet-client-selected  (type: log)"
-if docker logs "$IKANOS_CONTAINER" 2>&1 | grep -q -- "$CLIENT_FLAG"; then
-  echo "  PASS ✓ — restlet-client-selected"
-  PASSED=$((PASSED + 1))
-else
-  echo "  FAIL ✗ — the consumer did not start with $CLIENT_FLAG"
-  FAILED=$((FAILED + 1))
-fi
 
 # ── 2. A plain call ───────────────────────────────────────────────────────────
 run_mcp_test "plain-call" "greet" "$PORT" '{"name":"Ada"}' "unused" \

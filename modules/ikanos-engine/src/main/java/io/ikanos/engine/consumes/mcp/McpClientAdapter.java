@@ -107,24 +107,9 @@ public class McpClientAdapter extends ClientAdapter {
     private final Client client;
     /** {@code endpoint} after binding resolution; never resolved from call parameters. */
     private final String endpoint;
-    private final UpstreamTransport transport;
-    /** The Restlet transport, when the flag selects it: started and stopped with the adapter. */
-    private final RestletUpstreamTransport restletTransport;
+    /** The transport to the upstream, on Restlet's MCP client: started and stopped with the adapter. */
+    private final RestletUpstreamTransport transport;
     private final Map<String, Schema> outputSchemas = new ConcurrentHashMap<>();
-
-    /**
-     * The system property that selects the client of consumed MCP servers: {@value #RESTLET_CLIENT}
-     * runs it on Restlet's {@code org.restlet.ext.mcp} ({@link RestletUpstreamTransport},
-     * experimental and partial, #1256); any other value, or none, the default one.
-     */
-    public static final String CLIENT_PROPERTY = "ikanos.mcp.client";
-
-    /** The {@link #CLIENT_PROPERTY} value that selects the Restlet MCP client. */
-    public static final String RESTLET_CLIENT = "restlet";
-
-    private static boolean restletClient() {
-        return RESTLET_CLIENT.equals(System.getProperty(CLIENT_PROPERTY));
-    }
 
     public McpClientAdapter(Capability capability, McpClientSpec spec) {
         this(capability, spec, newClient(spec));
@@ -139,10 +124,8 @@ public class McpClientAdapter extends ClientAdapter {
     static Client newClient(McpClientSpec spec) {
         IkanosHttpClientHelper.ensureRegistered();
         Context context = ConsumedAuthentication.clientContext(spec.getAuthentication());
-        if (restletClient()) {
-            // Restlet's MCP client takes a connector that does not follow redirects
-            context.getParameters().set("followRedirects", "false");
-        }
+        // Restlet's MCP client takes a connector that does not follow redirects
+        context.getParameters().set("followRedirects", "false");
         return new Client(context, List.of(HTTP, HTTPS),
                 HttpClientAdapter.HTTP_CLIENT_HELPER_CLASS_NAME);
     }
@@ -183,18 +166,10 @@ public class McpClientAdapter extends ClientAdapter {
                     capability != null ? capability.getBindings() : null, resource, client,
                     discovery);
         }
-        if (restletClient()) {
-            this.restletTransport = new RestletUpstreamTransport(client, endpoint,
-                    spec.getAuthentication(),
-                    ConsumedAuthentication.withBindings(null,
-                            capability != null ? capability.getBindings() : null),
-                    tokens, RESTLET_REQUEST_TIMEOUT);
-            this.transport = restletTransport;
-        } else {
-            this.restletTransport = null;
-            this.transport = new McpStreamableHttpTransport(client, endpoint,
-                    spec.getAuthentication(), tokens);
-        }
+        this.transport = new RestletUpstreamTransport(client, endpoint, spec.getAuthentication(),
+                ConsumedAuthentication.withBindings(null,
+                        capability != null ? capability.getBindings() : null),
+                tokens, RESTLET_REQUEST_TIMEOUT);
     }
 
     /**
@@ -254,8 +229,8 @@ public class McpClientAdapter extends ClientAdapter {
         return SecureUris.isHttpsOrLoopback(uri);
     }
 
-    /** The transport to the upstream, for the tests: which client the flag selected. */
-    UpstreamTransport transport() {
+    /** The transport to the upstream, for the tests. */
+    RestletUpstreamTransport transport() {
         return transport;
     }
 
@@ -492,11 +467,9 @@ public class McpClientAdapter extends ClientAdapter {
     @Override
     public void start() throws Exception {
         client.start();
-        if (restletTransport != null) {
-            // Started by the first call, unless discovery verifies the tools now: with
-            // discovery off, the upstream may be unreachable when the capability starts
-            restletTransport.open();
-        }
+        // Started by the first call, unless discovery verifies the tools now: with discovery
+        // off, the upstream may be unreachable when the capability starts
+        transport.open();
         if (getMcpClientSpec().isDiscoveryVerify()) {
             verify(listTools());
         }
@@ -504,9 +477,7 @@ public class McpClientAdapter extends ClientAdapter {
 
     @Override
     public void stop() throws Exception {
-        if (restletTransport != null) {
-            restletTransport.stop();
-        }
+        transport.stop();
         client.stop();
     }
 
