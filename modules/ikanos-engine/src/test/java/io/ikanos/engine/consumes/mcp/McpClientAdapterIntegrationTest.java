@@ -23,6 +23,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.LinkedHashMap;
 import java.util.Map;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
@@ -514,13 +515,14 @@ class McpClientAdapterIntegrationTest {
         McpSchema.CallToolResult result =
                 callConsumer("invoice-status", Map.of("invoice-id", "missing"));
 
-        // The accepted step leaves no body, so no mapping resolves: a tool with an outputSchema
-        // then answers the error main gives for a missing structured result, not the failure of
-        // its step. Either way, the upstream tool error did not fail the step.
-        String content = String.valueOf(result.content());
-        assertTrue(!Boolean.TRUE.equals(result.isError())
-                || content.contains("declares an outputSchema, but the upstream answered with no body"),
-                content);
+        // The accepted step leaves no body, so no mapping resolves: the tool still answers its
+        // declared output shape, every parameter null, as a normal result (#1167)
+        assertFalse(Boolean.TRUE.equals(result.isError()), String.valueOf(result));
+        Map<String, Object> nulls = new LinkedHashMap<>();
+        nulls.put("total", null);
+        nulls.put("status", null);
+        assertEquals(nulls, result.structuredContent(), String.valueOf(result));
+        assertEquals(JSON.valueToTree(nulls), textPayload(result), String.valueOf(result));
     }
 
     /**
