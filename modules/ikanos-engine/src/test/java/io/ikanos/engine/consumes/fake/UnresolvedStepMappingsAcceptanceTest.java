@@ -132,10 +132,13 @@ class UnresolvedStepMappingsAcceptanceTest {
     @BeforeEach
     void setUp() throws Exception {
         FakeClientAdapter.CALLS.clear();
-        String yaml = YAML.formatted(IKANOS, indent(STEPS, 10), indent(STEPS, 10),
-                indent(STEPS, 14));
-        capability = new Capability(
-                IkanosMappers.lenientYaml().readValue(yaml, IkanosSpec.class));
+        capability = capability(STEPS);
+    }
+
+    private static Capability capability(String steps) throws Exception {
+        String yaml = YAML.formatted(IKANOS, indent(steps, 10), indent(steps, 10),
+                indent(steps, 14));
+        return new Capability(IkanosMappers.lenientYaml().readValue(yaml, IkanosSpec.class));
     }
 
     private static Map<String, Object> nullShape() {
@@ -173,6 +176,35 @@ class UnresolvedStepMappingsAcceptanceTest {
         assertEquals(IkanosMappers.json().valueToTree(nullShape()),
                 IkanosMappers.json().readTree(response.getEntity().getText()));
         assertEquals(1, FakeClientAdapter.CALLS.size(), "the crew step is skipped");
+    }
+
+    /**
+     * The same unit, whose run ends before the crew step, no longer guarded, when the ship is
+     * not found.
+     */
+    private static final String ENDS_BEFORE_THE_CREW = STEPS.replace("""
+                onlyIf: ship.found
+            """, "").replace("""
+              - name: crew
+            """, """
+              - name: unknown
+                type: end
+                onlyIf: "ship.found == false"
+              - name: crew
+            """);
+
+    @Test
+    void aToolWhoseRunEndsBeforeAnyMappedStepShouldAnswerItsShapeWithNulls()
+            throws Exception {
+        capability = capability(ENDS_BEFORE_THE_CREW);
+
+        assertNullShapeTool("inline-status");
+        FakeClientAdapter.CALLS.clear();
+        assertNullShapeTool("ref-status");
+        FakeClientAdapter.CALLS.clear();
+        assertNullShapeOperation("/inline");
+        FakeClientAdapter.CALLS.clear();
+        assertNullShapeOperation("/ref");
     }
 
     @Test

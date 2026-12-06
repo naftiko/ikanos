@@ -608,6 +608,11 @@ public class ToolHandler {
         if (ConsumedResult.noResponseReceived(status)) {
             return errorResult("An upstream call failed", logContext, e);
         }
+        if (status >= 200 && status < 300) {
+            // The upstream answered, but no success criterion accepted the answer: say so,
+            // rather than report a missing entity for a 2xx (#1168)
+            return textResult(e.getMessage(), true);
+        }
         if (e.getUpstreamBody() == null || e.getUpstreamBody().isEmpty()) {
             return textResult("No response entity received (HTTP " + status + " "
                     + Status.valueOf(status).getReasonPhrase() + ")", true);
