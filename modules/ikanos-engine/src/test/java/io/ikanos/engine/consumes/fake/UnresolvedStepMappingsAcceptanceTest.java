@@ -207,6 +207,41 @@ class UnresolvedStepMappingsAcceptanceTest {
         assertNullShapeOperation("/ref");
     }
 
+    /**
+     * The same unit, whose crew is read by a choice path when the ship is found, and whose other
+     * path ends the flow.
+     */
+    private static final String CHOICE_ENDS_THE_FLOW = STEPS.replace("""
+              - name: crew
+                type: call
+                what: registry.get-crew
+                onlyIf: ship.found
+            """, """
+              - name: crew
+                type: choice
+                if: ship.found
+                then:
+                  type: call
+                  what: registry.get-crew
+                else:
+                  type: end
+            """);
+
+    @Test
+    void aToolWhoseChoiceEndsTheFlowBeforeAnyMappedStepShouldAnswerItsShapeWithNulls()
+            throws Exception {
+        assertFalse(CHOICE_ENDS_THE_FLOW.equals(STEPS), "the choice replaces the crew step");
+        capability = capability(CHOICE_ENDS_THE_FLOW);
+
+        assertNullShapeTool("inline-status");
+        FakeClientAdapter.CALLS.clear();
+        assertNullShapeTool("ref-status");
+        FakeClientAdapter.CALLS.clear();
+        assertNullShapeOperation("/inline");
+        FakeClientAdapter.CALLS.clear();
+        assertNullShapeOperation("/ref");
+    }
+
     @Test
     void aStepsToolWhoseMappingsAllResolveToNothingShouldAnswerItsShapeWithNulls()
             throws Exception {
