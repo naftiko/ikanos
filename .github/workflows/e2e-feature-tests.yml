@@ -224,13 +224,15 @@ jobs:
       # ── Restlet MCP server (#838) ─────────────────────────────────────────────
       # The exposed-oauth2 MCP checks again, on a container started with
       # -Dikanos.mcp.server=restlet: the e2e case of that flag. The bearer token
-      # is already in secrets.yaml, written by the step above.
+      # is already in secrets.yaml, written by the step above. The feature's deferred
+      # tool search endpoint needs the ikanos-tool-search jar, mounted as above.
       - name: Run the exposed-oauth2 feature on the Restlet MCP server
         if: success() || failure()
         env:
           IKANOS_IMAGE: ikanos-e2e:${{ github.sha }}
           IKANOS_CONTAINER: ikanos-e2e-run
           IKANOS_JAVA_OPTIONS: -Dikanos.mcp.server=restlet
+          IKANOS_LIB_DIR: ${{ runner.temp }}/ikanos-lib
           SECRETS_DIR: ${{ github.workspace }}/.github/e2e/resources/shared
           KC_CLIENT_SECRET: ${{ secrets.KC_E2E_CLIENT_SECRET || 'test-secret' }}
           MCP_SERVER_TOKEN: ${{ secrets.MCP_SERVER_TOKEN || 'sk-mcp-YYYYYYYYYYYY' }}
