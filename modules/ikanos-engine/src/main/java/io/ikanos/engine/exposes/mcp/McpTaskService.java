@@ -215,6 +215,14 @@ public final class McpTaskService {
         return () -> listeners.remove(listener);
     }
 
+    /**
+     * Whether several replicas share the store ({@code distributed}): a change another replica
+     * makes then reaches no listener of {@link #onChange}, which hears this process only.
+     */
+    public boolean isShared() {
+        return runner.isShared();
+    }
+
     /** The number of change listeners, for the tests. */
     int listenerCount() {
         return listeners.size();

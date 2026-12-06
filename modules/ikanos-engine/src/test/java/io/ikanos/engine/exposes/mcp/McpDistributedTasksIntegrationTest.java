@@ -14,9 +14,11 @@
 package io.ikanos.engine.exposes.mcp;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.io.IOException;
+import java.io.UncheckedIOException;
 import java.net.ServerSocket;
 import java.sql.Connection;
 import java.sql.Statement;
@@ -26,6 +28,9 @@ import java.time.Instant;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.BlockingQueue;
+import java.util.concurrent.LinkedBlockingQueue;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 
 import org.junit.jupiter.api.AfterAll;
@@ -58,6 +63,7 @@ import io.ikanos.spec.util.VersionHelper;
 import io.zonky.test.db.postgres.embedded.EmbeddedPostgres;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.IntNode;
 import tools.jackson.databind.node.ObjectNode;
 
 /**
@@ -428,5 +434,53 @@ public class McpDistributedTasksIntegrationTest {
         assertEquals(1, podB.getTaskService().takeOver(podB.taskWork()));
         assertEquals("completed", awaitSettled(podB, taskId).path("status").asString());
         assertEquals(1, bookings.get());
+    }
+
+    @Test
+    void aSubscriptionShouldHearOfATaskThatAnotherReplicaFinishes() throws Exception {
+        McpServerAdapter podA = mcp(replica());
+        McpServerAdapter podB = mcp(replica());
+        String taskId = dispatch(podB, "tools/call", CLEAR).path("result").path("taskId")
+                .asString();
+        assertEquals("input_required", awaitSettled(podB, taskId).path("status").asString());
+
+        // The client's subscriptions/listen lands on pod A; the task runs on pod B.
+        McpSubscription subscription = podA.subscribe(IntNode.valueOf(7),
+                McpCallContext.principal(), List.of(taskId));
+        BlockingQueue<ObjectNode> sent = new LinkedBlockingQueue<>();
+        Thread stream = Thread.ofVirtual().start(() -> {
+            try {
+                subscription.run(sent::add);
+            } catch (IOException e) {
+                throw new UncheckedIOException(e);
+            }
+        });
+        try {
+            assertEquals("notifications/subscriptions/acknowledged",
+                    next(sent).path("method").asString());
+            assertEquals("input_required", next(sent).path("params").path("status").asString());
+
+            dispatch(podB, "tasks/update", "{\"taskId\":\"" + taskId
+                    + "\",\"inputResponses\":{\"" + KEY + "\":" + ACCEPT + "}}");
+
+            // Pod A hears of no change pod B makes: it reads the task again from the store.
+            ObjectNode message = next(sent);
+            while ("working".equals(message.path("params").path("status").asString())) {
+                message = next(sent);
+            }
+            assertEquals("completed", message.path("params").path("status").asString(),
+                    message.toString());
+            assertEquals("complete", next(sent).path("result").path("resultType").asString());
+        } finally {
+            subscription.close();
+            stream.join(Duration.ofSeconds(5));
+        }
+    }
+
+    /** The next message a subscription writes, within a few rescan intervals. */
+    private static ObjectNode next(BlockingQueue<ObjectNode> sent) throws InterruptedException {
+        ObjectNode message = sent.poll(10, TimeUnit.SECONDS);
+        assertNotNull(message, "The subscription sent nothing");
+        return message;
     }
 }

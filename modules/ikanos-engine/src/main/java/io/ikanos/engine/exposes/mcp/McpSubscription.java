@@ -52,8 +52,12 @@ import io.ikanos.spec.util.IkanosMappers;
  * owner. Every message carries the subscription ID, the JSON-RPC ID of the request, in
  * {@code _meta}.</p>
  *
- * <p>The subscription only hears of the changes its own process makes: with the {@code memory}
- * and {@code local} modes, which run on one replica, that is every change.</p>
+ * <p>The subscription hears of the changes its own process makes: with the {@code memory} and
+ * {@code local} modes, which run on one replica, that is every change. On a store several
+ * replicas share ({@code distributed}), a change made on another replica reaches no listener
+ * here, so the subscription also reads its tasks again every {@link #RESCAN_INTERVAL}, the
+ * {@code pollIntervalMs} a polling client would use: such a change reaches it one interval later
+ * at worst.</p>
  */
 public final class McpSubscription {
 
@@ -68,6 +72,12 @@ public final class McpSubscription {
 
     /** Longest wait for a change, so a closed or expired subscription ends soon enough. */
     static final Duration WAKE_INTERVAL = Duration.ofSeconds(5);
+
+    /**
+     * On a shared store, how often the agreed tasks are read again, as a client polling
+     * {@code tasks/get} would: changes made on another replica reach no listener of this process.
+     */
+    static final Duration RESCAN_INTERVAL = Duration.ofMillis(McpTaskService.POLL_INTERVAL_MS);
 
     private static final ObjectMapper MAPPER = IkanosMappers.json();
     private static final Set<String> TERMINAL = Set.of("completed", "failed", "cancelled");
@@ -84,6 +94,8 @@ public final class McpSubscription {
     private final String owner;
     private final McpTaskService tasks;
     private final Clock clock;
+    /** Whether the tasks are read again every {@link #RESCAN_INTERVAL}: on a shared store. */
+    private final boolean rescan;
     private final Set<String> watched = new LinkedHashSet<>();
     /** Tasks that may have changed: bounded by the tasks watched, whatever the events. */
     private final Set<String> changed = ConcurrentHashMap.newKeySet();
@@ -114,6 +126,7 @@ public final class McpSubscription {
         this.owner = owner;
         this.tasks = tasks;
         this.clock = clock;
+        this.rescan = tasks.isShared();
         this.createdAt = clock.instant();
         for (String taskId : taskIds) {
             if (watched.size() == MAX_TASKS) {
@@ -199,7 +212,7 @@ public final class McpSubscription {
                 push(taskId, sink, sent);
             }
             while (watching() && !closed.get()) {
-                long wait = WAKE_INTERVAL.toMillis();
+                long wait = (rescan ? RESCAN_INTERVAL : WAKE_INTERVAL).toMillis();
                 if (expiresAt != null) {
                     long left = Duration.between(clock.instant(), expiresAt).toMillis();
                     if (left <= 0) {
@@ -213,11 +226,20 @@ public final class McpSubscription {
                     Thread.currentThread().interrupt();
                     return;
                 }
-                // A burst of changes to one task sends its latest state once.
-                for (String task : List.copyOf(changed)) {
-                    changed.remove(task);
-                    if (isWatched(task)) {
+                // A burst of changes to one task sends its latest state once. On a shared store,
+                // every task is read again, as another replica may have changed it: push sends
+                // nothing for a task whose status and questions are as last sent.
+                if (rescan) {
+                    changed.clear();
+                    for (String task : agreed()) {
                         push(task, sink, sent);
+                    }
+                } else {
+                    for (String task : List.copyOf(changed)) {
+                        changed.remove(task);
+                        if (isWatched(task)) {
+                            push(task, sink, sent);
+                        }
                     }
                 }
             }
