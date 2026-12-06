@@ -514,7 +514,13 @@ class McpClientAdapterIntegrationTest {
         McpSchema.CallToolResult result =
                 callConsumer("invoice-status", Map.of("invoice-id", "missing"));
 
-        assertFalse(Boolean.TRUE.equals(result.isError()), String.valueOf(result.content()));
+        // The accepted step leaves no body, so no mapping resolves: a tool with an outputSchema
+        // then answers the error main gives for a missing structured result, not the failure of
+        // its step. Either way, the upstream tool error did not fail the step.
+        String content = String.valueOf(result.content());
+        assertTrue(!Boolean.TRUE.equals(result.isError())
+                || content.contains("declares an outputSchema, but the upstream answered with no body"),
+                content);
     }
 
     /**
@@ -564,6 +570,9 @@ class McpClientAdapterIntegrationTest {
         McpSchema.CallToolResult result =
                 callConsumer("invoice-status", Map.of("invoice-id", "missing"));
 
-        assertTrue(Boolean.TRUE.equals(result.isError()), String.valueOf(result.content()));
+        String content = String.valueOf(result.content());
+        assertTrue(Boolean.TRUE.equals(result.isError()), content);
+        // The step fails on the upstream error, before any output check
+        assertFalse(content.contains("declares an outputSchema"), content);
     }
 }
