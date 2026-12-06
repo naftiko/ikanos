@@ -39,8 +39,12 @@ import io.ikanos.spec.exposes.mcp.McpServerPromptSpec;
  */
 public class PromptHandler {
 
-    /** Matches {{argName}} placeholders — arg names are alphanumeric + underscore. */
-    private static final Pattern PLACEHOLDER = Pattern.compile("\\{\\{([a-zA-Z0-9_]+)\\}\\}");
+    /**
+     * Matches {{argName}} placeholders. A name takes the characters of a prompt argument name
+     * ({@code McpPrompt.arguments} in the schema): letters, digits, underscores and hyphens, so
+     * {@code {{ship-id}}} is filled in like {@code {{ship_id}}} (#1347).
+     */
+    private static final Pattern PLACEHOLDER = Pattern.compile("\\{\\{([a-zA-Z0-9_-]+)\\}\\}");
 
     private final Map<String, McpServerPromptSpec> promptSpecs;
 

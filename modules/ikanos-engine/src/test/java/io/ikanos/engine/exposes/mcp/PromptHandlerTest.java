@@ -162,6 +162,40 @@ public class PromptHandlerTest {
     }
 
     @Test
+    public void renderInlineShouldSubstituteHyphenatedArgument() throws IOException {
+        // #1347: the schema allows hyphens in prompt argument names, so {{ship-id}} is filled in
+        McpPromptMessageSpec msg = new McpPromptMessageSpec();
+        msg.setRole("user");
+        msg.setContent("Summarize ship {{ship-id}}.");
+
+        McpServerPromptSpec spec = new McpServerPromptSpec();
+        spec.setName("ship-brief");
+        spec.getTemplate().add(msg);
+
+        PromptHandler handler = new PromptHandler(Map.of(spec.getName(), spec));
+        List<PromptHandler.RenderedMessage> result =
+                handler.render("ship-brief", Map.of("ship-id", "IMO-9321483"));
+
+        assertEquals("Summarize ship IMO-9321483.", result.get(0).text);
+    }
+
+    @Test
+    public void substituteShouldLeaveHyphenatedPlaceholderWithoutArgumentUnchanged() {
+        String result = PromptHandler.substitute("Ship {{ship-id}} in {{port-code}}",
+                Map.of("ship-id", "IMO-9321483"));
+
+        assertEquals("Ship IMO-9321483 in {{port-code}}", result);
+    }
+
+    @Test
+    public void substituteShouldLeaveWildcardPlaceholderUnchanged() {
+        // #1347: '*' is not a prompt argument name character, so {{ship*}} is literal text
+        String result = PromptHandler.substitute("Ship {{ship*}}", Map.of("ship*", "IMO-9321483"));
+
+        assertEquals("Ship {{ship*}}", result);
+    }
+
+    @Test
     public void substituteShouldHandleMultiplePlaceholders() {
         String template = "Name: {{first}} {{last}}, Age: {{age}}";
         Map<String, String> args = Map.of("first", "John", "last", "Doe", "age", "30");
