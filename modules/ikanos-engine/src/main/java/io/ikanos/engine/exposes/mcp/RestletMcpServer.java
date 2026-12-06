@@ -157,7 +157,10 @@ final class RestletMcpServer {
         // key, as McpRequestState does, so a round can be answered by another replica
         server.setRequestStateKey(requestStateKey(adapter.getCapability().getSealingKey()));
         server.getInterceptors().add(authorization(dispatcher));
-        server.getInterceptors().add(withoutResourceSubscriptions());
+        // Ikanos never publishes resource updates: a listen stream doesn't offer them
+        // (restlet-framework-java#1751), and server/discover says resources.subscribe false
+        server.setResourceSubscriptions(false);
+        server.getInterceptors().add(asTheDefaultServerAdvertises());
         server.setSubscriptionRestriction(withoutResourceUpdates());
         // What the endpoint URL asks, read on every request as the default server does: Restlet
         // answers tools/list itself, so the tag filter is a tool filter there
@@ -566,14 +569,12 @@ final class RestletMcpServer {
 
     /**
      * Advertises the capabilities of the default server on {@code server/discover}: Restlet adds
-     * {@code listChanged} to tools, resources and prompts, and {@code subscribe} to resources,
-     * which Ikanos never notifies.
-     *
-     * <p>TODO(Restlet M4, #1269): Restlet 3.0.0-m3 always advertises {@code subscribe}; once
-     * {@code setResourceSubscriptions(false)} (restlet-framework-java#1751) is there, call it
-     * instead of removing that field here.</p>
+     * {@code listChanged} to tools, resources and prompts, which Ikanos never notifies, as its
+     * lists are fixed at start, and has no switch for it. With resource subscriptions turned off,
+     * Restlet 3.0.0-m4 still writes {@code subscribe: false}, where the default server leaves the
+     * field out.
      */
-    static McpInterceptor withoutResourceSubscriptions() {
+    static McpInterceptor asTheDefaultServerAdvertises() {
         return (message, context, chain) -> chain.proceed(message, context).map(response -> {
             if (message instanceof JsonRpc.JSONRPCRequest request
                     && "server/discover".equals(request.method()) && response.error() == null

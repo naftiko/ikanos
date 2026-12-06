@@ -261,7 +261,6 @@ public final class RestletUpstreamTransport implements UpstreamTransport {
             adapter.setFormElicitation(request -> Mono.empty());
         }
         adapter.setCallCustomizer((request, context) -> {
-            repeatable(request);
             CallState state = context.<CallState>getOrDefault(CALL_STATE, null);
             if (state == null) {
                 // The probe of the start, which belongs to no call: only what the bindings fill
@@ -379,28 +378,6 @@ public final class RestletUpstreamTransport implements UpstreamTransport {
             }
         }
         return null;
-    }
-
-    /**
-     * Makes the entity of a request one that can be read again, before the credential is applied:
-     * the signer of AWS Signature Version 4 hashes the body, and refuses a service other than S3,
-     * or leaves an S3 body unsigned, when it is transient, as the one the Restlet MCP client sends.
-     *
-     * <p>TODO(Restlet M4, #1269): Restlet 3.0.0-m3 sends a {@code ByteArrayRepresentation}.
-     * restlet-framework-java#1777 sends a repeatable entity: delete this method and its call.</p>
-     */
-    static void repeatable(org.restlet.Request request) {
-        org.restlet.representation.Representation entity = request.getEntity();
-        if (entity != null && entity.isAvailable() && entity.isTransient()) {
-            try (java.io.InputStream in = entity.getStream()) {
-                request.setEntity(new org.restlet.representation.StringRepresentation(
-                        new String(in.readAllBytes(), java.nio.charset.StandardCharsets.UTF_8),
-                        entity.getMediaType()));
-            } catch (java.io.IOException e) {
-                throw new McpClientException("Upstream MCP request cannot be read: "
-                        + e.getMessage(), e);
-            }
-        }
     }
 
     /** Stops the Restlet client; the connector is the adapter's to stop. */

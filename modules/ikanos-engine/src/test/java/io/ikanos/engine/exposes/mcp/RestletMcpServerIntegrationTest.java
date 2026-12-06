@@ -408,7 +408,10 @@ class RestletMcpServerIntegrationTest {
         }
     }
 
-    /** TODO(Restlet M4, #1269): replaced by {@code setResourceSubscriptions(false)}. */
+    /**
+     * {@code server/discover} advertises {@code resources} without {@code subscribe} nor
+     * {@code listChanged}: Ikanos never sends resource updates, and its lists are fixed at start.
+     */
     @Test
     void serverDiscoverShouldNotAdvertiseResourceSubscriptions() throws Exception {
         McpServerAdapter onRestlet = start(RESOURCES, true);
@@ -419,6 +422,10 @@ class RestletMcpServerIntegrationTest {
             assertTrue(capabilities.has("resources"), "capabilities: " + capabilities);
             assertFalse(capabilities.path("resources").has("subscribe"),
                     "capabilities: " + capabilities);
+            for (String feature : new String[] {"tools", "resources", "prompts"}) {
+                assertFalse(capabilities.path(feature).has("listChanged"),
+                        feature + ": " + capabilities);
+            }
         } finally {
             onRestlet.stop();
         }
