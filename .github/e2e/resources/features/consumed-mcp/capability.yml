@@ -41,9 +41,9 @@ capability:
       confirm-up:
         description: "Confirm a departure through the upstream, which asks the caller."
         steps:
-          ask:
+          - name: ask
             type: call
-            call: harbor.confirm-departure
+            what: harbor.confirm-departure
         mappings:
         - target: confirmed
           value: $.ask.confirmed
@@ -61,9 +61,9 @@ capability:
             description: "Ship whose crew is counted."
             required: true
         steps:
-          count:
+          - name: count
             type: call
-            call: harbor.count-crew
+            what: harbor.count-crew
             with:
               ship: "{{ship}}"
         mappings:

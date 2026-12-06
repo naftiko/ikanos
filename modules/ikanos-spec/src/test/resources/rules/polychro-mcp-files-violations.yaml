@@ -94,9 +94,9 @@ capability:
           semantics:
             safe: true
           steps:
-            fetch:
+            - name: fetch
               type: "call"
-              call: "exports.export-orders"
+              what: "exports.export-orders"
         mislabeled:
           description: "Declares accept on an input that is not a file."
           inputParameters:
@@ -152,7 +152,7 @@ capability:
               peek:
                 call: "records.import"
           steps:
-            confirm:
+            - name: confirm
               type: "elicit"
               message: "Confirm the import?"
               fields:
