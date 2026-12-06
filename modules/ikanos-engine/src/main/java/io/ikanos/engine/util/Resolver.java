@@ -2237,7 +2237,20 @@ public class Resolver {
      */
     public static JsonNode resolveOutputMappings(OutputParameterSpec spec, JsonNode clientRoot,
             ObjectMapper mapper, Map<String, Object> parameters) {
-        return resolveOutputMappings(spec, clientRoot, mapper, parameters, false);
+        return resolveOutputMappings(spec, clientRoot, mapper, parameters, false,
+                MappedOutputSize.budget("The mapped output", clientRoot));
+    }
+
+    /**
+     * Build a mapped JSON node as {@link #resolveOutputMappings(OutputParameterSpec, JsonNode,
+     * ObjectMapper)} does, charging every placed value to {@code budget}, so one result built
+     * from several specifications (a consumed output projection) is bounded as a whole.
+     *
+     * @throws MappedOutputSize.TooLargeException once the result passes the budget
+     */
+    public static JsonNode resolveChargedOutputMappings(OutputParameterSpec spec,
+            JsonNode clientRoot, ObjectMapper mapper, MappedOutputSize.Budget budget) {
+        return resolveOutputMappings(spec, clientRoot, mapper, null, false, budget);
     }
 
     /**
@@ -2245,10 +2258,17 @@ public class Resolver {
      * response, aggregate flow output): same shaping as {@link #resolveOutputMappings}, but every
      * extracted value is coerced to its declared type with {@link #coerceToDeclaredType}, so the
      * result conforms to the types the contract advertises.
+     *
+     * <p>Every placed value is charged to a {@link MappedOutputSize.Budget} as it is resolved:
+     * properties that each map a large value fail the call once the result passes the bound,
+     * before the next value is extracted.</p>
+     *
+     * @throws MappedOutputSize.TooLargeException once the result passes the bound
      */
     public static JsonNode resolveExposedOutputMappings(OutputParameterSpec spec,
             JsonNode clientRoot, ObjectMapper mapper) {
-        return resolveOutputMappings(spec, clientRoot, mapper, null, true);
+        return resolveOutputMappings(spec, clientRoot, mapper, null, true,
+                MappedOutputSize.budget("The mapped output", clientRoot));
     }
 
     /**
@@ -2267,6 +2287,18 @@ public class Resolver {
 
     static JsonNode resolveOutputMappings(OutputParameterSpec spec, JsonNode clientRoot,
             ObjectMapper mapper, Map<String, Object> parameters, boolean coerce) {
+        return resolveOutputMappings(spec, clientRoot, mapper, parameters, coerce,
+                MappedOutputSize.budget("The mapped output", clientRoot));
+    }
+
+    /**
+     * Build a mapped JSON node, charging each value to {@code budget} as it is placed: an
+     * extracted value is a copy of what it selects (or the node itself for {@code $}), so it is
+     * charged before the next one is extracted.
+     */
+    static JsonNode resolveOutputMappings(OutputParameterSpec spec, JsonNode clientRoot,
+            ObjectMapper mapper, Map<String, Object> parameters, boolean coerce,
+            MappedOutputSize.Budget budget) {
         if (spec == null) {
             return NullNode.instance;
         }
@@ -2276,7 +2308,9 @@ public class Resolver {
         // value takes precedence — used for static/mock values
         if (spec.getValue() != null) {
             String resolved = resolveMustacheTemplate(spec.getValue(), parameters);
-            return mapper.getNodeFactory().stringNode(resolved);
+            JsonNode text = mapper.getNodeFactory().stringNode(resolved);
+            budget.charge(text);
+            return text;
         }
 
         if ("array".equalsIgnoreCase(type)) {
@@ -2298,8 +2332,9 @@ public class Resolver {
 
                         for (OutputParameterSpec prop : items.getProperties()) {
                             String propName = prop.getName();
+                            budget.charge(keySize(propName));
                             JsonNode val = resolveNestedProperty(prop, element, mapper, parameters,
-                                    coerce);
+                                    coerce, budget);
 
                             if (val == null || val instanceof NullNode) {
                                 outObj.putNull(propName);
@@ -2317,14 +2352,16 @@ public class Resolver {
                             if (coerce) {
                                 val = coerceToDeclaredType(items, val, mapper);
                             }
-                            outArray.add(val == null ? NullNode.instance : val);
+                            outArray.add(charged(budget,
+                                    val == null ? NullNode.instance : val));
                         } else {
-                            outArray.add(coerce ? coerceToDeclaredType(items, element, mapper)
-                                    : element);
+                            outArray.add(charged(budget,
+                                    coerce ? coerceToDeclaredType(items, element, mapper)
+                                            : element));
                         }
                     }
                 } else {
-                    outArray.add(element);
+                    outArray.add(charged(budget, element));
                 }
             }
 
@@ -2353,7 +2390,9 @@ public class Resolver {
                     if (coerce) {
                         mappedVal = coerceToDeclaredType(valuesSpec, mappedVal, mapper);
                     }
-                    outObj.set(entry.getKey(), mappedVal == null ? NullNode.instance : mappedVal);
+                    budget.charge(keySize(entry.getKey()));
+                    outObj.set(entry.getKey(), charged(budget,
+                            mappedVal == null ? NullNode.instance : mappedVal));
                 });
 
                 return outObj;
@@ -2362,14 +2401,16 @@ public class Resolver {
             // An object without properties returns what its mapping selects (#1104)
             if (spec.getProperties().isEmpty() && spec.getMapping() != null) {
                 JsonNode v = OutputSelection.extract(spec, clientRoot, parameters);
-                return coerce ? coerceToDeclaredType(spec, v, mapper)
-                        : v == null ? NullNode.instance : v;
+                return charged(budget, coerce ? coerceToDeclaredType(spec, v, mapper)
+                        : v == null ? NullNode.instance : v);
             }
 
             ObjectNode outObj = mapper.createObjectNode();
             for (OutputParameterSpec prop : spec.getProperties()) {
                 String propName = prop.getName();
-                JsonNode val = resolveNestedProperty(prop, clientRoot, mapper, parameters, coerce);
+                budget.charge(keySize(propName));
+                JsonNode val = resolveNestedProperty(prop, clientRoot, mapper, parameters, coerce,
+                        budget);
                 if (val == null || val instanceof NullNode) {
                     outObj.putNull(propName);
                 } else {
@@ -2384,8 +2425,19 @@ public class Resolver {
             if (coerce) {
                 v = coerceToDeclaredType(spec, v, mapper);
             }
-            return v == null ? NullNode.instance : v;
+            return charged(budget, v == null ? NullNode.instance : v);
         }
+    }
+
+    /** Charges {@code placed} to {@code budget} and returns it. */
+    private static JsonNode charged(MappedOutputSize.Budget budget, JsonNode placed) {
+        budget.charge(placed);
+        return placed;
+    }
+
+    /** The characters a member key adds to a serialized object: quotes, colon and comma. */
+    private static long keySize(String key) {
+        return (key == null ? 4 : key.length()) + 4L;
     }
 
     /**
@@ -2655,35 +2707,42 @@ public class Resolver {
 
     static JsonNode resolveNestedProperty(OutputParameterSpec prop, JsonNode root,
             ObjectMapper mapper, Map<String, Object> parameters, boolean coerce) {
+        return resolveNestedProperty(prop, root, mapper, parameters, coerce,
+                MappedOutputSize.budget("The mapped output", root));
+    }
+
+    static JsonNode resolveNestedProperty(OutputParameterSpec prop, JsonNode root,
+            ObjectMapper mapper, Map<String, Object> parameters, boolean coerce,
+            MappedOutputSize.Budget budget) {
         if (prop.getValue() != null) {
-            return resolveOutputMappings(prop, root, mapper, parameters, coerce);
+            return resolveOutputMappings(prop, root, mapper, parameters, coerce, budget);
         }
 
         String type = prop.getType();
         String mapping = prop.getMapping();
 
         if ("array".equalsIgnoreCase(type) && mapping != null && prop.getItems() != null) {
-            return resolveOutputMappings(prop, root, mapper, parameters, coerce);
+            return resolveOutputMappings(prop, root, mapper, parameters, coerce, budget);
         }
 
         if ("object".equalsIgnoreCase(type)) {
             if (prop.getValues() != null && mapping != null) {
-                return resolveOutputMappings(prop, root, mapper, parameters, coerce);
+                return resolveOutputMappings(prop, root, mapper, parameters, coerce, budget);
             }
             if (prop.getProperties() != null && !prop.getProperties().isEmpty()) {
                 if (mapping == null) {
-                    return resolveOutputMappings(prop, root, mapper, parameters, coerce);
+                    return resolveOutputMappings(prop, root, mapper, parameters, coerce, budget);
                 }
                 JsonNode subRoot = OutputSelection.extract(prop, root, parameters);
                 if (subRoot == null || !subRoot.isObject()) {
                     return NullNode.instance;
                 }
-                return resolveOutputMappings(prop, subRoot, mapper, parameters, coerce);
+                return resolveOutputMappings(prop, subRoot, mapper, parameters, coerce, budget);
             }
         }
 
         JsonNode val = OutputSelection.extract(prop, root, parameters);
         val = Converter.applyMaxLengthIfNeeded(prop, val);
-        return coerce ? coerceToDeclaredType(prop, val, mapper) : val;
+        return charged(budget, coerce ? coerceToDeclaredType(prop, val, mapper) : val);
     }
 }

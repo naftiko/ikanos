@@ -1,10 +1,12 @@
 ikanos: "1.0.0-beta11"
 
-# Mapping sets (#1133): the MCP adapter declares how a registry ship binds its
-# schemas once, in two named mapping sets, and two tools reuse them beside
-# `schema:`. get-ship merges both sets; list-ships lists one set for each ship
-# and overrides one of its paths with its own `mappings`. run.sh checks the
-# shaped outputs against the Microcks mocks of get-ship and list-ships.
+# Mapping sets (#1133, #1150): the MCP adapter declares how a registry ship
+# binds its schemas once, in two named mapping sets, and three tools reuse them.
+# get-ship merges both sets beside `schema:`; list-ships lists one set for each
+# ship and overrides one of its paths with its own `mappings`; get-fleet-ship,
+# in steps mode, roots both sets under its step's result with one `mappings`
+# entry. run.sh checks the shaped outputs against the Microcks mocks of
+# get-ship and list-ships.
 capability:
   binds:
   - namespace: "registry-env"
@@ -111,3 +113,23 @@ capability:
             mappingSets: [ship-identity]
             mappings:
               label: "$.vessel_type"
+      get-fleet-ship:
+        description: "Returns one ship of the fleet, mapped from its step by the same sets"
+        inputParameters:
+          imo:
+            type: string
+            required: true
+            description: "IMO number of the ship"
+        steps:
+          lookup:
+            type: call
+            call: registry.get-ship
+            with:
+              imo_number: "{{imo}}"
+        mappings:
+        - target: ship
+          value: "$.lookup"
+          mappingSets: [ship-identity, ship-specs]
+        outputParameters:
+          ship:
+            schema: ship

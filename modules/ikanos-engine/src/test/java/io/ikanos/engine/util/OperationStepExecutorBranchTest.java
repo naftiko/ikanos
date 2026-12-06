@@ -713,6 +713,132 @@ class OperationStepExecutorBranchTest {
                 minimalExecutor().resolveJsonPathFromStepContext("$.list-records", stepContext));
     }
 
+    /** An upstream object of about 10 KB, as one step or call returns it. */
+    private static String tenKilobyteObject() {
+        StringBuilder json = new StringBuilder("{\"ships\": [");
+        for (int i = 0; i < 400; i++) {
+            json.append(i == 0 ? "" : ",").append("{\"imo\": \"IMO-").append(1_000_000 + i)
+                    .append("\"}");
+        }
+        return json.append("]}").toString();
+    }
+
+    /**
+     * The fan-out of step mapping sets: entries that each place one upstream value under its own
+     * target (a set of many paths listed by many entries expands to paths times uses of them).
+     * The tree shares the value, but shaping copies it and serializing writes it once per target.
+     */
+    @Test
+    void resolveStepMappingsShouldFailWhenTheMappedResultWouldExceedTheBound() throws Exception {
+        StepExecutionContext stepContext = new StepExecutionContext();
+        stepContext.storeStepOutput("list-ships",
+                IkanosMappers.json().readTree(tenKilobyteObject()));
+        List<StepOutputMappingSpec> mappings = new java.util.ArrayList<>();
+        for (int i = 0; i < 2_000; i++) {
+            mappings.add(new StepOutputMappingSpec("out.t" + i, "$.list-ships"));
+        }
+        OutputParameterSpec out = IkanosMappers.json().readValue(
+                "{\"name\": \"out\", \"type\": \"object\"}", OutputParameterSpec.class);
+
+        java.io.IOException error = assertThrows(java.io.IOException.class,
+                () -> minimalExecutor().resolveStepMappings(mappings, List.of(out), stepContext));
+
+        assertTrue(error.getMessage().contains("too many targets"), error.getMessage());
+    }
+
+    @Test
+    void resolveStepMappingsShouldKeepAResultWithinTheBound() throws Exception {
+        StepExecutionContext stepContext = new StepExecutionContext();
+        stepContext.storeStepOutput("list-ships",
+                IkanosMappers.json().readTree(tenKilobyteObject()));
+        List<StepOutputMappingSpec> mappings = new java.util.ArrayList<>();
+        for (int i = 0; i < 100; i++) {
+            mappings.add(new StepOutputMappingSpec("out.t" + i, "$.list-ships"));
+        }
+
+        String result = minimalExecutor().resolveStepMappings(mappings, stepContext);
+
+        assertNotNull(result);
+        assertTrue(result.length() > 100 * 5_000, "every target holds its copy");
+    }
+
+    /** The call-mode mapper: an object output whose properties each map the whole answer. */
+    @Test
+    void applyOutputMappingsShouldFailWhenTheMappedResultWouldExceedTheBound() throws Exception {
+        StringBuilder properties = new StringBuilder();
+        for (int i = 0; i < 2_000; i++) {
+            properties.append(i == 0 ? "" : ",").append("\"p").append(i)
+                    .append("\": {\"type\": \"object\", \"mapping\": \"$\"}");
+        }
+        OutputParameterSpec output = IkanosMappers.json().readValue(
+                "{\"type\": \"object\", \"properties\": {" + properties + "}}",
+                OutputParameterSpec.class);
+
+        java.io.IOException error = assertThrows(java.io.IOException.class,
+                () -> minimalExecutor().applyOutputMappings(tenKilobyteObject(),
+                        List.of(output)));
+
+        assertTrue(error.getMessage().contains("too many targets"), error.getMessage());
+    }
+
+    /**
+     * The same fan-out with a field path: each entry gets its own copy of what it selects, so the
+     * result shares no node, and it is still refused as it is built.
+     */
+    @Test
+    void resolveStepMappingsShouldFailWhenEntriesCopyAFieldPastTheBound() throws Exception {
+        StepExecutionContext stepContext = new StepExecutionContext();
+        stepContext.storeStepOutput("list-ships",
+                IkanosMappers.json().readTree(tenKilobyteObject()));
+        List<StepOutputMappingSpec> mappings = new java.util.ArrayList<>();
+        for (int i = 0; i < 2_000; i++) {
+            mappings.add(new StepOutputMappingSpec("out.t" + i, "$.list-ships.ships"));
+        }
+
+        java.io.IOException error = assertThrows(java.io.IOException.class,
+                () -> minimalExecutor().resolveStepMappings(mappings, stepContext));
+
+        assertTrue(error.getMessage().contains("too many targets"), error.getMessage());
+    }
+
+    /** The call-mode mapper with a field path: each property gets its own copy. */
+    @Test
+    void applyOutputMappingsShouldFailWhenPropertiesCopyAFieldPastTheBound() throws Exception {
+        StringBuilder properties = new StringBuilder();
+        for (int i = 0; i < 2_000; i++) {
+            properties.append(i == 0 ? "" : ",").append("\"p").append(i)
+                    .append("\": {\"type\": \"array\", \"mapping\": \"$.ships\"}");
+        }
+        OutputParameterSpec output = IkanosMappers.json().readValue(
+                "{\"type\": \"object\", \"properties\": {" + properties + "}}",
+                OutputParameterSpec.class);
+
+        java.io.IOException error = assertThrows(java.io.IOException.class,
+                () -> minimalExecutor().applyOutputMappings(tenKilobyteObject(),
+                        List.of(output)));
+
+        assertTrue(error.getMessage().contains("too many targets"), error.getMessage());
+    }
+
+    /** A consumed output projection whose named outputs each copy a field path. */
+    @Test
+    void resolveStepOutputShouldFailWhenOutputsCopyAFieldPastTheBound() throws Exception {
+        HttpClientOperationSpec operation = new HttpClientOperationSpec();
+        for (int i = 0; i < 2_000; i++) {
+            OutputParameterSpec named = new OutputParameterSpec();
+            named.setName("p" + i);
+            named.setType("array");
+            named.setMapping("$.ships");
+            operation.getOutputParameters().add(named);
+        }
+        JsonNode raw = IkanosMappers.json().readTree(tenKilobyteObject());
+
+        java.io.UncheckedIOException error = assertThrows(java.io.UncheckedIOException.class,
+                () -> minimalExecutor().resolveStepOutput(viewOf(operation), raw));
+
+        assertTrue(error.getMessage().contains("too many targets"), error.getMessage());
+    }
+
     private static final String RECORDS = """
             {"records": [{"id": 1}, {"id": 2}]}
             """;
