@@ -253,36 +253,7 @@ public class ProtocolDispatcher {
     }
 
     /**
-     * Dispatch a JSON-RPC request within a SERVER span, extracting W3C trace context from the
-     * request's {@code params._meta} object (transport-agnostic carrier per the MCP
-     * {@code 2026-07-28} revision) and, when supplied, falling back to the given HTTP
-     * {@code traceparent} header when {@code _meta} carries no trace context.
-     *
-     * <p>Used by both transports so span creation, MDC population, and error recording happen
-     * identically for Streamable HTTP ({@link McpServerResource}) and stdio
-     * ({@link StdioJsonRpcHandler}).</p>
-     *
-     * @param request     the parsed JSON-RPC request.
-     * @param httpRequest the inbound Restlet HTTP request, or {@code null} on stdio.
-     * @return the JSON-RPC response envelope + rpcError wrapped in a {@link DispatchResult}, with
-     *         no body for a notification (see {@link #dispatch(JsonNode)}).
-     */
-    public DispatchResult dispatchWithTracing(JsonNode request, Request httpRequest) {
-        if (request == null) {
-            return new DispatchResult(buildJsonRpcError(null, INVALID_REQUEST.getCode(),
-                    "Invalid Request: request body is missing"), INVALID_REQUEST);
-        }
-        return traced(request, httpRequest, context -> dispatch(request, context), e ->
-                // An unknown ?toolSearch= value is a client configuration error: say so loudly
-                // rather than silently listing every tool. A notification still gets no answer.
-                isNotification(request) ? new DispatchResult((ObjectNode) null)
-                        : new DispatchResult(buildJsonRpcError(request.get("id"),
-                                INVALID_REQUEST.getCode(), "Invalid Request: " + e.getMessage()),
-                                INVALID_REQUEST));
-    }
-
-    /**
-     * Runs {@code work} for one JSON-RPC request within its SERVER span, as both MCP servers do:
+     * Runs {@code work} for one JSON-RPC request within its SERVER span, over HTTP and over stdio:
      * the W3C trace context comes from the request's {@code params._meta}, else from the HTTP
      * {@code traceparent} header; the MDC carries the span, the span the agent identity, and
      * {@link McpCallContext} the owner of state bound to the caller (requestState, tasks).

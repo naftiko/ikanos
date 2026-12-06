@@ -46,11 +46,10 @@ import tools.jackson.databind.ObjectMapper;
 import tools.jackson.databind.node.ObjectNode;
 
 /**
- * Tasks (SEP-2663) on the Restlet MCP server ({@link RestletMcpServer}, #838) against the default
- * one, under the {@code memory} durability mode: a task tool answers with a task when the request
- * declares the extension, {@code tasks/get}, {@code tasks/update} and {@code tasks/cancel} follow
- * it, and a task that asks for input waits in {@code input_required}. The task ID and the times
- * are the only fields that differ between the two servers.
+ * Tasks (SEP-2663) on the Restlet MCP server ({@link RestletMcpServer}, #838), under the {@code
+ * memory} durability mode: a task tool answers with a task when the request declares the
+ * extension, {@code tasks/get}, {@code tasks/update} and {@code tasks/cancel} follow it, and a task
+ * that asks for input waits in {@code input_required}.
  */
 class RestletMcpServerTasksIntegrationTest {
 
@@ -102,7 +101,7 @@ class RestletMcpServerTasksIntegrationTest {
                 ikanos: "%s"
                 info:
                   title: "Departure clearance"
-                  description: "Tasks parity test"
+                  description: "Tasks test"
                 capability:
                   consumes:
                   - type: http
@@ -196,120 +195,92 @@ class RestletMcpServerTasksIntegrationTest {
     }
 
     @Test
-    void aTaskToolShouldAnswerWithATaskLikeTheDefaultServer() throws Exception {
-        try (Servers servers = new Servers(capability(MEMORY))) {
-            JsonNode onRestlet = servers.restlet.send("tools/call", "clear-for-departure",
-                    clear(), true);
-            JsonNode onDefault = servers.standard.send("tools/call", "clear-for-departure",
-                    clear(), true);
+    void aTaskToolShouldAnswerWithATask() throws Exception {
+        try (Server server = new Server(capability(MEMORY))) {
+            JsonNode created = server.send("tools/call", "clear-for-departure", clear(), true);
 
-            assertEquals("task", onRestlet.path("resultType").asString(), onRestlet.toString());
-            assertEquals("working", onRestlet.path("status").asString());
-            assertEquals(32, onRestlet.path("taskId").asString().length());
-            assertTrue(onRestlet.path("ttlMs").isNull(), onRestlet.toString());
-            assertTrue(onRestlet.path("pollIntervalMs").asLong() > 0, onRestlet.toString());
-            assertEquals(masked(onDefault), masked(onRestlet));
+            assertEquals("task", created.path("resultType").asString(), created.toString());
+            assertEquals("working", created.path("status").asString());
+            assertEquals(32, created.path("taskId").asString().length());
+            assertTrue(created.path("ttlMs").isNull(), created.toString());
+            assertTrue(created.path("pollIntervalMs").asLong() > 0, created.toString());
         }
     }
 
     @Test
-    void tasksGetShouldReturnTheSameResultOnceTheTaskEnds() throws Exception {
-        try (Servers servers = new Servers(capability(MEMORY))) {
-            JsonNode[] ended = new JsonNode[2];
-            Server[] both = {servers.restlet, servers.standard};
-            for (int i = 0; i < 2; i++) {
-                String taskId = both[i].send("tools/call", "clear-for-departure", clear(), true)
-                        .path("taskId").asString();
-                ended[i] = both[i].awaitEnd(taskId);
-            }
+    void tasksGetShouldReturnTheResultOnceTheTaskEnds() throws Exception {
+        try (Server server = new Server(capability(MEMORY))) {
+            String taskId = server.send("tools/call", "clear-for-departure", clear(), true)
+                    .path("taskId").asString();
+            JsonNode ended = server.awaitEnd(taskId);
 
-            assertEquals("completed", ended[0].path("status").asString(), ended[0].toString());
-            assertEquals("complete", ended[0].path("resultType").asString());
-            assertTrue(ended[0].path("result").toString().contains("cleared"),
-                    ended[0].toString());
-            assertFalse(ended[0].has("pollIntervalMs"));
-            assertEquals(masked(ended[1]), masked(ended[0]));
+            assertEquals("completed", ended.path("status").asString(), ended.toString());
+            assertEquals("complete", ended.path("resultType").asString());
+            assertTrue(ended.path("result").toString().contains("cleared"), ended.toString());
+            assertFalse(ended.has("pollIntervalMs"));
         }
     }
 
     @Test
     void aCallThatDoesNotDeclareTasksShouldAnswerSynchronously() throws Exception {
-        try (Servers servers = new Servers(capability(MEMORY))) {
-            JsonNode onRestlet = servers.restlet.send("tools/call", "clear-for-departure",
-                    clear(), false);
-            JsonNode onDefault = servers.standard.send("tools/call", "clear-for-departure",
-                    clear(), false);
+        try (Server server = new Server(capability(MEMORY))) {
+            JsonNode answer = server.send("tools/call", "clear-for-departure", clear(), false);
 
-            assertEquals("complete", onRestlet.path("resultType").asString(),
-                    onRestlet.toString());
-            assertFalse(onRestlet.has("taskId"));
-            assertEquals(onDefault, onRestlet);
+            assertEquals("complete", answer.path("resultType").asString(), answer.toString());
+            assertFalse(answer.has("taskId"));
         }
     }
 
     @Test
-    void anUnknownTaskShouldGetTheSameError() throws Exception {
-        try (Servers servers = new Servers(capability(MEMORY))) {
+    void anUnknownTaskShouldGetAnInvalidParamsError() throws Exception {
+        try (Server server = new Server(capability(MEMORY))) {
             for (String method : new String[] {"tasks/get", "tasks/update", "tasks/cancel"}) {
                 ObjectNode params = task("unknown");
                 if ("tasks/update".equals(method)) {
                     // Restlet checks that the answers are an object before it looks for the task
                     params.putObject("inputResponses");
                 }
-                JsonNode onRestlet = servers.restlet.send(method, null, params.deepCopy(), true);
-                JsonNode onDefault = servers.standard.send(method, null, params, true);
+                JsonNode error = server.send(method, null, params, true);
 
-                assertEquals(-32602, onRestlet.path("code").asInt(), method + onRestlet);
-                assertEquals(onDefault, onRestlet, method);
+                assertEquals(-32602, error.path("code").asInt(), method + error);
             }
         }
     }
 
     @Test
-    void aTaskShouldBeCancelledLikeOnTheDefaultServer() throws Exception {
-        try (Servers servers = new Servers(capability(MEMORY))) {
-            JsonNode[] cancelled = new JsonNode[2];
-            Server[] both = {servers.restlet, servers.standard};
-            for (int i = 0; i < 2; i++) {
-                // a task that waits for an answer is not over, so it can be cancelled
-                String taskId = both[i].send("tools/call", "book-and-confirm", book(), true)
-                        .path("taskId").asString();
-                both[i].awaitStatus(taskId, "input_required");
-                JsonNode ack = both[i].send("tasks/cancel", null, task(taskId), true);
-                assertEquals("complete", ack.path("resultType").asString(), ack.toString());
-                cancelled[i] = both[i].awaitStatus(taskId, "cancelled");
-            }
+    void aTaskShouldBeCancelled() throws Exception {
+        try (Server server = new Server(capability(MEMORY))) {
+            // a task that waits for an answer is not over, so it can be cancelled
+            String taskId = server.send("tools/call", "book-and-confirm", book(), true)
+                    .path("taskId").asString();
+            server.awaitStatus(taskId, "input_required");
+            JsonNode ack = server.send("tasks/cancel", null, task(taskId), true);
+            assertEquals("complete", ack.path("resultType").asString(), ack.toString());
 
-            assertEquals(masked(cancelled[1]), masked(cancelled[0]));
+            JsonNode cancelled = server.awaitStatus(taskId, "cancelled");
+
+            assertEquals("cancelled", cancelled.path("status").asString(), cancelled.toString());
         }
     }
 
     @Test
     void aTaskThatAsksShouldWaitForItsAnswerAndBookOnce() throws Exception {
-        try (Servers servers = new Servers(capability(MEMORY))) {
-            JsonNode[] done = new JsonNode[2];
-            JsonNode[] waiting = new JsonNode[2];
-            Server[] both = {servers.restlet, servers.standard};
-            for (int i = 0; i < 2; i++) {
-                bookings.set(0);
-                String taskId = both[i].send("tools/call", "book-and-confirm", book(), true)
-                        .path("taskId").asString();
-                waiting[i] = both[i].awaitStatus(taskId, "input_required");
-                assertEquals("Keep the booked slot?", waiting[i].path("inputRequests")
-                        .path(KEY).path("params").path("message").asString(),
-                        waiting[i].toString());
+        try (Server server = new Server(capability(MEMORY))) {
+            bookings.set(0);
+            String taskId = server.send("tools/call", "book-and-confirm", book(), true)
+                    .path("taskId").asString();
+            JsonNode waiting = server.awaitStatus(taskId, "input_required");
+            assertEquals("Keep the booked slot?", waiting.path("inputRequests")
+                    .path(KEY).path("params").path("message").asString(), waiting.toString());
 
-                ObjectNode update = task(taskId);
-                update.putObject("inputResponses").set(KEY, JSON.readTree(ACCEPT));
-                JsonNode ack = both[i].send("tasks/update", null, update, true);
-                assertEquals("complete", ack.path("resultType").asString(), ack.toString());
-                done[i] = both[i].awaitEnd(taskId);
-                assertEquals(1, bookings.get(), "The slot is booked once, server " + i);
-            }
+            ObjectNode update = task(taskId);
+            update.putObject("inputResponses").set(KEY, JSON.readTree(ACCEPT));
+            JsonNode ack = server.send("tasks/update", null, update, true);
+            assertEquals("complete", ack.path("resultType").asString(), ack.toString());
+            JsonNode done = server.awaitEnd(taskId);
 
-            assertEquals("completed", done[0].path("status").asString(), done[0].toString());
-            assertEquals(masked(waiting[1]), masked(waiting[0]));
-            assertEquals(masked(done[1]), masked(done[0]));
+            assertEquals(1, bookings.get(), "The slot is booked once");
+            assertEquals("completed", done.path("status").asString(), done.toString());
         }
     }
 
@@ -319,17 +290,17 @@ class RestletMcpServerTasksIntegrationTest {
      * Protocol Errors), and the task is not shown.
      */
     @Test
-    void taskMethodsShouldNeedTheTasksExtensionOnTheRestletServer() throws Exception {
-        try (Servers servers = new Servers(capability(MEMORY))) {
-            String taskId = servers.restlet.send("tools/call", "clear-for-departure", clear(),
-                    true).path("taskId").asString();
+    void taskMethodsShouldNeedTheTasksExtension() throws Exception {
+        try (Server server = new Server(capability(MEMORY))) {
+            String taskId = server.send("tools/call", "clear-for-departure", clear(), true)
+                    .path("taskId").asString();
             for (String method : new String[] {"tasks/get", "tasks/update", "tasks/cancel"}) {
                 ObjectNode params = task(taskId);
                 if ("tasks/update".equals(method)) {
                     params.putObject("inputResponses");
                 }
 
-                JsonNode error = servers.restlet.send(method, null, params, false);
+                JsonNode error = server.send(method, null, params, false);
 
                 assertEquals(-32021, error.path("code").asInt(), method + error);
                 assertTrue(error.path("data").path("requiredCapabilities").path("extensions")
@@ -339,37 +310,24 @@ class RestletMcpServerTasksIntegrationTest {
     }
 
     /**
-     * Under {@code local}, with a {@code retention}, a task carries the same {@code ttlMs} on both
-     * servers, and a task that asks resumes with its answer the same way.
+     * Under {@code local}, with a {@code retention}, a task carries that {@code ttlMs}, and a task
+     * that asks resumes with its answer.
      */
     @Test
-    void aTaskShouldMatchTheDefaultServerUnderLocalWithARetention(
+    void aTaskShouldCarryTheRetentionAndResumeUnderLocal(
             @org.junit.jupiter.api.io.TempDir java.nio.file.Path dir) throws Exception {
-        Server[] both = {new Server(capability(local(dir.resolve("restlet"))), true), null};
-        try {
-            both[1] = new Server(capability(local(dir.resolve("standard"))), false);
-            JsonNode[] started = new JsonNode[2];
-            JsonNode[] done = new JsonNode[2];
-            for (int i = 0; i < 2; i++) {
-                bookings.set(0);
-                started[i] = both[i].send("tools/call", "book-and-confirm", book(), true);
-                String taskId = started[i].path("taskId").asString();
-                both[i].awaitStatus(taskId, "input_required");
-                ObjectNode update = task(taskId);
-                update.putObject("inputResponses").set(KEY, JSON.readTree(ACCEPT));
-                both[i].send("tasks/update", null, update, true);
-                done[i] = both[i].awaitEnd(taskId);
-            }
+        try (Server server = new Server(capability(local(dir.resolve("restlet"))))) {
+            bookings.set(0);
+            JsonNode started = server.send("tools/call", "book-and-confirm", book(), true);
+            String taskId = started.path("taskId").asString();
+            server.awaitStatus(taskId, "input_required");
+            ObjectNode update = task(taskId);
+            update.putObject("inputResponses").set(KEY, JSON.readTree(ACCEPT));
+            server.send("tasks/update", null, update, true);
+            JsonNode done = server.awaitEnd(taskId);
 
-            assertEquals(3_600_000L, started[0].path("ttlMs").asLong(), started[0].toString());
-            assertEquals(masked(started[1]), masked(started[0]));
-            assertEquals("completed", done[0].path("status").asString(), done[0].toString());
-            assertEquals(masked(done[1]), masked(done[0]));
-        } finally {
-            both[0].adapter.stop();
-            if (both[1] != null) {
-                both[1].adapter.stop();
-            }
+            assertEquals(3_600_000L, started.path("ttlMs").asLong(), started.toString());
+            assertEquals("completed", done.path("status").asString(), done.toString());
         }
     }
 
@@ -381,90 +339,48 @@ class RestletMcpServerTasksIntegrationTest {
 
     @Test
     void serverDiscoverShouldAdvertiseTasksOnlyWhenTheyCanBeServed() throws Exception {
-        try (Servers durable = new Servers(capability(MEMORY));
-                Servers none = new Servers(capability(""))) {
-            JsonNode onRestlet = durable.restlet.send("server/discover", null,
+        try (Server durable = new Server(capability(MEMORY));
+                Server none = new Server(capability(""))) {
+            JsonNode withDurability = durable.send("server/discover", null,
                     JSON.createObjectNode(), false).path("capabilities").path("extensions");
-            JsonNode onDefault = durable.standard.send("server/discover", null,
-                    JSON.createObjectNode(), false).path("capabilities").path("extensions");
-            JsonNode without = none.restlet.send("server/discover", null,
+            JsonNode without = none.send("server/discover", null,
                     JSON.createObjectNode(), false).path("capabilities").path("extensions");
 
-            assertTrue(onRestlet.has(TASKS), onRestlet.toString());
-            assertEquals(onDefault, onRestlet);
+            assertTrue(withDurability.has(TASKS), withDurability.toString());
             assertFalse(without.has(TASKS), without.toString());
         }
     }
 
     @Test
-    void aTaskShouldBelongToTheCallerThatStartedItOnBothServers() throws Exception {
-        try (Servers servers = new Servers(capability(MEMORY))) {
-            Server[] both = {servers.restlet, servers.standard};
-            for (int i = 0; i < 2; i++) {
-                String taskId = both[i].send("tools/call", "book-and-confirm", book(), true,
-                        "agent-a").path("taskId").asString();
-                // its creator finds it, whatever is asked
-                JsonNode own = both[i].send("tasks/get", null, task(taskId), true, "agent-a");
-                assertEquals(taskId, own.path("taskId").asString(), "server " + i + own);
-                // another caller does not, and cannot answer or cancel it
-                ObjectNode answer = task(taskId);
-                answer.putObject("inputResponses").set(KEY, JSON.readTree(ACCEPT));
-                for (JsonNode refused : new JsonNode[] {
-                        both[i].send("tasks/get", null, task(taskId), true, "agent-b"),
-                        both[i].send("tasks/update", null, answer, true, "agent-b"),
-                        both[i].send("tasks/cancel", null, task(taskId), true, "agent-b")}) {
-                    assertEquals(-32602, refused.path("code").asInt(), "server " + i + refused);
-                    assertEquals("Task not found", refused.path("message").asString());
-                }
-                // and it still waits for the answer of its owner
-                assertEquals("input_required", both[i].awaitStatus(taskId, "input_required")
-                        .path("status").asString());
+    void aTaskShouldBelongToTheCallerThatStartedIt() throws Exception {
+        try (Server server = new Server(capability(MEMORY))) {
+            String taskId = server.send("tools/call", "book-and-confirm", book(), true,
+                    "agent-a").path("taskId").asString();
+            // its creator finds it, whatever is asked
+            JsonNode own = server.send("tasks/get", null, task(taskId), true, "agent-a");
+            assertEquals(taskId, own.path("taskId").asString(), own.toString());
+            // another caller does not, and cannot answer or cancel it
+            ObjectNode answer = task(taskId);
+            answer.putObject("inputResponses").set(KEY, JSON.readTree(ACCEPT));
+            for (JsonNode refused : new JsonNode[] {
+                    server.send("tasks/get", null, task(taskId), true, "agent-b"),
+                    server.send("tasks/update", null, answer, true, "agent-b"),
+                    server.send("tasks/cancel", null, task(taskId), true, "agent-b")}) {
+                assertEquals(-32602, refused.path("code").asInt(), refused.toString());
+                assertEquals("Task not found", refused.path("message").asString());
             }
-        }
-    }
-
-    /** A task's result without the ID and the times, which differ from one task to the next. */
-    private static JsonNode masked(JsonNode result) {
-        ObjectNode copy = (ObjectNode) result.deepCopy();
-        for (String field : new String[] {"taskId", "createdAt", "lastUpdatedAt"}) {
-            if (copy.has(field)) {
-                copy.put(field, "masked");
-            }
-        }
-        return copy;
-    }
-
-    /** Both servers on the same capability. */
-    private static final class Servers implements AutoCloseable {
-        final Server restlet;
-        final Server standard;
-
-        Servers(String yaml) throws Exception {
-            restlet = new Server(yaml, true);
-            try {
-                standard = new Server(yaml, false);
-            } catch (Exception | Error e) {
-                restlet.adapter.stop();
-                throw e;
-            }
-        }
-
-        @Override
-        public void close() throws Exception {
-            try {
-                restlet.adapter.stop();
-            } finally {
-                standard.adapter.stop();
-            }
+            // and it still waits for the answer of its owner
+            assertEquals("input_required", server.awaitStatus(taskId, "input_required")
+                    .path("status").asString());
         }
     }
 
     /** A started adapter and its requests. */
-    private static final class Server {
+    private static final class Server implements AutoCloseable {
         final McpServerAdapter adapter;
         final int port;
 
-        Server(String yaml, boolean onRestlet) throws Exception {
+        Server(String yaml) throws Exception {
             IkanosSpec spec = IkanosMappers.lenientYaml().readValue(yaml, IkanosSpec.class);
             McpServerSpec serverSpec =
                     (McpServerSpec) spec.getCapability().getExposes().getFirst();
@@ -473,8 +389,13 @@ class RestletMcpServerTasksIntegrationTest {
             }
             serverSpec.setPort(port);
             serverSpec.setAddress("127.0.0.1");
-            adapter = RestletMcpServerIntegrationTest.build(spec, onRestlet);
+            adapter = RestletMcpServerIntegrationTest.build(spec);
             adapter.start();
+        }
+
+        @Override
+        public void close() throws Exception {
+            adapter.stop();
         }
 
         /** The task now, once its status is the one expected. */
