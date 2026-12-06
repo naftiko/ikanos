@@ -1,0 +1,692 @@
+/**
+ * Copyright 2025-2026 Naftiko
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License"); you may not use this file except
+ * in compliance with the License. You may obtain a copy of the License at
+ *
+ * http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software distributed under the License
+ * is distributed on an "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express
+ * or implied. See the License for the specific language governing permissions and limitations under
+ * the License.
+ */
+package io.ikanos.engine.exposes.mcp;
+
+import com.fasterxml.jackson.annotation.JsonValue;
+import com.nimbusds.jwt.JWTClaimsSet;
+import io.ikanos.engine.exposes.AccessControl;
+import io.ikanos.engine.exposes.OAuth2AuthenticationRestlet;
+import io.ikanos.engine.exposes.mcp.model.RequestClientCapabilities;
+import io.ikanos.spec.util.IkanosMappers;
+import io.modelcontextprotocol.modern.JsonRpc;
+import io.modelcontextprotocol.modern.McpSchema;
+import io.modelcontextprotocol.modern.server.feature.McpChangeBroadcaster;
+import io.modelcontextprotocol.modern.server.feature.ServerChange;
+import java.time.Clock;
+import java.time.Duration;
+import java.time.Instant;
+import java.util.ArrayList;
+import java.util.HashMap;
+import java.util.LinkedHashSet;
+import java.util.List;
+import java.util.Map;
+import java.util.Optional;
+import java.util.Set;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.ScheduledExecutorService;
+import java.util.concurrent.ScheduledFuture;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.logging.Level;
+import java.util.logging.Logger;
+import org.restlet.Request;
+import org.restlet.ext.mcp.McpInterceptor;
+import org.restlet.ext.mcp.McpRequestContext;
+import org.restlet.ext.mcp.McpSubscription;
+import reactor.core.publisher.Mono;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.ObjectNode;
+
+/**
+ * Task status notifications (the tasks extension, SEP-2663) on Restlet's
+ * {@code subscriptions/listen} streams (MCP 2026-07-28): a client lists the tasks it waits on in
+ * {@code notifications.taskIds}, and the server pushes a {@code notifications/tasks} each time one
+ * of them changes status or asks new questions, carrying what {@code tasks/get} would return.
+ *
+ * <p>Restlet runs the stream: the acknowledgement, the subscription ID in every message's
+ * {@code _meta}, heartbeats, the closing result with {@code resultType: complete}, and the end
+ * when the adapter stops or the client goes away. Ikanos decides what the stream carries:</p>
+ *
+ * <ul>
+ * <li><b>The agreed tasks.</b> {@link #interceptor()} checks the request, then agrees to the
+ * caller's own tasks among those asked for, at most {@link #MAX_TASKS}, and over HTTP only those
+ * whose tool's authorization the token meets, as {@code tasks/get} requires. The owner is the
+ * Ikanos owner ({@link ProtocolDispatcher#ownerOf}), the one a task is created under, not
+ * Restlet's principal. {@link #subscription()} honours {@code taskIds} with them, so the
+ * acknowledgement names them, and never another owner's task.</li>
+ * <li><b>Which stream gets a change.</b> Each change is a {@link ServerChange} of this class,
+ * published through Restlet's {@code getChanges()} for one stream and one task: it is honoured
+ * only by a stream whose acknowledged {@code taskIds} holds that stream's own entry for that
+ * task ({@link AgreedTask}), which {@code McpNotification}'s equality on a scope cannot say.
+ * Restlet coalesces a burst of changes to one task on a slow stream into the latest.</li>
+ * <li><b>The current state first.</b> A stream sends the current state of each agreed task
+ * first, so a change made before it opened is never missed. Restlet's stream starts taking
+ * changes only after {@code subscriptions/listen} is honoured, so the states are published every
+ * {@link #TICK} until the first one reaches the client, then once more for those published before
+ * the stream started taking them.</li>
+ * <li><b>The end.</b> A stream ends gracefully at the expiry of the caller's OAuth2 token
+ * ({@code McpRequestContext.setStreamExpiry}), and once the final state of every agreed task has
+ * been sent: its check ({@code setStreamCheck}) then refuses the next change, which an end marker
+ * published for the stream provides. A stream that agrees to no task ends at once, after its
+ * acknowledgement.</li>
+ * </ul>
+ *
+ * <p>A caller keeps at most {@link #MAX_SUBSCRIPTIONS_PER_OWNER} streams open, and the callers the
+ * adapter cannot tell apart share {@link #MAX_ANONYMOUS_SUBSCRIPTIONS}: past that,
+ * {@code subscriptions/listen} gets {@code -32600}.</p>
+ *
+ * <p>The changes heard are those this process makes ({@link McpTaskService#onChange}). On a store
+ * several replicas share ({@code distributed}), a stream also reads its tasks again every
+ * {@link #RESCAN_INTERVAL}, as a polling client would, so a change made on another replica
+ * reaches it one interval later at worst.</p>
+ */
+final class McpTaskNotifications {
+
+    private static final Logger LOGGER = Logger.getLogger(McpTaskNotifications.class.getName());
+
+    /** The {@code subscriptions/listen} filter field of the tasks extension. */
+    static final String FIELD = "taskIds";
+
+    /** Method of a task status notification. */
+    static final String METHOD = "notifications/tasks";
+
+    /** Method that opens a stream. */
+    static final String LISTEN = McpSchema.METHOD_SUBSCRIPTIONS_LISTEN;
+
+    /** Most tasks one stream agrees to; the ones past it are left out of the agreement. */
+    static final int MAX_TASKS = 100;
+
+    /** Most streams one caller keeps open on this adapter at once. */
+    static final int MAX_SUBSCRIPTIONS_PER_OWNER = 32;
+
+    /** Most streams the callers this adapter cannot tell apart keep open, together. */
+    static final int MAX_ANONYMOUS_SUBSCRIPTIONS = 256;
+
+    /**
+     * Most {@code subscriptions/listen} streams Restlet keeps open on the adapter, all callers
+     * together: the per-caller limits above bound what each one holds.
+     */
+    static final int MAX_LISTEN_STREAMS = 1024;
+
+    /** How often a stream that has sent nothing yet publishes its tasks' states again. */
+    static final Duration TICK = Duration.ofMillis(50);
+
+    /**
+     * On a shared store, how often a stream reads its tasks again, as a client polling
+     * {@code tasks/get} would: changes made on another replica reach no listener of this process.
+     */
+    static final Duration RESCAN_INTERVAL = Duration.ofMillis(McpTaskService.POLL_INTERVAL_MS);
+
+    /** How long {@link #endAll} leaves the streams' answers to be written. */
+    static final Duration FLUSH = Duration.ofMillis(100);
+
+    /** JSON-RPC Invalid Request. */
+    static final int INVALID_REQUEST = -32600;
+
+    /** JSON-RPC Invalid params. */
+    static final int INVALID_PARAMS = -32602;
+
+    /** Missing required client capability (MCP 2026-07-28). */
+    static final int MISSING_REQUIRED_CLIENT_CAPABILITY = -32021;
+
+    /** The request attribute that holds the stream the interceptor opened for the request. */
+    private static final String STREAM = "io.ikanos.mcp.taskStream";
+
+    private static final Set<String> TERMINAL = Set.of("completed", "failed", "cancelled");
+    private static final ObjectMapper JSON = IkanosMappers.json();
+
+    /** Times the streams' ticks: the work itself runs on {@link #work}. */
+    private static final ScheduledExecutorService TIMER =
+            Executors.newSingleThreadScheduledExecutor(runnable -> {
+                Thread thread = new Thread(runnable, "ikanos-mcp-task-notifications");
+                thread.setDaemon(true);
+                return thread;
+            });
+
+    private final McpTaskService tasks;
+    private final McpChangeBroadcaster changes;
+    private final ProtocolDispatcher dispatcher;
+    /** Whether the adapter serves HTTP, where a token carries authorization and an expiry. */
+    private final boolean http;
+    private final String anonymousOwner;
+    private final Clock clock;
+    private final Set<TaskStream> streams = ConcurrentHashMap.newKeySet();
+    /** Store reads and publications, off the threads that report changes or write streams. */
+    private final ExecutorService work = Executors.newVirtualThreadPerTaskExecutor();
+
+    /**
+     * @param tasks the adapter's tasks
+     * @param changes Restlet's change broadcaster, {@code McpServerAdapter.getChanges()}
+     * @param dispatcher the dispatcher that names a request's owner and a task's requirement
+     * @param http whether the adapter serves HTTP rather than stdio
+     * @param namespace the adapter's namespace, which names its anonymous owner
+     */
+    McpTaskNotifications(McpTaskService tasks, McpChangeBroadcaster changes,
+            ProtocolDispatcher dispatcher, boolean http, String namespace, Clock clock) {
+        this.tasks = tasks;
+        this.changes = changes;
+        this.dispatcher = dispatcher;
+        this.http = http;
+        this.anonymousOwner = AgentIdentityResolver.anonymousOwner(namespace);
+        this.clock = clock;
+        tasks.onChange(this::changed);
+    }
+
+    /** The {@code taskIds} field, honoured with the tasks {@link #interceptor()} agreed to. */
+    McpSubscription subscription() {
+        return new McpSubscription(FIELD, McpTaskNotifications::honour, false);
+    }
+
+    /**
+     * Opens the task stream of a {@code subscriptions/listen} request before Restlet serves it,
+     * and closes it once the request is answered.
+     *
+     * <ul>
+     * <li>A malformed {@code notifications.taskIds} gets {@code -32602}, and asking for it without
+     * declaring the tasks extension {@code -32021}, as the extension asks.</li>
+     * <li>A caller past its limit of open streams gets {@code -32600}.</li>
+     * <li>The stream ends at the token's expiry, and once every agreed task has ended; at once
+     * when it agrees to none.</li>
+     * </ul>
+     */
+    McpInterceptor interceptor() {
+        return (message, context, chain) -> {
+            if (!(message instanceof JsonRpc.JSONRPCRequest request)
+                    || !LISTEN.equals(request.method())) {
+                return chain.proceed(message, context);
+            }
+            return Mono.defer(() -> {
+                JsonNode params = request.params() == null ? JSON.missingNode()
+                        : JSON.valueToTree(request.params());
+                JsonNode requested = params.path("notifications").path(FIELD);
+                List<String> taskIds = new ArrayList<>();
+                if (!requested.isMissingNode() && !requested.isNull()) {
+                    if (!requested.isArray()) {
+                        return Mono.just(invalidParams(request));
+                    }
+                    for (JsonNode taskId : requested) {
+                        if (!taskId.isString()) {
+                            return Mono.just(invalidParams(request));
+                        }
+                        taskIds.add(taskId.asString());
+                    }
+                    if (!RequestClientCapabilities.from(params).supportsTasks()) {
+                        return Mono.just(missingCapability(request));
+                    }
+                }
+                Request transport = context.transportRequest().orElse(null);
+                TaskStream stream;
+                try {
+                    stream = open(dispatcher.ownerOf(transport), taskIds, transport);
+                } catch (IllegalStateException e) {
+                    return Mono.just(JsonRpc.JSONRPCResponse.error(request.id(),
+                            new JsonRpc.JSONRPCResponse.JSONRPCError(INVALID_REQUEST,
+                                    "Invalid Request: " + e.getMessage(), null)));
+                }
+                context.attributes().put(STREAM, stream);
+                if (stream.agreed.isEmpty()) {
+                    // Nothing to send: acknowledged, then ended at once, gracefully
+                    context.setStreamExpiry(Instant.EPOCH);
+                } else {
+                    tokenExpiry(transport).ifPresent(context::setStreamExpiry);
+                    context.setStreamCheck(stream::mayDeliver);
+                }
+                return chain.proceed(message, context).doFinally(signal -> stream.close());
+            });
+        };
+    }
+
+    /** Honours {@code taskIds} with the stream's agreed tasks, or refuses it when there are none. */
+    private static Object honour(McpRequestContext context, Object requested) {
+        return context.attributes().get(STREAM) instanceof TaskStream stream
+                && !stream.elements.isEmpty() ? stream.elements : null;
+    }
+
+    /**
+     * Opens a stream to the agreed tasks among {@code taskIds}, within the caller's limit.
+     *
+     * @throws IllegalStateException when the caller already keeps its limit of streams open
+     */
+    TaskStream open(String owner, List<String> taskIds, Request transport) {
+        synchronized (streams) {
+            // A stream holds a connection and a stream slot for as long as it is open: this
+            // bounds what one caller keeps. Callers the adapter cannot tell apart (no
+            // authentication, bearer, apikey) share one owner, so they share a larger limit.
+            boolean anonymous = anonymousOwner.equals(owner);
+            int limit = anonymous ? MAX_ANONYMOUS_SUBSCRIPTIONS : MAX_SUBSCRIPTIONS_PER_OWNER;
+            long open = streams.stream().filter(stream -> stream.owner.equals(owner)).count();
+            if (open >= limit) {
+                throw new IllegalStateException(anonymous
+                        ? "Too many open subscriptions on this server for callers it does not "
+                                + "identify (" + limit + "): end one before opening another"
+                        : "Too many open subscriptions for this caller (" + limit
+                                + "): end one before opening another");
+            }
+            TaskStream stream = new TaskStream(owner, agreed(owner, taskIds, transport));
+            streams.add(stream);
+            stream.start();
+            return stream;
+        }
+    }
+
+    /**
+     * The tasks a stream agrees to: the owner's own, as {@code tasks/get} reads them, at most
+     * {@link #MAX_TASKS}, and over HTTP those whose tool's authorization the token meets. Another
+     * owner's task is left out as an unknown one is, so the agreement never tells whether it
+     * exists.
+     */
+    private List<String> agreed(String owner, List<String> taskIds, Request transport) {
+        Set<String> agreed = new LinkedHashSet<>();
+        for (String taskId : taskIds) {
+            if (agreed.size() == MAX_TASKS) {
+                break;
+            }
+            if (tasks.entryOf(taskId, owner).isPresent() && (!http || transport == null
+                    || AccessControl.allows(dispatcher.taskRequirement(taskId, transport),
+                            transport))) {
+                agreed.add(taskId);
+            }
+        }
+        return List.copyOf(agreed);
+    }
+
+    /** When the caller's OAuth2 token expires, from the claims the authentication validated. */
+    static Optional<Instant> tokenExpiry(Request transport) {
+        Object claims = transport == null ? null : transport.getAttributes()
+                .get(OAuth2AuthenticationRestlet.VALIDATED_CLAIMS_ATTRIBUTE);
+        return claims instanceof JWTClaimsSet validated && validated.getExpirationTime() != null
+                ? Optional.of(validated.getExpirationTime().toInstant()) : Optional.empty();
+    }
+
+    /** Publishes the change of a task to the streams that agreed to it and have started. */
+    private void changed(String taskId) {
+        for (TaskStream stream : streams) {
+            if (stream.joined && stream.agreed.contains(taskId)) {
+                work.execute(() -> stream.refresh(taskId));
+            }
+        }
+    }
+
+    /**
+     * Ends every open stream gracefully, with its {@code subscriptions/listen} result, while the
+     * transport is still open: the adapter is stopping, and a stream cut by the transport would
+     * look dropped to its client. Waits at most {@code timeout} for the streams to be answered,
+     * then {@link #FLUSH} for the answers to be written.
+     */
+    void endAll(Duration timeout) {
+        if (streams.isEmpty()) {
+            return;
+        }
+        streams.forEach(TaskStream::end);
+        long deadline = System.nanoTime() + timeout.toNanos();
+        try {
+            while (!streams.isEmpty() && System.nanoTime() < deadline) {
+                Thread.sleep(20);
+            }
+            // A stream is answered as its request completes, just before the answer is written
+            Thread.sleep(FLUSH.toMillis());
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+        }
+    }
+
+    /** The number of open streams, for the tests. */
+    int openStreams() {
+        return streams.size();
+    }
+
+    private static JsonRpc.JSONRPCResponse invalidParams(JsonRpc.JSONRPCRequest request) {
+        return JsonRpc.JSONRPCResponse.error(request.id(), new JsonRpc.JSONRPCResponse.JSONRPCError(
+                INVALID_PARAMS, "Invalid params: notifications.taskIds must be an array of task IDs",
+                null));
+    }
+
+    private static JsonRpc.JSONRPCResponse missingCapability(JsonRpc.JSONRPCRequest request) {
+        Map<String, Object> required = Map.of("extensions",
+                Map.of(RequestClientCapabilities.TASKS_EXTENSION, Map.of()));
+        return JsonRpc.JSONRPCResponse.error(request.id(), new JsonRpc.JSONRPCResponse.JSONRPCError(
+                MISSING_REQUIRED_CLIENT_CAPABILITY, "Missing required client capability",
+                Map.of("requiredCapabilities", required)));
+    }
+
+    /**
+     * One stream's entry for an agreed task in its acknowledged {@code taskIds}: written as the
+     * task ID, so the acknowledgement lists the IDs, and kept as this object by Restlet's
+     * subscription filter, so a change can tell its own stream apart from another one agreeing
+     * to the same task.
+     */
+    record AgreedTask(TaskStream stream, String taskId) {
+
+        @JsonValue
+        @Override
+        public String taskId() {
+            return taskId;
+        }
+
+        @Override
+        public String toString() {
+            return taskId;
+        }
+    }
+
+    /**
+     * The state of one task for one stream, a {@code notifications/tasks}. Two of the same
+     * stream and task are equal, so Restlet keeps only the latest one pending on a slow stream.
+     */
+    static final class TaskChange implements ServerChange {
+        private final TaskStream stream;
+        private final String taskId;
+        private final Map<String, Object> params;
+        private final boolean terminal;
+        /** The round that published it, or 0 for a change published once the stream started. */
+        private final int round;
+
+        TaskChange(TaskStream stream, String taskId, Map<String, Object> params, boolean terminal,
+                int round) {
+            this.stream = stream;
+            this.taskId = taskId;
+            this.params = params;
+            this.terminal = terminal;
+            this.round = round;
+        }
+
+        @Override
+        public String method() {
+            return METHOD;
+        }
+
+        /**
+         * The task's state. Restlet's stream asks for it once, as it sends the notification to
+         * the client: that is when the stream learns the state was sent.
+         */
+        @Override
+        public Object params() {
+            stream.sent(this);
+            return params;
+        }
+
+        @Override
+        public boolean isHonouredBy(McpSchema.SubscriptionFilter honoured) {
+            return stream.isHonouredBy(honoured, taskId);
+        }
+
+        String taskId() {
+            return taskId;
+        }
+
+        @Override
+        public boolean equals(Object other) {
+            return other instanceof TaskChange change && change.stream == stream
+                    && change.taskId.equals(taskId);
+        }
+
+        @Override
+        public int hashCode() {
+            return System.identityHashCode(stream) * 31 + taskId.hashCode();
+        }
+    }
+
+    /**
+     * What ends a stream once every agreed task has ended: the stream's check refuses it, so
+     * Restlet ends the stream instead of sending it, with the {@code subscriptions/listen} result.
+     */
+    static final class EndOfStream implements ServerChange {
+        private final TaskStream stream;
+
+        EndOfStream(TaskStream stream) {
+            this.stream = stream;
+        }
+
+        @Override
+        public String method() {
+            return METHOD;
+        }
+
+        @Override
+        public boolean isHonouredBy(McpSchema.SubscriptionFilter honoured) {
+            return stream.isHonouredBy(honoured, null);
+        }
+
+        @Override
+        public boolean equals(Object other) {
+            return other instanceof EndOfStream end && end.stream == stream;
+        }
+
+        @Override
+        public int hashCode() {
+            return System.identityHashCode(stream);
+        }
+    }
+
+    /** The task notifications of one {@code subscriptions/listen} stream. */
+    final class TaskStream {
+        final String owner;
+        /** The agreed tasks, in the order the client asked for them. */
+        final List<String> agreed;
+        /** The {@code taskIds} the stream is acknowledged with. */
+        final List<AgreedTask> elements;
+        /** Whether the tasks are read again every {@link #RESCAN_INTERVAL}: on a shared store. */
+        private final boolean rescan;
+        private final Object lock = new Object();
+        /** The status and questions last published per task. Guarded by {@link #lock}. */
+        private final Map<String, String> published = new HashMap<>();
+        /** The rounds of current states published before the stream started. Guarded. */
+        private int rounds;
+        /** Whether a round is being published. Guarded. */
+        private boolean inRound;
+        /** The round of the first state sent, and its task's place among the agreed. Guarded. */
+        private int startRound;
+        private int startIndex;
+        /** Whether a state reached the client: the stream takes every change published since. */
+        private volatile boolean joined;
+        /** Whether every agreed task has ended: the stream takes no more changes. */
+        private volatile boolean ending;
+        private volatile boolean open = true;
+        /** The tasks whose final state was sent, or that can no longer be read. */
+        private final Set<String> ended = ConcurrentHashMap.newKeySet();
+        private final AtomicBoolean ticking = new AtomicBoolean();
+        private volatile Instant nextRescan;
+        private ScheduledFuture<?> ticker;
+
+        TaskStream(String owner, List<String> agreed) {
+            this.owner = owner;
+            this.agreed = agreed;
+            List<AgreedTask> entries = new ArrayList<>();
+            agreed.forEach(taskId -> entries.add(new AgreedTask(this, taskId)));
+            this.elements = List.copyOf(entries);
+            this.rescan = tasks.isShared();
+            this.nextRescan = clock.instant().plus(RESCAN_INTERVAL);
+        }
+
+        /** Starts publishing the agreed tasks' current states, until the stream ends. */
+        void start() {
+            if (!agreed.isEmpty()) {
+                ticker = TIMER.scheduleAtFixedRate(() -> {
+                    // Work only while there is some: once started, a stream publishes on change
+                    boolean due = !joined || ending
+                            || rescan && !clock.instant().isBefore(nextRescan);
+                    if (open && due && ticking.compareAndSet(false, true)) {
+                        work.execute(() -> {
+                            try {
+                                tick();
+                            } catch (RuntimeException e) {
+                                LOGGER.log(Level.WARNING, "A task notification stream failed to"
+                                        + " publish", e);
+                            } finally {
+                                ticking.set(false);
+                            }
+                        });
+                    }
+                }, 0, TICK.toMillis(), TimeUnit.MILLISECONDS);
+            }
+        }
+
+        /** Stops publishing: the stream has ended, however it ended. */
+        void close() {
+            open = false;
+            if (ticker != null) {
+                ticker.cancel(false);
+            }
+            streams.remove(this);
+        }
+
+        /** The stream's check: it takes changes until every agreed task has ended. */
+        boolean mayDeliver() {
+            return !ending;
+        }
+
+        /**
+         * Whether a stream acknowledged with {@code honoured} is this one and agreed to
+         * {@code taskId}, or to any task for {@code null}.
+         */
+        boolean isHonouredBy(McpSchema.SubscriptionFilter honoured, String taskId) {
+            if (!(honoured.get(FIELD) instanceof List<?> entries)) {
+                return false;
+            }
+            for (Object entry : entries) {
+                if (entry instanceof AgreedTask task && task.stream() == this
+                        && (taskId == null || task.taskId.equals(taskId))) {
+                    return true;
+                }
+            }
+            return false;
+        }
+
+        /**
+         * Before the stream has sent anything: publishes every agreed task's current state again,
+         * as the stream may not be taking changes yet. Once it ends: the end marker, as the
+         * stream may not have taken it. On a shared store: the tasks changed elsewhere.
+         */
+        private void tick() {
+            if (ending) {
+                changes.broadcast(new EndOfStream(this));
+                return;
+            }
+            if (!joined) {
+                synchronized (lock) {
+                    if (!joined) {
+                        int round = ++rounds;
+                        inRound = true;
+                        try {
+                            for (String taskId : agreed) {
+                                publish(taskId, true, round);
+                            }
+                        } finally {
+                            inRound = false;
+                        }
+                        if (joined && startRound == round) {
+                            afterStart();
+                        }
+                    }
+                }
+            }
+            if (rescan && joined && !ending && !clock.instant().isBefore(nextRescan)) {
+                nextRescan = clock.instant().plus(RESCAN_INTERVAL);
+                synchronized (lock) {
+                    for (String taskId : agreed) {
+                        publish(taskId, false, 0);
+                    }
+                }
+            }
+        }
+
+        /** Publishes a task's state if its status or questions changed since last published. */
+        void refresh(String taskId) {
+            synchronized (lock) {
+                publish(taskId, false, 0);
+            }
+        }
+
+        /**
+         * Publishes a task's current state, if {@code force} or its status or questions changed
+         * since last published. A task that can no longer be read, expired or deleted, has ended.
+         * Called with {@link #lock} held, so states are published in the order they are read.
+         */
+        private void publish(String taskId, boolean force, int round) {
+            if (!open || ending || ended.contains(taskId)) {
+                return;
+            }
+            Optional<ObjectNode> task = tasks.notification(taskId, owner);
+            if (task.isEmpty()) {
+                ended.add(taskId);
+                endIfDone();
+                return;
+            }
+            String status = task.get().path("status").asString("");
+            String state = status + task.get().path("inputRequests");
+            if (!force && state.equals(published.get(taskId))) {
+                return;
+            }
+            published.put(taskId, state);
+            @SuppressWarnings("unchecked")
+            Map<String, Object> params = JSON.convertValue(task.get(), Map.class);
+            changes.broadcast(new TaskChange(this, taskId, params, TERMINAL.contains(status),
+                    round));
+        }
+
+        /**
+         * Records that a state reached the client. The first one says the stream has started:
+         * the states published in its round before it never reached the stream, so they are
+         * published again; the tasks that changed since their round's state are too. The final
+         * state of the last agreed task ends the stream.
+         */
+        void sent(TaskChange change) {
+            if (!joined) {
+                synchronized (lock) {
+                    if (!joined) {
+                        startRound = change.round;
+                        startIndex = Math.max(0, agreed.indexOf(change.taskId()));
+                        joined = true;
+                        if (!inRound) {
+                            // Off the thread writing the stream: the states are read from the store
+                            work.execute(() -> {
+                                synchronized (lock) {
+                                    afterStart();
+                                }
+                            });
+                        }
+                    }
+                }
+            }
+            if (change.terminal) {
+                ended.add(change.taskId());
+                endIfDone();
+            }
+        }
+
+        /** Called with {@link #lock} held, once, when the first state reached the client. */
+        private void afterStart() {
+            for (int index = 0; index < agreed.size(); index++) {
+                publish(agreed.get(index), startRound > 0 && index < startIndex, 0);
+            }
+        }
+
+        private void endIfDone() {
+            if (ended.containsAll(agreed)) {
+                end();
+            }
+        }
+
+        /** Ends the stream: its check refuses the end marker published for it, or any change. */
+        void end() {
+            if (!ending) {
+                ending = true;
+                changes.broadcast(new EndOfStream(this));
+            }
+        }
+    }
+}

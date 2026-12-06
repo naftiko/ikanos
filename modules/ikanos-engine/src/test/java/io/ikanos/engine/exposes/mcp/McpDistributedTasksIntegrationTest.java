@@ -429,4 +429,59 @@ public class McpDistributedTasksIntegrationTest {
         assertEquals("completed", awaitSettled(podB, taskId).path("status").asString());
         assertEquals(1, bookings.get());
     }
+
+    @Test
+    void aSubscriptionShouldHearOfATaskThatAnotherReplicaFinishes() throws Exception {
+        McpServerAdapter podA = mcp(replica());
+        McpServerAdapter podB = mcp(replica());
+        String taskId = dispatch(podB, "tools/call", CLEAR).path("result").path("taskId")
+                .asString();
+        assertEquals("input_required", awaitSettled(podB, taskId).path("status").asString());
+
+        // The client's subscriptions/listen lands on pod A; the task runs on pod B. What pod A
+        // publishes for the stream is recorded, and played to the client as Restlet would.
+        java.util.List<io.modelcontextprotocol.modern.server.feature.ServerChange> published =
+                new java.util.concurrent.CopyOnWriteArrayList<>();
+        McpTaskNotifications notifications = new McpTaskNotifications(podA.getTaskService(),
+                published::add, new ProtocolDispatcher(podA), true, "shipyard-ops",
+                java.time.Clock.systemUTC());
+        McpTaskNotifications.TaskStream stream = notifications.open(
+                AgentIdentityResolver.anonymousOwner("shipyard-ops"), List.of(taskId), null);
+        try {
+            int[] delivered = {0};
+            assertEquals("input_required", sent(published, delivered, "input_required")
+                    .get("status"), "The current state first");
+
+            dispatch(podB, "tasks/update", "{\"taskId\":\"" + taskId
+                    + "\",\"inputResponses\":{\"" + KEY + "\":" + ACCEPT + "}}");
+
+            // Pod A hears of no change pod B makes: it reads the task again from the store.
+            assertEquals("completed", sent(published, delivered, "completed").get("status"));
+            assertTrue(!stream.mayDeliver(), "Its only task ended: the stream ends");
+        } finally {
+            stream.close();
+        }
+    }
+
+    /**
+     * Writes the published task states to the client in order, as Restlet would, from
+     * {@code delivered[0]} on, until one has {@code status}: within a few rescan intervals.
+     */
+    private static Map<?, ?> sent(
+            List<io.modelcontextprotocol.modern.server.feature.ServerChange> published,
+            int[] delivered, String status) throws InterruptedException {
+        Instant deadline = Instant.now().plus(Duration.ofSeconds(10));
+        while (Instant.now().isBefore(deadline)) {
+            while (delivered[0] < published.size()) {
+                if (published.get(delivered[0]++)
+                        instanceof McpTaskNotifications.TaskChange change
+                        && change.params() instanceof Map<?, ?> state
+                        && status.equals(state.get("status"))) {
+                    return state;
+                }
+            }
+            Thread.sleep(20);
+        }
+        throw new AssertionError("The subscription sent no " + status + " state");
+    }
 }
