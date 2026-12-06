@@ -741,17 +741,15 @@ class SmithyConsumedAdapterTest {
     }
 
     @Test
-    void constructorShouldRefuseAnEventStreamOutput() throws Exception {
-        SmithyClientSpec spec = spec("""
+    void constructorShouldAcceptAnEventStreamOutput() throws Exception {
+        SmithyConsumedAdapter adapter = new SmithyConsumedAdapter(null, spec("""
                 watch:
                   description: Issue events.
                   operation: WatchIssues
-                """, "");
+                """, ""), Map.of());
 
-        IllegalArgumentException e = assertThrows(IllegalArgumentException.class,
-                () -> new SmithyConsumedAdapter(null, spec, Map.of()));
-        assertTrue(e.getMessage().contains("'watch'")
-                && e.getMessage().contains("streaming output member 'events'"), e.getMessage());
+        assertEquals("events", adapter.operations().get("watch").outputEvents());
+        assertTrue(adapter.operations().get("watch").errorEvents().isEmpty());
     }
 
     @Test

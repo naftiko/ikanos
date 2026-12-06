@@ -129,7 +129,7 @@ operation UploadAttachment {
 @streaming
 blob AttachmentData
 
-/// An event stream output, which the adapter refuses at load time.
+/// An event stream output, read whole by the adapter.
 @readonly
 @http(method: "GET", uri: "/events")
 operation WatchIssues {

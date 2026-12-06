@@ -6893,7 +6893,7 @@
     },
     "ConsumesSmithy": {
       "type": "object",
-      "description": "Inline Smithy service adapter. Declares the operations of one Smithy service a capability may call, callable exactly like a consumed HTTP operation, from a unit's `call:` or a step's `what:` (`namespace.operation`).\n\n**Execution model** \u2014 smithy-java's dynamic client loads a local Smithy model and calls the service in its own protocol (restJson1, awsJson1.0/1.1, restXml, awsQuery, rpcv2Cbor, rpcv2Json). The output structure becomes the result document. Streaming operations, whose input or output has a `@streaming` member (a streaming blob or an event stream), are not supported: the capability fails to load. Requires the `ikanos-client-smithy` module at runtime.\n**See also** \u2014 `ConsumesGrpc`, `ConsumesGraphql`.",
+      "description": "Inline Smithy service adapter. Declares the operations of one Smithy service a capability may call, callable exactly like a consumed HTTP operation, from a unit's `call:` or a step's `what:` (`namespace.operation`).\n\n**Execution model** \u2014 smithy-java's dynamic client loads a local Smithy model and calls the service in its own protocol (restJson1, awsJson1.0/1.1, restXml, awsQuery, rpcv2Cbor, rpcv2Json). The output structure becomes the result document. **Event streams** — A call still has one result. An output event stream is read until the service ends it, within `timeoutMs`, and its member becomes an array of the events in arrival order, each an object keyed by its union member (`$.events[*].note.text`); past 10,000 events or 10 MiB of event JSON the stream is cancelled and the call fails with 502, and a stream that has not ended at `timeoutMs` fails with 504. A modeled error event fails the call as a modeled error does; an error message or a broken stream fails with 502. An input event stream is filled by one input of `type: array` whose `wireName` is the member, each element an event keyed by its union member, sent in order before the stream is ended; an optional one left out sends an empty stream. With `awsSigV4`, each input event is signed. Both at once (duplex) send the input events and collect the answers; over HTTP/1.1 the answers are read once the whole request is sent, so an upstream that answers each event before reading the next can stall a large request until `timeoutMs`. A streaming blob (`@streaming blob`) is not supported: the capability fails to load. Requires the `ikanos-client-smithy` module at runtime.\n**See also** \u2014 `ConsumesGrpc`, `ConsumesGraphql`.",
       "properties": {
         "namespace": {
           "$ref": "#/$defs/IdentifierKebab",
@@ -7035,7 +7035,7 @@
           "additionalProperties": {
             "$ref": "#/$defs/ConsumedTypedInputParameter"
           },
-          "description": "Typed inputs, keyed by name, written into the request by `wireName`."
+          "description": "Typed inputs, keyed by name, written into the request by `wireName`. An input event stream is filled by one `type: array` input whose `wireName` is the stream member, one event per element."
         },
         "outputParameters": {
           "type": "object",
