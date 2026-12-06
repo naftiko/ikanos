@@ -32,6 +32,7 @@ import io.ikanos.engine.exposes.mcp.handler.TasksUpdateHandler;
 import io.ikanos.engine.exposes.mcp.handler.ToolsCallHandler;
 import io.ikanos.engine.exposes.mcp.model.HandlerFailureResult;
 import io.ikanos.engine.exposes.mcp.model.HandlerResult;
+import io.ikanos.engine.exposes.mcp.model.HandlerStreamResult;
 import io.ikanos.engine.exposes.mcp.model.HandlerSuccessResult;
 import io.ikanos.engine.exposes.mcp.model.McpResultType;
 import io.ikanos.engine.exposes.mcp.model.RequestClientCapabilities;
@@ -736,6 +737,13 @@ final class RestletMcpServer {
             Class<? extends O> complete) {
         return switch (result) {
             case HandlerFailureResult failure -> throw error(failure.body());
+            // Only subscriptions/listen opens a stream, and Restlet serves that method itself
+            // (#1265 ports task notifications here): never reached, but never left open
+            case HandlerStreamResult stream -> {
+                stream.subscription().discard();
+                throw new McpException(INTERNAL_ERROR,
+                        "Internal error: a stream result on the Restlet MCP server");
+            }
             case HandlerSuccessResult success -> {
                 ObjectNode value = success.result();
                 McpResultType type = McpResultType
