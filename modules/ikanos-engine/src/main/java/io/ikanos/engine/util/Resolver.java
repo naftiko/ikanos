@@ -2401,8 +2401,8 @@ public class Resolver {
             // An object without properties returns what its mapping selects (#1104)
             if (spec.getProperties().isEmpty() && spec.getMapping() != null) {
                 JsonNode v = OutputSelection.extract(spec, clientRoot, parameters);
-                return coerce ? coerceToDeclaredType(spec, v, mapper)
-                        : v == null ? NullNode.instance : v;
+                return charged(budget, coerce ? coerceToDeclaredType(spec, v, mapper)
+                        : v == null ? NullNode.instance : v);
             }
 
             ObjectNode outObj = mapper.createObjectNode();

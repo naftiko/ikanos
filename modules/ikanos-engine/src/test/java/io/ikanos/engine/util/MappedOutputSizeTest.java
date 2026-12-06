@@ -17,6 +17,7 @@ import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 
 import org.junit.jupiter.api.Test;
+import io.ikanos.spec.OutputParameterSpec;
 import io.ikanos.spec.util.IkanosMappers;
 import tools.jackson.databind.node.ObjectNode;
 
@@ -75,5 +76,18 @@ class MappedOutputSizeTest {
             budget.charge(second);
             budget.charge(second);
         });
+    }
+
+    @Test
+    void anOutputObjectWithoutPropertiesShouldChargeWhatItsMappingSelects() {
+        // Selected whole by its mapping (#1104): placed like any other value, so charged too
+        ObjectNode root = IkanosMappers.json().createObjectNode();
+        root.set("ship", valueOf(1_000));
+        OutputParameterSpec output = new OutputParameterSpec(null, "object", null, "$.ship");
+        MappedOutputSize.Budget budget = MappedOutputSize.budget("test", 100);
+
+        assertThrows(MappedOutputSize.TooLargeException.class,
+            () -> Resolver.resolveOutputMappings(output, root, IkanosMappers.json(), null, true,
+                budget));
     }
 }
