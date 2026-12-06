@@ -625,6 +625,53 @@ class OperationStepExecutorBranchTest {
     }
 
     /**
+     * A run whose mappings all resolve to nothing (the steps that produce them were skipped by
+     * their guard) still answers the declared shape, with every declared parameter {@code null},
+     * so an advertised {@code outputSchema} holds; with no named output declared there is no
+     * shape to answer and the caller falls back to the last result.
+     */
+    @Test
+    void resolveStepMappingsShouldAnswerTheDeclaredShapeWithNullsWhenNoMappingResolves()
+            throws Exception {
+        OperationStepExecutor executor = executorFromYaml("""
+                ikanos: "%s"
+                capability:
+                  exposes:
+                    - type: "rest"
+                      address: "localhost"
+                      port: 0
+                      namespace: "test"
+                      resources:
+                        - path: "/x"
+                          operations:
+                            - method: "GET"
+                              name: "x"
+                  consumes: []
+                """.formatted(schemaVersion));
+
+        ObjectMapper mapper = IkanosMappers.lenientJson();
+        StepExecutionContext stepContext = new StepExecutionContext();
+        stepContext.storeStepOutput("ship", mapper.readTree("{\"found\": false}"));
+        List<StepOutputMappingSpec> mappings = List.of(
+                new StepOutputMappingSpec("name", "$.crew.name"),
+                new StepOutputMappingSpec("details", "$.crew.details"));
+        OutputParameterSpec details = new OutputParameterSpec("details", "object", null, null);
+        details.getProperties().add(new OutputParameterSpec("size", "number", null, null));
+        List<OutputParameterSpec> declared =
+                List.of(new OutputParameterSpec("name", "string", null, null), details);
+
+        String result = executor.resolveStepMappings(mappings, declared, stepContext);
+
+        assertEquals(mapper.readTree("{\"name\": null, \"details\": null}"),
+                mapper.readTree(result));
+        assertNull(executor.resolveStepMappings(mappings, stepContext),
+                "no output declared: no shape to answer");
+        assertNull(executor.resolveStepMappings(mappings,
+                List.of(new OutputParameterSpec(null, "object", null, null)), stepContext),
+                "no named output declared: no shape to answer");
+    }
+
+    /**
      * Regression test for #746: a step mapping must resolve array indexing through JSONPath,
      * as {@code outputParameters[].mapping} does, instead of silently resolving to null.
      */
