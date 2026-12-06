@@ -155,7 +155,7 @@ public final class ParallelTracks {
         for (Map.Entry<String, StepRun> track : finished.entrySet()) {
             String name = track.getKey();
             StepRun trackRun = track.getValue();
-            JsonNode output = outputOf(stepsOf(name, tracks.get(name)), trackRun);
+            JsonNode output = outputOf(stepsOf(name, tracks.get(name)), trackRun, outputs);
             if (output != null) {
                 trackOutputs.set(name, output);
             }
@@ -201,12 +201,26 @@ public final class ParallelTracks {
         return one;
     }
 
-    /** The output of a track: that of its last step that has one, or {@code null}. */
-    private static JsonNode outputOf(Map<String, OperationStepSpec> steps, StepRun run) {
+    /**
+     * The output of a track, an item of a {@code forEach} or a path of a step: that of its last
+     * step that has one, or {@code null}.
+     */
+    static JsonNode outputOf(Map<String, OperationStepSpec> steps, StepRun run) {
+        return outputOf(steps, run, Map.of());
+    }
+
+    /**
+     * The output of a run that started from {@code inherited}, the outputs of the steps before
+     * it: that of its last step that wrote one. An output it only inherited, from an earlier
+     * step of the same name that this run skipped, is not its own.
+     */
+    static JsonNode outputOf(Map<String, OperationStepSpec> steps, StepRun run,
+            Map<String, JsonNode> inherited) {
         List<String> names = new ArrayList<>(steps.keySet());
         for (int i = names.size() - 1; i >= 0; i--) {
             JsonNode output = run.stepContext().getStepOutput(names.get(i));
-            if (output != null && !output.isNull() && !output.isMissingNode()) {
+            if (output != null && !output.isNull() && !output.isMissingNode()
+                    && output != inherited.get(names.get(i))) {
                 return output;
             }
         }

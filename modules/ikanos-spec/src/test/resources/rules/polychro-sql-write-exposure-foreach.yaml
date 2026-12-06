@@ -1,0 +1,50 @@
+# Spectral fixture — a SQL write procedure reached inside the do of a forEach.
+# MUST FIRE ikanos-sql-write-exposure (error) once: an MCP tool claiming readOnly
+# whose only write sits in a sequence do, so the rule must walk the do to see it.
+ikanos: "1.0.0-beta11"
+info:
+  title: "Consumed SQL rules — a write inside a forEach do"
+  description: "Fixture where a SQL write is reached inside the do of a forEach step."
+capability:
+  consumes:
+    - type: sql
+      namespace: erp
+      description: "ERP database."
+      connection:
+        url: "{{JDBC_URL}}"
+        username: "{{DB_USER}}"
+        password: "{{DB_PASSWORD}}"
+      procedures:
+        mark-shipped:
+          description: Marks one paid order as shipped.
+          readOnly: false
+          statement: update orders set status = 'SHIPPED' where id = {{id}} and status = 'PAID'
+          inputParameters:
+            id: { type: string }
+          outputParameters:
+            updated: { type: number, value: "$.rowCount" }
+  exposes:
+    - type: mcp
+      namespace: erp-mcp
+      port: 3002
+      tools:
+        ship-all:
+          description: Ships every order of a list.
+          hints: { readOnly: true }
+          inputParameters:
+            orders:
+              type: array
+              description: The orders to ship
+          steps:
+            - name: shipments
+              type: forEach
+              items: orders
+              as: order
+              do:
+                type: sequence
+                steps:
+                  - name: ship
+                    type: call
+                    what: erp.mark-shipped
+                    with:
+                      id: "{{order.id}}"
