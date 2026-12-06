@@ -30,7 +30,26 @@ capability:
       schemas:
         record:
           type: object
+        labelled:
+          type: object
+          properties:
+            label:
+              type: string
+      mappingSets:
+        by-key:
+          label: $.labels.{{key}}
     tools:
+      set-outside-filter:
+        description: A placeholder outside a filter in a mapping set
+        call: lago.list-invoices
+        inputParameters:
+          key:
+            type: string
+            description: Key
+        outputParameters:
+        - schema: labelled
+          mappingSets:
+          - by-key
       schema-outside-filter:
         description: A placeholder outside a filter beside schema
         call: lago.list-invoices
