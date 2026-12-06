@@ -538,6 +538,29 @@ class McpAnonymousAccessIntegrationTest {
     // ─── Basic and API key ──────────────────────────────────────────────────────
 
     @Test
+    void restletServerShouldChallengeACallerWithoutCredentialOnAProtectedTool() throws Exception {
+        McpServerAdapter adapter = startCredentialShop("""
+                type: "basic"
+                username: "mcp-user"
+                password: "mcp-pass"
+                required: false
+                """, true);
+        try {
+            HttpResponse<String> open = callToolOnRestlet(adapter, "public-tool");
+            assertEquals(200, open.statusCode(), open.body());
+            assertFalse(open.body().contains("\"error\""), open.body());
+
+            HttpResponse<String> response = callToolOnRestlet(adapter, "private-tool");
+
+            assertEquals(401, response.statusCode(), response.body());
+            assertTrue(response.headers().firstValue("WWW-Authenticate").orElse("")
+                    .startsWith("Basic"), response.headers().map().toString());
+        } finally {
+            adapter.stop();
+        }
+    }
+
+    @Test
     void basicProtectedToolShouldGetTheBasicChallengeWithoutCredentials() throws Exception {
         McpServerAdapter adapter = startCredentialShop("""
                 type: "basic"
@@ -898,6 +921,12 @@ class McpAnonymousAccessIntegrationTest {
      * {@code public-tool} with {@code access: anonymous} and a {@code private-tool} without.
      */
     private McpServerAdapter startCredentialShop(String authentication) throws Exception {
+        return startCredentialShop(authentication, false);
+    }
+
+    /** The same, on the Restlet MCP server ({@link McpServerAdapter#SERVER_PROPERTY}) or not. */
+    private McpServerAdapter startCredentialShop(String authentication, boolean onRestlet)
+            throws Exception {
         int port = findFreePort();
         String yaml = """
                 ikanos: "%s"
@@ -927,7 +956,10 @@ class McpAnonymousAccessIntegrationTest {
                               value: "ok"
                   consumes: []
                 """.formatted(IKANOS, port, authentication.indent(8));
-        return startAdapter(yaml);
+        McpServerAdapter adapter = RestletMcpServerIntegrationTest.build(
+                YAML_MAPPER.readValue(yaml, IkanosSpec.class), onRestlet);
+        adapter.start();
+        return adapter;
     }
 
     private McpServerAdapter startAdapter(String yaml) throws Exception {
@@ -959,6 +991,31 @@ class McpAnonymousAccessIntegrationTest {
             String authorization) throws Exception {
         return send(adapter, "tools/call", tool,
                 "{\"name\":\"" + tool + "\",\"arguments\":{}}", authorization);
+    }
+
+    /**
+     * Calls a tool on the Restlet MCP server, which also needs {@code clientCapabilities} in
+     * {@code _meta} and an {@code Accept} listing both JSON and SSE.
+     */
+    private static HttpResponse<String> callToolOnRestlet(McpServerAdapter adapter, String tool)
+            throws Exception {
+        String body = "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/call\",\"params\":"
+                + "{\"name\":\"" + tool + "\",\"arguments\":{},\"_meta\":{"
+                + "\"io.modelcontextprotocol/protocolVersion\":\""
+                + ProtocolDispatcher.MCP_PROTOCOL_VERSION + "\","
+                + "\"io.modelcontextprotocol/clientCapabilities\":{}}}}";
+        HttpRequest request = HttpRequest.newBuilder(
+                URI.create("http://127.0.0.1:" + adapter.getMcpServerSpec().getPort() + "/"))
+                .POST(HttpRequest.BodyPublishers.ofString(body))
+                .header("Content-Type", "application/json")
+                .header("Accept", "application/json, text/event-stream")
+                .header("MCP-Protocol-Version", ProtocolDispatcher.MCP_PROTOCOL_VERSION)
+                .header("Mcp-Method", "tools/call")
+                .header("Mcp-Name", tool)
+                .build();
+        try (HttpClient client = HttpClient.newHttpClient()) {
+            return client.send(request, HttpResponse.BodyHandlers.ofString());
+        }
     }
 
     private static HttpResponse<String> sendWithHeader(McpServerAdapter adapter, String tool,
