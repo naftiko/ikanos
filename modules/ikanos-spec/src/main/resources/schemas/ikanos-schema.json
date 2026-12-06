@@ -1587,10 +1587,25 @@
         },
         "authentication": {
           "$ref": "#/$defs/Authentication",
+          "not": {
+            "properties": {
+              "required": {
+                "const": false
+              }
+            },
+            "required": [
+              "required"
+            ]
+          },
           "description": "Authentication required on incoming requests to this REST adapter. Protects all resources and operations under this adapter. Supports `basic`, `apikey`, `bearer`, `digest`, and `oauth2` (JWT/introspection). With `oauth2`, `authorization` says what the caller's validated token must carry to make a call, per adapter, resource or operation."
         },
         "authorization": {
           "$ref": "#/$defs/Authorization",
+          "not": {
+            "required": [
+              "access"
+            ]
+          },
           "description": "What the caller's validated token must carry to make any call to this adapter: scopes, or claims such as roles and groups. A resource or operation that declares its own `authorization` replaces it. Needs `authentication: oauth2`, which validates the token."
         },
         "maxBinarySize": {
@@ -1704,11 +1719,11 @@
         },
         "authentication": {
           "$ref": "#/$defs/Authentication",
-          "description": "Authentication required on incoming MCP requests. Applied at the transport level; all tools, resources, and prompts under this adapter are protected. Use `oauth2` for standards-compliant MCP authorization servers; with it, `authorization` says what the caller's validated token must carry to make a call, per adapter or tool."
+          "description": "Authentication required on incoming MCP requests. Applied at the transport level; all tools, resources, and prompts under this adapter are protected, unless `required: false` lets a request without a credential through to discovery and to the tools, resources and prompts whose `authorization.access` is `anonymous`. Use `oauth2` for standards-compliant MCP authorization servers; with it, `authorization` says what the caller's validated token must carry to make a call, per adapter, tool, resource or prompt."
         },
         "authorization": {
           "$ref": "#/$defs/Authorization",
-          "description": "What the caller's validated token must carry to make any MCP request to this adapter: scopes, or claims such as roles and groups. A tool that declares its own `authorization` replaces it for its `tools/call`. Needs `authentication: oauth2`, which validates the token. Not allowed with `transport: stdio`."
+          "description": "Who may make MCP requests to this adapter. `access` is the default of every tool, resource and prompt that does not set its own; `anonymous` needs `authentication.required: false`. Scopes, or claims such as roles and groups, are what the caller's validated token must carry, and need `authentication: oauth2`. A tool, resource or prompt that declares its own `authorization` replaces it for its `tools/call`, `resources/read` or `prompts/get`. With `authentication.required: false`, discovery (`initialize`, the list methods, `ping`) needs no credential; a caller that sends one still has to meet these scopes and claims. Not allowed with `transport: stdio`."
         },
         "trust": {
           "$ref": "#/$defs/McpTrust",
@@ -1886,28 +1901,49 @@
       "additionalProperties": false
     },
     "AuthorizationNeedsOAuth2": {
-      "$comment": "An adapter-level `authorization` reads the claims of a validated OAuth 2.1 token, so the adapter must use `authentication: oauth2`. The engine and the ruleset (`ikanos-authorization-oauth2`) check the same for nested `authorization`.",
-      "if": {
-        "required": [
-          "authorization"
-        ]
-      },
-      "then": {
-        "properties": {
-          "authentication": {
-            "properties": {
-              "type": {
-                "const": "oauth2"
+      "$comment": "An adapter-level `authorization` with scopes or claims reads the claims of a validated OAuth 2.1 token, so the adapter must use `authentication: oauth2`; `access` alone reads none. The engine and the ruleset (`ikanos-authorization-oauth2`) check the same for nested `authorization`. Written with `dependentSchemas` rather than an `if` on the `authorization` properties, which Polychro's validator does not evaluate correctly inside an adapter's `allOf`.",
+      "dependentSchemas": {
+        "authorization": {
+          "anyOf": [
+            {
+              "properties": {
+                "authorization": {
+                  "not": {
+                    "anyOf": [
+                      {
+                        "required": [
+                          "scopes"
+                        ]
+                      },
+                      {
+                        "required": [
+                          "claims"
+                        ]
+                      }
+                    ]
+                  }
+                }
               }
             },
-            "required": [
-              "type"
-            ]
-          }
-        },
-        "required": [
-          "authentication"
-        ]
+            {
+              "properties": {
+                "authentication": {
+                  "properties": {
+                    "type": {
+                      "const": "oauth2"
+                    }
+                  },
+                  "required": [
+                    "type"
+                  ]
+                }
+              },
+              "required": [
+                "authentication"
+              ]
+            }
+          ]
+        }
       }
     },
     "FilesAllowedOrigins": {
@@ -2240,7 +2276,7 @@
         },
         "authorization": {
           "$ref": "#/$defs/Authorization",
-          "description": "What the caller's validated token must carry to call this tool (`tools/call`): scopes, or claims such as roles and groups. Replaces the adapter's `authorization`. The tool stays listed in `tools/list` for every caller; a call whose token does not meet it gets `403` with `insufficient_scope` and the required scopes, together with the scopes the token already holds that the adapter or another tool requires, so the client can ask its authorization server for a token that carries them without losing the others. Needs `authentication: oauth2` on the adapter."
+          "description": "Who may call this tool (`tools/call`): `access: anonymous` for a caller without a credential (with `authentication.required: false` on the adapter), or what the caller's validated token must carry: scopes, or claims such as roles and groups. Replaces the adapter's `authorization`. The tool stays listed in `tools/list` for every caller; a call whose token does not meet it gets `403` with `insufficient_scope` and the required scopes, together with the scopes the token already holds that the adapter or another tool requires, so the client can ask its authorization server for a token that carries them without losing the others. Scopes and claims need `authentication: oauth2` on the adapter."
         },
         "outputParameters": true
       },
@@ -2863,6 +2899,10 @@
           "type": "boolean",
           "default": false,
           "description": "For a resource with a single `call` to an HTTP operation: take `ttlMs` on `resources/read` from the upstream's caching headers. `Cache-Control: max-age` wins over `Expires`; `no-store` or `no-cache`, an invalid `max-age` and a non-2xx answer give 0; `Cache-Control: private` also makes `cacheScope` private. When the upstream gives no freshness, the resource's `ttlMs` (or the adapter's) applies. No effect on static resources, resources with `steps`, or MCP upstreams, which carry no caching headers."
+        },
+        "authorization": {
+          "$ref": "#/$defs/Authorization",
+          "description": "Who may read this resource (`resources/read`): `access: anonymous` for a caller without a credential (with `authentication.required: false` on the adapter), or what the caller's validated token must carry: scopes, or claims such as roles and groups. Replaces the adapter's `authorization`. The resource stays listed in `resources/list` for every caller. Scopes and claims need `authentication: oauth2` on the adapter."
         }
       },
       "required": [
@@ -3043,6 +3083,10 @@
           "format": "uri",
           "pattern": "^file:///",
           "description": "File-based prompt: file:/// URI pointing to a file containing the prompt template with {{arg}} placeholders. Content becomes a single 'user' message. A relative URI (file:///./prompts/summary.md) is resolved against the working directory of the Ikanos process, as for 'binds', skills and static resources."
+        },
+        "authorization": {
+          "$ref": "#/$defs/Authorization",
+          "description": "Who may get this prompt (`prompts/get`): `access: anonymous` for a caller without a credential (with `authentication.required: false` on the adapter), or what the caller's validated token must carry: scopes, or claims such as roles and groups. Replaces the adapter's `authorization`. The prompt stays listed in `prompts/list` for every caller. Scopes and claims need `authentication: oauth2` on the adapter."
         }
       },
       "required": [
@@ -3249,6 +3293,11 @@
         },
         "authorization": {
           "$ref": "#/$defs/Authorization",
+          "not": {
+            "required": [
+              "access"
+            ]
+          },
           "description": "What the caller's validated token must carry to make any call to this resource, forwarded calls included: scopes, or claims such as roles and groups. Replaces the adapter's `authorization`; an operation that declares its own replaces it in turn. Needs `authentication: oauth2` on the adapter."
         }
       },
@@ -3425,6 +3474,11 @@
         },
         "authorization": {
           "$ref": "#/$defs/Authorization",
+          "not": {
+            "required": [
+              "access"
+            ]
+          },
           "description": "What the caller's validated token must carry to call this operation: scopes, or claims such as roles and groups. Replaces the `authorization` of its resource and adapter. Its scopes are exported to OpenAPI as the operation's `security` requirement. Needs `authentication: oauth2` on the adapter."
         },
         "download": {
@@ -4918,7 +4972,12 @@
       ]
     },
     "ConsumedAuthentication": {
-      "description": "Credential sent on every request to a consumed API (on `ConsumesHttp`, `ConsumesMcp`, `ConsumesGrpc`, `ConsumesGraphql` and `ConsumesSmithy`): `basic`, `apikey`, `bearer`, `digest` or `awsSigV4` (AWS Signature Version 4, which only applies to outgoing requests), the types the engine can send. `ConsumesHttp` and `ConsumesMcp` also accept `oauth2` (see `ConsumedHttpAuthentication`).",
+      "description": "Credential sent on every request to a consumed API (on `ConsumesHttp`, `ConsumesMcp`, `ConsumesGrpc`, `ConsumesGraphql` and `ConsumesSmithy`): `basic`, `apikey`, `bearer`, `digest` or `awsSigV4` (AWS Signature Version 4, which only applies to outgoing requests), the types the engine can send. `ConsumesHttp` and `ConsumesMcp` also accept `oauth2` (see `ConsumedHttpAuthentication`). `required` is for exposed adapters only.",
+      "not": {
+        "required": [
+          "required"
+        ]
+      },
       "oneOf": [
         {
           "$ref": "#/$defs/AuthBasic"
@@ -5136,6 +5195,11 @@
           "type": "string",
           "const": "basic"
         },
+        "required": {
+          "type": "boolean",
+          "default": true,
+          "description": "Whether every request must carry a valid credential. `false` lets a request without one reach the adapter: discovery (`initialize`, the list methods, `ping`) and the tools, resources and prompts whose `authorization.access` is `anonymous` succeed without it, and any other call gets the `401` challenge it gets today, so the client signs in at that point. A request that carries a credential still has it checked, and an invalid one is refused. Only an MCP adapter accepts `false`: `ikanos validate` and the engine refuse it elsewhere, and the stdio transport, which runs no authentication, ignores it. Every request without a credential has the same guest owner: the tasks, hosted download links and hosted upload slots that `anonymous` tools create are shared by all such requests, their IDs acting as bearer capabilities, and the engine warns about it at load."
+        },
         "username": {
           "type": "string",
           "description": "Username. Supports `{{VAR}}` expressions resolved from `binds` (e.g. `{{API_USER}}`)."
@@ -5157,6 +5221,11 @@
         "type": {
           "type": "string",
           "const": "apikey"
+        },
+        "required": {
+          "type": "boolean",
+          "default": true,
+          "description": "Whether every request must carry a valid credential. `false` lets a request without one reach the adapter: discovery (`initialize`, the list methods, `ping`) and the tools, resources and prompts whose `authorization.access` is `anonymous` succeed without it, and any other call gets the `401` challenge it gets today, so the client signs in at that point. A request that carries a credential still has it checked, and an invalid one is refused. Only an MCP adapter accepts `false`: `ikanos validate` and the engine refuse it elsewhere, and the stdio transport, which runs no authentication, ignores it. Every request without a credential has the same guest owner: the tasks, hosted download links and hosted upload slots that `anonymous` tools create are shared by all such requests, their IDs acting as bearer capabilities, and the engine warns about it at load."
         },
         "key": {
           "type": "string",
@@ -5192,6 +5261,11 @@
           "type": "string",
           "const": "bearer"
         },
+        "required": {
+          "type": "boolean",
+          "default": true,
+          "description": "Whether every request must carry a valid credential. `false` lets a request without one reach the adapter: discovery (`initialize`, the list methods, `ping`) and the tools, resources and prompts whose `authorization.access` is `anonymous` succeed without it, and any other call gets the `401` challenge it gets today, so the client signs in at that point. A request that carries a credential still has it checked, and an invalid one is refused. Only an MCP adapter accepts `false`: `ikanos validate` and the engine refuse it elsewhere, and the stdio transport, which runs no authentication, ignores it. Every request without a credential has the same guest owner: the tasks, hosted download links and hosted upload slots that `anonymous` tools create are shared by all such requests, their IDs acting as bearer capabilities, and the engine warns about it at load."
+        },
         "token": {
           "type": "string",
           "description": "Bearer token value. Supports `{{VAR}}` expressions resolved from `binds` (e.g. `{{GITHUB_TOKEN}}`). Never hardcode secrets."
@@ -5209,6 +5283,11 @@
         "type": {
           "type": "string",
           "const": "digest"
+        },
+        "required": {
+          "type": "boolean",
+          "default": true,
+          "description": "Whether every request must carry a valid credential. `false` lets a request without one reach the adapter: discovery (`initialize`, the list methods, `ping`) and the tools, resources and prompts whose `authorization.access` is `anonymous` succeed without it, and any other call gets the `401` challenge it gets today, so the client signs in at that point. A request that carries a credential still has it checked, and an invalid one is refused. Only an MCP adapter accepts `false`: `ikanos validate` and the engine refuse it elsewhere, and the stdio transport, which runs no authentication, ignores it. Every request without a credential has the same guest owner: the tasks, hosted download links and hosted upload slots that `anonymous` tools create are shared by all such requests, their IDs acting as bearer capabilities, and the engine warns about it at load."
         },
         "username": {
           "type": "string",
@@ -5231,6 +5310,11 @@
         "type": {
           "type": "string",
           "const": "oauth2"
+        },
+        "required": {
+          "type": "boolean",
+          "default": true,
+          "description": "Whether every request must carry a valid credential. `false` lets a request without one reach the adapter: discovery (`initialize`, the list methods, `ping`) and the tools, resources and prompts whose `authorization.access` is `anonymous` succeed without it, and any other call gets the `401` challenge it gets today, so the client signs in at that point. A request that carries a credential still has it checked, and an invalid one is refused. Only an MCP adapter accepts `false`: `ikanos validate` and the engine refuse it elsewhere, and the stdio transport, which runs no authentication, ignores it. Every request without a credential has the same guest owner: the tasks, hosted download links and hosted upload slots that `anonymous` tools create are shared by all such requests, their IDs acting as bearer capabilities, and the engine warns about it at load."
         },
         "authorizationServerUri": {
           "type": "string",
@@ -5277,8 +5361,16 @@
     },
     "Authorization": {
       "type": "object",
-      "description": "What the caller's validated token must carry to make a call to this adapter, resource, operation or tool: authentication (`oauth2`) checks who the caller is, and `authorization` checks what the token must carry (scopes, roles, groups) to make this call. It is not the OAuth or MCP authorization flow, which `authentication: oauth2` sets up. Checked after authentication and before any upstream call: a token that does not meet it gets `403` with `WWW-Authenticate: Bearer error=\"insufficient_scope\"` (RFC 6750 §3.1). Only allowed when the adapter uses `authentication: oauth2` over HTTP. The nearest level wins: a tool's `authorization` replaces its MCP adapter's, an operation's replaces its resource's, and a resource's replaces its REST adapter's. On an MCP adapter, `authorization` applies to every request, except a `tools/call` for a tool that declares its own.",
+      "description": "Who may make a call to this adapter, resource, operation, tool or prompt. On an MCP adapter, `access` says whether a caller without a credential may make it. Otherwise it is what the caller's validated token must carry: authentication (`oauth2`) checks who the caller is, and `authorization` checks what the token must carry (scopes, roles, groups) to make this call. It is not the OAuth or MCP authorization flow, which `authentication: oauth2` sets up. Checked after authentication and before any upstream call: a token that does not meet it gets `403` with `WWW-Authenticate: Bearer error=\"insufficient_scope\"` (RFC 6750 §3.1). Only allowed over HTTP; scopes and claims need `authentication: oauth2`, while `access` alone works with any authentication type. The nearest level wins: a tool's `authorization` replaces its MCP adapter's, an operation's replaces its resource's, and a resource's replaces its REST adapter's. On an MCP adapter, `authorization` applies to every request, except a `tools/call`, `resources/read` or `prompts/get` for a tool, resource or prompt that declares its own.",
       "properties": {
+        "access": {
+          "type": "string",
+          "enum": [
+            "anonymous",
+            "authenticated"
+          ],
+          "description": "MCP adapters only. `anonymous`: a caller without a credential may call this tool, read this resource or get this prompt, when the adapter declares `authentication.required: false`; a caller with one still has it checked, and the flow reads its claims (`{{auth.claims...}}`) when it is a validated token, nothing otherwise. `authenticated`: the call needs a valid credential, and a caller without one gets the `401` challenge. On a tool, resource or prompt, the nearest level wins: its own `access`, else `authenticated` when it lists `scopes` or `claims`, else the adapter's `access`, else `authenticated`. Not allowed together with `scopes` or `claims` when `anonymous`."
+        },
         "scopes": {
           "type": "array",
           "items": {
@@ -5307,6 +5399,32 @@
         }
       },
       "minProperties": 1,
+      "if": {
+        "properties": {
+          "access": {
+            "const": "anonymous"
+          }
+        },
+        "required": [
+          "access"
+        ]
+      },
+      "then": {
+        "not": {
+          "anyOf": [
+            {
+              "required": [
+                "scopes"
+              ]
+            },
+            {
+              "required": [
+                "claims"
+              ]
+            }
+          ]
+        }
+      },
       "additionalProperties": false
     },
     "ExposesControl": {
@@ -5330,6 +5448,16 @@
         },
         "authentication": {
           "$ref": "#/$defs/Authentication",
+          "not": {
+            "properties": {
+              "required": {
+                "const": false
+              }
+            },
+            "required": [
+              "required"
+            ]
+          },
           "description": "Optional authentication for the control port. Reuses the same Authentication model as business adapters."
         },
         "management": {

@@ -20,6 +20,7 @@ import java.util.Map;
 import com.fasterxml.jackson.annotation.JsonIgnore;
 import com.fasterxml.jackson.annotation.JsonInclude;
 import tools.jackson.databind.annotation.JsonDeserialize;
+import io.ikanos.spec.exposes.AuthorizationSpec;
 
 /**
  * MCP Prompt Specification Element.
@@ -53,6 +54,9 @@ public class McpServerPromptSpec {
     @JsonInclude(JsonInclude.Include.NON_NULL)
     private volatile String location;
 
+    @JsonInclude(JsonInclude.Include.NON_NULL)
+    private volatile AuthorizationSpec authorization;
+
     public McpServerPromptSpec() {
         this.template = new java.util.concurrent.CopyOnWriteArrayList<>();
     }
@@ -80,6 +84,15 @@ public class McpServerPromptSpec {
 
     public String getLocation() { return location; }
     public void setLocation(String location) { this.location = location; }
+
+    /**
+     * @return who may get this prompt ({@code authorization}): its {@code access}, scopes or
+     *         claims, or {@code null} when this level declares none
+     */
+    public AuthorizationSpec getAuthorization() { return authorization; }
+    public void setAuthorization(AuthorizationSpec authorization) {
+        this.authorization = authorization;
+    }
 
     @JsonIgnore
     public boolean isFileBased() { return location != null; }

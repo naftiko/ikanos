@@ -490,7 +490,10 @@ final class RestletMcpServer {
      * Refuses a request whose token falls short of what it calls requires, before the call, as
      * the default server does: the OAuth2 restlet in front turns the denial into a 403 with the
      * {@code insufficient_scope} challenge (#999), whatever this server answers. A notification
-     * answers to the adapter's requirement, as on the default server, and gets no response.
+     * answers to the adapter's requirement, as on the default server, and gets no response. A
+     * request without a credential, let through by {@code authentication.required: false}, may
+     * only make the requests {@link ProtocolDispatcher#allowsAnonymous} accepts: any other gets
+     * the 401 challenge of the adapter's authentication, as on the default server (#1291).
      */
     static McpInterceptor authorization(ProtocolDispatcher dispatcher) {
         return (message, context, chain) -> {
@@ -501,7 +504,17 @@ final class RestletMcpServer {
                     : message instanceof JsonRpc.JSONRPCNotification notification
                             ? envelope(null, notification.method(), notification.params())
                             : null;
-            if (body != null && http != null && response != null) {
+            if (body != null && http != null && response != null
+                    && AccessControl.isAnonymous(http)) {
+                if (!dispatcher.allowsAnonymous(body, http)) {
+                    AccessControl.requireCredential(response);
+                    return message instanceof JsonRpc.JSONRPCRequest request
+                            ? Mono.just(JsonRpc.JSONRPCResponse.error(request.id(),
+                                    new JsonRpc.JSONRPCResponse.JSONRPCError(INVALID_REQUEST,
+                                            "Unauthorized")))
+                            : Mono.empty();
+                }
+            } else if (body != null && http != null && response != null) {
                 for (AuthorizationSpec requirement : dispatcher.requirementsFor(body, http)) {
                     if (!AccessControl.enforce(requirement, dispatcher.requiredScopes(), http,
                             response)) {

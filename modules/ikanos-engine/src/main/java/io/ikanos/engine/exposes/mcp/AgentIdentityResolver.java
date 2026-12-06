@@ -27,6 +27,7 @@ import java.util.regex.Pattern;
 import org.restlet.Context;
 import org.restlet.Request;
 import com.nimbusds.jwt.JWTClaimsSet;
+import io.ikanos.engine.exposes.AccessControl;
 import io.ikanos.engine.exposes.IdentityValues;
 import io.ikanos.engine.exposes.OAuth2AuthenticationRestlet;
 import io.ikanos.engine.util.CidrRange;
@@ -69,6 +70,9 @@ public class AgentIdentityResolver {
      * mapper cannot change once built (#919).
      */
     private static final ObjectMapper MAPPER = IkanosMappers.json();
+
+    /** The kind of owner of a request let through without a credential (#1291). */
+    static final String GUEST = "guest";
 
     private final String mode;
     private final String identityHeader;
@@ -135,8 +139,11 @@ public class AgentIdentityResolver {
      * request authenticated by OAuth2 is owned by its token's issuer and {@code sub}, or its issuer
      * and {@code client_id} for a token without one, whatever the mode. A token that names
      * neither is owned by the token itself, so only its holder reads the state back. Without a
-     * token it is the identity a trusted gateway forwarded, or nobody in particular, as under
-     * bearer and apikey authentication, whose one shared credential names no caller.
+     * token it is a guest when the request was let through without a credential
+     * ({@code authentication.required: false}, #1291), whatever identity it forwards; otherwise
+     * the identity a trusted gateway forwarded, or nobody in particular, as under bearer and
+     * apikey authentication, whose one shared credential names no caller. A guest never owns the
+     * state of a caller that sent the credential.
      *
      * <p>The owner is a JSON array of the adapter's namespace, the kind of principal and its
      * parts, so no two kinds, issuers or adapters can name the same owner: a {@code sub} of one
@@ -168,6 +175,12 @@ public class AgentIdentityResolver {
                     .get(OAuth2AuthenticationRestlet.VALIDATED_TOKEN_ATTRIBUTE);
             return owner(namespace, "token",
                     sha256(token instanceof String raw ? raw : claimsSet.toString()));
+        }
+        if (request != null && AccessControl.isAnonymous(request)) {
+            // Let through without a credential (#1291): apart from the callers that sent one,
+            // who also name nobody under bearer and apikey, and vouched for by nothing, so a
+            // forwarded identity it sends is ignored.
+            return owner(namespace, GUEST);
         }
         return identity.filter(id -> AgentIdentity.SOURCE_FORWARDED.equals(id.source()))
                 .map(id -> owner(namespace, "forwarded", id.id()))

@@ -122,6 +122,11 @@ public class OAuth2AuthenticationRestlet extends Restlet {
     public void handle(Request request, Response response) {
         String token = extractBearerToken(request);
         if (token == null) {
+            if (!spec.requiresCredential()
+                    && !OptionalCredentialRestlet.hasAuthorizationHeader(request)) {
+                handleAnonymous(request, response);
+                return;
+            }
             unauthorized(response, null, null);
             return;
         }
@@ -169,6 +174,21 @@ public class OAuth2AuthenticationRestlet extends Restlet {
         if (response.getAttributes().get(AccessControl.DENIAL_ATTRIBUTE)
                 instanceof AccessControl.Denial denial) {
             forbidden(response, denial);
+        }
+    }
+
+    /**
+     * Lets a request without a token through, when {@code authentication.required} is
+     * {@code false} (#1291), and answers with the {@code 401} challenge a request without a token
+     * gets otherwise when the call it reached needs one ({@link AccessControl#requireCredential}).
+     * A request that sends an {@code Authorization} header of another scheme is not anonymous: it
+     * is refused as before.
+     */
+    void handleAnonymous(Request request, Response response) {
+        AccessControl.markAnonymous(request);
+        next.handle(request, response);
+        if (AccessControl.isChallengeRequired(response)) {
+            unauthorized(response, null, null);
         }
     }
 

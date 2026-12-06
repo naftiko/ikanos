@@ -105,10 +105,21 @@ public class McpServerResource extends ServerResource {
             // The challenge keeps the granted scopes the adapter still requires elsewhere. A
             // call of the call meta-tool is checked against each tool it runs, so the first tool
             // the token falls short of gets the challenge a direct call of it would get.
-            for (AuthorizationSpec requirement : dispatcher.requirementsFor(root, getRequest())) {
-                if (!AccessControl.enforce(requirement, dispatcher.requiredScopes(),
-                        getRequest(), getResponse())) {
-                    return new StringRepresentation("Forbidden", MediaType.TEXT_PLAIN);
+            // A request without a credential, let through by authentication.required: false,
+            // may only make discovery requests and anonymous calls; any other gets the 401
+            // challenge of the adapter's authentication, so the client signs in (#1291).
+            if (AccessControl.isAnonymous(getRequest())) {
+                if (!dispatcher.allowsAnonymous(root, getRequest())) {
+                    AccessControl.requireCredential(getResponse());
+                    return new StringRepresentation("Unauthorized", MediaType.TEXT_PLAIN);
+                }
+            } else {
+                for (AuthorizationSpec requirement
+                        : dispatcher.requirementsFor(root, getRequest())) {
+                    if (!AccessControl.enforce(requirement, dispatcher.requiredScopes(),
+                            getRequest(), getResponse())) {
+                        return new StringRepresentation("Forbidden", MediaType.TEXT_PLAIN);
+                    }
                 }
             }
 

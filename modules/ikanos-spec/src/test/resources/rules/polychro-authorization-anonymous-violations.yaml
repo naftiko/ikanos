@@ -1,0 +1,72 @@
+---
+# Spectral fixture — ikanos-authorization-anonymous and ikanos-oauth2-scopes-not-enforced MUST FIRE.
+#
+# - tool 'search-products' is anonymous on an adapter whose authentication is required (issue #1291)
+# - prompt 'assistant' sets 'access' on an adapter without authentication
+# - adapter 'guest-mcp' lists oauth2 scopes that no authorization requires: its only one
+#   is an 'access' (ikanos-oauth2-scopes-not-enforced)
+ikanos: "1.0.0-beta11"
+
+info:
+  title: "Anonymous access — violations"
+  description: "Negative fixture: anonymous access that can never be granted."
+
+capability:
+  exposes:
+    - type: "mcp"
+      port: 8080
+      path: "/mcp"
+      namespace: "shop-mcp"
+      description: "Requires a token on every request."
+      authentication:
+        type: "oauth2"
+        authorizationServerUri: "https://idp.example.org/realms/shop"
+        resource: "https://shop.example.org/mcp"
+        scopes: ["orders.read"]
+      authorization:
+        scopes: ["orders.read"]
+      tools:
+        search-products:
+          description: "Searches the catalog."
+          authorization:
+            access: "anonymous"
+          outputParameters:
+            - type: "string"
+              value: "found"
+    - type: "mcp"
+      port: 8081
+      namespace: "open-mcp"
+      description: "No authentication at all."
+      tools:
+        hello:
+          description: "Says hello."
+          outputParameters:
+            - type: "string"
+              value: "hello"
+      prompts:
+        assistant:
+          title: "Assistant"
+          description: "Helps."
+          authorization:
+            access: "authenticated"
+          template:
+            - role: "user"
+              content: "Help"
+    - type: "mcp"
+      port: 8082
+      namespace: "guest-mcp"
+      description: "Lists scopes but only opens tools to guests."
+      authentication:
+        type: "oauth2"
+        authorizationServerUri: "https://idp.example.org/realms/guest"
+        resource: "https://guest.example.org/mcp"
+        scopes: ["catalog.read"]
+        required: false
+      tools:
+        browse:
+          description: "Browses the catalog."
+          authorization:
+            access: "anonymous"
+          outputParameters:
+            - type: "string"
+              value: "browsed"
