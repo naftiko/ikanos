@@ -90,6 +90,9 @@ public class McpServerAdapter extends ServerAdapter {
      */
     static final java.time.Duration DRAIN_TIMEOUT = java.time.Duration.ofSeconds(30);
 
+    /** Longest wait, on stop, for the open subscriptions/listen streams to answer their request. */
+    static final java.time.Duration SUBSCRIPTIONS_CLOSE_TIMEOUT = java.time.Duration.ofSeconds(2);
+
     /** Restlet's MCP adapter, which owns the protocol over HTTP and over stdio. */
     private final AtomicReference<org.restlet.ext.mcp.McpServerAdapter> restletServer =
             new AtomicReference<>();
@@ -131,6 +134,9 @@ public class McpServerAdapter extends ServerAdapter {
 
     /** Out-of-band uploads through presigned URLs, or {@code null} when no tool takes them. */
     private final McpFileUploads fileUploads;
+
+    /** The task notifications of {@code subscriptions/listen}, or {@code null} without tasks. */
+    private volatile McpTaskNotifications taskNotifications;
 
     /** The warning logged when this adapter started, or {@code null}; for the tests. */
     private final AtomicReference<String> startupWarning = new AtomicReference<>();
@@ -311,7 +317,8 @@ public class McpServerAdapter extends ServerAdapter {
             }
         };
         // The hosted links and upload targets of the files extension sit under the MCP address
-        Restlet endpoint = limitRequestsInProgress(McpFilesResource.routeAhead(context, checked));
+        Restlet endpoint = limitRequestsInProgress(McpFilesResource.routeAhead(context,
+                RestletMcpServer.unbufferedStreams(context, checked)));
 
         // Server card (SEP-2127): public by default, so it is routed ahead of the trusted peer
         // check and the authentication chain. With card.authenticated, only its CORS preflight
@@ -686,6 +693,16 @@ public class McpServerAdapter extends ServerAdapter {
                         : null;
     }
 
+    /** Sets the task notifications Restlet's MCP adapter serves, as it is built. */
+    void setTaskNotifications(McpTaskNotifications notifications) {
+        this.taskNotifications = notifications;
+    }
+
+    /** The task notifications, or {@code null} when the adapter serves no tasks; for the tests. */
+    McpTaskNotifications getTaskNotifications() {
+        return taskNotifications;
+    }
+
     /** Whether tasks can be served: a durable mode and at least one task tool. */
     public boolean servesTasks() {
         return taskService != null
@@ -1006,6 +1023,11 @@ public class McpServerAdapter extends ServerAdapter {
                         + "running after " + DRAIN_TIMEOUT.toSeconds() + " s; the next start "
                         + "resumes them (namespace: " + getMcpServerSpec().getNamespace() + ")");
             }
+        }
+        // Then, while the transport is still open: each subscriptions/listen stream answers its
+        // request, the graceful end a client tells apart from a dropped stream.
+        if (taskNotifications != null) {
+            taskNotifications.endAll(SUBSCRIPTIONS_CLOSE_TIMEOUT);
         }
         if (fileUploads != null) {
             fileUploads.stop();

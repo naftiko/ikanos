@@ -78,6 +78,7 @@ import javax.crypto.spec.SecretKeySpec;
 import org.restlet.Context;
 import org.restlet.Request;
 import org.restlet.Response;
+import org.restlet.Restlet;
 import org.restlet.ext.mcp.McpBlocking;
 import org.restlet.ext.mcp.McpCacheHint;
 import org.restlet.ext.mcp.McpProtocol;
@@ -279,6 +280,16 @@ final class RestletMcpServer {
             server.getInterceptors().add(tasksNeedTheExtension());
             server.setTaskStore(taskStore(dispatcher, mapper));
             server.getExtensions().put(McpTask.EXTENSION_ID, Map.of());
+            // Task status notifications on subscriptions/listen streams (#1152): Ikanos agrees
+            // to the tasks, and publishes their changes through Restlet's change broadcaster
+            McpTaskNotifications notifications = new McpTaskNotifications(
+                    adapter.getTaskService(), server.getChanges(), dispatcher,
+                    !adapter.getMcpServerSpec().isStdio(),
+                    adapter.getMcpServerSpec().getNamespace(), java.time.Clock.systemUTC());
+            server.getSubscriptions().add(notifications.subscription());
+            server.getInterceptors().add(notifications.interceptor());
+            server.setMaxListenStreams(McpTaskNotifications.MAX_LISTEN_STREAMS);
+            adapter.setTaskNotifications(notifications);
         }
         // MCP Apps (SEP-1865): advertised when a tool links a ui:// view
         if (McpAppsMetadata.anyToolDeclaresUi(adapter.getMcpServerSpec().getTools().values())) {
@@ -339,6 +350,23 @@ final class RestletMcpServer {
                 .handle(body);
         return result instanceof HandlerSuccessResult success
                 ? success.result().path("instructions").asString(null) : null;
+    }
+
+    /**
+     * Asks a proxy, such as nginx, not to buffer a {@code subscriptions/listen} stream, as the
+     * Streamable HTTP transport asks of every SSE stream: its notifications would otherwise
+     * arrive late. Restlet's adapter does not set the header itself.
+     */
+    static Restlet unbufferedStreams(Context context, Restlet next) {
+        return new org.restlet.routing.Filter(context, next) {
+            @Override
+            protected void afterHandle(Request request, Response response) {
+                if (response.getEntity() != null && org.restlet.data.MediaType.TEXT_EVENT_STREAM
+                        .equals(response.getEntity().getMediaType(), true)) {
+                    response.getHeaders().set("X-Accel-Buffering", "no");
+                }
+            }
+        };
     }
 
     /**

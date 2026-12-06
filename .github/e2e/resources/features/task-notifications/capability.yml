@@ -1,0 +1,54 @@
+ikanos: "1.0.0-beta11"
+
+# Task status notifications (#1152): a task-mode tool in a capability with
+# `memory` durability. The task waits on its elicit step until tasks/update
+# answers it, so a subscription opened right after the call hears the task
+# complete. No upstream call: the flow only asks and returns the answer.
+capability:
+  aggregates:
+  - namespace: departure
+    title: "Departure"
+    flows:
+      clear-for-departure:
+        description: "Ask the duty officer to clear a voyage for departure"
+        semantics:
+          interaction:
+            mode: task
+        inputParameters:
+          voyageId:
+            type: string
+            description: "Voyage to clear"
+        steps:
+          confirm:
+            type: elicit
+            message: "Clear the voyage for departure?"
+            fields:
+              confirmed:
+                type: boolean
+                description: "Whether the duty officer clears it"
+        mappings:
+        - target: confirmed
+          value: $.confirm.confirmed
+        outputParameters:
+          confirmed:
+            type: boolean
+  exposes:
+  - type: mcp
+    address: "0.0.0.0"
+    port: 3001
+    namespace: shipyard-ops
+    # NOTE: http:// is intentional for CI (plain-HTTP Keycloak), as in exposed-oauth2.
+    authentication:
+      type: oauth2
+      authorizationServerUri: "http://localhost:8180/realms/e2e-test"
+      resource: "http://ikanos-e2e"
+    description: "Shipyard operations that run as tasks"
+    tools:
+      clear-for-departure:
+        description: "Ask the duty officer whether a voyage may leave, and return the answer once given"
+        ref: departure.clear-for-departure
+  - type: control
+    address: localhost
+    port: 3009
+    durability:
+      mode: memory
