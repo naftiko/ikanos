@@ -46,6 +46,7 @@ import io.ikanos.engine.execution.Executions;
 import io.ikanos.engine.execution.InputDeclinedException;
 import io.ikanos.engine.execution.InputRequiredException;
 import io.ikanos.engine.execution.InteractionPendingException;
+import io.ikanos.engine.execution.NodeRunner;
 import io.ikanos.engine.execution.StepNode;
 import io.ikanos.engine.execution.StepRun;
 import io.ikanos.engine.observability.TelemetryBootstrap;
@@ -67,6 +68,7 @@ import io.ikanos.spec.util.StepOutputMappingSpec;
 import io.opentelemetry.api.trace.Span;
 import io.opentelemetry.context.Scope;
 import io.ikanos.spec.util.IkanosMappers;
+import io.ikanos.spec.exposes.control.GuardManagementSpec;
 
 /**
  * Executor for orchestrated operation steps.
@@ -313,8 +315,19 @@ public class OperationStepExecutor {
 
         // The steps compile to an execution tree, walked by the Interpreter: the same path every
         // flow and exposed operation takes, whatever its durability mode.
-        Executions.runSteps(ExecutionTree.compile(steps, registry), run,
-                (node, current) -> runStep(node, current, namespace, registry));
+        long guardLimit = capability != null ? capability.getGuardEvaluationLimit()
+                : GuardManagementSpec.DEFAULT_EVALUATION_LIMIT;
+        Executions.runSteps(ExecutionTree.compile(steps, registry), run, new NodeRunner() {
+            @Override
+            public Object run(StepNode node, StepRun current) {
+                return runStep(node, current, namespace, registry);
+            }
+
+            @Override
+            public long guardEvaluationLimit() {
+                return guardLimit;
+            }
+        });
         return new StepExecutionResult(run.lastResult(), run.stepContext());
     }
 
@@ -1068,10 +1081,17 @@ public class OperationStepExecutor {
      * coerced to their declared type. This is what makes the advertised MCP {@code outputSchema}
      * of an orchestrated tool hold.</p>
      *
+     * <p>When no mapping resolves (the steps that produce them were skipped by their guard, or
+     * found nothing), the answer is still that shape, with every declared parameter
+     * {@code null}, as long as a named output parameter is declared: the unit advertises that
+     * shape (an MCP {@code outputSchema}, a REST response), so it is a normal result, not the
+     * fallback to the last result that ran.</p>
+     *
      * @param mappings         the list of step output mappings to apply
      * @param outputParameters the declared orchestrated output parameters (may be {@code null})
      * @param stepContext      the execution context containing step outputs
-     * @return the composite JSON string, or {@code null} when no mapping resolved
+     * @return the composite JSON string, or {@code null} when no mapping resolved and no named
+     *         output parameter is declared
      */
     public String resolveStepMappings(List<StepOutputMappingSpec> mappings,
             List<OutputParameterSpec> outputParameters, StepExecutionContext stepContext)
@@ -1089,12 +1109,17 @@ public class OperationStepExecutor {
             }
         }
 
-        if (result.isEmpty()) {
+        if (result.isEmpty() && !declaresNamedOutput(outputParameters)) {
             return null;
         }
 
         return mapper.writeValueAsString(
                 Resolver.shapeStepOutput(outputParameters, result, mapper));
+    }
+
+    private static boolean declaresNamedOutput(List<OutputParameterSpec> outputParameters) {
+        return outputParameters != null && outputParameters.stream()
+                .anyMatch(param -> param != null && param.getName() != null);
     }
 
     /**
