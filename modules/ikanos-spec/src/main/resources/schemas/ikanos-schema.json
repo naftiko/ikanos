@@ -4361,7 +4361,9 @@
             "lookup",
             "script",
             "elicit",
-            "end"
+            "end",
+            "parallel",
+            "sequence"
           ]
         }
       },
@@ -4390,7 +4392,7 @@
             },
             "successCriteria": {
               "type": "array",
-              "description": "Conditions under which the call's result counts as a success; any one is enough. Without them, the step succeeds on a 2xx answer only. Each is a guard, like `onlyIf`, that may read `outcome.<step>`: the protocol-neutral outcome of a call step, one of `success`, `not-found`, `throttled`, `unreachable` or `failure`. An HTTP call's outcome follows its status: `success` for 2xx, `not-found` for 404 and 410, `throttled` for 429, `unreachable` when no answer came, `failure` otherwise. A SQL call reports `unreachable` for a timeout or a lost connection. A consumed MCP call reports `failure` when its tool answers `isError`, `not-found` for the JSON-RPC resource-not-found error, and the HTTP mapping above when the server answers with an error status. A flow called by `what:` that has a single `call:` and returns a result passes on that call's outcome (such as `not-found`), and an orchestrated flow that returns reports `success`. A flow that fails, through a step inside it or an MCP call that throws, fails the step whatever its criteria. A step accepted with another outcome than `success` has no output. Reading `outcome.<step>` of a step that does not exist, has not run yet or records no outcome (only call steps do) is false, so the guard or criterion holds only if the rest of it does without that term, and validation warns about it.",
+              "description": "Conditions under which the call's result counts as a success; any one is enough. Without them, the step succeeds on a 2xx answer only. Each is a guard, like `onlyIf`, that may read `outcome.<step>`: the protocol-neutral outcome of a call step, one of `success`, `not-found`, `throttled`, `unreachable` or `failure`. An HTTP call's outcome follows its status: `success` for 2xx, `not-found` for 404 and 410, `throttled` for 429, `unreachable` when no answer came, `failure` otherwise. A SQL call reports `unreachable` for a timeout or a lost connection. A consumed MCP call reports `failure` when its tool answers `isError`, `not-found` for the JSON-RPC resource-not-found error, and the HTTP mapping above when the server answers with an error status. A flow called by `what:` that has a single `call:` and returns a result passes on that call's outcome (such as `not-found`), and an orchestrated flow that returns reports `success`. A flow that fails, through a step inside it or an MCP call that throws, fails the step whatever its criteria. A step accepted with another outcome than `success` has no output. Reading `outcome.<step>` of a step that does not exist, has not run yet or records no outcome (only call steps do, and a parallel track holding one) is false, so the guard or criterion holds only if the rest of it does without that term, and validation warns about it.",
               "items": {
                 "type": "string",
                 "minLength": 1
@@ -4512,11 +4514,71 @@
         },
         {
           "$ref": "#/$defs/OperationStepEnd"
+        },
+        {
+          "$ref": "#/$defs/OperationStepParallel"
+        },
+        {
+          "$ref": "#/$defs/OperationStepSequence"
         }
       ]
     },
+    "OperationStepParallel": {
+      "description": "Runs its tracks at the same time and continues once every track has finished. Each track sees the outputs of the steps before this one, never another track's; the steps after it read each track's output under the track's name and its outcome, that of its last call step that ran, under `outcome.<track>`, and the output of this step is `{track: output}`, which a tool or operation whose last step this is answers when it has no mappings. If one track fails, this step fails, but the other tracks are neither cancelled nor stopped: they run to their end, so their writes still happen, and the error reaches the caller only once the slowest track has finished. A track may not ask the caller (`elicit`) nor end the flow (`end`), and its name must differ from the steps and the other tracks of its list; inside a track, no step or nested track may be named like a track of an enclosing parallel step.",
+      "allOf": [
+        {
+          "$ref": "#/$defs/OperationStepBase"
+        },
+        {
+          "properties": {
+            "type": {
+              "const": "parallel"
+            },
+            "tracks": {
+              "type": "array",
+              "description": "The tracks, each a named step, or a `sequence` of steps. Track names are unique within the list, and unique among the steps of the enclosing list.",
+              "items": {
+                "$ref": "#/$defs/OperationStep"
+              },
+              "minItems": 2
+            }
+          },
+          "required": [
+            "tracks"
+          ]
+        }
+      ],
+      "unevaluatedProperties": false
+    },
+    "OperationStepSequence": {
+      "description": "A short list of steps that run in order where one step is expected, such as a track of a `parallel` step. Its output is the output of the last of its steps that has one.",
+      "allOf": [
+        {
+          "$ref": "#/$defs/OperationStepBase"
+        },
+        {
+          "properties": {
+            "type": {
+              "const": "sequence"
+            },
+            "steps": {
+              "type": "array",
+              "description": "The steps, run in the order they are listed.",
+              "items": {
+                "$ref": "#/$defs/OperationStep"
+              },
+              "minItems": 1
+            }
+          },
+          "required": [
+            "steps"
+          ]
+        }
+      ],
+      "unevaluatedProperties": false
+    },
     "OperationStepEnd": {
-      "description": "Ends the flow early, as a success: the steps after it do not run, and the output is built from what the steps before it gathered. Usually guarded with `onlyIf`.",
+      "description": "Ends the flow early, as a success: the steps after it do not run, and the output is built from what the steps before it gathered. Usually guarded with `onlyIf`. Not allowed inside a parallel track, where it would end only the track.",
       "allOf": [
         {
           "$ref": "#/$defs/OperationStepBase"

@@ -7,9 +7,10 @@
 #   is_lead, for the inputs of promote, a tool with no call that calls the
 #   operation of its name; is_retired, for the inputs of the set retire lists;
 #   ikanos-body-onlyif-unknown-input (1): silent, which assign-crew does not declare;
-#   ikanos-body-onlyif-claims-cache-public (2): the public resources roster and
-#   fleet-roster, which reach the roster body's $onlyIf on a caller claim, the
-#   second through a step that calls a flow.
+#   ikanos-body-onlyif-claims-cache-public (3): the public resources roster,
+#   fleet-roster and track-roster, which reach the roster body's $onlyIf on a
+#   caller claim, the second through a step that calls a flow, the third
+#   through a call in a parallel track.
 ikanos: "1.0.0-beta11"
 info:
   title: "Body marker rules — violations"
@@ -132,3 +133,14 @@ capability:
           cacheScope: public
           steps:
             - { name: list, type: call, what: crew-flows.roster }
+        track-roster:
+          title: "Track roster"
+          uri: "data://track-roster"
+          description: "The crew, through a parallel track."
+          cacheScope: public
+          steps:
+            - name: gather
+              type: parallel
+              tracks:
+                - { name: crew, type: call, what: registry.roster }
+                - { name: flow-crew, type: call, what: crew-flows.roster }

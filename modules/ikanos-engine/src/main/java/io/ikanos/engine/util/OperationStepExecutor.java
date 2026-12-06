@@ -47,6 +47,7 @@ import io.ikanos.engine.execution.InputDeclinedException;
 import io.ikanos.engine.execution.InputRequiredException;
 import io.ikanos.engine.execution.InteractionPendingException;
 import io.ikanos.engine.execution.NodeRunner;
+import io.ikanos.engine.execution.ParallelTracks;
 import io.ikanos.engine.execution.StepGuard;
 import io.ikanos.engine.execution.StepNode;
 import io.ikanos.engine.execution.StepOutcomes;
@@ -63,6 +64,7 @@ import io.ikanos.spec.exposes.rest.RestServerResourceSpec;
 import io.ikanos.spec.exposes.rest.RestServerSpec;
 import io.ikanos.spec.util.OperationStepSpec;
 import io.ikanos.spec.util.OperationStepCallSpec;
+import io.ikanos.spec.util.OperationStepParallelSpec;
 import io.ikanos.spec.util.OperationStepElicitSpec;
 import io.ikanos.spec.util.OperationStepLookupSpec;
 import io.ikanos.spec.scripting.OperationStepScriptSpec;
@@ -317,9 +319,19 @@ public class OperationStepExecutor {
 
         // The steps compile to an execution tree, walked by the Interpreter: the same path every
         // flow and exposed operation takes, whatever its durability mode.
+        Executions.runSteps(ExecutionTree.compile(steps, registry), run,
+                nodeRunner(namespace, registry));
+        return new StepExecutionResult(run.lastResult(), run.stepContext());
+    }
+
+    /**
+     * The runner of the steps of a unit, and of the tracks of its parallel steps: each guard is
+     * bounded by the capability's {@code management.guards.evaluationLimit}.
+     */
+    NodeRunner nodeRunner(String namespace, StepHandlerRegistry registry) {
         long guardLimit = capability != null ? capability.getGuardEvaluationLimit()
                 : GuardManagementSpec.DEFAULT_EVALUATION_LIMIT;
-        Executions.runSteps(ExecutionTree.compile(steps, registry), run, new NodeRunner() {
+        return new NodeRunner() {
             @Override
             public Object run(StepNode node, StepRun current) {
                 return runStep(node, current, namespace, registry);
@@ -329,8 +341,7 @@ public class OperationStepExecutor {
             public long guardEvaluationLimit() {
                 return guardLimit;
             }
-        });
-        return new StepExecutionResult(run.lastResult(), run.stepContext());
+        };
     }
 
     /**
@@ -595,6 +606,11 @@ public class OperationStepExecutor {
                             namespace);
                 }
                 return applyAnswer(elicitStep, run.answer(node.path()), run);
+            }
+            case OperationStepParallelSpec parallelStep -> {
+                // Each track runs its steps through this same method, on a thread of its own.
+                return ParallelTracks.run(parallelStep, stepIndex, run, registry,
+                        nodeRunner(namespace, registry));
             }
             default -> {
                 // Ignore unsupported step types
@@ -1398,6 +1414,14 @@ public class OperationStepExecutor {
                 KEEP_UPSTREAM_ERROR_BODY.set(previous);
             }
         };
+    }
+
+    /**
+     * Whether the failed steps of this thread keep the upstream error body: a step run on a
+     * thread of its own, such as a track of a {@code parallel} step, carries it over.
+     */
+    public static boolean keepsUpstreamErrorBodies() {
+        return Boolean.TRUE.equals(KEEP_UPSTREAM_ERROR_BODY.get());
     }
 
     /** The scope returned by {@link #keepUpstreamErrorBodies()}. */

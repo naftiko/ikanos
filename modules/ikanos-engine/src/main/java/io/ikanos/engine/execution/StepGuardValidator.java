@@ -35,7 +35,10 @@ import io.ikanos.spec.exposes.rest.RestServerOperationSpec;
 import io.ikanos.spec.exposes.rest.RestServerResourceSpec;
 import io.ikanos.spec.exposes.rest.RestServerSpec;
 import io.ikanos.spec.util.OperationStepCallSpec;
+import io.ikanos.spec.util.OperationStepElicitSpec;
 import io.ikanos.spec.util.OperationStepEndSpec;
+import io.ikanos.spec.util.OperationStepParallelSpec;
+import io.ikanos.spec.util.OperationStepSequenceSpec;
 import io.ikanos.spec.util.OperationStepSpec;
 
 /**
@@ -111,34 +114,22 @@ public final class StepGuardValidator {
     }
 
     /**
-     * The guards that do not parse, and those that compare an outcome with a word that is not
-     * one, each with where it is.
+     * The deepest nesting of parallel steps before a warning: memo decision, 3 levels. Each
+     * parallel step is one level; a sequence track is the body of its track, not a level.
+     */
+    static final int MAX_NESTING = 3;
+
+    /** What a walk of the steps finds. */
+    private record Findings(List<String> errors, List<String> warnings) {
+    }
+
+    /**
+     * The guards that do not parse, those that compare an outcome with a word that is not one,
+     * the reserved name {@code outcome}, and the misuses of tracks and sequences, each with where
+     * it is.
      */
     public static List<String> findErrors(IkanosSpec spec) {
-        List<String> errors = new ArrayList<>();
-        for (Container container : containers(spec)) {
-            if (container.declaresOutcome()) {
-                errors.add(reserved("An input or a 'with' key", container.where()));
-            }
-            for (OperationStepSpec step : container.steps().values()) {
-                if (StepOutcomes.ROOT.equals(step.getName())) {
-                    errors.add(reserved("A step", container.where()));
-                }
-                for (Guard guard : guardsOf(step, container.where())) {
-                    String error = StepGuard.parseError(guard.expression());
-                    if (error != null) {
-                        errors.add(guard.label() + " is not a valid CEL expression: " + error);
-                        continue;
-                    }
-                    for (String unknown : StepGuard.unknownOutcomes(guard.expression())) {
-                        errors.add(guard.label() + " compares an outcome with '" + unknown
-                                + "', which is not one: use "
-                                + String.join(", ", StepOutcomes.VOCABULARY) + ".");
-                    }
-                }
-            }
-        }
-        return errors;
+        return walk(spec).errors();
     }
 
     /**
@@ -154,11 +145,15 @@ public final class StepGuardValidator {
 
     /**
      * The guards that name a variable their step cannot see, the steps an unguarded
-     * {@code end} makes unreachable, and the guarded last steps of units with no
-     * {@code mappings}.
+     * {@code end} makes unreachable, steps nested deeper than {@link #MAX_NESTING} levels,
+     * and the guarded last steps of units with no {@code mappings}.
      */
     public static List<String> findWarnings(IkanosSpec spec) {
-        List<String> warnings = new ArrayList<>();
+        return walk(spec).warnings();
+    }
+
+    private static Findings walk(IkanosSpec spec) {
+        Findings findings = new Findings(new ArrayList<>(), new ArrayList<>());
         for (Container container : containers(spec)) {
             // An end answers what the steps before it gathered, run or skipped: the step that
             // decides the answer is the last one that is not an end
@@ -169,77 +164,296 @@ public final class StepGuardValidator {
                 }
             }
             if (container.unmapped() && last != null && last.getOnlyIf() != null) {
-                warnings.add("The last step '" + last.getName() + "' of " + container.where()
-                        + " has an onlyIf and the " + kind(container.where()) + " has no"
-                        + " mappings: when the step is skipped, the answer is the result of the"
-                        + " last step that ran. Declare mappings to choose the answer.");
+                findings.warnings().add("The last step '" + last.getName() + "' of "
+                        + container.where() + " has an onlyIf and the "
+                        + kind(container.where()) + " has no mappings: when the step is"
+                        + " skipped, the answer is the result of the last step that ran."
+                        + " Declare mappings to choose the answer.");
             }
-            Set<String> visible = new HashSet<>(container.names());
-            // The steps before the current one, whose outcomes it can read
-            Set<String> ran = new HashSet<>();
-            String endedBy = null;
-            for (OperationStepSpec step : container.steps().values()) {
-                if (endedBy != null) {
-                    warnings.add("Step '" + step.getName() + "' in " + container.where()
-                            + " never runs: step '" + endedBy + "' before it always ends the"
-                            + " flow. Guard that step with onlyIf.");
-                    break;
+            if (container.declaresOutcome()) {
+                findings.errors().add(reserved("An input or a 'with' key", container.where()));
+            }
+            visit(container.steps(), new HashSet<>(container.names()), new HashSet<>(),
+                    container.where(), 0, Set.of(), false, findings);
+        }
+        return findings;
+    }
+
+    /**
+     * Checks a step list.
+     *
+     * @param visible what its first step can read: inputs, {@code with} values, earlier steps
+     * @param outcomes the earlier steps and tracks whose outcome it can read: only a call step
+     *     or a track records one
+     * @param depth how many parallel steps hold this list
+     * @param siblings in a track, the names of the other tracks of its group; empty otherwise
+     * @param inTrack whether the list is, or is inside, a track of a parallel step
+     */
+    private static void visit(Map<String, OperationStepSpec> steps, Set<String> visible,
+            Set<String> outcomes, String where, int depth, Set<String> siblings, boolean inTrack,
+            Findings findings) {
+        List<String> errors = findings.errors();
+        List<String> warnings = findings.warnings();
+        String endedBy = null;
+        // The tracks of the parallel steps of this list, by name: each must be unique, as the
+        // steps after the groups read every track under its name
+        Map<String, String> trackOwners = new java.util.HashMap<>();
+        for (OperationStepSpec step : List.copyOf(steps.values())) {
+            if (endedBy != null) {
+                warnings.add("Step '" + step.getName() + "' in " + where + " never runs: step '"
+                        + endedBy + "' before it always ends the flow. Guard that step with"
+                        + " onlyIf.");
+                break;
+            }
+            if (StepOutcomes.ROOT.equals(step.getName())) {
+                errors.add(reserved("A step", where));
+            }
+            if (readsSibling(step.getName(), siblings)) {
+                errors.add(sameNameAsSibling("Step", step.getName(), where));
+            }
+            // A track or a do that is a sequence is walked through its steps, never as a step
+            // of a list: a sequence met here is misplaced, and would never run.
+            if (step instanceof OperationStepSequenceSpec) {
+                errors.add("Step '" + step.getName() + "' in " + where + " is a sequence, which"
+                        + " is only allowed as a track of a parallel step.");
+            }
+            if (step instanceof OperationStepEndSpec && inTrack) {
+                errors.add("Step '" + step.getName() + "' in " + where + " ends the flow from"
+                        + " inside a parallel track, where it would end only its track. End the"
+                        + " flow after the parallel step.");
+            }
+            if (step instanceof OperationStepElicitSpec && inTrack) {
+                errors.add("Step '" + step.getName() + "' in " + where + " asks the caller from"
+                        + " inside a parallel track, where questions are not supported. Ask"
+                        + " before the parallel step.");
+            }
+            checkGuards(step, visible, outcomes, where, siblings, findings);
+            checkSiblingReads(step, where, siblings, findings);
+            if (step instanceof OperationStepParallelSpec parallel) {
+                for (String track : parallel.getTracks().keySet()) {
+                    String owner = trackOwners.putIfAbsent(track, parallel.getName());
+                    if (owner != null) {
+                        errors.add("Track '" + track + "' of " + where + ", parallel step '"
+                                + parallel.getName() + "' has the name of a track of parallel"
+                                + " step '" + owner + "': the steps after them read each track"
+                                + " under its name. Rename one.");
+                    }
                 }
-                // A step's success criteria see its own outcome and output.
-                Set<String> own = new HashSet<>(visible);
-                Set<String> ranOwn = new HashSet<>(ran);
-                if (step.getName() != null) {
-                    own.add(step.getName());
-                    own.add(step.getName().replace('-', '_'));
-                    ranOwn.add(step.getName());
-                    ranOwn.add(step.getName().replace('-', '_'));
+                visitTracks(parallel, steps.keySet(), visible, outcomes, where, depth, siblings,
+                        findings);
+            }
+            if (step instanceof OperationStepEndSpec && step.getOnlyIf() == null) {
+                endedBy = step.getName();
+            }
+            addName(visible, step.getName());
+            if (step instanceof OperationStepCallSpec) {
+                addName(outcomes, step.getName());
+            }
+        }
+    }
+
+    private static void visitTracks(OperationStepParallelSpec parallel, Set<String> stepNames,
+            Set<String> visible, Set<String> outcomes, String where, int depth,
+            Set<String> siblings, Findings findings) {
+        Map<String, OperationStepSpec> tracks = parallel.getTracks();
+        String inner = where + ", parallel step '" + parallel.getName() + "'";
+        for (Map.Entry<String, OperationStepSpec> track : tracks.entrySet()) {
+            String name = track.getKey();
+            if (stepNames.contains(name)) {
+                findings.errors().add("Track '" + name + "' of " + inner + " has the name of a"
+                        + " step of the same list: the steps after it read the track's output"
+                        + " under its name. Rename one.");
+            }
+            Set<String> others = new HashSet<>(tracks.keySet());
+            // A group nested in a track runs while the tracks of the enclosing group do
+            others.addAll(siblings);
+            others.remove(name);
+            if (readsSibling(name, siblings)) {
+                findings.errors().add(sameNameAsSibling("Track", name, inner));
+            }
+            Set<String> trackVisible = new HashSet<>(visible);
+            Set<String> trackOutcomes = new HashSet<>(outcomes);
+            // One level per parallel step: a sequence track is the track's body, not a level
+            int trackDepth = depth + 1;
+            if (trackDepth > MAX_NESTING) {
+                findings.warnings().add("Track '" + name + "' of " + inner + " is nested more"
+                        + " than " + MAX_NESTING + " levels deep (parallel steps), which makes"
+                        + " the flow hard to read and to trace.");
+            }
+            if (track.getValue() instanceof OperationStepSequenceSpec sequence) {
+                // A one-step track is checked as its step; a sequence's own name only here. The
+                // group puts each track's output under its name, which would replace the outcomes.
+                if (StepOutcomes.ROOT.equals(name)) {
+                    findings.errors().add(reserved("A track", inner));
                 }
-                for (Guard guard : guardsOf(step, container.where())) {
-                    if (StepGuard.parseError(guard.expression()) != null) {
-                        continue;
-                    }
-                    boolean criterion = !guard.label().startsWith("The onlyIf");
-                    for (String outcomeOf : StepGuard.outcomeSteps(guard.expression())) {
-                        if (!(criterion ? ranOwn : ran).contains(outcomeOf)) {
-                            warnings.add(guard.label() + " reads the outcome of '" + outcomeOf
-                                    + "', which no earlier step has: "
-                                    + whenAbsent(criterion));
-                        }
-                    }
-                    Set<String> explained = new HashSet<>();
-                    for (List<String> parts : StepGuard.subtractedNames(guard.expression())) {
-                        String dashed = String.join("-", parts);
-                        if ((criterion ? own : visible).contains(dashed)) {
-                            warnings.add(guard.label() + " reads '" + String.join(" - ", parts)
-                                    + "', a subtraction: CEL reads '-' as minus. To read '"
-                                    + dashed + "', write '" + String.join("_", parts) + "'.");
-                            explained.addAll(parts);
-                        }
-                    }
-                    for (String name : StepGuard.referencedNames(guard.expression())) {
-                        if (!(criterion ? own : visible).contains(name)
-                                && !explained.contains(name)) {
-                            warnings.add(guard.label() + " reads '" + name + "', which no input,"
-                                    + " 'with' value or earlier step provides: "
-                                    + whenAbsent(criterion));
-                        }
-                    }
+                // The sequence's own guard, evaluated before its steps run
+                checkGuards(sequence, trackVisible, trackOutcomes, inner, others, findings);
+                visit(sequence.getSteps(), trackVisible, trackOutcomes,
+                        inner + ", track '" + name + "'", trackDepth, others, true, findings);
+            } else {
+                Map<String, OperationStepSpec> one = new java.util.LinkedHashMap<>();
+                one.put(name, track.getValue());
+                visit(one, trackVisible, trackOutcomes, inner, trackDepth, others, true, findings);
+            }
+        }
+        // The steps after the group read each track under its name.
+        tracks.forEach((name, track) -> {
+            addName(visible, name);
+            // A track's outcome is that of its last call step that ran: none without one
+            if (ParallelTracks.stepsOf(name, track).values().stream()
+                    .anyMatch(OperationStepCallSpec.class::isInstance)) {
+                addName(outcomes, name);
+            }
+        });
+    }
+
+    private static void checkGuards(OperationStepSpec step, Set<String> visible,
+            Set<String> outcomes, String where, Set<String> siblings, Findings findings) {
+        // A step's success criteria see its own outcome and output.
+        Set<String> own = new HashSet<>(visible);
+        addName(own, step.getName());
+        Set<String> ownOutcomes = new HashSet<>(outcomes);
+        addName(ownOutcomes, step.getName());
+        for (Guard guard : guardsOf(step, where)) {
+            String error = StepGuard.parseError(guard.expression());
+            if (error != null) {
+                findings.errors().add(guard.label() + " is not a valid CEL expression: " + error);
+                continue;
+            }
+            for (String unknown : StepGuard.unknownOutcomes(guard.expression())) {
+                findings.errors().add(guard.label() + " compares an outcome with '" + unknown
+                        + "', which is not one: use "
+                        + String.join(", ", StepOutcomes.VOCABULARY) + ".");
+            }
+            boolean criterion = !guard.label().startsWith("The onlyIf");
+            for (String outcomeOf : StepGuard.outcomeSteps(guard.expression())) {
+                if (readsSibling(outcomeOf, siblings)) {
+                    findings.errors().add(guard.label() + " reads the outcome of track '"
+                            + outcomeOf + "', which runs at the same time: a track sees only the"
+                            + " steps before its parallel step.");
+                } else if (!(criterion ? ownOutcomes : outcomes).contains(outcomeOf)) {
+                    findings.warnings().add(guard.label() + " reads the outcome of '" + outcomeOf
+                            + "', which no earlier step has: "
+                            + whenAbsent(criterion));
                 }
-                if (step instanceof OperationStepEndSpec && step.getOnlyIf() == null) {
-                    endedBy = step.getName();
+            }
+            Set<String> explained = new HashSet<>();
+            for (List<String> parts : StepGuard.subtractedNames(guard.expression())) {
+                String dashed = String.join("-", parts);
+                if ((criterion ? own : visible).contains(dashed)) {
+                    findings.warnings().add(guard.label() + " reads '" + String.join(" - ", parts)
+                            + "', a subtraction: CEL reads '-' as minus. To read '"
+                            + dashed + "', write '" + String.join("_", parts) + "'.");
+                    explained.addAll(parts);
                 }
-                if (step.getName() != null) {
-                    visible.add(step.getName());
-                    visible.add(GuardNames.snake(step.getName()));
-                    // Only a call step records an outcome
-                    if (step instanceof OperationStepCallSpec) {
-                        ran.add(step.getName());
-                        ran.add(GuardNames.snake(step.getName()));
-                    }
+            }
+            for (String name : StepGuard.referencedNames(guard.expression())) {
+                if (readsSibling(name, siblings)) {
+                    findings.errors().add(guard.label() + " reads track '" + name
+                            + "', which runs at the same time: a track sees only the steps"
+                            + " before its parallel step.");
+                } else if (!(criterion ? own : visible).contains(name)
+                        && !explained.contains(name)) {
+                    findings.warnings().add(guard.label() + " reads '" + name + "', which no"
+                            + " input, 'with' value or earlier step provides: "
+                            + whenAbsent(criterion));
                 }
             }
         }
-        return warnings;
+    }
+
+    /**
+     * Refuses a step of a track that reads another track of its group: in its {@code with}
+     * (a call's or a script's, nested values included), or a lookup's {@code index} or
+     * {@code lookupValue}, by template ({@code {{profile.id}}}), by qualified name
+     * ({@code orders.profile}) or by JSONPath ({@code $.profile.id}).
+     */
+    private static void checkSiblingReads(OperationStepSpec step, String where,
+            Set<String> siblings, Findings findings) {
+        if (siblings.isEmpty()) {
+            return;
+        }
+        List<String> values = new ArrayList<>();
+        if (step instanceof OperationStepCallSpec call) {
+            collectStrings(call.getWith(), values);
+        } else if (step instanceof io.ikanos.spec.scripting.OperationStepScriptSpec script) {
+            collectStrings(script.getWith(), values);
+        }
+        // A lookup's index names a step output as its whole value; a bare 'with' value is a
+        // literal
+        String index = step instanceof io.ikanos.spec.util.OperationStepLookupSpec lookup
+                ? lookup.getIndex() : null;
+        if (step instanceof io.ikanos.spec.util.OperationStepLookupSpec lookup) {
+            collectStrings(lookup.getLookupValue(), values);
+        }
+        for (String sibling : siblings) {
+            if ((index != null && (index.strip().equals(sibling) || readsValue(index, sibling)))
+                    || values.stream().anyMatch(value -> readsValue(value, sibling))) {
+                findings.errors().add("Step '" + step.getName() + "' in " + where
+                        + " reads track '" + sibling + "', which runs at the same time: a track"
+                        + " sees only the steps before its parallel step.");
+            }
+        }
+    }
+
+    private static void collectStrings(Object value, List<String> strings) {
+        if (value instanceof String text) {
+            strings.add(text);
+        } else if (value instanceof Map<?, ?> map) {
+            map.values().forEach(item -> collectStrings(item, strings));
+        } else if (value instanceof Collection<?> items) {
+            items.forEach(item -> collectStrings(item, strings));
+        }
+    }
+
+    /**
+     * Whether a value reads {@code name}: as a template, as a qualified name
+     * ({@code namespace.name}, {@code namespace.name.field}) or as a JSONPath ({@code $.name}).
+     */
+    static boolean readsValue(String value, String name) {
+        String quoted = Pattern.quote(name);
+        return readsName(value, name)
+                || Pattern.compile("^\\s*[A-Za-z0-9_-]+\\." + quoted + "(\\.|\\[|\\s*$)")
+                        .matcher(value).find()
+                || Pattern.compile("^\\s*\\$\\." + quoted + "(\\.|\\[|\\s*$)").matcher(value)
+                        .find();
+    }
+
+    /**
+     * A step or track named like a track of an enclosing parallel step, which runs at the same
+     * time: a read of that name inside this track would be taken for the sibling's.
+     */
+    private static String sameNameAsSibling(String kind, String name, String where) {
+        return kind + " '" + name + "' in " + where + " has the name of a track of an enclosing"
+                + " parallel step, which runs at the same time: rename one, so that reading it is"
+                + " not taken for reading that track.";
+    }
+
+    private static boolean readsSibling(String name, Set<String> siblings) {
+        for (String sibling : siblings) {
+            if (sibling.equals(name) || sibling.replace('-', '_').equals(name)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /**
+     * Whether a {@code with} value reads {@code name} through a template ({@code {{name}}},
+     * {@code {{name.field}}}, a section or an unescaped tag). A plain literal such as
+     * {@code billing.eu} reads nothing: only templates read the run's values.
+     */
+    static boolean readsName(String value, String name) {
+        java.util.regex.Pattern reference = java.util.regex.Pattern.compile(
+                "\\{\\{[#^&{]?\\s*" + java.util.regex.Pattern.quote(name) + "(\\.|\\s*\\})");
+        return reference.matcher(value).find();
+    }
+
+    private static void addName(Set<String> names, String name) {
+        if (name != null) {
+            names.add(name);
+            names.add(name.replace('-', '_'));
+        }
     }
 
     private static List<Container> containers(IkanosSpec spec) {
