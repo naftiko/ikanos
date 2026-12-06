@@ -694,7 +694,8 @@
       },
       "additionalProperties": {
         "type": "string",
-        "pattern": "^\\s*\\$"
+        "$comment": "[$] rather than \\$: Polychro's validator wraps a pattern in ^(...)$ after stripping a trailing $, which breaks a pattern ending in an escaped $.",
+        "pattern": "^\\s*[$]"
       },
       "minProperties": 1
     },
