@@ -59,8 +59,12 @@ import software.amazon.smithy.java.client.http.HttpContext;
 import software.amazon.smithy.java.core.error.CallException;
 import software.amazon.smithy.java.core.error.ModeledException;
 import software.amazon.smithy.java.core.schema.Schema;
+import software.amazon.smithy.java.core.schema.SerializableStruct;
 import software.amazon.smithy.java.core.schema.TraitKey;
 import software.amazon.smithy.java.core.serde.document.Document;
+import software.amazon.smithy.java.core.serde.event.EventStream;
+import software.amazon.smithy.java.core.serde.event.EventStreamReader;
+import software.amazon.smithy.java.core.serde.event.EventStreamWriter;
 import software.amazon.smithy.java.dynamicclient.DocumentException;
 import software.amazon.smithy.java.dynamicclient.DynamicClient;
 import software.amazon.smithy.java.dynamicschemas.SchemaConverter;
@@ -90,6 +94,8 @@ import software.amazon.smithy.model.traits.RequiredTrait;
 import software.amazon.smithy.model.traits.StreamingTrait;
 import software.amazon.smithy.model.traits.Trait;
 import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.node.ArrayNode;
+import tools.jackson.databind.node.ObjectNode;
 import io.ikanos.Capability;
 import io.ikanos.engine.consumes.ConsumedInvocation;
 import io.ikanos.engine.consumes.ConsumedInvocation.ClientSpanDescriptor;
@@ -104,12 +110,14 @@ import io.ikanos.engine.consumes.http.ConsumedAuthentication;
 import io.ikanos.engine.consumes.oauth2.OAuth2RetryFilter;
 import io.ikanos.engine.consumes.oauth2.OAuth2TokenManager;
 import io.ikanos.engine.consumes.tunnel.Tunnel;
+import io.ikanos.engine.util.BinarySize;
 import io.ikanos.engine.util.Secrets;
 import io.ikanos.spec.InputParameterSpec;
 import io.ikanos.spec.consumes.http.AuthenticationSpec;
 import io.ikanos.spec.consumes.http.AwsSigV4AuthenticationSpec;
 import io.ikanos.spec.consumes.smithy.SmithyClientSpec;
 import io.ikanos.spec.consumes.smithy.SmithyOperationSpec;
+import io.ikanos.spec.util.IkanosMappers;
 
 /**
  * The {@code consumes: type: smithy} adapter: operations of a service described by a local
@@ -133,6 +141,15 @@ import io.ikanos.spec.consumes.smithy.SmithyOperationSpec;
  * through {@link ConsumedAuthentication}, and a {@code 401} renews the token and sends the request
  * once more when its body can be sent again ({@link OAuth2RetryFilter}), as on a consumed HTTP
  * adapter (#1218, #1295).</p>
+ *
+ * <p>An event stream (a {@code @streaming} union member) is read or written whole, so that a call
+ * still has one result. An output event stream is read until the service ends it, within
+ * {@code timeoutMs}, at most {@link #MAX_EVENTS} events and {@link #MAX_EVENT_CHARS} characters
+ * of event JSON (past either the stream is cancelled and the call fails with 502): the member
+ * becomes an array of the events, each keyed by its union member. A modeled error event fails
+ * the call as a modeled error does. An input event stream is filled by one {@code type: array}
+ * input whose {@code wireName} is the member, each element sent as one event, on its own virtual
+ * thread, then the stream is ended. A streaming blob is refused at load.</p>
  */
 public class SmithyConsumedAdapter extends ContractClientAdapter {
 
@@ -144,14 +161,50 @@ public class SmithyConsumedAdapter extends ContractClientAdapter {
     /** Largest reason taken from an upstream error message. */
     static final int MAX_REASON = 200;
 
+    /** Most events an output event stream may carry. */
+    static final int MAX_EVENTS = 10_000;
+
+    /** Most characters of event JSON an output event stream may carry: the engine's cap. */
+    static final long MAX_EVENT_CHARS = BinarySize.DEFAULT_MAX_BINARY_SIZE_BYTES;
+
+    /** The header that makes smithy-java's SigV4 signer sign an input event stream. */
+    static final String CONTENT_SHA256 = "x-amz-content-sha256";
+
+    /** Its value for an event stream, whose events are then signed one by one. */
+    static final String STREAMING_EVENTS = "STREAMING-AWS4-HMAC-SHA256-EVENTS";
+
     /** The client protocols on the class path, by protocol trait. */
     private static final Map<ShapeId, ClientProtocolFactory<Trait>> PROTOCOLS = protocols();
 
     /**
-     * One operation, ready to call: {@code inputSchema} guides the conversion of the request tree.
+     * One operation, ready to call: {@code inputSchema} guides the conversion of the request tree;
+     * {@code inputEvents} and {@code outputEvents} name the event stream members, if any, and
+     * {@code errorEvents} the members of the output event union that are modeled errors.
      */
     record Operation(String name, SmithyOperationSpec spec, OperationShape shape,
-            Schema inputSchema, ConsumedOperationView view, boolean readOnly) {
+            Schema inputSchema, ConsumedOperationView view, boolean readOnly, String inputEvents,
+            String outputEvents, Map<String, Schema> errorEvents) {
+
+        Operation(String name, SmithyOperationSpec spec, OperationShape shape, Schema inputSchema,
+                ConsumedOperationView view, boolean readOnly) {
+            this(name, spec, shape, inputSchema, view, readOnly, null, null, Map.of());
+        }
+    }
+
+    /**
+     * The input of one call: the input structure, and for an operation with an input event
+     * stream, its other members and the events, which each call sends on a new stream.
+     */
+    record CallInput(Document document, Map<String, Document> members,
+            List<StructDocument> events) {
+
+        /** @return the input structure, with the events sent on {@code stream} */
+        Document with(Operation operation, EventStream<StructDocument> stream, ShapeId service) {
+            Map<String, Document> all = new LinkedHashMap<>(members);
+            Schema member = operation.inputSchema().member(operation.inputEvents());
+            all.put(operation.inputEvents(), Document.of(member, stream));
+            return StructDocument.of(operation.inputSchema(), Document.of(all), service);
+        }
     }
 
     /** An {@code awsSigV4} credential, resolved from the bindings. */
@@ -347,30 +400,48 @@ public class SmithyConsumedAdapter extends ContractClientAdapter {
         String where = where() + " operation '" + spec.getName() + "'";
         OperationShape shape = findOperation(where, spec.getOperation());
         StructureShape input = model.expectShape(shape.getInputShape(), StructureShape.class);
-        refuseStreaming(where, "input", input);
-        refuseStreaming(where, "output",
-                model.expectShape(shape.getOutputShape(), StructureShape.class));
-        checkInputs(where, spec, input);
+        StructureShape output = model.expectShape(shape.getOutputShape(), StructureShape.class);
+        String inputEvents = eventStream(where, "input", input);
+        String outputEvents = eventStream(where, "output", output);
+        checkInputs(where, spec, input, inputEvents);
         boolean readOnly = shape.hasTrait(ReadonlyTrait.class);
         checkReadOnly(spec.getName(), readOnly, false);
         boolean effective = spec.getReadOnly() != null ? spec.getReadOnly() : readOnly;
+        Map<String, Schema> errorEvents = new LinkedHashMap<>();
+        if (outputEvents != null) {
+            UnionShape union = model.expectShape(output.getMember(outputEvents).orElseThrow()
+                    .getTarget(), UnionShape.class);
+            for (MemberShape member : union.members()) {
+                Shape target = model.expectShape(member.getTarget());
+                if (target.hasTrait(ErrorTrait.class)) {
+                    errorEvents.put(member.getMemberName(), converter.getSchema(target));
+                }
+            }
+        }
         return new Operation(spec.getName(), spec, shape, converter.getSchema(input), view(spec),
-                effective);
+                effective, inputEvents, outputEvents, Collections.unmodifiableMap(errorEvents));
     }
 
     /**
-     * Refuses a structure with a member that targets a {@code @streaming} shape: a streaming blob
-     * (as S3 {@code GetObject}) or an event stream. Neither fits one JSON document per call.
+     * The member of a structure that is an event stream (a {@code @streaming} union), or
+     * {@code null}; refuses a streaming blob (as S3 {@code GetObject}), which does not fit one
+     * JSON document per call.
      */
-    void refuseStreaming(String where, String kind, StructureShape structure) {
+    String eventStream(String where, String kind, StructureShape structure) {
+        String events = null;
         for (MemberShape member : structure.members()) {
-            if (model.expectShape(member.getTarget()).hasTrait(StreamingTrait.class)) {
-                throw new IllegalArgumentException(where + " has the streaming " + kind
-                        + " member '" + member.getMemberName() + "' (@streaming): streaming"
-                        + " operations, with a streaming blob or an event stream, are not"
-                        + " supported");
+            Shape target = model.expectShape(member.getTarget());
+            if (!target.hasTrait(StreamingTrait.class)) {
+                continue;
             }
+            if (!(target instanceof UnionShape)) {
+                throw new IllegalArgumentException(where + " has the streaming " + kind
+                        + " member '" + member.getMemberName() + "' (@streaming blob): streaming"
+                        + " blobs are not supported");
+            }
+            events = member.getMemberName();
         }
+        return events;
     }
 
     /** An operation of the service, by shape name or by full shape ID. */
@@ -396,13 +467,23 @@ public class SmithyConsumedAdapter extends ContractClientAdapter {
      * has a value (a required input, or one with a default): the members of the input structure,
      * and those of each nested structure an input path enters.
      */
-    void checkInputs(String where, SmithyOperationSpec spec, StructureShape input) {
+    void checkInputs(String where, SmithyOperationSpec spec, StructureShape input,
+            String events) {
         List<List<String>> filled = new ArrayList<>();
         Map<List<String>, StructureShape> entered = new LinkedHashMap<>();
         entered.put(List.of(), input);
         UnionChoices unions = new UnionChoices(where);
         for (InputParameterSpec parameter : spec.getInputParameters()) {
             List<String> path = ContractRequest.path(parameter);
+            if (path.get(0).equals(events)) {
+                // The whole stream, one event per element: never a path into one event
+                if (path.size() > 1 || !"array".equals(parameter.getType())) {
+                    throw new IllegalArgumentException(where + " input '" + parameter.getName()
+                            + "' targets '" + String.join(".", path) + "' in the event stream '"
+                            + events + "': an input fills the whole stream, with type array,"
+                            + " one event per element");
+                }
+            }
             if (!validPath(input, path, parameter.getName(), unions, entered)) {
                 throw new IllegalArgumentException(where + " input '" + parameter.getName()
                         + "' targets '" + String.join(".", path)
@@ -600,7 +681,7 @@ public class SmithyConsumedAdapter extends ContractClientAdapter {
         String where = getNamespace() + "." + operationName;
         ContractRequest request = ContractRequest.build(operation.spec().getInputParameters(),
                 parameters, where);
-        Document input = input(operation, request.tree(), where);
+        CallInput input = callInput(operation, request.tree(), where);
         String method = operation.shape().getId().getName();
         Map<AttributeKey<String>, String> attributes = new LinkedHashMap<>();
         attributes.put(ATTR_RPC_SYSTEM, "smithy");
@@ -614,16 +695,59 @@ public class SmithyConsumedAdapter extends ContractClientAdapter {
 
     /** The input structure, typed by its schema; a value of the wrong type is refused here. */
     Document input(Operation operation, JsonNode tree, String where) {
+        return callInput(operation, tree, where).document();
+    }
+
+    /**
+     * The input of a call, typed by its schema, events included; a value of the wrong type, or an
+     * event that is not exactly one member of the event union, is refused here.
+     */
+    CallInput callInput(Operation operation, JsonNode tree, String where) {
         try {
-            return StructDocument.of(operation.inputSchema(),
-                    SmithyDocuments.toDocument(tree, operation.inputSchema()), service.getId());
+            List<StructDocument> events = null;
+            if (operation.inputEvents() != null && tree instanceof ObjectNode object) {
+                JsonNode given = object.remove(operation.inputEvents());
+                Schema member = operation.inputSchema().member(operation.inputEvents());
+                events = new ArrayList<>();
+                if (given != null) {
+                    for (JsonNode element : given) {
+                        events.add(event(member, element));
+                    }
+                }
+            }
+            Document members = SmithyDocuments.toDocument(tree, operation.inputSchema());
+            Document document = StructDocument.of(operation.inputSchema(), members,
+                    service.getId());
+            return new CallInput(document, events != null ? members.asStringMap() : null,
+                    events);
         } catch (RuntimeException e) {
             throw new IllegalArgumentException("Invalid input for " + where + ": "
                     + bounded(e.getMessage(), MAX_REASON), e);
         }
     }
 
+    /** One input event: an object with exactly one member of the event union. */
+    StructDocument event(Schema member, JsonNode element) {
+        if (!element.isObject() || element.size() != 1) {
+            throw new IllegalArgumentException("an event must be an object with exactly one"
+                    + " member of '" + member.memberTarget().id().getName() + "', got "
+                    + bounded(element.toString(), 80));
+        }
+        String name = element.propertyNames().iterator().next();
+        if (member.member(name) == null) {
+            throw new IllegalArgumentException("'" + name + "' is no event of '"
+                    + member.memberTarget().id().getName() + "'");
+        }
+        // Built as smithy-java builds the events it reads: the member's schema, as a union
+        return SmithyDocuments.toDocument(element, member)
+                .asShape(SchemaConverter.createDocumentBuilder(member, service.getId()));
+    }
+
     ConsumedResult execute(Operation operation, Document input) {
+        return execute(operation, new CallInput(input, null, null));
+    }
+
+    ConsumedResult execute(Operation operation, CallInput input) {
         DynamicClient dynamic = client;
         if (dynamic == null) {
             throw new IllegalStateException(where() + " is not started");
@@ -638,32 +762,46 @@ public class SmithyConsumedAdapter extends ContractClientAdapter {
             headers.keySet().removeIf("Authorization"::equalsIgnoreCase);
         }
         headers.putAll(traceHeaders());
-        CallHeaders call = new CallHeaders(headers);
+        if (sigV4 != null && operation.inputEvents() != null) {
+            // Signs the request with the payload hash of the AWS SDKs, then each event
+            headers.put(CONTENT_SHA256, STREAMING_EVENTS);
+        }
+        CallStreams streams = new CallStreams();
+        CallHeaders call = new CallHeaders(headers, streams);
         int timeout = operation.spec().timeoutMillis();
         // The transport aborts the request when no response head arrives within timeoutMs
         RequestOverrideConfig override = RequestOverrideConfig.builder().addInterceptor(call)
                 .putConfig(HttpContext.HTTP_REQUEST_TIMEOUT, Duration.ofMillis(timeout)).build();
         String name = operation.shape().getId().getName();
-        // The body is read after the head: the whole call, on a virtual thread that keeps the
-        // trace context of the client span, is bounded by timeoutMs
-        Callable<Document> dynamicCall = () -> dynamic.call(name, input, override);
-        FutureTask<Document> task = new FutureTask<>(
+        // The body is read after the head: the whole call, events included, on a virtual thread
+        // that keeps the trace context of the client span, is bounded by timeoutMs
+        Callable<JsonNode> dynamicCall = () -> call(dynamic, operation, input, override, streams);
+        FutureTask<JsonNode> task = new FutureTask<>(
                 io.opentelemetry.context.Context.current().wrap(dynamicCall));
         Thread.ofVirtual().name("ikanos-smithy-" + name).start(task);
         try {
-            Document output = task.get(timeout, TimeUnit.MILLISECONDS);
-            return ContractResult.success(operation.view(), SmithyDocuments.toJson(output), true);
+            JsonNode output = task.get(timeout, TimeUnit.MILLISECONDS);
+            return ContractResult.success(operation.view(), output, true);
         } catch (TimeoutException e) {
             task.cancel(true);
+            streams.cancel(e);
             return timedOut(operation, timeout, e);
         } catch (InterruptedException e) {
             task.cancel(true);
+            streams.cancel(e);
             Thread.currentThread().interrupt();
             return ContractResult.failure(operation.view(), 0, "The Smithy call was interrupted",
                     e, null);
         } catch (ExecutionException e) {
             // With oauth2, a token that could not be obtained: the request was not sent
             rethrowTokenUnavailable(e.getCause());
+            if (e.getCause() instanceof ErrorEvent event) {
+                return modeledFailure(operation, event.schema(), event.getMessage(), event);
+            }
+            if (e.getCause() instanceof EventStreamFailure failure) {
+                return ContractResult.failure(operation.view(), 502, failure.getMessage(),
+                        failure.getCause() != null ? failure.getCause() : failure, null);
+            }
             if (e.getCause() instanceof RuntimeException failure) {
                 return failure(operation, call, timeout, failure);
             }
@@ -671,6 +809,207 @@ public class SmithyConsumedAdapter extends ContractClientAdapter {
                 throw error;
             }
             return failure(operation, call, timeout, new IllegalStateException(e.getCause()));
+        }
+    }
+
+    /**
+     * Calls the operation: sends the input events, if any, on their own virtual thread, and reads
+     * the output events, if any, into an array.
+     *
+     * @return the output structure as JSON
+     */
+    JsonNode call(DynamicClient dynamic, Operation operation, CallInput input,
+            RequestOverrideConfig override, CallStreams streams) {
+        String name = operation.shape().getId().getName();
+        Document request = input.document();
+        EventStream<StructDocument> stream = null;
+        if (input.events() != null) {
+            stream = EventStream.newWriter();
+            streams.writer(stream);
+            request = input.with(operation, stream, service.getId());
+            if (input.events().isEmpty()) {
+                // Ended once the call has started it: ended before, it would fail the call
+                streams.endWhenSigned = true;
+            } else {
+                EventStream<StructDocument> events = stream;
+                Thread.ofVirtual().name("ikanos-smithy-events-" + name)
+                        .start(() -> write(events, input.events()));
+            }
+        }
+        try {
+            Document output = dynamic.call(name, request, override);
+            if (operation.outputEvents() == null) {
+                return SmithyDocuments.toJson(output);
+            }
+            return collect(operation, output, streams);
+        } finally {
+            if (stream != null) {
+                // Ends a writer still waiting, once the call is over: does nothing to one ended
+                stream.closeWithError(new IllegalStateException("The Smithy call is over"));
+            }
+        }
+    }
+
+    /** Writes the events, then ends the stream; a failure breaks the stream. */
+    static void write(EventStream<StructDocument> stream, List<StructDocument> events) {
+        try {
+            EventStreamWriter<StructDocument> writer = stream.asWriter();
+            for (StructDocument event : events) {
+                writer.write(event);
+            }
+            writer.close();
+        } catch (RuntimeException e) {
+            stream.closeWithError(e);
+        }
+    }
+
+    /**
+     * The output structure as JSON, with the event stream member as the array of the events read
+     * until the stream ends.
+     *
+     * @throws ErrorEvent for a modeled error event
+     * @throws EventStreamFailure for a stream that fails, or that passes a bound
+     */
+    JsonNode collect(Operation operation, Document output, CallStreams streams) {
+        ObjectNode result = IkanosMappers.json().createObjectNode();
+        for (String member : output.getMemberNames()) {
+            Document value = output.getMember(member);
+            if (value != null && !member.equals(operation.outputEvents())) {
+                result.set(member, SmithyDocuments.toJson(value));
+            }
+        }
+        ArrayNode events = result.putArray(operation.outputEvents());
+        Document stream = output.getMember(operation.outputEvents());
+        if (stream == null) {
+            return result;
+        }
+        EventStreamReader<? extends SerializableStruct> reader = stream.asEventStream()
+                .asReader();
+        try (reader) {
+            streams.reader(reader);
+            long chars = 0;
+            while (true) {
+                SerializableStruct event;
+                try {
+                    event = reader.read();
+                } catch (ModeledException e) {
+                    throw e;
+                } catch (RuntimeException e) {
+                    throw new EventStreamFailure("The Smithy event stream failed: "
+                            + bounded(e.getMessage(), MAX_REASON), e);
+                }
+                if (event == null) {
+                    return result;
+                }
+                Document document = event instanceof Document d ? d
+                        : Document.of(event);
+                failOnErrorEvent(operation, document);
+                JsonNode json = SmithyDocuments.toJson(document);
+                chars += json.toString().length();
+                if (events.size() >= MAX_EVENTS || chars > MAX_EVENT_CHARS) {
+                    throw new EventStreamFailure("The Smithy event stream passed "
+                            + (events.size() >= MAX_EVENTS ? MAX_EVENTS + " events"
+                                    : MAX_EVENT_CHARS + " characters of events")
+                            + ": it was cancelled", null);
+                }
+                events.add(json);
+            }
+        }
+    }
+
+    /** Throws an {@link ErrorEvent} for an event that is a modeled error of the union. */
+    static void failOnErrorEvent(Operation operation, Document event) {
+        for (String member : event.getMemberNames()) {
+            Schema schema = operation.errorEvents().get(member);
+            Document error = event.getMember(member);
+            if (schema != null && error != null) {
+                throw new ErrorEvent(schema, message(error));
+            }
+        }
+    }
+
+    /** The {@code message} (or {@code Message}) member of an error, or {@code null}. */
+    static String message(Document error) {
+        for (String name : List.of("message", "Message")) {
+            Document member = error.getMember(name);
+            if (member != null && member.type() == ShapeType.STRING) {
+                return member.asString();
+            }
+        }
+        return null;
+    }
+
+    /**
+     * The event streams of one call, broken when the call ends early: a stream set once the call
+     * is cancelled is broken at once.
+     */
+    static final class CallStreams {
+
+        private EventStream<StructDocument> writer;
+        private EventStreamReader<? extends SerializableStruct> reader;
+        private Exception cancelled;
+        private volatile boolean endWhenSigned;
+
+        synchronized void writer(EventStream<StructDocument> stream) {
+            writer = stream;
+            if (cancelled != null) {
+                stream.closeWithError(cancelled);
+            }
+        }
+
+        synchronized void reader(EventStreamReader<? extends SerializableStruct> stream) {
+            reader = stream;
+            if (cancelled != null) {
+                throw new EventStreamFailure("The Smithy call was cancelled", cancelled);
+            }
+        }
+
+        /** Ends an input stream without events, once smithy-java has started it. */
+        void signed() {
+            EventStream<StructDocument> w;
+            synchronized (this) {
+                w = writer;
+            }
+            if (endWhenSigned && w != null) {
+                w.close();
+            }
+        }
+
+        synchronized void cancel(Exception cause) {
+            cancelled = cause;
+            if (writer != null) {
+                writer.closeWithError(cause);
+            }
+            if (reader != null) {
+                reader.close();
+            }
+        }
+    }
+
+    /** A modeled error event, which ends the call as a modeled error does. */
+    static final class ErrorEvent extends RuntimeException {
+
+        private static final long serialVersionUID = 1L;
+        private final transient Schema schema;
+
+        ErrorEvent(Schema schema, String message) {
+            super(message != null ? message : "The Smithy service sent the error event "
+                    + schema.id().getName());
+            this.schema = schema;
+        }
+
+        Schema schema() {
+            return schema;
+        }
+    }
+
+    /** An event stream that fails or passes a bound: 502. */
+    static final class EventStreamFailure extends RuntimeException {
+
+        private static final long serialVersionUID = 1L;
+
+        EventStreamFailure(String message, Throwable cause) {
+            super(message, cause);
         }
     }
 
@@ -705,17 +1044,18 @@ public class SmithyConsumedAdapter extends ContractClientAdapter {
     }
 
     static ContractResult modeledFailure(Operation operation, ModeledException e) {
-        Schema schema = e.schema();
         String reason = e.getMessage();
         if (e instanceof DocumentException document) {
-            for (String name : List.of("message", "Message")) {
-                Document member = document.getContents().getMember(name);
-                if (member != null && member.type() == ShapeType.STRING) {
-                    reason = member.asString();
-                    break;
-                }
+            String message = message(document.getContents());
+            if (message != null) {
+                reason = message;
             }
         }
+        return modeledFailure(operation, e.schema(), reason, e);
+    }
+
+    static ContractResult modeledFailure(Operation operation, Schema schema, String reason,
+            Throwable e) {
         return ContractResult.failure(operation.view(), statusOf(schema),
                 bounded(reason, MAX_REASON), e, schema.id().getName());
     }
@@ -732,15 +1072,18 @@ public class SmithyConsumedAdapter extends ContractClientAdapter {
 
     /**
      * Adds the credential, the static headers and the trace context to the request of one call,
-     * before it is signed, and records the HTTP status received.
+     * before it is signed, ends an input event stream without events once it is started, and
+     * records the HTTP status received.
      */
     static final class CallHeaders implements ClientInterceptor {
 
         private final Map<String, String> headers;
+        private final CallStreams streams;
         private volatile int status;
 
-        CallHeaders(Map<String, String> headers) {
+        CallHeaders(Map<String, String> headers, CallStreams streams) {
             this.headers = headers;
+            this.streams = streams;
         }
 
         int status() {
@@ -755,6 +1098,12 @@ public class SmithyConsumedAdapter extends ContractClientAdapter {
             ModifiableHttpRequest modifiable = request.toModifiable();
             headers.forEach(modifiable::setHeader);
             return hook.asRequestType(modifiable);
+        }
+
+        @Override
+        public void readAfterSigning(RequestHook<?, ?, ?> hook) {
+            // smithy-java starts the input event stream just before this hook
+            streams.signed();
         }
 
         @Override
