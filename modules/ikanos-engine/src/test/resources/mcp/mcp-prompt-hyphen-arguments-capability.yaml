@@ -1,0 +1,44 @@
+ikanos: 1.0.0-beta11
+info:
+  title: MCP Prompt Hyphenated Arguments Capability
+  description: A prompt whose argument names contain hyphens (issue 1347)
+  tags:
+  - Test
+  - MCP
+  created: '2026-12-05'
+  modified: '2026-12-05'
+capability:
+  exposes:
+  - type: mcp
+    address: localhost
+    port: 9133
+    namespace: prompt-hyphen-arguments
+    description: Test MCP server whose prompt arguments are named in kebab-case.
+    tools:
+      list-ships:
+        description: List ships.
+        call: fleet.list-ships
+    prompts:
+      ship-brief:
+        title: Ship brief
+        description: Summarize a ship, named by its IMO number, and the port it sails to.
+        arguments:
+          ship-id:
+            description: IMO number of the ship
+            required: true
+          port-code:
+            description: UN/LOCODE of the destination port
+            required: false
+        template:
+        - role: user
+          content: "Summarize ship {{ship-id}}, bound for {{port-code}}."
+  consumes:
+  - type: http
+    namespace: fleet
+    baseUri: http://localhost:8080/v1
+    resources:
+      ships:
+        path: ships
+        operations:
+          list-ships:
+            method: GET
