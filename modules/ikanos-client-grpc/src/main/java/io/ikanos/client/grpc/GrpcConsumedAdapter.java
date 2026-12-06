@@ -534,12 +534,13 @@ public class GrpcConsumedAdapter extends ContractClientAdapter {
     }
 
     /**
-     * A Restlet client that routes a tunneled endpoint on its host name. Restlet 3.0.0-m3's
+     * A Restlet client that routes a tunneled endpoint on its host name. Restlet 3.0.0-m4's
      * {@code org.restlet.ext.grpc} sends every gRPC metadata entry, credentials included, as raw
      * headers, and requests the address grpc-java resolved, not the host name, with that address
      * as {@code Host} (sent as {@code :authority}). For a tunneled endpoint, this client puts the
      * host name back in the request's host and in the raw {@code Host} header, since the connector
-     * picks the tunnel by the request's host.
+     * picks the tunnel by the request's host. Restlet could keep the host name itself
+     * (restlet-framework-java#1805), which would retire this class.
      */
     static final class MetadataClient extends Client {
 

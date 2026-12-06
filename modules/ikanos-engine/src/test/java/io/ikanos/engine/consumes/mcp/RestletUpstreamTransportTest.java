@@ -232,8 +232,10 @@ class RestletUpstreamTransportTest {
         assertEquals(List.of("tools/call Bearer alice", "tools/call Bearer bob"), calls());
     }
 
-    /** {@code tools/list} has no call parameters: a credential only a call fills is left out. */
-    /** TODO(Restlet M4, #1269): holds without {@code repeatable} once Restlet sends #1777's entity. */
+    /**
+     * The AWS Signature Version 4 signer hashes the body, so it needs one it can read again, as
+     * the Restlet MCP client sends since restlet-framework-java#1777.
+     */
     @Test
     void callShouldBeSignedWithAwsSigV4WhichHashesTheBody() throws Exception {
         adapter.stop();
@@ -265,21 +267,7 @@ class RestletUpstreamTransportTest {
         assertTrue(calls().getFirst().contains("AWS4-HMAC-SHA256"), calls().getFirst());
     }
 
-    @Test
-    void repeatableShouldMakeATransientEntityReadableAgain() throws Exception {
-        Request request = new Request(org.restlet.data.Method.POST, "http://localhost/mcp",
-                new org.restlet.representation.ByteArrayRepresentation(
-                        "{\"a\":1}".getBytes(java.nio.charset.StandardCharsets.UTF_8),
-                        MediaType.APPLICATION_JSON));
-
-        RestletUpstreamTransport.repeatable(request);
-
-        assertTrue(!request.getEntity().isTransient());
-        assertEquals("{\"a\":1}", request.getEntity().getText());
-        assertEquals("{\"a\":1}", request.getEntity().getText());
-        assertEquals(MediaType.APPLICATION_JSON, request.getEntity().getMediaType());
-    }
-
+    /** {@code tools/list} has no call parameters: a credential only a call fills is left out. */
     @Test
     void listToolsShouldGoWithoutACredentialThatOnlyACallFills() throws Exception {
         List<JsonNode> tools = adapter.listTools();
