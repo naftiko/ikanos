@@ -383,9 +383,10 @@ rules:
       `select: first`, `last` or `single` on an array output whose mapping
       ends with a filter or a wildcard, whose matches are never lists. The
       engine rejects the capability at startup otherwise. The placeholders of
-      an output bound with `schema:` (its `mapping` and `mappings`) are checked
-      here, its shape by `ikanos-definitions-mappings`; a mapping that is not a
-      valid JSONPath is reported by the engine and `ikanos validate`.
+      an output bound with `schema:` (its `mapping`, and its `mappings` merged
+      over the mapping sets it lists) are checked here, its shape by
+      `ikanos-definitions-mappings`; a mapping that is not a valid JSONPath is
+      reported by the engine and `ikanos validate`.
     severity: error
     recommended: true
     given: "$"
