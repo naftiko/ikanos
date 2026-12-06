@@ -115,6 +115,14 @@ public class ResolverTest {
       }
 
       @Test
+      public void resolveMustacheTemplateShouldRenderHyphenatedName() {
+        // #1347: MCP tool content renders with Mustache, which reads {{ship-id}} as one name,
+        // unlike the prompt placeholder pattern before the fix.
+        assertEquals("Ship IMO-9321483",
+            Resolver.resolveMustacheTemplate("Ship {{ship-id}}", Map.of("ship-id", "IMO-9321483")));
+      }
+
+      @Test
       public void resolveMustacheTemplateShouldKeepLiteralBraceBeforeSectionTag() {
         // #848: "{" + "{{#v}}" must not be read as a triple-mustache tag.
         assertEquals("{x}", Resolver.resolveMustacheTemplate("{{{#v}}x{{/v}}}", Map.of("v", "1")));
