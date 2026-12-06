@@ -1573,8 +1573,8 @@ class MappedOutputDefinitionsExpanderTest {
         DefinitionsExpander.Result result = DefinitionsExpander.expandAll(spec);
 
         assertEquals(List.of("MCP adapter 'tools', tool 'get-ship', output: 'schema: ship' takes"
-                + " only 'mappings', 'mappingSets' and 'mapping' in a mapped output, found"
-                + " [properties].",
+                + " only 'mappings', 'mappingSets', 'mapping' and 'select' in a mapped output,"
+                + " found [properties].",
                 "MCP adapter 'tools', tool 'get-ship', output: unknown mapping set 'ship-from-crm'."
                 + " MCP adapter 'tools' declares ship-from-registry, ship-from-ais."),
                 result.errors());
