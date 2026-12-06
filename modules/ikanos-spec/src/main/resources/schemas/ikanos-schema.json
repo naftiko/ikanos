@@ -1350,7 +1350,7 @@
         },
         "mappings": {
           "type": "array",
-          "description": "Maps step outputs to the function's output parameters.",
+          "description": "Maps step outputs to the function's output parameters. A declared output parameter whose mapping resolves to nothing is null, even when none resolves (for example when the steps that produce them were skipped), so the answer keeps its declared shape.",
           "items": {
             "$ref": "#/$defs/StepOutputMapping"
           }
@@ -2217,7 +2217,7 @@
         },
         "mappings": {
           "type": "array",
-          "description": "Maps step outputs to the tool's output parameters.",
+          "description": "Maps step outputs to the tool's output parameters. A declared output parameter whose mapping resolves to nothing is null, even when none resolves (for example when the steps that produce them were skipped), so the answer keeps its declared shape.",
           "items": {
             "$ref": "#/$defs/StepOutputMapping"
           }
@@ -3337,7 +3337,7 @@
         },
         "mappings": {
           "type": "array",
-          "description": "Maps step outputs to the operation's output parameters.",
+          "description": "Maps step outputs to the operation's output parameters. A declared output parameter whose mapping resolves to nothing is null, even when none resolves (for example when the steps that produce them were skipped), so the answer keeps its declared shape.",
           "items": {
             "$ref": "#/$defs/StepOutputMapping"
           }

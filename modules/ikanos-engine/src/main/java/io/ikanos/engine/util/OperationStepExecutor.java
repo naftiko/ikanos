@@ -1081,10 +1081,17 @@ public class OperationStepExecutor {
      * coerced to their declared type. This is what makes the advertised MCP {@code outputSchema}
      * of an orchestrated tool hold.</p>
      *
+     * <p>When no mapping resolves (the steps that produce them were skipped by their guard, or
+     * found nothing), the answer is still that shape, with every declared parameter
+     * {@code null}, as long as a named output parameter is declared: the unit advertises that
+     * shape (an MCP {@code outputSchema}, a REST response), so it is a normal result, not the
+     * fallback to the last result that ran.</p>
+     *
      * @param mappings         the list of step output mappings to apply
      * @param outputParameters the declared orchestrated output parameters (may be {@code null})
      * @param stepContext      the execution context containing step outputs
-     * @return the composite JSON string, or {@code null} when no mapping resolved
+     * @return the composite JSON string, or {@code null} when no mapping resolved and no named
+     *         output parameter is declared
      */
     public String resolveStepMappings(List<StepOutputMappingSpec> mappings,
             List<OutputParameterSpec> outputParameters, StepExecutionContext stepContext)
@@ -1102,12 +1109,17 @@ public class OperationStepExecutor {
             }
         }
 
-        if (result.isEmpty()) {
+        if (result.isEmpty() && !declaresNamedOutput(outputParameters)) {
             return null;
         }
 
         return mapper.writeValueAsString(
                 Resolver.shapeStepOutput(outputParameters, result, mapper));
+    }
+
+    private static boolean declaresNamedOutput(List<OutputParameterSpec> outputParameters) {
+        return outputParameters != null && outputParameters.stream()
+                .anyMatch(param -> param != null && param.getName() != null);
     }
 
     /**
