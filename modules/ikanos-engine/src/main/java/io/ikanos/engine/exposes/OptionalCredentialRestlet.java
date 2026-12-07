@@ -18,6 +18,7 @@ import java.util.function.Predicate;
 import org.restlet.Request;
 import org.restlet.Response;
 import org.restlet.Restlet;
+import org.restlet.data.Status;
 
 /**
  * Puts an authentication restlet in front of an adapter with {@code authentication.required: false}
@@ -61,6 +62,9 @@ public class OptionalCredentialRestlet extends Restlet {
         AccessControl.markAnonymous(request);
         next.handle(request, response);
         if (AccessControl.isChallengeRequired(response)) {
+            // Set again: the Restlet MCP server's JSON-RPC error answer replaces the 401 that
+            // requireCredential set with a 400, and schemes with no challenge add nothing
+            response.setStatus(Status.CLIENT_ERROR_UNAUTHORIZED);
             challenge.accept(response);
         }
     }
