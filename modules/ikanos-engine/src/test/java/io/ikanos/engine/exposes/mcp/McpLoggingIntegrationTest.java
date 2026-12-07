@@ -444,12 +444,12 @@ class McpLoggingIntegrationTest {
                         ship-order:
                           description: "Checks order 42, then confirms it"
                           steps:
-                            check-order:
+                            - name: "check-order"
                               type: "call"
-                              call: "shop.get-order"
-                            confirm-order:
+                              what: "shop.get-order"
+                            - name: "confirm-order"
                               type: "call"
-                              call: "shop.get-order"
+                              what: "shop.get-order"
                           mappings:
                             - target: "status"
                               value: "$.confirm-order.status"
@@ -465,9 +465,9 @@ class McpLoggingIntegrationTest {
                         broken-order:
                           description: "Reads an order whose upstream fails"
                           steps:
-                            read-broken:
+                            - name: "read-broken"
                               type: "call"
-                              call: "shop.get-broken"
+                              what: "shop.get-broken"
                           mappings:
                             - target: "status"
                               value: "$.read-broken.status"

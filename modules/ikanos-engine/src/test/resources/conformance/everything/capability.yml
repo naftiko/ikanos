@@ -144,9 +144,9 @@ capability:
         test_logging_tool:
           description: "Reads the static text in one step, logging what it does when asked to."
           steps:
-            read-text:
+            - name: "read-text"
               type: "call"
-              call: "loopback.get-static-text"
+              what: "loopback.get-static-text"
           mappings:
             - target: "text"
               value: "$.read-text.text"
