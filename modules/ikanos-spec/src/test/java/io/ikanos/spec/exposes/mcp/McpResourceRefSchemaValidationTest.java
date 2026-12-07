@@ -67,7 +67,7 @@ class McpResourceRefSchemaValidationTest {
 
     @ParameterizedTest
     @ValueSource(strings = {"call: \"shop-api.get-order\"", "location: \"file:///tmp/orders\"",
-            "steps: {get: {type: call, call: \"shop-api.get-order\"}}",
+            "steps: [{name: get, type: call, what: \"shop-api.get-order\"}]",
             "mappings: [{target: name, value: \"$.name\"}]"})
     void schemaShouldRejectRefNextToAnotherSource(String line) throws Exception {
         assertInvalid(resource(line));
