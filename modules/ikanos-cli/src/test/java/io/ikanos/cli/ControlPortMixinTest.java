@@ -90,8 +90,8 @@ public class ControlPortMixinTest {
                     - type: control
                       port: 9443
                       tls:
-                        certificate: "{{TLS_CERTIFICATE}}"
-                        privateKey: "{{TLS_PRIVATE_KEY}}"
+                        serverCertificate: "{{TLS_CERTIFICATE}}"
+                        serverPrivateKey: "{{TLS_PRIVATE_KEY}}"
                 """.formatted(IKANOS));
 
         String originalDir = System.getProperty("user.dir");
@@ -117,8 +117,8 @@ public class ControlPortMixinTest {
                     - type: control
                       port: 9443
                       tls:
-                        certificate: "{{TLS_CERTIFICATE}}"
-                        privateKey: "{{TLS_PRIVATE_KEY}}"
+                        serverCertificate: "{{TLS_CERTIFICATE}}"
+                        serverPrivateKey: "{{TLS_PRIVATE_KEY}}"
                 """.formatted(IKANOS));
 
         String originalDir = System.getProperty("user.dir");

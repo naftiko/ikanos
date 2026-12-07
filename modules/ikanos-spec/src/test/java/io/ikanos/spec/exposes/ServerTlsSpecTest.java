@@ -38,8 +38,8 @@ class ServerTlsSpecTest {
                     - type: "control"
                       port: 9443
                       tls:
-                        certificate: "{{TLS_CERTIFICATE}}"
-                        privateKey: "{{TLS_PRIVATE_KEY}}"
+                        serverCertificate: "{{TLS_CERTIFICATE}}"
+                        serverPrivateKey: "{{TLS_PRIVATE_KEY}}"
                         minVersion: "1.2"
                         namedGroups: ["x25519", "secp256r1"]
                 """.formatted(VersionHelper.getSchemaVersion());
@@ -47,8 +47,8 @@ class ServerTlsSpecTest {
         IkanosSpec spec = IkanosMappers.lenientYaml().readValue(yaml, IkanosSpec.class);
 
         ServerTlsSpec tls = spec.getCapability().getExposes().get(0).getTls();
-        assertEquals("{{TLS_CERTIFICATE}}", tls.getCertificate());
-        assertEquals("{{TLS_PRIVATE_KEY}}", tls.getPrivateKey());
+        assertEquals("{{TLS_CERTIFICATE}}", tls.getServerCertificate());
+        assertEquals("{{TLS_PRIVATE_KEY}}", tls.getServerPrivateKey());
         assertEquals("1.2", tls.getMinVersion());
         assertEquals(List.of("x25519", "secp256r1"), tls.getNamedGroups());
     }

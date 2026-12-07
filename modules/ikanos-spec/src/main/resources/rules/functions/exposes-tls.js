@@ -4,11 +4,11 @@
  * Checks the `tls` block that serves an exposed adapter over HTTPS (issue #744), and the
  * adapters that send credentials without it. `options.check` selects the check:
  *
- *   - "binds-ref": every Mustache reference in `tls.certificate` or `tls.privateKey`, such as
+ *   - "binds-ref": every Mustache reference in `tls.serverCertificate` or `tls.serverPrivateKey`, such as
  *                  `{{TLS_PRIVATE_KEY}}` or `{{secrets.TLS_PRIVATE_KEY}}`, names a key, and
  *                  namespace when given, declared in `binds`. The engine fails to start
  *                  otherwise.
- *   - "private-key-literal": `tls.privateKey` is written into the capability instead of being
+ *   - "private-key-literal": `tls.serverPrivateKey` is written into the capability instead of being
  *                  read from a binding.
  *   - "plaintext-credentials": an adapter with `authentication` listens beyond loopback without
  *                  `tls`, so its callers send their credentials in clear text unless a proxy in
@@ -70,7 +70,7 @@ function checkBindsRef(doc, adapter, path) {
   }
   const bindings = collectBindings(doc);
   const results = [];
-  for (const field of ["certificate", "privateKey"]) {
+  for (const field of ["serverCertificate", "serverPrivateKey"]) {
     const value = tls[field];
     if (typeof value !== "string") {
       continue;
@@ -104,17 +104,17 @@ function checkBindsRef(doc, adapter, path) {
 
 function checkPrivateKeyLiteral(adapter, path) {
   const tls = adapter.tls;
-  if (!tls || typeof tls !== "object" || typeof tls.privateKey !== "string") {
+  if (!tls || typeof tls !== "object" || typeof tls.serverPrivateKey !== "string") {
     return [];
   }
-  if (tls.privateKey.match(REFERENCE_PATTERN)) {
+  if (tls.serverPrivateKey.match(REFERENCE_PATTERN)) {
     return [];
   }
   return [{
-    message: "tls.privateKey of the " + label(adapter) + " is written into the capability."
+    message: "tls.serverPrivateKey of the " + label(adapter) + " is written into the capability."
       + " Reference a binding key instead, such as TLS_PRIVATE_KEY in double braces, so the"
       + " key stays out of source control.",
-    path: [...path, "tls", "privateKey"],
+    path: [...path, "tls", "serverPrivateKey"],
   }];
 }
 

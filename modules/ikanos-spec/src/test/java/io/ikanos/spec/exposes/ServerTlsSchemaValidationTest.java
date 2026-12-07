@@ -38,8 +38,8 @@ class ServerTlsSchemaValidationTest {
 
     /** A tls block at the indentation of an adapter's fields. */
     private static final String TLS = "      tls:\n"
-            + "        certificate: \"{{TLS_CERTIFICATE}}\"\n"
-            + "        privateKey: \"{{TLS_PRIVATE_KEY}}\"\n";
+            + "        serverCertificate: \"{{TLS_CERTIFICATE}}\"\n"
+            + "        serverPrivateKey: \"{{TLS_PRIVATE_KEY}}\"\n";
 
     private static Schema schema;
 
@@ -86,7 +86,7 @@ class ServerTlsSchemaValidationTest {
 
     @Test
     void schemaShouldRejectTlsWithoutAPrivateKey() throws Exception {
-        assertInvalid(rest("      tls:\n        certificate: \"{{TLS_CERTIFICATE}}\"\n"));
+        assertInvalid(rest("      tls:\n        serverCertificate: \"{{TLS_CERTIFICATE}}\"\n"));
     }
 
     @Test

@@ -756,7 +756,7 @@ public class IkanosPolychroRulesetTest {
     public void tlsBindsRefRuleShouldReportAnUndeclaredKeyAtThePrivateKey() {
         assertRuleFires("rules/polychro-exposes-tls-unbound.yaml", "ikanos-tls-binds-ref");
         assertReportsAt("rules/polychro-exposes-tls-unbound.yaml", "ikanos-tls-binds-ref",
-            "$.capability.exposes[0].tls.privateKey");
+            "$.capability.exposes[0].tls.serverPrivateKey");
     }
 
     @Test

@@ -970,13 +970,13 @@
     },
     "ServerTls": {
       "type": "object",
-      "description": "Serves the adapter over HTTPS instead of plain HTTP. The certificate and key are read once, when the capability starts: restart it to serve a renewed certificate. Adapters that share an `address` and `port` share one listener, so they must declare the same `tls`. Leave it out when a proxy or load balancer in front of the engine terminates TLS.",
+      "description": "Serves the adapter over HTTPS instead of plain HTTP. The certificate and key are read once, when the capability starts: restart it to serve a renewed certificate. Adapters that share an `address` and `port` share one listener, so they must declare the same `tls`. Leave it out when a proxy or load balancer in front of the engine terminates TLS. Properties are prefixed by the side of the connection they belong to: `server*` for what this adapter presents as the server, `client*` for what it expects from callers (reserved for mutual TLS, #1371: `clientCertificateAuthorities`, `clientCertificateRequired`). A consumed adapter's `ClientTls` (#379) uses the same names the other way round: `clientCertificate`, `clientPrivateKey`, `serverCertificateAuthorities`.",
       "properties": {
-        "certificate": {
+        "serverCertificate": {
           "type": "string",
           "description": "PEM certificate chain the adapter presents: its own certificate first, then any intermediate certificates. Usually a `{{VAR}}` expression resolved from `binds`, such as `{{TLS_CERTIFICATE}}`."
         },
-        "privateKey": {
+        "serverPrivateKey": {
           "type": "string",
           "description": "PEM private key of the adapter's certificate, unencrypted PKCS#8 (`-----BEGIN PRIVATE KEY-----`); `openssl pkcs8 -topk8 -nocrypt` converts other formats. Write a `{{VAR}}` expression resolved from `binds`, such as `{{TLS_PRIVATE_KEY}}`, never the key itself."
         },
@@ -1001,8 +1001,8 @@
         }
       },
       "required": [
-        "certificate",
-        "privateKey"
+        "serverCertificate",
+        "serverPrivateKey"
       ],
       "additionalProperties": false
     },

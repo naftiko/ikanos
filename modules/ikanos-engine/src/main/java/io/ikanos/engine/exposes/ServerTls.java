@@ -92,8 +92,8 @@ public final class ServerTls {
     public static ServerTls resolve(ServerTlsSpec spec, Map<String, Object> bindings,
             String adapter) {
         Map<String, Object> values = bindings != null ? bindings : Map.of();
-        String certificatePem = render("certificate", spec.getCertificate(), values, adapter);
-        String privateKeyPem = render("privateKey", spec.getPrivateKey(), values, adapter);
+        String certificatePem = render("serverCertificate", spec.getServerCertificate(), values, adapter);
+        String privateKeyPem = render("serverPrivateKey", spec.getServerPrivateKey(), values, adapter);
         List<X509Certificate> chain = parseCertificates(certificatePem, adapter);
         PrivateKey key = parsePrivateKey(privateKeyPem, chain.get(0), adapter);
         requireMatchingKey(chain.get(0).getPublicKey(), key, adapter);
@@ -161,7 +161,7 @@ public final class ServerTls {
     }
 
     static List<X509Certificate> parseCertificates(String pem, String adapter) {
-        String where = "The tls.certificate of " + adapter;
+        String where = "The tls.serverCertificate of " + adapter;
         if (!pem.contains("-----BEGIN CERTIFICATE-----")) {
             throw new IllegalArgumentException(where
                     + " is not a PEM certificate: it must start with -----BEGIN CERTIFICATE-----.");
@@ -184,7 +184,7 @@ public final class ServerTls {
     }
 
     static PrivateKey parsePrivateKey(String pem, X509Certificate leaf, String adapter) {
-        String where = "The tls.privateKey of " + adapter;
+        String where = "The tls.serverPrivateKey of " + adapter;
         Matcher other = OTHER_KEY.matcher(pem);
         if (other.find()) {
             throw new IllegalArgumentException(where + " is a PEM " + other.group(1)
@@ -207,7 +207,7 @@ public final class ServerTls {
             return KeyFactory.getInstance(algorithm).generatePrivate(new PKCS8EncodedKeySpec(der));
         } catch (GeneralSecurityException e) {
             throw new IllegalArgumentException(where + " cannot be read as a " + algorithm
-                    + " key, the algorithm of the first certificate of tls.certificate.");
+                    + " key, the algorithm of the first certificate of tls.serverCertificate.");
         }
     }
 
@@ -236,8 +236,8 @@ public final class ServerTls {
             matches = false;
         }
         if (!matches) {
-            throw new IllegalArgumentException("The tls.privateKey of " + adapter
-                    + " does not belong to the first certificate of tls.certificate.");
+            throw new IllegalArgumentException("The tls.serverPrivateKey of " + adapter
+                    + " does not belong to the first certificate of tls.serverCertificate.");
         }
     }
 

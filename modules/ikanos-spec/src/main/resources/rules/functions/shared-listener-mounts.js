@@ -148,8 +148,8 @@ function canonicalTls(tls) {
     return null;
   }
   return JSON.stringify([
-    tls.certificate === undefined ? null : tls.certificate,
-    tls.privateKey === undefined ? null : tls.privateKey,
+    tls.serverCertificate === undefined ? null : tls.serverCertificate,
+    tls.serverPrivateKey === undefined ? null : tls.serverPrivateKey,
     tls.minVersion === undefined ? "1.3" : tls.minVersion,
     tls.namedGroups === undefined ? null : tls.namedGroups,
   ]);

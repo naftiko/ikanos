@@ -31,8 +31,8 @@ capability:
       path: "/api"
       namespace: "greeting-api"
       tls:
-        certificate: "{{TLS_CERTIFICATE}}"
-        privateKey: "{{TLS_PRIVATE_KEY}}"
+        serverCertificate: "{{TLS_CERTIFICATE}}"
+        serverPrivateKey: "{{TLS_PRIVATE_KEY}}"
       resources:
         hello:
           path: "/hello"
