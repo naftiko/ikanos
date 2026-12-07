@@ -674,6 +674,25 @@ class McpSamplingRootsIntegrationTest {
     }
 
     @Test
+    void loadShouldRefuseARestOperationReachingASamplingFlowInsideAContainerStep() {
+        String yaml = withRest("""
+                            steps:
+                              - name: "branch"
+                                type: choice
+                                if: "true"
+                                then:
+                                  type: call
+                                  what: support.draft-later
+                """);
+
+        IllegalArgumentException refused = assertThrows(IllegalArgumentException.class,
+                () -> new Capability(yamlMapper.readValue(yaml, IkanosSpec.class)));
+
+        assertTrue(refused.getMessage().startsWith("REST operation 'answer' reaches the sample"
+                + " step 'draft' at steps/branch/steps/then/steps/draft"), refused.getMessage());
+    }
+
+    @Test
     void loadShouldAcceptARestOperationThatAsksNothing() throws Exception {
         capability = new Capability(yamlMapper.readValue(withRest("""
                             call: port.book-slot

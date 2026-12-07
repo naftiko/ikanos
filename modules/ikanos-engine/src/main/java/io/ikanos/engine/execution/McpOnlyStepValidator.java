@@ -22,6 +22,7 @@ import io.ikanos.spec.exposes.ServerSpec;
 import io.ikanos.spec.exposes.rest.RestServerOperationSpec;
 import io.ikanos.spec.exposes.rest.RestServerResourceSpec;
 import io.ikanos.spec.exposes.rest.RestServerSpec;
+import io.ikanos.spec.util.NestedSteps;
 import io.ikanos.spec.util.OperationStepCallSpec;
 import io.ikanos.spec.util.OperationStepRootsSpec;
 import io.ikanos.spec.util.OperationStepSampleSpec;
@@ -114,6 +115,13 @@ public final class McpOnlyStepValidator {
             }
             if (step instanceof OperationStepCallSpec callStep && callStep.getCall() != null) {
                 String found = inFlow(callStep.getCall(), path + "/", flows, depth);
+                if (found != null) {
+                    return found;
+                }
+            }
+            if (step instanceof NestedSteps nested) {
+                // The tracks of a parallel step, the do of a forEach, the paths of a choice.
+                String found = inSteps(nested.nestedSteps(), path + "/", flows, depth);
                 if (found != null) {
                     return found;
                 }
