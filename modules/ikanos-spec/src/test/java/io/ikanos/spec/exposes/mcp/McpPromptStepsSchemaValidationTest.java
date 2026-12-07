@@ -97,7 +97,7 @@ class McpPromptStepsSchemaValidationTest {
     }
 
     private static final String ELICIT = """
-                            user-context:
+                            - name: user-context
                               type: "elicit"
                               requestKey: "user_context"
                               message: "What context should the prompt use?"
@@ -119,8 +119,8 @@ class McpPromptStepsSchemaValidationTest {
 
     @Test
     void schemaShouldRefuseAStepNameThatIsNotKebabCase() throws Exception {
-        List<Error> errors = validate(capability(ELICIT.replace("user-context:",
-                "user_context:")));
+        List<Error> errors = validate(capability(ELICIT.replace("name: user-context",
+                "name: user_context")));
 
         assertFalse(errors.isEmpty(), "A snake_case step name must be refused");
     }

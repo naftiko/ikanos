@@ -20,8 +20,10 @@ import java.util.Map;
 import com.fasterxml.jackson.annotation.JsonIgnore;
 import com.fasterxml.jackson.annotation.JsonInclude;
 import tools.jackson.databind.annotation.JsonDeserialize;
+import tools.jackson.databind.annotation.JsonSerialize;
 import io.ikanos.spec.exposes.AuthorizationSpec;
 
+import io.ikanos.spec.util.OperationStepListSerializer;
 import io.ikanos.spec.util.OperationStepMapDeserializer;
 import io.ikanos.spec.util.OperationStepSpec;
 import io.ikanos.spec.util.StepOrder;
@@ -69,6 +71,7 @@ public class McpServerPromptSpec {
 
     @JsonInclude(JsonInclude.Include.NON_EMPTY)
     @JsonDeserialize(using = OperationStepMapDeserializer.class)
+    @JsonSerialize(using = OperationStepListSerializer.class)
     private final Map<String, OperationStepSpec> steps = StepOrder.newSteps();
 
     public McpServerPromptSpec() {
