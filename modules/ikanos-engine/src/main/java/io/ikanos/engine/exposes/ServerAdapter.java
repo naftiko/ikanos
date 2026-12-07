@@ -55,6 +55,9 @@ public abstract class ServerAdapter extends Adapter {
     private int requestsInProgressLimit;
     private boolean sharedServer;
 
+    /** The TLS the adapter's listener serves with, or {@code null} for plain HTTP (#744). */
+    private ServerTls tls;
+
     public ServerAdapter(Capability capability, ServerSpec spec) {
         this.capability = capability;
         this.spec = spec;
@@ -66,7 +69,8 @@ public abstract class ServerAdapter extends Adapter {
      * waiting (issue #897).
      */
     protected void initServer(String address, int port, Restlet handler) {
-        this.server = createServer(address, port, requestsInProgressLimit);
+        this.tls = resolveTls();
+        this.server = createServer(address, port, requestsInProgressLimit, tls);
         this.server.setNext(new UncaughtExceptionFilter(handler));
         this.handler = handler;
     }
@@ -78,6 +82,9 @@ public abstract class ServerAdapter extends Adapter {
      * request is in progress, so a lower value would cut calls that used to succeed.
      */
     static final int IDLE_TIMEOUT_MILLIS = 30_000;
+
+    /** The server context attribute Restlet reads its SSL context factory from. */
+    static final String SSL_CONTEXT_FACTORY_ATTRIBUTE = "sslContextFactory";
 
     /**
      * Configures a server connector exactly like the one each adapter opens on its own, so that a
@@ -94,8 +101,21 @@ public abstract class ServerAdapter extends Adapter {
      * (#920): the adapter's own limit applies, and nothing needs sizing here.
      */
     static Server createServer(String address, int port, int requestsInProgress) {
-        Server result = new Server(Protocol.HTTP, address, port);
+        return createServer(address, port, requestsInProgress, null);
+    }
+
+    /**
+     * Same, served over HTTPS with {@code tls}, or over plain HTTP when it is {@code null}
+     * (#744). Restlet's Netty server takes the SSL context factory from the
+     * {@code sslContextFactory} attribute of the server's context.
+     */
+    static Server createServer(String address, int port, int requestsInProgress, ServerTls tls) {
+        Server result = new Server(tls != null ? Protocol.HTTPS : Protocol.HTTP, address, port);
         result.setContext(new Context());
+        if (tls != null) {
+            result.getContext().getAttributes().put(SSL_CONTEXT_FACTORY_ATTRIBUTE,
+                    tls.newSslContextFactory());
+        }
 
         // Configurable idle timeout is tracked in https://github.com/naftiko/ikanos/issues/835.
         result.getContext().getParameters().add("connector.idleTimeout",
@@ -134,6 +154,23 @@ public abstract class ServerAdapter extends Adapter {
 
     public boolean isSharedServer() {
         return sharedServer;
+    }
+
+    /**
+     * Resolves the spec's {@code tls} block against the capability's bindings, once, when the
+     * server is created; a missing, unbound or malformed value fails the load (#744).
+     */
+    ServerTls resolveTls() {
+        if (getSpec().getTls() == null) {
+            return null;
+        }
+        Map<String, Object> bindings = capability != null ? capability.getBindings() : null;
+        return ServerTls.resolve(getSpec().getTls(), bindings, describe());
+    }
+
+    /** @return the TLS this adapter's listener serves with, or {@code null} for plain HTTP */
+    public ServerTls getServerTls() {
+        return tls;
     }
 
     public Capability getCapability() {

@@ -968,6 +968,44 @@
         }
       ]
     },
+    "ServerTls": {
+      "type": "object",
+      "description": "Serves the adapter over HTTPS instead of plain HTTP. The certificate and key are read once, when the capability starts: restart it to serve a renewed certificate. Adapters that share an `address` and `port` share one listener, so they must declare the same `tls`. Leave it out when a proxy or load balancer in front of the engine terminates TLS.",
+      "properties": {
+        "certificate": {
+          "type": "string",
+          "description": "PEM certificate chain the adapter presents: its own certificate first, then any intermediate certificates. Usually a `{{VAR}}` expression resolved from `binds`, such as `{{TLS_CERTIFICATE}}`."
+        },
+        "privateKey": {
+          "type": "string",
+          "description": "PEM private key of the adapter's certificate, unencrypted PKCS#8 (`-----BEGIN PRIVATE KEY-----`); `openssl pkcs8 -topk8 -nocrypt` converts other formats. Write a `{{VAR}}` expression resolved from `binds`, such as `{{TLS_PRIVATE_KEY}}`, never the key itself."
+        },
+        "minVersion": {
+          "type": "string",
+          "enum": [
+            "1.2",
+            "1.3"
+          ],
+          "default": "1.3",
+          "description": "Oldest TLS version the adapter accepts. Default: `1.3`. Set `1.2` only for clients that cannot use TLS 1.3."
+        },
+        "namedGroups": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1
+          },
+          "minItems": 1,
+          "uniqueItems": true,
+          "description": "Key exchange groups the adapter accepts, most preferred first, as the Java runtime names them, such as `x25519` or `secp256r1`. Default: the runtime's own list. A group the runtime does not support fails the start, so a hybrid post-quantum group such as `X25519MLKEM768` can only be listed on a runtime that supports it."
+        }
+      },
+      "required": [
+        "certificate",
+        "privateKey"
+      ],
+      "additionalProperties": false
+    },
     "MountPath": {
       "type": "string",
       "description": "Mount prefix of an exposed adapter on its listener: `/` for the root, or one or more full path segments such as `/api` or `/mcp`, without a trailing slash or template variables. A request matches when its path equals the prefix or continues it with a `/`, so `/mcp` matches `/mcp` and `/mcp/tools` but not `/mcpx`.",
@@ -1609,6 +1647,9 @@
           "minimum": 1,
           "maximum": 65535
         },
+        "tls": {
+          "$ref": "#/$defs/ServerTls"
+        },
         "path": {
           "$ref": "#/$defs/MountPath",
           "description": "Mount prefix on the listener. Default: `/`. Lets several adapters share one `address` and `port`."
@@ -1717,6 +1758,9 @@
           "type": "integer",
           "minimum": 1,
           "maximum": 65535
+        },
+        "tls": {
+          "$ref": "#/$defs/ServerTls"
         },
         "path": {
           "$ref": "#/$defs/MountPath",
@@ -1893,6 +1937,11 @@
               {
                 "required": [
                   "card"
+                ]
+              },
+              {
+                "required": [
+                  "tls"
                 ]
               }
             ]
@@ -5928,6 +5977,9 @@
           "minimum": 1,
           "maximum": 65535,
           "description": "TCP port for the control adapter."
+        },
+        "tls": {
+          "$ref": "#/$defs/ServerTls"
         },
         "authentication": {
           "$ref": "#/$defs/Authentication",

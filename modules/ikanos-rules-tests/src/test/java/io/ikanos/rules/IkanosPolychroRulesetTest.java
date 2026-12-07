@@ -737,6 +737,49 @@ public class IkanosPolychroRulesetTest {
     }
 
     // ────────────────────────────────────────────────────────────────
+    // Exposed TLS (#744)
+    // ────────────────────────────────────────────────────────────────
+
+    @Test
+    public void tlsRulesShouldNotFireOnBoundTlsSharedByAListener() {
+        LintResult result = lintFixtureAtSeverity("rules/polychro-exposes-tls-compliant.yaml",
+            "info");
+        for (String rule : List.of("ikanos-exposes-listener-tls-consistent",
+                "ikanos-tls-binds-ref", "ikanos-tls-private-key-must-bind",
+                "ikanos-exposes-credentials-over-plaintext")) {
+            assertFalse(result.output().contains(rule),
+                "Expected " + rule + " not to fire.\n" + result.output());
+        }
+    }
+
+    @Test
+    public void tlsBindsRefRuleShouldReportAnUndeclaredKeyAtThePrivateKey() {
+        assertRuleFires("rules/polychro-exposes-tls-unbound.yaml", "ikanos-tls-binds-ref");
+        assertReportsAt("rules/polychro-exposes-tls-unbound.yaml", "ikanos-tls-binds-ref",
+            "$.capability.exposes[0].tls.privateKey");
+    }
+
+    @Test
+    public void tlsPrivateKeyRuleShouldWarnOnAKeyWrittenIntoTheCapability() {
+        assertWarnsOn("rules/polychro-exposes-tls-literal-key.yaml",
+            "ikanos-tls-private-key-must-bind", "is written into the capability");
+    }
+
+    @Test
+    public void listenerTlsRuleShouldFireWhenOnlyOneAdapterOfAListenerDeclaresTls() {
+        assertRuleFires("rules/polychro-exposes-tls-mixed-listener.yaml",
+            "ikanos-exposes-listener-tls-consistent");
+        assertReportsAt("rules/polychro-exposes-tls-mixed-listener.yaml",
+            "ikanos-exposes-listener-tls-consistent", "$.capability.exposes[1].tls");
+    }
+
+    @Test
+    public void plaintextCredentialsRuleShouldWarnOnAuthenticationBeyondLoopbackWithoutTls() {
+        assertWarnsOn("rules/polychro-exposes-credentials-plaintext.yaml",
+            "ikanos-exposes-credentials-over-plaintext", "listens on '0.0.0.0'");
+    }
+
+    // ────────────────────────────────────────────────────────────────
     // Authorization (#999)
     // ────────────────────────────────────────────────────────────────
 

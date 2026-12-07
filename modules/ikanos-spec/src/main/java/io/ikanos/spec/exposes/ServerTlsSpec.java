@@ -1,0 +1,123 @@
+/**
+ * Copyright 2025-2026 Naftiko
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License"); you may not use this file except
+ * in compliance with the License. You may obtain a copy of the License at
+ *
+ * http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software distributed under the License
+ * is distributed on an "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express
+ * or implied. See the License for the specific language governing permissions and limitations under
+ * the License.
+ */
+package io.ikanos.spec.exposes;
+
+import java.util.List;
+import java.util.Objects;
+import java.util.concurrent.atomic.AtomicReference;
+import com.fasterxml.jackson.annotation.JsonInclude;
+
+/**
+ * Exposed Adapter TLS Specification Element.
+ *
+ * <p>Serves an exposed adapter over HTTPS instead of plain HTTP (#744). The {@code certificate}
+ * and {@code privateKey} are PEM text, usually {@code {{VAR}}} expressions resolved from
+ * {@code binds} when the capability starts. Adapters that share an address and port share one
+ * listener, so they must declare equal blocks.</p>
+ */
+public class ServerTlsSpec {
+
+    /** The default and strictest {@link #getMinVersion() minimum version}. */
+    public static final String VERSION_1_3 = "1.3";
+
+    /** The oldest {@link #getMinVersion() minimum version} the schema allows. */
+    public static final String VERSION_1_2 = "1.2";
+
+    private final AtomicReference<String> certificate = new AtomicReference<>();
+
+    private final AtomicReference<String> privateKey = new AtomicReference<>();
+
+    private final AtomicReference<String> minVersion = new AtomicReference<>();
+
+    private final AtomicReference<List<String>> namedGroups = new AtomicReference<>();
+
+    public ServerTlsSpec() {}
+
+    public ServerTlsSpec(String certificate, String privateKey) {
+        this.certificate.set(certificate);
+        this.privateKey.set(privateKey);
+    }
+
+    public String getCertificate() {
+        return certificate.get();
+    }
+
+    public void setCertificate(String certificate) {
+        this.certificate.set(certificate);
+    }
+
+    public String getPrivateKey() {
+        return privateKey.get();
+    }
+
+    public void setPrivateKey(String privateKey) {
+        this.privateKey.set(privateKey);
+    }
+
+    /**
+     * @return the declared minimum TLS version, or {@code null} when it is omitted, which means
+     *         {@value #VERSION_1_3}
+     */
+    @JsonInclude(JsonInclude.Include.NON_NULL)
+    public String getMinVersion() {
+        return minVersion.get();
+    }
+
+    public void setMinVersion(String minVersion) {
+        this.minVersion.set(minVersion);
+    }
+
+    /**
+     * @return the declared key exchange groups, most preferred first, or {@code null} for the
+     *         runtime's own list
+     */
+    @JsonInclude(JsonInclude.Include.NON_NULL)
+    public List<String> getNamedGroups() {
+        return namedGroups.get();
+    }
+
+    public void setNamedGroups(List<String> namedGroups) {
+        this.namedGroups.set(namedGroups != null ? List.copyOf(namedGroups) : null);
+    }
+
+    /**
+     * Two blocks are equal when they declare the same values as written, so adapters sharing a
+     * listener can be checked before any binding is resolved.
+     */
+    @Override
+    public boolean equals(Object other) {
+        if (this == other) {
+            return true;
+        }
+        if (!(other instanceof ServerTlsSpec that)) {
+            return false;
+        }
+        return Objects.equals(getCertificate(), that.getCertificate())
+                && Objects.equals(getPrivateKey(), that.getPrivateKey())
+                && Objects.equals(effectiveMinVersion(), that.effectiveMinVersion())
+                && Objects.equals(getNamedGroups(), that.getNamedGroups());
+    }
+
+    @Override
+    public int hashCode() {
+        return Objects.hash(getCertificate(), getPrivateKey(), effectiveMinVersion(),
+                getNamedGroups());
+    }
+
+    /** The minimum version in force: the declared one, else {@value #VERSION_1_3}. */
+    public String effectiveMinVersion() {
+        String declared = getMinVersion();
+        return declared != null ? declared : VERSION_1_3;
+    }
+}

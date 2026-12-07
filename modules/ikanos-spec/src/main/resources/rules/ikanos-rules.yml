@@ -47,6 +47,7 @@ functions:
   - shared-listener-mounts
   - cache-hints
   - exposes-hosts-binds-ref
+  - exposes-tls
   - definitions
   - durability
   - elicit-request-keys
@@ -1076,6 +1077,73 @@ rules:
     given: "$"
     then:
       function: exposes-hosts-binds-ref
+
+  ikanos-exposes-listener-tls-consistent:
+    message: >-
+      {{error}}
+    description: >
+      Exposed adapters on the same address and port share one listener, which
+      serves one protocol with one certificate. Every adapter of a listener
+      must declare the same `tls` block, or none. The engine enforces the same
+      rule at startup.
+    severity: error
+    recommended: true
+    given: "$"
+    then:
+      function: shared-listener-mounts
+      functionOptions:
+        check: tls
+
+  ikanos-tls-binds-ref:
+    message: >-
+      {{error}}
+    description: >
+      `tls.certificate` and `tls.privateKey` are usually Mustache expressions
+      (for example `{{TLS_CERTIFICATE}}` or `{{secrets.TLS_PRIVATE_KEY}}`)
+      resolved from the bindings when the capability starts. Every referenced
+      key, and namespace when given, must be declared in `capability.binds`;
+      the engine refuses to start otherwise.
+    severity: error
+    recommended: true
+    given: "$"
+    then:
+      function: exposes-tls
+      functionOptions:
+        check: binds-ref
+
+  ikanos-tls-private-key-must-bind:
+    message: >-
+      {{error}}
+    description: >
+      The private key of an adapter's certificate lets anyone impersonate the
+      adapter. A key written into the capability ends up in source control.
+      Write a Mustache expression naming a binding key, such as
+      `{{TLS_PRIVATE_KEY}}`, and declare that key in `capability.binds`.
+    severity: warn
+    recommended: true
+    given: "$"
+    then:
+      function: exposes-tls
+      functionOptions:
+        check: private-key-literal
+
+  ikanos-exposes-credentials-over-plaintext:
+    message: >-
+      {{error}}
+    description: >
+      An adapter that checks credentials (`authentication`) and listens beyond
+      loopback without `tls` receives them in clear text, unless a proxy or
+      load balancer in front of the engine terminates TLS: bearer tokens, for
+      one, must only travel over TLS (RFC 6750, OAuth 2.1). Add a `tls` block,
+      or keep the adapter on loopback behind that proxy. An MCP adapter in
+      `trust: forwarded` mode declares such a gateway and is not reported.
+    severity: warn
+    recommended: true
+    given: "$"
+    then:
+      function: exposes-tls
+      functionOptions:
+        check: plaintext-credentials
 
   # ────────────────────────────────────────────────────────────────
   # 2. QUALITY & DISCOVERABILITY

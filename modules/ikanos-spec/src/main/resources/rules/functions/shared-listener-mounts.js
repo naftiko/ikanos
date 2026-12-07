@@ -12,10 +12,17 @@
  * Adapters without `hosts` answer on any host that no other adapter declares. A `hosts` entry written as a Mustache
  * expression is compared as written, since its value is only known at startup. The control
  * adapter is checked by `control-port-validation`, and MCP over stdio has no listener.
+ *
+ * With `options.check: tls`, it reports instead the adapters of one listener that declare
+ * different `tls` blocks, or `tls` on only some of them (issue #744): one listener serves one
+ * protocol with one certificate. Blocks are compared as written, as the engine does.
  */
-export default function sharedListenerMounts(targetVal) {
+export default function sharedListenerMounts(targetVal, options) {
   if (!targetVal || typeof targetVal !== "object") {
     return;
+  }
+  if (options && options.check === "tls") {
+    return sharedListenerTls(targetVal);
   }
 
   const capability =
@@ -99,4 +106,51 @@ export default function sharedListenerMounts(targetVal) {
 
 function isNested(outer, inner) {
   return outer !== "" && inner.startsWith(outer + "/");
+}
+
+function sharedListenerTls(doc) {
+  const capability = doc.capability && typeof doc.capability === "object" ? doc.capability : {};
+  const exposes = Array.isArray(capability.exposes) ? capability.exposes : [];
+  // Map<listener, { index, label, tls }> of the first adapter seen on each listener
+  const first = new Map();
+  const results = [];
+  for (let i = 0; i < exposes.length; i += 1) {
+    const adapter = exposes[i];
+    if (!adapter || typeof adapter !== "object" || !adapter.port) continue;
+    if (adapter.type === "control") continue;
+    if (adapter.type === "mcp" && adapter.transport === "stdio") continue;
+
+    const address =
+      typeof adapter.address === "string" ? adapter.address.toLowerCase() : "localhost";
+    const listener = address + ":" + adapter.port;
+    const label =
+      adapter.type + " adapter" + (adapter.namespace ? " '" + adapter.namespace + "'" : "");
+    const tls = canonicalTls(adapter.tls);
+    const seen = first.get(listener);
+    if (!seen) {
+      first.set(listener, { label, tls });
+    } else if (seen.tls !== tls) {
+      results.push({
+        message:
+          seen.label + " and " + label + " share the listener " + listener + " but declare " +
+          (seen.tls === null || tls === null ? "tls on only one of them" : "different tls blocks") +
+          ". Declare the same tls block on every adapter of a listener, or move one to another port.",
+        path: ["capability", "exposes", i, "tls"],
+      });
+    }
+  }
+  return results;
+}
+
+/** A comparable form of a tls block, `null` when absent; minVersion defaults to 1.3. */
+function canonicalTls(tls) {
+  if (!tls || typeof tls !== "object") {
+    return null;
+  }
+  return JSON.stringify([
+    tls.certificate === undefined ? null : tls.certificate,
+    tls.privateKey === undefined ? null : tls.privateKey,
+    tls.minVersion === undefined ? "1.3" : tls.minVersion,
+    tls.namedGroups === undefined ? null : tls.namedGroups,
+  ]);
 }

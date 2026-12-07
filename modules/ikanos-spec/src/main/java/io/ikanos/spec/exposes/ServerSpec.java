@@ -57,6 +57,8 @@ public abstract class ServerSpec {
     /** How many requests the adapter works on at once, or null for the engine's default (#920). */
     private final AtomicReference<Integer> maxRequestsInProgress = new AtomicReference<>();
 
+    private final AtomicReference<ServerTlsSpec> tls = new AtomicReference<>();
+
     public ServerSpec() {
         this(null, "localhost", 0);
     }
@@ -189,6 +191,18 @@ public abstract class ServerSpec {
 
     public void setMaxRequestsInProgress(Integer maxRequestsInProgress) {
         this.maxRequestsInProgress.set(maxRequestsInProgress);
+    }
+
+    /**
+     * @return the TLS block that serves this adapter over HTTPS, or {@code null} for plain HTTP
+     */
+    @JsonInclude(JsonInclude.Include.NON_NULL)
+    public ServerTlsSpec getTls() {
+        return tls.get();
+    }
+
+    public void setTls(ServerTlsSpec tls) {
+        this.tls.set(tls);
     }
 
 }

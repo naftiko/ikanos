@@ -69,6 +69,68 @@ public class ControlPortMixinTest {
     }
 
     @Test
+    void baseUrlShouldUseHttpsWithTheTlsFlag() {
+        ControlPortMixin mixin = new ControlPortMixin();
+        mixin.address = "example.com";
+        mixin.port = 8888;
+        mixin.tls = true;
+
+        assertEquals("https://example.com:8888", mixin.baseUrl());
+    }
+
+    @Test
+    void resolveTlsShouldFollowAControlAdapterThatDeclaresTls() throws Exception {
+        ControlPortMixin mixin = new ControlPortMixin();
+        Files.writeString(tempDir.resolve("my-capability.yaml"), """
+                ikanos: "%s"
+                info:
+                  title: Test
+                capability:
+                  exposes:
+                    - type: control
+                      port: 9443
+                      tls:
+                        certificate: "{{TLS_CERTIFICATE}}"
+                        privateKey: "{{TLS_PRIVATE_KEY}}"
+                """.formatted(IKANOS));
+
+        String originalDir = System.getProperty("user.dir");
+        try {
+            System.setProperty("user.dir", tempDir.toString());
+            assertTrue(mixin.resolveTls());
+            assertEquals("https://localhost:9443", mixin.baseUrl());
+        } finally {
+            System.setProperty("user.dir", originalDir);
+        }
+    }
+
+    @Test
+    void resolveTlsShouldLetTheFlagTurnHttpsOff() throws Exception {
+        ControlPortMixin mixin = new ControlPortMixin();
+        mixin.tls = false;
+        Files.writeString(tempDir.resolve("my-capability.yaml"), """
+                ikanos: "%s"
+                info:
+                  title: Test
+                capability:
+                  exposes:
+                    - type: control
+                      port: 9443
+                      tls:
+                        certificate: "{{TLS_CERTIFICATE}}"
+                        privateKey: "{{TLS_PRIVATE_KEY}}"
+                """.formatted(IKANOS));
+
+        String originalDir = System.getProperty("user.dir");
+        try {
+            System.setProperty("user.dir", tempDir.toString());
+            assertFalse(mixin.resolveTls());
+        } finally {
+            System.setProperty("user.dir", originalDir);
+        }
+    }
+
+    @Test
     void discoverPortFromYamlShouldReturnNegativeWhenNoYamlFound() {
         ControlPortMixin mixin = new ControlPortMixin();
         // CWD is unlikely to have a capability YAML with a control port

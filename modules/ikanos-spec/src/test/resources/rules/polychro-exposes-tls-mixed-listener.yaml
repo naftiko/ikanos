@@ -1,0 +1,56 @@
+---
+# Polychro fixture — ikanos-exposes-listener-tls-consistent MUST FIRE.
+#
+# A REST and an MCP adapter share port 8443, but only the REST adapter declares
+# tls: one listener cannot serve both HTTPS and plain HTTP.
+ikanos: "1.0.0-beta11"
+
+info:
+  title: "Exposed TLS — mixed listener"
+  description: "Negative fixture: tls declared on only one adapter of a listener."
+
+capability:
+  binds:
+    - namespace: "tls"
+      description: "Certificate and key of the public listener."
+      keys:
+        TLS_CERTIFICATE: "tls-certificate"
+        TLS_PRIVATE_KEY: "tls-private-key"
+  aggregates:
+    - namespace: "greeting"
+      flows:
+        hello:
+          description: "Builds a greeting."
+          outputParameters:
+            message:
+              type: "string"
+              value: "Hello!"
+  exposes:
+    - type: "rest"
+      port: 8443
+      path: "/api"
+      namespace: "greeting-api"
+      tls:
+        certificate: "{{TLS_CERTIFICATE}}"
+        privateKey: "{{TLS_PRIVATE_KEY}}"
+      resources:
+        hello:
+          path: "/hello"
+          description: "Greets the caller."
+          operations:
+            say-hello:
+              method: "GET"
+              description: "Returns a greeting."
+              outputParameters:
+                message:
+                  type: "string"
+                  value: "Hello!"
+    - type: "mcp"
+      port: 8443
+      path: "/mcp"
+      namespace: "greeting-tools"
+      description: "Greeting tools."
+      tools:
+        hello:
+          description: "Returns a greeting."
+          ref: "greeting.hello"

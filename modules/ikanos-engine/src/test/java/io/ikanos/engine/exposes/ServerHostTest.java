@@ -21,8 +21,11 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 import java.util.List;
 import java.util.regex.Pattern;
 import org.junit.jupiter.api.Test;
+import org.restlet.Server;
+import org.restlet.data.Protocol;
 import io.ikanos.Capability;
 import io.ikanos.spec.IkanosSpec;
+import io.ikanos.spec.exposes.ServerTlsSpec;
 import io.ikanos.spec.util.IkanosMappers;
 import io.ikanos.spec.util.VersionHelper;
 
@@ -192,7 +195,65 @@ class ServerHostTest {
         assertFalse(SegmentRoute.isSegmentBoundary("/mc", 4));
     }
 
+    @Test
+    void buildShouldRejectTlsOnOnlyOneAdapterOfASharedListener() throws Exception {
+        IkanosSpec spec = spec(rest("a", 8080, "path: \"/a\"") + rest("b", 8080, "path: \"/b\""));
+        spec.getCapability().getExposes().get(0).setTls(literalTls());
+
+        IllegalArgumentException error =
+                assertThrows(IllegalArgumentException.class, () -> new Capability(spec));
+
+        assertTrue(error.getMessage().contains("share the listener localhost:8080 but declare"
+                + " TLS on only one of them"), error.getMessage());
+    }
+
+    @Test
+    void buildShouldRejectDifferentTlsBlocksOnASharedListener() throws Exception {
+        IkanosSpec spec = spec(rest("a", 8080, "path: \"/a\"") + rest("b", 8080, "path: \"/b\""));
+        spec.getCapability().getExposes().get(0).setTls(literalTls());
+        ServerTlsSpec older = literalTls();
+        older.setMinVersion("1.2");
+        spec.getCapability().getExposes().get(1).setTls(older);
+
+        IllegalArgumentException error =
+                assertThrows(IllegalArgumentException.class, () -> new Capability(spec));
+
+        assertTrue(error.getMessage().contains("declare different tls blocks"),
+                error.getMessage());
+    }
+
+    @Test
+    void buildShouldServeASharedListenerOverHttpsWhenItsAdaptersAgree() throws Exception {
+        IkanosSpec spec = spec(rest("a", 8080, "path: \"/a\"") + rest("b", 8080, "path: \"/b\""));
+        spec.getCapability().getExposes().get(0).setTls(literalTls());
+        ServerTlsSpec same = literalTls();
+        same.setMinVersion("1.3");
+        spec.getCapability().getExposes().get(1).setTls(same);
+
+        Capability capability = new Capability(spec);
+
+        Server shared = capability.getServerHost().getSharedListeners().get(0).server();
+        assertEquals(List.of(Protocol.HTTPS), shared.getProtocols());
+        assertTrue(shared.getContext().getAttributes()
+                .get(ServerAdapter.SSL_CONTEXT_FACTORY_ATTRIBUTE)
+                instanceof ServerSslContextFactory);
+    }
+
+    @Test
+    void buildShouldKeepPlainHttpWithoutTls() throws Exception {
+        Capability capability = capability(rest("a", 8080, ""));
+
+        assertEquals(List.of(Protocol.HTTP),
+                capability.getServerAdapters().get(0).getServer().getProtocols());
+    }
+
     // ── fixtures ──
+
+    /** A tls block with the PEM text written in, as a quick local test may do. */
+    private static ServerTlsSpec literalTls() {
+        TlsTestCertificates.Identity identity = TlsTestCertificates.ec();
+        return new ServerTlsSpec(identity.certificatePem(), identity.privateKeyPem());
+    }
 
     private static String rest(String namespace, int port, String mountLine) {
         return """
