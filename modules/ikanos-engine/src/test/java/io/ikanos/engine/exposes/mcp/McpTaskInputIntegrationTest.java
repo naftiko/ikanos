@@ -425,7 +425,7 @@ public class McpTaskInputIntegrationTest {
                         mappings:
                         - target: confirmed
                 """, """
-                          pilot:
+                          - name: pilot
                             type: elicit
                             message: Who pilots the ship out?
                             fields:
