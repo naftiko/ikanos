@@ -7,13 +7,27 @@
 [![Trivy](https://img.shields.io/endpoint?url=https://raw.githubusercontent.com/naftiko/ikanos/badges/main/ikanos-trivy.json)](https://github.com/naftiko/ikanos/actions/workflows/nightly-quality-gate.yml)
 [![Gitleaks](https://img.shields.io/endpoint?url=https://raw.githubusercontent.com/naftiko/ikanos/badges/main/ikanos-gitleaks.json)](https://github.com/naftiko/ikanos/actions/workflows/nightly-quality-gate.yml)
 
-**Ikanos** is the open source capability engine for Spec-Driven Integration.
+**Ikanos** is the open source engine that integrates the data and APIs you already own into governed, right-sized capabilities for AI agents. You declare each capability in YAML, and Ikanos runs it: Spec-Driven Integration.
 
 <img src="https://naftiko.github.io/docs/images/technology/architecture_capability.png" width="700">
 
-It reads one YAML file describing a slice of your business — say *customers* or *orders*. A capability **consumes** the HTTP APIs and MCP servers you already have and **structures** their responses into clean JSON, then **aggregates** and **orchestrates** those operations into a unified contract that it instantly serves to AI agents, web apps, and partners over several protocols at once. One source of truth, many audiences, no code to write or compile.
+It reads one YAML file that describes one **capability**: the slice of your business a single agent job needs, say *answering a customer's billing question* from your billing system and CRM, *triaging a support ticket* across your helpdesk and issue tracker, or *preparing a renewal call* from usage and contract data.
 
-Ikanos is also a workflow engine. A flow runs its steps in the order they are written, skips a step on a guard, runs calls in parallel, loops over a list and chooses between two paths. It can run as a long-lived MCP task, survives a restart with durable execution shared across replicas on PostgreSQL, and can pause to ask the caller for input.
+Build one capability per agent job, so each agent gets exactly the tools and context its task calls for and nothing more. Its keywords are the three parts of the diagram above, plus one for configuration:
+
+- **`consumes`**: the sources you already have, which are HTTP APIs, gRPC, GraphQL and Smithy services, SQL databases over JDBC, and upstream MCP servers, with Bearer, API key, Basic, Digest, OAuth 2.0 or mutual TLS (`mtls`, a client certificate) authentication. Ikanos structures their responses into clean JSON.
+- **`aggregates`**: the flows you define once as domain functions, composing and orchestrating calls across consumed sources, then reuse from every adapter and from other flows:
+  - **Steps**: `steps` run in the order they are written. A step is a `call` to a consumed operation or another flow, a `lookup` in a previous result, or a `script`, and each one reads the outputs of the steps before it.
+  - **Conditions**: `onlyIf` skips a step when its guard does not hold, and `choice` takes `then` or `else` according to its `if`. Both read a plain name or a [CEL](https://cel.dev) expression, such as `order.total > 1000`.
+  - **Loops**: `forEach` runs its `do` steps for each of the `items` (a list name or a CEL expression), named `as` a variable, up to a `limit`.
+  - **Parallel tracks**: `parallel` runs its `tracks` side by side and joins them before the next step.
+  - **Early exit**: `successCriteria` decides what a step's result means, and `end` stops the flow as soon as it has its answer.
+  - **Elicitation**: `elicit` pauses the flow to ask the caller for input, as a `form` of `fields` or a `url` to open, over MCP or REST, then carries on with the answer.
+  - **Durability**: a long flow runs as an MCP task that pushes status changes and, with a durability `mode` on the Control port, survives a restart and resumes from its last completed step: `memory`, `local` (embedded H2) or `distributed` (PostgreSQL shared across replicas).
+- **`exposes`**: the unified contract served instantly to AI agents, web apps, and partners over several protocols at once: MCP (tools, resources, prompts, Agent Skills, MCP Apps, Server Cards), REST, and Control, each of which can serve HTTPS itself with a `tls` block.
+- **`binds`**: the secrets and settings the capability needs, such as tokens and API keys, injected from a file, the environment or a vault so the YAML never holds them.
+
+Ikanos is effectively an agentic workflow engine that can run as long-lived MCP tasks, survives a restart with durable execution shared across replicas on PostgreSQL, and can pause to ask the caller for input. One source of truth, many audiences, no code to write or compile.
 
 ---
 
@@ -62,17 +76,17 @@ See **[Who is it for?](https://shipyard.naftiko.io/ikanos/latest/concepts/who-is
 
 | Feature | Description |
 |---|---|
-| **Spec-Driven Integration** | Declare capabilities entirely in **YAML**, no Java required, linted by embedded [Polychro](https://github.com/naftiko/polychro) |
-| **Multi-Protocol Servers** | Serve one capability as **MCP** (tools, resources, prompts, agent Skills, MCP Apps), **REST**, and **Control** |
-| **API & MCP Consumption** | HTTP APIs with Bearer, API key, Basic, or Digest auth; upstream **MCP servers** as sources |
-| **Workflow Engine** | Ordered flows with **guards**, **parallel** tracks, **forEach** loops, **choice** branches and early exit; **durable execution** as **MCP tasks** that survive a restart, resume on another replica and push status changes; they pause to **ask the caller** for input over MCP or REST |
+| **Spec-Driven Integration** | One capability per agent job, declared entirely in **YAML**: `consumes`, `aggregates`, `exposes` and `binds`. Linted by embedded [Polychro](https://github.com/naftiko/polychro) |
+| **Consume Anything You Own** | **HTTP** APIs, **gRPC**, **GraphQL**, **Smithy**, **SQL** databases over JDBC and upstream **MCP servers**, with Bearer, API key, Basic, Digest, **OAuth 2.0** or **mutual TLS** authentication |
 | **Data Format Conversion** | Protobuf, XML, YAML, CSV, TSV, PSV, Avro, HTML, Markdown → JSON, plus byte-faithful binary |
-| **Templating & Querying** | Mustache templates and JSONPath expressions for flexible data mapping |
-| **Domain-Driven Aggregates** | Define reusable flows once, reference them from every adapter, call flows from flows |
+| **Templating & Querying** | Mustache templates, JSONPath expressions and CEL expressions to map, filter, select and decide on the data an agent needs |
+| **Workflow Engine** | Reusable flows with **conditions**, **parallel** tracks, **forEach** loops, **choice** branches and early exit; they pause to **ask the caller** for input; **durable execution** as **MCP tasks** that survive a restart, resume on another replica and push status changes |
 | **Inline Scripting** | Sandboxed JavaScript, Python, or Groovy steps via GraalVM |
+| **Multi-Protocol Servers** | Serve one capability as **MCP** (tools, resources, prompts, Agent Skills, MCP Apps, Server Cards), **REST**, and **Control**, over **HTTPS** with a `tls` block |
 | **OpenAPI Interoperability** | Import Swagger 2.0, OAS 3.0/3.1; export REST adapters as OpenAPI |
-| **Cloud-Native Operations** | OTel tracing, RED and JVM metrics, Prometheus scrape, health probes, single Docker image |
-| **AI Native** | Structured tool output, hints derived from domain semantics, OAuth 2.1 for MCP servers |
+| **Secure by Design** | Secrets and settings injected with `binds` from a file, the environment or a vault, never written in the YAML; OAuth 2.1 for exposed MCP servers |
+| **Cloud-Native Operations** | Open Telemetry tracing and RED metrics, Prometheus scrape, health probes, single Docker image |
+| **AI Native** | Coding agents already know Ikanos YAML, structured tool output, hints derived from domain semantics, one right-sized capability per agent job |
 
 For the full feature list see [Features](https://shipyard.naftiko.io/ikanos/latest/features/).
 
