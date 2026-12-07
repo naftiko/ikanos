@@ -144,8 +144,8 @@ import io.ikanos.spec.util.IkanosMappers;
  *
  * <p>An event stream (a {@code @streaming} union member) is read or written whole, so that a call
  * still has one result. An output event stream is read until the service ends it, within
- * {@code timeoutMs}, at most {@link #MAX_EVENTS} events and {@link #MAX_EVENT_CHARS} characters
- * of event JSON (past either the stream is cancelled and the call fails with 502): the member
+ * {@code timeoutMs}, at most {@link #MAX_EVENTS} events and {@link #MAX_EVENT_BYTES} bytes of
+ * event JSON (past either the stream is cancelled and the call fails with 502): the member
  * becomes an array of the events, each keyed by its union member. A modeled error event fails
  * the call as a modeled error does. An input event stream is filled by one {@code type: array}
  * input whose {@code wireName} is the member, each element sent as one event, on its own virtual
@@ -164,8 +164,11 @@ public class SmithyConsumedAdapter extends ContractClientAdapter {
     /** Most events an output event stream may carry. */
     static final int MAX_EVENTS = 10_000;
 
-    /** Most characters of event JSON an output event stream may carry: the engine's cap. */
-    static final long MAX_EVENT_CHARS = BinarySize.DEFAULT_MAX_BINARY_SIZE_BYTES;
+    /** Most bytes of event JSON (UTF-8) an output event stream may carry: the engine's cap. */
+    static final long MAX_EVENT_BYTES = BinarySize.DEFAULT_MAX_BINARY_SIZE_BYTES;
+
+    /** How long breaking an input event stream may wait for room in its queue. */
+    static final Duration ABORT_WAIT = Duration.ofSeconds(1);
 
     /** The header that makes smithy-java's SigV4 signer sign an input event stream. */
     static final String CONTENT_SHA256 = "x-amz-content-sha256";
@@ -224,6 +227,8 @@ public class SmithyConsumedAdapter extends ContractClientAdapter {
     private final ClientProtocol<?, ?> protocol;
     private final SigV4 sigV4;
     private final Map<String, Operation> operations;
+    /** {@link #MAX_EVENT_BYTES}, lowered by tests. */
+    private volatile long maxEventBytes = MAX_EVENT_BYTES;
     private volatile DynamicClient client;
     private volatile Client restletClient;
 
@@ -270,6 +275,10 @@ public class SmithyConsumedAdapter extends ContractClientAdapter {
 
     Map<String, Operation> operations() {
         return operations;
+    }
+
+    void maxEventBytes(long bytes) {
+        this.maxEventBytes = bytes;
     }
 
     SigV4 sigV4() {
@@ -832,8 +841,8 @@ public class SmithyConsumedAdapter extends ContractClientAdapter {
                 streams.endWhenSigned = true;
             } else {
                 EventStream<StructDocument> events = stream;
-                Thread.ofVirtual().name("ikanos-smithy-events-" + name)
-                        .start(() -> write(events, input.events()));
+                streams.writing(Thread.ofVirtual().name("ikanos-smithy-events-" + name)
+                        .start(() -> write(events, input.events())));
             }
         }
         try {
@@ -843,10 +852,8 @@ public class SmithyConsumedAdapter extends ContractClientAdapter {
             }
             return collect(operation, output, streams);
         } finally {
-            if (stream != null) {
-                // Ends a writer still waiting, once the call is over: does nothing to one ended
-                stream.closeWithError(new IllegalStateException("The Smithy call is over"));
-            }
+            // Breaks a writer still at work once the call is over: does nothing to one ended
+            streams.over();
         }
     }
 
@@ -859,8 +866,38 @@ public class SmithyConsumedAdapter extends ContractClientAdapter {
             }
             writer.close();
         } catch (RuntimeException e) {
-            stream.closeWithError(e);
+            abort(stream, null, e);
         }
+    }
+
+    /**
+     * Breaks an input event stream without blocking the caller. smithy-java's
+     * {@code closeWithError} waits for room in the stream's queue of 16 frames, which an upstream
+     * that no longer reads the request never makes: the writer thread is interrupted, and the
+     * stream is broken on a virtual thread that is itself interrupted after
+     * {@link #ABORT_WAIT}.
+     */
+    static void abort(EventStream<StructDocument> stream, Thread writing, Exception cause) {
+        if (writing != null && writing != Thread.currentThread()) {
+            writing.interrupt();
+        }
+        Thread.ofVirtual().name("ikanos-smithy-abort").start(() -> {
+            Thread closing = Thread.ofVirtual().start(() -> {
+                try {
+                    stream.closeWithError(cause);
+                } catch (RuntimeException e) {
+                    // Interrupted while the queue was full: the stream is closed all the same
+                }
+            });
+            try {
+                if (!closing.join(ABORT_WAIT)) {
+                    closing.interrupt();
+                }
+            } catch (InterruptedException e) {
+                closing.interrupt();
+                Thread.currentThread().interrupt();
+            }
+        });
     }
 
     /**
@@ -887,7 +924,7 @@ public class SmithyConsumedAdapter extends ContractClientAdapter {
                 .asReader();
         try (reader) {
             streams.reader(reader);
-            long chars = 0;
+            long bytes = 0;
             while (true) {
                 SerializableStruct event;
                 try {
@@ -905,11 +942,11 @@ public class SmithyConsumedAdapter extends ContractClientAdapter {
                         : Document.of(event);
                 failOnErrorEvent(operation, document);
                 JsonNode json = SmithyDocuments.toJson(document);
-                chars += json.toString().length();
-                if (events.size() >= MAX_EVENTS || chars > MAX_EVENT_CHARS) {
+                bytes += json.toString().getBytes(StandardCharsets.UTF_8).length;
+                if (events.size() >= MAX_EVENTS || bytes > maxEventBytes) {
                     throw new EventStreamFailure("The Smithy event stream passed "
                             + (events.size() >= MAX_EVENTS ? MAX_EVENTS + " events"
-                                    : MAX_EVENT_CHARS + " characters of events")
+                                    : maxEventBytes + " bytes of event JSON")
                             + ": it was cancelled", null);
                 }
                 events.add(json);
@@ -941,11 +978,12 @@ public class SmithyConsumedAdapter extends ContractClientAdapter {
 
     /**
      * The event streams of one call, broken when the call ends early: a stream set once the call
-     * is cancelled is broken at once.
+     * is cancelled is broken at once. Nothing here blocks: see {@link #abort}.
      */
     static final class CallStreams {
 
         private EventStream<StructDocument> writer;
+        private Thread writing;
         private EventStreamReader<? extends SerializableStruct> reader;
         private Exception cancelled;
         private volatile boolean endWhenSigned;
@@ -953,7 +991,14 @@ public class SmithyConsumedAdapter extends ContractClientAdapter {
         synchronized void writer(EventStream<StructDocument> stream) {
             writer = stream;
             if (cancelled != null) {
-                stream.closeWithError(cancelled);
+                abort(stream, null, cancelled);
+            }
+        }
+
+        synchronized void writing(Thread thread) {
+            writing = thread;
+            if (cancelled != null) {
+                thread.interrupt();
             }
         }
 
@@ -975,13 +1020,35 @@ public class SmithyConsumedAdapter extends ContractClientAdapter {
             }
         }
 
-        synchronized void cancel(Exception cause) {
-            cancelled = cause;
-            if (writer != null) {
-                writer.closeWithError(cause);
+        /** Breaks an input stream still open once the call is over. */
+        void over() {
+            EventStream<StructDocument> w;
+            Thread t;
+            synchronized (this) {
+                w = writer;
+                t = writing;
             }
-            if (reader != null) {
-                reader.close();
+            if (w != null) {
+                abort(w, t, new IllegalStateException("The Smithy call is over"));
+            }
+        }
+
+        /** Cancels the call's streams: the reader first, then the writer. */
+        void cancel(Exception cause) {
+            EventStream<StructDocument> w;
+            Thread t;
+            EventStreamReader<? extends SerializableStruct> r;
+            synchronized (this) {
+                cancelled = cause;
+                w = writer;
+                t = writing;
+                r = reader;
+            }
+            if (r != null) {
+                r.close();
+            }
+            if (w != null) {
+                abort(w, t, cause);
             }
         }
     }
