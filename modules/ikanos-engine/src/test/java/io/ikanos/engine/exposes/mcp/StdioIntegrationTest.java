@@ -15,6 +15,8 @@ package io.ikanos.engine.exposes.mcp;
 
 import static org.junit.jupiter.api.Assertions.*;
 import java.io.File;
+import java.io.PrintStream;
+import java.nio.charset.StandardCharsets;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import tools.jackson.databind.JsonNode;
@@ -213,6 +215,28 @@ public class StdioIntegrationTest {
             assertEquals(0, response.path("id").asInt(), response.toString());
             assertEquals("2025-11-25", response.path("result").path("protocolVersion").asString(),
                     "#747: Restlet serves a legacy initialize: " + response);
+        }
+    }
+
+    @Test
+    public void stdioShouldWriteUtf8EvenToAPrintStreamWithAnotherCharset() throws Exception {
+        McpServerAdapter adapter = (McpServerAdapter) capability.getServerAdapters().get(0);
+        String metaSuffix = "\"_meta\":{\"io.modelcontextprotocol/protocolVersion\":\""
+                + ProtocolDispatcher.MCP_PROTOCOL_VERSION + "\",\"io.modelcontextprotocol/clientCapabilities\":{}}";
+        // The error names the unknown tool, so the answer carries non-ASCII text.
+        String tool = "outil-ö-ß-€";
+
+        // Like System.out on a console whose code page is not UTF-8 (#1034): Restlet's
+        // StdioServerHelper must write bytes, not go through the stream's own charset.
+        try (McpStdioSession session = new McpStdioSession(adapter,
+                out -> new PrintStream(out, true, StandardCharsets.ISO_8859_1))) {
+            session.send("{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/call\",\"params\":{"
+                    + "\"name\":\"" + tool + "\",\"arguments\":{}," + metaSuffix + "}}");
+
+            JsonNode response = session.next();
+            assertEquals(1, response.path("id").asInt(), response.toString());
+            assertTrue(response.toString().contains(tool),
+                    "#1034: stdio must write UTF-8 whatever the stream's charset: " + response);
         }
     }
 
