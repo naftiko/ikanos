@@ -90,6 +90,7 @@ class SmithyEventStreamTest {
             publish:
               description: Publish notes.
               operation: Publish
+              timeoutMs: 3000
               inputParameters:
                 topic: { type: string, required: true }
                 notes: { type: array, required: true, wireName: events, items: { type: object } }
@@ -239,6 +240,16 @@ class SmithyEventStreamTest {
     }
 
     @Test
+    void aStreamPastTheByteBoundShouldBeCancelledAndFailWith502() throws Exception {
+        SmithyConsumedAdapter started = started();
+        started.maxEventBytes(50);
+        ConsumedResult result = call(started, "subscribe", Map.of("topic", "news", "count", 5));
+
+        assertEquals(502, result.status(), String.valueOf(result.reason()));
+        assertTrue(result.reason().contains("50 bytes of event JSON"), result.reason());
+    }
+
+    @Test
     void aStreamThatDoesNotEndShouldTimeOutWith504AndBeCancelled() throws Exception {
         long start = System.nanoTime();
         ConsumedResult result = call(started("", 500), "subscribe",
@@ -292,6 +303,33 @@ class SmithyEventStreamTest {
 
         assertEquals(200, result.status(), String.valueOf(result.reason()));
         assertEquals("news:", result.document().get("received").asString());
+    }
+
+    @Test
+    void anEmptyInputStreamShouldBeEndedWithASignedFrameWithAwsSigV4() throws Exception {
+        ConsumedResult result = call(started(SIGV4, 5000), "publish",
+                Map.of("topic", "news", "notes", List.of()));
+
+        assertEquals(200, result.status(), String.valueOf(result.reason()));
+        assertEquals("news:;end-signed", result.document().get("received").asString());
+    }
+
+    @Test
+    void anUpstreamThatStopsReadingShouldNotHoldTheCallPastItsTimeout() throws Exception {
+        List<Object> notes = new ArrayList<>();
+        for (int i = 0; i < 200; i++) {
+            notes.add(Map.of("note", Map.of("seq", i, "text", "x".repeat(64 * 1024))));
+        }
+        SmithyConsumedAdapter started = started();
+        long start = System.nanoTime();
+        ConsumedResult result = call(started, "publish", Map.of("topic", "deaf", "notes", notes));
+
+        assertTrue(System.nanoTime() - start < 8_000_000_000L,
+                "the call ends at timeoutMs (3 s), status " + result.status());
+        assertTrue(!result.isSuccessful(), String.valueOf(result.status()));
+        // The client still calls the upstream
+        ConsumedResult next = call(started, "subscribe", Map.of("topic", "news", "count", 1));
+        assertEquals(200, next.status(), String.valueOf(next.reason()));
     }
 
     @Test
@@ -389,6 +427,16 @@ class SmithyEventStreamTest {
         /** Answers with the notes received, once the stream ends. */
         private void publish(Request request, Response response, String topic)
                 throws IOException, GeneralSecurityException {
+            if ("deaf".equals(topic)) {
+                // Never reads the events: holds the request until the client gives up
+                try {
+                    Thread.sleep(10_000);
+                } catch (InterruptedException e) {
+                    Thread.currentThread().interrupt();
+                }
+                response.setStatus(Status.SERVER_ERROR_SERVICE_UNAVAILABLE);
+                return;
+            }
             Signatures signatures = Signatures.of(request);
             List<String> texts = new ArrayList<>();
             boolean endSigned = false;
