@@ -1,0 +1,69 @@
+# Polychro fixture — mtls rules MUST FIRE:
+#   - ikanos-mtls-https-base-uri: a plain http:// baseUri (once)
+#   - ikanos-mtls-client-private-key-must-bind: a literal key, and a key no binding declares (twice)
+#   - ikanos-mtls-client-private-key-passphrase-must-bind: a literal passphrase (once)
+#   - ikanos-mtls-client-certificate-must-bind: a binding namespace that doesn't exist (once)
+# The key below is not a key: a placeholder shaped like a literal value.
+ikanos: "1.0.0-beta11"
+info:
+  title: "mtls rules — violations"
+  description: "Fixture where mtls adapters write their material into the capability."
+capability:
+  binds:
+    - namespace: "partner-mtls"
+      description: "Client certificate material of the B2B partner gateway."
+      location: "file:///./secrets/partner-mtls.yaml"
+      keys:
+        PARTNER_CLIENT_CERT: "partner-client-cert"
+  consumes:
+    - type: http
+      namespace: b2b-partner
+      description: "A literal key and passphrase, over plain HTTP."
+      baseUri: "http://api.partner.example.com"
+      authentication:
+        type: mtls
+        clientCertificate: "{{PARTNER_CLIENT_CERT}}"
+        clientPrivateKey: "not-a-real-key-written-inline"
+        clientPrivateKeyPassphrase: "not-a-real-passphrase"
+      resources:
+        orders:
+          path: "/orders"
+          operations:
+            list-orders:
+              method: GET
+    - type: http
+      namespace: gateway
+      description: "References that no binding declares."
+      baseUri: "https://gw.example.com"
+      authentication:
+        type: mtls
+        clientCertificate: "{{vault.GW_CLIENT_CERT}}"
+        clientPrivateKey: "{{GW_CLIENT_PRIVATE_KEY}}"
+      resources:
+        health:
+          path: "/health"
+          operations:
+            get-health:
+              method: GET
+  exposes:
+    - type: rest
+      address: localhost
+      port: 8080
+      namespace: orders-api
+      resources:
+        orders:
+          path: "/orders"
+          description: "Orders of the B2B partner."
+          operations:
+            list-orders:
+              method: GET
+              description: "List the partner's orders."
+              call: "b2b-partner.list-orders"
+        health:
+          path: "/health"
+          description: "Health of the gateway."
+          operations:
+            get-health:
+              method: GET
+              description: "Check the gateway's health."
+              call: "gateway.get-health"

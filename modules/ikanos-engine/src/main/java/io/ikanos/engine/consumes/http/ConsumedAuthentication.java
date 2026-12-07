@@ -36,6 +36,7 @@ import io.ikanos.spec.consumes.http.AuthenticationSpec;
 import io.ikanos.spec.consumes.http.AwsSigV4AuthenticationSpec;
 import io.ikanos.spec.consumes.http.BasicAuthenticationSpec;
 import io.ikanos.spec.consumes.http.BearerAuthenticationSpec;
+import io.ikanos.spec.consumes.http.ConsumedMtlsAuthenticationSpec;
 import io.ikanos.spec.consumes.http.ConsumedOAuth2AuthenticationSpec;
 import io.ikanos.spec.consumes.http.DigestAuthenticationSpec;
 import io.ikanos.spec.consumes.http.HttpClientSpec;
@@ -53,7 +54,7 @@ public final class ConsumedAuthentication {
 
     /** The types {@link #apply} sends, written as the schema writes them. */
     static final Set<String> SUPPORTED_TYPES = Set.of("apikey", "awsSigV4", "basic", "bearer",
-            "digest", "oauth2");
+            "digest", "mtls", "oauth2");
 
     private ConsumedAuthentication() {
     }
@@ -181,6 +182,11 @@ public final class ConsumedAuthentication {
                         awsSigV4((AwsSigV4AuthenticationSpec) authenticationSpec, parameters));
                 break;
 
+            case "mtls":
+                // Presented during the TLS handshake by the adapter's client (MtlsMaterial): no
+                // header to set (#379)
+                break;
+
             case "oauth2":
                 if (!(authenticationSpec instanceof ConsumedOAuth2AuthenticationSpec)
                         || tokens == null) {
@@ -304,6 +310,15 @@ public final class ConsumedAuthentication {
             if (sigV4.getSessionToken() != null) {
                 credentials.put(where + " session token", sigV4.getSessionToken());
             }
+        } else if (authentication instanceof ConsumedMtlsAuthenticationSpec mtls) {
+            // Rendered once, from the bindings, when the adapter is built (MtlsMaterial)
+            putIfSet(credentials, where + " client certificate", mtls.getClientCertificate());
+            putIfSet(credentials, where + " client private key",
+                    passwordOrNull(mtls.getClientPrivateKey()));
+            putIfSet(credentials, where + " client private key passphrase",
+                    passwordOrNull(mtls.getClientPrivateKeyPassphrase()));
+            putIfSet(credentials, where + " server certificate authorities",
+                    mtls.getServerCertificateAuthorities());
         } else if (authentication instanceof ConsumedOAuth2AuthenticationSpec oauth2) {
             putIfSet(credentials, where + " token endpoint", oauth2.getTokenEndpoint());
             putIfSet(credentials, where + " issuer", oauth2.getIssuer());
@@ -388,6 +403,11 @@ public final class ConsumedAuthentication {
                 if (unsupported != null) {
                     errors.add("consumes '" + client.getNamespace() + "': " + unsupported);
                 }
+            } else if ("mtls".equals(authentication.getType())) {
+                String unsupported = unsupportedMtls(client, authentication);
+                if (unsupported != null) {
+                    errors.add("consumes '" + client.getNamespace() + "': " + unsupported);
+                }
             } else if (authentication instanceof ApiKeyAuthenticationSpec apiKey) {
                 String missing = missing(apiKey);
                 if (missing != null) {
@@ -436,6 +456,30 @@ public final class ConsumedAuthentication {
             clients.addAll(spec.getCapability().getConsumes());
         }
         return clients;
+    }
+
+    /**
+     * Why an {@code mtls} credential can't be presented, or {@code null} when it can: it is
+     * presented by a consumed HTTP adapter's client only, and needs a certificate and a key (#379).
+     */
+    private static String unsupportedMtls(ClientSpec client, AuthenticationSpec authentication) {
+        if (!(client instanceof HttpClientSpec)
+                || !(authentication instanceof ConsumedMtlsAuthenticationSpec mtls)) {
+            return "mtls authentication is only supported on a consumed http adapter, not on "
+                    + "type '" + client.getType() + "'";
+        }
+        char[] key = mtls.getClientPrivateKey();
+        String lacks = lacking(mtls.getClientCertificate(), "clientCertificate");
+        String keyLacks = lacking(key == null ? null : new String(key), "clientPrivateKey");
+        if (key != null) {
+            java.util.Arrays.fill(key, '\0');
+        }
+        if (lacks == null && keyLacks == null) {
+            return null;
+        }
+        return "an mtls credential needs a clientCertificate and a clientPrivateKey, and this one has "
+                + (lacks != null && keyLacks != null ? lacks + " and " + keyLacks
+                        : lacks != null ? lacks : keyLacks);
     }
 
     /**
@@ -488,7 +532,7 @@ public final class ConsumedAuthentication {
 
     private static String unsupported(String type) {
         return "Unsupported consumed authentication type '" + type
-                + "': the engine can send apikey, awsSigV4, basic, bearer, digest or oauth2"
-                + " credentials";
+                + "': the engine can send apikey, awsSigV4, basic, bearer, digest, mtls or"
+                + " oauth2 credentials";
     }
 }

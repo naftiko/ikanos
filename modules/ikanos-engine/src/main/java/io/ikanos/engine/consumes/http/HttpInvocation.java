@@ -13,8 +13,10 @@
  */
 package io.ikanos.engine.consumes.http;
 
+import javax.net.ssl.SSLException;
 import org.restlet.Request;
 import org.restlet.Response;
+import org.restlet.data.Status;
 import io.ikanos.engine.consumes.oauth2.OAuth2Retry;
 import io.ikanos.engine.consumes.ConsumedInvocation;
 import io.ikanos.engine.consumes.ConsumedOperationView;
@@ -129,5 +131,38 @@ public class HttpInvocation extends ConsumedInvocation {
         int code = response.getStatus() != null ? response.getStatus().getCode() : 0;
         telemetry.getMetrics().recordHttpClient(method, host != null ? host : "unknown", code,
                 durationSec);
+        if (adapter.getMtlsMaterial() != null) {
+            String outcome = mtlsOutcome(response.getStatus());
+            if (outcome != null) {
+                telemetry.getMetrics().recordMtlsCall(namespace(), outcome);
+            }
+        }
+    }
+
+    /**
+     * The TLS outcome of a call of an {@code mtls} adapter (#379): {@code ok} when the API
+     * answered, so the handshake succeeded; {@code handshake_failure} when the connector failed on
+     * a TLS error, such as a refused client certificate or an untrusted server;
+     * {@code connection_failure} for any other connector error. With TLS 1.3 the server checks the
+     * client certificate after the client has finished its side of the handshake, so a refused
+     * certificate can reach the client as a TLS alert or as a connection the server closed: an
+     * operator alerts on every outcome but {@code ok}. {@code null} without a status.
+     */
+    static String mtlsOutcome(Status status) {
+        if (status == null) {
+            return null;
+        }
+        if (!status.isConnectorError()) {
+            return "ok";
+        }
+        for (Throwable cause = status.getThrowable(); cause != null; cause = cause.getCause()) {
+            if (cause instanceof SSLException) {
+                return "handshake_failure";
+            }
+            if (cause.getCause() == cause) {
+                break;
+            }
+        }
+        return "connection_failure";
     }
 }

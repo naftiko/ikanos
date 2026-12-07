@@ -60,6 +60,7 @@ functions:
   - sample-steps
   - consumed-oauth2
   - secure-uri
+  - consumed-mtls
   - grpc-consumed-endpoint
   - body-markers
   - mcp-server-card
@@ -1318,6 +1319,71 @@ rules:
       function: consumed-oauth2
       functionOptions:
         check: binds-reference
+
+  ikanos-mtls-https-base-uri:
+    message: "{{error}}"
+    description: >
+      A consumed HTTP adapter with `mtls` authentication presents its client
+      certificate during the TLS handshake, so its `baseUri` must be `https://`:
+      a plain HTTP upstream never asks for the certificate. A `baseUri` taken
+      whole from a binding (`{{API_URL}}`) is checked by the engine when the
+      capability loads, since its value is not known at lint time.
+    severity: error
+    recommended: true
+    given: "$"
+    then:
+      function: consumed-mtls
+      functionOptions:
+        check: https-base-uri
+
+  ikanos-mtls-client-private-key-must-bind:
+    message: "{{error}}"
+    description: >
+      The private key of an `mtls` client certificate proves the capability's
+      identity to the upstream API. A key written into the capability ends up in
+      source control. Write a single Mustache expression naming a binding key, such
+      as `{{secrets.PARTNER_CLIENT_PRIVATE_KEY}}`, and declare that key in
+      `capability.binds`. A literal key still loads, which keeps a quick local test
+      possible.
+    severity: warn
+    recommended: true
+    given: "$"
+    then:
+      function: consumed-mtls
+      functionOptions:
+        check: binds
+        field: clientPrivateKey
+
+  ikanos-mtls-client-private-key-passphrase-must-bind:
+    message: "{{error}}"
+    description: >
+      The passphrase of an encrypted `mtls` private key unlocks it. Bind it like
+      the key, with a single Mustache expression naming a key declared in
+      `capability.binds`.
+    severity: warn
+    recommended: true
+    given: "$"
+    then:
+      function: consumed-mtls
+      functionOptions:
+        check: binds
+        field: clientPrivateKeyPassphrase
+
+  ikanos-mtls-client-certificate-must-bind:
+    message: "{{error}}"
+    description: >
+      An `mtls` client certificate is public, but it changes with each renewal and
+      from one environment to the next. Bind it with a single Mustache expression
+      naming a key declared in `capability.binds`, so renewing it means updating
+      the binding, not the capability.
+    severity: warn
+    recommended: true
+    given: "$"
+    then:
+      function: consumed-mtls
+      functionOptions:
+        check: binds
+        field: clientCertificate
 
   ikanos-mcp-consumed-tool-hints:
     message: "Each consumed MCP tool should declare `hints`."

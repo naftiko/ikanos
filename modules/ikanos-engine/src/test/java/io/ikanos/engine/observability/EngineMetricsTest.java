@@ -191,6 +191,52 @@ class EngineMetricsTest {
         assertEquals(1, rotations.getLongSumData().getPoints().iterator().next().getValue());
     }
 
+    @Test
+    void mtlsCallsShouldBeCountedByOutcome() {
+        metrics.recordMtlsCall("partner", "ok");
+        metrics.recordMtlsCall("partner", "handshake_failure");
+
+        MetricData calls = findMetric(metricReader.collectAllMetrics(), "ikanos.mtls.calls");
+        assertNotNull(calls);
+        assertEquals(2, calls.getLongSumData().getPoints().size(),
+                "one point per outcome");
+    }
+
+    @Test
+    void mtlsCertificateExpiryShouldBeReportedForEachRegisteredCertificate() {
+        Object owner = new Object();
+        java.time.Instant notAfter = java.time.Instant.now().plus(java.time.Duration.ofDays(10));
+        MtlsCertificates.register(owner, "partner", notAfter);
+        try {
+            MetricData expiry = findMetric(metricReader.collectAllMetrics(),
+                    "ikanos.mtls.certificate.expiry.seconds");
+
+            assertNotNull(expiry);
+            var point = expiry.getDoubleGaugeData().getPoints().stream()
+                    .filter(p -> "partner".equals(
+                            p.getAttributes().get(TelemetryBootstrap.ATTR_NAMESPACE)))
+                    .findFirst().orElseThrow();
+            double days = point.getValue() / 86_400;
+            assertTrue(days > 9.9 && days <= 10, "about ten days left, got " + days);
+        } finally {
+            MtlsCertificates.unregister(owner);
+        }
+    }
+
+    @Test
+    void mtlsCertificateExpiryShouldStopOnceUnregistered() {
+        Object owner = new Object();
+        MtlsCertificates.register(owner, "gone", java.time.Instant.now());
+        MtlsCertificates.unregister(owner);
+
+        MetricData expiry = findMetric(metricReader.collectAllMetrics(),
+                "ikanos.mtls.certificate.expiry.seconds");
+
+        assertTrue(expiry == null || expiry.getDoubleGaugeData().getPoints().stream()
+                .noneMatch(p -> "gone".equals(
+                        p.getAttributes().get(TelemetryBootstrap.ATTR_NAMESPACE))));
+    }
+
     private boolean hasMetric(Collection<MetricData> data, String name) {
         return data.stream().anyMatch(m -> m.getName().equals(name));
     }

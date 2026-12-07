@@ -1,0 +1,74 @@
+# Polychro fixture — mtls rules MUST NOT FIRE:
+#   - ikanos-mtls-https-base-uri: an https:// baseUri, and a baseUri taken whole
+#     from a binding (checked by the engine at load)
+#   - ikanos-mtls-client-private-key-must-bind, -client-private-key-passphrase-must-bind and
+#     -client-certificate-must-bind: every field is a key of capability.binds,
+#     bare or with its namespace
+ikanos: "1.0.0-beta11"
+info:
+  title: "mtls rules — compliant"
+  description: "Fixture where every mtls adapter binds its material and calls over HTTPS."
+capability:
+  binds:
+    - namespace: "partner-mtls"
+      description: "Client certificate material of the B2B partner gateway."
+      location: "file:///./secrets/partner-mtls.yaml"
+      keys:
+        PARTNER_CLIENT_CERT: "partner-client-cert"
+        PARTNER_CLIENT_PRIVATE_KEY: "partner-client-private-key"
+        PARTNER_KEY_PASSPHRASE: "partner-key-passphrase"
+        PARTNER_SERVER_CERTIFICATE_AUTHORITIES: "partner-server-certificate-authorities"
+        GATEWAY_URL: "gateway-url"
+  consumes:
+    - type: http
+      namespace: b2b-partner
+      description: "A B2B partner API that requires a client certificate."
+      baseUri: "https://api.partner.example.com"
+      authentication:
+        type: mtls
+        clientCertificate: "{{PARTNER_CLIENT_CERT}}"
+        clientPrivateKey: "{{partner-mtls.PARTNER_CLIENT_PRIVATE_KEY}}"
+        clientPrivateKeyPassphrase: "{{PARTNER_KEY_PASSPHRASE}}"
+        serverCertificateAuthorities: "{{PARTNER_SERVER_CERTIFICATE_AUTHORITIES}}"
+      resources:
+        orders:
+          path: "/orders"
+          operations:
+            list-orders:
+              method: GET
+    - type: http
+      namespace: gateway
+      description: "A gateway whose URL is bound, checked by the engine at load."
+      baseUri: "{{GATEWAY_URL}}"
+      authentication:
+        type: mtls
+        clientCertificate: "{{PARTNER_CLIENT_CERT}}"
+        clientPrivateKey: "{{PARTNER_CLIENT_PRIVATE_KEY}}"
+      resources:
+        health:
+          path: "/health"
+          operations:
+            get-health:
+              method: GET
+  exposes:
+    - type: rest
+      address: localhost
+      port: 8080
+      namespace: orders-api
+      resources:
+        orders:
+          path: "/orders"
+          description: "Orders of the B2B partner."
+          operations:
+            list-orders:
+              method: GET
+              description: "List the partner's orders."
+              call: "b2b-partner.list-orders"
+        health:
+          path: "/health"
+          description: "Health of the gateway."
+          operations:
+            get-health:
+              method: GET
+              description: "Check the gateway's health."
+              call: "gateway.get-health"

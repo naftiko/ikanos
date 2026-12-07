@@ -471,8 +471,9 @@ public class McpServerAdapter extends ServerAdapter {
      * Initialize the stdio transport (stdin/stdout JSON-RPC).
      */
     private void initStdioTransport() {
-        // stdio has no authentication chain: refuse awsSigV4 here, as buildServerChain does
-        refuseAwsSigV4();
+        // stdio has no authentication chain: refuse awsSigV4 and mtls here, as buildServerChain
+        // does
+        refuseConsumedOnlyAuthentication();
         ProtocolDispatcher dispatcher = new ProtocolDispatcher(this);
         Context context = new Context();
         context.getAttributes().put("dispatcher", dispatcher);

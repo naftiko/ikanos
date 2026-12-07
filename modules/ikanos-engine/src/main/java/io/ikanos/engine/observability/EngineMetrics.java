@@ -52,6 +52,7 @@ public class EngineMetrics {
     private final LongCounter oauth2TokenRequests;
     private final LongCounter oauth2RetriesOn401;
     private final LongCounter oauth2RefreshTokenRotations;
+    private final LongCounter mtlsCalls;
 
     EngineMetrics(Meter meter, boolean enabled) {
         this.enabled = enabled;
@@ -126,6 +127,47 @@ public class EngineMetrics {
                 .setDescription("Refresh tokens the authorization server rotated for a consumed "
                         + "oauth2 adapter, kept in memory only until the bind is updated")
                 .build();
+
+        this.mtlsCalls = meter.counterBuilder("ikanos.mtls.calls")
+                .setDescription("Calls of consumed mtls adapters, by TLS outcome: ok (the "
+                        + "handshake succeeded and the API answered), handshake_failure (a TLS "
+                        + "error: the API refused the client certificate, or its own was not "
+                        + "trusted) or connection_failure (no answer; with TLS 1.3, also a "
+                        + "certificate the API refused after the handshake)")
+                .build();
+
+        // Read on each collection: when the client certificate of each started consumed mtls
+        // adapter expires, so an operator can alert before calls start failing (#379)
+        meter.gaugeBuilder("ikanos.mtls.certificate.expiry.seconds")
+                .setDescription("Seconds until the client certificate of a consumed mtls "
+                        + "adapter expires; negative once it has expired")
+                .buildWithCallback(gauge -> {
+                    if (!enabled) {
+                        return;
+                    }
+                    long now = System.currentTimeMillis();
+                    for (MtlsCertificates.Entry entry : MtlsCertificates.entries()) {
+                        gauge.record((entry.notAfter().toEpochMilli() - now) / 1000.0,
+                                nonNull(Attributes.builder()
+                                        .put(nonNullStringKey(TelemetryBootstrap.ATTR_NAMESPACE),
+                                                nonNull(entry.namespace()))
+                                        .build()));
+                    }
+                });
+    }
+
+    /**
+     * Record one call of a consumed {@code mtls} adapter by its TLS outcome (#379).
+     *
+     * @param namespace the consumed adapter's namespace
+     * @param outcome {@code ok}, {@code handshake_failure} or {@code connection_failure}
+     */
+    public void recordMtlsCall(String namespace, String outcome) {
+        if (!enabled) return;
+        mtlsCalls.add(1, nonNull(Attributes.builder()
+                .put(nonNullStringKey(TelemetryBootstrap.ATTR_NAMESPACE), nonNull(namespace))
+                .put(stringKey("ikanos.mtls.outcome"), nonNull(outcome))
+                .build()));
     }
 
     /**

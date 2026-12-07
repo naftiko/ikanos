@@ -1,0 +1,54 @@
+# mTLS client example — a B2B partner API that requires a client certificate (issue #379).
+#
+# The partner gateway refuses any TLS connection that doesn't present a client
+# certificate issued by the partner's authority. The consumed adapter declares
+# `authentication: type: mtls`, so the engine presents that certificate during
+# the TLS handshake: no sidecar or TLS-terminating proxy in front of the engine.
+#
+# The certificate, its private key and the certificate authorities that sign the partner's
+# server certificate come from `binds`, as PEM text or base64-encoded PEM, and
+# are read and checked when the capability loads: a missing, malformed,
+# mismatched or expired certificate stops it before any call is sent.
+ikanos: "1.0.0-beta11"
+
+info:
+  title: "B2B partner orders — mTLS client example"
+  description: "Call a partner API that authenticates its clients with mutual TLS."
+
+capability:
+  binds:
+    - namespace: "partner-mtls"
+      description: "Client certificate material of the partner gateway."
+      location: "file:///./shared/partner-mtls.yaml"
+      keys:
+        PARTNER_CLIENT_CERT: "partner-client-cert"
+        PARTNER_CLIENT_PRIVATE_KEY: "partner-client-private-key"
+        PARTNER_SERVER_CERTIFICATE_AUTHORITIES: "partner-server-certificate-authorities"
+  consumes:
+    - type: "http"
+      namespace: "b2b-partner"
+      description: "Orders API of a B2B partner, behind an mTLS gateway."
+      baseUri: "https://api.partner.example.com/v1"
+      authentication:
+        type: "mtls"
+        clientCertificate: "{{PARTNER_CLIENT_CERT}}"
+        clientPrivateKey: "{{PARTNER_CLIENT_PRIVATE_KEY}}"
+        serverCertificateAuthorities: "{{PARTNER_SERVER_CERTIFICATE_AUTHORITIES}}"
+      resources:
+        orders:
+          path: "/orders"
+          operations:
+            list-orders:
+              method: "GET"
+              description: "List the orders the partner placed with us."
+  exposes:
+    - type: "mcp"
+      port: 3000
+      namespace: "partner-orders"
+      description: "Orders a B2B partner placed with us."
+      tools:
+        list-partner-orders:
+          description: "List the orders the B2B partner placed with us."
+          hints:
+            readOnly: true
+          call: "b2b-partner.list-orders"

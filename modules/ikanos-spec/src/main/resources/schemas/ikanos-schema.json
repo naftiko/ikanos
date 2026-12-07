@@ -3971,8 +3971,15 @@
           "description": "Adapter-level parameters injected into every request, keyed by parameter name."
         },
         "authentication": {
-          "$ref": "#/$defs/ConsumedHttpAuthentication",
-          "description": "Authentication applied to every request of this adapter. Can be overridden at operation level. Supports `basic`, `apikey`, `bearer`, `digest`, `awsSigV4` and `oauth2` (which needs a `tokenEndpoint` here, and takes no `resource`)."
+          "oneOf": [
+            {
+              "$ref": "#/$defs/ConsumedHttpAuthentication"
+            },
+            {
+              "$ref": "#/$defs/ConsumedMtls"
+            }
+          ],
+          "description": "Authentication applied to every request of this adapter. Supports `basic`, `apikey`, `bearer`, `digest`, `awsSigV4`, `oauth2` (which needs a `tokenEndpoint` here, and takes no `resource`) and `mtls` (a client certificate presented during the TLS handshake, `https://` only)."
         },
         "tunnel": {
           "$ref": "#/$defs/TunnelConfig",
@@ -5660,7 +5667,7 @@
       ]
     },
     "ConsumedAuthentication": {
-      "description": "Credential sent on every request to a consumed API (on `ConsumesHttp`, `ConsumesMcp`, `ConsumesGrpc`, `ConsumesGraphql` and `ConsumesSmithy`): `basic`, `apikey`, `bearer`, `digest` or `awsSigV4` (AWS Signature Version 4, which only applies to outgoing requests), the types the engine can send. Every consumed type but SQL also accepts `oauth2` (see `ConsumedHttpAuthentication`). `required` is for exposed adapters only.",
+      "description": "Credential sent on every request to a consumed API (on `ConsumesHttp`, `ConsumesMcp`, `ConsumesGrpc`, `ConsumesGraphql` and `ConsumesSmithy`): `basic`, `apikey`, `bearer`, `digest` or `awsSigV4` (AWS Signature Version 4, which only applies to outgoing requests), the types the engine can send. Every consumed type but SQL also accepts `oauth2` (see `ConsumedHttpAuthentication`), and `ConsumesHttp` also `mtls` (see `ConsumedMtls`). `required` is for exposed adapters only.",
       "not": {
         "required": [
           "required"
@@ -5694,6 +5701,42 @@
           "$ref": "#/$defs/ConsumedOAuth2"
         }
       ]
+    },
+    "ConsumedMtls": {
+      "type": "object",
+      "description": "Mutual TLS client certificate authentication for a consumed HTTP adapter (`ConsumesHttp` only). The engine presents the client certificate during the TLS handshake with the upstream API, so it works below HTTP: no header is set, and an API that refuses the certificate fails the handshake rather than answering `401`. The `baseUri` must be `https://`. Every field is a PEM text, or a base64-encoded PEM text (convenient in an environment variable), rendered from `binds` when the capability loads, never from call parameters. The material is checked at load: a missing or malformed certificate or key, a key that doesn't match the certificate, a wrong passphrase or an expired certificate fails the capability, naming the field but never its value. The private key and its passphrase are never logged or traced.",
+      "properties": {
+        "type": {
+          "type": "string",
+          "const": "mtls"
+        },
+        "clientCertificate": {
+          "type": "string",
+          "minLength": 1,
+          "description": "PEM client certificate (`BEGIN CERTIFICATE`), followed by its intermediate certificates when the server needs the chain. Bind it, such as `{{PARTNER_CLIENT_CERT}}`."
+        },
+        "clientPrivateKey": {
+          "type": "string",
+          "minLength": 1,
+          "description": "PEM private key of the client certificate: PKCS#8 (`BEGIN PRIVATE KEY`), or encrypted PKCS#8 (`BEGIN ENCRYPTED PRIVATE KEY`) with `clientPrivateKeyPassphrase`. RSA, EC and EdDSA keys are read. Convert a PKCS#1 or SEC1 key with `openssl pkcs8 -topk8`. Bind it from a secret, such as `{{secrets.PARTNER_CLIENT_PRIVATE_KEY}}`; never write it into the capability."
+        },
+        "clientPrivateKeyPassphrase": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Passphrase of an encrypted `clientPrivateKey`. Omit it for an unencrypted key. Bind it from a secret."
+        },
+        "serverCertificateAuthorities": {
+          "type": "string",
+          "minLength": 1,
+          "description": "PEM certificates of the authorities that sign the upstream server's certificate, for a server whose certificate a private or self-signed authority issued. They are trusted in addition to the JVM's trust store, never instead of it, and the server is always verified: there is no option to skip the verification."
+        }
+      },
+      "required": [
+        "type",
+        "clientCertificate",
+        "clientPrivateKey"
+      ],
+      "additionalProperties": false
     },
     "SecretString": {
       "type": "string",
