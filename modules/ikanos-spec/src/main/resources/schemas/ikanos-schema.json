@@ -3177,15 +3177,12 @@
           "description": "Who may get this prompt (`prompts/get`): `access: anonymous` for a caller without a credential (with `authentication.required: false` on the adapter), or what the caller's validated token must carry: scopes, or claims such as roles and groups. Replaces the adapter's `authorization`. The prompt stays listed in `prompts/list` for every caller. Scopes and claims need `authentication: oauth2` on the adapter."
         },
         "steps": {
-          "type": "object",
-          "propertyNames": {
-            "$ref": "#/$defs/IdentifierKebab"
-          },
-          "additionalProperties": {
+          "type": "array",
+          "items": {
             "$ref": "#/$defs/OperationStep"
           },
-          "description": "Orchestration steps run before the messages are rendered, keyed by step name. Each step's output is available to the template as {{step-name.field}}. Only the prompt's declared arguments are rendered, and none may share a step's name, so a step's placeholder is only ever filled by that step (or left as written), never by the caller. An elicit step makes prompts/get ask its caller for input (an InputRequiredResult), in rounds, as tools/call does. A prompt must not reach a write.",
-          "minProperties": 1
+          "description": "Orchestration steps run before the messages are rendered, in the order they are listed. Each step's output is available to the template as {{step-name.field}}. Only the prompt's declared arguments are rendered, and none may share a step's name, so a step's placeholder is only ever filled by that step (or left as written), never by the caller. An elicit step makes prompts/get ask its caller for input (an InputRequiredResult), in rounds, as tools/call does. A prompt must not reach a write.",
+          "minItems": 1
         }
       },
       "required": [
