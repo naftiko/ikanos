@@ -17,6 +17,37 @@ Ikanos is also a workflow engine. A flow runs its steps in the order they are wr
 
 ---
 
+## Hello, agent
+
+A complete capability in a dozen lines. It serves one MCP tool, with no upstream API and no code:
+
+```yaml
+ikanos: "1.0.0-beta11"
+
+capability:
+  exposes:
+    - type: mcp
+      port: 3001
+      namespace: hello
+      description: "Hello, agent"
+      tools:
+        say-hello:
+          description: "Greet someone by name"
+          inputParameters:
+            name:
+              type: string
+              required: true
+              description: "Who to greet"
+          outputParameters:
+            message:
+              type: string
+              value: "Hello, {{name}}!"
+```
+
+Save it as `hello.yml`, start it with the steps in [Installation](https://shipyard.naftiko.io/ikanos/latest/installation/), and point any MCP client at `http://localhost:3001`. The agent sees a `say-hello` tool and calls it. Replace the literal `value` with a `call` to a consumed API when you are ready: the [Context engineering tutorial](https://shipyard.naftiko.io/ikanos/latest/tutorials/track-1-context-engineering/) walks through it.
+
+---
+
 ## What that means for *you*
 
 - :robot: **You're building AI agents** — give agents governed MCP tools and Agent Skills without writing handlers, and send the model exactly the context a task needs. → [Context engineering tutorial](https://shipyard.naftiko.io/ikanos/latest/tutorials/track-1-context-engineering/)
