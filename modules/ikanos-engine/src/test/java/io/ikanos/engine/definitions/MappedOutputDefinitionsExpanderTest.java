@@ -1278,7 +1278,7 @@ class MappedOutputDefinitionsExpanderTest {
                 get-ship:
                   description: "Get ship."
                   steps:
-                    fetch: { type: call, call: erp.get-ship }
+                    - { name: fetch, type: call, what: erp.get-ship }
                   mappings:
                     - target: ship
                       value: "$.fetch"
@@ -1484,7 +1484,7 @@ class MappedOutputDefinitionsExpanderTest {
                 get-ship:
                   description: "Get ship."
                   steps:
-                    fetch: { type: call, call: erp.get-ship }
+                    - { name: fetch, type: call, what: erp.get-ship }
                   mappings:
                     - target: owner
                       value: "$.fetch"
