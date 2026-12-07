@@ -13,6 +13,8 @@
 
 It reads one YAML file describing a slice of your business — say *customers* or *orders*. A capability **consumes** the HTTP APIs and MCP servers you already have and **structures** their responses into clean JSON, then **aggregates** and **orchestrates** those operations into a unified contract that it instantly serves to AI agents, web apps, and partners over several protocols at once. One source of truth, many audiences, no code to write or compile.
 
+Ikanos is also a workflow engine. A flow runs its steps in order, can run as a long-lived MCP task, survives a restart with durable execution, shared across replicas on PostgreSQL, and can pause to ask the caller for input.
+
 ---
 
 ## What that means for *you*
@@ -32,7 +34,7 @@ See **[Who is it for?](https://shipyard.naftiko.io/ikanos/latest/concepts/who-is
 | **Spec-Driven Integration** | Declare capabilities entirely in **YAML**, no Java required, linted by embedded [Polychro](https://github.com/naftiko/polychro) |
 | **Multi-Protocol Servers** | Serve one capability as **MCP** (tools, resources, prompts, agent Skills, MCP Apps), **REST**, and **Control** |
 | **API & MCP Consumption** | HTTP APIs with Bearer, API key, Basic, or Digest auth; upstream **MCP servers** as sources |
-| **Durable Execution** | Long-running flows run as **MCP tasks** that survive a restart, and pause to **ask the caller** for input over MCP or REST *(new in Beta 10)* |
+| **Workflow Engine** | Multi-step flows with **durable execution**: they run as **MCP tasks**, survive a restart, resume on another replica, and pause to **ask the caller** for input over MCP or REST |
 | **Data Format Conversion** | Protobuf, XML, YAML, CSV, TSV, PSV, Avro, HTML, Markdown → JSON, plus byte-faithful binary |
 | **Templating & Querying** | Mustache templates and JSONPath expressions for flexible data mapping |
 | **Domain-Driven Aggregates** | Define reusable flows once, reference them from every adapter, call flows from flows |
@@ -56,7 +58,6 @@ For the full feature list see [Features](https://shipyard.naftiko.io/ikanos/late
 ## What it is not
 
 - **Not a code generator.** No source files are produced. The spec is the artifact and the runtime contract.
-- **Not a service mesh.** Ikanos focuses on the application contract; mesh features (mTLS between services, traffic shifting) live below it.
 
 ---
 
