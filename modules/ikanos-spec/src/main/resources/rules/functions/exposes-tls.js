@@ -1,10 +1,12 @@
 /**
  * Polychro rule function: exposes-tls
  *
- * Checks the `tls` block that serves an exposed adapter over HTTPS (issue #744), and the
+ * Checks the `tls` block that serves an exposed adapter over HTTPS (issue #744, and the client
+ * certificate authorities of mutual TLS, #1371), and the
  * adapters that send credentials without it. `options.check` selects the check:
  *
- *   - "binds-ref": every Mustache reference in `tls.serverCertificate` or `tls.serverPrivateKey`, such as
+ *   - "binds-ref": every Mustache reference in `tls.serverCertificate`, `tls.serverPrivateKey` or
+ *                  `tls.clientCertificateAuthorities`, such as
  *                  `{{TLS_PRIVATE_KEY}}` or `{{secrets.TLS_PRIVATE_KEY}}`, names a key, and
  *                  namespace when given, declared in `binds`. The engine fails to start
  *                  otherwise.
@@ -93,7 +95,7 @@ function checkBindsRef(doc, adapter, path) {
   }
   const bindings = collectBindings(doc);
   const results = [];
-  for (const field of ["serverCertificate", "serverPrivateKey"]) {
+  for (const field of ["serverCertificate", "serverPrivateKey", "clientCertificateAuthorities"]) {
     const value = tls[field];
     if (typeof value !== "string") {
       continue;

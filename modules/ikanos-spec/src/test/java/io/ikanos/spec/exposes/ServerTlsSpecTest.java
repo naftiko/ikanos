@@ -14,8 +14,10 @@
 package io.ikanos.spec.exposes;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.util.List;
 import org.junit.jupiter.api.Test;
@@ -74,6 +76,63 @@ class ServerTlsSpecTest {
 
         assertEquals(omitted, written);
         assertEquals(omitted.hashCode(), written.hashCode());
+    }
+
+    @Test
+    void deserializeShouldReadTheClientCertificateProperties() throws Exception {
+        String yaml = """
+                ikanos: "%s"
+                capability:
+                  exposes:
+                    - type: "control"
+                      port: 9443
+                      tls:
+                        serverCertificate: "{{TLS_CERTIFICATE}}"
+                        serverPrivateKey: "{{TLS_PRIVATE_KEY}}"
+                        clientCertificateAuthorities: "{{CLIENT_CA_BUNDLE}}"
+                        clientCertificateRequired: false
+                """.formatted(VersionHelper.getSchemaVersion());
+
+        IkanosSpec spec = IkanosMappers.lenientYaml().readValue(yaml, IkanosSpec.class);
+
+        ServerTlsSpec tls = spec.getCapability().getExposes().get(0).getTls();
+        assertEquals("{{CLIENT_CA_BUNDLE}}", tls.getClientCertificateAuthorities());
+        assertEquals(Boolean.FALSE, tls.getClientCertificateRequired());
+        assertFalse(tls.effectiveClientCertificateRequired());
+    }
+
+    @Test
+    void clientCertificateShouldBeRequiredWhenOmitted() {
+        ServerTlsSpec tls = new ServerTlsSpec("{{C}}", "{{K}}");
+        tls.setClientCertificateAuthorities("{{CA}}");
+
+        assertNull(tls.getClientCertificateRequired());
+        assertTrue(tls.effectiveClientCertificateRequired());
+    }
+
+    @Test
+    void equalsShouldTreatAnOmittedClientCertificateRequiredAsTrue() {
+        ServerTlsSpec omitted = new ServerTlsSpec("{{C}}", "{{K}}");
+        omitted.setClientCertificateAuthorities("{{CA}}");
+        ServerTlsSpec written = new ServerTlsSpec("{{C}}", "{{K}}");
+        written.setClientCertificateAuthorities("{{CA}}");
+        written.setClientCertificateRequired(true);
+
+        assertEquals(omitted, written);
+        assertEquals(omitted.hashCode(), written.hashCode());
+    }
+
+    @Test
+    void equalsShouldTellApartBlocksThatAskForCertificatesDifferently() {
+        ServerTlsSpec plain = new ServerTlsSpec("{{C}}", "{{K}}");
+        ServerTlsSpec mutual = new ServerTlsSpec("{{C}}", "{{K}}");
+        mutual.setClientCertificateAuthorities("{{CA}}");
+        ServerTlsSpec optional = new ServerTlsSpec("{{C}}", "{{K}}");
+        optional.setClientCertificateAuthorities("{{CA}}");
+        optional.setClientCertificateRequired(false);
+
+        assertNotEquals(plain, mutual);
+        assertNotEquals(mutual, optional);
     }
 
     @Test

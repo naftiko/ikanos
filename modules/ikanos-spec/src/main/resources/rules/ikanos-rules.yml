@@ -1103,8 +1103,9 @@ rules:
     message: >-
       {{error}}
     description: >
-      `tls.serverCertificate` and `tls.serverPrivateKey` are usually Mustache expressions
-      (for example `{{TLS_CERTIFICATE}}` or `{{secrets.TLS_PRIVATE_KEY}}`)
+      `tls.serverCertificate`, `tls.serverPrivateKey` and `tls.clientCertificateAuthorities`
+      are usually Mustache expressions (for example `{{TLS_CERTIFICATE}}` or
+      `{{secrets.TLS_PRIVATE_KEY}}`)
       resolved from the bindings when the capability starts. Every referenced
       key, and namespace when given, must be declared in `capability.binds`;
       the engine refuses to start otherwise.

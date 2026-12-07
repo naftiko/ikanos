@@ -38,6 +38,10 @@ import io.ikanos.spec.exposes.ServerTlsSpec;
  * versions the minimum version allows, and the key exchange groups, checked against the ones the
  * Java runtime supports, since the runtime silently ignores a name it does not know.
  *
+ * <p>With {@code clientCertificateAuthorities} (#1371) the listener also asks callers for a
+ * certificate and verifies it against those authorities only, in a trust store of their own: the
+ * JVM's trust store, which holds the public web's authorities, never decides who may call.</p>
+ *
  * <p>Errors name the adapter and the field, never a rendered value: the key is a secret, and a
  * certificate value may be one too when a binding is misplaced.</p>
  */
@@ -55,13 +59,20 @@ public final class ServerTls {
 
     private final List<String> namedGroups;
 
+    private final KeyStore clientTrustStore;
+
+    private final boolean clientCertificateRequired;
+
     private ServerTls(ServerTlsSpec spec, KeyStore keyStore, char[] keyPassword,
-            List<String> protocols, List<String> namedGroups) {
+            List<String> protocols, List<String> namedGroups, KeyStore clientTrustStore,
+            boolean clientCertificateRequired) {
         this.spec = spec;
         this.keyStore = keyStore;
         this.keyPassword = keyPassword;
         this.protocols = protocols;
         this.namedGroups = namedGroups;
+        this.clientTrustStore = clientTrustStore;
+        this.clientCertificateRequired = clientCertificateRequired;
     }
 
     /**
@@ -79,13 +90,16 @@ public final class ServerTls {
         Map<String, Object> values = bindings != null ? bindings : Map.of();
         String certificatePem = render("serverCertificate", spec.getServerCertificate(), values, adapter);
         String privateKeyPem = render("serverPrivateKey", spec.getServerPrivateKey(), values, adapter);
-        List<X509Certificate> chain = parseCertificates(certificatePem, adapter);
+        List<X509Certificate> chain =
+                parseCertificates("serverCertificate", certificatePem, adapter);
         PrivateKey key = parsePrivateKey(privateKeyPem, adapter);
         requireMatchingKey(chain.get(0).getPublicKey(), key, adapter);
         char[] password = newKeyPassword();
         KeyStore store = newKeyStore(key, password, chain, adapter);
         return new ServerTls(spec, store, password, protocols(spec, adapter),
-                namedGroups(spec.getNamedGroups(), adapter));
+                namedGroups(spec.getNamedGroups(), adapter),
+                clientTrustStore(spec, values, adapter),
+                spec.effectiveClientCertificateRequired());
     }
 
     /** @return the block this configuration was resolved from */
@@ -101,6 +115,27 @@ public final class ServerTls {
     /** @return the key exchange groups the listener offers, or {@code null} for the runtime's */
     public List<String> getNamedGroups() {
         return namedGroups;
+    }
+
+    /**
+     * @return whether callers are asked for a certificate, which is whether
+     *         {@code clientCertificateAuthorities} is declared
+     */
+    public boolean isMutual() {
+        return clientTrustStore != null;
+    }
+
+    /** @return whether a caller without a certificate is refused; meaningful when mutual */
+    public boolean isClientCertificateRequired() {
+        return clientCertificateRequired;
+    }
+
+    /**
+     * @return the in-memory trust store holding the authorities of the client certificates, or
+     *         {@code null} when callers are not asked for a certificate
+     */
+    KeyStore getClientTrustStore() {
+        return clientTrustStore;
     }
 
     /** @return the in-memory key store holding the private key and certificate chain */
@@ -145,14 +180,47 @@ public final class ServerTls {
                 + ".");
     }
 
-    /** Reads the chain with {@link Pem}, which the consumed {@code mtls} material shares. */
-    static List<X509Certificate> parseCertificates(String pem, String adapter) {
-        return Pem.certificates(pem, "The tls.serverCertificate of " + adapter);
+    /** Reads the certificates of a tls field with {@link Pem}, which the consumed {@code mtls} material shares. */
+    static List<X509Certificate> parseCertificates(String field, String pem, String adapter) {
+        return Pem.certificates(pem, "The tls." + field + " of " + adapter);
     }
 
     /** Reads the key with {@link Pem}: PKCS#8 only, a PKCS#1 or SEC1 key is refused with the fix. */
     static PrivateKey parsePrivateKey(String pem, String adapter) {
         return Pem.privateKey(pem, null, "The tls.serverPrivateKey of " + adapter);
+    }
+
+    /**
+     * Builds the trust store of the client certificate authorities, or returns {@code null} when
+     * the block does not declare any. A {@code clientCertificateRequired} without authorities
+     * has nothing to require.
+     */
+    static KeyStore clientTrustStore(ServerTlsSpec spec, Map<String, Object> values,
+            String adapter) {
+        if (spec.getClientCertificateAuthorities() == null) {
+            if (spec.getClientCertificateRequired() != null) {
+                throw new IllegalArgumentException("The tls.clientCertificateRequired of " + adapter
+                        + " needs tls.clientCertificateAuthorities: without them callers are not"
+                        + " asked for a certificate.");
+            }
+            return null;
+        }
+        String pem = render("clientCertificateAuthorities",
+                spec.getClientCertificateAuthorities(), values, adapter);
+        List<X509Certificate> authorities =
+                parseCertificates("clientCertificateAuthorities", pem, adapter);
+        try {
+            KeyStore store = KeyStore.getInstance("PKCS12");
+            store.load(null, null);
+            int index = 0;
+            for (X509Certificate authority : authorities) {
+                store.setCertificateEntry("client-ca-" + index++, authority);
+            }
+            return store;
+        } catch (GeneralSecurityException | java.io.IOException e) {
+            throw new IllegalArgumentException("The tls.clientCertificateAuthorities of " + adapter
+                    + " cannot be trusted: " + e.getClass().getSimpleName());
+        }
     }
 
     /**

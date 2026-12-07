@@ -28,7 +28,10 @@ import org.restlet.engine.ssl.WrapperSslContextSpi;
  * no key store file is involved: the key and certificates come from an in-memory key store built
  * by {@link ServerTls}. The enabled protocols follow {@code tls.minVersion}; the wrapper of
  * {@link DefaultSslContextFactory} sets them on every engine, and this one also sets
- * {@code tls.namedGroups}, which Restlet does not know. Clients are not asked for a certificate.
+ * {@code tls.namedGroups}, which Restlet does not know. Clients are asked for a certificate only
+ * with {@code tls.clientCertificateAuthorities} (#1371): then the handshake requires one, or
+ * accepts its absence under {@code clientCertificateRequired: false}, and checks it against those
+ * authorities alone.
  */
 final class ServerSslContextFactory extends DefaultSslContextFactory {
 
@@ -38,6 +41,10 @@ final class ServerSslContextFactory extends DefaultSslContextFactory {
         this.tls = tls;
         setProtocol("TLS");
         setEnabledProtocols(tls.getProtocols().toArray(new String[0]));
+        if (tls.isMutual()) {
+            setNeedClientAuthentication(tls.isClientCertificateRequired());
+            setWantClientAuthentication(!tls.isClientCertificateRequired());
+        }
     }
 
     ServerTls getTls() {
@@ -54,8 +61,15 @@ final class ServerSslContextFactory extends DefaultSslContextFactory {
     }
 
     @Override
-    public TrustManagerFactory createTrustManagerFactory() {
-        return null;
+    public TrustManagerFactory createTrustManagerFactory() throws Exception {
+        if (!tls.isMutual()) {
+            return null;
+        }
+        TrustManagerFactory result =
+                TrustManagerFactory.getInstance(TrustManagerFactory.getDefaultAlgorithm());
+        // Only the declared authorities decide who may call, never the JVM's trust store
+        result.init(tls.getClientTrustStore());
+        return result;
     }
 
     @Override
