@@ -139,7 +139,7 @@ class McpTaskNotificationsTest {
     }
 
     @Test
-    void aStreamShouldLeaveOutTheTasksOfToolsTheTokenMayNotCall() throws Exception {
+    void interceptorShouldLeaveOutTasksWhenTheTokenMayNotCallTheirTool() throws Exception {
         Request alice = request("alice", "records.read", null);
         String readTask = task("read-record", ownerOf(alice));
         String updateTask = task("update-record", ownerOf(alice));
@@ -151,7 +151,7 @@ class McpTaskNotificationsTest {
     }
 
     @Test
-    void aStreamShouldAgreeToEveryTaskOfToolsTheTokenMayCall() throws Exception {
+    void interceptorShouldAgreeToEveryTaskWhenTheTokenMayCallTheirTools() throws Exception {
         Request alice = request("alice", "records.read records.write", null);
         String readTask = task("read-record", ownerOf(alice));
         String updateTask = task("update-record", ownerOf(alice));
@@ -162,7 +162,7 @@ class McpTaskNotificationsTest {
     }
 
     @Test
-    void aStreamShouldLeaveOutAnotherCallersTaskAndEndAtOnce() throws Exception {
+    void interceptorShouldEndTheStreamAtOnceWhenOnlyAnotherCallersTaskIsAsked() throws Exception {
         Request alice = request("alice", "records.read", null);
         String bobsTask = task("read-record",
                 ownerOf(request("bob", "records.read", null)));
@@ -175,7 +175,7 @@ class McpTaskNotificationsTest {
     }
 
     @Test
-    void aStreamShouldEndWhenTheTokenExpires() throws Exception {
+    void interceptorShouldSetTheStreamExpiryWhenTheTokenHasOne() throws Exception {
         Date expiry = new Date(System.currentTimeMillis() + 60_000);
         Request alice = request("alice", "records.read", expiry);
         String readTask = task("read-record", ownerOf(alice));
@@ -188,7 +188,7 @@ class McpTaskNotificationsTest {
     }
 
     @Test
-    void aTokenWithoutExpiryShouldNotEndTheStream() throws Exception {
+    void interceptorShouldSetNoExpiryWhenTheTokenHasNone() throws Exception {
         Request alice = request("alice", "records.read", null);
         String readTask = task("read-record", ownerOf(alice));
 
@@ -198,7 +198,7 @@ class McpTaskNotificationsTest {
     }
 
     @Test
-    void askingForTasksWithoutTheTasksExtensionShouldFail() throws Exception {
+    void interceptorShouldRefuseTaskIdsWhenTheTasksExtensionIsNotDeclared() throws Exception {
         Request alice = request("alice", "records.read", null);
         Listened listened = listen(alice, false, "{\"taskIds\":[\"t\"]}");
 
@@ -207,7 +207,7 @@ class McpTaskNotificationsTest {
     }
 
     @Test
-    void aMalformedTaskFilterShouldBeRefused() throws Exception {
+    void interceptorShouldRefuseTaskIdsWhenMalformed() throws Exception {
         Request alice = request("alice", "records.read", null);
 
         assertEquals(-32602, listen(alice, true, "{\"taskIds\":\"t\"}").response().error().code());
@@ -215,7 +215,7 @@ class McpTaskNotificationsTest {
     }
 
     @Test
-    void aCallerShouldKeepAtMostTheMaximumOfStreamsOpen() throws Exception {
+    void interceptorShouldRefuseAStreamWhenTheCallerKeepsItsLimitOpen() throws Exception {
         Request alice = request("alice", "records.read", null);
         for (int i = 0; i < McpTaskNotifications.MAX_SUBSCRIPTIONS_PER_OWNER; i++) {
             opened.add(notifications.open(ownerOf(alice), List.of(), alice));
@@ -233,7 +233,7 @@ class McpTaskNotificationsTest {
     }
 
     @Test
-    void callersTheServerCannotTellApartShouldShareALargerLimit() {
+    void openShouldShareALargerLimitWhenCallersCannotBeToldApart() {
         String anonymous = AgentIdentityResolver.anonymousOwner(NAMESPACE);
         for (int i = 0; i < McpTaskNotifications.MAX_ANONYMOUS_SUBSCRIPTIONS; i++) {
             opened.add(notifications.open(anonymous, List.of(), null));
@@ -246,7 +246,7 @@ class McpTaskNotificationsTest {
     }
 
     @Test
-    void theAcknowledgementShouldListTheAgreedTaskIds() throws Exception {
+    void agreedTasksShouldBeWrittenAsTaskIdsWhenAcknowledged() throws Exception {
         Request alice = request("alice", "records.read", null);
         String readTask = task("read-record", ownerOf(alice));
 
@@ -259,7 +259,7 @@ class McpTaskNotificationsTest {
     }
 
     @Test
-    void aChangeShouldReachOnlyItsOwnStream() throws Exception {
+    void changeShouldBeHonouredOnlyByItsOwnStreamWhenTwoAgreeToOneTask() throws Exception {
         Request alice = request("alice", "records.read", null);
         String readTask = task("read-record", ownerOf(alice));
         awaitEnd(readTask, ownerOf(alice));
@@ -281,7 +281,7 @@ class McpTaskNotificationsTest {
     }
 
     @Test
-    void aStreamShouldEndOnceTheFinalStateOfEveryTaskWasSent() throws Exception {
+    void streamShouldEndWhenTheFinalStateOfEveryTaskWasSent() throws Exception {
         Request alice = request("alice", "records.read", null);
         String readTask = task("read-record", ownerOf(alice));
         awaitEnd(readTask, ownerOf(alice));
@@ -302,6 +302,33 @@ class McpTaskNotificationsTest {
                 && each instanceof McpTaskNotifications.EndOfStream);
         assertInstanceOf(McpTaskNotifications.EndOfStream.class, end,
                 "What makes Restlet run the check and end the stream");
+    }
+
+    @Test
+    void streamShouldPublishAgainTheStatesItMissedWhenItStartsMidRound() throws Exception {
+        Request alice = request("alice", "records.read", null);
+        String first = task("read-record", ownerOf(alice));
+        String second = task("read-record", ownerOf(alice));
+        awaitEnd(first, ownerOf(alice));
+        awaitEnd(second, ownerOf(alice));
+        McpTaskNotifications.TaskStream stream = notifications.open(ownerOf(alice),
+                List.of(first, second), alice);
+        opened.add(stream);
+        McpSchema.SubscriptionFilter filter = filterOf(stream);
+        ServerChange secondState = await(published, each -> each.isHonouredBy(filter)
+                && each instanceof McpTaskNotifications.TaskChange change
+                && change.taskId().equals(second));
+        int before = published.size();
+
+        // The stream took changes from the second task's state on: the first one's was lost
+        secondState.params();
+
+        ServerChange firstState = awaitFrom(before, each ->
+                each instanceof McpTaskNotifications.TaskChange change
+                        && change.taskId().equals(first));
+        assertTrue(stream.mayDeliver(), "The first task's final state is still to be sent");
+        firstState.params();
+        assertFalse(stream.mayDeliver(), "Both final states were sent: the stream ends");
     }
 
     private record Listened(McpRequestContext context, Object honoured,
@@ -364,6 +391,21 @@ class McpTaskNotificationsTest {
             Thread.sleep(10);
         }
         throw new AssertionError("No matching change was published: " + changes);
+    }
+
+    /** The first change published at {@code from} or later that matches. */
+    private ServerChange awaitFrom(int from, Predicate<ServerChange> matches)
+            throws InterruptedException {
+        long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(10);
+        while (System.nanoTime() < deadline) {
+            for (int index = from; index < published.size(); index++) {
+                if (matches.test(published.get(index))) {
+                    return published.get(index);
+                }
+            }
+            Thread.sleep(10);
+        }
+        throw new AssertionError("No matching change was published: " + published);
     }
 
     private void awaitEnd(String taskId, String owner) throws InterruptedException {
