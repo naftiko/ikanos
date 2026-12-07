@@ -250,7 +250,7 @@ public abstract class ServerAdapter extends Adapter {
             return next;
         }
 
-        refuseAwsSigV4();
+        refuseConsumedOnlyAuthentication();
         AccessControl.validateOptionalAuthentication(getSpec());
 
         if ("oauth2".equals(authentication.getType())
@@ -281,16 +281,24 @@ public abstract class ServerAdapter extends Adapter {
     }
 
     /**
-     * Refuses an {@code awsSigV4} authentication on this exposed adapter. It signs the calls a
-     * capability makes; verifying them on an exposed adapter is not supported, so refuse it at
-     * start rather than fail every request, or ignore it on a transport that has no
-     * authentication chain, such as MCP stdio (#954).
+     * Refuses an authentication that only applies to the calls a capability makes on this
+     * exposed adapter: {@code awsSigV4}, which signs them (#954), and {@code mtls}, which presents
+     * a client certificate to the upstream API (#379). Verifying either on an exposed adapter is
+     * not supported, so refuse it at start rather than fail every request, or ignore it on a
+     * transport that has no authentication chain, such as MCP stdio. Inbound mutual TLS belongs
+     * to the gateway or mesh in front of the adapter.
      */
-    protected void refuseAwsSigV4() {
+    protected void refuseConsumedOnlyAuthentication() {
         AuthenticationSpec authentication = getSpec().getAuthentication();
         if (authentication != null && "awsSigV4".equals(authentication.getType())) {
             throw new IllegalArgumentException("awsSigV4 authentication of " + describe()
                     + " is not supported: it only signs the calls to a consumed adapter.");
+        }
+        if (authentication != null && "mtls".equals(authentication.getType())) {
+            throw new IllegalArgumentException("mtls authentication of " + describe()
+                    + " is not supported: it only presents a client certificate to a consumed"
+                    + " http adapter. Terminate inbound mutual TLS at a gateway or mesh in front"
+                    + " of the adapter.");
         }
     }
 

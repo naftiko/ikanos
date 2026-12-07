@@ -24,6 +24,7 @@ import io.ikanos.spec.InputParameterSpec;
 import io.ikanos.spec.IkanosSpec;
 import io.ikanos.spec.consumes.ClientSpec;
 import io.ikanos.spec.consumes.http.AuthenticationSpec;
+import io.ikanos.spec.consumes.http.ConsumedMtlsAuthenticationSpec;
 import io.ikanos.spec.consumes.http.ConsumedOAuth2AuthenticationSpec;
 import io.ikanos.spec.consumes.http.HttpClientOperationSpec;
 import io.ikanos.spec.consumes.http.HttpClientResourceSpec;
@@ -157,8 +158,10 @@ public final class ConsumedTemplateValidator {
             AuthenticationSpec authentication = client instanceof HttpClientSpec http
                     ? http.getAuthentication()
                     : client instanceof McpClientSpec mcp ? mcp.getAuthentication() : null;
-            if (authentication instanceof ConsumedOAuth2AuthenticationSpec) {
-                // Rendered from bindings only: ConsumedOAuth2Checks makes it an error (#260)
+            if (authentication instanceof ConsumedOAuth2AuthenticationSpec
+                    || authentication instanceof ConsumedMtlsAuthenticationSpec) {
+                // Rendered from bindings only: ConsumedOAuth2Checks (#260) and MtlsMaterial (#379)
+                // make it an error
                 continue;
             }
             ConsumedAuthentication.credentials(authentication,

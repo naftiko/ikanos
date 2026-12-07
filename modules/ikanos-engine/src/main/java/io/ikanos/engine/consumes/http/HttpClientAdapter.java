@@ -32,10 +32,12 @@ import io.ikanos.engine.consumes.oauth2.OAuth2TokenManager;
 import io.ikanos.engine.consumes.tunnel.Tunnel;
 import io.ikanos.engine.consumes.tunnel.TunnelClientTransport;
 import io.ikanos.engine.consumes.tunnel.TunnelRouteTable;
+import io.ikanos.engine.observability.MtlsCertificates;
 import io.ikanos.engine.util.Resolver;
 import io.ikanos.spec.InputParameterSpec;
 import io.ikanos.spec.consumes.http.HttpClientOperationSpec;
 import io.ikanos.spec.consumes.http.HttpClientResourceSpec;
+import io.ikanos.spec.consumes.http.ConsumedMtlsAuthenticationSpec;
 import io.ikanos.spec.consumes.http.ConsumedOAuth2AuthenticationSpec;
 import io.ikanos.spec.consumes.http.HttpClientSpec;
 import static org.restlet.data.Protocol.HTTP;
@@ -67,6 +69,12 @@ public class HttpClientAdapter extends ClientAdapter {
     public static final String HTTP_CLIENT_HELPER_CLASS_NAME =
             "io.ikanos.engine.consumes.http.IkanosHttpClientHelper";
 
+    /**
+     * The Restlet client context attribute holding the {@code SslContextFactory} the connector
+     * builds its TLS context from ({@code org.restlet.engine.ssl.SslUtils}).
+     */
+    static final String SSL_CONTEXT_FACTORY = "sslContextFactory";
+
     private final Client httpClient;
 
     /** {@code baseUri} after binding resolution; never resolved from call parameters. */
@@ -74,6 +82,9 @@ public class HttpClientAdapter extends ClientAdapter {
 
     /** The token manager of an {@code oauth2} adapter (#260), or {@code null}. */
     private final OAuth2TokenManager tokens;
+
+    /** The client certificate of an {@code mtls} adapter (#379), or {@code null}. */
+    private final MtlsMaterial mtls;
     public HttpClientAdapter(Capability capability, HttpClientSpec spec) {
         this(capability, spec, Map.of());
     }
@@ -99,6 +110,14 @@ public class HttpClientAdapter extends ClientAdapter {
         Tunnel tunnel = selectTunnel(spec, tunnels);
         IkanosHttpClientHelper.ensureRegistered();
         Context restletContext = ConsumedAuthentication.clientContext(spec.getAuthentication());
+        // Read and checked now, so a bad certificate fails the capability before any call (#379)
+        this.mtls = spec.getAuthentication() instanceof ConsumedMtlsAuthenticationSpec mtlsSpec
+                ? loadMtls(spec.getNamespace(), mtlsSpec, this.baseUri,
+                        capability != null ? capability.getBindings() : null)
+                : null;
+        if (this.mtls != null) {
+            restletContext.getAttributes().put(SSL_CONTEXT_FACTORY, this.mtls.sslContextFactory());
+        }
         if (tunnel != null) {
             TunnelRouteTable routes = new TunnelRouteTable();
             routes.register(extractHost(this.baseUri), tunnel);
@@ -110,6 +129,20 @@ public class HttpClientAdapter extends ClientAdapter {
                 ? new OAuth2TokenManager(spec.getNamespace(), oauth2,
                         capability != null ? capability.getBindings() : null, null, httpClient)
                 : null;
+    }
+
+    /**
+     * Reads the client certificate of an {@code mtls} adapter. It is only presented over TLS, so
+     * a {@code baseUri} that is not {@code https://} once resolved is refused.
+     */
+    static MtlsMaterial loadMtls(String namespace, ConsumedMtlsAuthenticationSpec spec,
+            String baseUri, Map<String, Object> bindings) {
+        if (baseUri == null || !baseUri.regionMatches(true, 0, "https://", 0, 8)) {
+            throw new IllegalArgumentException("consumes '" + namespace + "': mtls "
+                    + "authentication needs an https:// baseUri, since the client certificate "
+                    + "is presented during the TLS handshake");
+        }
+        return MtlsMaterial.load(namespace, spec, bindings);
     }
 
     /**
@@ -624,6 +657,11 @@ public class HttpClientAdapter extends ClientAdapter {
         return tokens;
     }
 
+    /** @return the client certificate of an {@code mtls} adapter, or {@code null} */
+    public MtlsMaterial getMtlsMaterial() {
+        return mtls;
+    }
+
     /**
      * Package-private test helper. Returns the {@link TunnelRouteTable} installed on this
      * adapter's underlying Restlet {@link Client} context, or {@code null} when this adapter
@@ -650,10 +688,16 @@ public class HttpClientAdapter extends ClientAdapter {
     @Override
     public void start() throws Exception {
         getHttpClient().start();
+        if (mtls != null) {
+            MtlsCertificates.register(mtls, mtls.getNamespace(), mtls.notAfter());
+        }
     }
 
     @Override
     public void stop() throws Exception {
+        if (mtls != null) {
+            MtlsCertificates.unregister(mtls);
+        }
         getHttpClient().stop();
     }
 

@@ -20,8 +20,8 @@ import java.security.interfaces.ECPrivateKey;
 import java.security.interfaces.RSAPrivateKey;
 import java.security.spec.InvalidKeySpecException;
 import java.security.spec.PKCS8EncodedKeySpec;
-import java.util.Base64;
 import com.nimbusds.jose.jwk.Curve;
+import io.ikanos.engine.util.Pem;
 
 /**
  * Reads the private key of a consumed {@code oauth2} adapter with {@code privateKeyJwt} (#1102),
@@ -35,14 +35,10 @@ import com.nimbusds.jose.jwk.Curve;
 public final class ClientAssertionKeys {
 
     /** The command that converts a PKCS#1 or SEC1 PEM to PKCS#8. */
-    static final String CONVERT = "openssl pkcs8 -topk8 -nocrypt -in key.pem -out key-pkcs8.pem";
+    static final String CONVERT = Pem.CONVERT;
 
     /** The PEM label of a PKCS#8 key. */
     private static final String LABEL = "PRIVATE KEY";
-
-    // Built from parts: a whole PEM marker in the source reads as a key to secret scanners
-    private static final String BEGIN = "-----" + "BEGIN " + LABEL + "-----";
-    private static final String END = "-----" + "END " + LABEL + "-----";
 
     private ClientAssertionKeys() {
     }
@@ -65,17 +61,10 @@ public final class ClientAssertionKeys {
             throw new IllegalArgumentException("the private key is encrypted; give it "
                     + "unencrypted, from a secret store: " + CONVERT);
         }
-        int begin = pem.indexOf(BEGIN);
-        int end = pem.indexOf(END);
-        if (begin < 0 || end < begin) {
+        byte[] der = Pem.block(pem, LABEL, "the private key");
+        if (der == null) {
             throw new IllegalArgumentException(
                     "the private key is not a PKCS#8 PEM (a BEGIN PRIVATE KEY block)");
-        }
-        byte[] der;
-        try {
-            der = Base64.getMimeDecoder().decode(pem.substring(begin + BEGIN.length(), end));
-        } catch (IllegalArgumentException e) {
-            throw new IllegalArgumentException("the private key's PEM body is not Base64");
         }
         PrivateKey key = parse(der, algorithm);
         check(key, algorithm);

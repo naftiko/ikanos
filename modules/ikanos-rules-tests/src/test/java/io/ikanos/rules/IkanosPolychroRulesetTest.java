@@ -1683,6 +1683,65 @@ public class IkanosPolychroRulesetTest {
             "Expected no cache hint findings.\n" + result.output());
     }
 
+    // Consumed mtls rules (#379)
+    // ────────────────────────────────────────────────────────────────
+
+    @Test
+    public void mtlsHttpsRuleShouldFireOnAPlainHttpBaseUri() {
+        assertRuleFires("rules/polychro-mtls-violations.yaml", "ikanos-mtls-https-base-uri");
+        assertEquals(1, countFindings("rules/polychro-mtls-violations.yaml",
+            "ikanos-mtls-https-base-uri"));
+    }
+
+    @Test
+    public void mtlsKeyRuleShouldWarnOnAKeyWrittenIntoTheCapability() {
+        assertWarnsOn("rules/polychro-mtls-violations.yaml",
+            "ikanos-mtls-client-private-key-must-bind", "written into the capability");
+    }
+
+    @Test
+    public void mtlsKeyRuleShouldWarnOnAKeyNoBindingDeclares() {
+        assertWarnsOn("rules/polychro-mtls-violations.yaml",
+            "ikanos-mtls-client-private-key-must-bind", "'GW_CLIENT_PRIVATE_KEY'");
+    }
+
+    @Test
+    public void mtlsPassphraseRuleShouldWarnOnAPassphraseWrittenIntoTheCapability() {
+        assertWarnsOn("rules/polychro-mtls-violations.yaml",
+            "ikanos-mtls-client-private-key-passphrase-must-bind", "written into the capability");
+    }
+
+    @Test
+    public void mtlsCertificateRuleShouldWarnOnAnUndeclaredBindingNamespace() {
+        assertWarnsOn("rules/polychro-mtls-violations.yaml",
+            "ikanos-mtls-client-certificate-must-bind", "'vault'");
+    }
+
+    @Test
+    public void testRulesetAcceptsShippedMtlsExample() {
+        LintResult result = lint(
+            "src/main/resources/schemas/examples/capability-mtls-client.yml", "warn");
+        assertEquals(0, result.exitCode(),
+            "Expected the shipped mtls example to lint clean.\n" + result.output());
+    }
+
+    @Test
+    public void mtlsRulesShouldNeverQuoteTheLiteralKey() {
+        LintResult result = lintFixtureAtSeverity("rules/polychro-mtls-violations.yaml", "warn");
+        assertFalse(result.output().contains("not-a-real-key-written-inline"), result.output());
+        assertFalse(result.output().contains("not-a-real-passphrase"), result.output());
+    }
+
+    @Test
+    public void mtlsRulesShouldNotFireOnBoundMaterialOverHttps() {
+        LintResult errors = lintFixture("rules/polychro-mtls-compliant.yaml");
+        assertEquals(0, errors.exitCode(),
+            "Expected the compliant mtls fixture to pass linting.\n" + errors.output());
+        LintResult result = lintFixtureAtSeverity("rules/polychro-mtls-compliant.yaml", "info");
+        assertFalse(result.output().contains("ikanos-mtls-"),
+            "Expected the compliant mtls fixture to lint clean.\n" + result.output());
+    }
+
     private long countFindings(String fixturePath, String ruleId) {
         LintResult result = lintFixtureAtSeverity(fixturePath, "warn");
         return result.output().lines().filter(line -> line.contains(ruleId)).count();
