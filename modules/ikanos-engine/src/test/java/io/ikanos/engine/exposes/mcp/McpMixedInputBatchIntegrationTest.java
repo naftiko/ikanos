@@ -91,21 +91,21 @@ class McpMixedInputBatchIntegrationTest {
                           interaction:
                             mode: task
                         steps:
-                          user-name:
+                          - name: "user-name"
                             type: elicit
                             requestKey: user_name
                             message: What is your name?
                             fields:
                               name:
                                 type: string
-                          greeting:
+                          - name: "greeting"
                             type: sample
                             requestKey: greeting
                             messages:
                             - role: user
                               text: Generate a greeting
                             maxTokens: 50
-                          client-roots:
+                          - name: "client-roots"
                             type: roots
                             requestKey: client_roots
                         mappings:
@@ -132,14 +132,14 @@ class McpMixedInputBatchIntegrationTest {
                       welcome:
                         description: Ask the caller's name, the client's model and roots at once.
                         steps:
-                          user-name:
+                          - name: "user-name"
                             type: elicit
                             requestKey: user_name
                             message: What is your name?
                             fields:
                               name:
                                 type: string
-                          greeting:
+                          - name: "greeting"
                             type: sample
                             requestKey: greeting
                             systemPrompt: "You greet visitors of {{desk}}."
@@ -147,7 +147,7 @@ class McpMixedInputBatchIntegrationTest {
                             - role: user
                               text: Generate a greeting
                             maxTokens: 50
-                          client-roots:
+                          - name: "client-roots"
                             type: roots
                             requestKey: client_roots
                         inputParameters:
@@ -171,21 +171,21 @@ class McpMixedInputBatchIntegrationTest {
                       welcome-by-name:
                         description: Ask the caller's name, then greet them by it.
                         steps:
-                          user-name:
+                          - name: "user-name"
                             type: elicit
                             requestKey: user_name
                             message: What is your name?
                             fields:
                               name:
                                 type: string
-                          greeting:
+                          - name: "greeting"
                             type: sample
                             requestKey: greeting
                             messages:
                             - role: user
                               text: "Generate a greeting for {{user-name.name}}"
                             maxTokens: 50
-                          client-roots:
+                          - name: "client-roots"
                             type: roots
                             requestKey: client_roots
                         mappings:
