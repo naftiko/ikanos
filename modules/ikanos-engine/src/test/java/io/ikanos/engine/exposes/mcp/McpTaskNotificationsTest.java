@@ -338,7 +338,10 @@ class McpTaskNotificationsTest {
             tooMany[index] = "task-" + index;
         }
 
-        assertEquals(-32602, listen(alice, tooMany).response().error().code());
+        JsonRpc.JSONRPCResponse.JSONRPCError refused = listen(alice, tooMany).response().error();
+        assertEquals(-32602, refused.code());
+        assertTrue(refused.message().contains("more than " + McpTaskNotifications.MAX_TASKS),
+                refused.message());
         assertEquals(0, notifications.openStreams(), "No stream opened");
         // The same ID named twice counts once
         String[] repeated = new String[McpTaskNotifications.MAX_TASKS + 1];
@@ -382,6 +385,49 @@ class McpTaskNotificationsTest {
         await(published, each -> each instanceof McpTaskNotifications.EndOfStream end
                 && end.isHonouredBy(filterOf(stream)));
         assertFalse(stream.mayDeliver(), "Its only task is gone: the stream ends");
+    }
+
+    @Test
+    void streamShouldPublishAMissedStateAgainWhenReadingItFailedAsItStarted() throws Exception {
+        Request alice = request("alice", "records.read", null);
+        String first = task("read-record", ownerOf(alice));
+        String second = task("read-record", ownerOf(alice));
+        awaitEnd(first, ownerOf(alice));
+        awaitEnd(second, ownerOf(alice));
+        McpTaskService tasks = org.mockito.Mockito.spy(adapter.getTaskService());
+        McpTaskNotifications failing = new McpTaskNotifications(tasks, published::add,
+                dispatcher, true, NAMESPACE);
+        McpTaskNotifications.TaskStream stream = failing.open(ownerOf(alice),
+                List.of(first, second), alice);
+        opened.add(stream);
+        McpSchema.SubscriptionFilter filter = filterOf(stream);
+        ServerChange secondState = await(published, each -> each.isHonouredBy(filter)
+                && each instanceof McpTaskNotifications.TaskChange change
+                && change.taskId().equals(second));
+        // The store fails once on the first task, as the stream starts
+        java.util.concurrent.CountDownLatch failed = new java.util.concurrent.CountDownLatch(1);
+        org.mockito.Mockito.doAnswer(invocation -> {
+            failed.countDown();
+            throw new IllegalStateException("The store is unreachable");
+        }).doCallRealMethod().when(tasks).notification(first, ownerOf(alice));
+        int before = published.size();
+
+        secondState.params();
+        assertTrue(failed.await(10, TimeUnit.SECONDS), "The first task was read again");
+
+        // The next reading publishes the state the failed one could not
+        long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(10);
+        boolean republished = false;
+        while (!republished && System.nanoTime() < deadline) {
+            stream.rescan();
+            for (int index = before; index < published.size(); index++) {
+                republished |= published.get(index)
+                        instanceof McpTaskNotifications.TaskChange change
+                        && change.taskId().equals(first);
+            }
+            Thread.sleep(20);
+        }
+        assertTrue(republished, "The first task's state was published again");
     }
 
     private record Listened(McpRequestContext context, Object honoured,
