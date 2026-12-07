@@ -75,7 +75,7 @@ capability:
             interaction:
               mode: "task"
           steps:
-            confirm:
+            - name: "confirm"
               type: "elicit"
               message: "Please confirm"
               fields:
@@ -142,7 +142,7 @@ capability:
         test_input_required_result_elicitation:
           description: "Asks for the caller's name, then greets them."
           steps:
-            user-name:
+            - name: "user-name"
               type: "elicit"
               message: "What is your name?"
               fields:
@@ -157,7 +157,7 @@ capability:
         test_input_required_result_request_state:
           description: "Asks for a confirmation, carrying sealed request state between rounds."
           steps:
-            confirm:
+            - name: "confirm"
               type: "elicit"
               message: "Please confirm"
               fields:
@@ -172,13 +172,13 @@ capability:
         test_input_required_result_multi_round:
           description: "Asks two questions, one round each."
           steps:
-            step1:
+            - name: "step1"
               type: "elicit"
               message: "Step 1: What is your name?"
               fields:
                 name:
                   type: "string"
-            step2:
+            - name: "step2"
               type: "elicit"
               message: "Step 2: What is your favorite color?"
               fields:
@@ -197,7 +197,7 @@ capability:
         test_input_required_result_tampered_state:
           description: "Asks for a confirmation; a tampered request state is rejected."
           steps:
-            confirm:
+            - name: "confirm"
               type: "elicit"
               message: "Please confirm"
               fields:
@@ -212,7 +212,7 @@ capability:
         test_input_required_result_capabilities:
           description: "Asks for a confirmation only when the client declares elicitation."
           steps:
-            confirm:
+            - name: "confirm"
               type: "elicit"
               message: "Please confirm"
               fields:
