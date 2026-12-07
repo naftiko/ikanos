@@ -225,9 +225,17 @@ public class ToolsCallHandler extends McpCallHandler {
         String digest = McpRequestState.digest(METHOD_NAME, toolName, argumentsNode);
         String token = params.path("requestState").asString(null);
         if (token != null && !token.isEmpty()) {
-            McpRequestState.Content state =
-                    adapter.getRequestState().open(token, principal, digest);
+            // The Restlet server claims an upload state from the SDK's codec by its prefix, and
+            // a client may prefix any state it holds
+            boolean claimed = token.startsWith(McpFileUploads.UPLOAD_STATE_PREFIX);
+            McpRequestState.Content state = adapter.getRequestState().open(
+                    claimed ? token.substring(McpFileUploads.UPLOAD_STATE_PREFIX.length()) : token,
+                    principal, digest);
             if (state.uploads() == null) {
+                if (claimed) {
+                    // Claimed from the codec as an upload state, so no other round can take it
+                    throw new IllegalArgumentException("requestState is not an upload state");
+                }
                 return null;
             }
             // Hosted bytes stay until the requestState expires, as the draft asks (the purge on
@@ -244,8 +252,8 @@ public class ToolsCallHandler extends McpCallHandler {
             } catch (FileInputs.InvalidFileException e) {
                 return new HandlerSuccessResult(toolError(e.getMessage()));
             }
-            boolean claimed = uploads.singleUse(toolName);
-            if (claimed && !uploads.claim(state.uploads(), state.expiresAt())) {
+            boolean singleUse = uploads.singleUse(toolName);
+            if (singleUse && !uploads.claim(state.uploads(), state.expiresAt())) {
                 throw new IllegalArgumentException("requestState was already used");
             }
             boolean downloads = capabilities.acceptsDownloads();
@@ -254,7 +262,7 @@ public class ToolsCallHandler extends McpCallHandler {
                         () -> McpFiles.withDownloads(downloads,
                                 () -> callTool(toolName, arguments))));
             } finally {
-                if (claimed) {
+                if (singleUse) {
                     // The state is claimed: no retry can read the bytes again, so they free
                     // their quota and heap budget now, not when the state expires
                     uploads.releaseHosted(toolName, state.uploads());
