@@ -13,7 +13,7 @@
 
 It reads one YAML file describing a slice of your business — say *customers* or *orders*. A capability **consumes** the HTTP APIs and MCP servers you already have and **structures** their responses into clean JSON, then **aggregates** and **orchestrates** those operations into a unified contract that it instantly serves to AI agents, web apps, and partners over several protocols at once. One source of truth, many audiences, no code to write or compile.
 
-Ikanos is also a workflow engine. A flow runs its steps in order, can run as a long-lived MCP task, survives a restart with durable execution, shared across replicas on PostgreSQL, and can pause to ask the caller for input.
+Ikanos is also a workflow engine. A flow runs its steps in the order they are written, skips a step on a guard, runs calls in parallel, loops over a list and chooses between two paths. It can run as a long-lived MCP task, survives a restart with durable execution shared across replicas on PostgreSQL, and can pause to ask the caller for input.
 
 ---
 
@@ -34,7 +34,7 @@ See **[Who is it for?](https://shipyard.naftiko.io/ikanos/latest/concepts/who-is
 | **Spec-Driven Integration** | Declare capabilities entirely in **YAML**, no Java required, linted by embedded [Polychro](https://github.com/naftiko/polychro) |
 | **Multi-Protocol Servers** | Serve one capability as **MCP** (tools, resources, prompts, agent Skills, MCP Apps), **REST**, and **Control** |
 | **API & MCP Consumption** | HTTP APIs with Bearer, API key, Basic, or Digest auth; upstream **MCP servers** as sources |
-| **Workflow Engine** | Multi-step flows with **durable execution**: they run as **MCP tasks**, survive a restart, resume on another replica, and pause to **ask the caller** for input over MCP or REST |
+| **Workflow Engine** | Ordered flows with **guards**, **parallel** tracks, **forEach** loops, **choice** branches and early exit; **durable execution** as **MCP tasks** that survive a restart, resume on another replica and push status changes; they pause to **ask the caller** for input over MCP or REST |
 | **Data Format Conversion** | Protobuf, XML, YAML, CSV, TSV, PSV, Avro, HTML, Markdown → JSON, plus byte-faithful binary |
 | **Templating & Querying** | Mustache templates and JSONPath expressions for flexible data mapping |
 | **Domain-Driven Aggregates** | Define reusable flows once, reference them from every adapter, call flows from flows |
