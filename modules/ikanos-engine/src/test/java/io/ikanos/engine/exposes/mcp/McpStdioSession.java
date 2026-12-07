@@ -26,6 +26,7 @@ import java.nio.charset.StandardCharsets;
 import java.util.concurrent.BlockingQueue;
 import java.util.concurrent.LinkedBlockingQueue;
 import java.util.concurrent.TimeUnit;
+import java.util.function.UnaryOperator;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
 import tools.jackson.databind.node.ObjectNode;
@@ -51,9 +52,15 @@ final class McpStdioSession implements AutoCloseable {
     private int ids;
 
     McpStdioSession(McpServerAdapter adapter) throws Exception {
+        this(adapter, UnaryOperator.identity());
+    }
+
+    /** As above, with the stream the server writes to wrapped, for instance in a console stream. */
+    McpStdioSession(McpServerAdapter adapter, UnaryOperator<OutputStream> serverStream)
+            throws Exception {
         this.adapter = adapter;
         Pipe serverOutput = new Pipe();
-        adapter.useStdioStreams(toServer.input(), serverOutput.output());
+        adapter.useStdioStreams(toServer.input(), serverStream.apply(serverOutput.output()));
         adapter.start();
         reader = Thread.ofVirtual().start(() -> {
             try (BufferedReader in = new BufferedReader(
