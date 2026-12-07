@@ -431,12 +431,12 @@ class McpProgressIntegrationTest {
                         ship-order:
                           description: "Checks order 42, then confirms it"
                           steps:
-                            check-order:
+                            - name: "check-order"
                               type: "call"
-                              call: "shop.get-order"
-                            confirm-order:
+                              what: "shop.get-order"
+                            - name: "confirm-order"
                               type: "call"
-                              call: "shop.get-order"
+                              what: "shop.get-order"
                           mappings:
                             - target: "status"
                               value: "$.confirm-order.status"
