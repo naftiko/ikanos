@@ -465,6 +465,11 @@ final class McpTaskNotifications {
             this.round = round;
         }
 
+        /** The round that published it, or 0 once the stream started; for the tests. */
+        int round() {
+            return round;
+        }
+
         @Override
         public String method() {
             return METHOD;

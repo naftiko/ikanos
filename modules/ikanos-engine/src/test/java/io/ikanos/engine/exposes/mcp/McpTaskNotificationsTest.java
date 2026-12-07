@@ -33,6 +33,7 @@ import io.modelcontextprotocol.modern.McpSchema;
 import io.modelcontextprotocol.modern.server.feature.ServerChange;
 import java.time.Instant;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.Date;
 import java.util.List;
 import java.util.Map;
@@ -395,6 +396,20 @@ class McpTaskNotificationsTest {
         awaitEnd(first, ownerOf(alice));
         awaitEnd(second, ownerOf(alice));
         McpTaskService tasks = org.mockito.Mockito.spy(adapter.getTaskService());
+        // The store fails once on the first task, as the stream starts: stubbed before any
+        // thread reads through the spy, and failing only within the start's replay
+        java.util.concurrent.CountDownLatch failed = new java.util.concurrent.CountDownLatch(1);
+        java.util.concurrent.atomic.AtomicBoolean failNext =
+                new java.util.concurrent.atomic.AtomicBoolean(true);
+        org.mockito.Mockito.doAnswer(invocation -> {
+            if (Arrays.stream(Thread.currentThread().getStackTrace())
+                    .anyMatch(frame -> frame.getMethodName().equals("afterStart"))
+                    && failNext.getAndSet(false)) {
+                failed.countDown();
+                throw new IllegalStateException("The store is unreachable");
+            }
+            return invocation.callRealMethod();
+        }).when(tasks).notification(first, ownerOf(alice));
         McpTaskNotifications failing = new McpTaskNotifications(tasks, published::add,
                 dispatcher, true, NAMESPACE);
         McpTaskNotifications.TaskStream stream = failing.open(ownerOf(alice),
@@ -404,18 +419,12 @@ class McpTaskNotificationsTest {
         ServerChange secondState = await(published, each -> each.isHonouredBy(filter)
                 && each instanceof McpTaskNotifications.TaskChange change
                 && change.taskId().equals(second));
-        // The store fails once on the first task, as the stream starts
-        java.util.concurrent.CountDownLatch failed = new java.util.concurrent.CountDownLatch(1);
-        org.mockito.Mockito.doAnswer(invocation -> {
-            failed.countDown();
-            throw new IllegalStateException("The store is unreachable");
-        }).doCallRealMethod().when(tasks).notification(first, ownerOf(alice));
         int before = published.size();
 
         secondState.params();
-        assertTrue(failed.await(10, TimeUnit.SECONDS), "The first task was read again");
+        assertTrue(failed.await(10, TimeUnit.SECONDS), "The start read the first task again");
 
-        // The next reading publishes the state the failed one could not
+        // Only a reading after the start publishes in round 0: the next one sends the state
         long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(10);
         boolean republished = false;
         while (!republished && System.nanoTime() < deadline) {
@@ -423,7 +432,7 @@ class McpTaskNotificationsTest {
             for (int index = before; index < published.size(); index++) {
                 republished |= published.get(index)
                         instanceof McpTaskNotifications.TaskChange change
-                        && change.taskId().equals(first);
+                        && change.taskId().equals(first) && change.round() == 0;
             }
             Thread.sleep(20);
         }
