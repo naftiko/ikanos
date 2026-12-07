@@ -443,6 +443,20 @@ public class OperationStepExecutorTest {
     }
 
     @Test
+    void mapOperationOutputShouldReturnNullForAnArrayOfScalars() {
+        assertNull(new OperationStepExecutor(null).mapOperationOutput(httpResult(null,
+                Status.SUCCESS_OK, "[\"a\", \"b\"]", MediaType.APPLICATION_JSON,
+                named("count", "$.length()"))), "scalar elements cannot take the named fields");
+    }
+
+    @Test
+    void mapOperationOutputShouldReturnNullForAnArrayMixingScalarsAndObjects() {
+        assertNull(new OperationStepExecutor(null).mapOperationOutput(httpResult(null,
+                Status.SUCCESS_OK, "[{\"n\": \"a\"}, \"b\"]", MediaType.APPLICATION_JSON,
+                named("label", "$.n"))));
+    }
+
+    @Test
     void mapOperationOutputShouldReturnNullForABodyThatIsNotADocument() {
         assertNull(new OperationStepExecutor(null).mapOperationOutput(httpResult(null,
                 Status.SUCCESS_OK, "plain text, not JSON", MediaType.TEXT_PLAIN,
