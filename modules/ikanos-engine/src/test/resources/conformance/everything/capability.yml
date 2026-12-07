@@ -158,7 +158,7 @@ capability:
         test_streaming_elicitation:
           description: "Asks for a confirmation, then answers."
           steps:
-            confirm:
+            - name: "confirm"
               type: "elicit"
               message: "Please confirm"
               fields:
