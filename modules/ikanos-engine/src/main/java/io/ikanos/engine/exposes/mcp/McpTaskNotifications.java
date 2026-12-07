@@ -62,7 +62,7 @@ import tools.jackson.databind.node.ObjectNode;
  *
  * <ul>
  * <li><b>The agreed tasks.</b> {@link #interceptor()} checks the request, then agrees to the
- * caller's own tasks among those asked for, at most {@link #MAX_TASKS}, and over HTTP only those
+ * caller's own tasks among those asked for (at most {@link #MAX_TASKS}), and over HTTP only those
  * whose tool's authorization the token meets, as {@code tasks/get} requires. The owner is the
  * Ikanos owner ({@link ProtocolDispatcher#ownerOf}), the one a task is created under, not
  * Restlet's principal. {@link #subscription()} honours {@code taskIds} with them, so the
@@ -236,7 +236,8 @@ final class McpTaskNotifications {
                     }
                     // Each ID costs a store read: a stream watches at most MAX_TASKS
                     if (taskIds.size() > MAX_TASKS) {
-                        return Mono.just(invalidParams(request));
+                        return Mono.just(invalidParams(request, "notifications.taskIds names more"
+                                + " than " + MAX_TASKS + " tasks"));
                     }
                     if (!RequestClientCapabilities.from(params).supportsTasks()) {
                         return Mono.just(missingCapability(request));
@@ -247,7 +248,7 @@ final class McpTaskNotifications {
                 try {
                     stream = open(dispatcher.ownerOf(transport), List.copyOf(taskIds),
                             transport);
-                } catch (IllegalStateException e) {
+                } catch (TooManyStreams e) {
                     return Mono.just(JsonRpc.JSONRPCResponse.error(request.id(),
                             new JsonRpc.JSONRPCResponse.JSONRPCError(INVALID_REQUEST,
                                     "Invalid Request: " + e.getMessage(), null)));
@@ -274,25 +275,15 @@ final class McpTaskNotifications {
     /**
      * Opens a stream to the agreed tasks among {@code taskIds}, within the caller's limit.
      *
-     * @throws IllegalStateException when the caller already keeps its limit of streams open
+     * @throws TooManyStreams when the caller already keeps its limit of streams open
      */
     TaskStream open(String owner, List<String> taskIds, Request transport) {
+        // A caller at its limit costs no store read; the check under the lock decides
+        checkLimit(owner);
         // Read before the lock, which every subscriptions/listen of the adapter takes
         List<String> agreed = agreed(owner, taskIds, transport);
         synchronized (streams) {
-            // A stream holds a connection and a stream slot for as long as it is open: this
-            // bounds what one caller keeps. Callers the adapter cannot tell apart (no
-            // authentication, bearer, apikey) share one owner, so they share a larger limit.
-            boolean anonymous = anonymousOwner.equals(owner);
-            int limit = anonymous ? MAX_ANONYMOUS_SUBSCRIPTIONS : MAX_SUBSCRIPTIONS_PER_OWNER;
-            long open = streams.stream().filter(stream -> stream.owner.equals(owner)).count();
-            if (open >= limit) {
-                throw new IllegalStateException(anonymous
-                        ? "Too many open subscriptions on this server for callers it does not "
-                                + "identify (" + limit + "): end one before opening another"
-                        : "Too many open subscriptions for this caller (" + limit
-                                + "): end one before opening another");
-            }
+            checkLimit(owner);
             TaskStream stream = new TaskStream(owner, agreed);
             streams.add(stream);
             if (unlisten == null) {
@@ -315,17 +306,42 @@ final class McpTaskNotifications {
     }
 
     /**
-     * The tasks a stream agrees to: the owner's own, as {@code tasks/get} reads them, at most
-     * {@link #MAX_TASKS}, and over HTTP those whose tool's authorization the token meets. Another
-     * owner's task is left out as an unknown one is, so the agreement never tells whether it
-     * exists.
+     * Refuses a stream to a caller that already keeps its limit open. A stream holds a
+     * connection and a stream slot for as long as it is open: this bounds what one caller keeps.
+     * Callers the adapter cannot tell apart (no authentication, bearer, apikey) share one owner,
+     * so they share a larger limit.
+     */
+    private void checkLimit(String owner) {
+        boolean anonymous = anonymousOwner.equals(owner);
+        int limit = anonymous ? MAX_ANONYMOUS_SUBSCRIPTIONS : MAX_SUBSCRIPTIONS_PER_OWNER;
+        long open = streams.stream().filter(stream -> stream.owner.equals(owner)).count();
+        if (open >= limit) {
+            throw new TooManyStreams(anonymous
+                    ? "Too many open subscriptions on this server for callers it does not "
+                            + "identify (" + limit + "): end one before opening another"
+                    : "Too many open subscriptions for this caller (" + limit
+                            + "): end one before opening another");
+        }
+    }
+
+    /** A caller already keeps its limit of streams open. */
+    static final class TooManyStreams extends IllegalStateException {
+        private static final long serialVersionUID = 1L;
+
+        TooManyStreams(String message) {
+            super(message);
+        }
+    }
+
+    /**
+     * The tasks a stream agrees to, among at most {@link #MAX_TASKS} the interceptor let through:
+     * the owner's own, as {@code tasks/get} reads them, and over HTTP those whose tool's
+     * authorization the token meets. Another owner's task is left out as an unknown one is, so
+     * the agreement never tells whether it exists.
      */
     private List<String> agreed(String owner, List<String> taskIds, Request transport) {
         Set<String> agreed = new LinkedHashSet<>();
         for (String taskId : taskIds) {
-            if (agreed.size() == MAX_TASKS) {
-                break;
-            }
             // Over HTTP, a request the token cannot be read from agrees to nothing
             if (tasks.entryOf(taskId, owner).isPresent() && (!http || transport != null
                     && AccessControl.allows(dispatcher.taskRequirement(taskId, transport),
@@ -391,9 +407,13 @@ final class McpTaskNotifications {
     }
 
     private static JsonRpc.JSONRPCResponse invalidParams(JsonRpc.JSONRPCRequest request) {
+        return invalidParams(request, "notifications.taskIds must be an array of task IDs");
+    }
+
+    private static JsonRpc.JSONRPCResponse invalidParams(JsonRpc.JSONRPCRequest request,
+            String reason) {
         return JsonRpc.JSONRPCResponse.error(request.id(), new JsonRpc.JSONRPCResponse.JSONRPCError(
-                INVALID_PARAMS, "Invalid params: notifications.taskIds must be an array of task IDs",
-                null));
+                INVALID_PARAMS, "Invalid params: " + reason, null));
     }
 
     private static JsonRpc.JSONRPCResponse missingCapability(JsonRpc.JSONRPCRequest request) {
@@ -646,7 +666,7 @@ final class McpTaskNotifications {
          * it ends, publishes the end marker again, in case it was published before the stream
          * took changes.
          */
-        private void rescan() {
+        void rescan() {
             if (ending) {
                 changes.broadcast(new EndOfStream(this));
                 return;
@@ -685,11 +705,11 @@ final class McpTaskNotifications {
             if (!force && state.equals(published.get(taskId))) {
                 return;
             }
-            published.put(taskId, state);
             @SuppressWarnings("unchecked")
             Map<String, Object> params = JSON.convertValue(task.get(), Map.class);
             changes.broadcast(new TaskChange(this, taskId, params, TERMINAL.contains(status),
                     round));
+            published.put(taskId, state);
         }
 
         /**
@@ -720,8 +740,12 @@ final class McpTaskNotifications {
         private void afterStart(int round, int index) {
             try {
                 synchronized (lock) {
-                    for (int i = 0; i < agreed.size(); i++) {
-                        publish(agreed.get(i), round > 0 && i < index, 0);
+                    // Forgotten first, so a read that fails leaves them to the next rescan
+                    for (int i = 0; round > 0 && i < index; i++) {
+                        published.remove(agreed.get(i));
+                    }
+                    for (String taskId : agreed) {
+                        publish(taskId, false, 0);
                     }
                 }
             } catch (RuntimeException e) {
