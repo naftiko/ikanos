@@ -1,14 +1,14 @@
 ---
 # Polychro fixture — ikanos-tls-private-key-must-bind MUST WARN.
 #
-# tls.privateKey is written into the capability instead of being read from a
+# tls.serverPrivateKey is written into the capability instead of being read from a
 # binding. The value here is not a real key: the rule only looks for a binding
 # reference.
 ikanos: "1.0.0-beta11"
 
 info:
   title: "Exposed TLS — literal key"
-  description: "Negative fixture: tls.privateKey written into the capability."
+  description: "Negative fixture: tls.serverPrivateKey written into the capability."
 
 capability:
   binds:
@@ -31,8 +31,8 @@ capability:
       namespace: "greeting-tools"
       description: "Greeting tools."
       tls:
-        certificate: "{{TLS_CERTIFICATE}}"
-        privateKey: "not-a-binding-reference"
+        serverCertificate: "{{TLS_CERTIFICATE}}"
+        serverPrivateKey: "not-a-binding-reference"
       tools:
         hello:
           description: "Returns a greeting."

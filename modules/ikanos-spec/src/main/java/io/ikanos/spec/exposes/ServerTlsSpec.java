@@ -21,10 +21,13 @@ import com.fasterxml.jackson.annotation.JsonInclude;
 /**
  * Exposed Adapter TLS Specification Element.
  *
- * <p>Serves an exposed adapter over HTTPS instead of plain HTTP (#744). The {@code certificate}
- * and {@code privateKey} are PEM text, usually {@code {{VAR}}} expressions resolved from
+ * <p>Serves an exposed adapter over HTTPS instead of plain HTTP (#744). The {@code serverCertificate}
+ * and {@code serverPrivateKey} are PEM text, usually {@code {{VAR}}} expressions resolved from
  * {@code binds} when the capability starts. Adapters that share an address and port share one
  * listener, so they must declare equal blocks.</p>
+ *
+ * <p>Properties carry the side of the connection they belong to: {@code server*} for what the
+ * adapter presents, {@code client*} (mutual TLS, #1371) for what it expects from callers.</p>
  */
 public class ServerTlsSpec {
 
@@ -34,9 +37,9 @@ public class ServerTlsSpec {
     /** The oldest {@link #getMinVersion() minimum version} the schema allows. */
     public static final String VERSION_1_2 = "1.2";
 
-    private final AtomicReference<String> certificate = new AtomicReference<>();
+    private final AtomicReference<String> serverCertificate = new AtomicReference<>();
 
-    private final AtomicReference<String> privateKey = new AtomicReference<>();
+    private final AtomicReference<String> serverPrivateKey = new AtomicReference<>();
 
     private final AtomicReference<String> minVersion = new AtomicReference<>();
 
@@ -44,25 +47,25 @@ public class ServerTlsSpec {
 
     public ServerTlsSpec() {}
 
-    public ServerTlsSpec(String certificate, String privateKey) {
-        this.certificate.set(certificate);
-        this.privateKey.set(privateKey);
+    public ServerTlsSpec(String serverCertificate, String serverPrivateKey) {
+        this.serverCertificate.set(serverCertificate);
+        this.serverPrivateKey.set(serverPrivateKey);
     }
 
-    public String getCertificate() {
-        return certificate.get();
+    public String getServerCertificate() {
+        return serverCertificate.get();
     }
 
-    public void setCertificate(String certificate) {
-        this.certificate.set(certificate);
+    public void setServerCertificate(String serverCertificate) {
+        this.serverCertificate.set(serverCertificate);
     }
 
-    public String getPrivateKey() {
-        return privateKey.get();
+    public String getServerPrivateKey() {
+        return serverPrivateKey.get();
     }
 
-    public void setPrivateKey(String privateKey) {
-        this.privateKey.set(privateKey);
+    public void setServerPrivateKey(String serverPrivateKey) {
+        this.serverPrivateKey.set(serverPrivateKey);
     }
 
     /**
@@ -103,15 +106,15 @@ public class ServerTlsSpec {
         if (!(other instanceof ServerTlsSpec that)) {
             return false;
         }
-        return Objects.equals(getCertificate(), that.getCertificate())
-                && Objects.equals(getPrivateKey(), that.getPrivateKey())
+        return Objects.equals(getServerCertificate(), that.getServerCertificate())
+                && Objects.equals(getServerPrivateKey(), that.getServerPrivateKey())
                 && Objects.equals(effectiveMinVersion(), that.effectiveMinVersion())
                 && Objects.equals(getNamedGroups(), that.getNamedGroups());
     }
 
     @Override
     public int hashCode() {
-        return Objects.hash(getCertificate(), getPrivateKey(), effectiveMinVersion(),
+        return Objects.hash(getServerCertificate(), getServerPrivateKey(), effectiveMinVersion(),
                 getNamedGroups());
     }
 

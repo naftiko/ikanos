@@ -163,8 +163,8 @@ class ExposedHttpsIntegrationTest {
 
     /** The tls block every adapter of these tests declares, bound from the file binding. */
     private static final String TLS = "      tls:\n"
-            + "        certificate: \"{{TLS_CERTIFICATE}}\"\n"
-            + "        privateKey: \"{{TLS_PRIVATE_KEY}}\"";
+            + "        serverCertificate: \"{{TLS_CERTIFICATE}}\"\n"
+            + "        serverPrivateKey: \"{{TLS_PRIVATE_KEY}}\"";
 
     private static String rest(int port, String mountLine, String tlsExtra) {
         return """

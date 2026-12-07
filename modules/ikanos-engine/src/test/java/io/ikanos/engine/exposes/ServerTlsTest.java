@@ -71,7 +71,7 @@ class ServerTlsTest {
         IllegalArgumentException error = assertThrows(IllegalArgumentException.class,
                 () -> ServerTls.resolve(boundSpec(), bindings, ADAPTER));
 
-        assertTrue(error.getMessage().startsWith("The tls.privateKey of " + ADAPTER),
+        assertTrue(error.getMessage().startsWith("The tls.serverPrivateKey of " + ADAPTER),
                 error.getMessage());
         assertTrue(error.getMessage().contains("TLS_PRIVATE_KEY"), error.getMessage());
         assertFalse(error.getMessage().contains("BEGIN"), error.getMessage());
@@ -86,8 +86,8 @@ class ServerTlsTest {
         IllegalArgumentException error = assertThrows(IllegalArgumentException.class,
                 () -> ServerTls.resolve(boundSpec(), bindings, ADAPTER));
 
-        assertEquals("The tls.privateKey of " + ADAPTER
-                + " does not belong to the first certificate of tls.certificate.",
+        assertEquals("The tls.serverPrivateKey of " + ADAPTER
+                + " does not belong to the first certificate of tls.serverCertificate.",
                 error.getMessage());
     }
 
@@ -174,9 +174,9 @@ class ServerTlsTest {
     @Test
     void renderShouldRefuseAMissingField() {
         IllegalArgumentException error = assertThrows(IllegalArgumentException.class,
-                () -> ServerTls.render("certificate", null, Map.of(), ADAPTER));
+                () -> ServerTls.render("serverCertificate", null, Map.of(), ADAPTER));
 
-        assertEquals("The tls.certificate of " + ADAPTER + " is missing.", error.getMessage());
+        assertEquals("The tls.serverCertificate of " + ADAPTER + " is missing.", error.getMessage());
     }
 
     // ── fixtures ──
