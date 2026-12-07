@@ -253,7 +253,7 @@ class ConsumedWriteExposureTest {
                       title: Checkout
                       description: Brief the buyer on the order.
                       steps:
-                        order:
+                        - name: order
                           type: call
                           %s
                       template:

@@ -151,7 +151,7 @@ class McpPromptInputRequestsIntegrationTest {
                             description: Tone of the briefing
                             required: false
                         steps:
-                          user-context:
+                          - name: user-context
                             type: elicit
                             requestKey: user_context
                             message: What context should the prompt use?
@@ -165,10 +165,10 @@ class McpPromptInputRequestsIntegrationTest {
                         title: Look up then ask
                         description: Read the team, ask for the context, render both.
                         steps:
-                          lookup:
+                          - name: lookup
                             type: call
-                            call: crew.get-team
-                          user-context:
+                            what: crew.get-team
+                          - name: user-context
                             type: elicit
                             message: What context should the prompt use?
                             fields:
@@ -181,9 +181,9 @@ class McpPromptInputRequestsIntegrationTest {
                         title: With token
                         description: Reads the team through an adapter that cannot get a token.
                         steps:
-                          lookup:
+                          - name: lookup
                             type: call
-                            call: vault.get-team
+                            what: vault.get-team
                         template:
                         - role: user
                           content: "Team {{lookup.team}}."
@@ -191,9 +191,9 @@ class McpPromptInputRequestsIntegrationTest {
                         title: Bare step
                         description: Renders a step that stores no output.
                         steps:
-                          lookup:
+                          - name: lookup
                             type: call
-                            call: crew.get-empty
+                            what: crew.get-empty
                         template:
                         - role: user
                           content: "Raw {{lookup}}."

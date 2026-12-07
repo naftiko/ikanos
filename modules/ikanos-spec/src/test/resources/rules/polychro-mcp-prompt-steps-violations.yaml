@@ -59,13 +59,13 @@ capability:
           title: Ask twice
           description: Asks twice under one key.
           steps:
-            first:
+            - name: first
               type: elicit
               requestKey: destination
               message: Where to?
               fields:
                 port: { type: string }
-            second:
+            - name: second
               type: elicit
               requestKey: destination
               message: Where to, again?
@@ -78,9 +78,9 @@ capability:
           title: Ship then brief
           description: Getting this prompt ships an order.
           steps:
-            ship:
+            - name: ship
               type: call
-              call: erp.mark-shipped
+              what: erp.mark-shipped
           template:
             - role: user
               content: "Shipped."
@@ -88,10 +88,10 @@ capability:
           title: Book then ask
           description: Books a slot, then asks for the destination.
           steps:
-            book:
+            - name: book
               type: call
-              call: port.book-slot
-            destination:
+              what: port.book-slot
+            - name: destination
               type: elicit
               message: Where to?
               fields:
@@ -103,10 +103,10 @@ capability:
           title: Look up then ask
           description: Reads the slots, then asks for the destination.
           steps:
-            slots:
+            - name: slots
               type: call
-              call: port.list-slots
-            destination:
+              what: port.list-slots
+            - name: destination
               type: elicit
               message: Where to?
               fields:
@@ -121,7 +121,7 @@ capability:
             destination:
               description: The destination, which the step asks for too.
           steps:
-            destination:
+            - name: destination
               type: elicit
               message: Where to?
               fields:
