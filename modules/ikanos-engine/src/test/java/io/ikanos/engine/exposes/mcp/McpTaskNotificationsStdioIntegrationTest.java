@@ -68,7 +68,7 @@ class McpTaskNotificationsStdioIntegrationTest {
                             type: string
                             description: Voyage to clear
                         steps:
-                          confirm:
+                          - name: "confirm"
                             type: elicit
                             message: Clear the voyage for departure?
                             fields:
