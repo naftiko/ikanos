@@ -984,7 +984,8 @@ public class OperationStepExecutor {
      * those win. Nothing is mapped, so the caller returns the raw document as before, when the
      * operation declares no {@code outputParameters}, when the call failed (an error body is not
      * the document the operation describes), when there is no body, when the body is binary, or
-     * when it cannot be read as a document.</p>
+     * when it cannot be read as a document, or when its root is an array with an element that is
+     * not an object (the projection adds fields to each element, and a scalar cannot take them).</p>
      *
      * @param result the consumed result of the direct call (may be {@code null})
      * @return the mapped JSON text, or {@code null} when nothing was mapped
@@ -1005,6 +1006,11 @@ public class OperationStepExecutor {
             if (rawOutput == null || rawOutput.isMissingNode()) {
                 return null;
             }
+            if (hasScalarElement(rawOutput)) {
+                // A projection adds the named fields to each element: a scalar element has none
+                // to add them to, so the array goes out as it came rather than as empty objects
+                return null;
+            }
             JsonNode mapped = resolveStepOutput(operation, rawOutput);
             return mapped == rawOutput ? null : mapper.writeValueAsString(mapped);
         } catch (JacksonException | IOException e) {
@@ -1012,6 +1018,18 @@ public class OperationStepExecutor {
                     + "' is not a document; returning it unmapped", e);
             return null;
         }
+    }
+
+    private static boolean hasScalarElement(JsonNode rawOutput) {
+        if (!rawOutput.isArray()) {
+            return false;
+        }
+        for (JsonNode element : rawOutput) {
+            if (!element.isObject()) {
+                return true;
+            }
+        }
+        return false;
     }
 
     /**
