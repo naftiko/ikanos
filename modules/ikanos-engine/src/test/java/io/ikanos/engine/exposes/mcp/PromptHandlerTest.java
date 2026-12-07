@@ -163,7 +163,7 @@ public class PromptHandlerTest {
     }
 
     @Test
-    public void renderInlineShouldSubstituteHyphenatedArgument() throws IOException {
+    public void renderInlineShouldSubstituteHyphenatedArgument() throws Exception {
         // #1347: the schema allows hyphens in prompt argument names, so {{ship-id}} is filled in
         McpPromptMessageSpec msg = new McpPromptMessageSpec();
         msg.setRole("user");
