@@ -76,7 +76,7 @@ class McpEarlyInputResponsesIntegrationTest {
                         ask-confirm:
                           description: Ask to confirm.
                           steps:
-                            confirm:
+                            - name: confirm
                               type: elicit
                               message: Confirm?
                               fields:
@@ -95,7 +95,7 @@ class McpEarlyInputResponsesIntegrationTest {
                       greet:
                         description: Ask for a name, under the key user_name.
                         steps:
-                          user-name:
+                          - name: user-name
                             type: elicit
                             requestKey: user_name
                             message: What is your name?
@@ -111,7 +111,7 @@ class McpEarlyInputResponsesIntegrationTest {
                       greet-by-path:
                         description: Ask for a name, under the step's path.
                         steps:
-                          user-name:
+                          - name: user-name
                             type: elicit
                             message: What is your name?
                             fields:
@@ -126,14 +126,14 @@ class McpEarlyInputResponsesIntegrationTest {
                       greet-then-confirm:
                         description: Ask for a name, then for a confirmation.
                         steps:
-                          user-name:
+                          - name: user-name
                             type: elicit
                             requestKey: user_name
                             message: What is your name?
                             fields:
                               name:
                                 type: string
-                          confirm:
+                          - name: confirm
                             type: elicit
                             message: Please confirm
                             fields:
@@ -152,16 +152,16 @@ class McpEarlyInputResponsesIntegrationTest {
                       greet-then-flow:
                         description: Ask for a name, then confirm in a flow.
                         steps:
-                          user-name:
+                          - name: user-name
                             type: elicit
                             requestKey: user_name
                             message: What is your name?
                             fields:
                               name:
                                 type: string
-                          crew:
+                          - name: crew
                             type: call
-                            call: desk.ask-confirm
+                            what: desk.ask-confirm
                         mappings:
                         - target: greeting
                           value: $.user-name.name
@@ -171,7 +171,7 @@ class McpEarlyInputResponsesIntegrationTest {
                       add-payment-method:
                         description: Add a payment method on the payment page.
                         steps:
-                          payment:
+                          - name: payment
                             type: elicit
                             mode: url
                             requestKey: payment_method
@@ -179,7 +179,7 @@ class McpEarlyInputResponsesIntegrationTest {
                             url: "https://billing.example.com/setup?ref={{elicitation.id}}"
                             check:
                               type: call
-                              call: payments.get-setup-status
+                              what: payments.get-setup-status
                               with:
                                 ref: "{{elicitation.id}}"
                             outputParameters:

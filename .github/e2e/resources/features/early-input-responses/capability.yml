@@ -40,16 +40,16 @@ capability:
       look-up-ship:
         description: "Look up the ship whose IMO number the caller gives"
         steps:
-          ship-imo:
+          - name: ship-imo
             type: elicit
             requestKey: ship_imo
             message: "Which ship? Give its IMO number."
             fields:
               imo_number:
                 type: string
-          ship:
+          - name: ship
             type: call
-            call: registry.get-ship
+            what: registry.get-ship
             with:
               imo_number: "{{ship-imo.imo_number}}"
   exposes:
