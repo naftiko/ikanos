@@ -76,8 +76,9 @@ import tools.jackson.databind.node.ObjectNode;
  * <li><b>The current state first.</b> A stream sends the current state of each agreed task
  * first, so a change made before it opened is never missed. Restlet's stream starts taking
  * changes only after {@code subscriptions/listen} is honoured, so the states are published every
- * {@link #TICK} until the first one reaches the client, then once more for those published before
- * the stream started taking them.</li>
+ * {@link #TICK} until the first one is handed to the stream for writing (Restlet then asks the
+ * change for its {@code params()}), then once more for those published before the stream started
+ * taking them.</li>
  * <li><b>The end.</b> A stream ends gracefully at the expiry of the caller's OAuth2 token
  * ({@code McpRequestContext.setStreamExpiry}), and once the final state of every agreed task has
  * been sent: its check ({@code setStreamCheck}) then refuses the next change, which an end marker
@@ -92,7 +93,8 @@ import tools.jackson.databind.node.ObjectNode;
  * <p>The changes heard are those this process makes ({@link McpTaskService#onChange}). On a store
  * several replicas share ({@code distributed}), a stream also reads its tasks again every
  * {@link #RESCAN_INTERVAL}, as a polling client would, so a change made on another replica
- * reaches it one interval later at worst.</p>
+ * reaches it one interval later at worst; on another store every
+ * {@link #LOCAL_RESCAN_INTERVAL}, so a task that expires or is deleted still ends the stream.</p>
  */
 final class McpTaskNotifications {
 
@@ -131,6 +133,12 @@ final class McpTaskNotifications {
      */
     static final Duration RESCAN_INTERVAL = Duration.ofMillis(McpTaskService.POLL_INTERVAL_MS);
 
+    /**
+     * On a store of one replica, how often a stream reads its tasks again: a task that expires
+     * or is deleted reaches no listener, and the stream ends once its tasks are gone.
+     */
+    static final Duration LOCAL_RESCAN_INTERVAL = Duration.ofSeconds(10);
+
     /** How long {@link #endAll} leaves the streams' answers to be written. */
     static final Duration FLUSH = Duration.ofMillis(100);
 
@@ -165,6 +173,11 @@ final class McpTaskNotifications {
     private final String anonymousOwner;
     private final Clock clock;
     private final Set<TaskStream> streams = ConcurrentHashMap.newKeySet();
+    /**
+     * Removes the change listener, which is registered only while a stream is open, so a task
+     * change costs no lookup of its task ID when nobody listens. Guarded by {@link #streams}.
+     */
+    private Runnable unlisten;
     /** Store reads and publications, off the threads that report changes or write streams. */
     private final ExecutorService work = Executors.newVirtualThreadPerTaskExecutor();
 
@@ -183,7 +196,6 @@ final class McpTaskNotifications {
         this.http = http;
         this.anonymousOwner = AgentIdentityResolver.anonymousOwner(namespace);
         this.clock = clock;
-        tasks.onChange(this::changed);
     }
 
     /** The {@code taskIds} field, honoured with the tasks {@link #interceptor()} agreed to. */
@@ -262,6 +274,8 @@ final class McpTaskNotifications {
      * @throws IllegalStateException when the caller already keeps its limit of streams open
      */
     TaskStream open(String owner, List<String> taskIds, Request transport) {
+        // Read before the lock, which every subscriptions/listen of the adapter takes
+        List<String> agreed = agreed(owner, taskIds, transport);
         synchronized (streams) {
             // A stream holds a connection and a stream slot for as long as it is open: this
             // bounds what one caller keeps. Callers the adapter cannot tell apart (no
@@ -276,10 +290,24 @@ final class McpTaskNotifications {
                         : "Too many open subscriptions for this caller (" + limit
                                 + "): end one before opening another");
             }
-            TaskStream stream = new TaskStream(owner, agreed(owner, taskIds, transport));
+            TaskStream stream = new TaskStream(owner, agreed);
             streams.add(stream);
+            if (unlisten == null) {
+                unlisten = tasks.onChange(this::changed);
+            }
             stream.start();
             return stream;
+        }
+    }
+
+    /** Forgets a stream that ended, and stops listening to changes once none is open. */
+    private void closed(TaskStream stream) {
+        synchronized (streams) {
+            streams.remove(stream);
+            if (streams.isEmpty() && unlisten != null) {
+                unlisten.run();
+                unlisten = null;
+            }
         }
     }
 
@@ -295,8 +323,9 @@ final class McpTaskNotifications {
             if (agreed.size() == MAX_TASKS) {
                 break;
             }
-            if (tasks.entryOf(taskId, owner).isPresent() && (!http || transport == null
-                    || AccessControl.allows(dispatcher.taskRequirement(taskId, transport),
+            // Over HTTP, a request the token cannot be read from agrees to nothing
+            if (tasks.entryOf(taskId, owner).isPresent() && (!http || transport != null
+                    && AccessControl.allows(dispatcher.taskRequirement(taskId, transport),
                             transport))) {
                 agreed.add(taskId);
             }
@@ -479,18 +508,20 @@ final class McpTaskNotifications {
         final List<String> agreed;
         /** The {@code taskIds} the stream is acknowledged with. */
         final List<AgreedTask> elements;
-        /** Whether the tasks are read again every {@link #RESCAN_INTERVAL}: on a shared store. */
-        private final boolean rescan;
+        /**
+         * How often the started stream reads its tasks again: {@link #RESCAN_INTERVAL} on a shared
+         * store, where another replica's changes reach no listener here, else
+         * {@link #LOCAL_RESCAN_INTERVAL}, for the tasks that expire or are deleted, which no
+         * listener hears of either.
+         */
+        private final Duration rescan;
         private final Object lock = new Object();
         /** The status and questions last published per task. Guarded by {@link #lock}. */
         private final Map<String, String> published = new HashMap<>();
         /** The rounds of current states published before the stream started. Guarded. */
         private int rounds;
-        /** Whether a round is being published. Guarded. */
-        private boolean inRound;
-        /** The round of the first state sent, and its task's place among the agreed. Guarded. */
-        private int startRound;
-        private int startIndex;
+        /** Set once, by the first state that reached the client. */
+        private final AtomicBoolean started = new AtomicBoolean();
         /** Whether a state reached the client: the stream takes every change published since. */
         private volatile boolean joined;
         /** Whether every agreed task has ended: the stream takes no more changes. */
@@ -499,7 +530,7 @@ final class McpTaskNotifications {
         /** The tasks whose final state was sent, or that can no longer be read. */
         private final Set<String> ended = ConcurrentHashMap.newKeySet();
         private final AtomicBoolean ticking = new AtomicBoolean();
-        private volatile Instant nextRescan;
+        /** Guarded by this stream's monitor. */
         private ScheduledFuture<?> ticker;
 
         TaskStream(String owner, List<String> agreed) {
@@ -508,40 +539,55 @@ final class McpTaskNotifications {
             List<AgreedTask> entries = new ArrayList<>();
             agreed.forEach(taskId -> entries.add(new AgreedTask(this, taskId)));
             this.elements = List.copyOf(entries);
-            this.rescan = tasks.isShared();
-            this.nextRescan = clock.instant().plus(RESCAN_INTERVAL);
+            this.rescan = tasks.isShared() ? RESCAN_INTERVAL : LOCAL_RESCAN_INTERVAL;
         }
 
-        /** Starts publishing the agreed tasks' current states, until the stream ends. */
+        /**
+         * Starts publishing the agreed tasks' current states every {@link #TICK}, until one
+         * reaches the client.
+         */
         void start() {
             if (!agreed.isEmpty()) {
-                ticker = TIMER.scheduleAtFixedRate(() -> {
-                    // Work only while there is some: once started, a stream publishes on change
-                    boolean due = !joined || ending
-                            || rescan && !clock.instant().isBefore(nextRescan);
-                    if (open && due && ticking.compareAndSet(false, true)) {
-                        work.execute(() -> {
-                            try {
-                                tick();
-                            } catch (RuntimeException e) {
-                                LOGGER.log(Level.WARNING, "A task notification stream failed to"
-                                        + " publish", e);
-                            } finally {
-                                ticking.set(false);
-                            }
-                        });
-                    }
-                }, 0, TICK.toMillis(), TimeUnit.MILLISECONDS);
+                schedule(Duration.ZERO, TICK, this::tick);
             }
+        }
+
+        /**
+         * Runs {@code step} every {@code period} after {@code delay} on {@link #work}, one run at
+         * a time, in place of what ran before.
+         */
+        private synchronized void schedule(Duration delay, Duration period, Runnable step) {
+            if (ticker != null) {
+                ticker.cancel(false);
+            }
+            if (!open) {
+                return;
+            }
+            ticker = TIMER.scheduleAtFixedRate(() -> {
+                if (open && ticking.compareAndSet(false, true)) {
+                    work.execute(() -> {
+                        try {
+                            step.run();
+                        } catch (RuntimeException e) {
+                            LOGGER.log(Level.WARNING, "A task notification stream failed to"
+                                    + " publish", e);
+                        } finally {
+                            ticking.set(false);
+                        }
+                    });
+                }
+            }, delay.toMillis(), period.toMillis(), TimeUnit.MILLISECONDS);
         }
 
         /** Stops publishing: the stream has ended, however it ended. */
         void close() {
-            open = false;
-            if (ticker != null) {
-                ticker.cancel(false);
+            synchronized (this) {
+                open = false;
+                if (ticker != null) {
+                    ticker.cancel(false);
+                }
             }
-            streams.remove(this);
+            closed(this);
         }
 
         /** The stream's check: it takes changes until every agreed task has ended. */
@@ -568,38 +614,37 @@ final class McpTaskNotifications {
 
         /**
          * Before the stream has sent anything: publishes every agreed task's current state again,
-         * as the stream may not be taking changes yet. Once it ends: the end marker, as the
-         * stream may not have taken it. On a shared store: the tasks changed elsewhere.
+         * as the stream may not be taking changes yet; once it ends, the end marker, which it may
+         * not have taken.
          */
         private void tick() {
             if (ending) {
                 changes.broadcast(new EndOfStream(this));
                 return;
             }
-            if (!joined) {
-                synchronized (lock) {
-                    if (!joined) {
-                        int round = ++rounds;
-                        inRound = true;
-                        try {
-                            for (String taskId : agreed) {
-                                publish(taskId, true, round);
-                            }
-                        } finally {
-                            inRound = false;
-                        }
-                        if (joined && startRound == round) {
-                            afterStart();
-                        }
+            synchronized (lock) {
+                if (!joined) {
+                    int round = ++rounds;
+                    for (String taskId : agreed) {
+                        publish(taskId, true, round);
                     }
                 }
             }
-            if (rescan && joined && !ending && !clock.instant().isBefore(nextRescan)) {
-                nextRescan = clock.instant().plus(RESCAN_INTERVAL);
-                synchronized (lock) {
-                    for (String taskId : agreed) {
-                        publish(taskId, false, 0);
-                    }
+        }
+
+        /**
+         * Once started: reads every agreed task again, for the changes no listener hears; once
+         * it ends, publishes the end marker again, in case it was published before the stream
+         * took changes.
+         */
+        private void rescan() {
+            if (ending) {
+                changes.broadcast(new EndOfStream(this));
+                return;
+            }
+            synchronized (lock) {
+                for (String taskId : agreed) {
+                    publish(taskId, false, 0);
                 }
             }
         }
@@ -639,28 +684,16 @@ final class McpTaskNotifications {
         }
 
         /**
-         * Records that a state reached the client. The first one says the stream has started:
-         * the states published in its round before it never reached the stream, so they are
-         * published again; the tasks that changed since their round's state are too. The final
-         * state of the last agreed task ends the stream.
+         * Records that a state is being written to the client. The first one says the stream has
+         * started. It runs on the thread draining Restlet's stream, so it takes no lock and reads
+         * nothing: the follow-up runs on {@link #work}.
          */
         void sent(TaskChange change) {
-            if (!joined) {
-                synchronized (lock) {
-                    if (!joined) {
-                        startRound = change.round;
-                        startIndex = Math.max(0, agreed.indexOf(change.taskId()));
-                        joined = true;
-                        if (!inRound) {
-                            // Off the thread writing the stream: the states are read from the store
-                            work.execute(() -> {
-                                synchronized (lock) {
-                                    afterStart();
-                                }
-                            });
-                        }
-                    }
-                }
+            if (started.compareAndSet(false, true)) {
+                joined = true;
+                int round = change.round;
+                int index = Math.max(0, agreed.indexOf(change.taskId()));
+                work.execute(() -> afterStart(round, index));
             }
             if (change.terminal) {
                 ended.add(change.taskId());
@@ -668,10 +701,24 @@ final class McpTaskNotifications {
             }
         }
 
-        /** Called with {@link #lock} held, once, when the first state reached the client. */
-        private void afterStart() {
-            for (int index = 0; index < agreed.size(); index++) {
-                publish(agreed.get(index), startRound > 0 && index < startIndex, 0);
+        /**
+         * Once the first state, of round {@code round} and the agreed task at {@code index},
+         * reached the client. The states published in that round before it never reached the
+         * stream, which took changes only from it on, so they are published again; the tasks
+         * that changed since their round's state are too, as no change was published for them
+         * before. Then the stream reads its tasks again only every {@link #rescan}.
+         */
+        private void afterStart(int round, int index) {
+            try {
+                synchronized (lock) {
+                    for (int i = 0; i < agreed.size(); i++) {
+                        publish(agreed.get(i), round > 0 && i < index, 0);
+                    }
+                }
+            } catch (RuntimeException e) {
+                LOGGER.log(Level.WARNING, "A task notification stream failed to publish", e);
+            } finally {
+                schedule(rescan, rescan, this::rescan);
             }
         }
 

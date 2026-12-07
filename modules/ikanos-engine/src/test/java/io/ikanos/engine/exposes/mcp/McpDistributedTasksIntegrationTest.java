@@ -443,10 +443,11 @@ public class McpDistributedTasksIntegrationTest {
         java.util.List<io.modelcontextprotocol.modern.server.feature.ServerChange> published =
                 new java.util.concurrent.CopyOnWriteArrayList<>();
         McpTaskNotifications notifications = new McpTaskNotifications(podA.getTaskService(),
-                published::add, new ProtocolDispatcher(podA), true, "shipyard-ops",
+                published::add, new ProtocolDispatcher(podA), false, "shipyard-ops",
                 java.time.Clock.systemUTC());
-        McpTaskNotifications.TaskStream stream = notifications.open(
-                AgentIdentityResolver.anonymousOwner("shipyard-ops"), List.of(taskId), null);
+        // The tasks were created through dispatch(JsonNode), which binds no owner
+        McpTaskNotifications.TaskStream stream = notifications.open(McpCallContext.ANONYMOUS,
+                List.of(taskId), null);
         try {
             int[] delivered = {0};
             assertEquals("input_required", sent(published, delivered, "input_required")
