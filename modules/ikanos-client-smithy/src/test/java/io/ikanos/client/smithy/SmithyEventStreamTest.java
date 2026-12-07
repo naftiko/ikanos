@@ -326,7 +326,7 @@ class SmithyEventStreamTest {
 
         assertTrue(System.nanoTime() - start < 8_000_000_000L,
                 "the call ends at timeoutMs (3 s), status " + result.status());
-        assertTrue(!result.isSuccessful(), String.valueOf(result.status()));
+        assertEquals(504, result.status(), String.valueOf(result.reason()));
         // The client still calls the upstream
         ConsumedResult next = call(started, "subscribe", Map.of("topic", "news", "count", 1));
         assertEquals(200, next.status(), String.valueOf(next.reason()));

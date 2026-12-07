@@ -886,7 +886,9 @@ public class SmithyConsumedAdapter extends ContractClientAdapter {
                 try {
                     stream.closeWithError(cause);
                 } catch (RuntimeException e) {
-                    // Interrupted while the queue was full: the stream is closed all the same
+                    // Interrupted while the queue was full: the stream is marked failed but has
+                    // no end marker, so a consumer still draining it waits until the transport
+                    // releases the request, which closes the stream (Restlet's RequestBody)
                 }
             });
             try {
@@ -1044,11 +1046,17 @@ public class SmithyConsumedAdapter extends ContractClientAdapter {
                 t = writing;
                 r = reader;
             }
-            if (r != null) {
-                r.close();
-            }
-            if (w != null) {
-                abort(w, t, cause);
+            try {
+                if (r != null) {
+                    r.close();
+                }
+            } catch (RuntimeException e) {
+                // Closing a broken response stream may fail: the writer is broken all the same
+                cause.addSuppressed(e);
+            } finally {
+                if (w != null) {
+                    abort(w, t, cause);
+                }
             }
         }
     }
