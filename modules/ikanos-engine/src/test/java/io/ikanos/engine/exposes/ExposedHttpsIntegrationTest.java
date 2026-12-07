@@ -203,6 +203,103 @@ class ExposedHttpsIntegrationTest {
         assertThrows(IOException.class, () -> handshake(port, "TLSv1.3", "x25519"));
     }
 
+    // ── mutual TLS (#1371) ──
+
+    /** The authorities line of a block that accepts the client certificate of {@code otherEc}. */
+    private static final String CLIENT_CAS =
+            "        clientCertificateAuthorities: \"{{CLIENT_CA_BUNDLE}}\"\n";
+
+    @Test
+    void mutualTlsShouldAnswerACallerWithATrustedCertificate() throws Exception {
+        int port = TestUtils.freePorts(1)[0];
+        start(rest(port, "", CLIENT_CAS));
+
+        HttpResponse<String> response =
+                get(port, "/greet", TlsTestCertificates.otherEc());
+
+        assertEquals(200, response.statusCode(), response.body());
+        assertTrue(response.body().contains("Hello over TLS"), response.body());
+    }
+
+    @Test
+    void mutualTlsShouldRefuseACallerWithoutACertificate() throws Exception {
+        int port = TestUtils.freePorts(1)[0];
+        start(rest(port, "", CLIENT_CAS));
+
+        assertThrows(IOException.class, () -> get(port, "/greet"));
+    }
+
+    @Test
+    void mutualTlsShouldRefuseACertificateOfAnotherAuthority() throws Exception {
+        int port = TestUtils.freePorts(1)[0];
+        start(rest(port, "", CLIENT_CAS));
+
+        assertThrows(IOException.class, () -> get(port, "/greet", TlsTestCertificates.rsa()));
+    }
+
+    @Test
+    void mutualTlsShouldNotTrustTheServersOwnCertificateAsAClient() throws Exception {
+        int port = TestUtils.freePorts(1)[0];
+        start(rest(port, "", CLIENT_CAS));
+
+        assertThrows(IOException.class, () -> get(port, "/greet", TlsTestCertificates.ec()));
+    }
+
+    @Test
+    void optionalClientCertificateShouldLetACallerWithoutOneIn() throws Exception {
+        int port = TestUtils.freePorts(1)[0];
+        start(rest(port, "", CLIENT_CAS + "        clientCertificateRequired: false\n"));
+
+        assertEquals(200, get(port, "/greet").statusCode());
+        assertEquals(200, get(port, "/greet", TlsTestCertificates.otherEc()).statusCode());
+    }
+
+    @Test
+    void optionalClientCertificateShouldStillRefuseAnUntrustedOne() throws Exception {
+        int port = TestUtils.freePorts(1)[0];
+        start(rest(port, "", CLIENT_CAS + "        clientCertificateRequired: false\n"));
+
+        assertThrows(IOException.class, () -> get(port, "/greet", TlsTestCertificates.rsa()));
+    }
+
+    @Test
+    void mutualTlsShouldProtectTheMcpAdapterToo() throws Exception {
+        int port = TestUtils.freePorts(1)[0];
+        start(mcp(port, "").replace(TLS, TLS + "\n" + CLIENT_CAS.stripTrailing()));
+
+        assertThrows(IOException.class, () -> toolsList(port, "/"));
+        HttpResponse<String> response = toolsList(port, "/", TlsTestCertificates.otherEc());
+        assertEquals(200, response.statusCode(), response.body());
+        assertTrue(response.body().contains("\"get-ship\""), response.body());
+    }
+
+    @Test
+    void mutualTlsShouldProtectTheControlAdapterToo() throws Exception {
+        int port = TestUtils.freePorts(1)[0];
+        start("""
+                    - type: "control"
+                      address: "127.0.0.1"
+                      port: %d
+                %s
+                %s
+                      management:
+                        health: true
+                """.formatted(port, TLS, CLIENT_CAS.stripTrailing()));
+
+        assertThrows(IOException.class, () -> get(port, "/health/live"));
+        assertEquals(200, get(port, "/health/live", TlsTestCertificates.otherEc()).statusCode());
+    }
+
+    @Test
+    void mutualTlsShouldBeRefusedWhenTheAdaptersOfAListenerDisagree() throws Exception {
+        int port = TestUtils.freePorts(1)[0];
+
+        Exception error = assertThrows(Exception.class, () -> start(
+                rest(port, "path: \"/api\"", CLIENT_CAS) + mcp(port, "path: \"/mcp\"")));
+
+        assertTrue(String.valueOf(error.getMessage()).contains("tls"), String.valueOf(error));
+    }
+
     // ── fixtures ──
 
     /** The tls block every adapter of these tests declares, bound from the file binding. */
@@ -253,7 +350,8 @@ class ExposedHttpsIntegrationTest {
         Identity identity = TlsTestCertificates.ec();
         Path secrets = tempDir.resolve("tls-secrets.yaml");
         Files.writeString(secrets, "TLS_CERTIFICATE: |\n" + indent(identity.certificatePem())
-                + "TLS_PRIVATE_KEY: |\n" + indent(identity.privateKeyPem()));
+                + "TLS_PRIVATE_KEY: |\n" + indent(identity.privateKeyPem())
+                + "CLIENT_CA_BUNDLE: |\n" + indent(TlsTestCertificates.otherEc().certificatePem()));
         String yaml = """
                 ikanos: "%s"
                 info:
@@ -265,6 +363,7 @@ class ExposedHttpsIntegrationTest {
                       keys:
                         TLS_CERTIFICATE: "TLS_CERTIFICATE"
                         TLS_PRIVATE_KEY: "TLS_PRIVATE_KEY"
+                        CLIENT_CA_BUNDLE: "CLIENT_CA_BUNDLE"
                   exposes:
                 %s""".formatted(VersionHelper.getSchemaVersion(), secrets.toUri(), exposes);
         IkanosSpec spec = IkanosMappers.lenientYaml().readValue(yaml, IkanosSpec.class);
@@ -277,13 +376,25 @@ class ExposedHttpsIntegrationTest {
     }
 
     private static HttpClient client() throws Exception {
-        return HttpClient.newBuilder().sslContext(TlsTestCertificates.ec().trustingContext())
+        return client(null);
+    }
+
+    private static HttpClient client(Identity presented) throws Exception {
+        SSLContext context = presented == null ? TlsTestCertificates.ec().trustingContext()
+                : presented.presentingContext(TlsTestCertificates.ec());
+        return HttpClient.newBuilder().sslContext(context)
                 .connectTimeout(Duration.ofSeconds(5)).build();
     }
 
     private static HttpResponse<String> get(int port, String path) throws Exception {
-        try (HttpClient client = client()) {
-            return client.send(HttpRequest.newBuilder(
+        return get(port, path, null);
+    }
+
+    /** A GET presenting {@code client} as the client certificate, or none when it is null. */
+    private static HttpResponse<String> get(int port, String path, Identity client)
+            throws Exception {
+        try (HttpClient client0 = client(client)) {
+            return client0.send(HttpRequest.newBuilder(
                     URI.create("https://127.0.0.1:" + port + path))
                     .timeout(Duration.ofSeconds(10)).build(),
                     HttpResponse.BodyHandlers.ofString());
@@ -291,12 +402,17 @@ class ExposedHttpsIntegrationTest {
     }
 
     private static HttpResponse<String> toolsList(int port, String path) throws Exception {
+        return toolsList(port, path, null);
+    }
+
+    private static HttpResponse<String> toolsList(int port, String path, Identity client)
+            throws Exception {
         String version = ProtocolDispatcher.MCP_PROTOCOL_VERSION;
         String body = "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/list\",\"params\":"
                 + "{\"_meta\":{\"io.modelcontextprotocol/protocolVersion\":\"" + version
                 + "\",\"io.modelcontextprotocol/clientCapabilities\":{}}}}";
-        try (HttpClient client = client()) {
-            return client.send(HttpRequest.newBuilder(
+        try (HttpClient http = client(client)) {
+            return http.send(HttpRequest.newBuilder(
                     URI.create("https://127.0.0.1:" + port + path))
                     .timeout(Duration.ofSeconds(10))
                     .header("Content-Type", "application/json")

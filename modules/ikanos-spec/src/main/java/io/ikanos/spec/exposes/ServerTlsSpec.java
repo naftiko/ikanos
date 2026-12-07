@@ -27,7 +27,9 @@ import com.fasterxml.jackson.annotation.JsonInclude;
  * listener, so they must declare equal blocks.</p>
  *
  * <p>Properties carry the side of the connection they belong to: {@code server*} for what the
- * adapter presents, {@code client*} (mutual TLS, #1371) for what it expects from callers.</p>
+ * adapter presents, {@code client*} (mutual TLS, #1371) for what it expects from callers. Declaring
+ * {@code clientCertificateAuthorities} turns on client certificate checks; {@code
+ * clientCertificateRequired} says whether a caller without a certificate is refused.</p>
  */
 public class ServerTlsSpec {
 
@@ -44,6 +46,10 @@ public class ServerTlsSpec {
     private final AtomicReference<String> minVersion = new AtomicReference<>();
 
     private final AtomicReference<List<String>> namedGroups = new AtomicReference<>();
+
+    private final AtomicReference<String> clientCertificateAuthorities = new AtomicReference<>();
+
+    private final AtomicReference<Boolean> clientCertificateRequired = new AtomicReference<>();
 
     public ServerTlsSpec() {}
 
@@ -95,6 +101,38 @@ public class ServerTlsSpec {
     }
 
     /**
+     * @return the PEM bundle of the authorities that issue the client certificates the adapter
+     *         accepts, or {@code null} when callers are not asked for a certificate
+     */
+    @JsonInclude(JsonInclude.Include.NON_NULL)
+    public String getClientCertificateAuthorities() {
+        return clientCertificateAuthorities.get();
+    }
+
+    public void setClientCertificateAuthorities(String clientCertificateAuthorities) {
+        this.clientCertificateAuthorities.set(clientCertificateAuthorities);
+    }
+
+    /**
+     * @return whether a caller must present a certificate, or {@code null} when it is omitted,
+     *         which means {@code true} once {@code clientCertificateAuthorities} is declared
+     */
+    @JsonInclude(JsonInclude.Include.NON_NULL)
+    public Boolean getClientCertificateRequired() {
+        return clientCertificateRequired.get();
+    }
+
+    public void setClientCertificateRequired(Boolean clientCertificateRequired) {
+        this.clientCertificateRequired.set(clientCertificateRequired);
+    }
+
+    /** Whether a caller must present a certificate: the declared value, else {@code true}. */
+    public boolean effectiveClientCertificateRequired() {
+        Boolean declared = getClientCertificateRequired();
+        return declared == null || declared;
+    }
+
+    /**
      * Two blocks are equal when they declare the same values as written, so adapters sharing a
      * listener can be checked before any binding is resolved.
      */
@@ -109,13 +147,17 @@ public class ServerTlsSpec {
         return Objects.equals(getServerCertificate(), that.getServerCertificate())
                 && Objects.equals(getServerPrivateKey(), that.getServerPrivateKey())
                 && Objects.equals(effectiveMinVersion(), that.effectiveMinVersion())
-                && Objects.equals(getNamedGroups(), that.getNamedGroups());
+                && Objects.equals(getNamedGroups(), that.getNamedGroups())
+                && Objects.equals(getClientCertificateAuthorities(),
+                        that.getClientCertificateAuthorities())
+                && effectiveClientCertificateRequired() == that.effectiveClientCertificateRequired();
     }
 
     @Override
     public int hashCode() {
         return Objects.hash(getServerCertificate(), getServerPrivateKey(), effectiveMinVersion(),
-                getNamedGroups());
+                getNamedGroups(), getClientCertificateAuthorities(),
+                effectiveClientCertificateRequired());
     }
 
     /** The minimum version in force: the declared one, else {@value #VERSION_1_3}. */

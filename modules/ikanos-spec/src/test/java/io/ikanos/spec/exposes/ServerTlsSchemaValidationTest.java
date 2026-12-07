@@ -80,6 +80,24 @@ class ServerTlsSchemaValidationTest {
     }
 
     @Test
+    void schemaShouldAcceptClientCertificateAuthorities() throws Exception {
+        assertValid(rest(TLS + "        clientCertificateAuthorities: \"{{CLIENT_CA_BUNDLE}}\"\n"));
+        assertValid(rest(TLS + "        clientCertificateAuthorities: \"{{CLIENT_CA_BUNDLE}}\"\n"
+                + "        clientCertificateRequired: false\n"));
+    }
+
+    @Test
+    void schemaShouldRejectClientCertificateRequiredWithoutAuthorities() throws Exception {
+        assertInvalid(rest(TLS + "        clientCertificateRequired: true\n"));
+    }
+
+    @Test
+    void schemaShouldRejectANonBooleanClientCertificateRequired() throws Exception {
+        assertInvalid(rest(TLS + "        clientCertificateAuthorities: \"{{CLIENT_CA_BUNDLE}}\"\n"
+                + "        clientCertificateRequired: \"yes\"\n"));
+    }
+
+    @Test
     void schemaShouldRejectTlsOnAStdioMcpAdapter() throws Exception {
         assertInvalid(mcp("      transport: stdio\n", TLS));
     }

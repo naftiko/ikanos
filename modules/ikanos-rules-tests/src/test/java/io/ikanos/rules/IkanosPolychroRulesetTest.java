@@ -771,6 +771,13 @@ public class IkanosPolychroRulesetTest {
     }
 
     @Test
+    public void tlsBindsRefRuleShouldReportAnUndeclaredKeyAtTheClientAuthorities() {
+        assertRuleFires("rules/polychro-exposes-tls-unbound-client-ca.yaml", "ikanos-tls-binds-ref");
+        assertReportsAt("rules/polychro-exposes-tls-unbound-client-ca.yaml", "ikanos-tls-binds-ref",
+            "$.capability.exposes[0].tls.clientCertificateAuthorities");
+    }
+
+    @Test
     public void tlsPrivateKeyRuleShouldWarnOnAKeyWrittenIntoTheCapability() {
         assertWarnsOn("rules/polychro-exposes-tls-literal-key.yaml",
             "ikanos-tls-private-key-must-bind", "is written into the capability");

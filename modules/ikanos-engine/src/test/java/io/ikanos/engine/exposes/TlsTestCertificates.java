@@ -28,6 +28,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.concurrent.TimeUnit;
 import java.util.stream.Stream;
+import javax.net.ssl.KeyManagerFactory;
 import javax.net.ssl.SSLContext;
 import javax.net.ssl.TrustManagerFactory;
 
@@ -58,6 +59,30 @@ final class TlsTestCertificates {
             factory.init(trust);
             SSLContext context = SSLContext.getInstance("TLS");
             context.init(null, factory.getTrustManagers(), null);
+            return context;
+        }
+
+        /**
+         * @return a client context that presents this identity as its client certificate and
+         *         trusts {@code server} as the server's certificate
+         */
+        SSLContext presentingContext(Identity server) throws Exception {
+            KeyStore keys = KeyStore.getInstance("PKCS12");
+            keys.load(null, null);
+            char[] password = "client".toCharArray();
+            keys.setKeyEntry("client", privateKey, password,
+                    new java.security.cert.Certificate[] {certificate});
+            KeyManagerFactory keyFactory =
+                    KeyManagerFactory.getInstance(KeyManagerFactory.getDefaultAlgorithm());
+            keyFactory.init(keys, password);
+            KeyStore trust = KeyStore.getInstance("PKCS12");
+            trust.load(null, null);
+            trust.setCertificateEntry("server", server.certificate());
+            TrustManagerFactory trustFactory =
+                    TrustManagerFactory.getInstance(TrustManagerFactory.getDefaultAlgorithm());
+            trustFactory.init(trust);
+            SSLContext context = SSLContext.getInstance("TLS");
+            context.init(keyFactory.getKeyManagers(), trustFactory.getTrustManagers(), null);
             return context;
         }
     }

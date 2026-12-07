@@ -1,0 +1,40 @@
+---
+# Polychro fixture — ikanos-tls-binds-ref MUST FIRE.
+#
+# tls.clientCertificateAuthorities references key CLIENT_CA_BUNDLE, which no binding
+# declares, so the engine would refuse to start.
+ikanos: "1.0.0-beta11"
+
+info:
+  title: "Exposed TLS — unbound client authorities"
+  description: "Negative fixture: tls.clientCertificateAuthorities references an undeclared key."
+
+capability:
+  binds:
+    - namespace: "tls"
+      description: "Certificate of the public listener."
+      keys:
+        TLS_CERTIFICATE: "tls-certificate"
+        TLS_PRIVATE_KEY: "tls-private-key"
+  aggregates:
+    - namespace: "greeting"
+      flows:
+        hello:
+          description: "Builds a greeting."
+          outputParameters:
+            message:
+              type: "string"
+              value: "Hello!"
+  exposes:
+    - type: "mcp"
+      port: 8443
+      namespace: "greeting-tools"
+      description: "Greeting tools."
+      tls:
+        serverCertificate: "{{TLS_CERTIFICATE}}"
+        serverPrivateKey: "{{TLS_PRIVATE_KEY}}"
+        clientCertificateAuthorities: "{{CLIENT_CA_BUNDLE}}"
+      tools:
+        hello:
+          description: "Returns a greeting."
+          ref: "greeting.hello"
