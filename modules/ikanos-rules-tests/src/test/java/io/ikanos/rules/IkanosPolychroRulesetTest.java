@@ -2343,8 +2343,8 @@ public class IkanosPolychroRulesetTest {
     public void elicitSafetyRuleShouldCountSampleAndRootsStepsAsQuestions() {
         LintResult result = lintFixture("rules/polychro-sample-roots-violations.yaml");
         assertEquals(List.of(
-                "$.capability.exposes[0].tools.create-then-draft.steps.draft",
-                "$.capability.exposes[0].tools.create-then-roots.steps.workspace"),
+                "$.capability.exposes[0].tools.create-then-draft.steps[1]",
+                "$.capability.exposes[0].tools.create-then-roots.steps[1]"),
             result.output().lines()
                 .filter(line -> line.contains("ikanos-elicit-after-unsafe-requires-durability"))
                 .map(line -> line.substring(0, line.indexOf("  "))).sorted().toList(),

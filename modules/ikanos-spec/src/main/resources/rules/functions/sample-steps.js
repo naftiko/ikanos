@@ -94,7 +94,7 @@ export default function sampleStepsRule(targetVal, options) {
   const bound = bindings(targetVal);
   if (bound.size === 0) return results;
   for (const { step, path } of sampleSteps(targetVal, [], [])) {
-    const name = path[path.length - 1];
+    const name = typeof step.name === "string" ? step.name : path[path.length - 1];
     for (const template of templates(step)) {
       for (const match of template.text.matchAll(VARIABLE)) {
         const variable = match[1];
