@@ -4693,7 +4693,9 @@
           "$ref": "#/$defs/OperationStepForEach"
         },
         {
-          "$ref": "#/$defs/OperationStepChoice",
+          "$ref": "#/$defs/OperationStepChoice"
+        },
+        {
           "$ref": "#/$defs/OperationStepSample"
         },
         {
