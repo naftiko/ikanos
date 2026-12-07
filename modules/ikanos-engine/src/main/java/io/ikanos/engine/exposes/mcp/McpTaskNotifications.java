@@ -23,7 +23,6 @@ import io.modelcontextprotocol.modern.JsonRpc;
 import io.modelcontextprotocol.modern.McpSchema;
 import io.modelcontextprotocol.modern.server.feature.McpChangeBroadcaster;
 import io.modelcontextprotocol.modern.server.feature.ServerChange;
-import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
@@ -109,7 +108,7 @@ final class McpTaskNotifications {
     /** Method that opens a stream. */
     static final String LISTEN = McpSchema.METHOD_SUBSCRIPTIONS_LISTEN;
 
-    /** Most tasks one stream agrees to; the ones past it are left out of the agreement. */
+    /** Most distinct tasks one stream may name: each costs a store read when it opens. */
     static final int MAX_TASKS = 100;
 
     /** Most streams one caller keeps open on this adapter at once. */
@@ -171,7 +170,6 @@ final class McpTaskNotifications {
     /** Whether the adapter serves HTTP, where a token carries authorization and an expiry. */
     private final boolean http;
     private final String anonymousOwner;
-    private final Clock clock;
     private final Set<TaskStream> streams = ConcurrentHashMap.newKeySet();
     /**
      * Removes the change listener, which is registered only while a stream is open, so a task
@@ -189,13 +187,12 @@ final class McpTaskNotifications {
      * @param namespace the adapter's namespace, which names its anonymous owner
      */
     McpTaskNotifications(McpTaskService tasks, McpChangeBroadcaster changes,
-            ProtocolDispatcher dispatcher, boolean http, String namespace, Clock clock) {
+            ProtocolDispatcher dispatcher, boolean http, String namespace) {
         this.tasks = tasks;
         this.changes = changes;
         this.dispatcher = dispatcher;
         this.http = http;
         this.anonymousOwner = AgentIdentityResolver.anonymousOwner(namespace);
-        this.clock = clock;
     }
 
     /** The {@code taskIds} field, honoured with the tasks {@link #interceptor()} agreed to. */
@@ -208,7 +205,8 @@ final class McpTaskNotifications {
      * and closes it once the request is answered.
      *
      * <ul>
-     * <li>A malformed {@code notifications.taskIds} gets {@code -32602}, and asking for it without
+     * <li>A malformed {@code notifications.taskIds}, or one naming more than {@link #MAX_TASKS}
+     * distinct tasks, gets {@code -32602}, and asking for it without
      * declaring the tasks extension {@code -32021}, as the extension asks.</li>
      * <li>A caller past its limit of open streams gets {@code -32600}.</li>
      * <li>The stream ends at the token's expiry, and once every agreed task has ended; at once
@@ -225,7 +223,7 @@ final class McpTaskNotifications {
                 JsonNode params = request.params() == null ? JSON.missingNode()
                         : JSON.valueToTree(request.params());
                 JsonNode requested = params.path("notifications").path(FIELD);
-                List<String> taskIds = new ArrayList<>();
+                Set<String> taskIds = new LinkedHashSet<>();
                 if (!requested.isMissingNode() && !requested.isNull()) {
                     if (!requested.isArray()) {
                         return Mono.just(invalidParams(request));
@@ -236,6 +234,10 @@ final class McpTaskNotifications {
                         }
                         taskIds.add(taskId.asString());
                     }
+                    // Each ID costs a store read: a stream watches at most MAX_TASKS
+                    if (taskIds.size() > MAX_TASKS) {
+                        return Mono.just(invalidParams(request));
+                    }
                     if (!RequestClientCapabilities.from(params).supportsTasks()) {
                         return Mono.just(missingCapability(request));
                     }
@@ -243,7 +245,8 @@ final class McpTaskNotifications {
                 Request transport = context.transportRequest().orElse(null);
                 TaskStream stream;
                 try {
-                    stream = open(dispatcher.ownerOf(transport), taskIds, transport);
+                    stream = open(dispatcher.ownerOf(transport), List.copyOf(taskIds),
+                            transport);
                 } catch (IllegalStateException e) {
                     return Mono.just(JsonRpc.JSONRPCResponse.error(request.id(),
                             new JsonRpc.JSONRPCResponse.JSONRPCError(INVALID_REQUEST,
@@ -333,6 +336,15 @@ final class McpTaskNotifications {
         return List.copyOf(agreed);
     }
 
+    /** Runs a stream's store reads and publications, logging rather than losing a failure. */
+    private static void safely(Runnable step) {
+        try {
+            step.run();
+        } catch (RuntimeException e) {
+            LOGGER.log(Level.WARNING, "A task notification stream failed to publish", e);
+        }
+    }
+
     /** When the caller's OAuth2 token expires, from the claims the authentication validated. */
     static Optional<Instant> tokenExpiry(Request transport) {
         Object claims = transport == null ? null : transport.getAttributes()
@@ -345,7 +357,7 @@ final class McpTaskNotifications {
     private void changed(String taskId) {
         for (TaskStream stream : streams) {
             if (stream.joined && stream.agreed.contains(taskId)) {
-                work.execute(() -> stream.refresh(taskId));
+                work.execute(() -> safely(() -> stream.refresh(taskId)));
             }
         }
     }
@@ -567,10 +579,7 @@ final class McpTaskNotifications {
                 if (open && ticking.compareAndSet(false, true)) {
                     work.execute(() -> {
                         try {
-                            step.run();
-                        } catch (RuntimeException e) {
-                            LOGGER.log(Level.WARNING, "A task notification stream failed to"
-                                    + " publish", e);
+                            safely(step);
                         } finally {
                             ticking.set(false);
                         }

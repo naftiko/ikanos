@@ -233,8 +233,16 @@ public final class McpTaskService {
         if (listeners.isEmpty()) {
             return;
         }
-        String taskId = runner.record(executionId).map(record -> record.labels().get(TASK_ID))
-                .orElse(null);
+        String taskId;
+        try {
+            taskId = runner.record(executionId).map(record -> record.labels().get(TASK_ID))
+                    .orElse(null);
+        } catch (RuntimeException e) {
+            // Called last by the operation that changed the task, which has succeeded
+            LOGGER.log(Level.WARNING, "Could not read the task of execution " + executionId
+                    + " for its change listeners", e);
+            return;
+        }
         if (taskId == null) {
             return;
         }
