@@ -28,13 +28,13 @@ capability:
       read-then-draft:
         description: Read a ticket, then ask the client's model to draft a reply
         steps:
-          ticket:
+          - name: "ticket"
             type: call
-            call: desk.get-ticket
-          workspace:
+            what: desk.get-ticket
+          - name: "workspace"
             type: roots
             requestKey: client_roots
-          draft:
+          - name: "draft"
             type: sample
             requestKey: reply
             systemPrompt: You answer for the support team.

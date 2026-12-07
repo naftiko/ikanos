@@ -134,7 +134,7 @@ class McpSamplingRootsIntegrationTest {
                           interaction:
                             mode: task
                         steps:
-                          draft:
+                          - name: "draft"
                             type: sample
                             requestKey: reply
                             messages:
@@ -162,7 +162,7 @@ class McpSamplingRootsIntegrationTest {
                             description: The ticket text
                             required: true
                         steps:
-                          draft:
+                          - name: "draft"
                             type: sample
                             requestKey: reply
                             systemPrompt: You answer for the support team.
@@ -188,7 +188,7 @@ class McpSamplingRootsIntegrationTest {
                       list-roots:
                         description: Ask for the client's roots.
                         steps:
-                          workspace:
+                          - name: "workspace"
                             type: roots
                         mappings:
                         - target: roots
@@ -203,10 +203,10 @@ class McpSamplingRootsIntegrationTest {
                       roots-then-draft:
                         description: Ask for the roots, then draft a summary of the first one.
                         steps:
-                          workspace:
+                          - name: "workspace"
                             type: roots
                             requestKey: client_roots
-                          summary:
+                          - name: "summary"
                             type: sample
                             messages:
                             - role: user
@@ -224,10 +224,10 @@ class McpSamplingRootsIntegrationTest {
                       book-then-draft:
                         description: Book a slot, then draft a confirmation.
                         steps:
-                          book-slot:
+                          - name: "book-slot"
                             type: call
-                            call: port.book-slot
-                          draft:
+                            what: port.book-slot
+                          - name: "draft"
                             type: sample
                             messages:
                             - role: user
@@ -643,7 +643,7 @@ class McpSamplingRootsIntegrationTest {
     void loadShouldRefuseARestOperationWithARootsStep() {
         String yaml = withRest("""
                             steps:
-                              workspace:
+                              - name: "workspace"
                                 type: roots
                 """);
 
@@ -658,12 +658,12 @@ class McpSamplingRootsIntegrationTest {
     void loadShouldRefuseARestOperationCallingAFlowThatSamples() {
         String yaml = withRest("""
                             steps:
-                              book:
+                              - name: "book"
                                 type: call
-                                call: port.book-slot
-                              later:
+                                what: port.book-slot
+                              - name: "later"
                                 type: call
-                                call: support.draft-later
+                                what: support.draft-later
                 """);
 
         IllegalArgumentException refused = assertThrows(IllegalArgumentException.class,
