@@ -72,7 +72,8 @@ class McpPromptHyphenArgumentsIntegrationTest {
         params.put("name", name);
         params.set("arguments", arguments);
         params.putObject("_meta").put("io.modelcontextprotocol/protocolVersion",
-                ProtocolDispatcher.MCP_PROTOCOL_VERSION);
+                ProtocolDispatcher.MCP_PROTOCOL_VERSION)
+                .putObject("io.modelcontextprotocol/clientCapabilities");
         return new ProtocolDispatcher(adapter).dispatch(request).responseBody();
     }
 
