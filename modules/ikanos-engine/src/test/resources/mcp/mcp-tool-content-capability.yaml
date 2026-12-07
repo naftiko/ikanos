@@ -77,7 +77,7 @@ capability:
         description: Asks the caller for a confirmation, which a tool result cannot do.
         uri: docs://confirm
         steps:
-          confirm:
+          - name: "confirm"
             type: elicit
             message: Please confirm
             fields:
