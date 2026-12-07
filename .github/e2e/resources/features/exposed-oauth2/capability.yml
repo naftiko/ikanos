@@ -191,6 +191,55 @@ capability:
               type: string
               mapping: "$.imo_number"
 
+  # Guest access surface: OAuth2.1 with required: false, port 3004 (#1291). A request without
+  # a token reaches the adapter and may call list-ships, declared access: anonymous. get-ship
+  # keeps the adapter default (authenticated), so without a token it answers 401 with the
+  # challenge and its resource_metadata.
+  - type: mcp
+    address: "0.0.0.0"
+    port: 3004
+    namespace: shipyard-tools-guest
+    authentication:
+      type: oauth2
+      required: false
+      authorizationServerUri: "http://localhost:8180/realms/e2e-test"
+      resource: "http://ikanos-e2e"
+    description: "Shipyard MCP tools with guest access"
+    tools:
+      list-ships:
+        description: "List ships in the shipyard, open to callers without a token"
+        authorization:
+          access: anonymous
+        call: registry.list-ships
+        outputParameters:
+        - type: array
+          mapping: "$."
+          items:
+            type: object
+            properties:
+              imo:
+                type: string
+                mapping: "$.imo_number"
+              name:
+                type: string
+                mapping: "$.vessel_name"
+      get-ship:
+        description: "Retrieve a ship's details by IMO number, for signed-in callers"
+        inputParameters:
+          imo:
+            type: string
+            required: true
+            description: "IMO number of the ship"
+        call: registry.get-ship
+        with:
+          imo_number: shipyard-tools-guest.imo
+        outputParameters:
+        - type: object
+          properties:
+            imo:
+              type: string
+              mapping: "$.imo_number"
+
   # Second expose: same tools, static bearer token, port 3002.
   # Tests that type: bearer authentication (401 on wrong token) works
   # independently from the OAuth2/JWKS surface on port 3001.
