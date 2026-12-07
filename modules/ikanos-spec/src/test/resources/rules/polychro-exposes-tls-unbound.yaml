@@ -1,0 +1,38 @@
+---
+# Polychro fixture — ikanos-tls-binds-ref MUST FIRE.
+#
+# tls.privateKey references key TLS_PRIVATE_KEY, which no binding declares, so
+# the engine would refuse to start.
+ikanos: "1.0.0-beta11"
+
+info:
+  title: "Exposed TLS — unbound key"
+  description: "Negative fixture: tls.privateKey references an undeclared key."
+
+capability:
+  binds:
+    - namespace: "tls"
+      description: "Certificate of the public listener."
+      keys:
+        TLS_CERTIFICATE: "tls-certificate"
+  aggregates:
+    - namespace: "greeting"
+      flows:
+        hello:
+          description: "Builds a greeting."
+          outputParameters:
+            message:
+              type: "string"
+              value: "Hello!"
+  exposes:
+    - type: "mcp"
+      port: 8443
+      namespace: "greeting-tools"
+      description: "Greeting tools."
+      tls:
+        certificate: "{{TLS_CERTIFICATE}}"
+        privateKey: "{{TLS_PRIVATE_KEY}}"
+      tools:
+        hello:
+          description: "Returns a greeting."
+          ref: "greeting.hello"

@@ -40,6 +40,11 @@ public class ControlPortMixin {
     @Option(names = "--address", description = "Control port address (default: localhost)")
     String address;
 
+    @Option(names = "--tls", arity = "0..1", fallbackValue = "true",
+            description = "Connect to the control port over HTTPS (default: when the control"
+                    + " adapter of a capability in the current directory declares tls)")
+    Boolean tls;
+
     String resolveAddress() {
         if (address != null) {
             return address;
@@ -70,11 +75,36 @@ public class ControlPortMixin {
         return DEFAULT_PORT;
     }
 
+    /**
+     * Whether to connect over HTTPS (#744): explicit flag, then {@code IKANOS_CONTROL_TLS}, then
+     * whether the control adapter of a capability in the current directory declares {@code tls}.
+     */
+    boolean resolveTls() {
+        if (tls != null) {
+            return tls;
+        }
+        String env = System.getenv("IKANOS_CONTROL_TLS");
+        if (env != null && !env.isBlank()) {
+            return Boolean.parseBoolean(env.trim());
+        }
+        ControlServerSpec control = discoverControlFromYaml();
+        return control != null && control.getTls() != null;
+    }
+
     String baseUrl() {
-        return "http://" + resolveAddress() + ":" + resolvePort();
+        return (resolveTls() ? "https://" : "http://") + resolveAddress() + ":" + resolvePort();
     }
 
     int discoverPortFromYaml() {
+        ControlServerSpec control = discoverControlFromYaml();
+        return control != null ? control.getPort() : -1;
+    }
+
+    /**
+     * @return the first control adapter with a port declared by a capability in the current
+     *         directory, or {@code null}
+     */
+    ControlServerSpec discoverControlFromYaml() {
         Path cwd = Path.of(System.getProperty("user.dir"));
         try (DirectoryStream<Path> stream = Files.newDirectoryStream(cwd, "*.{yml,yaml}")) {
             ObjectMapper mapper = IkanosMappers.lenientYaml();
@@ -84,7 +114,7 @@ public class ControlPortMixin {
                     if (spec.getCapability() != null && spec.getCapability().getExposes() != null) {
                         for (ServerSpec server : spec.getCapability().getExposes()) {
                             if (server instanceof ControlServerSpec control && control.getPort() > 0) {
-                                return control.getPort();
+                                return control;
                             }
                         }
                     }
@@ -95,7 +125,7 @@ public class ControlPortMixin {
         } catch (IOException ignored) {
             // CWD not readable — fall through
         }
-        return -1;
+        return null;
     }
 
     static String padRight(String text, int length) {
@@ -111,5 +141,10 @@ public class ControlPortMixin {
         System.err.println("  exposes:");
         System.err.println("    - type: control");
         System.err.println("      port: 9090");
+        if (baseUrl.startsWith("https://")) {
+            System.err.println("Over HTTPS, the CLI must trust the control port's certificate:"
+                    + " for a private CA, set"
+                    + " JAVA_TOOL_OPTIONS=\"-Djavax.net.ssl.trustStore=<file>\".");
+        }
     }
 }

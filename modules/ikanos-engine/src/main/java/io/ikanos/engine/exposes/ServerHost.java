@@ -19,6 +19,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Objects;
 import java.util.logging.Level;
 import java.util.regex.Pattern;
 import org.restlet.Component;
@@ -44,7 +45,8 @@ import io.ikanos.spec.exposes.ServerSpec;
  * <li>well-known paths declared by adapters (such as RFC 9728 metadata), routed to their adapter
  * from the host root because they sit outside its prefix.</li>
  * </ul>
- * Each adapter keeps its own handler chain, authentication included.
+ * Each adapter keeps its own handler chain, authentication included. All the adapters of a
+ * listener declare the same {@code tls} block, or none, and the listener serves HTTPS with it.
  */
 public class ServerHost {
 
@@ -124,6 +126,34 @@ public class ServerHost {
         return new ServerHost(shared);
     }
 
+    /**
+     * The TLS of a shared listener: every adapter on it must declare the same {@code tls} block,
+     * or none, since one listener has one protocol and one certificate (#744). Blocks are
+     * compared as written, before the bindings are resolved, so a conflict is reported the same
+     * way whatever the deployment binds.
+     *
+     * @return the TLS of the first adapter, or {@code null} when none declares one
+     * @throws IllegalArgumentException when two adapters on the listener declare different blocks
+     */
+    static ServerTls sharedTls(ListenerKey key, List<Mount> mounts) {
+        ServerAdapter first = mounts.get(0).adapter();
+        for (Mount mount : mounts) {
+            ServerAdapter adapter = mount.adapter();
+            if (!Objects.equals(first.getSpec().getTls(), adapter.getSpec().getTls())) {
+                String firstName = first.describe();
+                throw new IllegalArgumentException(Character.toUpperCase(firstName.charAt(0))
+                        + firstName.substring(1) + " and " + adapter.describe()
+                        + " share the listener " + key + " but declare "
+                        + (first.getSpec().getTls() == null || adapter.getSpec().getTls() == null
+                                ? "TLS on only one of them"
+                                : "different tls blocks")
+                        + ". Declare the same tls block on every adapter of a listener,"
+                        + " or move one to another port.");
+            }
+        }
+        return first.getServerTls();
+    }
+
     static SharedListener buildListener(ListenerKey key, List<Mount> mounts) {
         for (Mount mount : mounts) {
             if ("control".equals(mount.adapter().getSpec().getType()) && mounts.size() > 1) {
@@ -132,6 +162,8 @@ public class ServerHost {
                         + " Use a dedicated port for the control adapter.");
             }
         }
+
+        ServerTls tls = sharedTls(key, mounts);
 
         Map<String, List<Mount>> byHost = groupByHost(mounts);
         for (Map.Entry<String, List<Mount>> entry : byHost.entrySet()) {
@@ -150,7 +182,8 @@ public class ServerHost {
         // One listener serves every adapter here, with all their limits together (#920)
         int requestsInProgress = mounts.stream()
                 .mapToInt(mount -> mount.adapter().getRequestsInProgressLimit()).sum();
-        Server server = ServerAdapter.createServer(key.address(), key.port(), requestsInProgress);
+        Server server =
+                ServerAdapter.createServer(key.address(), key.port(), requestsInProgress, tls);
         component.getServers().add(server);
 
         for (Map.Entry<String, List<Mount>> entry : byHost.entrySet()) {

@@ -188,7 +188,8 @@ public class OasExportBuilder {
             address = "localhost";
         }
 
-        String url = "http://" + address + (port > 0 ? ":" + port : "");
+        String scheme = restServer.getTls() != null ? "https://" : "http://";
+        String url = scheme + address + (port > 0 ? ":" + port : "");
         return List.of(new Server().url(url));
     }
 

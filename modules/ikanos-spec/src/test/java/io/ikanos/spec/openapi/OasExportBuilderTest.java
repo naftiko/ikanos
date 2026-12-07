@@ -43,6 +43,7 @@ import io.ikanos.spec.consumes.http.BearerAuthenticationSpec;
 import io.ikanos.spec.consumes.http.DigestAuthenticationSpec;
 import io.ikanos.spec.consumes.http.OAuth2AuthenticationSpec;
 import io.ikanos.spec.exposes.AuthorizationSpec;
+import io.ikanos.spec.exposes.ServerTlsSpec;
 import io.ikanos.spec.exposes.rest.RestServerOperationSpec;
 import io.ikanos.spec.exposes.rest.RestServerResourceSpec;
 import io.ikanos.spec.exposes.rest.RestServerSpec;
@@ -1075,6 +1076,18 @@ public class OasExportBuilderTest {
         OasExportResult result = builder.build(spec, null);
 
         assertEquals("http://myhost", result.getOpenApi().getServers().get(0).getUrl());
+    }
+
+    @Test
+    void buildShouldUseHttpsWhenTheAdapterDeclaresTls() {
+        IkanosSpec spec = minimalSpec("Test", null);
+        RestServerSpec rest = getRestServer(spec);
+        rest.setTls(new ServerTlsSpec("{{TLS_CERTIFICATE}}", "{{TLS_PRIVATE_KEY}}"));
+        addResource(rest, resourceWithOperation("/data", "data", "GET", "get", null));
+
+        OasExportResult result = builder.build(spec, null);
+
+        assertEquals("https://localhost:8080", result.getOpenApi().getServers().get(0).getUrl());
     }
 
     @Test
