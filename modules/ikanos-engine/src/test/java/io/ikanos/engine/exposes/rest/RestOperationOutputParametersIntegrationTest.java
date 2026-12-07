@@ -77,7 +77,7 @@ class RestOperationOutputParametersIntegrationTest {
                           steps:
                             - type: call
                               name: fetch
-                              call: up.get-user
+                              what: up.get-user
                         over-steps:
                           description: "A single call to a flow with steps"
                           call: agg.user-steps
