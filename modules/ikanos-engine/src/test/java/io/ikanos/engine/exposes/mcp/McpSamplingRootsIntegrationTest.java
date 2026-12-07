@@ -590,7 +590,7 @@ class McpSamplingRootsIntegrationTest {
                             requestKey: client_roots
                 """, """
                             requestKey: client_roots
-                          again:
+                          - name: again
                             type: sample
                             requestKey: client_roots
                             messages:

@@ -81,7 +81,13 @@ class SampleRootsStepSchemaValidationTest {
                         description: Draft a reply
                         steps:
                 %s
-                """.formatted(VersionHelper.getSchemaVersion(), steps.indent(10).stripTrailing());
+                """.formatted(VersionHelper.getSchemaVersion(),
+                        list(steps).indent(10).stripTrailing());
+    }
+
+    /** The steps of a fragment written as a map keyed by name, as the ordered list. */
+    private static String list(String steps) {
+        return steps.replaceAll("(?m)^([\\w-]+):$", "- name: $1");
     }
 
     private static final String SAMPLE = """
