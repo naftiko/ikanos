@@ -28,6 +28,7 @@ import java.net.http.HttpResponse;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.Base64;
+import io.ikanos.engine.exposes.mcp.files.McpFileUploads;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
@@ -371,6 +372,26 @@ class McpFileUploadsIntegrationTest {
                 first.path("requestState").asString(), true).path("result");
 
         assertTrue(result.path("isError").asBoolean(), result.toString());
+        assertTrue(imported.isEmpty());
+    }
+
+    /**
+     * The codec signs a state without encrypting it, so a client can prefix a state of its own
+     * that Ikanos sealed for another round. The prefix claims it as an upload state: it is refused
+     * as an invalid state, not let through as a call with no state.
+     */
+    @Test
+    void claimedStateThatIsNotAnUploadStateShouldBeRefused() throws Exception {
+        McpServerAdapter adapter = (McpServerAdapter) capability.getServerAdapters().stream()
+                .filter(McpServerAdapter.class::isInstance).findFirst().orElseThrow();
+        String sealed = adapter.getRequestState().seal(McpCallContext.ANONYMOUS,
+                McpRequestState.digest("tools/call", "import-scan", scanArguments()),
+                JSON.createObjectNode(), List.of());
+
+        JsonNode response = callTool("import-scan", scanArguments(),
+                McpFileUploads.UPLOAD_STATE_PREFIX + sealed, true);
+
+        assertEquals(-32602, response.path("error").path("code").asInt(), response.toString());
         assertTrue(imported.isEmpty());
     }
 

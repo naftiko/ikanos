@@ -31,6 +31,7 @@ import io.ikanos.engine.exposes.mcp.handler.SkillsListHandler;
 import io.ikanos.engine.exposes.mcp.handler.TasksCancelHandler;
 import io.ikanos.engine.exposes.mcp.handler.TasksGetHandler;
 import io.ikanos.engine.exposes.mcp.handler.TasksUpdateHandler;
+import io.ikanos.engine.exposes.mcp.files.McpFileUploads;
 import io.ikanos.engine.exposes.mcp.handler.ToolsCallHandler;
 import io.ikanos.engine.exposes.mcp.model.HandlerFailureResult;
 import io.ikanos.engine.exposes.mcp.model.HandlerResult;
@@ -116,9 +117,12 @@ final class RestletMcpServer {
     /**
      * What starts the {@code requestState} of an {@code upload_required} result: Ikanos seals that
      * state itself, as on any server, so {@link #uploadStates} claims it from the SDK's codec on
-     * the retry. No {@code input_required} state starts with it.
+     * the retry. No state the server issues for an {@code input_required} result starts with it,
+     * but a client may send one that does (the codec signs without encrypting, so it can take its
+     * own state out of the payload and prefix it): the handler opens a claimed state and refuses
+     * one that is not an upload state.
      */
-    static final String UPLOAD_STATE_PREFIX = "ikanos-upload.";
+    static final String UPLOAD_STATE_PREFIX = McpFileUploads.UPLOAD_STATE_PREFIX;
 
     /** JSON-RPC Invalid Request, the answer to a bad tool search mode. */
     static final int INVALID_REQUEST = -32600;
@@ -948,12 +952,6 @@ final class RestletMcpServer {
         body.put("id", 0);
         body.put("method", method);
         JsonNode params = JSON.valueToTree(mapper.convertValue(request, Map.class));
-        if (ToolsCallHandler.METHOD_NAME.equals(method) && params instanceof ObjectNode fields
-                && fields.get("requestState") instanceof JsonNode state && state.isString()
-                && state.asString().startsWith(UPLOAD_STATE_PREFIX)) {
-            // The state of an upload retry, claimed from the codec by uploadStates
-            fields.put("requestState", state.asString().substring(UPLOAD_STATE_PREFIX.length()));
-        }
         body.set("params", params);
         Request http = Request.getCurrent();
         // The caller's validated claims, for {{auth.claims...}} templates (#998), as the default

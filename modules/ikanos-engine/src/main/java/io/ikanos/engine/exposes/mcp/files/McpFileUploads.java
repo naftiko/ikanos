@@ -66,6 +66,13 @@ import tools.jackson.databind.node.ObjectNode;
  */
 public final class McpFileUploads {
 
+    /**
+     * What starts the {@code requestState} of an {@code upload_required} result on the Restlet
+     * MCP server, which claims it from the SDK's codec on the retry; the handler removes it
+     * before it opens the state.
+     */
+    public static final String UPLOAD_STATE_PREFIX = "ikanos-upload.";
+
     private static final ObjectMapper MAPPER = IkanosMappers.json();
     private static final SecureRandom RANDOM = new SecureRandom();
 
