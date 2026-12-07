@@ -310,14 +310,14 @@ capability:
               fields:
                 name:
                   type: "string"
-            greeting:
+            - name: "greeting"
               type: "sample"
               requestKey: "greeting"
               messages:
                 - role: "user"
                   text: "Generate a greeting"
               maxTokens: 50
-            client-roots:
+            - name: "client-roots"
               type: "roots"
               requestKey: "client_roots"
           mappings:

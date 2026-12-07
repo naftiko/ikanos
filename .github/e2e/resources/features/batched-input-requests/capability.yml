@@ -49,21 +49,21 @@ capability:
       welcome:
         description: "Ask the caller's name, a greeting from the client's model and the client's roots"
         steps:
-          user-name:
+          - name: "user-name"
             type: elicit
             requestKey: user_name
             message: "What is your name?"
             fields:
               name:
                 type: string
-          greeting:
+          - name: "greeting"
             type: sample
             requestKey: greeting
             messages:
             - role: user
               text: "Generate a greeting"
             maxTokens: 50
-          client-roots:
+          - name: "client-roots"
             type: roots
             requestKey: client_roots
         mappings:
