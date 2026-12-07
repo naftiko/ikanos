@@ -12,12 +12,21 @@ capability:
       ask-name:
         description: Asks the crew member's name
         steps:
-          user-name:
+          - name: user-name
             type: elicit
             requestKey: user_name
             message: What is your name?
             fields:
               name:
+                type: string
+      ask-rank:
+        description: Asks the crew member's rank, under the path key
+        steps:
+          - name: rank
+            type: elicit
+            message: What is your rank?
+            fields:
+              rank:
                 type: string
   exposes:
   - type: mcp
@@ -29,19 +38,61 @@ capability:
       greet:
         description: Asks for a name, then a rank
         steps:
-          user-name:
+          - name: user-name
             type: elicit
             requestKey: user_name
             message: What is your name?
             fields:
               name:
                 type: string
-          rank:
+          - name: rank
             type: elicit
             message: What is your rank?
             fields:
               rank:
                 type: string
+      greet-either:
+        description: Asks for a name in one of two branches, under one key
+        inputParameters:
+          formal:
+            type: boolean
+            description: Whether to be formal
+        steps:
+          - name: route
+            type: choice
+            if: "formal"
+            then:
+              type: call
+              what: crew.ask-name
+            else:
+              type: call
+              what: crew.ask-name
+      greet-in-parallel:
+        description: Asks in two tracks, each under its path key
+        steps:
+          - name: both
+            type: parallel
+            tracks:
+              - name: first
+                type: call
+                what: crew.ask-rank
+              - name: second
+                type: call
+                what: crew.ask-rank
+      greet-each:
+        description: Asks once per crew member, each under its path key
+        inputParameters:
+          names:
+            type: array
+            description: The crew members
+        steps:
+          - name: each
+            type: forEach
+            items: names
+            as: member
+            do:
+              type: call
+              what: crew.ask-rank
       greet-through-a-flow:
         description: Asks for a name through the flow
         ref: crew.ask-name

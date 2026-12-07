@@ -2097,9 +2097,14 @@ public class IkanosPolychroRulesetTest {
 
     @Test
     public void elicitRequestKeyRuleShouldFireOnAKeyAnEntryCanAskUnderTwice() {
-        // #1306: a tool with two steps under one key, and an operation calling the flow twice.
+        // #1306: a tool with two steps under one key, and an operation calling the flow twice;
+        // a key reached twice in one branch of a choice, and a key reached
+        // inside a forEach or a parallel track.
         LintResult result = lintFixture("rules/polychro-elicit-request-key-violations.yaml");
         assertEquals(List.of(
+                "$.capability.exposes[0].tools.greet-each",
+                "$.capability.exposes[0].tools.greet-in-a-branch",
+                "$.capability.exposes[0].tools.greet-in-parallel",
                 "$.capability.exposes[0].tools.greet-twice",
                 "$.capability.exposes[1].resources.names.operations.ask-names"),
             result.output().lines()
