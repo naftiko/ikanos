@@ -1417,29 +1417,37 @@ class McpOAuth2IntegrationTest {
     @Test
     void serverDiscoverShouldListClientCredentialsExtensionWhenAdapterAcceptsMachineClients()
             throws Exception {
-        McpServerAdapter adapter = startOAuth2Server(true);
-        try {
-            JsonNode extensions = discoverOverHttp(adapter).path("result")
-                    .path("capabilities").path("extensions");
+        for (boolean restlet : new boolean[] {false, true}) {
+            onRestlet = restlet;
+            McpServerAdapter adapter = startOAuth2Server(true);
+            try {
+                JsonNode extensions = discoverOverHttp(adapter).path("result")
+                        .path("capabilities").path("extensions");
 
-            JsonNode extension = extensions.path(McpClientCredentialsExtension.EXTENSION_ID);
-            assertTrue(extension.isObject() && extension.isEmpty(), extensions.toString());
-        } finally {
-            adapter.stop();
+                JsonNode extension = extensions.path(McpClientCredentialsExtension.EXTENSION_ID);
+                assertTrue(extension.isObject() && extension.isEmpty(),
+                        "restlet=" + restlet + ": " + extensions);
+            } finally {
+                adapter.stop();
+            }
         }
     }
 
     @Test
     void serverDiscoverShouldNotListClientCredentialsExtensionWithoutMachineClients()
             throws Exception {
-        McpServerAdapter adapter = startOAuth2Server();
-        try {
-            JsonNode result = discoverOverHttp(adapter).path("result");
+        for (boolean restlet : new boolean[] {false, true}) {
+            onRestlet = restlet;
+            McpServerAdapter adapter = startOAuth2Server();
+            try {
+                JsonNode result = discoverOverHttp(adapter).path("result");
 
-            assertFalse(result.path("capabilities").path("extensions")
-                    .has(McpClientCredentialsExtension.EXTENSION_ID), result.toString());
-        } finally {
-            adapter.stop();
+                assertFalse(result.path("capabilities").path("extensions")
+                        .has(McpClientCredentialsExtension.EXTENSION_ID),
+                        "restlet=" + restlet + ": " + result);
+            } finally {
+                adapter.stop();
+            }
         }
     }
 

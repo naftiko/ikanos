@@ -38,6 +38,7 @@ import io.ikanos.engine.exposes.mcp.model.RequestClientCapabilities;
 import io.ikanos.engine.exposes.mcp.processor.CacheHints;
 import io.ikanos.engine.exposes.mcp.search.ToolSearchCatalog;
 import io.ikanos.engine.exposes.mcp.search.ToolSearchMode;
+import io.ikanos.engine.util.McpClientCredentialsExtension;
 import io.ikanos.spec.InfoSpec;
 import io.ikanos.spec.exposes.AuthorizationSpec;
 import io.ikanos.spec.exposes.mcp.McpServerSpec;
@@ -247,6 +248,10 @@ final class RestletMcpServer {
         // MCP Apps (SEP-1865): advertised when a tool links a ui:// view, as on the default server
         if (McpAppsMetadata.anyToolDeclaresUi(adapter.getMcpServerSpec().getTools().values())) {
             server.getExtensions().put(McpAppsMetadata.EXTENSION_ID, Map.of());
+        }
+        // OAuth Client Credentials (#1294): listed when the adapter accepts machine clients
+        if (McpClientCredentialsExtension.advertisedBy(adapter.getMcpServerSpec())) {
+            server.getExtensions().put(McpClientCredentialsExtension.EXTENSION_ID, Map.of());
         }
         return server;
     }
