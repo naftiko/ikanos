@@ -72,7 +72,7 @@ class ElicitRequestKeySchemaValidationTest {
                       greet:
                         description: Ask for a name
                         steps:
-                          user-name:
+                          - name: user-name
                             type: elicit
                             requestKey: %s
                             fields:
