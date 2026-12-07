@@ -32,6 +32,8 @@ import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.CompletionException;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
@@ -39,6 +41,8 @@ import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.ScheduledFuture;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicLong;
+import java.util.function.LongSupplier;
 import java.util.logging.Level;
 import java.util.logging.Logger;
 import org.restlet.Request;
@@ -46,6 +50,7 @@ import org.restlet.ext.mcp.McpInterceptor;
 import org.restlet.ext.mcp.McpRequestContext;
 import org.restlet.ext.mcp.McpSubscription;
 import reactor.core.publisher.Mono;
+import reactor.core.publisher.SignalType;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
 import tools.jackson.databind.node.ObjectNode;
@@ -93,7 +98,14 @@ import tools.jackson.databind.node.ObjectNode;
  * several replicas share ({@code distributed}), a stream also reads its tasks again every
  * {@link #RESCAN_INTERVAL}, as a polling client would, so a change made on another replica
  * reaches it one interval later at worst; on another store every
- * {@link #LOCAL_RESCAN_INTERVAL}, so a task that expires or is deleted still ends the stream.</p>
+ * {@link #LOCAL_RESCAN_INTERVAL}, so a task that expires or is deleted still ends the stream.
+ * The streams share their reads ({@link SharedReads}): a task is read once for all the streams
+ * that watch it, however many there are, so the store sees about one read per task and interval,
+ * not one per stream.</p>
+ *
+ * <p>On stdio, where a stream has no connection to close, the server also tells the client that
+ * it ended a stream, with {@code notifications/cancelled} naming the listen request, as MCP
+ * 2026-07-28 requires ({@link StdioListenEnds}): Restlet's stdio connector does not.</p>
  */
 final class McpTaskNotifications {
 
@@ -171,6 +183,11 @@ final class McpTaskNotifications {
     private final boolean http;
     private final String anonymousOwner;
     private final Set<TaskStream> streams = ConcurrentHashMap.newKeySet();
+    /** The time, in nanoseconds, that dates the reads the streams share. */
+    private final LongSupplier clock;
+    private final SharedReads reads = new SharedReads();
+    /** Tells a stdio client that a stream ended, or {@code null} over HTTP. */
+    private final StdioListenEnds stdioEnds;
     /**
      * Removes the change listener, which is registered only while a stream is open, so a task
      * change costs no lookup of its task ID when nobody listens. Guarded by {@link #streams}.
@@ -188,6 +205,14 @@ final class McpTaskNotifications {
      */
     McpTaskNotifications(McpTaskService tasks, McpChangeBroadcaster changes,
             ProtocolDispatcher dispatcher, boolean http, String namespace) {
+        this(tasks, changes, dispatcher, http, namespace, System::nanoTime);
+    }
+
+    /** As above, with the clock that dates the shared reads, for the tests. */
+    McpTaskNotifications(McpTaskService tasks, McpChangeBroadcaster changes,
+            ProtocolDispatcher dispatcher, boolean http, String namespace, LongSupplier clock) {
+        this.clock = clock;
+        this.stdioEnds = http ? null : new StdioListenEnds();
         this.tasks = tasks;
         this.changes = changes;
         this.dispatcher = dispatcher;
@@ -254,6 +279,9 @@ final class McpTaskNotifications {
                                     "Invalid Request: " + e.getMessage(), null)));
                 }
                 context.attributes().put(STREAM, stream);
+                if (stdioEnds != null) {
+                    stdioEnds.expect(request.id());
+                }
                 if (stream.agreed.isEmpty()) {
                     // Nothing to send: acknowledged, then ended at once, gracefully
                     context.setStreamExpiry(Instant.EPOCH);
@@ -261,7 +289,15 @@ final class McpTaskNotifications {
                     tokenExpiry(transport).ifPresent(context::setStreamExpiry);
                     context.setStreamCheck(stream::mayDeliver);
                 }
-                return chain.proceed(message, context).doFinally(signal -> stream.close());
+                return chain.proceed(message, context).doFinally(signal -> {
+                    stream.close();
+                    if (stdioEnds != null) {
+                        // Answered by the server: told to the client. Cancelled by the client, or
+                        // failed: there is nothing to tell.
+                        stdioEnds.finished(request.id(), signal == SignalType.ON_COMPLETE
+                                ? stream.endReason() : null);
+                    }
+                });
             });
         };
     }
@@ -298,9 +334,12 @@ final class McpTaskNotifications {
     private void closed(TaskStream stream) {
         synchronized (streams) {
             streams.remove(stream);
-            if (streams.isEmpty() && unlisten != null) {
-                unlisten.run();
-                unlisten = null;
+            if (streams.isEmpty()) {
+                reads.clear();
+                if (unlisten != null) {
+                    unlisten.run();
+                    unlisten = null;
+                }
             }
         }
     }
@@ -371,9 +410,11 @@ final class McpTaskNotifications {
 
     /** Publishes the change of a task to the streams that agreed to it and have started. */
     private void changed(String taskId) {
+        // Every stream reads a state from this moment on, which they share
+        long changedAt = clock.getAsLong();
         for (TaskStream stream : streams) {
             if (stream.joined && stream.agreed.contains(taskId)) {
-                work.execute(() -> safely(() -> stream.refresh(taskId)));
+                work.execute(() -> safely(() -> stream.refresh(taskId, changedAt)));
             }
         }
     }
@@ -388,7 +429,7 @@ final class McpTaskNotifications {
         if (streams.isEmpty()) {
             return;
         }
-        streams.forEach(TaskStream::end);
+        streams.forEach(stream -> stream.end("The server is stopping"));
         long deadline = System.nanoTime() + timeout.toNanos();
         try {
             while (!streams.isEmpty() && System.nanoTime() < deadline) {
@@ -399,6 +440,21 @@ final class McpTaskNotifications {
         } catch (InterruptedException e) {
             Thread.currentThread().interrupt();
         }
+    }
+
+    /** The number of reads the streams made of the store, for the tests. */
+    long storeReads() {
+        return reads.performed();
+    }
+
+    /** The output stdio is served on, which tells the client of the streams that ended. */
+    java.io.OutputStream stdioOutput(java.io.OutputStream output) {
+        return stdioEnds.wrap(output);
+    }
+
+    /** Hands the stdio connector's stream to the one that writes {@code notifications/cancelled}. */
+    void stdioTransport(org.restlet.util.StreamTransport transport) {
+        stdioEnds.bind(transport);
     }
 
     /** The number of open streams, for the tests. */
@@ -422,6 +478,98 @@ final class McpTaskNotifications {
         return JsonRpc.JSONRPCResponse.error(request.id(), new JsonRpc.JSONRPCResponse.JSONRPCError(
                 MISSING_REQUIRED_CLIENT_CAPABILITY, "Missing required client capability",
                 Map.of("requiredCapabilities", required)));
+    }
+
+    /**
+     * The reads of the streams' tasks, shared: a stream asks for a task's state read "not before"
+     * a moment, and gets the read that started after it if there is one, in flight or done, in
+     * place of reading the task again. Several streams on the same tasks, which one caller may
+     * open 32 of and callers the adapter cannot tell apart 256, so cost the store one read per
+     * task for each interval or change, not one per stream. A read is of one owner's task, as
+     * {@code tasks/get} reads it: it is shared by the streams of that owner only. A read that
+     * fails is not kept, and fails the streams waiting for it.
+     */
+    final class SharedReads {
+
+        /** Past this many kept reads, those this old are dropped. */
+        private static final int SWEEP_ABOVE = 1024;
+        private static final long STALE_NANOS = TimeUnit.SECONDS.toNanos(10);
+
+        private record Key(String owner, String taskId) {
+        }
+
+        private final Map<Key, Read> reads = new ConcurrentHashMap<>();
+        private final AtomicLong performed = new AtomicLong();
+
+        /**
+         * The state of a task, as {@code tasks/get} gives it to its owner: from a read that
+         * started at {@code notBefore} or later, nanoseconds of the clock, else from a new one.
+         */
+        Optional<ObjectNode> read(String owner, String taskId, long notBefore) {
+            Key key = new Key(owner, taskId);
+            while (true) {
+                Read current = reads.get(key);
+                if (current != null && current.startedAt - notBefore >= 0) {
+                    return current.result();
+                }
+                Read mine = new Read(clock.getAsLong());
+                boolean installed = current == null ? reads.putIfAbsent(key, mine) == null
+                        : reads.replace(key, current, mine);
+                if (installed) {
+                    if (reads.size() > SWEEP_ABOVE) {
+                        long now = clock.getAsLong();
+                        reads.values().removeIf(read -> now - read.startedAt > STALE_NANOS);
+                    }
+                    return mine.perform(key);
+                }
+            }
+        }
+
+        long performed() {
+            return performed.get();
+        }
+
+        void clear() {
+            reads.clear();
+        }
+
+        /** One read of the store, by the stream that started it, awaited by the others. */
+        private final class Read {
+            final long startedAt;
+            private final CompletableFuture<Optional<ObjectNode>> outcome =
+                    new CompletableFuture<>();
+
+            Read(long startedAt) {
+                this.startedAt = startedAt;
+            }
+
+            Optional<ObjectNode> perform(Key key) {
+                performed.incrementAndGet();
+                try {
+                    Optional<ObjectNode> state = tasks.notification(key.taskId(), key.owner());
+                    outcome.complete(state);
+                    return state;
+                } catch (RuntimeException | Error e) {
+                    reads.remove(key, this);
+                    outcome.completeExceptionally(e);
+                    throw e;
+                }
+            }
+
+            Optional<ObjectNode> result() {
+                try {
+                    return outcome.join();
+                } catch (CompletionException e) {
+                    if (e.getCause() instanceof RuntimeException failure) {
+                        throw failure;
+                    }
+                    if (e.getCause() instanceof Error failure) {
+                        throw failure;
+                    }
+                    throw e;
+                }
+            }
+        }
     }
 
     /**
@@ -567,6 +715,8 @@ final class McpTaskNotifications {
         /** The tasks whose final state was sent, or that can no longer be read. */
         private final Set<String> ended = ConcurrentHashMap.newKeySet();
         private final AtomicBoolean ticking = new AtomicBoolean();
+        /** Why the server ended the stream, once it did; told to a stdio client. */
+        private volatile String endReason;
         /** Guarded by this stream's monitor. */
         private ScheduledFuture<?> ticker;
 
@@ -577,6 +727,15 @@ final class McpTaskNotifications {
             agreed.forEach(taskId -> entries.add(new AgreedTask(this, taskId)));
             this.elements = List.copyOf(entries);
             this.rescan = tasks.isShared() ? RESCAN_INTERVAL : LOCAL_RESCAN_INTERVAL;
+            if (agreed.isEmpty()) {
+                this.endReason = "The subscription names no task of this caller";
+            }
+        }
+
+        /** Why the server ended the stream, for a stdio client; never {@code null}. */
+        String endReason() {
+            String reason = endReason;
+            return reason != null ? reason : "Every task of the subscription has ended";
         }
 
         /**
@@ -659,8 +818,10 @@ final class McpTaskNotifications {
             synchronized (lock) {
                 if (!joined) {
                     int round = ++rounds;
+                    // A read of the last TICK is as good as a new one
+                    long notBefore = clock.getAsLong() - TICK.toNanos();
                     for (String taskId : agreed) {
-                        publish(taskId, true, round);
+                        publish(taskId, true, round, notBefore);
                     }
                 }
             }
@@ -676,17 +837,23 @@ final class McpTaskNotifications {
                 changes.broadcast(new EndOfStream(this));
                 return;
             }
+            // Another stream's read of this interval is shared: half an interval is how far apart
+            // two streams' reads of one task may be
+            long notBefore = clock.getAsLong() - rescan.toNanos() / 2;
             synchronized (lock) {
                 for (String taskId : agreed) {
-                    publish(taskId, false, 0);
+                    publish(taskId, false, 0, notBefore);
                 }
             }
         }
 
-        /** Publishes a task's state if its status or questions changed since last published. */
-        void refresh(String taskId) {
+        /**
+         * Publishes a task's state if its status or questions changed since last published, as
+         * read since {@code changedAt}, the moment the change was reported.
+         */
+        void refresh(String taskId, long changedAt) {
             synchronized (lock) {
-                publish(taskId, false, 0);
+                publish(taskId, false, 0, changedAt);
             }
         }
 
@@ -695,11 +862,11 @@ final class McpTaskNotifications {
          * since last published. A task that can no longer be read, expired or deleted, has ended.
          * Called with {@link #lock} held, so states are published in the order they are read.
          */
-        private void publish(String taskId, boolean force, int round) {
+        private void publish(String taskId, boolean force, int round, long notBefore) {
             if (!open || ending || ended.contains(taskId)) {
                 return;
             }
-            Optional<ObjectNode> task = tasks.notification(taskId, owner);
+            Optional<ObjectNode> task = reads.read(owner, taskId, notBefore);
             if (task.isEmpty()) {
                 ended.add(taskId);
                 endIfDone();
@@ -727,7 +894,9 @@ final class McpTaskNotifications {
                 joined = true;
                 int round = change.round;
                 int index = Math.max(0, agreed.indexOf(change.taskId()));
-                work.execute(() -> afterStart(round, index));
+                // A state read before the stream took changes may miss one made since
+                long joinedAt = clock.getAsLong();
+                work.execute(() -> afterStart(round, index, joinedAt));
             }
             if (change.terminal) {
                 ended.add(change.taskId());
@@ -740,9 +909,10 @@ final class McpTaskNotifications {
          * reached the client. The states published in that round before it never reached the
          * stream, which took changes only from it on, so they are published again; the tasks
          * that changed since their round's state are too, as no change was published for them
-         * before. Then the stream reads its tasks again only every {@link #rescan}.
+         * before. Both are read since {@code joinedAt}, the moment the stream took changes. Then
+         * the stream reads its tasks again only every {@link #rescan}.
          */
-        private void afterStart(int round, int index) {
+        private void afterStart(int round, int index, long joinedAt) {
             try {
                 synchronized (lock) {
                     // Forgotten first, so a read that fails leaves them to the next rescan
@@ -750,7 +920,7 @@ final class McpTaskNotifications {
                         published.remove(agreed.get(i));
                     }
                     for (String taskId : agreed) {
-                        publish(taskId, false, 0);
+                        publish(taskId, false, 0, joinedAt);
                     }
                 }
             } catch (RuntimeException e) {
@@ -768,7 +938,15 @@ final class McpTaskNotifications {
 
         /** Ends the stream: its check refuses the end marker published for it, or any change. */
         void end() {
+            end(null);
+        }
+
+        /** As {@link #end()}, saying why to a stdio client. */
+        void end(String reason) {
             if (!ending) {
+                if (reason != null && endReason == null) {
+                    endReason = reason;
+                }
                 ending = true;
                 changes.broadcast(new EndOfStream(this));
             }

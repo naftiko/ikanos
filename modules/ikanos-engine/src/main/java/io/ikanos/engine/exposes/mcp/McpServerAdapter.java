@@ -981,7 +981,7 @@ public class McpServerAdapter extends ServerAdapter {
             server.start();
             stdioServer.set(RestletMcpServer.serveStdio(server,
                     streams != null ? streams.input() : System.in,
-                    streams != null ? streams.output() : System.out,
+                    streams != null ? streams.output() : System.out, taskNotifications.get(),
                     () -> stdioEnded.complete(null)));
             System.err.println("MCP Server started on stdio" + " (namespace: "
                     + getMcpServerSpec().getNamespace() + ")");
