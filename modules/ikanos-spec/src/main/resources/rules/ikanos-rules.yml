@@ -635,7 +635,9 @@ rules:
       one MCP tool or resource, or one REST operation, can make under the same
       key would answer each other. Give each `elicit` step a `requestKey` of its
       own, and don't reach a flow whose step declares one twice from one entry.
-      The engine refuses both at load.
+      A fixed `requestKey` inside a `forEach` or a `parallel` track would be
+      asked under by every iteration or track in one round: leave it out
+      there. The engine refuses all three at load.
     severity: error
     recommended: true
     given: "$"

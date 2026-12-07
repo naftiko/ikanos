@@ -30,8 +30,13 @@ import io.ikanos.spec.exposes.mcp.McpServerToolSpec;
 import io.ikanos.spec.exposes.rest.RestServerOperationSpec;
 import io.ikanos.spec.exposes.rest.RestServerResourceSpec;
 import io.ikanos.spec.exposes.rest.RestServerSpec;
+import io.ikanos.spec.util.NestedSteps;
 import io.ikanos.spec.util.OperationStepCallSpec;
+import io.ikanos.spec.util.OperationStepChoiceSpec;
 import io.ikanos.spec.util.OperationStepElicitSpec;
+import io.ikanos.spec.util.OperationStepForEachSpec;
+import io.ikanos.spec.util.OperationStepParallelSpec;
+import io.ikanos.spec.util.OperationStepSequenceSpec;
 import io.ikanos.spec.util.OperationStepSpec;
 
 /**
@@ -44,7 +49,12 @@ import io.ikanos.spec.util.OperationStepSpec;
  * for each MCP tool and resource and each REST operation, every {@code requestKey} it reaches
  * more than once: two steps declaring it, directly or through the flows it calls at any depth,
  * or one step in a flow the entry reaches twice. Steps without a {@code requestKey} keep the path
- * key, which is unique by construction. It also checks each {@code requestKey} against the
+ * key, which is unique by construction. It walks into the container steps: a {@code sequence}'s
+ * steps, a {@code choice}'s {@code then} and {@code else} as alternatives (one runs), a
+ * {@code forEach}'s {@code do} and a {@code parallel}'s tracks. A fixed {@code requestKey}
+ * reached inside a {@code forEach} or a {@code parallel} track, directly or through a flow called
+ * there, is refused: every iteration, or every track, would ask under it in one round. It also
+ * checks each {@code requestKey} against the
  * schema's format, since the load reads the YAML without the schema.</p>
  *
  * <p>It runs after {@code FlowCallValidator}, so the calls between flows have no cycle. A call to
@@ -100,13 +110,17 @@ public final class RequestKeyValidator {
         if (steps == null) {
             return;
         }
-        steps.forEach((key, step) -> {
+        for (Map.Entry<String, OperationStepSpec> entry : List.copyOf(steps.entrySet())) {
+            OperationStepSpec step = entry.getValue();
             if (step instanceof OperationStepElicitSpec elicit
                     && elicit.getRequestKey() != null) {
                 checkFormat(elicit.getRequestKey(), label + ", step '"
-                        + (step.getName() != null ? step.getName() : key) + "'");
+                        + (step.getName() != null ? step.getName() : entry.getKey()) + "'");
             }
-        });
+            if (step instanceof NestedSteps nested) {
+                checkFormats(nested.nestedSteps(), label);
+            }
+        }
     }
 
     /**
@@ -143,19 +157,28 @@ public final class RequestKeyValidator {
     }
 
     /**
-     * Refuses a {@code requestKey} the entry reaches twice. Like {@link Elicitation#mayAsk}, an
-     * entry that references a flow runs that flow only.
+     * Refuses a {@code requestKey} the entry reaches twice, or reaches inside a {@code forEach}
+     * or a {@code parallel} track. Like {@link Elicitation#mayAsk}, an entry that references a
+     * flow runs that flow only.
      */
     static void check(String label, String ref, ServerCallSpec call,
             Map<String, OperationStepSpec> steps, Map<String, AggregateFlowSpec> flows) {
-        Map<String, List<String>> declared = new LinkedHashMap<>();
+        Walk walk = new Walk(flows);
         if (ref != null) {
-            collectFlow(ref, "", flows, declared, 0);
+            collectFlow(ref, "", walk, null, 0);
         } else {
-            collectCall(call, "", flows, declared, 0);
-            collectSteps(steps, "", flows, declared, 0);
+            collectCall(call, "", walk, null, 0);
+            collectSteps(steps, "steps/", walk, null, 0);
         }
-        declared.forEach((key, paths) -> {
+        walk.repeated.forEach((key, paths) -> {
+            throw new IllegalArgumentException(label + " reaches the requestKey '" + key
+                    + "' inside a forEach or a parallel track (" + String.join(", ", paths)
+                    + "): every iteration, or every track, would ask under that key in one "
+                    + "round, and one answer would fill them all. Remove the requestKey there: "
+                    + "the step then keeps its path key, which is unique for each iteration "
+                    + "and track.");
+        });
+        walk.declared.forEach((key, paths) -> {
             if (paths.size() > 1) {
                 throw new IllegalArgumentException(label + " can ask for input twice under the "
                         + "requestKey '" + key + "' (" + String.join(", ", paths) + "): the "
@@ -165,46 +188,107 @@ public final class RequestKeyValidator {
         });
     }
 
-    private static void collectFlow(String name, String prefix,
-            Map<String, AggregateFlowSpec> flows, Map<String, List<String>> declared,
+    /** What one walk of an entry found. */
+    private static final class Walk {
+        final Map<String, AggregateFlowSpec> flows;
+        /** requestKey to the paths of the steps declaring it, in order of reach. */
+        Map<String, List<String>> declared = new LinkedHashMap<>();
+        /** requestKey to the paths of the steps declaring it inside a forEach or a track. */
+        final Map<String, List<String>> repeated = new LinkedHashMap<>();
+
+        Walk(Map<String, AggregateFlowSpec> flows) {
+            this.flows = flows;
+        }
+    }
+
+    /**
+     * @param repeat the {@code forEach} or {@code parallel} step the walk is inside, or null
+     */
+    private static void collectFlow(String name, String prefix, Walk walk, String repeat,
             int depth) {
-        AggregateFlowSpec flow = flows.get(name);
+        AggregateFlowSpec flow = walk.flows.get(name);
         // The depth guard only protects against a cycle FlowCallValidator would have refused.
-        if (flow == null || depth > flows.size()) {
+        if (flow == null || depth > walk.flows.size()) {
             return;
         }
-        collectCall(flow.getCall(), prefix, flows, declared, depth + 1);
-        collectSteps(flow.getSteps(), prefix, flows, declared, depth + 1);
+        collectCall(flow.getCall(), prefix, walk, repeat, depth + 1);
+        collectSteps(flow.getSteps(), prefix + "steps/", walk, repeat, depth + 1);
     }
 
-    private static void collectCall(ServerCallSpec call, String prefix,
-            Map<String, AggregateFlowSpec> flows, Map<String, List<String>> declared,
-            int depth) {
+    private static void collectCall(ServerCallSpec call, String prefix, Walk walk,
+            String repeat, int depth) {
         if (call != null && call.getOperation() != null) {
-            collectFlow(call.getOperation(), prefix + "call/", flows, declared, depth);
+            collectFlow(call.getOperation(), prefix + "call/", walk, repeat, depth);
         }
     }
 
-    private static void collectSteps(Map<String, OperationStepSpec> steps, String prefix,
-            Map<String, AggregateFlowSpec> flows, Map<String, List<String>> declared,
-            int depth) {
+    /**
+     * Walks the steps in order, into {@code sequence}, {@code choice}, {@code forEach} and
+     * {@code parallel} steps. {@code base} is the path of the steps' parent, ending in "/".
+     */
+    private static void collectSteps(Map<String, OperationStepSpec> steps, String base,
+            Walk walk, String repeat, int depth) {
         if (steps == null) {
             return;
         }
-        for (Map.Entry<String, OperationStepSpec> entry : steps.entrySet()) {
-            OperationStepSpec step = entry.getValue();
-            String name = step != null && step.getName() != null ? step.getName()
-                    : entry.getKey();
-            String path = prefix + "steps/" + name;
-            if (step instanceof OperationStepElicitSpec elicit
-                    && elicit.getRequestKey() != null) {
-                checkFormat(elicit.getRequestKey(), "Step '" + name + "'");
-                declared.computeIfAbsent(elicit.getRequestKey(), k -> new ArrayList<>())
-                        .add(path);
-            } else if (step instanceof OperationStepCallSpec callStep
-                    && callStep.getCall() != null) {
-                collectFlow(callStep.getCall(), path + "/", flows, declared, depth);
-            }
+        for (Map.Entry<String, OperationStepSpec> entry : List.copyOf(steps.entrySet())) {
+            collectStep(entry.getKey(), entry.getValue(), base, walk, repeat, depth);
         }
+    }
+
+    private static void collectStep(String key, OperationStepSpec step, String base, Walk walk,
+            String repeat, int depth) {
+        String name = step != null && step.getName() != null ? step.getName() : key;
+        String path = base + name;
+        if (step instanceof OperationStepElicitSpec elicit && elicit.getRequestKey() != null) {
+            checkFormat(elicit.getRequestKey(), "Step '" + name + "'");
+            declare(walk.declared, elicit.getRequestKey(), path);
+            if (repeat != null) {
+                declare(walk.repeated, elicit.getRequestKey(), path);
+            }
+        } else if (step instanceof OperationStepCallSpec callStep
+                && callStep.getCall() != null) {
+            collectFlow(callStep.getCall(), path + "/", walk, repeat, depth);
+        } else if (step instanceof OperationStepSequenceSpec sequence) {
+            collectSteps(sequence.getSteps(), path + "/", walk, repeat, depth);
+        } else if (step instanceof OperationStepChoiceSpec choice) {
+            collectChoice(choice, path, walk, repeat, depth);
+        } else if (step instanceof OperationStepForEachSpec forEach) {
+            if (forEach.getDo() != null) {
+                collectStep("do", forEach.getDo(), path + "/", walk,
+                        repeat != null ? repeat : "forEach '" + name + "'", depth);
+            }
+        } else if (step instanceof OperationStepParallelSpec parallel) {
+            collectSteps(parallel.getTracks(), path + "/", walk,
+                    repeat != null ? repeat : "parallel '" + name + "'", depth);
+        }
+    }
+
+    /**
+     * The {@code then} and {@code else} steps are alternatives: one runs, so a key both declare
+     * counts once, and a key reached twice in one of them still counts twice.
+     */
+    private static void collectChoice(OperationStepChoiceSpec choice, String path, Walk walk,
+            String repeat, int depth) {
+        Map<String, List<String>> before = walk.declared;
+        Map<String, List<String>> thenKeys = new LinkedHashMap<>();
+        Map<String, List<String>> elseKeys = new LinkedHashMap<>();
+        walk.declared = thenKeys;
+        if (choice.getThen() != null) {
+            collectStep("then", choice.getThen(), path + "/", walk, repeat, depth);
+        }
+        walk.declared = elseKeys;
+        if (choice.getElse() != null) {
+            collectStep("else", choice.getElse(), path + "/", walk, repeat, depth);
+        }
+        walk.declared = before;
+        Map<String, List<String>> merged = new LinkedHashMap<>(thenKeys);
+        elseKeys.forEach((key, paths) -> merged.merge(key, paths,
+                (a, b) -> b.size() > a.size() ? b : a));
+        merged.forEach((key, paths) -> paths.forEach(p -> declare(before, key, p)));
+    }
+
+    private static void declare(Map<String, List<String>> into, String key, String path) {
+        into.computeIfAbsent(key, k -> new ArrayList<>()).add(path);
     }
 }
