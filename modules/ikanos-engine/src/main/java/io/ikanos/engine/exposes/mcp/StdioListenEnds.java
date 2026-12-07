@@ -133,8 +133,7 @@ final class StdioListenEnds {
      * answer this is and that the server ended. Runs while the connector writes, so the
      * notification goes right after the answer.
      */
-    private void answered(byte[] bytes, int offset, int length, OutputStream out)
-            throws IOException {
+    private void answered(byte[] bytes, int offset, int length, OutputStream out) {
         for (String line : new String(bytes, offset, length, StandardCharsets.UTF_8).split("\n")) {
             JsonNode message;
             try {
@@ -158,7 +157,12 @@ final class StdioListenEnds {
             }
             if (tell) {
                 listens.remove(message.get("id").toString(), listen);
-                out.write(cancelled(listen));
+                try {
+                    out.write(cancelled(listen));
+                } catch (IOException e) {
+                    // The answer was written: the connector's write did not fail
+                    LOGGER.log(Level.FINE, "Could not tell a stdio client a stream ended", e);
+                }
             }
         }
     }
