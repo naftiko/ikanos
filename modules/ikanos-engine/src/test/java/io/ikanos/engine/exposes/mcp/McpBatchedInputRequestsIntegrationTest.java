@@ -66,13 +66,13 @@ class McpBatchedInputRequestsIntegrationTest {
                       book-voyage:
                         description: Book a voyage.
                         steps:
-                          ship:
+                          - name: ship
                             type: elicit
                             message: Which ship sails?
                             fields:
                               name:
                                 type: string
-                          crew:
+                          - name: crew
                             type: elicit
                             requestKey: crew_size
                             message: How many crew members sail?
@@ -82,7 +82,7 @@ class McpBatchedInputRequestsIntegrationTest {
                               rank:
                                 type: string
                                 enum: [officer, rating]
-                          confirm:
+                          - name: confirm
                             type: elicit
                             message: "Book {{ship.name}} with {{crew.count}} crew?"
                             fields:
