@@ -31,7 +31,6 @@ import io.modelcontextprotocol.json.McpJsonDefaults;
 import io.modelcontextprotocol.modern.JsonRpc;
 import io.modelcontextprotocol.modern.McpSchema;
 import io.modelcontextprotocol.modern.server.feature.ServerChange;
-import java.time.Clock;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.Date;
@@ -130,7 +129,7 @@ class McpTaskNotificationsTest {
                 .filter(McpServerAdapter.class::isInstance).findFirst().orElseThrow();
         dispatcher = new ProtocolDispatcher(adapter);
         notifications = new McpTaskNotifications(adapter.getTaskService(), published::add,
-                dispatcher, true, NAMESPACE, Clock.systemUTC());
+                dispatcher, true, NAMESPACE);
     }
 
     @AfterEach
@@ -329,6 +328,60 @@ class McpTaskNotificationsTest {
         assertTrue(stream.mayDeliver(), "The first task's final state is still to be sent");
         firstState.params();
         assertFalse(stream.mayDeliver(), "Both final states were sent: the stream ends");
+    }
+
+    @Test
+    void interceptorShouldRefuseTaskIdsWhenThereAreMoreThanTheLimit() throws Exception {
+        Request alice = request("alice", "records.read", null);
+        String[] tooMany = new String[McpTaskNotifications.MAX_TASKS + 1];
+        for (int index = 0; index < tooMany.length; index++) {
+            tooMany[index] = "task-" + index;
+        }
+
+        assertEquals(-32602, listen(alice, tooMany).response().error().code());
+        assertEquals(0, notifications.openStreams(), "No stream opened");
+        // The same ID named twice counts once
+        String[] repeated = new String[McpTaskNotifications.MAX_TASKS + 1];
+        java.util.Arrays.fill(repeated, "task-0");
+        assertNull(listen(alice, repeated).response().error());
+    }
+
+    @Test
+    void openShouldListenToTaskChangesOnlyWhileAStreamIsOpen() {
+        Request alice = request("alice", "records.read", null);
+        int before = adapter.getTaskService().listenerCount();
+
+        McpTaskNotifications.TaskStream first = notifications.open(ownerOf(alice), List.of(),
+                alice);
+        McpTaskNotifications.TaskStream second = notifications.open(ownerOf(alice), List.of(),
+                alice);
+        assertEquals(before + 1, adapter.getTaskService().listenerCount(),
+                "One listener for every stream");
+        first.close();
+        assertEquals(before + 1, adapter.getTaskService().listenerCount());
+        second.close();
+        assertEquals(before, adapter.getTaskService().listenerCount(),
+                "No stream is open: nothing listens");
+    }
+
+    @Test
+    void streamShouldEndWhenItsTaskCanNoLongerBeRead() throws Exception {
+        Request alice = request("alice", "records.read", null);
+        String taskId = task("read-record", ownerOf(alice));
+        awaitEnd(taskId, ownerOf(alice));
+        McpTaskService tasks = org.mockito.Mockito.spy(adapter.getTaskService());
+        // Expired or deleted after the stream agreed to it
+        org.mockito.Mockito.doReturn(java.util.Optional.empty()).when(tasks)
+                .notification(taskId, ownerOf(alice));
+        McpTaskNotifications gone = new McpTaskNotifications(tasks, published::add, dispatcher,
+                true, NAMESPACE);
+        McpTaskNotifications.TaskStream stream = gone.open(ownerOf(alice), List.of(taskId),
+                alice);
+        opened.add(stream);
+
+        await(published, each -> each instanceof McpTaskNotifications.EndOfStream end
+                && end.isHonouredBy(filterOf(stream)));
+        assertFalse(stream.mayDeliver(), "Its only task is gone: the stream ends");
     }
 
     private record Listened(McpRequestContext context, Object honoured,

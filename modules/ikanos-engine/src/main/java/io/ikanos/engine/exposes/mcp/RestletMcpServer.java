@@ -285,7 +285,7 @@ final class RestletMcpServer {
             McpTaskNotifications notifications = new McpTaskNotifications(
                     adapter.getTaskService(), server.getChanges(), dispatcher,
                     !adapter.getMcpServerSpec().isStdio(),
-                    adapter.getMcpServerSpec().getNamespace(), java.time.Clock.systemUTC());
+                    adapter.getMcpServerSpec().getNamespace());
             server.getSubscriptions().add(notifications.subscription());
             server.getInterceptors().add(notifications.interceptor());
             server.setMaxListenStreams(McpTaskNotifications.MAX_LISTEN_STREAMS);

@@ -136,7 +136,8 @@ public class McpServerAdapter extends ServerAdapter {
     private final McpFileUploads fileUploads;
 
     /** The task notifications of {@code subscriptions/listen}, or {@code null} without tasks. */
-    private volatile McpTaskNotifications taskNotifications;
+    private final AtomicReference<McpTaskNotifications> taskNotifications =
+            new AtomicReference<>();
 
     /** The warning logged when this adapter started, or {@code null}; for the tests. */
     private final AtomicReference<String> startupWarning = new AtomicReference<>();
@@ -695,12 +696,12 @@ public class McpServerAdapter extends ServerAdapter {
 
     /** Sets the task notifications Restlet's MCP adapter serves, as it is built. */
     void setTaskNotifications(McpTaskNotifications notifications) {
-        this.taskNotifications = notifications;
+        taskNotifications.set(notifications);
     }
 
     /** The task notifications, or {@code null} when the adapter serves no tasks; for the tests. */
     McpTaskNotifications getTaskNotifications() {
-        return taskNotifications;
+        return taskNotifications.get();
     }
 
     /** Whether tasks can be served: a durable mode and at least one task tool. */
@@ -1026,8 +1027,9 @@ public class McpServerAdapter extends ServerAdapter {
         }
         // Then, while the transport is still open: each subscriptions/listen stream answers its
         // request, the graceful end a client tells apart from a dropped stream.
-        if (taskNotifications != null) {
-            taskNotifications.endAll(SUBSCRIPTIONS_CLOSE_TIMEOUT);
+        McpTaskNotifications notifications = taskNotifications.get();
+        if (notifications != null) {
+            notifications.endAll(SUBSCRIPTIONS_CLOSE_TIMEOUT);
         }
         if (fileUploads != null) {
             fileUploads.stop();
