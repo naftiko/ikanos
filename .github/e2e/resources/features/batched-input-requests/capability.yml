@@ -12,20 +12,20 @@ capability:
       book-voyage:
         description: "Book a voyage once the ship, the crew and the confirmation are known"
         steps:
-          ship:
+          - name: ship
             type: elicit
             message: "Which ship sails?"
             fields:
               name:
                 type: string
-          crew:
+          - name: crew
             type: elicit
             requestKey: crew_size
             message: "How many crew members sail?"
             fields:
               count:
                 type: integer
-          confirm:
+          - name: confirm
             type: elicit
             message: "Book {{ship.name}} with {{crew.count}} crew?"
             fields:

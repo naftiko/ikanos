@@ -385,14 +385,14 @@ class McpElicitRequestKeyIntegrationTest {
                       greet-crew:
                         description: Ask two crew members at once.
                         steps:
-                          captain:
+                          - name: captain
                             type: elicit
                             requestKey: crew_name
                             message: Who is the captain?
                             fields:
                               name:
                                 type: string
-                          pilot:
+                          - name: pilot
                             type: elicit
                             requestKey: crew_name
                             message: Who is the pilot?

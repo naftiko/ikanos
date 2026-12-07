@@ -101,7 +101,7 @@ capability:
             interaction:
               mode: "task"
           steps:
-            first:
+            - name: "first"
               type: "elicit"
               message: "First input"
               fields:
@@ -109,7 +109,7 @@ capability:
                   type: "string"
                 confirm:
                   type: "boolean"
-            second:
+            - name: "second"
               type: "elicit"
               message: "Second input"
               fields:
@@ -305,7 +305,7 @@ capability:
           # (client_roots) in the same round, which wait on #1211: elicit steps that read none
           # of each other are asked in one round, but there are no sampling or roots steps yet.
           steps:
-            user-name:
+            - name: "user-name"
               type: "elicit"
               requestKey: "user_name"
               message: "What is your name?"
