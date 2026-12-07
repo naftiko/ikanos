@@ -539,7 +539,7 @@ jobs:
           path: badges-output
 
       - name: Deploy badges to badges branch
-        uses: naftiko/.github/.github/actions/deploy-badges@0350704a80b6163ae2b46862796952e69584374e # naftiko/.github#7
+        uses: naftiko/.github/.github/actions/deploy-badges@a6c08e5acc66ea19c3d920ec54735cdab0f30882 # naftiko/.github#8
 
   integration-tests:
     uses: ./.github/workflows/validate-tuto-examples.yml
