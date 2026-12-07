@@ -35,9 +35,9 @@ function scanExposes(exposes, basePath, results) {
       if (!prompt || typeof prompt !== "object") {
         continue;
       }
-      const steps = prompt.steps && typeof prompt.steps === "object" ? prompt.steps : {};
+      const stepNames = new Set(stepNamesOf(prompt.steps));
       for (const [argument] of entries(prompt.arguments)) {
-        if (Object.prototype.hasOwnProperty.call(steps, argument)) {
+        if (stepNames.has(argument)) {
           results.push({
             message: "MCP prompt '" + name + "' declares the argument '" + argument
               + "' and a step of the same name; rename one, so that the caller cannot fill"
@@ -48,6 +48,14 @@ function scanExposes(exposes, basePath, results) {
       }
     }
   });
+}
+
+/** The names of the steps: the `name` of each item of the list (a map form is keyed by name). */
+function stepNamesOf(steps) {
+  if (Array.isArray(steps)) {
+    return steps.filter((step) => step && typeof step.name === "string").map((step) => step.name);
+  }
+  return steps && typeof steps === "object" ? Object.keys(steps) : [];
 }
 
 function entries(collection) {
