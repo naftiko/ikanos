@@ -343,7 +343,7 @@ capability:
           title: "Prompt that asks for input"
           description: "Asks the caller for the context to use, then renders it."
           steps:
-            user-context:
+            - name: "user-context"
               type: "elicit"
               # The suite's reference server asks under the key user_context.
               requestKey: "user_context"
