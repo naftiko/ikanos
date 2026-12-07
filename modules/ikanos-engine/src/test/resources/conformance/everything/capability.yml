@@ -144,12 +144,12 @@ capability:
         test_tool_with_progress:
           description: "Reads the static text twice, reporting progress after each step."
           steps:
-            first-read:
+            - name: "first-read"
               type: "call"
-              call: "loopback.get-static-text"
-            second-read:
+              what: "loopback.get-static-text"
+            - name: "second-read"
               type: "call"
-              call: "loopback.get-static-text"
+              what: "loopback.get-static-text"
           mappings:
             - target: "text"
               value: "$.second-read.text"
