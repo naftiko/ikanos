@@ -232,10 +232,10 @@ public class RestInputRequestIntegrationTest {
                       book-then-keep:
                         description: Book a slot, then ask to keep it, under its own key.
                         steps:
-                          book-slot:
+                          - name: book-slot
                             type: call
-                            call: port.book-slot
-                          confirm:
+                            what: port.book-slot
+                          - name: confirm
                             type: elicit
                             requestKey: keep_slot
                             message: Keep the booked slot?

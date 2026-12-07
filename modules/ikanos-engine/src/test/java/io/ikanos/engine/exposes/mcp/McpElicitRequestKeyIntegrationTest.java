@@ -127,7 +127,7 @@ class McpElicitRequestKeyIntegrationTest {
                       ask-name:
                         description: Ask the crew member's name.
                         steps:
-                          user-name:
+                          - name: user-name
                             type: elicit
                             requestKey: user_name
                             message: What is your name?
@@ -150,7 +150,7 @@ class McpElicitRequestKeyIntegrationTest {
                       greet:
                         description: Ask for a name, under the key user_name.
                         steps:
-                          user-name:
+                          - name: user-name
                             type: elicit
                             requestKey: user_name
                             message: What is your name?
@@ -166,7 +166,7 @@ class McpElicitRequestKeyIntegrationTest {
                       greet-by-path:
                         description: Ask for a name, under the step's path.
                         steps:
-                          user-name:
+                          - name: user-name
                             type: elicit
                             message: What is your name?
                             fields:
@@ -181,9 +181,9 @@ class McpElicitRequestKeyIntegrationTest {
                       greet-through-a-flow:
                         description: Ask for a name through a called flow.
                         steps:
-                          ask:
+                          - name: ask
                             type: call
-                            call: crew.ask-name
+                            what: crew.ask-name
                         mappings:
                         - target: greeting
                           value: $.ask.name
@@ -193,10 +193,10 @@ class McpElicitRequestKeyIntegrationTest {
                       book-then-greet:
                         description: Book a slot, then ask for a name.
                         steps:
-                          book-slot:
+                          - name: book-slot
                             type: call
-                            call: port.book-slot
-                          user-name:
+                            what: port.book-slot
+                          - name: user-name
                             type: elicit
                             requestKey: user_name
                             message: What is your name?
@@ -349,13 +349,13 @@ class McpElicitRequestKeyIntegrationTest {
                       greet-twice:
                         description: Ask twice under one key.
                         steps:
-                          first:
+                          - name: first
                             type: elicit
                             requestKey: user_name
                             fields:
                               name:
                                 type: string
-                          second:
+                          - name: second
                             type: elicit
                             requestKey: user_name
                             fields:
@@ -415,16 +415,16 @@ class McpElicitRequestKeyIntegrationTest {
     @Test
     void loadShouldRefuseAToolThatCallsAFlowWithARequestKeyTwice() {
         String yaml = capability(NONE).replace("""
-                          ask:
+                          - name: ask
                             type: call
-                            call: crew.ask-name
+                            what: crew.ask-name
                 """, """
-                          ask:
+                          - name: ask
                             type: call
-                            call: crew.ask-name
-                          ask-again:
+                            what: crew.ask-name
+                          - name: ask-again
                             type: call
-                            call: crew.ask-name
+                            what: crew.ask-name
                 """);
 
         IllegalArgumentException refused = assertThrows(IllegalArgumentException.class,
@@ -463,7 +463,7 @@ class McpElicitRequestKeyIntegrationTest {
                       add-payment-method:
                         description: Add a payment method on the payment page.
                         steps:
-                          payment:
+                          - name: payment
                             type: elicit
                             mode: url
                             requestKey: payment_method
@@ -471,7 +471,7 @@ class McpElicitRequestKeyIntegrationTest {
                             url: "https://billing.example.com/setup?ref={{elicitation.id}}"
                             check:
                               type: call
-                              call: payments.get-setup-status
+                              what: payments.get-setup-status
                               with:
                                 ref: "{{elicitation.id}}"
                             outputParameters:

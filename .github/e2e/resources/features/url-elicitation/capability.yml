@@ -78,7 +78,7 @@ capability:
       register-ship-keyed:
         description: "Register a ship once its owner has confirmed it, asking under a request key"
         steps:
-          confirm:
+          - name: confirm
             type: elicit
             mode: url
             requestKey: registry_confirmation
@@ -86,7 +86,7 @@ capability:
             url: "https://registry.shipyard.naftiko.io/confirm?ref={{elicitation.id}}"
             check:
               type: call
-              call: registry.get-registration
+              what: registry.get-registration
               with:
                 imo_number: "IMO-9321483"
                 X-Interaction-Id: "{{elicitation.id}}"
@@ -94,9 +94,9 @@ capability:
             outputParameters:
               imo_number:
                 type: string
-          ship:
+          - name: ship
             type: call
-            call: registry.get-ship
+            what: registry.get-ship
             with:
               imo_number: "{{confirm.imo_number}}"
   exposes:
