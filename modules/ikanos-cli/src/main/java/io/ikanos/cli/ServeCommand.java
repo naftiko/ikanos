@@ -16,6 +16,7 @@ package io.ikanos.cli;
 import java.util.concurrent.Callable;
 import io.ikanos.bootstrap.CapabilityRuntime;
 import picocli.CommandLine.Command;
+import picocli.CommandLine.Option;
 import picocli.CommandLine.Parameters;
 
 @Command(
@@ -33,6 +34,12 @@ public class ServeCommand implements Callable<Integer> {
         defaultValue = "ikanos.yaml")
     private String filePath;
 
+    @Option(names = "--address", paramLabel = "<address>",
+        description = "Address every exposed adapter listens on, the control port included, "
+            + "in place of the file's, such as 0.0.0.0 in a container. "
+            + "Default: the IKANOS_EXPOSE_ADDRESS environment variable, else the file's.")
+    private String address;
+
     public ServeCommand() {
         this(new CapabilityRuntime());
     }
@@ -43,6 +50,6 @@ public class ServeCommand implements Callable<Integer> {
 
     @Override
     public Integer call() {
-        return runtime.serve(filePath);
+        return runtime.serve(filePath, address);
     }
 }

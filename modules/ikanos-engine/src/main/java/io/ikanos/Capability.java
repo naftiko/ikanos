@@ -21,6 +21,7 @@ import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.atomic.AtomicReference;
@@ -61,6 +62,7 @@ import io.ikanos.engine.consumes.http.ConsumedOAuth2Checks;
 import io.ikanos.engine.consumes.http.ConsumedHeaderValidator;
 import io.ikanos.engine.consumes.tunnel.Tunnel;
 import io.ikanos.engine.consumes.tunnel.TunnelBootstrap;
+import io.ikanos.engine.exposes.ExposeAddressOverride;
 import io.ikanos.engine.exposes.ServerAdapter;
 import io.ikanos.engine.exposes.ServerHost;
 import io.ikanos.engine.exposes.control.ControlServerAdapter;
@@ -137,13 +139,14 @@ public class Capability {
     }
 
     /**
-     * Creates a capability reading the operator's placement variables
-     * ({@code IKANOS_DURABILITY_STORE}, {@code IKANOS_REPLICAS}) from {@code environment}, which
-     * the tests replace.
+     * Creates a capability reading the operator's variables from {@code environment}: the
+     * placement ({@code IKANOS_DURABILITY_STORE}, {@code IKANOS_REPLICAS}) and the address every
+     * exposed adapter listens on ({@code IKANOS_EXPOSE_ADDRESS}, see
+     * {@link ExposeAddressOverride}). {@code ikanos serve --address} and the tests pass their own.
      *
      * @param environment the value of an environment variable by name, or {@code null}
      */
-    Capability(IkanosSpec spec, String capabilityDir,
+    public Capability(IkanosSpec spec, String capabilityDir,
             java.util.function.Function<String, String> environment) throws Exception {
         this.spec.set(spec);
         this.capabilityDir.set(capabilityDir != null && !capabilityDir.isEmpty()
@@ -251,6 +254,9 @@ public class Capability {
         // replicas or another store than its durability needs (#1205).
         Durability.checkPlacement(durabilitySpec,
                 Durability.Placement.fromEnvironment(environment));
+        // Checked here with the other operator variables, so a wrong value fails before any
+        // store, tunnel or socket opens; applied once the spec digest is taken, below.
+        Optional<String> exposeAddress = ExposeAddressOverride.from(environment);
 
         // Build runtime aggregates (must happen after imports are resolved). The executor is
         // shared: each flow passes its own namespace when it calls it.
@@ -302,6 +308,11 @@ public class Capability {
         // lifecycle method (e.g. start()/init()) that runs after the constructor
         // returns. The AtomicReference migration (S3077) addresses field-level
         // visibility, not this construction-time publication ordering.
+        // The address the operator gives replaces the file's on every listener. It is
+        // set after the spec digest, so a durable run's journal still matches the same file.
+        boolean addressOverridden = exposeAddress.isPresent()
+                && ExposeAddressOverride.apply(spec, exposeAddress.get());
+
         for (ServerSpec serverSpec : spec.getCapability().getExposes()) {
             if ("rest".equals(serverSpec.getType())) {
                 serverList.add(new RestServerAdapter(this, (RestServerSpec) serverSpec));
@@ -314,7 +325,19 @@ public class Capability {
 
         // Adapters that share an address and port are mounted on one listener, routed by host
         // and path. Mounts are validated here, before any tunnel is opened.
-        this.serverHost.set(ServerHost.build(serverList, this.bindings.get()));
+        try {
+            this.serverHost.set(ServerHost.build(serverList, this.bindings.get()));
+        } catch (IllegalArgumentException conflict) {
+            if (!addressOverridden) {
+                throw conflict;
+            }
+            // Adapters on the same port but different addresses in the file now share a listener.
+            throw new IllegalArgumentException(conflict.getMessage() + " Every adapter listens on "
+                    + exposeAddress.get() + ", set by " + ExposeAddressOverride.VARIABLE
+                    + " or ikanos serve --address: give each adapter its own port, or a path to"
+                    + " share one.",
+                    conflict);
+        }
 
         // Discover and start any reverse-tunnel transports declared by consumes-blocks
         // BEFORE constructing HttpClientAdapters, so the adapter constructors receive a

@@ -17,8 +17,10 @@ import java.io.File;
 import java.nio.file.Files;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.function.Function;
 import tools.jackson.databind.ObjectMapper;
 import io.ikanos.Capability;
+import io.ikanos.engine.exposes.ExposeAddressOverride;
 import io.ikanos.engine.observability.TelemetryBootstrap;
 import io.ikanos.spec.IkanosSpec;
 import io.ikanos.spec.exposes.ServerSpec;
@@ -35,8 +37,19 @@ public class CapabilityRuntime {
     private static final Logger logger = LoggerFactory.getLogger(CapabilityRuntime.class);
 
     public int serve(String filePath) {
+        return serve(filePath, null);
+    }
+
+    /**
+     * Runs the capability in {@code filePath} until the process stops.
+     *
+     * @param address the address every exposed adapter listens on, in place of
+     *        {@code IKANOS_EXPOSE_ADDRESS} and of the file's, or {@code null} to keep them
+     * @return the exit code
+     */
+    public int serve(String filePath, String address) {
         try {
-            Capability capability = load(filePath);
+            Capability capability = load(filePath, address);
             runUntilShutdown(capability);
             return 0;
         } catch (IllegalArgumentException e) {
@@ -51,6 +64,10 @@ public class CapabilityRuntime {
     }
 
     Capability load(String filePath) throws Exception {
+        return load(filePath, null);
+    }
+
+    Capability load(String filePath, String address) throws Exception {
         configureLogging();
 
         File file = new File(filePath);
@@ -70,7 +87,15 @@ public class CapabilityRuntime {
         }
         TelemetryBootstrap.init(serviceName, resolveObservabilitySpec(spec));
 
-        return new Capability(spec, file.getParent());
+        return new Capability(spec, file.getParent(), environment(address));
+    }
+
+    /** The process environment, with {@code address}, when given, as the expose address. */
+    static Function<String, String> environment(String address) {
+        if (address == null || address.isBlank()) {
+            return System::getenv;
+        }
+        return name -> ExposeAddressOverride.VARIABLE.equals(name) ? address : System.getenv(name);
     }
 
     void runUntilShutdown(Capability capability) throws Exception {

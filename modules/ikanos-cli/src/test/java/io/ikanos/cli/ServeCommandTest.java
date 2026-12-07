@@ -46,7 +46,7 @@ public class ServeCommandTest {
         AtomicReference<String> capturedFilePath = new AtomicReference<>();
         CapabilityRuntime runtime = new CapabilityRuntime() {
             @Override
-            public int serve(String filePath) {
+            public int serve(String filePath, String address) {
                 capturedFilePath.set(filePath);
                 return 0;
             }
@@ -56,6 +56,40 @@ public class ServeCommandTest {
 
         assertEquals(0, exitCode);
         assertEquals("ikanos.yaml", capturedFilePath.get());
+    }
+
+    @Test
+    public void callShouldPassTheAddressOptionToTheRuntime() {
+        AtomicReference<String> capturedAddress = new AtomicReference<>("unset");
+        CapabilityRuntime runtime = new CapabilityRuntime() {
+            @Override
+            public int serve(String filePath, String address) {
+                capturedAddress.set(address);
+                return 0;
+            }
+        };
+
+        int exitCode = new CommandLine(new ServeCommand(runtime))
+                .execute("--address", "0.0.0.0", "capability.yaml");
+
+        assertEquals(0, exitCode);
+        assertEquals("0.0.0.0", capturedAddress.get());
+    }
+
+    @Test
+    public void callShouldPassNoAddressWhenTheOptionIsLeftOut() {
+        AtomicReference<String> capturedAddress = new AtomicReference<>("unset");
+        CapabilityRuntime runtime = new CapabilityRuntime() {
+            @Override
+            public int serve(String filePath, String address) {
+                capturedAddress.set(address);
+                return 0;
+            }
+        };
+
+        new CommandLine(new ServeCommand(runtime)).execute("capability.yaml");
+
+        assertEquals(null, capturedAddress.get());
     }
 
     @Test
