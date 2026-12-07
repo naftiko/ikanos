@@ -113,7 +113,7 @@ class ResourceHandlerRefTest {
                         confirm:
                           description: "Asks the caller to confirm, then answers."
                           steps:
-                            ask:
+                            - name: "ask"
                               type: elicit
                               message: "Show the order?"
                               fields:
