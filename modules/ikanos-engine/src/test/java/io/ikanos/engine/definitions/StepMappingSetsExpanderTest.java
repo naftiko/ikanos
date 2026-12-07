@@ -70,7 +70,7 @@ class StepMappingSetsExpanderTest {
                 get-fleet:
                   description: "Get the fleet."
                   steps:
-                    ships: { type: call, call: registry.list-ships }
+                    - { name: ships, type: call, what: registry.list-ships }
                   mappings:
                     - target: flagship
                       value: "$.ships.flagship"
@@ -96,7 +96,7 @@ class StepMappingSetsExpanderTest {
                 get-fleet:
                   description: "Get the fleet."
                   steps:
-                    ships: { type: call, call: registry.list-ships }
+                    - { name: ships, type: call, what: registry.list-ships }
                   mappings:
                     - target: flagship.imo
                       value: "$.ships.lead_imo"
@@ -124,7 +124,7 @@ class StepMappingSetsExpanderTest {
                 get-fleet:
                   description: "Get the fleet."
                   steps:
-                    ships: { type: call, call: registry.list-ships }
+                    - { name: ships, type: call, what: registry.list-ships }
                   mappings:
                     - target: lead
                       value: "$.ships.flagship"
@@ -146,7 +146,7 @@ class StepMappingSetsExpanderTest {
                 get-fleet:
                   description: "Get the fleet."
                   steps:
-                    ships: { type: call, call: registry.list-ships }
+                    - { name: ships, type: call, what: registry.list-ships }
                   mappings:
                     - target: flagship
                       value: "$.ships.flagship"
@@ -177,7 +177,7 @@ class StepMappingSetsExpanderTest {
                 get-fleet:
                   description: "Get the fleet."
                   steps:
-                    ships: { type: call, call: registry.list-ships }
+                    - { name: ships, type: call, what: registry.list-ships }
                   mappings:
                     - target: flagship
                       value: "$.ships.flagship"
@@ -200,7 +200,7 @@ class StepMappingSetsExpanderTest {
                 get-fleet:
                   description: "Get the fleet."
                   steps:
-                    ships: { type: call, call: registry.list-ships }
+                    - { name: ships, type: call, what: registry.list-ships }
                   mappings:
                     - target: flagship
                       value: "$.ships.flagship"
@@ -222,7 +222,7 @@ class StepMappingSetsExpanderTest {
                 get-fleet:
                   description: "Get the fleet."
                   steps:
-                    ships: { type: call, call: registry.list-ships }
+                    - { name: ships, type: call, what: registry.list-ships }
                   mappings:
                     - target: flagship
                       value: "flagship"
@@ -253,7 +253,7 @@ class StepMappingSetsExpanderTest {
                         get-fleet:
                           description: "Get the fleet."
                           steps:
-                            ships: { type: call, call: registry.list-ships }
+                            - { name: ships, type: call, what: registry.list-ships }
                           mappings:
                             - target: flagship
                               value: "$.ships.flagship"
@@ -294,7 +294,7 @@ class StepMappingSetsExpanderTest {
                             get-fleet:
                               method: GET
                               steps:
-                                ships: { type: call, call: registry.list-ships }
+                                - { name: ships, type: call, what: registry.list-ships }
                               mappings:
                                 - target: flagship
                                   value: "$.ships.flagship"
@@ -322,7 +322,7 @@ class StepMappingSetsExpanderTest {
                 get-fleet:
                   description: "Get the fleet."
                   steps:
-                    ships: { type: call, call: registry.list-ships }
+                    - { name: ships, type: call, what: registry.list-ships }
                   mappings:
                     - target: flagship
                       value: "$.ships.flagship"
@@ -353,7 +353,7 @@ class StepMappingSetsExpanderTest {
                 get-fleet:
                   description: "Get the fleet."
                   steps:
-                    ships: { type: call, call: registry.list-ships }
+                    - { name: ships, type: call, what: registry.list-ships }
                   mappings:
                     - target: flagship
                       value: "$.ships.flagship"
@@ -377,7 +377,7 @@ class StepMappingSetsExpanderTest {
                 get-fleet:
                   description: "Get the fleet."
                   steps:
-                    ships: { type: call, call: registry.list-ships }
+                    - { name: ships, type: call, what: registry.list-ships }
                   mappings:
                     - target: flagship.specs
                       value: "$.ships.specs"
@@ -403,7 +403,7 @@ class StepMappingSetsExpanderTest {
                 get-fleet:
                   description: "Get the fleet."
                   steps:
-                    ships: { type: call, call: registry.list-ships }
+                    - { name: ships, type: call, what: registry.list-ships }
                   mappings:
                     - target: flagship
                       value: "$."
@@ -456,7 +456,7 @@ class StepMappingSetsExpanderTest {
                 get-fleet:
                   description: "Get the fleet."
                   steps:
-                    ships: { type: call, call: registry.list-ships }
+                    - { name: ships, type: call, what: registry.list-ships }
                   mappings:
                     - target: flagship
                       value: "$.ships.flagship"
@@ -498,7 +498,7 @@ class StepMappingSetsExpanderTest {
                 get-fleet:
                   description: "Get the fleet."
                   steps:
-                    ships: { type: call, call: registry.list-ships }
+                    - { name: ships, type: call, what: registry.list-ships }
                   mappings:
                     - target: flagship.specs.tonnage
                       value: "$.ships.override"
@@ -524,7 +524,7 @@ class StepMappingSetsExpanderTest {
                     get-fleet:
                       description: "Get the fleet."
                       steps:
-                        ships: { type: call, call: registry.list-ships }
+                        - { name: ships, type: call, what: registry.list-ships }
                       mappings:
                         - target: flagship
                           value: "%s"
@@ -546,7 +546,7 @@ class StepMappingSetsExpanderTest {
                 get-fleet:
                   description: "Get the fleet."
                   steps:
-                    ships: { type: call, call: registry.list-ships }
+                    - { name: ships, type: call, what: registry.list-ships }
                   mappings:
                     - target: flagship
                       value: "$.ships."
@@ -573,7 +573,7 @@ class StepMappingSetsExpanderTest {
                 get-fleet:
                   description: "Get the fleet."
                   steps:
-                    ships: { type: call, call: registry.list-ships }
+                    - { name: ships, type: call, what: registry.list-ships }
                   mappings:
                     - target: flagship
                       value: "$.ships.flagship"
@@ -595,7 +595,7 @@ class StepMappingSetsExpanderTest {
                 get-fleet:
                   description: "Get the fleet."
                   steps:
-                    ships: { type: call, call: registry.list-ships }
+                    - { name: ships, type: call, what: registry.list-ships }
                   mappings:
                     - target: flagship
                       value: "$.ships.flagship"
@@ -626,7 +626,7 @@ class StepMappingSetsExpanderTest {
                     get-fleet-%d:
                       description: "Get the fleet."
                       steps:
-                        ships: { type: call, call: registry.list-ships }
+                        - { name: ships, type: call, what: registry.list-ships }
                       mappings:
                         - target: flagship
                           value: "$.ships.flagship"
@@ -670,7 +670,7 @@ class StepMappingSetsExpanderTest {
                 get-fleet:
                   description: "Get the fleet."
                   steps:
-                    ships: { type: call, call: registry.list-ships }
+                    - { name: ships, type: call, what: registry.list-ships }
                   mappings:
                     - target: flagship
                       value: "$.ships.flagship"
@@ -696,7 +696,7 @@ class StepMappingSetsExpanderTest {
                 get-fleet:
                   description: "Get the fleet."
                   steps:
-                    ships: { type: call, call: registry.list-ships }
+                    - { name: ships, type: call, what: registry.list-ships }
                   mappings:
                     - target: "%s"
                       value: "$.ships.flagship"
@@ -720,7 +720,7 @@ class StepMappingSetsExpanderTest {
                 get-fleet:
                   description: "Get the fleet."
                   steps:
-                    ships: { type: call, call: registry.list-ships }
+                    - { name: ships, type: call, what: registry.list-ships }
                   mappings:
                     - target: "%s"
                       value: "$.ships.flagship"
@@ -739,7 +739,7 @@ class StepMappingSetsExpanderTest {
                 get-fleet:
                   description: "Get the fleet."
                   steps:
-                    ships: { type: call, call: registry.list-ships }
+                    - { name: ships, type: call, what: registry.list-ships }
                   mappings:
                     - target: "%s"
                       value: "$.ships.other"
@@ -783,7 +783,7 @@ class StepMappingSetsExpanderTest {
                 get-fleet:
                   description: "Get the fleet."
                   steps:
-                    ships: { type: call, call: registry.list-ships }
+                    - { name: ships, type: call, what: registry.list-ships }
                   mappings:
                 %s""".formatted(mappings.toString().indent(4)));
 
@@ -817,7 +817,7 @@ class StepMappingSetsExpanderTest {
                 get-fleet:
                   description: "Get the fleet."
                   steps:
-                    ships: { type: call, call: registry.list-ships }
+                    - { name: ships, type: call, what: registry.list-ships }
                   mappings:
                     - target: %s
                       value: "$.ships.flagship"
@@ -853,7 +853,7 @@ class StepMappingSetsExpanderTest {
                 get-fleet:
                   description: "Get the fleet."
                   steps:
-                    ships: { type: call, call: registry.list-ships }
+                    - { name: ships, type: call, what: registry.list-ships }
                   mappings:
                     - target: %s
                       value: "$.ships.flagship"
@@ -894,7 +894,7 @@ class StepMappingSetsExpanderTest {
                 get-fleet:
                   description: "Get the fleet."
                   steps:
-                    ships: { type: call, call: registry.list-ships }
+                    - { name: ships, type: call, what: registry.list-ships }
                   mappings:
                     - target: flagship
                       value: "$.ships.flagship"
@@ -931,7 +931,7 @@ class StepMappingSetsExpanderTest {
                 get-fleet:
                   description: "Get the fleet."
                   steps:
-                    ships: { type: call, call: registry.list-ships }
+                    - { name: ships, type: call, what: registry.list-ships }
                   mappings:
                     - target: flagship
                       value: "$.ships.flagship"

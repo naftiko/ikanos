@@ -623,7 +623,7 @@ class DefinitionsSchemaValidationTest {
                 get-fleet:
                   description: "Get the fleet."
                   steps:
-                    ships: { type: call, call: erp.list-ships }
+                    - { name: ships, type: call, what: erp.list-ships }
                   mappings:
                     - target: flagship
                       value: "$.ships.flagship"
@@ -641,7 +641,7 @@ class DefinitionsSchemaValidationTest {
                 get-fleet:
                   description: "Get the fleet."
                   steps:
-                    ships: { type: call, call: erp.list-ships }
+                    - { name: ships, type: call, what: erp.list-ships }
                   mappings:
                     - target: flagship
                       value: "$.ships.flagship"
