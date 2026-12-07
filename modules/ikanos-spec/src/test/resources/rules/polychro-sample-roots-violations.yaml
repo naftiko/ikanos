@@ -24,7 +24,7 @@ capability:
       draft-reply:
         description: Ask the client's model for a reply, shared by an MCP tool and a REST operation
         steps:
-          draft:
+          - name: "draft"
             type: sample
             messages:
             - role: user
@@ -40,10 +40,10 @@ capability:
       create-then-draft:
         description: Create a ticket, then ask the client's model, which replays the write
         steps:
-          create:
+          - name: "create"
             type: call
-            call: desk.create-ticket
-          draft:
+            what: desk.create-ticket
+          - name: "draft"
             type: sample
             messages:
             - role: user
@@ -52,18 +52,18 @@ capability:
       create-then-roots:
         description: Create a ticket, then ask for the roots, which replays the write
         steps:
-          create:
+          - name: "create"
             type: call
-            call: desk.create-ticket
-          workspace:
+            what: desk.create-ticket
+          - name: "workspace"
             type: roots
       ask-twice:
         description: Two steps that ask under one key
         steps:
-          workspace:
+          - name: "workspace"
             type: roots
             requestKey: context
-          draft:
+          - name: "draft"
             type: sample
             requestKey: context
             messages:
@@ -73,7 +73,7 @@ capability:
       leak:
         description: A sample step that sends a credential to the client's model
         steps:
-          draft:
+          - name: "draft"
             type: sample
             systemPrompt: "Use the token {{secrets.SUPPORT_TOKEN}}"
             messages:
@@ -102,5 +102,5 @@ capability:
             method: GET
             description: A roots step on REST, which no REST caller can answer
             steps:
-              workspace:
+              - name: "workspace"
                 type: roots
