@@ -146,6 +146,31 @@ class McpTaskNotificationsStdioIntegrationTest {
         assertTrue(end.has("result"), "Every task ended: the request is answered");
         assertEquals("complete", end.path("result").path("resultType").asString());
         awaitNoStream();
+        assertToldTheStreamEnded(listenId, "Every task of the subscription has ended");
+    }
+
+    @Test
+    void aSubscriptionToNoTaskShouldBeToldEndedAfterItsResponse() throws Exception {
+        int listenId = send("subscriptions/listen",
+                "{\"notifications\":{\"taskIds\":[\"no-such-task\"]}}");
+
+        JsonNode end = take(message -> message.path("id").asInt(-1) == listenId);
+
+        assertEquals("complete", end.path("result").path("resultType").asString());
+        assertToldTheStreamEnded(listenId, "The subscription names no task of this caller");
+    }
+
+    @Test
+    void aSubscriptionShouldBeToldEndedWhenTheServerStopsIt() throws Exception {
+        String taskId = createTask();
+        int listenId = send("subscriptions/listen",
+                "{\"notifications\":{\"taskIds\":[\"" + taskId + "\"]}}");
+        take(status("input_required"));
+
+        adapter.getTaskNotifications().endAll(java.time.Duration.ofSeconds(5));
+
+        take(message -> message.path("id").asInt(-1) == listenId);
+        assertToldTheStreamEnded(listenId, "The server is stopping");
     }
 
     @Test
@@ -165,6 +190,23 @@ class McpTaskNotificationsStdioIntegrationTest {
         String late = session.poll(500);
         assertTrue(late == null || !JSON.readTree(late).path("params").path("_meta").has(KEY),
                 "No notification after the client cancelled: " + late);
+        assertTrue(late == null || !late.contains("notifications/cancelled"),
+                "The client ended it: there is nothing to tell it: " + late);
+    }
+
+    /**
+     * MCP 2026-07-28: the server sends exactly one {@code notifications/cancelled} naming the
+     * listen request when it ends the stream, after the closing result, which Restlet's stdio
+     * connector does not.
+     */
+    private void assertToldTheStreamEnded(int listenId, String reason) throws Exception {
+        JsonNode cancelled = take(message -> "notifications/cancelled"
+                .equals(message.path("method").asString("")));
+        assertEquals(listenId, cancelled.path("params").path("requestId").asInt(-1));
+        assertEquals(reason, cancelled.path("params").path("reason").asString());
+        String more = session.poll(500);
+        assertTrue(more == null || !more.contains("notifications/cancelled"),
+                "Once only: " + more);
     }
 
     private String createTask() throws Exception {

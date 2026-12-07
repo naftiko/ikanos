@@ -377,15 +377,18 @@ final class RestletMcpServer {
      * @param adapter Restlet's adapter, already started
      * @param input the protocol input, such as stdin
      * @param output the protocol output, such as stdout
+     * @param notifications the adapter's task notifications, which tell the client a stream ended
+     *        (Restlet's connector does not), or {@code null} when the adapter serves no tasks
      * @return the started connector, to stop before the adapter
      */
     static org.restlet.Server serveStdio(McpServerAdapter adapter, java.io.InputStream input,
-            java.io.OutputStream output, Runnable ended) throws Exception {
+            java.io.OutputStream output, McpTaskNotifications notifications, Runnable ended)
+            throws Exception {
         registerStdioConnector();
         // Restlet stops the stream when the connector ends: at the end of the input, once the
         // requests in flight are answered, or when it is stopped
         org.restlet.util.StreamTransport stream = new org.restlet.util.StreamTransport(input,
-                output, () -> {
+                notifications == null ? output : notifications.stdioOutput(output), () -> {
                     try {
                         input.close();
                     } catch (java.io.IOException e) {
@@ -394,6 +397,9 @@ final class RestletMcpServer {
                         ended.run();
                     }
                 });
+        if (notifications != null) {
+            notifications.stdioTransport(stream);
+        }
         Context context = new Context();
         context.getAttributes().put(McpProtocol.STREAM_TRANSPORT_ATTRIBUTE, stream);
         org.restlet.Server server = new org.restlet.Server(context,

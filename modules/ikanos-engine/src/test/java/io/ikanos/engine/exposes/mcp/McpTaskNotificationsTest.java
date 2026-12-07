@@ -39,7 +39,9 @@ import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicLong;
 import java.util.function.Predicate;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
@@ -135,6 +137,7 @@ class McpTaskNotificationsTest {
 
     @AfterEach
     void close() {
+        release.countDown();
         opened.forEach(McpTaskNotifications.TaskStream::close);
     }
 
@@ -437,6 +440,137 @@ class McpTaskNotificationsTest {
             Thread.sleep(20);
         }
         assertTrue(republished, "The first task's state was published again");
+    }
+
+    @Test
+    void streamsShouldShareOneStoreReadPerTaskAndIntervalWhenTheyWatchTheSameTasks()
+            throws Exception {
+        Request alice = request("alice", "records.read", null);
+        List<String> watched = List.of(waitingTask(ownerOf(alice)), waitingTask(ownerOf(alice)),
+                waitingTask(ownerOf(alice)));
+        AtomicLong clock = new AtomicLong(TimeUnit.HOURS.toNanos(1));
+        McpTaskNotifications shared = new McpTaskNotifications(adapter.getTaskService(),
+                published::add, dispatcher, true, NAMESPACE, clock::get);
+        List<McpTaskNotifications.TaskStream> streams = new ArrayList<>();
+        for (int stream = 0; stream < 8; stream++) {
+            streams.add(shared.open(ownerOf(alice), watched, alice));
+        }
+        opened.addAll(streams);
+        joined(streams);
+        awaitNoMoreReads(shared);
+
+        for (int interval = 0; interval < 3; interval++) {
+            clock.addAndGet(McpTaskNotifications.LOCAL_RESCAN_INTERVAL.toNanos());
+            long before = shared.storeReads();
+            streams.forEach(McpTaskNotifications.TaskStream::rescan);
+            assertEquals(watched.size(), shared.storeReads() - before,
+                    "8 streams on 3 tasks: one read per task, not one per stream and task");
+        }
+    }
+
+    @Test
+    void streamsShouldShareTheReadOfATaskThatChangedWhenTheyWatchTheSameTask() throws Exception {
+        Request alice = request("alice", "records.read", null);
+        String watched = waitingTask(ownerOf(alice));
+        McpTaskNotifications shared = new McpTaskNotifications(adapter.getTaskService(),
+                published::add, dispatcher, true, NAMESPACE);
+        List<McpTaskNotifications.TaskStream> streams = new ArrayList<>();
+        for (int stream = 0; stream < 8; stream++) {
+            streams.add(shared.open(ownerOf(alice), List.of(watched), alice));
+        }
+        opened.addAll(streams);
+        joined(streams);
+        awaitNoMoreReads(shared);
+        long before = shared.storeReads();
+
+        release.countDown();
+        for (McpTaskNotifications.TaskStream stream : streams) {
+            McpSchema.SubscriptionFilter filter = filterOf(stream);
+            await(published, each -> each.isHonouredBy(filter)
+                    && each instanceof McpTaskNotifications.TaskChange change
+                    && change.params() instanceof Map<?, ?> state
+                    && "completed".equals(state.get("status")));
+        }
+
+        assertTrue(shared.storeReads() - before <= 3,
+                "Every stream heard of the change, from a few reads: "
+                        + (shared.storeReads() - before));
+    }
+
+    @Test
+    void sharedReadsShouldStayWithTheOwnerOfTheTaskWhenAnotherCallerAsksForIt() throws Exception {
+        Request alice = request("alice", "records.read", null);
+        Request bob = request("bob", "records.read", null);
+        String alices = waitingTask(ownerOf(alice));
+        String bobs = waitingTask(ownerOf(bob));
+        AtomicLong clock = new AtomicLong(TimeUnit.HOURS.toNanos(1));
+        McpTaskNotifications shared = new McpTaskNotifications(adapter.getTaskService(),
+                published::add, dispatcher, true, NAMESPACE, clock::get);
+        List<McpTaskNotifications.TaskStream> aliceStreams = List.of(
+                shared.open(ownerOf(alice), List.of(alices), alice),
+                shared.open(ownerOf(alice), List.of(alices), alice));
+        // Bob asks for Alice's task too: it is left out as an unknown one
+        List<McpTaskNotifications.TaskStream> bobStreams = List.of(
+                shared.open(ownerOf(bob), List.of(alices, bobs), bob),
+                shared.open(ownerOf(bob), List.of(bobs, alices), bob));
+        List<McpTaskNotifications.TaskStream> all = new ArrayList<>(aliceStreams);
+        all.addAll(bobStreams);
+        opened.addAll(all);
+        joined(all);
+        awaitNoMoreReads(shared);
+
+        clock.addAndGet(McpTaskNotifications.LOCAL_RESCAN_INTERVAL.toNanos());
+        long before = shared.storeReads();
+        all.forEach(McpTaskNotifications.TaskStream::rescan);
+
+        assertEquals(2, shared.storeReads() - before,
+                "One read per owner and task, for Alice's and for Bob's");
+        for (McpTaskNotifications.TaskStream stream : bobStreams) {
+            assertEquals(List.of(bobs), stream.agreed, "Bob's streams carry only his task");
+            McpSchema.SubscriptionFilter filter = filterOf(stream);
+            for (ServerChange change : published) {
+                if (change.isHonouredBy(filter)
+                        && change instanceof McpTaskNotifications.TaskChange state) {
+                    assertEquals(bobs, state.taskId());
+                }
+            }
+        }
+    }
+
+    private final CountDownLatch release = new CountDownLatch(1);
+
+    /** A task that keeps working until the test releases it. */
+    private String waitingTask(String owner) {
+        return adapter.getTaskService().create("mcp:" + NAMESPACE + "/read-record", owner,
+                JSON.createObjectNode(), () -> {
+                    release.await(60, TimeUnit.SECONDS);
+                    return JSON.createObjectNode();
+                }).path("taskId").asString();
+    }
+
+    /** Has each stream take its first state, as Restlet's stream does when it writes it. */
+    private void joined(List<McpTaskNotifications.TaskStream> streams)
+            throws InterruptedException {
+        for (McpTaskNotifications.TaskStream stream : streams) {
+            McpSchema.SubscriptionFilter filter = filterOf(stream);
+            await(published, each -> each.isHonouredBy(filter)
+                    && each instanceof McpTaskNotifications.TaskChange).params();
+        }
+    }
+
+    /** Waits until the streams that started have made their first reads. */
+    private static void awaitNoMoreReads(McpTaskNotifications notifications)
+            throws InterruptedException {
+        long last = -1;
+        long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(10);
+        while (System.nanoTime() < deadline) {
+            long reads = notifications.storeReads();
+            if (reads == last) {
+                return;
+            }
+            last = reads;
+            Thread.sleep(300);
+        }
     }
 
     private record Listened(McpRequestContext context, Object honoured,
