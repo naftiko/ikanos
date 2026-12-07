@@ -69,7 +69,7 @@ capability:
           description: "A resource whose step mappings list a mapping set."
           uri: "data://flagship"
           steps:
-            ships: { type: call, call: registry.list-ships }
+            - { name: ships, type: call, what: registry.list-ships }
           mappings:
             - target: flagship
               value: "$.ships.flagship"
@@ -145,7 +145,7 @@ capability:
         step-unknown-set:
           description: "A step mapping that lists an undeclared mapping set."
           steps:
-            ships: { type: call, call: registry.list-ships }
+            - { name: ships, type: call, what: registry.list-ships }
           mappings:
             - target: flagship
               value: "$.ships.flagship"
@@ -155,7 +155,7 @@ capability:
         step-extra-path:
           description: "A step mapping whose set has a path the output does not have."
           steps:
-            ships: { type: call, call: registry.list-ships }
+            - { name: ships, type: call, what: registry.list-ships }
           mappings:
             - target: flagship
               value: "$.ships.flagship"
@@ -165,7 +165,7 @@ capability:
         step-items:
           description: "A step mapping whose set binds array items."
           steps:
-            ships: { type: call, call: registry.list-ships }
+            - { name: ships, type: call, what: registry.list-ships }
           mappings:
             - target: flagship
               value: "$.ships.flagship"
@@ -175,7 +175,7 @@ capability:
         step-one-set-name:
           description: "A step mapping that lists one unknown mapping set by name."
           steps:
-            ships: { type: call, call: registry.list-ships }
+            - { name: ships, type: call, what: registry.list-ships }
           mappings:
             - target: flagship
               value: "$.ships.flagship"

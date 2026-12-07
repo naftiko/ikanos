@@ -203,7 +203,7 @@ capability:
         fleet-from-set:
           description: "Returns the flagship of the fleet; its mapping set's entries cross the budget."
           steps:
-            ships: { type: call, call: registry.get-ship }
+            - { name: ships, type: call, what: registry.get-ship }
           mappings:
             - target: flagship
               value: "$.ships.flagship"

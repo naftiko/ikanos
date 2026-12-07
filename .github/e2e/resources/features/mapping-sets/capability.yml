@@ -121,9 +121,9 @@ capability:
             required: true
             description: "IMO number of the ship"
         steps:
-          lookup:
+          - name: lookup
             type: call
-            call: registry.get-ship
+            what: registry.get-ship
             with:
               imo_number: "{{imo}}"
         mappings:

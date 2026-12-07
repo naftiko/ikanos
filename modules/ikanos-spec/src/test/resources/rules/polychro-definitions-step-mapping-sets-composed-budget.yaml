@@ -202,7 +202,7 @@ capability:
         fleet-from-nested-set:
           description: "Returns the flagship of the fleet; the values its mapping set composes cross the budget."
           steps:
-            ships: { type: call, call: registry.get-ship }
+            - { name: ships, type: call, what: registry.get-ship }
           mappings:
             - target: fleet.flagship
               value: "$.ships.flagship"

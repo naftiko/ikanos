@@ -537,7 +537,7 @@ class McpDefinitionsIntegrationTest {
                     get-flagship:
                       description: "Get the flagship."
                       steps:
-                        ships: { type: call, call: registry.list-ships }
+                        - { name: ships, type: call, what: registry.list-ships }
                       mappings:
                         - target: flagship
                           value: "$.ships.flagship"
@@ -563,7 +563,7 @@ class McpDefinitionsIntegrationTest {
                     get-flagship:
                       description: "Get the flagship."
                       steps:
-                        ships: { type: call, call: registry.list-ships }
+                        - { name: ships, type: call, what: registry.list-ships }
                       mappings:
                         - target: flagship.imo
                           value: "$.ships.flagship.imo_number"
