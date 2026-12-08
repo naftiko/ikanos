@@ -20,6 +20,7 @@ import tools.jackson.databind.node.ObjectNode;
 import io.ikanos.engine.exposes.AccessControl;
 import io.ikanos.engine.exposes.mcp.handler.McpCallHandler;
 import io.ikanos.engine.exposes.mcp.handler.McpCallHandlersFactory;
+import io.ikanos.engine.exposes.mcp.handler.CompletionCompleteHandler;
 import io.ikanos.engine.exposes.mcp.handler.PromptsGetHandler;
 import io.ikanos.engine.exposes.mcp.handler.ResourcesDirectoryReadHandler;
 import io.ikanos.engine.exposes.mcp.handler.ResourcesListHandler;
@@ -65,6 +66,7 @@ import static io.ikanos.engine.exposes.mcp.model.JsonRpcError.METHOD_NOT_FOUND;
 import static io.ikanos.engine.util.JsonRpcResponseBuilder.buildJsonRpcError;
 import static org.restlet.Context.getCurrentLogger;
 import io.ikanos.spec.exposes.AuthorizationSpec;
+import io.ikanos.spec.exposes.mcp.McpServerResourceSpec;
 import io.ikanos.spec.exposes.mcp.McpServerSpec;
 import io.ikanos.spec.util.IkanosMappers;
 
@@ -392,6 +394,8 @@ public class ProtocolDispatcher {
             return adapter.resourceRequirementFor(request.path("params").path("uri").asString(""));
         } else if (PromptsGetHandler.METHOD_NAME.equals(method)) {
             return adapter.promptRequirementFor(request.path("params").path("name").asString(""));
+        } else if (CompletionCompleteHandler.METHOD_NAME.equals(method)) {
+            return completionRequirementFor(request.path("params").path("ref"));
         } else if (ToolsCallHandler.METHOD_NAME.equals(method)) {
             tool = request.path("params").path("name").asString("");
         } else if (httpRequest != null && TASK_METHODS.contains(method)) {
@@ -400,6 +404,30 @@ public class ProtocolDispatcher {
         // One lookup with the embedded check (#1126): the tool as ToolHandler registers it
         return tool != null ? adapter.requirementFor(tool)
                 : AccessControl.effective(serverSpec, null);
+    }
+
+    /**
+     * The requirement of a {@code completion/complete}: that of the prompt, or of the resource
+     * template, its {@code ref} names, so a caller who may not get a prompt or read a resource
+     * cannot read the values its arguments suggest. An unknown or malformed {@code ref} gets the
+     * adapter's.
+     */
+    private AuthorizationSpec completionRequirementFor(JsonNode ref) {
+        String type = ref.path("type").asString("");
+        if (CompletionCompleteHandler.PROMPT_REF.equals(type)) {
+            return adapter.promptRequirementFor(ref.path("name").asString(""));
+        }
+        McpServerResourceSpec template = null;
+        if (CompletionCompleteHandler.RESOURCE_REF.equals(type)) {
+            String uri = ref.path("uri").asString("");
+            for (McpServerResourceSpec resource : serverSpec.getResources().values()) {
+                if (resource.isTemplate() && uri.equals(resource.getUri())) {
+                    template = resource;
+                    break;
+                }
+            }
+        }
+        return AccessControl.effectiveForResource(serverSpec, template);
     }
 
     /**

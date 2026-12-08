@@ -60,8 +60,8 @@ public class CompletionCompleteHandler extends McpCallHandler {
     /** The most values one response may carry (MCP: "maximum 100 items"). */
     static final int MAX_VALUES = 100;
 
-    static final String PROMPT_REF = "ref/prompt";
-    static final String RESOURCE_REF = "ref/resource";
+    public static final String PROMPT_REF = "ref/prompt";
+    public static final String RESOURCE_REF = "ref/resource";
 
     public CompletionCompleteHandler(McpServerAdapter adapter,
                                      List<McpHeader> requiredHeaders,
