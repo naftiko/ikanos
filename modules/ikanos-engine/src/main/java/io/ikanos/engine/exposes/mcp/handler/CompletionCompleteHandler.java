@@ -136,7 +136,7 @@ public class CompletionCompleteHandler extends McpCallHandler {
                 return invalid(idNode, "ref.uri is required for " + RESOURCE_REF);
             }
             String uri = ref.get("uri").asString();
-            McpServerResourceSpec template = template(uri);
+            McpServerResourceSpec template = templateFor(adapter.getMcpServerSpec(), uri);
             if (template == null) {
                 return invalid(idNode, "unknown resource template: " + uri);
             }
@@ -156,22 +156,23 @@ public class CompletionCompleteHandler extends McpCallHandler {
         return new HandlerSuccessResult(result);
     }
 
-    /** The prompt named {@code name}, or null when the adapter declares none. */
+    /**
+     * The prompt named {@code name}, or null when the adapter declares none. Found as
+     * {@code prompts/get} finds it ({@link io.ikanos.engine.exposes.mcp.PromptHandler#find}),
+     * whose authorization {@code ProtocolDispatcher} checks for this request.
+     */
     private McpServerPromptSpec prompt(String name) {
-        for (McpServerPromptSpec prompt : adapter.getMcpServerSpec().getPrompts().values()) {
-            if (name.equals(prompt.getName())) {
-                return prompt;
-            }
-        }
-        return null;
+        return adapter.getPromptHandler().find(name);
     }
 
     /**
-     * The resource template whose URI template is {@code uriTemplate}, as
-     * {@code resources/templates/list} returns it, or null when none matches.
+     * The resource template of {@code adapter} whose URI template is {@code uriTemplate}, as
+     * {@code resources/templates/list} returns it, or null when none matches. The one lookup both
+     * this handler and {@code ProtocolDispatcher}, which checks the template's authorization,
+     * use: the template checked is the template served.
      */
-    private McpServerResourceSpec template(String uriTemplate) {
-        for (McpServerResourceSpec resource : adapter.getMcpServerSpec().getResources().values()) {
+    public static McpServerResourceSpec templateFor(McpServerSpec adapter, String uriTemplate) {
+        for (McpServerResourceSpec resource : adapter.getResources().values()) {
             if (resource.isTemplate() && uriTemplate.equals(resource.getUri())) {
                 return resource;
             }
