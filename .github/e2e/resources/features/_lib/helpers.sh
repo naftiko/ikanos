@@ -265,7 +265,8 @@ run_mcp_request_test() {
   local BODY RESPONSE RESULT
   BODY=$(jq -cn --arg method "$METHOD" --arg version "$MCP_VERSION" --argjson params "$PARAMS" \
     '{jsonrpc: "2.0", id: 1, method: $method,
-      params: ($params + {_meta: {"io.modelcontextprotocol/protocolVersion": $version}})}')
+      params: ($params + {_meta: {"io.modelcontextprotocol/protocolVersion": $version,
+        "io.modelcontextprotocol/clientCapabilities": {}}})}')
   # See run_mcp_test for why `|| true` is required here.
   RESPONSE=$(curl -s "http://localhost:$PORT" \
     -H "Content-Type: application/json" \
