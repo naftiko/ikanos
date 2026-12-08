@@ -206,6 +206,8 @@ class McpTaskNotificationsIntegrationTest {
     @Test
     void aSubscriptionToAnEndedTaskShouldSendItsFinalStateThenEnd() throws Exception {
         String taskId = createTask();
+        // The answer is for a question the task has asked: one sent before is not kept for it
+        awaitStatus(taskId, "input_required");
         JsonNode update = post("tasks/update", taskId, JSON.readTree("{\"taskId\":\"" + taskId
                 + "\",\"inputResponses\":{\"steps/confirm\":{\"action\":\"accept\","
                 + "\"content\":{\"confirmed\":false}}}}"), true);
