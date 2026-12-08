@@ -40,7 +40,8 @@ read_resource() {
   local BODY
   BODY=$(jq -cn --arg uri "$1" --arg version "$MCP_VERSION" \
     '{jsonrpc: "2.0", id: 1, method: "resources/read",
-      params: {uri: $uri, _meta: {"io.modelcontextprotocol/protocolVersion": $version}}}')
+      params: {uri: $uri, _meta: {"io.modelcontextprotocol/protocolVersion": $version,
+        "io.modelcontextprotocol/clientCapabilities": {}}}}')
   # See run_mcp_test for why `|| true` is required here.
   curl -s "http://localhost:$PORT" \
     -H "Content-Type: application/json" \
