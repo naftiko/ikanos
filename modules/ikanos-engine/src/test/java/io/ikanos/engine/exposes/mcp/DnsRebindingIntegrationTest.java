@@ -337,7 +337,8 @@ class DnsRebindingIntegrationTest {
     private Reply discoverWith(String headers) throws IOException {
         String body = "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"server/discover\","
                 + "\"params\":{\"_meta\":{\"io.modelcontextprotocol/protocolVersion\":\""
-                + ProtocolDispatcher.MCP_PROTOCOL_VERSION + "\"}}}";
+                + ProtocolDispatcher.MCP_PROTOCOL_VERSION + "\","
+                + "\"io.modelcontextprotocol/clientCapabilities\":{}}}}";
         byte[] bytes = body.getBytes(StandardCharsets.UTF_8);
         return send("POST / HTTP/1.1\r\n" + headers
                 + "Content-Type: application/json\r\n"
