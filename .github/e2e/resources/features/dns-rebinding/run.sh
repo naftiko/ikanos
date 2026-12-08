@@ -49,7 +49,7 @@ discover() {
     -H "Accept: application/json, text/event-stream" \
     -H "MCP-Protocol-Version: $MCP_VERSION" \
     -H "Mcp-Method: server/discover" \
-    -d '{"jsonrpc":"2.0","id":1,"method":"server/discover","params":{"_meta":{"io.modelcontextprotocol/protocolVersion":"'"$MCP_VERSION"'"}}}' \
+    -d '{"jsonrpc":"2.0","id":1,"method":"server/discover","params":{"_meta":{"io.modelcontextprotocol/protocolVersion":"'"$MCP_VERSION"'","io.modelcontextprotocol/clientCapabilities":{}}}}' \
     || true)
   STATUS="${OUT##*$'\n'}"
   BODY="${OUT%$'\n'*}"
