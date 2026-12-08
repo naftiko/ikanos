@@ -41,8 +41,8 @@ public final class ExposeAddressOverride {
     /** The environment variable an operator sets, such as Skipper or a {@code docker run -e}. */
     public static final String VARIABLE = "IKANOS_EXPOSE_ADDRESS";
 
-    /** Where the address comes from, for the messages that name it. */
-    static final String SOURCES = VARIABLE + " or ikanos serve --address";
+    /** Where the address comes from, for the messages that name it, here and in {@code Capability}. */
+    public static final String SOURCES = VARIABLE + " or ikanos serve --address";
 
     /** A host name, without the wildcard {@link ServerHost#HOST_PATTERN} allows. */
     static final Pattern HOST_NAME = Pattern.compile(

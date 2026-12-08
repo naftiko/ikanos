@@ -58,6 +58,45 @@ start_ikanos() {
     serve /app/test.capability.yaml
 }
 
+# start_ikanos_bridged CAPABILITY_FILE [DOCKER_RUN_ARGS...]
+# Starts the Ikanos container on Docker's default bridge network, as a plain
+# `docker run -p` does, instead of --network host: there a listener on the
+# container's localhost is out of the runner's reach, as on any other machine.
+# DOCKER_RUN_ARGS go to docker run before the image, such as -p 3040:3040 or
+# -e IKANOS_EXPOSE_ADDRESS=0.0.0.0.
+start_ikanos_bridged() {
+  local CAP_FILE="$1"
+  shift
+  cleanup_ikanos
+  docker run -d \
+    --name "$IKANOS_CONTAINER" \
+    -v "${CAP_FILE}:/app/test.capability.yaml" \
+    -v "${SECRETS_DIR}:/app/shared" \
+    -e JDK_JAVA_OPTIONS="${IKANOS_JAVA_OPTIONS:-}" \
+    "$@" \
+    "$IKANOS_IMAGE" \
+    serve /app/test.capability.yaml
+}
+
+# wait_listening_inside PORT
+# Waits until something listens on PORT inside the ikanos container, whatever
+# its address: checked from the container itself (busybox nc), so it tells a
+# server that's up from one the runner can reach. Exits 1 with the logs on timeout.
+wait_listening_inside() {
+  local PORT="$1"
+  echo "  Waiting for a listener on port $PORT inside the container..."
+  for _ in $(seq 1 30); do
+    if docker exec "$IKANOS_CONTAINER" nc -z 127.0.0.1 "$PORT" 2>/dev/null; then
+      echo "  Listening on port $PORT inside the container"; return 0
+    fi
+    sleep 2
+  done
+  echo "  FAIL: nothing listened on port $PORT inside the container"
+  docker logs "$IKANOS_CONTAINER"
+  cleanup_ikanos
+  exit 1
+}
+
 # ── Internal readiness pollers (use assert_ready, not these directly) ──────────
 _wait_for_mcp() {
   local PORT="$1"
