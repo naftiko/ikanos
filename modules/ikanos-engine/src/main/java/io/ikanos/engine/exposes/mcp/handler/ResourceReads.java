@@ -19,10 +19,12 @@ import static io.ikanos.engine.util.JsonRpcResponseBuilder.buildJsonRpcError;
 
 import io.ikanos.engine.exposes.mcp.McpErrors;
 import io.ikanos.engine.exposes.mcp.ResourceHandler;
+import io.ikanos.engine.exposes.mcp.ResourceNotFoundException;
 import io.ikanos.engine.exposes.mcp.model.HandlerFailureResult;
 import io.ikanos.engine.exposes.mcp.model.HandlerResult;
 import io.ikanos.engine.util.CallerClaimMissingException;
 import io.ikanos.engine.util.OperationStepExecutor;
+import io.ikanos.engine.util.OutputSelectionException;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
 import tools.jackson.databind.node.ObjectNode;
@@ -66,6 +68,9 @@ final class ResourceReads {
      *       MCP server that refused it for a missing scope (#1220): neither the caller's params
      *       nor the upstream are at fault;</li>
      *   <li>a claim the caller's token does not carry (#998): invalid params;</li>
+     *   <li>a {@code select: single} output that matched nothing (#1104): invalid params, as for
+     *       an unknown resource. Several matches are the data's fault, not the caller's: the
+     *       caller answers its own default;</li>
      *   <li>a failed step or upstream call: an upstream error.</li>
      * </ul>
      */
@@ -79,6 +84,14 @@ final class ResourceReads {
         if (missing != null) {
             return new HandlerFailureResult(INVALID_PARAMS, buildJsonRpcError(idNode,
                     INVALID_PARAMS.getCode(), "Invalid params: " + missing.getMessage()));
+        }
+        if (error instanceof ResourceNotFoundException notFound) {
+            // SEP-2164: the requested URI goes in data.uri
+            return new HandlerFailureResult(INVALID_PARAMS, McpErrors.resourceNotFound(idNode, notFound));
+        }
+        if (error instanceof OutputSelectionException selection && selection.getMatches() == 0) {
+            return new HandlerFailureResult(INVALID_PARAMS, buildJsonRpcError(idNode,
+                    INVALID_PARAMS.getCode(), "Invalid params: " + selection.getMessage()));
         }
         if (error instanceof OperationStepExecutor.StepFailedException) {
             return new HandlerFailureResult(INTERNAL_ERROR, McpErrors.upstreamError(idNode,

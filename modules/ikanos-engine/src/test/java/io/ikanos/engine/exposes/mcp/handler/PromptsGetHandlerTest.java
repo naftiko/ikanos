@@ -33,6 +33,7 @@ import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
 import io.ikanos.engine.consumes.oauth2.TokenUnavailableException;
 import io.ikanos.engine.exposes.mcp.model.HandlerResult;
+import io.ikanos.engine.util.OutputSelectionException;
 import io.ikanos.spec.util.IkanosMappers;
 
 class PromptsGetHandlerTest {
@@ -116,6 +117,27 @@ class PromptsGetHandlerTest {
                         new IllegalArgumentException("Unknown resource URI: docs://missing")));
 
         assertThat(((HandlerFailureResult) result).rpcError()).isEqualTo(INVALID_PARAMS);
+    }
+
+    @Test
+    void embeddedResourceFailureShouldAnswerInvalidParamsWhenSelectSingleMatchesNothing() {
+        // As resources/read answers the same resource (#1104)
+        HandlerResult result = PromptsGetHandler.embeddedResourceFailure(mapper.getNodeFactory()
+                .numberNode(8), new PromptHandler.EmbeddedResourceException("ship",
+                        "ships://IMO-0000000", new OutputSelectionException(0)));
+
+        assertThat(((HandlerFailureResult) result).rpcError()).isEqualTo(INVALID_PARAMS);
+        assertThat(((HandlerFailureResult) result).body().toString())
+                .contains("No result matches the request");
+    }
+
+    @Test
+    void embeddedResourceFailureShouldAnswerInternalErrorWhenSelectSingleMatchesSeveral() {
+        HandlerResult result = PromptsGetHandler.embeddedResourceFailure(mapper.getNodeFactory()
+                .numberNode(9), new PromptHandler.EmbeddedResourceException("ship",
+                        "ships://IMO-9321483", new OutputSelectionException(2)));
+
+        assertThat(((HandlerFailureResult) result).rpcError()).isEqualTo(INTERNAL_ERROR);
     }
 
     @Test
