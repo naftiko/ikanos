@@ -1,0 +1,136 @@
+ikanos: "1.0.0-beta11"
+
+# Consumed mtls (#379): does Ikanos present its client certificate during the TLS handshake?
+# The upstream is Microcks behind the mtls gateway (see mtls-gateway.conf), an HTTPS proxy that
+# requires a client certificate its own authority issued. prepare.sh generates that authority,
+# the gateway's server certificate and both client certificates on every run, and writes the
+# client material into consumed-mtls.yaml (never committed).
+# The rogue adapter trusts the gateway the same way, but presents a certificate another
+# authority issued: the gateway refusing it proves the certificate is what it checks.
+
+capability:
+  binds:
+  - namespace: "mtls-env"
+    description: "Client certificates for the mtls gateway, written by prepare.sh."
+    location: "file:///app/shared/consumed-mtls.yaml"
+    keys:
+      CLIENT_CERT: "client-certificate"
+      CLIENT_KEY: "client-private-key"
+      CLIENT_KEY_PASSPHRASE: "client-private-key-passphrase"
+      GATEWAY_CA: "server-certificate-authorities"
+      ROGUE_CERT: "rogue-client-certificate"
+      ROGUE_KEY: "rogue-client-private-key"
+  - namespace: "bearer-env"
+    description: "Static bearer token for the MCP surface."
+    location: "file:///app/shared/secrets.yaml"
+    keys:
+      MCP_BEARER_TOKEN: "mcp-server-token"
+  consumes:
+
+  - namespace: registry-mtls
+    description: "Registry behind the mtls gateway, with a client certificate it trusts."
+    type: http
+    baseUri: "https://localhost:8094/rest/naftiko-shipyard-maritime-registry-api/1.0.0-alpha2"
+    authentication:
+      type: mtls
+      clientCertificate: "{{CLIENT_CERT}}"
+      clientPrivateKey: "{{CLIENT_KEY}}"
+      clientPrivateKeyPassphrase: "{{CLIENT_KEY_PASSPHRASE}}"
+      serverCertificateAuthorities: "{{GATEWAY_CA}}"
+    resources:
+      ships:
+        path: "/ships"
+        operations:
+          list-ships:
+            method: GET
+            inputParameters:
+              status:
+                in: query
+      ship:
+        path: "/ships/{{imo_number}}"
+        operations:
+          get-ship:
+            method: GET
+            inputParameters:
+              imo_number:
+                in: path
+
+  - namespace: registry-mtls-rogue
+    description: "Same upstream, with a client certificate another authority issued: refused."
+    type: http
+    baseUri: "https://localhost:8094/rest/naftiko-shipyard-maritime-registry-api/1.0.0-alpha2"
+    authentication:
+      type: mtls
+      clientCertificate: "{{ROGUE_CERT}}"
+      clientPrivateKey: "{{ROGUE_KEY}}"
+      serverCertificateAuthorities: "{{GATEWAY_CA}}"
+    resources:
+      ships:
+        path: "/ships"
+        operations:
+          list-ships:
+            method: GET
+
+  exposes:
+  - type: mcp
+    address: "0.0.0.0"
+    port: 3007
+    namespace: consumed-mtls-tools
+    authentication:
+      type: bearer
+      token: "{{MCP_BEARER_TOKEN}}"
+    description: "Calls to an upstream that requires a client certificate, and its negative counterpart"
+    tools:
+
+      mtls-list-ships:
+        description: "List ships through an upstream that requires a client certificate"
+        inputParameters:
+          status:
+            type: string
+            required: false
+            description: "Filter by operational status"
+        call: registry-mtls.list-ships
+        with:
+          status: consumed-mtls-tools.status
+        outputParameters:
+        - type: array
+          mapping: "$."
+          items:
+            type: object
+            properties:
+              imo:
+                type: string
+                mapping: "$.imo_number"
+              name:
+                type: string
+                mapping: "$.vessel_name"
+              status:
+                type: string
+                mapping: "$.operational_status"
+
+      mtls-get-ship:
+        description: "Retrieve one ship through an upstream that requires a client certificate"
+        inputParameters:
+          imo:
+            type: string
+            required: true
+            description: "IMO number of the ship"
+        call: registry-mtls.get-ship
+        with:
+          imo_number: consumed-mtls-tools.imo
+        outputParameters:
+        - type: object
+          properties:
+            imo:
+              type: string
+              mapping: "$.imo_number"
+            name:
+              type: string
+              mapping: "$.vessel_name"
+            status:
+              type: string
+              mapping: "$.operational_status"
+
+      mtls-rogue-certificate:
+        description: "Negative path — the upstream refuses a client certificate it did not issue"
+        call: registry-mtls-rogue.list-ships
