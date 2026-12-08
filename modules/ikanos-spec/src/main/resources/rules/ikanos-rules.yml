@@ -1336,6 +1336,24 @@ rules:
       functionOptions:
         check: https-base-uri
 
+  ikanos-mtls-binds-reference:
+    message: "{{error}}"
+    description: >
+      The PEM fields of an `mtls` authentication (`clientCertificate`,
+      `clientPrivateKey`, `clientPrivateKeyPassphrase` and
+      `serverCertificateAuthorities`) render from the bindings alone, once, when
+      the adapter is built: never from a call parameter. Every variable they use
+      must be a key of a binding, written bare or with its namespace. The engine
+      refuses to load a capability that uses another. A variable inside a
+      `{{#section}}` is not checked, as the engine does not check it either.
+    severity: error
+    recommended: true
+    given: "$"
+    then:
+      function: consumed-mtls
+      functionOptions:
+        check: binds-reference
+
   ikanos-mtls-client-private-key-must-bind:
     message: "{{error}}"
     description: >
@@ -1344,7 +1362,8 @@ rules:
       source control. Write a single Mustache expression naming a binding key, such
       as `{{secrets.PARTNER_CLIENT_PRIVATE_KEY}}`, and declare that key in
       `capability.binds`. A literal key still loads, which keeps a quick local test
-      possible.
+      possible. A reference that no binding declares is reported by
+      `ikanos-mtls-binds-reference`.
     severity: warn
     recommended: true
     given: "$"

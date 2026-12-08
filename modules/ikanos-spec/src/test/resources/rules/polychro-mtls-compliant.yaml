@@ -1,9 +1,10 @@
 # Polychro fixture — mtls rules MUST NOT FIRE:
 #   - ikanos-mtls-https-base-uri: an https:// baseUri, and a baseUri taken whole
 #     from a binding (checked by the engine at load)
+#   - ikanos-mtls-binds-reference: every variable is a key of capability.binds, bare or with
+#     its namespace; a variable inside a section is not checked, as the engine skips it
 #   - ikanos-mtls-client-private-key-must-bind, -client-private-key-passphrase-must-bind and
-#     -client-certificate-must-bind: every field is a key of capability.binds,
-#     bare or with its namespace
+#     -client-certificate-must-bind: no field holds literal text
 ikanos: "1.0.0-beta11"
 info:
   title: "mtls rules — compliant"
@@ -44,6 +45,7 @@ capability:
         type: mtls
         clientCertificate: "{{PARTNER_CLIENT_CERT}}"
         clientPrivateKey: "{{PARTNER_CLIENT_PRIVATE_KEY}}"
+        serverCertificateAuthorities: "{{PARTNER_SERVER_CERTIFICATE_AUTHORITIES}}{{#EXTRA_CA}}{{EXTRA_CA}}{{/EXTRA_CA}}"
       resources:
         health:
           path: "/health"

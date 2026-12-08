@@ -156,6 +156,33 @@ class MtlsMaterialTest {
         assertTrue(error.getMessage().contains("clientPrivateKey"), error.getMessage());
     }
 
+    /** ikanos-mtls-binds-reference reports the same variable, on the same field. */
+    @Test
+    void loadShouldRefuseUnboundServerCertificateAuthorities() {
+        ConsumedMtlsAuthenticationSpec spec = spec();
+        spec.setServerCertificateAuthorities("{{SERVER_CERTIFICATE_AUTHORITIES}}");
+
+        IllegalArgumentException error = assertThrows(IllegalArgumentException.class,
+                () -> MtlsMaterial.load("partner", spec, bindings(client)));
+
+        assertTrue(error.getMessage().contains("SERVER_CERTIFICATE_AUTHORITIES"),
+                error.getMessage());
+        assertTrue(error.getMessage().contains("serverCertificateAuthorities"),
+                error.getMessage());
+    }
+
+    /** ikanos-mtls-binds-reference skips a variable inside a section, as the engine does. */
+    @Test
+    void loadShouldNotRequireAVariableInsideASection() {
+        ConsumedMtlsAuthenticationSpec spec = spec();
+        spec.setServerCertificateAuthorities(
+                "{{SERVER_CERTIFICATE_AUTHORITIES}}{{#EXTRA_CA}}{{EXTRA_CA}}{{/EXTRA_CA}}");
+        Map<String, Object> bindings = bindings(client);
+        bindings.put("SERVER_CERTIFICATE_AUTHORITIES", pki.authority().certificatePem());
+
+        assertNotNull(MtlsMaterial.load("partner", spec, bindings).sslContext());
+    }
+
     @Test
     void loadShouldNeverQuoteTheKeyWhenItIsMalformed() {
         String key = client.keyPem();
