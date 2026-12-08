@@ -85,8 +85,12 @@ function escapeRegExp(text) {
  */
 function readsValue(value, name) {
   const quoted = escapeRegExp(name);
+  // `quoted` is `name` run through escapeRegExp, so it matches literally.
+  // nosemgrep: javascript.lang.security.audit.detect-non-literal-regexp.detect-non-literal-regexp
   return new RegExp("\\{\\{[#^&{]?\\s*" + quoted + "(\\.|\\s*\\})").test(value)
+    // nosemgrep: javascript.lang.security.audit.detect-non-literal-regexp.detect-non-literal-regexp
     || new RegExp("^\\s*[A-Za-z0-9_-]+\\." + quoted + "(\\.|\\[|\\s*$)").test(value)
+    // nosemgrep: javascript.lang.security.audit.detect-non-literal-regexp.detect-non-literal-regexp
     || new RegExp("^\\s*\\$\\." + quoted + "(\\.|\\[|\\s*$)").test(value);
 }
 
