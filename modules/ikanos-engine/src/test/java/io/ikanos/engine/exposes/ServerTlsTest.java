@@ -15,11 +15,14 @@ package io.ikanos.engine.exposes;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertInstanceOf;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
+import java.security.GeneralSecurityException;
 import java.security.Key;
+import java.security.cert.CertificateException;
 import java.util.List;
 import java.util.Map;
 import org.junit.jupiter.api.Test;
@@ -102,6 +105,7 @@ class ServerTlsTest {
 
         assertTrue(error.getMessage().contains("cannot be read as a RSA key"),
                 error.getMessage());
+        assertInstanceOf(GeneralSecurityException.class, error.getCause());
     }
 
     @Test
@@ -124,6 +128,18 @@ class ServerTlsTest {
 
         assertTrue(error.getMessage().contains("is not a PEM certificate"), error.getMessage());
         assertFalse(error.getMessage().contains("/etc/tls"), error.getMessage());
+    }
+
+    @Test
+    void parseCertificatesShouldKeepTheCauseOfAnUnreadableCertificate() {
+        String broken = "-----BEGIN CERTIFICATE-----\nAAAA\n-----END CERTIFICATE-----\n";
+
+        IllegalArgumentException error = assertThrows(IllegalArgumentException.class,
+                () -> ServerTls.parseCertificates(broken, ADAPTER));
+
+        assertTrue(error.getMessage().contains("cannot be read as PEM certificates"),
+                error.getMessage());
+        assertInstanceOf(CertificateException.class, error.getCause());
     }
 
     @Test
