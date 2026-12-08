@@ -1,0 +1,140 @@
+# Polychro fixture — embedded resources that may ask for input (#1307) MUST FAIL linting:
+# ikanos-mcp-embedded-resource-asks fires on each prompt below, and the engine refuses each one
+# at load (McpServerAdapter.requireEmbeddedResourcesThatDoNotAsk), which
+# McpEmbeddedResourceAsksParityTest checks prompt by prompt. Each prompt embeds, by a literal
+# URI, a resource that:
+#   - confirm-inline:      has an elicit step;
+#   - approve-nested:      matches a URI template and has an elicit step in a choice;
+#   - review-through-flow: calls a flow that has an elicit step;
+#   - audit-two-flows:     calls a flow whose call: names a flow that has an elicit step;
+#   - sign-off-upstream:   calls a consumed MCP tool declared mayElicit: true.
+ikanos: "1.0.0-beta11"
+info:
+  title: "MCP embedded resource asks — violations"
+  description: "Fixture with MCP prompts that embed resources that may ask for input."
+capability:
+  consumes:
+    - type: http
+      namespace: docs
+      description: "Documentation API."
+      baseUri: https://docs.example.test
+      resources:
+        page:
+          path: /pages/{{id}}
+          operations:
+            get-page:
+              method: GET
+    - type: mcp
+      namespace: approvals
+      description: "Approvals capability."
+      endpoint: https://approvals.example.test/mcp
+      tools:
+        approve:
+          description: "Approve a document, asking the approver."
+          mayElicit: true
+  aggregates:
+    - namespace: reviews
+      flows:
+        confirm:
+          description: "Asks for a confirmation."
+          steps:
+            - name: ask
+              type: elicit
+              message: "Confirm the review?"
+              fields:
+                confirmed:
+                  type: boolean
+                  description: "Whether the review is confirmed"
+        confirm-again:
+          description: "Calls the flow that asks."
+          call: reviews.confirm
+  exposes:
+    - type: mcp
+      namespace: architecture
+      port: 3001
+      description: "Architecture documentation."
+      resources:
+        confirm:
+          title: "Confirmation"
+          description: "Asks the caller for a confirmation."
+          uri: "docs://confirm"
+          steps:
+            - name: ask
+              type: elicit
+              message: "Please confirm"
+              fields:
+                ok:
+                  type: boolean
+                  description: "Whether it is confirmed"
+        approval:
+          title: "Approval"
+          description: "Asks the caller to approve, in a choice."
+          uri: "docs://approvals/{id}"
+          steps:
+            - name: maybe-ask
+              type: choice
+              if: "true"
+              then:
+                type: elicit
+                message: "Approve?"
+                fields:
+                  ok:
+                    type: boolean
+                    description: "Whether it is approved"
+        review:
+          title: "Review"
+          description: "Calls a flow that asks."
+          uri: "docs://reviews/{id}"
+          steps:
+            - name: confirm
+              type: call
+              what: reviews.confirm
+        audit:
+          title: "Audit"
+          description: "Calls a flow that calls a flow that asks."
+          uri: "docs://audit"
+          steps:
+            - name: confirm
+              type: call
+              what: reviews.confirm-again
+        sign-off:
+          title: "Sign-off"
+          description: "Calls a consumed MCP tool that may ask."
+          uri: "docs://sign-off"
+          steps:
+            - name: approve
+              type: call
+              what: approvals.approve
+      prompts:
+        confirm-inline:
+          title: "Confirm inline"
+          description: "Embeds a resource with an elicit step."
+          template:
+            - role: user
+              resource: "docs://confirm"
+        approve-nested:
+          title: "Approve nested"
+          description: "Embeds a templated resource with a nested elicit step."
+          template:
+            - role: user
+              content: "Approve the document below."
+            - role: user
+              resource: "docs://approvals/A-1"
+        review-through-flow:
+          title: "Review through a flow"
+          description: "Embeds a resource that calls a flow that asks."
+          template:
+            - role: user
+              resource: "docs://reviews/R-1"
+        audit-two-flows:
+          title: "Audit through two flows"
+          description: "Embeds a resource that calls a flow that calls a flow that asks."
+          template:
+            - role: user
+              resource: "docs://audit"
+        sign-off-upstream:
+          title: "Sign-off upstream"
+          description: "Embeds a resource that calls a consumed MCP tool that may ask."
+          template:
+            - role: user
+              resource: "docs://sign-off"

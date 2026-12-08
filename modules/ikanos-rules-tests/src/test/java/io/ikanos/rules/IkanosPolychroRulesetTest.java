@@ -1380,6 +1380,32 @@ public class IkanosPolychroRulesetTest {
                 + " lint clean.\n" + result.output());
     }
 
+    private static final String EMBEDDED_RESOURCE_ASKS_VIOLATIONS =
+        "rules/polychro-mcp-embedded-resource-asks-violations.yaml";
+
+    @Test
+    public void embeddedResourceAsksRuleShouldFireOnEachPromptTheEngineRefuses() {
+        // The engine refuses each of these prompts at load (McpEmbeddedResourceAsksParityTest)
+        LintResult result = lintFixture(EMBEDDED_RESOURCE_ASKS_VIOLATIONS);
+        assertEquals(5, findings(result, "ikanos-mcp-embedded-resource-asks"), result.output());
+        for (String prompt : List.of("confirm-inline", "review-through-flow", "audit-two-flows",
+                "sign-off-upstream")) {
+            assertReportsAt(EMBEDDED_RESOURCE_ASKS_VIOLATIONS, "ikanos-mcp-embedded-resource-asks",
+                "$.capability.exposes[0].prompts." + prompt + ".template[0].resource");
+        }
+        assertReportsAt(EMBEDDED_RESOURCE_ASKS_VIOLATIONS, "ikanos-mcp-embedded-resource-asks",
+            "$.capability.exposes[0].prompts.approve-nested.template[1].resource");
+    }
+
+    @Test
+    public void embeddedResourceAsksRuleShouldAcceptWhatTheEngineLoads() {
+        // The engine loads this fixture (McpEmbeddedResourceAsksParityTest)
+        LintResult result = lintFixture("rules/polychro-mcp-embedded-resource-asks-compliant.yaml");
+        assertEquals(0, result.exitCode(),
+            "#1307: placeholders, a static resource declared first and resources that do not"
+                + " ask must lint clean.\n" + result.output());
+    }
+
     @Test
     public void skillAdapterRemovedRuleShouldFireForCapabilityExpose() {
         assertRuleFires("rules/polychro-skill-adapter-removed-violations.yaml",
