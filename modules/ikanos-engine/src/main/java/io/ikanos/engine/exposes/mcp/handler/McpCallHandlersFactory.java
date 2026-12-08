@@ -153,7 +153,7 @@ public class McpCallHandlersFactory {
         if (CompletionCompleteHandler.servesCompletions(spec)) {
             handlers.add(new CompletionCompleteHandler(adapter,
                     List.of(MCP_PROTOCOL_VERSION, MCP_METHOD),
-                    List.of(protocolsVersionsValidator), List.of(serverDataAppender)));
+                    validators, List.of(serverDataAppender)));
         }
         // Tasks Extension (SEP-2663) methods exist only when a durable capability has task tools.
         if (adapter.servesTasks()) {
