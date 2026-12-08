@@ -265,7 +265,7 @@ class ConsumedWriteExposureTest {
     @Test
     void validateShouldRefuseAPromptThatReachesAWrite() {
         IllegalArgumentException e = assertThrows(IllegalArgumentException.class,
-                () -> validate(spec("", mcpPrompt("call: orders.cancel-order"))));
+                () -> validate(spec("", mcpPrompt("what: orders.cancel-order"))));
 
         assertTrue(e.getMessage().contains("MCP prompt 'checkout'")
                 && e.getMessage().contains("orders.cancel-order"), e.getMessage());
@@ -273,7 +273,7 @@ class ConsumedWriteExposureTest {
 
     @Test
     void validateShouldAcceptAPromptThatOnlyReads() {
-        assertDoesNotThrow(() -> validate(spec("", mcpPrompt("call: orders.get-order"))));
+        assertDoesNotThrow(() -> validate(spec("", mcpPrompt("what: orders.get-order"))));
     }
 
     @Test
