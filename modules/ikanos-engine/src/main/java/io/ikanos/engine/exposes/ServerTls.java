@@ -171,7 +171,7 @@ public final class ServerTls {
             parsed = CertificateFactory.getInstance("X.509").generateCertificates(
                     new ByteArrayInputStream(pem.trim().getBytes(StandardCharsets.US_ASCII)));
         } catch (CertificateException e) {
-            throw new IllegalArgumentException(where + " cannot be read as PEM certificates.");
+            throw new IllegalArgumentException(where + " cannot be read as PEM certificates.", e);
         }
         List<X509Certificate> chain = new ArrayList<>();
         for (Certificate certificate : parsed) {
@@ -200,14 +200,14 @@ public final class ServerTls {
         try {
             der = Base64.getMimeDecoder().decode(matcher.group(1));
         } catch (IllegalArgumentException e) {
-            throw new IllegalArgumentException(where + " is not valid Base64.");
+            throw new IllegalArgumentException(where + " is not valid Base64.", e);
         }
         String algorithm = leaf.getPublicKey().getAlgorithm();
         try {
             return KeyFactory.getInstance(algorithm).generatePrivate(new PKCS8EncodedKeySpec(der));
         } catch (GeneralSecurityException e) {
             throw new IllegalArgumentException(where + " cannot be read as a " + algorithm
-                    + " key, the algorithm of the first certificate of tls.serverCertificate.");
+                    + " key, the algorithm of the first certificate of tls.serverCertificate.", e);
         }
     }
 
@@ -266,7 +266,7 @@ public final class ServerTls {
             return store;
         } catch (GeneralSecurityException | java.io.IOException e) {
             throw new IllegalArgumentException("The tls block of " + adapter
-                    + " cannot hold its key and certificates: " + e.getClass().getSimpleName());
+                    + " cannot hold its key and certificates: " + e.getClass().getSimpleName(), e);
         }
     }
 
