@@ -333,8 +333,8 @@ public class Capability {
             }
             // Adapters on the same port but different addresses in the file now share a listener.
             throw new IllegalArgumentException(conflict.getMessage() + " Every adapter listens on "
-                    + exposeAddress.get() + ", set by " + ExposeAddressOverride.VARIABLE
-                    + " or ikanos serve --address: give each adapter its own port, or a path to"
+                    + exposeAddress.get() + ", set by " + ExposeAddressOverride.SOURCES
+                    + ": give each adapter its own port, or a path to"
                     + " share one.",
                     conflict);
         }

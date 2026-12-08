@@ -1,0 +1,35 @@
+ikanos: "1.0.0-beta11"
+
+# The address override (#1386): a file written for a laptop, its REST adapter on
+# localhost and its MCP adapter without an address (MCP then takes localhost).
+# run.sh runs it with docker run -p on a bridge network, where the container's
+# localhost is out of the runner's reach, without and with IKANOS_EXPOSE_ADDRESS.
+info:
+  title: Expose address override
+capability:
+  exposes:
+  - type: rest
+    address: localhost
+    port: 3040
+    namespace: probe
+    resources:
+      ping:
+        path: /ping
+        operations:
+          ping:
+            method: GET
+            outputParameters:
+              status:
+                type: string
+                value: ok
+  - type: mcp
+    port: 3041
+    namespace: tools
+    description: Answers hello
+    tools:
+      hello:
+        description: Say hello
+        outputParameters:
+          greeting:
+            type: string
+            value: Hello
