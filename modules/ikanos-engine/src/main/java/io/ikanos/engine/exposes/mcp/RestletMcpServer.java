@@ -16,6 +16,7 @@ package io.ikanos.engine.exposes.mcp;
 import io.ikanos.engine.exposes.AccessControl;
 import io.ikanos.engine.exposes.CacheScopes;
 import io.ikanos.engine.exposes.CallerClaims;
+import io.ikanos.engine.exposes.mcp.handler.CompletionCompleteHandler;
 import io.ikanos.engine.exposes.mcp.handler.McpCallHandler;
 import io.ikanos.engine.exposes.mcp.handler.PromptsGetHandler;
 import io.ikanos.engine.exposes.mcp.handler.PromptsListHandler;
@@ -49,6 +50,8 @@ import io.modelcontextprotocol.modern.JsonRpc;
 import io.modelcontextprotocol.modern.McpException;
 import io.modelcontextprotocol.modern.McpSchema;
 import io.modelcontextprotocol.modern.server.McpSyncResponse;
+import io.modelcontextprotocol.modern.server.feature.McpAsyncCompletionHandler;
+import io.modelcontextprotocol.modern.server.feature.McpAsyncPrompt;
 import io.modelcontextprotocol.modern.server.feature.McpAsyncResource;
 import io.modelcontextprotocol.modern.server.feature.McpSyncPrompt;
 import io.modelcontextprotocol.modern.server.feature.McpSyncResource;
@@ -97,7 +100,7 @@ import tools.jackson.databind.node.ObjectNode;
  * caller claims, after the same {@code authorization} check.
  *
  * <p>Experimental: this server serves tools, resources, resource templates, prompts,
- * Skills, tasks, MCP Apps views and deferred tool search, over HTTP and over stdio
+ * completions, Skills, tasks, MCP Apps views and deferred tool search, over HTTP and over stdio
  * ({@link #serveStdio}).</p>
  */
 final class RestletMcpServer {
@@ -179,6 +182,16 @@ final class RestletMcpServer {
                     (ctx, request) -> McpSyncResponse.result(
                             call(dispatcher, calls, mapper, request)))));
         }
+        // Completions (#1210): Restlet serves completion/complete itself, and refuses to register
+        // it as a method, so every prompt and template gets a completion handler that answers
+        // with CompletionCompleteHandler, only when a prompt argument or resource template
+        // declares completions, as the default server serves the method then only. Each prompt
+        // and template gets one, so a known one without completions gets an empty list, as on
+        // the default server; the authorization interceptor checks the requirement of the prompt
+        // or template the ref names (ProtocolDispatcher#requirementsFor).
+        McpAsyncCompletionHandler completions =
+                CompletionCompleteHandler.servesCompletions(adapter.getMcpServerSpec())
+                        ? completionHandler(dispatcher, mapper) : null;
         // Resources, templates and prompts, listed from the JSON the default server's handlers
         // write and read or rendered by its handlers: Ikanos picks which resource serves a URI
         McpCallHandler reads = dispatcher.getMethodHandler(ResourcesReadHandler.METHOD_NAME);
@@ -203,16 +216,18 @@ final class RestletMcpServer {
             if (templates.add(template.path("uriTemplate").asString())) {
                 server.getResourceTemplates().add(new McpResourceTemplate(
                         mapper.convertValue(JSON.treeToValue(template, Map.class),
-                                McpSchema.ResourceTemplate.class), read));
+                                McpSchema.ResourceTemplate.class), read, completions));
             }
         }
         McpCallHandler gets = dispatcher.getMethodHandler(PromptsGetHandler.METHOD_NAME);
         for (JsonNode prompt : listed(dispatcher, PromptsListHandler.METHOD_NAME, "prompts")) {
             McpSchema.Prompt definition = mapper.convertValue(
                     JSON.treeToValue(prompt, Map.class), McpSchema.Prompt.class);
-            server.getPrompts().add(McpBlocking.prompt(McpSyncPrompt.of(definition,
+            McpAsyncPrompt served = McpBlocking.prompt(McpSyncPrompt.of(definition,
                     (ctx, request) -> McpSyncResponse.result(
-                            prompt(dispatcher, gets, mapper, request)))));
+                            prompt(dispatcher, gets, mapper, request))));
+            server.getPrompts().add(completions != null
+                    ? served.withCompletionHandler(completions) : served);
         }
         // The adapter's cache hints on server/discover and every listing, as CacheDataAppender
         // writes them on the default server
@@ -723,6 +738,20 @@ final class RestletMcpServer {
             McpJsonMapper mapper, McpSchema.GetPromptRequest request) {
         return outcome(handle(dispatcher, gets, PromptsGetHandler.METHOD_NAME, request, mapper),
                 mapper, McpSchema.GetPromptResult.class);
+    }
+
+    /**
+     * The completion handler of every prompt and resource template: answers a
+     * {@code completion/complete} with {@link CompletionCompleteHandler}, as {@link #call} does,
+     * so both servers suggest the same values and refuse the same requests.
+     */
+    static McpAsyncCompletionHandler completionHandler(ProtocolDispatcher dispatcher,
+            McpJsonMapper mapper) {
+        McpCallHandler completions =
+                dispatcher.getMethodHandler(CompletionCompleteHandler.METHOD_NAME);
+        return McpBlocking.completion((ctx, request) -> outcome(
+                handle(dispatcher, completions, CompletionCompleteHandler.METHOD_NAME, request,
+                        mapper), mapper, McpSchema.CompleteResult.class));
     }
 
     /**
