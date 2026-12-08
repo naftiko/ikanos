@@ -45,7 +45,7 @@ public class PromptHandler {
      * a value a step produced ({{step-name.field}}, see {@link PromptSteps}).
      */
     private static final Pattern PLACEHOLDER =
-            Pattern.compile("\\{\\{([a-zA-Z0-9_*-]+(?:\\.[a-zA-Z0-9_*-]+)*)\\}\\}");
+            Pattern.compile("\\{\\{([a-zA-Z0-9_-]+(?:\\.[a-zA-Z0-9_-]+)*)\\}\\}");
 
     private final Map<String, McpServerPromptSpec> promptSpecs;
 
