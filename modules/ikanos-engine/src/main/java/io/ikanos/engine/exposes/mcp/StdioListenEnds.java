@@ -39,6 +39,9 @@ import tools.jackson.databind.node.ObjectNode;
  * <p>A stream is told only when the server ended it: one the client cancelled, or that failed,
  * is forgotten. The notification is written through the connector's own {@link StreamTransport},
  * which writes one message at a time, so it never interleaves with another message.</p>
+ *
+ * <p>TODO(restlet-framework-java#1811): drop this class once Restlet's stdio connector sends
+ * the notification itself.</p>
  */
 final class StdioListenEnds {
 
