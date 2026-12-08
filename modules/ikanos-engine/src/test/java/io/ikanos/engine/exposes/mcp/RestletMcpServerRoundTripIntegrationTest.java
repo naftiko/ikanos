@@ -37,8 +37,9 @@ import tools.jackson.databind.node.ObjectNode;
  * Multi round-trip requests (MCP {@code 2026-07-28}) on the Restlet MCP server ({@link
  * RestletMcpServer}, #838) against the default one: an {@code elicit} step under the {@code none}
  * durability mode asks for input with an {@code input_required} result and a sealed {@code
- * requestState}, and the retry carries the answer. Each server seals its own state, so a state is
- * only replayed to the server that issued it.
+ * requestState}, and the retry carries the answer, for {@code tools/call}, {@code resources/read}
+ * and {@code prompts/get} (#1307). Each server seals its own state, so a state is only replayed
+ * to the server that issued it.
  */
 class RestletMcpServerRoundTripIntegrationTest {
 
@@ -48,6 +49,7 @@ class RestletMcpServerRoundTripIntegrationTest {
     private static final String ACCEPT =
             "{\"action\":\"accept\",\"content\":{\"confirmed\":true}}";
     private static final String READ = "shipyard://departures/note";
+    private static final String PROMPT = "departure_briefing";
     private static final HttpClient CLIENT = HttpClient.newHttpClient();
     /** The field a test adds to an error: the HTTP status it came with. */
     private static final String HTTP_STATUS = "httpStatus";
@@ -133,6 +135,24 @@ class RestletMcpServerRoundTripIntegrationTest {
                           confirmed:
                             type: boolean
                             description: Whether the note is published
+                prompts:
+                  departure_briefing:
+                    title: Departure briefing
+                    description: Brief the crew once the duty officer confirms the departure.
+                    arguments:
+                      voyageId:
+                        description: Voyage to brief the crew on
+                    steps:
+                      - name: confirm
+                        type: elicit
+                        message: Brief the crew on the departure?
+                        fields:
+                          confirmed:
+                            type: boolean
+                            description: Whether the briefing goes ahead
+                    template:
+                      - role: user
+                        content: "Brief the crew on {{voyageId}}: confirmed {{confirm.confirmed}}."
             %s""";
 
     private static final String SEALING_KEY = Base64.getEncoder().encodeToString(new byte[16]);
@@ -270,6 +290,43 @@ class RestletMcpServerRoundTripIntegrationTest {
             assertEquals("complete", completed.path("resultType").asString(),
                     completed.toString());
             assertEquals(expected, completed);
+        }
+    }
+
+    @Test
+    void aPromptsGetShouldAskAndCompleteLikeTheDefaultServer() throws Exception {
+        try (Servers servers = new Servers(capability(""))) {
+            JsonNode onRestlet = servers.restlet.prompt(null, null, true);
+            JsonNode onDefault = servers.standard.prompt(null, null, true);
+
+            assertEquals("input_required", onRestlet.path("resultType").asString(),
+                    onRestlet.toString());
+            assertFalse(onRestlet.path("requestState").asString().isEmpty());
+            assertEquals("Brief the crew on the departure?", onRestlet.path("inputRequests")
+                    .path(KEY).path("params").path("message").asString(), onRestlet.toString());
+            assertEquals(withoutState(onDefault), withoutState(onRestlet));
+
+            JsonNode completed = servers.restlet.prompt(
+                    onRestlet.path("requestState").asString(), ACCEPT, true);
+            JsonNode expected = servers.standard.prompt(
+                    onDefault.path("requestState").asString(), ACCEPT, true);
+            assertEquals("complete", completed.path("resultType").asString(),
+                    completed.toString());
+            assertEquals("Brief the crew on VOY-1: confirmed true.", completed.path("messages")
+                    .path(0).path("content").path("text").asString(), completed.toString());
+            assertEquals(expected, completed);
+        }
+    }
+
+    @Test
+    void aPromptsGetWithoutElicitationShouldGetTheSameRequirement() throws Exception {
+        try (Servers servers = new Servers(capability(""))) {
+            JsonNode onRestlet = servers.restlet.prompt(null, null, false);
+            JsonNode onDefault = servers.standard.prompt(null, null, false);
+
+            assertEquals(-32021, onRestlet.path("code").asInt(), onRestlet.toString());
+            assertEquals(400, onRestlet.path(HTTP_STATUS).asInt(), onRestlet.toString());
+            assertEquals(onDefault, onRestlet);
         }
     }
 
@@ -479,6 +536,13 @@ class RestletMcpServerRoundTripIntegrationTest {
         JsonNode read(String state, String answer, boolean elicitation) throws Exception {
             ObjectNode params = JSON.createObjectNode().put("uri", READ);
             return send("resources/read", READ, params, state, answer, elicitation);
+        }
+
+        /** The result, or the error, of a {@code prompts/get} of the briefing for VOY-1. */
+        JsonNode prompt(String state, String answer, boolean elicitation) throws Exception {
+            ObjectNode params = JSON.createObjectNode().put("name", PROMPT);
+            params.putObject("arguments").put("voyageId", "VOY-1");
+            return send("prompts/get", PROMPT, params, state, answer, elicitation);
         }
 
         private JsonNode send(String method, String name, ObjectNode params, String state,
