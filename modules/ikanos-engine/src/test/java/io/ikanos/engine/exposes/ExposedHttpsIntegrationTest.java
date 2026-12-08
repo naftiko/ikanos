@@ -250,7 +250,7 @@ class ExposedHttpsIntegrationTest {
         String version = ProtocolDispatcher.MCP_PROTOCOL_VERSION;
         String body = "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/list\",\"params\":"
                 + "{\"_meta\":{\"io.modelcontextprotocol/protocolVersion\":\"" + version
-                + "\"}}}";
+                + "\",\"io.modelcontextprotocol/clientCapabilities\":{}}}}";
         try (HttpClient client = client()) {
             return client.send(HttpRequest.newBuilder(
                     URI.create("https://127.0.0.1:" + port + path))
