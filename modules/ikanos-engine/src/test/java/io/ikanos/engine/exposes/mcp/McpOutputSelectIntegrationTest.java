@@ -171,6 +171,40 @@ public class McpOutputSelectIntegrationTest {
         assertFalse(response.toString().contains("id-dup"), response::toString);
     }
 
+    @Test
+    void getPromptShouldAnswerInvalidParamsAsResourcesReadWhenNoEmbeddedInvoiceMatches() {
+        JsonNode response = getPrompt("RAF-9");
+
+        assertEquals(-32602, response.path("error").path("code").asInt(), response::toString);
+        assertEquals("Invalid params: No result matches the request",
+                response.path("error").path("message").asString());
+    }
+
+    @Test
+    void getPromptShouldAnswerAnInternalErrorWhenSeveralEmbeddedInvoicesMatch() {
+        JsonNode response = getPrompt("RAF-DUP");
+
+        assertEquals(-32603, response.path("error").path("code").asInt(), response::toString);
+        assertFalse(response.toString().contains("id-dup"), response::toString);
+    }
+
+    private JsonNode getPrompt(String number) {
+        ProtocolDispatcher dispatcher = new ProtocolDispatcher(
+                (McpServerAdapter) capability.getServerAdapters().get(0));
+        ObjectNode request = MAPPER.createObjectNode();
+        request.put("jsonrpc", "2.0");
+        request.put("id", 1);
+        request.put("method", "prompts/get");
+        ObjectNode params = request.putObject("params");
+        params.put("name", "review-invoice");
+        params.putObject("arguments").put("number", number);
+        ObjectNode meta = params.putObject("_meta");
+        meta.put("io.modelcontextprotocol/protocolVersion",
+                ProtocolDispatcher.MCP_PROTOCOL_VERSION);
+        meta.putObject("io.modelcontextprotocol/clientCapabilities");
+        return dispatcher.dispatch(request).responseBody();
+    }
+
     private JsonNode readResource(String uri) {
         ProtocolDispatcher dispatcher = new ProtocolDispatcher(
                 (McpServerAdapter) capability.getServerAdapters().get(0));
@@ -288,6 +322,14 @@ public class McpOutputSelectIntegrationTest {
                             - type: object
                               mapping: "$.invoices[?(@.number == {{number}})]"
                               select: single
+                      prompts:
+                        review-invoice:
+                          description: "Review the invoice with a number."
+                          arguments:
+                            number: { description: "Invoice number." }
+                          template:
+                            - role: user
+                              resource: "lago://invoices/{{number}}"
                 """.formatted(schemaVersion, port);
     }
 

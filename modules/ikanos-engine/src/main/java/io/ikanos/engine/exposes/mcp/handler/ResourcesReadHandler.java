@@ -18,10 +18,8 @@ import tools.jackson.databind.node.ArrayNode;
 import tools.jackson.databind.node.ObjectNode;
 import io.ikanos.engine.consumes.Freshness;
 import io.ikanos.engine.exposes.mcp.McpErrors;
-import io.ikanos.engine.util.OutputSelectionException;
 import io.ikanos.engine.exposes.mcp.McpServerAdapter;
 import io.ikanos.engine.exposes.mcp.ResourceHandler;
-import io.ikanos.engine.exposes.mcp.ResourceNotFoundException;
 import io.ikanos.engine.exposes.mcp.model.HandlerFailureResult;
 import io.ikanos.engine.exposes.mcp.model.HandlerResult;
 import io.ikanos.engine.exposes.mcp.model.HandlerSuccessResult;
@@ -86,18 +84,6 @@ public class ResourcesReadHandler extends McpCallHandler {
         } catch (OperationStepExecutor.StepFailedException e) {
             // An upstream error, unless a token, a scope or a caller claim (#998) is at fault
             return ResourceReads.failure(idNode, uri, e);
-        } catch (OutputSelectionException e) {
-            // A select: single output matched nothing: answered as an unknown resource is (#1104).
-            // Several matches are the data's fault, not the caller's.
-            if (e.getMatches() == 0) {
-                return new HandlerFailureResult(INVALID_PARAMS, buildJsonRpcError(idNode,
-                        INVALID_PARAMS.getCode(), "Invalid params: " + e.getMessage()));
-            }
-            return new HandlerFailureResult(INTERNAL_ERROR,
-                    McpErrors.internalError(idNode, "Error handling resources/read", e));
-        } catch (ResourceNotFoundException e) {
-            // SEP-2164: the requested URI goes in data.uri
-            return new HandlerFailureResult(INVALID_PARAMS, McpErrors.resourceNotFound(idNode, e));
         } catch (IllegalArgumentException e) {
             HandlerResult known = ResourceReads.failure(idNode, uri, e);
             if (known != null) {
