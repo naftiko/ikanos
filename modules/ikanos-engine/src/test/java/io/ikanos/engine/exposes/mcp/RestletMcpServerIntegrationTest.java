@@ -57,6 +57,8 @@ class RestletMcpServerIntegrationTest {
     private static final String SKILLS = "src/test/resources/conformance/sep-2640/capability.yml";
     private static final String TITLED = "src/test/resources/mcp/mcp-hints-capability.yaml";
     private static final String TAGGED = "src/test/resources/mcp/mcp-tool-catalog-capability.yaml";
+    private static final String COMPLETIONS =
+            "src/test/resources/mcp/mcp-completions-capability.yaml";
 
     private static McpServerAdapter restlet;
     private static McpServerAdapter standard;
@@ -468,6 +470,104 @@ class RestletMcpServerIntegrationTest {
                     .path("capabilities").deepCopy();
             ((tools.jackson.databind.node.ObjectNode) expected).remove("logging");
             assertEquals(expected, capabilities);
+        } finally {
+            onRestlet.stop();
+            onDefault.stop();
+        }
+    }
+
+    /**
+     * An adapter that declares completions advertises them on both servers (#1210): Restlet
+     * advertises them once its prompts and templates have completion handlers.
+     */
+    @Test
+    void serverDiscoverShouldAdvertiseCompletionsAsTheDefaultServer() throws Exception {
+        McpServerAdapter onRestlet = start(COMPLETIONS, true);
+        McpServerAdapter onDefault = start(COMPLETIONS, false);
+        try {
+            JsonNode capabilities = result(onRestlet, "server/discover",
+                    JSON.createObjectNode(), null).path("capabilities");
+
+            assertTrue(capabilities.has("completions"), "capabilities: " + capabilities);
+            JsonNode expected = result(onDefault, "server/discover", JSON.createObjectNode(), null)
+                    .path("capabilities").deepCopy();
+            ((ObjectNode) expected).remove("logging");
+            assertEquals(expected, capabilities);
+        } finally {
+            onRestlet.stop();
+            onDefault.stop();
+        }
+    }
+
+    /**
+     * {@code completion/complete} is answered by the same handler on both servers: the values
+     * that match, an empty list for an argument without completions, and {@code -32602} for an
+     * unknown prompt or template or a malformed request.
+     */
+    @Test
+    void completionCompleteShouldMatchTheDefaultServer() throws Exception {
+        McpServerAdapter onRestlet = start(COMPLETIONS, true);
+        McpServerAdapter onDefault = start(COMPLETIONS, false);
+        try {
+            String[] requests = {
+                    // A prompt argument, filtered by prefix
+                    "{\"ref\":{\"type\":\"ref/prompt\",\"name\":\"summarize-ship\"},"
+                            + "\"argument\":{\"name\":\"ship_class\",\"value\":\"f\"}}",
+                    // A resource-template variable
+                    "{\"ref\":{\"type\":\"ref/resource\","
+                            + "\"uri\":\"data://ships/{ship_class}/{ship_name}\"},"
+                            + "\"argument\":{\"name\":\"ship_class\",\"value\":\"CR\"}}",
+                    // An argument without completions
+                    "{\"ref\":{\"type\":\"ref/prompt\",\"name\":\"summarize-ship\"},"
+                            + "\"argument\":{\"name\":\"tone\",\"value\":\"\"}}",
+                    // An unknown prompt
+                    "{\"ref\":{\"type\":\"ref/prompt\",\"name\":\"unknown-prompt\"},"
+                            + "\"argument\":{\"name\":\"ship_class\",\"value\":\"\"}}",
+                    // A URI that matches no template
+                    "{\"ref\":{\"type\":\"ref/resource\",\"uri\":\"data://unknown/{x}\"},"
+                            + "\"argument\":{\"name\":\"x\",\"value\":\"\"}}",
+                    // An argument without a name
+                    "{\"ref\":{\"type\":\"ref/prompt\",\"name\":\"summarize-ship\"},"
+                            + "\"argument\":{\"value\":\"f\"}}"};
+            for (String request : requests) {
+                ObjectNode params = (ObjectNode) JSON.readTree(request);
+
+                JsonNode result = result(onRestlet, "completion/complete", params.deepCopy(),
+                        null);
+
+                JsonNode expected = result(onDefault, "completion/complete", params, null);
+                if (expected.has("code")) {
+                    // Each error is worded by its server: the code is what both share
+                    assertEquals(expected.path("code"), result.path("code"), request);
+                } else {
+                    assertEquals(expected, result, request);
+                }
+            }
+            JsonNode matched = result(onRestlet, "completion/complete",
+                    (ObjectNode) JSON.readTree(requests[0]), null);
+            assertEquals("[\"frigate\",\"Freighter\"]",
+                    matched.path("completion").path("values").toString(), "values: " + matched);
+        } finally {
+            onRestlet.stop();
+            onDefault.stop();
+        }
+    }
+
+    /** Without declared completions, neither server knows the method. */
+    @Test
+    void completionCompleteShouldBeUnknownOnBothServersWhenNoneIsDeclared() throws Exception {
+        McpServerAdapter onRestlet = start(RESOURCES, true);
+        McpServerAdapter onDefault = start(RESOURCES, false);
+        try {
+            ObjectNode params = (ObjectNode) JSON.readTree(
+                    "{\"ref\":{\"type\":\"ref/prompt\",\"name\":\"summary-prompt\"},"
+                            + "\"argument\":{\"name\":\"format\",\"value\":\"b\"}}");
+
+            JsonNode result = result(onRestlet, "completion/complete", params.deepCopy(), null);
+
+            assertEquals(-32601, result.path("code").asInt(), "error: " + result);
+            assertEquals(result(onDefault, "completion/complete", params, null).path("code"),
+                    result.path("code"));
         } finally {
             onRestlet.stop();
             onDefault.stop();

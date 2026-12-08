@@ -314,6 +314,68 @@ class McpAnonymousAccessIntegrationTest {
         }
     }
 
+    // ─── completion/complete (#1210) ────────────────────────────────────────────
+
+    @Test
+    void completionOfAnAnonymousPromptShouldSucceedWithoutToken() throws Exception {
+        McpServerAdapter adapter = startCompletionShop();
+        try {
+            HttpResponse<String> response = complete(adapter, "ref/prompt", "name",
+                    "guest-prompt", null);
+
+            assertEquals(200, response.statusCode(), response.body());
+            assertEquals("[\"frigate\"]", JSON.readTree(response.body()).path("result")
+                    .path("completion").path("values").toString(), response.body());
+        } finally {
+            adapter.stop();
+        }
+    }
+
+    @Test
+    void completionOfAProtectedPromptOrTemplateShouldGetTheChallengeWithoutToken()
+            throws Exception {
+        McpServerAdapter adapter = startCompletionShop();
+        try {
+            for (String[] ref : new String[][] {{"ref/prompt", "name", "member-prompt"},
+                    {"ref/resource", "uri", "shop://ships/{ship_class}"},
+                    // An unknown ref answers to the adapter's requirement, which is not anonymous
+                    {"ref/prompt", "name", "no-such-prompt"},
+                    {"ref/resource", "uri", "shop://nothing/{x}"}}) {
+                HttpResponse<String> response = complete(adapter, ref[0], ref[1], ref[2], null);
+
+                assertEquals(401, response.statusCode(), ref[2] + ": " + response.body());
+                assertTrue(response.headers().firstValue("WWW-Authenticate").orElse("")
+                        .contains("resource_metadata="), ref[2]);
+            }
+        } finally {
+            adapter.stop();
+        }
+    }
+
+    @Test
+    void completionShouldRefuseATokenWithoutTheScopeOfThePromptOrTemplate() throws Exception {
+        McpServerAdapter adapter = startCompletionShop();
+        try {
+            String reader = "Bearer " + token(adapter, new JWTClaimsSet.Builder()
+                    .subject("alice").claim("scope", "orders.read"));
+            String nobody = "Bearer " + token(adapter, new JWTClaimsSet.Builder()
+                    .subject("bob"));
+
+            assertEquals(403, complete(adapter, "ref/prompt", "name", "member-prompt", nobody)
+                    .statusCode(), "the prompt answers to the adapter's orders.read");
+            assertEquals(403, complete(adapter, "ref/resource", "uri",
+                    "shop://ships/{ship_class}", reader).statusCode(),
+                    "the template requires fleet.admin");
+            HttpResponse<String> allowed = complete(adapter, "ref/prompt", "name",
+                    "member-prompt", reader);
+            assertEquals(200, allowed.statusCode(), allowed.body());
+            assertEquals("[\"frigate\"]", JSON.readTree(allowed.body()).path("result")
+                    .path("completion").path("values").toString(), allowed.body());
+        } finally {
+            adapter.stop();
+        }
+    }
+
     @Test
     void adapterDefaultAnonymousShouldOpenEveryItemThatDoesNotOverrideIt() throws Exception {
         try (RecordingUpstream upstream = new RecordingUpstream()) {
@@ -890,6 +952,98 @@ class McpAnonymousAccessIntegrationTest {
                 """.formatted(IKANOS, port, mockAsPort, port, adapterAuthorization.indent(6),
                 upstream.baseUri(), upstream.baseUri());
         return startAdapter(yaml);
+    }
+
+    /**
+     * An OAuth2 MCP adapter with {@code required: false} whose own authorization requires
+     * {@code orders.read}, with completions on an anonymous prompt {@code guest-prompt}, on a
+     * prompt {@code member-prompt} that inherits the adapter's authorization, and on a resource
+     * template that requires {@code fleet.admin}.
+     */
+    private McpServerAdapter startCompletionShop() throws Exception {
+        int port = findFreePort();
+        String yaml = """
+                ikanos: "%s"
+                info:
+                  title: "Completion shop"
+                  description: "Completions under each item's authorization"
+                capability:
+                  exposes:
+                    - type: "mcp"
+                      address: "127.0.0.1"
+                      port: %d
+                      namespace: "completion-mcp"
+                      description: "A shop that completes ship classes"
+                      authentication:
+                        type: "oauth2"
+                        authorizationServerUri: "http://127.0.0.1:%d"
+                        resource: "http://127.0.0.1:%d/mcp"
+                        scopes: ["orders.read", "fleet.admin"]
+                        required: false
+                      authorization:
+                        scopes: ["orders.read"]
+                      tools:
+                        hello:
+                          description: "Says hello"
+                          outputParameters:
+                            - type: "string"
+                              value: "hi"
+                      resources:
+                        ship:
+                          title: "Ship"
+                          description: "A ship of a class"
+                          uri: "shop://ships/{ship_class}"
+                          call: "shop.get-order"
+                          authorization:
+                            scopes: ["fleet.admin"]
+                          completions:
+                            ship_class:
+                              values: ["frigate", "cruiser"]
+                      prompts:
+                        guest-prompt:
+                          title: "Guest prompt"
+                          description: "Anyone may complete it"
+                          authorization:
+                            access: "anonymous"
+                          arguments:
+                            ship_class:
+                              description: "The class"
+                              completions:
+                                values: ["frigate", "cruiser"]
+                          template:
+                            - role: "user"
+                              content: "Tell a guest about {{ship_class}}"
+                        member-prompt:
+                          title: "Member prompt"
+                          description: "Answers to the adapter's authorization"
+                          arguments:
+                            ship_class:
+                              description: "The class"
+                              completions:
+                                values: ["frigate", "cruiser"]
+                          template:
+                            - role: "user"
+                              content: "Tell a member about {{ship_class}}"
+                  consumes:
+                    - type: "http"
+                      namespace: "shop"
+                      baseUri: "http://127.0.0.1:9"
+                      resources:
+                        order:
+                          path: "/orders/42"
+                          operations:
+                            get-order:
+                              method: "GET"
+                """.formatted(IKANOS, port, mockAsPort, port);
+        return startAdapter(yaml);
+    }
+
+    /** A {@code completion/complete} of {@code ship_class} from "f", for the given ref. */
+    private HttpResponse<String> complete(McpServerAdapter adapter, String type, String key,
+            String value, String authorization) throws Exception {
+        return send(adapter, "completion/complete", null, "{\"ref\":{\"type\":\"" + type
+                + "\",\"" + key + "\":\"" + value + "\"},\"argument\":{\"name\":\"ship_class\","
+                + "\"value\":\"f\"}}", authorization);
     }
 
     /**
