@@ -167,6 +167,20 @@ class McpCompletionIntegrationTest {
     }
 
     @Test
+    void completeShouldRefuseARequestWithoutClientCapabilities() throws Exception {
+        ObjectNode request = (ObjectNode) json.readTree(complete(
+                "{\"type\":\"ref/prompt\",\"name\":\"summarize-ship\"}", "ship_class", "f"));
+        ((ObjectNode) request.get("params")).putObject("_meta").put(
+                "io.modelcontextprotocol/protocolVersion", ProtocolDispatcher.MCP_PROTOCOL_VERSION);
+
+        JsonNode response = dispatcher.dispatch(request).responseBody();
+
+        // SEP-2575: every 2026-07-28 request carries a complete _meta, as on the other methods
+        assertEquals(JsonRpcError.INVALID_PARAMS.getCode(),
+                response.path("error").path("code").asInt(), response.toString());
+    }
+
+    @Test
     void completeShouldCapTheValuesAtOneHundred(@TempDir Path dir) throws Exception {
         StringBuilder values = new StringBuilder();
         for (int i = 0; i < 150; i++) {
@@ -240,8 +254,9 @@ class McpCompletionIntegrationTest {
         ObjectNode params = request.has("params") && request.get("params").isObject()
                 ? (ObjectNode) request.get("params")
                 : request.putObject("params");
-        params.putObject("_meta").put("io.modelcontextprotocol/protocolVersion",
+        ObjectNode meta = params.putObject("_meta").put("io.modelcontextprotocol/protocolVersion",
                 ProtocolDispatcher.MCP_PROTOCOL_VERSION);
+        meta.putObject("io.modelcontextprotocol/clientCapabilities");
         return dispatcher.dispatch(request).responseBody();
     }
 }
