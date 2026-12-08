@@ -417,16 +417,9 @@ public class ProtocolDispatcher {
         if (CompletionCompleteHandler.PROMPT_REF.equals(type)) {
             return adapter.promptRequirementFor(ref.path("name").asString(""));
         }
-        McpServerResourceSpec template = null;
-        if (CompletionCompleteHandler.RESOURCE_REF.equals(type)) {
-            String uri = ref.path("uri").asString("");
-            for (McpServerResourceSpec resource : serverSpec.getResources().values()) {
-                if (resource.isTemplate() && uri.equals(resource.getUri())) {
-                    template = resource;
-                    break;
-                }
-            }
-        }
+        McpServerResourceSpec template = CompletionCompleteHandler.RESOURCE_REF.equals(type)
+                ? CompletionCompleteHandler.templateFor(serverSpec, ref.path("uri").asString(""))
+                : null;
         return AccessControl.effectiveForResource(serverSpec, template);
     }
 
