@@ -70,6 +70,7 @@ functions:
   - mcp-prompt-steps
   - mcp-completions
   - mcp-prompt-content
+  - mcp-embedded-resource-asks
 
 rules:
 
@@ -1659,6 +1660,24 @@ rules:
       function: mcp-prompt-content
       functionOptions:
         check: image
+
+  ikanos-mcp-embedded-resource-asks:
+    message: "{{error}}"
+    description: >
+      `prompts/get` has no round trips to ask the caller in. A prompt message that
+      embeds, by a literal URI, a resource that may ask for input (an `elicit`
+      step at any depth, or a call, through its `call:` or a `call` step, to a
+      consumed MCP tool declared `mayElicit: true` or a flow that may ask) fails
+      every `prompts/get` of the prompt: the engine refuses to load the adapter.
+      The resource is the first one that serves the URI, as `resources/read`
+      picks it: a static resource never asks. A URI with a {{arg}} placeholder
+      is only known at render time, where the engine refuses it, and a
+      `skill://` URI is not checked.
+    severity: error
+    recommended: true
+    given: "$"
+    then:
+      function: mcp-embedded-resource-asks
 
   # MCP Apps (SEP-1865) — interactive ui:// views linked from exposed MCP tools
 
