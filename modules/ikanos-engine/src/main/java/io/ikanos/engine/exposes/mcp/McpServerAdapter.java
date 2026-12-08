@@ -300,8 +300,18 @@ public class McpServerAdapter extends ServerAdapter {
         org.restlet.ext.mcp.McpServerAdapter mcp =
                 RestletMcpServer.create(this, dispatcher, context);
         this.restletServer.set(mcp);
+        // DnsRebindingFilter, outermost, has already checked Origin against the adapter's
+        // allowed origins (#1209); Restlet's own check admits no Origin by default, so a
+        // browser client the filter lets through would be refused again: drop the header here.
+        Restlet checked = new Filter(context, mcp) {
+            @Override
+            protected int beforeHandle(Request request, Response response) {
+                request.getHeaders().removeAll("Origin", true);
+                return CONTINUE;
+            }
+        };
         // The hosted links and upload targets of the files extension sit under the MCP address
-        Restlet endpoint = limitRequestsInProgress(McpFilesResource.routeAhead(context, mcp));
+        Restlet endpoint = limitRequestsInProgress(McpFilesResource.routeAhead(context, checked));
 
         // Server card (SEP-2127): public by default, so it is routed ahead of the trusted peer
         // check and the authentication chain. With card.authenticated, only its CORS preflight

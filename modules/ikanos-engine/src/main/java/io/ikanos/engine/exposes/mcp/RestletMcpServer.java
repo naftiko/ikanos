@@ -158,7 +158,8 @@ final class RestletMcpServer {
         }
         // Ikanos bounds neither the calls in progress here (the chain's limit does, in front of
         // the adapter), nor the time of a call, nor the size of a message; allowedOrigins keeps
-        // Restlet's empty default, a wire change #838 lists.
+        // Restlet's empty default, as DnsRebindingFilter checks Origin and McpServerAdapter drops
+        // it before the server sees it (#1209).
         server.setMaxConcurrentCalls(Integer.MAX_VALUE);
         server.setRequestTimeout(REQUEST_TIMEOUT);
         server.setMaxMessageBytes(Integer.MAX_VALUE - 1);
