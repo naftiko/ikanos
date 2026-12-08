@@ -9,17 +9,32 @@
  *                       presented during the TLS handshake, so a plain HTTP upstream never asks
  *                       for it. A `baseUri` taken whole from a binding (`{{API_URL}}`) is checked
  *                       by the engine when the capability loads;
+ *   - "binds-reference": every variable of the four PEM fields (`clientCertificate`,
+ *                       `clientPrivateKey`, `clientPrivateKeyPassphrase`,
+ *                       `serverCertificateAuthorities`) is a key of `binds` or `capability.binds`,
+ *                       written bare (`{{KEY}}`) or with its namespace (`{{namespace.KEY}}`). The
+ *                       engine renders them from the bindings alone when the adapter is built and
+ *                       refuses to load the capability otherwise (`MtlsMaterial.load`). Like the
+ *                       engine (`Resolver.emptyVariables`), a variable inside a `{{#section}}` or
+ *                       an `{{^inverted}}` section is not checked;
  *   - "binds":          the field named by `functionOptions.field` (`clientPrivateKey`,
- *                       `clientPrivateKeyPassphrase` or `clientCertificate`) is not a single Mustache
- *                       expression naming a key declared in `binds` or `capability.binds`
- *                       (`{{KEY}}` or `{{namespace.KEY}}`).
+ *                       `clientPrivateKeyPassphrase` or `clientCertificate`) holds literal text,
+ *                       besides its Mustache tags: the value is written into the capability
+ *                       rather than read from a binding. A reference no binding provides is
+ *                       "binds-reference"'s.
  *
  * The schema already requires `clientCertificate` and `clientPrivateKey`, and refuses `mtls` on any
  * adapter but `ConsumesHttp`, so no rule repeats those checks. Messages never quote a value: it
  * may be a private key.
  */
-const MUSTACHE_PATTERN = /^\{\{\s*(?:([A-Za-z0-9_-]+)\.)?([A-Za-z0-9_-]+)\s*\}\}$/;
 const WHOLE_PLACEHOLDER = /^\{\{[A-Za-z0-9_.-]+\}\}$/;
+/** A Mustache tag: `{{{name}}}`, or `{{name}}` with an optional sigil (`#`, `^`, `/`, `&`, ...). */
+const TAG = /\{\{\{\s*([^}]*?)\s*\}\}\}|\{\{\s*([#^\/!>&=]?)\s*([^}]*?)\s*\}\}/g;
+/** The PEM fields of `mtls`, all rendered from the bindings when the adapter is built. */
+const PEM_FIELDS = [
+  "clientCertificate", "clientPrivateKey", "clientPrivateKeyPassphrase",
+  "serverCertificateAuthorities",
+];
 
 export default function consumedMtls(document, options) {
   if (!document || typeof document !== "object") {
@@ -45,9 +60,11 @@ export default function consumedMtls(document, options) {
       const at = [...basePath, index];
       if (check === "https-base-uri") {
         checkBaseUri(entry.baseUri, [...at, "baseUri"], results);
+      } else if (check === "binds-reference") {
+        PEM_FIELDS.forEach((name) => checkReferences(authentication[name], bindings,
+          [...at, "authentication", name], name, results));
       } else if (check === "binds" && typeof field === "string") {
-        checkBinding(authentication[field], bindings, [...at, "authentication", field],
-          field, results);
+        checkLiteral(authentication[field], [...at, "authentication", field], field, results);
       }
     });
   };
@@ -69,46 +86,64 @@ function checkBaseUri(baseUri, path, results) {
   }
 }
 
-function checkBinding(declared, bindings, path, field, results) {
+function checkLiteral(declared, path, field, results) {
   if (typeof declared !== "string" || declared.trim() === "") {
     return;
   }
-  const match = declared.match(MUSTACHE_PATTERN);
-  if (!match) {
+  if (declared.replace(TAG, "").trim() !== "") {
     results.push({
       message: "mtls " + field + " is written into the capability. Reference a binding key "
         + "instead, in double braces, so it stays out of source control.",
       path,
     });
+  }
+}
+
+function checkReferences(declared, bindings, path, field, results) {
+  if (typeof declared !== "string") {
     return;
   }
-  const ns = match[1];
-  const key = match[2];
-  if (ns !== undefined) {
-    const keys = bindings.byNamespace.get(ns);
-    if (!keys) {
+  for (const reference of topLevelVariables(declared)) {
+    if (!isBound(reference, bindings)) {
       results.push({
-        message: "mtls " + field + " references binding namespace '" + ns
-          + "', but no matching entry exists in 'binds' or 'capability.binds'.",
-        path,
-      });
-    } else if (!keys.has(key)) {
-      results.push({
-        message: "mtls " + field + " references key '" + key + "' on binding '" + ns
-          + "', but that key is not declared. Add it to the keys of the '" + ns
-          + "' entry in capability.binds.",
+        message: "mtls " + field + " uses the variable '" + reference + "', which no key of "
+          + "'binds' or 'capability.binds' gives: the mtls material renders from bindings only, "
+          + "when the capability loads.",
         path,
       });
     }
-    return;
   }
-  if (!bindings.allKeys.has(key)) {
-    results.push({
-      message: "mtls " + field + " references key '" + key + "', but no binding declares "
-        + "it. Add it to the keys of an entry in 'capability.binds'.",
-      path,
-    });
+}
+
+/**
+ * The variables of a template outside any section, in order and without repeats, as the engine
+ * lists them (`Resolver.emptyVariables`): `{{name}}`, `{{{name}}}` and `{{&name}}`, not `.`.
+ */
+function topLevelVariables(template) {
+  const found = [];
+  let depth = 0;
+  for (const match of template.matchAll(TAG)) {
+    const sigil = match[1] !== undefined ? "{" : match[2];
+    const name = match[1] !== undefined ? match[1] : match[3];
+    if (sigil === "#" || sigil === "^") {
+      depth++;
+    } else if (sigil === "/") {
+      depth = Math.max(0, depth - 1);
+    } else if ((sigil === "" || sigil === "&" || sigil === "{") && depth === 0
+        && name !== "" && name !== "." && !found.includes(name)) {
+      found.push(name);
+    }
   }
+  return found;
+}
+
+function isBound(reference, bindings) {
+  const dot = reference.indexOf(".");
+  if (dot < 0) {
+    return bindings.allKeys.has(reference);
+  }
+  const keys = bindings.byNamespace.get(reference.substring(0, dot));
+  return keys !== undefined && keys.has(reference.substring(dot + 1));
 }
 
 function collectBindings(doc) {

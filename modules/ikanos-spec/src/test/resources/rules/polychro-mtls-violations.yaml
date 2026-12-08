@@ -1,8 +1,11 @@
 # Polychro fixture — mtls rules MUST FIRE:
 #   - ikanos-mtls-https-base-uri: a plain http:// baseUri (once)
-#   - ikanos-mtls-client-private-key-must-bind: a literal key, and a key no binding declares (twice)
+#   - ikanos-mtls-binds-reference: a binding namespace that doesn't exist, a key no binding
+#     declares, a key its namespace doesn't declare, and an unbound serverCertificateAuthorities
+#     (four times, never on the section variable)
+#   - ikanos-mtls-client-private-key-must-bind: a literal key (once, never on a reference)
 #   - ikanos-mtls-client-private-key-passphrase-must-bind: a literal passphrase (once)
-#   - ikanos-mtls-client-certificate-must-bind: a binding namespace that doesn't exist (once)
+#   - ikanos-mtls-client-certificate-must-bind: a literal certificate (once)
 # The key below is not a key: a placeholder shaped like a literal value.
 ikanos: "1.0.0-beta11"
 info:
@@ -18,11 +21,11 @@ capability:
   consumes:
     - type: http
       namespace: b2b-partner
-      description: "A literal key and passphrase, over plain HTTP."
+      description: "A literal certificate, key and passphrase, over plain HTTP."
       baseUri: "http://api.partner.example.com"
       authentication:
         type: mtls
-        clientCertificate: "{{PARTNER_CLIENT_CERT}}"
+        clientCertificate: "not-a-real-certificate-written-inline"
         clientPrivateKey: "not-a-real-key-written-inline"
         clientPrivateKeyPassphrase: "not-a-real-passphrase"
       resources:
@@ -39,6 +42,8 @@ capability:
         type: mtls
         clientCertificate: "{{vault.GW_CLIENT_CERT}}"
         clientPrivateKey: "{{GW_CLIENT_PRIVATE_KEY}}"
+        clientPrivateKeyPassphrase: "{{partner-mtls.GW_KEY_PASSPHRASE}}"
+        serverCertificateAuthorities: "{{GW_CA}}{{#GW_EXTRA_CA}}{{GW_EXTRA_CA}}{{/GW_EXTRA_CA}}"
       resources:
         health:
           path: "/health"

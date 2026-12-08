@@ -1694,27 +1694,61 @@ public class IkanosPolychroRulesetTest {
     }
 
     @Test
-    public void mtlsKeyRuleShouldWarnOnAKeyWrittenIntoTheCapability() {
+    public void mtlsBindsRuleShouldFailOnAKeyNoBindingDeclares() {
+        assertRuleFires("rules/polychro-mtls-violations.yaml", "ikanos-mtls-binds-reference");
+        assertWarnsOn("rules/polychro-mtls-violations.yaml",
+            "ikanos-mtls-binds-reference", "'GW_CLIENT_PRIVATE_KEY'");
+    }
+
+    @Test
+    public void mtlsBindsRuleShouldFailOnAnUndeclaredBindingNamespace() {
+        assertWarnsOn("rules/polychro-mtls-violations.yaml",
+            "ikanos-mtls-binds-reference", "'vault.GW_CLIENT_CERT'");
+    }
+
+    @Test
+    public void mtlsBindsRuleShouldFailOnAKeyItsNamespaceDoesNotDeclare() {
+        assertWarnsOn("rules/polychro-mtls-violations.yaml",
+            "ikanos-mtls-binds-reference", "'partner-mtls.GW_KEY_PASSPHRASE'");
+    }
+
+    @Test
+    public void mtlsBindsRuleShouldFailOnUnboundServerCertificateAuthorities() {
+        assertWarnsOn("rules/polychro-mtls-violations.yaml",
+            "ikanos-mtls-binds-reference", "'GW_CA'");
+    }
+
+    @Test
+    public void mtlsBindsRuleShouldSkipAVariableInsideASectionLikeTheEngine() {
+        assertEquals(4, countFindings("rules/polychro-mtls-violations.yaml",
+            "ikanos-mtls-binds-reference"));
+        LintResult result = lintFixtureAtSeverity("rules/polychro-mtls-violations.yaml", "warn");
+        assertFalse(result.output().contains("'GW_EXTRA_CA'"), result.output());
+    }
+
+    @Test
+    public void mtlsKeyRuleShouldWarnOnAKeyWrittenIntoTheCapabilityOnly() {
         assertWarnsOn("rules/polychro-mtls-violations.yaml",
             "ikanos-mtls-client-private-key-must-bind", "written into the capability");
+        // The unbound reference is ikanos-mtls-binds-reference's, at error level
+        assertEquals(1, countFindings("rules/polychro-mtls-violations.yaml",
+            "ikanos-mtls-client-private-key-must-bind"));
     }
 
     @Test
-    public void mtlsKeyRuleShouldWarnOnAKeyNoBindingDeclares() {
-        assertWarnsOn("rules/polychro-mtls-violations.yaml",
-            "ikanos-mtls-client-private-key-must-bind", "'GW_CLIENT_PRIVATE_KEY'");
-    }
-
-    @Test
-    public void mtlsPassphraseRuleShouldWarnOnAPassphraseWrittenIntoTheCapability() {
+    public void mtlsPassphraseRuleShouldWarnOnAPassphraseWrittenIntoTheCapabilityOnly() {
         assertWarnsOn("rules/polychro-mtls-violations.yaml",
             "ikanos-mtls-client-private-key-passphrase-must-bind", "written into the capability");
+        assertEquals(1, countFindings("rules/polychro-mtls-violations.yaml",
+            "ikanos-mtls-client-private-key-passphrase-must-bind"));
     }
 
     @Test
-    public void mtlsCertificateRuleShouldWarnOnAnUndeclaredBindingNamespace() {
+    public void mtlsCertificateRuleShouldWarnOnACertificateWrittenIntoTheCapabilityOnly() {
         assertWarnsOn("rules/polychro-mtls-violations.yaml",
-            "ikanos-mtls-client-certificate-must-bind", "'vault'");
+            "ikanos-mtls-client-certificate-must-bind", "written into the capability");
+        assertEquals(1, countFindings("rules/polychro-mtls-violations.yaml",
+            "ikanos-mtls-client-certificate-must-bind"));
     }
 
     @Test
@@ -1730,6 +1764,8 @@ public class IkanosPolychroRulesetTest {
         LintResult result = lintFixtureAtSeverity("rules/polychro-mtls-violations.yaml", "warn");
         assertFalse(result.output().contains("not-a-real-key-written-inline"), result.output());
         assertFalse(result.output().contains("not-a-real-passphrase"), result.output());
+        assertFalse(result.output().contains("not-a-real-certificate-written-inline"),
+            result.output());
     }
 
     @Test
