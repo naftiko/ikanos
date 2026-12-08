@@ -49,7 +49,7 @@ class McpEmbeddedResourceAsksParityTest {
                 server(read("polychro-mcp-embedded-resource-asks-violations.yaml")).getPrompts()
                         .keySet());
         assertEquals(List.of("confirm-inline", "approve-nested", "review-through-flow",
-                "audit-two-flows", "sign-off-upstream"), prompts);
+                "audit-two-flows", "sign-off-upstream", "draft-reply", "list-roots"), prompts);
 
         for (String prompt : prompts) {
             IkanosSpec spec = read("polychro-mcp-embedded-resource-asks-violations.yaml");

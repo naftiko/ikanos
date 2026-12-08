@@ -12,9 +12,10 @@
  *     `McpServerAdapter.resourceElicitationModes` picks it: a static resource (`location`) whose
  *     URI is the URI or a parent of it never asks; a dynamic resource whose URI, or URI template
  *     with {param} parts, matches it asks when its `call:` or its steps may ask;
- *   - a unit may ask (`Elicitation.modes`) when it has an `elicit` step, at any depth of its
- *     steps (`steps`, `tracks`, `then`, `else`, `do`), or calls, with its `call:` or the `what`
- *     of a `call` step, a consumed MCP tool declared `mayElicit: true` or a flow that may ask.
+ *   - a unit may ask (`Elicitation.modes`) when it has an `elicit`, `sample` or `roots` step
+ *     (#1211), at any depth of its steps (`steps`, `tracks`, `then`, `else`, `do`), or calls,
+ *     with its `call:` or the `what` of a `call` step, a consumed MCP tool declared
+ *     `mayElicit: true` or a flow that may ask.
  *
  * Walks both `capability.*` and root-level sections (shared section documents). A namespace
  * imported from another document is out of reach of a single-document lint and is skipped.
@@ -111,7 +112,8 @@ function stepAsks(model, step) {
   if (!step || typeof step !== "object") {
     return false;
   }
-  if (step.type === "elicit") {
+  // Elicitation.modes: an elicit step asks for a form or a URL, sample for sampling, roots for roots
+  if (step.type === "elicit" || step.type === "sample" || step.type === "roots") {
     return true;
   }
   if (step.type === "call" && typeof step.what === "string" && model.asks.has(step.what)) {

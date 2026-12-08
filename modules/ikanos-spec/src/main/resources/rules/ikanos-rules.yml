@@ -1665,8 +1665,8 @@ rules:
     message: "{{error}}"
     description: >
       `prompts/get` has no round trips to ask the caller in. A prompt message that
-      embeds, by a literal URI, a resource that may ask for input (an `elicit`
-      step at any depth, or a call, through its `call:` or a `call` step, to a
+      embeds, by a literal URI, a resource that may ask for input (an `elicit`,
+      `sample` or `roots` step at any depth, or a call, through its `call:` or a `call` step, to a
       consumed MCP tool declared `mayElicit: true` or a flow that may ask) fails
       every `prompts/get` of the prompt: the engine refuses to load the adapter.
       The resource is the first one that serves the URI, as `resources/read`
