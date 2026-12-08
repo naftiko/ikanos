@@ -81,7 +81,7 @@ class ScriptRuntimeLoadIntegrationTest {
                     - name: both
                       type: parallel
                       tracks:
-                        score:
+                        - name: score
                           type: script
                           language: python
                           location: "file:///app/scripts"
