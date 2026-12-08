@@ -6,6 +6,7 @@ ikanos: "1.0.0-beta11"
 # localhost is out of the runner's reach, without and with IKANOS_EXPOSE_ADDRESS.
 info:
   title: Expose address override
+  description: A file written for localhost, run in a container with and without IKANOS_EXPOSE_ADDRESS.
 capability:
   exposes:
   - type: rest
@@ -15,6 +16,7 @@ capability:
     resources:
       ping:
         path: /ping
+        description: Answers ok, so a caller outside the container can tell it is reached.
         operations:
           ping:
             method: GET
@@ -28,7 +30,7 @@ capability:
     description: Answers hello
     tools:
       hello:
-        description: Say hello
+        description: Returns a fixed greeting, so a caller outside the container can tell it is reached.
         outputParameters:
           greeting:
             type: string
