@@ -118,7 +118,7 @@ public final class MtlsMaterial {
             throw new IllegalArgumentException(where + ": " + e.getMessage(), e.getCause());
         } catch (GeneralSecurityException e) {
             throw new IllegalStateException(where + ": the TLS context cannot be built ("
-                    + e.getClass().getSimpleName() + ")");
+                    + e.getClass().getSimpleName() + ")", e);
         }
     }
 
