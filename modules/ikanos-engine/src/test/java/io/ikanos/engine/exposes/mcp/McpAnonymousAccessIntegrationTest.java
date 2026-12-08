@@ -992,9 +992,10 @@ class McpAnonymousAccessIntegrationTest {
     private HttpResponse<String> sendRaw(McpServerAdapter adapter, String method,
             String name, String params, String header, String value, String extraMeta)
             throws Exception {
-        // The Restlet server also needs clientCapabilities and an Accept listing JSON and SSE
-        String capabilities = onRestlet()
-                ? ",\"io.modelcontextprotocol/clientCapabilities\":{}" : "";
+        // Both servers need clientCapabilities (unless extraMeta declares its own); the Restlet
+        // server also needs an Accept listing JSON and SSE
+        String capabilities = extraMeta.contains("io.modelcontextprotocol/clientCapabilities")
+                ? "" : ",\"io.modelcontextprotocol/clientCapabilities\":{}";
         String meta = "\"_meta\":{\"io.modelcontextprotocol/protocolVersion\":\""
                 + ProtocolDispatcher.MCP_PROTOCOL_VERSION + "\"" + capabilities + extraMeta + "}";
         String withMeta = "{}".equals(params) ? "{" + meta + "}"
