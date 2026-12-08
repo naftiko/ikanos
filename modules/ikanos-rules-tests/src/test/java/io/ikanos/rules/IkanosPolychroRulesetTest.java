@@ -746,7 +746,7 @@ public class IkanosPolychroRulesetTest {
             "info");
         for (String rule : List.of("ikanos-exposes-listener-tls-consistent",
                 "ikanos-tls-binds-ref", "ikanos-tls-private-key-must-bind",
-                "ikanos-exposes-credentials-over-plaintext")) {
+                "ikanos-tls-literal-pem", "ikanos-exposes-credentials-over-plaintext")) {
             assertFalse(result.output().contains(rule),
                 "Expected " + rule + " not to fire.\n" + result.output());
         }
@@ -763,6 +763,33 @@ public class IkanosPolychroRulesetTest {
     public void tlsPrivateKeyRuleShouldWarnOnAKeyWrittenIntoTheCapability() {
         assertWarnsOn("rules/polychro-exposes-tls-literal-key.yaml",
             "ikanos-tls-private-key-must-bind", "is written into the capability");
+    }
+
+    @Test
+    public void tlsLiteralPemRuleShouldFireOnLiteralValuesTheEngineCannotRead() {
+        String fixture = "rules/polychro-exposes-tls-literal-not-pem.yaml";
+        assertRuleFires(fixture, "ikanos-tls-literal-pem");
+        assertReportsAt(fixture, "ikanos-tls-literal-pem",
+            "$.capability.exposes[0].tls.serverCertificate");
+        assertWarnsOn(fixture, "ikanos-tls-literal-pem", "is a PEM RSA PRIVATE KEY");
+        assertReportsAt(fixture, "ikanos-tls-literal-pem",
+            "$.capability.exposes[0].tls.serverPrivateKey");
+        assertReportsAt(fixture, "ikanos-tls-literal-pem",
+            "$.capability.exposes[1].tls.serverPrivateKey");
+        assertFalse(lintFixture(fixture).output().lines().anyMatch(line ->
+                line.startsWith("$.capability.exposes[1].tls.serverCertificate  ")
+                    && line.contains("ikanos-tls-literal-pem")),
+            "A literal PEM certificate must not be reported.");
+    }
+
+    @Test
+    public void tlsLiteralPemRuleShouldNotFireOnLiteralPemBlocks() {
+        LintResult result = lintFixtureAtSeverity("rules/polychro-exposes-tls-literal-pem.yaml",
+            "info");
+        assertFalse(result.output().contains("ikanos-tls-literal-pem"),
+            "Expected ikanos-tls-literal-pem not to fire.\n" + result.output());
+        assertTrue(result.output().contains("ikanos-tls-private-key-must-bind"),
+            "Expected the literal key to be reported as a warning.\n" + result.output());
     }
 
     @Test

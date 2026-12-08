@@ -10,6 +10,12 @@
  *                  otherwise.
  *   - "private-key-literal": `tls.serverPrivateKey` is written into the capability instead of being
  *                  read from a binding.
+ *   - "literal-pem": a `tls.serverCertificate` or `tls.serverPrivateKey` written without any
+ *                  Mustache tag holds the PEM block the engine reads, or the engine fails to
+ *                  start: a BEGIN CERTIFICATE block for the certificate, an unencrypted PKCS#8
+ *                  BEGIN PRIVATE KEY block (and no PKCS#1, SEC1, DSA, OpenSSH or encrypted key)
+ *                  for the key. Same checks as ServerTls.parseCertificates and parsePrivateKey,
+ *                  short of decoding the Base64.
  *   - "plaintext-credentials": an adapter with `authentication` listens beyond loopback without
  *                  `tls`, so its callers send their credentials in clear text unless a proxy in
  *                  front terminates TLS. An MCP adapter in `trust: forwarded` mode declares such
@@ -22,6 +28,21 @@ const REFERENCE_PATTERN = /\{\{\s*(?:([A-Za-z0-9_-]+)\.)?([A-Za-z0-9_-]+)\s*\}\}
 
 const LOOPBACK = /^(localhost|127(\.\d{1,3}){3}|::1|\[::1\])$/i;
 
+// Any Mustache tag: the engine renders the value from the bindings, so it is checked at startup.
+const MUSTACHE_TAG = /\{\{[\s\S]*?\}\}/;
+
+// The PEM markers, built from parts so that secret scanners do not take this file for a key.
+const DASHES = "-----";
+const pemMarker = (edge, label) => DASHES + edge + " " + label + DASHES;
+const CERTIFICATE_BEGIN = pemMarker("BEGIN", "CERTIFICATE");
+
+// ServerTls.OTHER_KEY and ServerTls.PRIVATE_KEY. Java's \s is [ \t\n\x0B\f\r], narrower than
+// JavaScript's, so it is spelled out.
+const OTHER_KEY = new RegExp(
+  DASHES + "BEGIN ((RSA |EC |DSA |OPENSSH |ENCRYPTED )PRIVATE KEY)" + DASHES);
+const PKCS8_KEY = new RegExp(pemMarker("BEGIN", "PRIVATE KEY")
+  + "[A-Za-z0-9+/= \\t\\n\\x0B\\f\\r]+" + pemMarker("END", "PRIVATE KEY"));
+
 export default function exposesTls(targetVal, options) {
   if (!targetVal || typeof targetVal !== "object") {
     return;
@@ -33,6 +54,8 @@ export default function exposesTls(targetVal, options) {
       results.push(...checkBindsRef(targetVal, adapter, path));
     } else if (check === "private-key-literal") {
       results.push(...checkPrivateKeyLiteral(adapter, path));
+    } else if (check === "literal-pem") {
+      results.push(...checkLiteralPem(adapter, path));
     } else if (check === "plaintext-credentials") {
       results.push(...checkPlaintextCredentials(adapter, path));
     }
@@ -116,6 +139,46 @@ function checkPrivateKeyLiteral(adapter, path) {
       + " key stays out of source control.",
     path: [...path, "tls", "serverPrivateKey"],
   }];
+}
+
+function checkLiteralPem(adapter, path) {
+  const tls = adapter.tls;
+  if (!tls || typeof tls !== "object") {
+    return [];
+  }
+  const results = [];
+  const certificate = tls.serverCertificate;
+  if (typeof certificate === "string" && !MUSTACHE_TAG.test(certificate)
+      && !certificate.includes(CERTIFICATE_BEGIN)) {
+    results.push({
+      message: "tls.serverCertificate of the " + label(adapter) + " is written into the"
+        + " capability but holds no PEM certificate (BEGIN CERTIFICATE), so the engine"
+        + " refuses to start. Write the PEM chain, leaf first, or reference a binding key such"
+        + " as TLS_CERTIFICATE in double braces.",
+      path: [...path, "tls", "serverCertificate"],
+    });
+  }
+  const key = tls.serverPrivateKey;
+  if (typeof key === "string" && !MUSTACHE_TAG.test(key)) {
+    const other = key.match(OTHER_KEY);
+    let problem = null;
+    if (other) {
+      problem = "is a PEM " + other[1] + ", which the engine does not read. Convert it to an"
+        + " unencrypted PKCS#8 key (BEGIN PRIVATE KEY), with openssl pkcs8 -topk8 -nocrypt for"
+        + " one";
+    } else if (!PKCS8_KEY.test(key)) {
+      problem = "holds no PEM PKCS#8 key (BEGIN PRIVATE KEY), so the engine refuses to start."
+        + " Reference a binding key instead, such as TLS_PRIVATE_KEY in double braces";
+    }
+    if (problem) {
+      results.push({
+        message: "tls.serverPrivateKey of the " + label(adapter) + " is written into the"
+          + " capability and " + problem + ".",
+        path: [...path, "tls", "serverPrivateKey"],
+      });
+    }
+  }
+  return results;
 }
 
 function checkPlaintextCredentials(adapter, path) {

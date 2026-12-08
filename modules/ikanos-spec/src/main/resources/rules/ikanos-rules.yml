@@ -1127,6 +1127,23 @@ rules:
       functionOptions:
         check: private-key-literal
 
+  ikanos-tls-literal-pem:
+    message: >-
+      {{error}}
+    description: >
+      A `tls.serverCertificate` or `tls.serverPrivateKey` written without a
+      Mustache expression is read as is when the capability starts. The
+      certificate must hold a PEM `BEGIN CERTIFICATE` block, and the key an
+      unencrypted PKCS#8 `BEGIN PRIVATE KEY` block: the engine refuses to start
+      on anything else, including a PKCS#1, SEC1, DSA, OpenSSH or encrypted key.
+    severity: error
+    recommended: true
+    given: "$"
+    then:
+      function: exposes-tls
+      functionOptions:
+        check: literal-pem
+
   ikanos-exposes-credentials-over-plaintext:
     message: >-
       {{error}}
