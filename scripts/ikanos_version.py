@@ -110,20 +110,28 @@ def extract_version_from_schema(schema_path="modules/ikanos-spec/src/main/resour
         sys.exit(1)
 
 
+# Matches both quoted (ikanos: "1.0.0") and unquoted (ikanos: 1.0.0)
+# values, on a single line, and preserves whichever quoting was used.
+YAML_VERSION_PATTERN = re.compile(r'^(\s*ikanos:[ \t]*)("?)[^"\r\n]*?\2[ \t]*$', re.MULTILINE)
+
+# A ```yaml (or ```yml) fenced code block in a Markdown file.
+MARKDOWN_YAML_BLOCK_PATTERN = re.compile(r'^```ya?ml[ \t]*\n.*?^```', re.MULTILINE | re.DOTALL)
+
+
+def _replace_yaml_version(content, new_version):
+    def _replace(match):
+        return f'{match.group(1)}{match.group(2)}{new_version}{match.group(2)}'
+
+    return YAML_VERSION_PATTERN.sub(_replace, content)
+
+
 def update_yaml_version(file_path, new_version):
     """Updates the version in a YAML file."""
     try:
         with open(file_path, 'r', encoding='utf-8') as f:
             content = f.read()
 
-        # Matches both quoted (ikanos: "1.0.0") and unquoted (ikanos: 1.0.0)
-        # values, on a single line, and preserves whichever quoting was used.
-        pattern = re.compile(r'^(\s*ikanos:[ \t]*)("?)[^"\r\n]*?\2[ \t]*$', re.MULTILINE)
-
-        def _replace(match):
-            return f'{match.group(1)}{match.group(2)}{new_version}{match.group(2)}'
-
-        updated_content = pattern.sub(_replace, content)
+        updated_content = _replace_yaml_version(content, new_version)
 
         if content != updated_content:
             with open(file_path, 'w', encoding='utf-8') as f:
@@ -134,4 +142,27 @@ def update_yaml_version(file_path, new_version):
 
     except Exception as e:
         print(f"[error] Error while updating YAML {file_path}: {e}", file=sys.stderr)
+        return False
+
+
+def update_markdown_version(file_path, new_version):
+    """Updates the version in the ```yaml code blocks of a Markdown file,
+    such as the README's capability example. Prose is left untouched."""
+    try:
+        with open(file_path, 'r', encoding='utf-8') as f:
+            content = f.read()
+
+        updated_content = MARKDOWN_YAML_BLOCK_PATTERN.sub(
+            lambda block: _replace_yaml_version(block.group(0), new_version), content
+        )
+
+        if content != updated_content:
+            with open(file_path, 'w', encoding='utf-8') as f:
+                f.write(updated_content)
+            return True
+
+        return False
+
+    except Exception as e:
+        print(f"[error] Error while updating Markdown {file_path}: {e}", file=sys.stderr)
         return False

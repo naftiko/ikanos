@@ -197,12 +197,13 @@ two rules:
   ready-to-consume artifact.
 
 - **YAML / JSON test fixtures** (files under `src/test/resources/`, examples, tutorial
-  capabilities, etc.) keep a real version string. Whenever you add a new fixture path
+  capabilities, the `yaml` example in `README.md`, etc.) keep a real version string. Whenever you add a new fixture path
   or file extension that contains `ikanos: <version>`, **update
   `scripts/sync-schema-version.py`** so the next version bump picks it up. At minimum
   check:
   - the directories scanned by `find_files(...)` cover your new location;
-  - the file suffix is included (currently `.yml`, `.yaml`, `.json`);
+  - the file suffix is included (currently `.yml`, `.yaml`, `.json`, and `.md` for the
+    `yaml` code blocks of `README.md`);
   - if the matching pattern in `scripts/ikanos_version.py` needs to be extended, do
     it in the same PR.
 

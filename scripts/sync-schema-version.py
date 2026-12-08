@@ -11,7 +11,8 @@
 # or implied. See the License for the specific language governing permissions and limitations under
 # the License.
 """
-Script to synchronize the schema version across all YAML files.
+Script to synchronize the schema version across all YAML files and the
+YAML code blocks of README.md.
 """
 
 import re
@@ -19,7 +20,7 @@ from pathlib import Path
 import sys
 
 sys.path.insert(0, str(Path(__file__).parent))
-from ikanos_version import extract_version_from_schema, update_yaml_version
+from ikanos_version import extract_version_from_schema, update_markdown_version, update_yaml_version
 
 def find_files(base_paths):
     """Finds all YAML files in the specified paths."""
@@ -53,6 +54,7 @@ def main():
     search_paths = [
         "modules/ikanos-docs/tutorial",
         ".github/e2e/resources/features",
+        "README.md",
     ]
     repo_root = Path(".")
     search_paths += [str(p) for p in repo_root.glob("modules/*/src/test/resources") if p.is_dir()]
@@ -79,6 +81,8 @@ def main():
     for file in files:
         if file.suffix in [".yml", ".yaml"]:
             updated = update_yaml_version(file, version)
+        elif file.suffix == ".md":
+            updated = update_markdown_version(file, version)
         else:
             continue
 
