@@ -107,7 +107,8 @@ public abstract class ServerAdapter extends Adapter {
     /**
      * Same, served over HTTPS with {@code tls}, or over plain HTTP when it is {@code null}
      * (#744). Restlet's Netty server takes the SSL context factory from the
-     * {@code sslContextFactory} attribute of the server's context.
+     * {@code sslContextFactory} attribute of the server's context. An HTTPS server logs through a
+     * {@link TlsFailureLogger}, which keeps the client's bytes out of TLS failure records.
      */
     static Server createServer(String address, int port, int requestsInProgress, ServerTls tls) {
         Server result = new Server(tls != null ? Protocol.HTTPS : Protocol.HTTP, address, port);
@@ -115,6 +116,9 @@ public abstract class ServerAdapter extends Adapter {
         if (tls != null) {
             result.getContext().getAttributes().put(SSL_CONTEXT_FACTORY_ATTRIBUTE,
                     tls.newSslContextFactory());
+            // Restlet's Netty server logs a connection that fails TLS through this logger, with
+            // the first bytes the client sent in the exception message: keep them out of the log
+            result.getContext().setLogger(new TlsFailureLogger(result.getContext().getLogger()));
         }
 
         // Configurable idle timeout is tracked in https://github.com/naftiko/ikanos/issues/835.

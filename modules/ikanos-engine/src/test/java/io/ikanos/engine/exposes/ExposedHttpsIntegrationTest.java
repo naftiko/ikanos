@@ -14,23 +14,39 @@
 package io.ikanos.engine.exposes;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.io.IOException;
+import java.io.InputStream;
+import java.net.Socket;
+import java.net.SocketException;
 import java.net.URI;
 import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
+import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.Duration;
+import java.util.ArrayList;
+import java.util.HexFormat;
+import java.util.List;
+import java.util.Locale;
+import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.logging.Handler;
+import java.util.logging.LogRecord;
 import javax.net.ssl.SSLContext;
 import javax.net.ssl.SSLParameters;
 import javax.net.ssl.SSLSocket;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
+import org.slf4j.LoggerFactory;
+import ch.qos.logback.classic.spi.ILoggingEvent;
+import ch.qos.logback.classic.spi.IThrowableProxy;
+import ch.qos.logback.core.read.ListAppender;
 import io.ikanos.Capability;
 import io.ikanos.engine.exposes.TlsTestCertificates.Identity;
 import io.ikanos.engine.exposes.mcp.ProtocolDispatcher;
@@ -88,6 +104,34 @@ class ExposedHttpsIntegrationTest {
                 .connectTimeout(Duration.ofSeconds(5)).build()) {
             assertThrows(IOException.class,
                     () -> plain.send(request, HttpResponse.BodyHandlers.ofString()));
+        }
+    }
+
+    /**
+     * Netty reports a plain HTTP request on an HTTPS port with the first bytes of the request in
+     * its exception message: none of them may reach the log, at any level.
+     */
+    @Test
+    void plainHttpRequestShouldNotReachTheLog() throws Exception {
+        int port = TestUtils.freePorts(1)[0];
+        start(rest(port, "", ""));
+        String credential = "Bearer ikanos-fake-credential-4f1d9c";
+        String request = "GET /greet HTTP/1.1\r\nHost: 127.0.0.1\r\nAuthorization: "
+                + credential + "\r\n\r\n";
+
+        List<String> logged;
+        try (AllLevelsLogCapture capture = new AllLevelsLogCapture()) {
+            sendPlain(port, request);
+            // Netty closes the connection before the failure reaches the logger: wait for it
+            logged = capture.awaitEntry("NotSslRecordException", Duration.ofSeconds(10));
+        }
+
+        for (String sent : List.of(credential, "GET /greet HTTP/1.1")) {
+            String hex = HexFormat.of().formatHex(sent.getBytes(StandardCharsets.US_ASCII));
+            for (String entry : logged) {
+                assertFalse(entry.contains(sent), entry);
+                assertFalse(entry.toLowerCase(Locale.ROOT).contains(hex), entry);
+            }
         }
     }
 
@@ -260,6 +304,113 @@ class ExposedHttpsIntegrationTest {
                     .header("Mcp-Method", "tools/list")
                     .POST(HttpRequest.BodyPublishers.ofString(body)).build(),
                     HttpResponse.BodyHandlers.ofString());
+        }
+    }
+
+    /** Writes {@code request} in clear to the HTTPS port and reads until the server closes. */
+    private static void sendPlain(int port, String request) throws IOException {
+        try (Socket socket = new Socket("127.0.0.1", port)) {
+            socket.setSoTimeout(10_000);
+            socket.getOutputStream().write(request.getBytes(StandardCharsets.US_ASCII));
+            socket.getOutputStream().flush();
+            InputStream in = socket.getInputStream();
+            while (in.read() != -1) {
+                // drain until the server closes the connection
+            }
+        } catch (SocketException closed) {
+            // a reset is a close too
+        }
+    }
+
+    /**
+     * Captures every Logback event (Restlet and Netty log through SLF4J here) and every JUL
+     * record, at all levels, each as its message followed by the whole throwable chain.
+     */
+    private static final class AllLevelsLogCapture implements AutoCloseable {
+
+        private final ch.qos.logback.classic.Logger root = (ch.qos.logback.classic.Logger)
+                LoggerFactory.getLogger(org.slf4j.Logger.ROOT_LOGGER_NAME);
+
+        private final ch.qos.logback.classic.Level rootLevel = root.getLevel();
+
+        private final ListAppender<ILoggingEvent> appender = new ListAppender<>();
+
+        private final java.util.logging.Logger julRoot = java.util.logging.Logger.getLogger("");
+
+        private final java.util.logging.Level julLevel = julRoot.getLevel();
+
+        private final List<String> julEntries = new CopyOnWriteArrayList<>();
+
+        private final Handler julHandler = new Handler() {
+            @Override
+            public void publish(LogRecord record) {
+                julEntries.add(record.getLoggerName() + " " + record.getLevel() + " "
+                        + record.getMessage() + chain(record.getThrown()));
+            }
+
+            @Override
+            public void flush() {}
+
+            @Override
+            public void close() {}
+        };
+
+        AllLevelsLogCapture() {
+            appender.start();
+            root.addAppender(appender);
+            root.setLevel(ch.qos.logback.classic.Level.ALL);
+            julHandler.setLevel(java.util.logging.Level.ALL);
+            julRoot.addHandler(julHandler);
+            julRoot.setLevel(java.util.logging.Level.ALL);
+        }
+
+        /** @return the entries once one contains {@code text}, or all of them after timeout */
+        List<String> awaitEntry(String text, Duration timeout) throws InterruptedException {
+            long deadline = System.nanoTime() + timeout.toNanos();
+            List<String> result = entries();
+            while (result.stream().noneMatch(entry -> entry.contains(text))
+                    && System.nanoTime() < deadline) {
+                Thread.sleep(50);
+                result = entries();
+            }
+            assertTrue(result.stream().anyMatch(entry -> entry.contains(text)),
+                    "Nothing was logged about " + text);
+            return result;
+        }
+
+        List<String> entries() {
+            List<String> result = new ArrayList<>(julEntries);
+            synchronized (appender) {
+                for (ILoggingEvent event : appender.list) {
+                    StringBuilder entry = new StringBuilder(event.getLoggerName()).append(' ')
+                            .append(event.getLevel()).append(' ')
+                            .append(event.getFormattedMessage());
+                    for (IThrowableProxy t = event.getThrowableProxy(); t != null;
+                            t = t.getCause()) {
+                        entry.append(" | ").append(t.getClassName()).append(": ")
+                                .append(t.getMessage());
+                    }
+                    result.add(entry.toString());
+                }
+            }
+            return result;
+        }
+
+        private static String chain(Throwable thrown) {
+            StringBuilder result = new StringBuilder();
+            for (Throwable t = thrown; t != null && t.getCause() != t; t = t.getCause()) {
+                result.append(" | ").append(t);
+            }
+            return result.toString();
+        }
+
+        @Override
+        public void close() {
+            root.setLevel(rootLevel);
+            root.detachAppender(appender);
+            appender.stop();
+            julRoot.setLevel(julLevel);
+            julRoot.removeHandler(julHandler);
         }
     }
 
