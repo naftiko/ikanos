@@ -15,6 +15,7 @@ package io.ikanos.engine.exposes.mcp;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -479,22 +480,23 @@ class McpPromptInputRequestsIntegrationTest {
 
     @Test
     void loadShouldRefuseTwoStepsOfAPromptWithTheSameRequestKey() {
-        String yaml = capability(NONE).replace("""
-                          user-context:
+        String plain = capability(NONE);
+        String yaml = plain.replace("""
+                          - name: user-context
                             type: elicit
                             message: What context should the prompt use?
                             fields:
                               context:
                                 type: string
                 """, """
-                          user-context:
+                          - name: user-context
                             type: elicit
                             requestKey: user_context
                             message: What context should the prompt use?
                             fields:
                               context:
                                 type: string
-                          again:
+                          - name: again
                             type: elicit
                             requestKey: user_context
                             message: Again?
@@ -502,6 +504,7 @@ class McpPromptInputRequestsIntegrationTest {
                               context:
                                 type: string
                 """);
+        assertNotEquals(plain, yaml, "The test must add the second step");
 
         IllegalArgumentException refused = assertThrows(IllegalArgumentException.class,
                 () -> new Capability(yamlMapper.readValue(yaml, IkanosSpec.class)));
