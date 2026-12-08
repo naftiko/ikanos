@@ -143,7 +143,7 @@ public class ProtocolDispatcher {
     }
 
     /**
-     * The principal of an HTTP request, as {@link #dispatchWithTracing} binds state to it: what a
+     * The principal of an HTTP request, as {@link #traced} binds state to it: what a
      * hosted download link checks before it serves its file.
      */
     String ownerOf(Request httpRequest) {
