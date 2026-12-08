@@ -285,8 +285,7 @@ public abstract class ServerAdapter extends Adapter {
      * exposed adapter: {@code awsSigV4}, which signs them (#954), and {@code mtls}, which presents
      * a client certificate to the upstream API (#379). Verifying either on an exposed adapter is
      * not supported, so refuse it at start rather than fail every request, or ignore it on a
-     * transport that has no authentication chain, such as MCP stdio. Inbound mutual TLS belongs
-     * to the gateway or mesh in front of the adapter.
+     * transport that has no authentication chain, such as MCP stdio.
      */
     protected void refuseConsumedOnlyAuthentication() {
         AuthenticationSpec authentication = getSpec().getAuthentication();
@@ -296,9 +295,7 @@ public abstract class ServerAdapter extends Adapter {
         }
         if (authentication != null && "mtls".equals(authentication.getType())) {
             throw new IllegalArgumentException("mtls authentication of " + describe()
-                    + " is not supported: it only presents a client certificate to a consumed"
-                    + " http adapter. Terminate inbound mutual TLS at a gateway or mesh in front"
-                    + " of the adapter.");
+                    + " is not supported on an exposed adapter.");
         }
     }
 
