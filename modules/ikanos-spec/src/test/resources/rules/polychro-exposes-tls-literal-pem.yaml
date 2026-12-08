@@ -1,0 +1,42 @@
+---
+# Polychro fixture — ikanos-tls-literal-pem MUST NOT FIRE.
+#
+# The certificate and the key are written into the capability as the PEM
+# blocks the engine reads: a BEGIN CERTIFICATE block and an unencrypted PKCS#8
+# BEGIN PRIVATE KEY block. The rule only checks the PEM framing, so the Base64
+# bodies are placeholders, not key material. ikanos-tls-private-key-must-bind
+# still warns about the literal key.
+ikanos: "1.0.0-beta11"
+
+info:
+  title: "Exposed TLS — literal PEM values"
+  description: "Positive fixture: literal tls values framed as the engine reads them."
+
+capability:
+  aggregates:
+    - namespace: "greeting"
+      flows:
+        hello:
+          description: "Builds a greeting."
+          outputParameters:
+            message:
+              type: "string"
+              value: "Hello!"
+  exposes:
+    - type: "mcp"
+      port: 8443
+      namespace: "greeting-tools"
+      description: "Greeting tools."
+      tls:
+        serverCertificate: |
+          -----BEGIN CERTIFICATE-----
+          bm90LWEtY2VydGlmaWNhdGU=
+          -----END CERTIFICATE-----
+        serverPrivateKey: |
+          -----BEGIN PRIVATE KEY-----
+          bm90LWEta2V5
+          -----END PRIVATE KEY-----
+      tools:
+        hello:
+          description: "Returns a greeting."
+          ref: "greeting.hello"

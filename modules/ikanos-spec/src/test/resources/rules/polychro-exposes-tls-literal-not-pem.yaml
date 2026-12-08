@@ -1,0 +1,52 @@
+---
+# Polychro fixture — ikanos-tls-literal-pem MUST FIRE, three times.
+#
+# Values written without a Mustache expression are read as is at startup, and
+# the engine refuses each of these: a certificate with no BEGIN CERTIFICATE
+# block, a PKCS#1 key (BEGIN RSA PRIVATE KEY), and a key with no PEM block at
+# all. None of the values is real key material.
+ikanos: "1.0.0-beta11"
+
+info:
+  title: "Exposed TLS — literal values that are not PEM"
+  description: "Negative fixture: literal tls values the engine cannot read."
+
+capability:
+  aggregates:
+    - namespace: "greeting"
+      flows:
+        hello:
+          description: "Builds a greeting."
+          outputParameters:
+            message:
+              type: "string"
+              value: "Hello!"
+  exposes:
+    - type: "mcp"
+      port: 8443
+      namespace: "greeting-tools"
+      description: "Greeting tools."
+      tls:
+        serverCertificate: "not-a-certificate"
+        serverPrivateKey: |
+          -----BEGIN RSA PRIVATE KEY-----
+          bm90LWEta2V5
+          -----END RSA PRIVATE KEY-----
+      tools:
+        hello:
+          description: "Returns a greeting."
+          ref: "greeting.hello"
+    - type: "mcp"
+      port: 8444
+      namespace: "greeting-tools-two"
+      description: "Greeting tools on a second listener."
+      tls:
+        serverCertificate: |
+          -----BEGIN CERTIFICATE-----
+          bm90LWEtY2VydGlmaWNhdGU=
+          -----END CERTIFICATE-----
+        serverPrivateKey: "not-a-key"
+      tools:
+        hello:
+          description: "Returns a greeting."
+          ref: "greeting.hello"
