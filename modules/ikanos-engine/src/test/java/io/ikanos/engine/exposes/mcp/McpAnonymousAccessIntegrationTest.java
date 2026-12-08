@@ -1373,17 +1373,9 @@ class McpAnonymousAccessIntegrationTest {
         return startAdapter(yaml);
     }
 
-    /**
-     * Whether the adapters run on the Restlet MCP server ({@link McpServerAdapter#SERVER_PROPERTY}),
-     * which {@link McpAnonymousAccessRestletIntegrationTest} turns on to run every test there too.
-     */
-    boolean onRestlet() {
-        return false;
-    }
-
     private McpServerAdapter startAdapter(String yaml) throws Exception {
         IkanosSpec spec = YAML_MAPPER.readValue(yaml, IkanosSpec.class);
-        McpServerAdapter adapter = RestletMcpServerIntegrationTest.build(spec, onRestlet());
+        McpServerAdapter adapter = RestletMcpServerIntegrationTest.build(spec);
         adapter.start();
         return adapter;
     }
@@ -1436,10 +1428,8 @@ class McpAnonymousAccessIntegrationTest {
     private HttpResponse<String> sendRaw(McpServerAdapter adapter, String method,
             String name, String params, String header, String value, String extraMeta)
             throws Exception {
-        // Both servers need clientCapabilities (unless extraMeta declares its own); the Restlet
-        // server also needs an Accept listing JSON and SSE
-        String capabilities = extraMeta.contains("io.modelcontextprotocol/clientCapabilities")
-                ? "" : ",\"io.modelcontextprotocol/clientCapabilities\":{}";
+        // The Restlet server needs clientCapabilities and an Accept listing JSON and SSE
+        String capabilities = ",\"io.modelcontextprotocol/clientCapabilities\":{}";
         String meta = "\"_meta\":{\"io.modelcontextprotocol/protocolVersion\":\""
                 + ProtocolDispatcher.MCP_PROTOCOL_VERSION + "\"" + capabilities + extraMeta + "}";
         String withMeta = "{}".equals(params) ? "{" + meta + "}"
@@ -1452,9 +1442,7 @@ class McpAnonymousAccessIntegrationTest {
                 .header("Content-Type", "application/json")
                 .header("MCP-Protocol-Version", ProtocolDispatcher.MCP_PROTOCOL_VERSION)
                 .header("Mcp-Method", method);
-        if (onRestlet()) {
-            request.header("Accept", "application/json, text/event-stream");
-        }
+        request.header("Accept", "application/json, text/event-stream");
         if (name != null) {
             request.header("Mcp-Name", name);
         }
