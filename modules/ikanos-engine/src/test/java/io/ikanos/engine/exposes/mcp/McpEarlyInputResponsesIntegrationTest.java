@@ -135,7 +135,7 @@ class McpEarlyInputResponsesIntegrationTest {
                                 type: string
                           - name: confirm
                             type: elicit
-                            message: Please confirm
+                            message: "Please confirm, {{user-name.name}}"
                             fields:
                               ok:
                                 type: boolean
