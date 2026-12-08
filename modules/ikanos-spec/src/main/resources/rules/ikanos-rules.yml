@@ -1664,15 +1664,17 @@ rules:
   ikanos-mcp-embedded-resource-asks:
     message: "{{error}}"
     description: >
-      The questions of a resource belong to a read of that resource, which the
-      rounds of a `prompts/get` do not carry. A prompt message that
-      embeds, by a literal URI, a resource that may ask for input (an `elicit`,
-      `sample` or `roots` step at any depth, or a call, through its `call:` or a `call` step, to a
+      The questions of a resource belong to a read of that resource, which neither
+      the rounds of a `prompts/get` nor a tool result carry. A prompt message, or
+      a tool `content` item, that embeds, by a literal URI, a resource that may
+      ask for input (an `elicit`, `sample` or `roots` step at any depth, or a
+      call, through its `call:` or a `call` step, to a
       consumed MCP tool declared `mayElicit: true` or a flow that may ask) fails
-      every `prompts/get` of the prompt: the engine refuses to load the adapter.
+      every `prompts/get` of the prompt, or makes every call of the tool an error
+      result: the engine refuses to load the adapter.
       The resource is the first one that serves the URI, as `resources/read`
       picks it: a static resource never asks. A URI with a {{arg}} placeholder
-      is only known at render time, where the engine refuses it, and a
+      is only known at render or call time, where the engine refuses it, and a
       `skill://` URI is not checked.
     severity: error
     recommended: true
