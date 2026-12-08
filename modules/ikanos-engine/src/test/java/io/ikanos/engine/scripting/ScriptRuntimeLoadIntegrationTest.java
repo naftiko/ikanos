@@ -16,6 +16,7 @@ package io.ikanos.engine.scripting;
 import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import org.junit.jupiter.api.Test;
 import io.ikanos.Capability;
@@ -51,6 +52,65 @@ class ScriptRuntimeLoadIntegrationTest {
                 () -> load(mcpTool(PYTHON_STEP), ""));
 
         assertEquals(MISSING_PYTHON, ex.getMessage());
+    }
+
+    @Test
+    void loadShouldRefuseAScriptStepInAForEachWhoseRuntimeIsMissing() {
+        String steps = """
+                    - name: each
+                      type: forEach
+                      items: orders
+                      as: order
+                      limit: 5
+                      do:
+                        type: script
+                        language: python
+                        location: "file:///app/scripts"
+                        file: "score.py"
+            """;
+
+        IllegalArgumentException ex = assertThrows(IllegalArgumentException.class,
+                () -> load(mcpTool(steps), ""));
+
+        assertTrue(ex.getMessage().contains("uses language 'python'"), ex.getMessage());
+    }
+
+    @Test
+    void loadShouldRefuseAScriptStepInAParallelTrackWhoseRuntimeIsMissing() {
+        String steps = """
+                    - name: both
+                      type: parallel
+                      tracks:
+                        score:
+                          type: script
+                          language: python
+                          location: "file:///app/scripts"
+                          file: "score.py"
+            """;
+
+        IllegalArgumentException ex = assertThrows(IllegalArgumentException.class,
+                () -> load(mcpTool(steps), ""));
+
+        assertEquals(MISSING_PYTHON, ex.getMessage());
+    }
+
+    @Test
+    void loadShouldRefuseAScriptStepInAChoiceBranchWhoseRuntimeIsMissing() {
+        String steps = """
+                    - name: route
+                      type: choice
+                      if: "order != null"
+                      then:
+                        type: script
+                        language: python
+                        location: "file:///app/scripts"
+                        file: "score.py"
+            """;
+
+        IllegalArgumentException ex = assertThrows(IllegalArgumentException.class,
+                () -> load(mcpTool(steps), ""));
+
+        assertTrue(ex.getMessage().contains("uses language 'python'"), ex.getMessage());
     }
 
     @Test

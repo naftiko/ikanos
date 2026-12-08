@@ -35,6 +35,10 @@ import io.ikanos.spec.exposes.rest.RestServerOperationSpec;
 import io.ikanos.spec.exposes.rest.RestServerResourceSpec;
 import io.ikanos.spec.exposes.rest.RestServerSpec;
 import io.ikanos.spec.scripting.OperationStepScriptSpec;
+import io.ikanos.spec.util.OperationStepChoiceSpec;
+import io.ikanos.spec.util.OperationStepForEachSpec;
+import io.ikanos.spec.util.OperationStepParallelSpec;
+import io.ikanos.spec.util.OperationStepSequenceSpec;
 import io.ikanos.spec.util.OperationStepSpec;
 
 /**
@@ -225,9 +229,23 @@ public final class ScriptRuntimes {
             return;
         }
         for (OperationStepSpec step : steps.values()) {
-            if (step instanceof OperationStepScriptSpec script) {
-                found.add(script);
+            collect(step, found);
+        }
+    }
+
+    /** A script step, or the script steps inside a sequence, parallel track, forEach or choice. */
+    private static void collect(OperationStepSpec step, List<OperationStepScriptSpec> found) {
+        switch (step) {
+            case OperationStepScriptSpec script -> found.add(script);
+            case OperationStepSequenceSpec sequence -> collect(sequence.getSteps(), found);
+            case OperationStepParallelSpec parallel -> collect(parallel.getTracks(), found);
+            case OperationStepForEachSpec forEach -> collect(forEach.getDo(), found);
+            case OperationStepChoiceSpec choice -> {
+                collect(choice.getThen(), found);
+                collect(choice.getElse(), found);
             }
+            case null -> { }
+            default -> { }
         }
     }
 }
