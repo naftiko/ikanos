@@ -7,7 +7,9 @@
 #   - approve-nested:      matches a URI template and has an elicit step in a choice;
 #   - review-through-flow: calls a flow that has an elicit step;
 #   - audit-two-flows:     calls a flow whose call: names a flow that has an elicit step;
-#   - sign-off-upstream:   calls a consumed MCP tool declared mayElicit: true.
+#   - sign-off-upstream:   calls a consumed MCP tool declared mayElicit: true;
+#   - draft-reply:         has a sample step (#1211);
+#   - list-roots:          has a roots step (#1211).
 ikanos: "1.0.0-beta11"
 info:
   title: "MCP embedded resource asks — violations"
@@ -105,6 +107,26 @@ capability:
             - name: approve
               type: call
               what: approvals.approve
+        draft:
+          title: "Draft"
+          description: "Asks the client to sample a draft."
+          uri: "docs://draft"
+          steps:
+            - name: write
+              type: sample
+              requestKey: draft
+              messages:
+                - role: user
+                  text: "Draft a summary."
+              maxTokens: 200
+        workspace:
+          title: "Workspace"
+          description: "Asks the client for its roots."
+          uri: "docs://workspace"
+          steps:
+            - name: roots
+              type: roots
+              requestKey: client_roots
       prompts:
         confirm-inline:
           title: "Confirm inline"
@@ -138,3 +160,15 @@ capability:
           template:
             - role: user
               resource: "docs://sign-off"
+        draft-reply:
+          title: "Draft reply"
+          description: "Embeds a resource with a sample step."
+          template:
+            - role: user
+              resource: "docs://draft"
+        list-roots:
+          title: "List roots"
+          description: "Embeds a resource with a roots step."
+          template:
+            - role: user
+              resource: "docs://workspace"

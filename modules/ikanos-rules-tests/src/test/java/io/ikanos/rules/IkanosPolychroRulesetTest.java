@@ -1387,9 +1387,9 @@ public class IkanosPolychroRulesetTest {
     public void embeddedResourceAsksRuleShouldFireOnEachPromptTheEngineRefuses() {
         // The engine refuses each of these prompts at load (McpEmbeddedResourceAsksParityTest)
         LintResult result = lintFixture(EMBEDDED_RESOURCE_ASKS_VIOLATIONS);
-        assertEquals(5, findings(result, "ikanos-mcp-embedded-resource-asks"), result.output());
+        assertEquals(7, findings(result, "ikanos-mcp-embedded-resource-asks"), result.output());
         for (String prompt : List.of("confirm-inline", "review-through-flow", "audit-two-flows",
-                "sign-off-upstream")) {
+                "sign-off-upstream", "draft-reply", "list-roots")) {
             assertReportsAt(EMBEDDED_RESOURCE_ASKS_VIOLATIONS, "ikanos-mcp-embedded-resource-asks",
                 "$.capability.exposes[0].prompts." + prompt + ".template[0].resource");
         }
