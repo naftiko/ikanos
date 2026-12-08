@@ -1,8 +1,9 @@
 # Polychro fixture — embedded resources that may ask for input (#1307) MUST FAIL linting:
-# ikanos-mcp-embedded-resource-asks fires on each prompt below, and the engine refuses each one
-# at load (McpServerAdapter.requireEmbeddedResourcesThatDoNotAsk), which
-# McpEmbeddedResourceAsksParityTest checks prompt by prompt. Each prompt embeds, by a literal
-# URI, a resource that:
+# ikanos-mcp-embedded-resource-asks fires on each prompt and on each tool content item below,
+# and the engine refuses each one at load (McpServerAdapter.requireEmbeddedResourcesThatDoNotAsk),
+# which McpEmbeddedResourceAsksParityTest checks one by one. The tools confirm-report and
+# sign-off-report embed docs://confirm and docs://sign-off in their content (#1214). Each prompt
+# embeds, by a literal URI, a resource that:
 #   - confirm-inline:      has an elicit step;
 #   - approve-nested:      matches a URI template and has an elicit step in a choice;
 #   - review-through-flow: calls a flow that has an elicit step;
@@ -55,6 +56,25 @@ capability:
       namespace: architecture
       port: 3001
       description: "Architecture documentation."
+      tools:
+        confirm-report:
+          description: "A report, then a resource that asks."
+          outputParameters:
+            summary:
+              type: string
+              value: "Report"
+          content:
+            - text: "{{summary}}"
+            - resource: "docs://confirm"
+        sign-off-report:
+          description: "A report that embeds a resource that calls a consumed tool that may ask."
+          outputParameters:
+            summary:
+              type: string
+              value: "Report"
+          content:
+            - text: "{{summary}}"
+            - resource: "docs://sign-off"
       resources:
         confirm:
           title: "Confirmation"

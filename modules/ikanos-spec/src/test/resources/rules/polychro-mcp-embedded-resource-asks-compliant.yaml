@@ -1,12 +1,13 @@
 # Polychro fixture — embedded resources that do not ask for input (#1307) MUST NOT FAIL
 # linting, and the engine loads it (McpEmbeddedResourceAsksParityTest). The adapter serves
-# resources that ask, but no prompt embeds one by a literal URI:
+# resources that ask, but no prompt or tool content embeds one by a literal URI:
 #   - a URI with a placeholder, even one only an asking resource serves, is only known at
 #     render time;
 #   - docs://guides/intro is served by the static resource declared first, not by the asking
 #     template declared after it, as resources/read picks it;
 #   - the other resources do not ask: a consumed operation, a flow that does not ask, a consumed
 #     MCP tool without mayElicit, and a skill file.
+# The tool report embeds resources the same way in its content (#1214).
 ikanos: "1.0.0-beta11"
 info:
   title: "MCP embedded resource asks — compliant"
@@ -48,6 +49,22 @@ capability:
         get-page:
           description: "Read a documentation page."
           call: docs.get-page
+        report:
+          description: "A report that embeds resources that do not ask."
+          inputParameters:
+            target:
+              type: string
+              description: "URI of a resource to embed"
+          outputParameters:
+            summary:
+              type: string
+              value: "Report"
+          content:
+            - text: "{{summary}}"
+            - resource: "{{target}}"
+            - resource: "docs://guides/intro"
+            - resource: "docs://pages/P-1"
+            - resource: "docs://lookups/L-1"
       resources:
         guides:
           title: "Guides"

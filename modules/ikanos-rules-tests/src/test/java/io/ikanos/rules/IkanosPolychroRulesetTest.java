@@ -1384,10 +1384,15 @@ public class IkanosPolychroRulesetTest {
         "rules/polychro-mcp-embedded-resource-asks-violations.yaml";
 
     @Test
-    public void embeddedResourceAsksRuleShouldFireOnEachPromptTheEngineRefuses() {
-        // The engine refuses each of these prompts at load (McpEmbeddedResourceAsksParityTest)
+    public void embeddedResourceAsksRuleShouldFireOnEachPromptAndToolTheEngineRefuses() {
+        // The engine refuses each of these prompts and tools at load
+        // (McpEmbeddedResourceAsksParityTest)
         LintResult result = lintFixture(EMBEDDED_RESOURCE_ASKS_VIOLATIONS);
-        assertEquals(7, findings(result, "ikanos-mcp-embedded-resource-asks"), result.output());
+        assertEquals(9, findings(result, "ikanos-mcp-embedded-resource-asks"), result.output());
+        for (String tool : List.of("confirm-report", "sign-off-report")) {
+            assertReportsAt(EMBEDDED_RESOURCE_ASKS_VIOLATIONS, "ikanos-mcp-embedded-resource-asks",
+                "$.capability.exposes[0].tools." + tool + ".content[1].resource");
+        }
         for (String prompt : List.of("confirm-inline", "review-through-flow", "audit-two-flows",
                 "sign-off-upstream", "draft-reply", "list-roots")) {
             assertReportsAt(EMBEDDED_RESOURCE_ASKS_VIOLATIONS, "ikanos-mcp-embedded-resource-asks",

@@ -1,10 +1,11 @@
 /**
  * Polychro rule function: mcp-embedded-resource-asks
  *
- * Reports a prompt message of an exposed MCP adapter that embeds, by a literal URI, a resource
- * whose steps may ask the caller for input (#1307). The questions of a resource belong to a read of
- * that resource, which the rounds of a `prompts/get` do not carry,
- * so the engine refuses to load the adapter (`McpServerAdapter.requireEmbeddedResourcesThatDoNotAsk`).
+ * Reports a prompt message, or an item of a tool's declared `content` (#1214), of an exposed MCP
+ * adapter that embeds, by a literal URI, a resource whose steps may ask the caller for input
+ * (#1307). The questions of a resource belong to a read of that resource, which neither the
+ * rounds of a `prompts/get` nor a tool result built after the tool ran carry, so the engine
+ * refuses to load the adapter (`McpServerAdapter.requireEmbeddedResourcesThatDoNotAsk`).
  * This function decides as the engine does:
  *
  *   - a URI with a {{arg}} placeholder is only known at render time, and a `skill://` URI is
@@ -32,6 +33,25 @@ export default function mcpEmbeddedResourceAsks(targetVal) {
   const model = buildModel(targetVal);
   const results = [];
   for (const { adapter, path } of model.adapters) {
+    for (const [key, tool] of entries(adapter.tools)) {
+      if (!tool || !Array.isArray(tool.content)) {
+        continue;
+      }
+      // A tool written as a list carries its name in `name`
+      const name = typeof tool.name === "string" ? tool.name : key;
+      tool.content.forEach((item, position) => {
+        if (!item || typeof item !== "object"
+          || !literalUriMayAsk(model, adapter, item.resource)) {
+          return;
+        }
+        results.push({
+          message: "MCP tool '" + name + "' embeds resource '" + item.resource
+            + "', which may ask for input (elicit): a tool result cannot ask for it. The adapter"
+            + " fails to load: embed a resource that does not ask, or ask in the tool's steps.",
+          path: [...path, "tools", key, "content", position, "resource"],
+        });
+      });
+    }
     for (const [key, prompt] of entries(adapter.prompts)) {
       if (!prompt || !Array.isArray(prompt.template)) {
         continue;

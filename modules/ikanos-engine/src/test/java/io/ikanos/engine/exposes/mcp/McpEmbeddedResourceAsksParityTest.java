@@ -30,7 +30,8 @@ import io.ikanos.spec.util.IkanosMappers;
 /**
  * The engine's load check {@link McpServerAdapter#requireEmbeddedResourcesThatDoNotAsk} and the
  * Polychro rule {@code ikanos-mcp-embedded-resource-asks} agree on the rule's fixtures: the
- * engine refuses each prompt the rule reports in the violations one, and loads the compliant one.
+ * engine refuses each prompt and each tool content (#1214) the rule reports in the violations
+ * one, and loads the compliant one.
  */
 class McpEmbeddedResourceAsksParityTest {
 
@@ -54,11 +55,31 @@ class McpEmbeddedResourceAsksParityTest {
         for (String prompt : prompts) {
             IkanosSpec spec = read("polychro-mcp-embedded-resource-asks-violations.yaml");
             server(spec).getPrompts().keySet().retainAll(Set.of(prompt));
+            server(spec).getTools().values().forEach(tool -> tool.getContent().clear());
 
             String message = refusal(spec);
 
             assertTrue(message.contains("MCP prompt '" + prompt + "' embeds resource '")
                     && message.contains("which may ask for input"), prompt + ": " + message);
+        }
+    }
+
+    @Test
+    void constructorShouldRefuseEachToolContentTheLintRuleReports() throws Exception {
+        List<String> tools = List.copyOf(
+                server(read("polychro-mcp-embedded-resource-asks-violations.yaml")).getTools()
+                        .keySet());
+        assertEquals(List.of("confirm-report", "sign-off-report"), tools);
+
+        for (String tool : tools) {
+            IkanosSpec spec = read("polychro-mcp-embedded-resource-asks-violations.yaml");
+            server(spec).getPrompts().clear();
+            server(spec).getTools().keySet().retainAll(Set.of(tool));
+
+            String message = refusal(spec);
+
+            assertTrue(message.contains("MCP tool '" + tool + "' embeds resource '")
+                    && message.contains("which may ask for input"), tool + ": " + message);
         }
     }
 
