@@ -38,7 +38,7 @@ class ScriptRuntimeLoadIntegrationTest {
             + " class path (in the image, /app/lib)";
 
     private static final String PYTHON_STEP = """
-                    score:
+                    - name: score
                       type: script
                       language: python
                       location: "file:///app/scripts"
@@ -83,7 +83,7 @@ class ScriptRuntimeLoadIntegrationTest {
     @Test
     void loadShouldCheckAStepWithoutLanguageAgainstTheControlAdapterDefault() {
         String step = """
-                    score:
+                    - name: score
                       type: script
                       file: "score.py"
             """;
