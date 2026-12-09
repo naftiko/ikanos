@@ -260,6 +260,13 @@ public final class OasClientExpander {
         if (!checkReferences(base, file, where, errors, checked)) {
             return null;
         }
+        if (!isOpenApiOrSwagger2(checked.get(file))) {
+            // swagger-parser would try the other formats it knows, among them Swagger 1.2,
+            // whose resource listing names API declarations by paths this check never reads
+            errors.add(where + " spec '" + specPath
+                    + "' must declare openapi: 3.x or swagger: '2.0'");
+            return null;
+        }
         Path sandbox = null;
         try {
             // swagger-parser reads copies of the trees the check read, as ASCII JSON: never the
@@ -268,7 +275,7 @@ public final class OasClientExpander {
             for (Map.Entry<Path, JsonNode> entry : checked.entrySet()) {
                 Path copy = sandbox.resolve(base.relativize(entry.getKey()).toString());
                 Files.createDirectories(copy.getParent());
-                Files.write(copy, SANDBOX_WRITER.writeValueAsBytes(entry.getValue()));
+                Files.write(copy, json(entry.getValue()));
             }
             return parse(sandbox.resolve(base.relativize(file).toString()), specPath, where,
                     errors);
@@ -283,6 +290,36 @@ public final class OasClientExpander {
     /** Writes the sandbox copies: JSON, which swagger-parser reads with Jackson, in ASCII. */
     private static final JsonMapper SANDBOX_WRITER = JsonMapper.builder()
             .enable(JsonWriteFeature.ESCAPE_NON_ASCII).build();
+
+    /**
+     * @return the tree as ASCII JSON with DEL escaped too: a file whose root is not an object
+     *         is read by swagger-parser's YAML reader, which refuses a raw DEL. A raw DEL can
+     *         only be inside a string, where its escape means the same
+     */
+    static byte[] json(JsonNode tree) {
+        byte[] raw = SANDBOX_WRITER.writeValueAsBytes(tree);
+        java.io.ByteArrayOutputStream out = new java.io.ByteArrayOutputStream(raw.length);
+        for (byte b : raw) {
+            if (b == 0x7F) {
+                out.writeBytes("\\u007f".getBytes(java.nio.charset.StandardCharsets.US_ASCII));
+            } else {
+                out.write(b);
+            }
+        }
+        return out.toByteArray();
+    }
+
+    /** @return whether the root document declares OpenAPI 3.x or Swagger 2.0 */
+    static boolean isOpenApiOrSwagger2(JsonNode root) {
+        if (root == null || !root.isObject() || root.has("swaggerVersion")) {
+            return false;
+        }
+        JsonNode openapi = root.get("openapi");
+        JsonNode swagger = root.get("swagger");
+        return openapi != null && openapi.isString() && openapi.asString().startsWith("3.")
+                || swagger != null && (swagger.isString() || swagger.isNumber())
+                        && "2.0".equals(swagger.asString());
+    }
 
     private static OpenAPI parse(Path copy, String specPath, String where, List<String> errors) {
         raiseParserYamlLimit();
