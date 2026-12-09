@@ -556,6 +556,179 @@ class OasClientExpanderTest {
     }
 
     @Test
+    void expandShouldRefuseIdThatMovesReferenceResolution() throws IOException {
+        Files.writeString(dir.resolve("pet.yaml"), "type: object\n");
+        Files.writeString(dir.resolve("api.yaml"), """
+                openapi: 3.1.0
+                info: { title: t, version: '1' }
+                servers: [ { url: 'https://api.example.com' } ]
+                paths:
+                  /pets:
+                    post:
+                      operationId: createPet
+                      requestBody:
+                        content:
+                          application/json:
+                            schema:
+                              $id: 'http://127.0.0.1:9/x/'
+                              $ref: pet.yaml
+                      responses: { '200': { description: ok } }
+                """);
+        OasClientSpec oas = client("./api.yaml", null, "", "createPet: {}\n");
+
+        OasClientExpander.Result result = expandAll(oas);
+
+        assertTrue(result.errors().stream().anyMatch(e -> e.contains("has $id")),
+                result.errors().toString());
+    }
+
+    @Test
+    void expandShouldRefuseReferenceThatDoesNotResolve() throws IOException {
+        Files.writeString(dir.resolve("parts.yaml"), "other: { name: x, in: query }\n");
+        Files.writeString(dir.resolve("api.yaml"), """
+                openapi: 3.0.3
+                info: { title: t, version: '1' }
+                servers: [ { url: 'https://api.example.com' } ]
+                paths:
+                  /pets:
+                    get:
+                      operationId: listPets
+                      parameters:
+                        - $ref: 'parts.yaml#/nope'
+                      responses: { '200': { description: ok } }
+                """);
+        OasClientSpec oas = client("./api.yaml", null, "", "listPets: {}\n");
+
+        OasClientExpander.Result result = expandAll(oas);
+
+        assertTrue(result.errors().stream().anyMatch(e -> e.contains("does not resolve")),
+                result.errors().toString());
+    }
+
+    @Test
+    void expandShouldRefuseRequiredCookieParameter() throws IOException {
+        assertCookie(true, "is required, but the HTTP adapter sends no cookie");
+    }
+
+    @Test
+    void expandShouldLeaveOptionalCookieParameterOutWithWarning() throws IOException {
+        OasClientExpander.Result result = assertCookie(false, null);
+
+        assertTrue(result.warnings().stream().anyMatch(w -> w.contains("cookie parameter 'session'")),
+                result.warnings().toString());
+    }
+
+    private OasClientExpander.Result assertCookie(boolean required, String error)
+            throws IOException {
+        Files.writeString(dir.resolve("api.yaml"), """
+                openapi: 3.0.3
+                info: { title: t, version: '1' }
+                servers: [ { url: 'https://api.example.com' } ]
+                paths:
+                  /pets:
+                    get:
+                      operationId: listPets
+                      parameters:
+                        - { name: session, in: cookie, required: %s, schema: { type: string } }
+                      responses: { '200': { description: ok } }
+                """.formatted(required));
+        OasClientExpander.Result result = expandAll(client("./api.yaml", null, "",
+                "listPets: {}\n"));
+        if (error != null) {
+            assertTrue(result.errors().stream().anyMatch(e -> e.contains(error)),
+                    result.errors().toString());
+        } else {
+            assertEquals(List.of(), result.errors());
+        }
+        return result;
+    }
+
+    @Test
+    void expandShouldSendTextBodyWithItsContentType() throws IOException {
+        Files.writeString(dir.resolve("api.yaml"), """
+                openapi: 3.0.3
+                info: { title: t, version: '1' }
+                servers: [ { url: 'https://api.example.com' } ]
+                paths:
+                  /notes:
+                    post:
+                      operationId: addNote
+                      requestBody:
+                        content:
+                          text/plain:
+                            schema: { type: string }
+                      responses: { '200': { description: ok } }
+                """);
+        HttpClientOperationSpec op = operation(expand(client("./api.yaml", null, "",
+                "addNote: {}\n")), "addNote");
+
+        assertEquals("text/plain", httpInput(op, "Content-Type").getValue());
+    }
+
+    @Test
+    void expandShouldTypeNestedBodyInputFromContract() throws IOException {
+        HttpClientOperationSpec op = operation(expand(nestedOrder("""
+                createOrder:
+                  inputParameters:
+                    quantity: { wireName: item.quantity }
+                """)), "createOrder");
+
+        InputParameterSpec quantity = contractInput(op, "quantity");
+        assertEquals("integer", quantity.getType());
+        assertTrue(quantity.isRequired());
+    }
+
+    @Test
+    void expandShouldSendFixedNestedBodyValueWithContractType() throws IOException {
+        Map<?, ?> data = (Map<?, ?>) ((Map<?, ?>) operation(expand(nestedOrder("""
+                createOrder:
+                  inputParameters:
+                    quantity: { wireName: item.quantity, value: "5" }
+                """)), "createOrder").getBody()).get("data");
+
+        assertEquals(Map.of("quantity", java.math.BigInteger.valueOf(5)), data.get("item"));
+    }
+
+    @Test
+    void expandShouldRefuseWideningNestedBodyInputType() throws IOException {
+        OasClientExpander.Result result = expandAll(nestedOrder("""
+                createOrder:
+                  inputParameters:
+                    quantity: { wireName: item.quantity, type: string }
+                """));
+
+        assertTrue(result.errors().stream().anyMatch(e -> e.contains("can only be narrowed")),
+                result.errors().toString());
+    }
+
+    private OasClientSpec nestedOrder(String operations) throws IOException {
+        Files.writeString(dir.resolve("api.yaml"), """
+                openapi: 3.0.3
+                info: { title: t, version: '1' }
+                servers: [ { url: 'https://api.example.com' } ]
+                paths:
+                  /orders:
+                    post:
+                      operationId: createOrder
+                      requestBody:
+                        required: true
+                        content:
+                          application/json:
+                            schema:
+                              type: object
+                              required: [item]
+                              properties:
+                                item:
+                                  type: object
+                                  required: [quantity]
+                                  properties:
+                                    quantity: { type: integer }
+                      responses: { '200': { description: ok } }
+                """);
+        return client("./api.yaml", null, "", operations);
+    }
+
+    @Test
     void expandShouldRequireBaseUriWhenServerIsRelative() throws IOException {
         Files.writeString(dir.resolve("api.json"), """
                 {"openapi": "3.0.3", "info": {"title": "t", "version": "1"},

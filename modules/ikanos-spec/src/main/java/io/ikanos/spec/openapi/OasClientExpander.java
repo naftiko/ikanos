@@ -13,10 +13,7 @@
  */
 package io.ikanos.spec.openapi;
 
-import java.io.IOException;
-import java.io.InputStream;
 import java.nio.file.Files;
-import java.nio.file.InvalidPathException;
 import java.nio.file.Path;
 import java.util.ArrayDeque;
 import java.util.ArrayList;
@@ -34,6 +31,7 @@ import io.ikanos.spec.CapabilitySpec;
 import io.ikanos.spec.IkanosSpec;
 import io.ikanos.spec.InputParameterSpec;
 import io.ikanos.spec.consumes.ClientSpec;
+import io.ikanos.spec.consumes.ContractFiles;
 import io.ikanos.spec.consumes.http.ApiKeyAuthenticationSpec;
 import io.ikanos.spec.consumes.http.AuthenticationSpec;
 import io.ikanos.spec.consumes.http.HttpClientOperationSpec;
@@ -89,9 +87,6 @@ import io.swagger.v3.parser.core.models.SwaggerParseResult;
  * contract's {@code securitySchemes}, or none where the contract asks for one.</p>
  */
 public final class OasClientExpander {
-
-    /** Largest contract file read, as for the other contract-described adapters. */
-    public static final long MAX_CONTRACT_BYTES = 16L * 1024 * 1024;
 
     private static final Pattern SPEC_FILE =
             Pattern.compile("(?i)^[^{}]+\\.(ya?ml|json)$");
@@ -206,8 +201,8 @@ public final class OasClientExpander {
                 continue;
             }
             HttpClientOperationSpec expanded =
-                    new OperationExpander(oas, openApi, located, operation, opWhere, errors)
-                            .expand();
+                    new OperationExpander(oas, openApi, located, operation, opWhere, errors,
+                            warnings).expand();
             if (expanded == null) {
                 continue;
             }
@@ -257,62 +252,39 @@ public final class OasClientExpander {
             return null;
         }
         if (result == null || result.getOpenAPI() == null) {
-            errors.add(where + " cannot read spec '" + specPath + "'"
-                    + (result != null && result.getMessages() != null
-                            && !result.getMessages().isEmpty()
-                                    ? ": " + String.join("; ", result.getMessages()) : ""));
+            errors.add(where + " cannot read spec '" + specPath + "'" + messages(result));
             return null;
         }
         return result.getOpenAPI();
     }
 
+    /** @return the parser's messages, as a suffix for an error, or an empty string */
+    static String messages(SwaggerParseResult result) {
+        return result != null && result.getMessages() != null && !result.getMessages().isEmpty()
+                ? ": " + String.join("; ", result.getMessages()) : "";
+    }
+
     /**
      * @return the file {@code reference} names, relative to {@code from}, when it is a regular
-     *         file inside {@code base} of at most {@link #MAX_CONTRACT_BYTES}; otherwise
-     *         {@code null}, with a message in {@code errors}
+     *         file inside {@code base} ({@link ContractFiles#contained}); otherwise {@code null},
+     *         with a message in {@code errors}
      */
     static Path contained(Path base, Path from, String reference, String what,
             List<String> errors) {
-        String outside = what + " '" + reference
-                + "' must be a relative path inside the capability's directory";
         if (URI_SCHEME.matcher(reference).matches()) {
             errors.add(what + " '" + reference
                     + "' must be a relative path: contracts are never fetched");
             return null;
         }
-        Path relative;
+        Path resolved;
         try {
-            relative = Path.of(reference);
-        } catch (InvalidPathException e) {
-            errors.add(outside);
+            resolved = ContractFiles.contained(base, from, reference, what);
+        } catch (IllegalArgumentException e) {
+            errors.add(e.getMessage());
             return null;
         }
-        if (relative.isAbsolute() || relative.getRoot() != null
-                || reference.startsWith("/") || reference.startsWith("\\")) {
-            errors.add(outside);
-            return null;
-        }
-        Path resolved = from.resolve(relative).normalize();
-        if (!resolved.startsWith(base)) {
-            errors.add(outside);
-            return null;
-        }
-        try {
-            if (!Files.isRegularFile(resolved)) {
-                errors.add(what + " '" + reference + "' is not a file");
-                return null;
-            }
-            if (!resolved.toRealPath().startsWith(base.toRealPath())) {
-                errors.add(outside + ": it links outside the directory");
-                return null;
-            }
-            if (Files.size(resolved) > MAX_CONTRACT_BYTES) {
-                errors.add(what + " '" + reference + "' is more than " + MAX_CONTRACT_BYTES
-                        + " bytes");
-                return null;
-            }
-        } catch (IOException e) {
-            errors.add(what + " cannot read '" + reference + "': " + e.getMessage());
+        if (!Files.isRegularFile(resolved)) {
+            errors.add(what + " '" + reference + "' is not a file");
             return null;
         }
         return resolved;
@@ -320,7 +292,9 @@ public final class OasClientExpander {
 
     /**
      * Checks every external {@code $ref} of the document and of the files it references,
-     * before the parser follows any: each must name a file inside {@code base}.
+     * before the parser follows any: each must name a file inside {@code base}. A {@code $id}
+     * other than a fragment is refused, since OpenAPI 3.1 resolves the {@code $ref}s below it
+     * against it, which could name a remote document or a file outside {@code base}.
      */
     static boolean checkReferences(Path base, Path root, String where, List<String> errors) {
         Set<Path> seen = new HashSet<>();
@@ -330,15 +304,23 @@ public final class OasClientExpander {
         int before = errors.size();
         while (!pending.isEmpty()) {
             Path file = pending.poll();
+            String name = base.relativize(file).toString();
             JsonNode tree;
-            try (InputStream in = Files.newInputStream(file)) {
-                tree = IkanosMappers.yaml().readTree(in);
-            } catch (IOException | RuntimeException e) {
-                errors.add(where + " cannot read '" + base.relativize(file) + "': "
-                        + e.getMessage());
+            try {
+                tree = IkanosMappers.yaml().readTree(ContractFiles.read(file, where + " '"
+                        + name + "'"));
+            } catch (RuntimeException e) {
+                errors.add(where + " cannot read '" + name + "': " + e.getMessage());
                 return false;
             }
-            for (String ref : references(tree)) {
+            List<String> refs = new ArrayList<>();
+            for (String id : keywords(tree, "$id", refs)) {
+                if (!id.startsWith("#")) {
+                    errors.add(where + " '" + name + "' has $id '" + id
+                            + "', which would change where its $refs resolve: remove it");
+                }
+            }
+            for (String ref : refs) {
                 int hash = ref.indexOf('#');
                 String target = hash >= 0 ? ref.substring(0, hash) : ref;
                 if (target.isEmpty()) {
@@ -353,8 +335,12 @@ public final class OasClientExpander {
         return errors.size() == before;
     }
 
-    private static List<String> references(JsonNode tree) {
-        List<String> refs = new ArrayList<>();
+    /**
+     * @return the string values of {@code keyword} anywhere in {@code tree}; the {@code $ref}
+     *         values are added to {@code refs}
+     */
+    private static List<String> keywords(JsonNode tree, String keyword, List<String> refs) {
+        List<String> values = new ArrayList<>();
         Deque<JsonNode> nodes = new ArrayDeque<>();
         if (tree != null) {
             nodes.add(tree);
@@ -366,12 +352,16 @@ public final class OasClientExpander {
                 if (ref != null && ref.isString()) {
                     refs.add(ref.asString());
                 }
+                JsonNode value = node.get(keyword);
+                if (value != null && value.isString()) {
+                    values.add(value.asString());
+                }
                 node.values().forEach(nodes::add);
             } else if (node.isArray()) {
                 node.values().forEach(nodes::add);
             }
         }
-        return refs;
+        return values;
     }
 
     /**
@@ -547,10 +537,13 @@ public final class OasClientExpander {
         private final OasOperationSpec operation;
         private final String where;
         private final List<String> errors;
+        private final List<String> warnings;
         private final int errorsBefore;
 
         OperationExpander(OasClientSpec oas, OpenAPI openApi, Located located,
-                OasOperationSpec operation, String where, List<String> errors) {
+                OasOperationSpec operation, String where, List<String> errors,
+                List<String> warnings) {
+            this.warnings = warnings;
             this.oas = oas;
             this.openApi = openApi;
             this.located = located;
@@ -587,8 +580,13 @@ public final class OasClientExpander {
                     located.pathItem().getParameters(), located.operation().getParameters())) {
                 if (level != null) {
                     for (Parameter parameter : level) {
-                        if (parameter != null && parameter.getName() != null
-                                && parameter.getIn() != null) {
+                        if (parameter != null && (parameter.get$ref() != null
+                                || parameter.getName() == null || parameter.getIn() == null)) {
+                            // Left as is by the parser when it cannot resolve it
+                            errors.add(where + ": a parameter has a $ref that does not resolve"
+                                    + (parameter.get$ref() != null
+                                            ? ": " + parameter.get$ref() : ""));
+                        } else if (parameter != null) {
                             merged.put(parameter.getIn() + ":" + parameter.getName(), parameter);
                         }
                     }
@@ -600,6 +598,24 @@ public final class OasClientExpander {
                     continue;
                 }
                 String in = parameter.getIn();
+                if ("cookie".equals(in)) {
+                    // The HTTP adapter sends no cookie input
+                    if (Boolean.TRUE.equals(parameter.getRequired())) {
+                        errors.add(where + ": cookie parameter '" + parameter.getName()
+                                + "' is required, but the HTTP adapter sends no cookie");
+                    } else {
+                        warnings.add(where + ": optional cookie parameter '"
+                                + parameter.getName() + "' is left out: the HTTP adapter"
+                                + " sends no cookie");
+                    }
+                    continue;
+                }
+                if (unresolved(parameter.getSchema())) {
+                    errors.add(where + ": " + in + " parameter '" + parameter.getName()
+                            + "' has a schema $ref that does not resolve: "
+                            + parameter.getSchema().get$ref());
+                    continue;
+                }
                 String unsupported = unsupportedSerialization(parameter);
                 if (unsupported != null) {
                     errors.add(where + ": " + in + " parameter '" + parameter.getName()
@@ -629,6 +645,14 @@ public final class OasClientExpander {
             return false;
         }
 
+        /**
+         * @return whether the parser left a {@code $ref} in place, which a fully resolved
+         *         document only holds when it does not resolve
+         */
+        static boolean unresolved(Schema<?> schema) {
+            return schema != null && schema.get$ref() != null;
+        }
+
         private static String unsupportedSerialization(Parameter parameter) {
             if (parameter.getContent() != null && !parameter.getContent().isEmpty()) {
                 return "content-encoded";
@@ -641,7 +665,6 @@ public final class OasClientExpander {
                 case "query" -> "form".equals(style) || "spaceDelimited".equals(style)
                         || "pipeDelimited".equals(style) ? null : "style " + style;
                 case "path", "header" -> "simple".equals(style) ? null : "style " + style;
-                case "cookie" -> "form".equals(style) ? null : "style " + style;
                 default -> null;
             };
         }
@@ -658,6 +681,11 @@ public final class OasClientExpander {
         private BodyShape bodyShape() {
             io.swagger.v3.oas.models.parameters.RequestBody requestBody =
                     located.operation().getRequestBody();
+            if (requestBody != null && requestBody.get$ref() != null) {
+                errors.add(where + ": the request body has a $ref that does not resolve: "
+                        + requestBody.get$ref());
+                return null;
+            }
             if (requestBody == null || requestBody.getContent() == null
                     || requestBody.getContent().isEmpty()) {
                 if (operation.getContentType() != null) {
@@ -687,6 +715,11 @@ public final class OasClientExpander {
             boolean bodyRequired = Boolean.TRUE.equals(requestBody.getRequired());
             Schema<?> schema = content.get(mediaType) != null
                     ? content.get(mediaType).getSchema() : null;
+            if (unresolved(schema)) {
+                errors.add(where + ": the request body schema has a $ref that does not"
+                        + " resolve: " + schema.get$ref());
+                return null;
+            }
             String kind = kind(mediaType);
             List<ContractInput> inputs = new ArrayList<>();
             boolean structured = "json".equals(kind) || "formUrlEncoded".equals(kind)
@@ -697,6 +730,12 @@ public final class OasClientExpander {
                         : List.of();
                 for (Map.Entry<String, Schema> property : schema.getProperties().entrySet()) {
                     Schema<?> propertySchema = property.getValue();
+                    if (unresolved(propertySchema)) {
+                        errors.add(where + ": body property '" + property.getKey()
+                                + "' has a $ref that does not resolve: "
+                                + propertySchema.get$ref());
+                        continue;
+                    }
                     if (propertySchema != null
                             && Boolean.TRUE.equals(propertySchema.getReadOnly())) {
                         continue;
@@ -762,12 +801,14 @@ public final class OasClientExpander {
                         && (entry.getIn() == null || BODY.equals(entry.getIn()))) {
                     List<String> path = List.of(wire.split("\\.", -1));
                     ContractInput top = bodyProperty(contract, path.get(0));
-                    if (top != null && nestedPathExists(top.schema, path.subList(1, path.size()))) {
+                    ContractInput nested = top != null
+                            ? nestedProperty(top, wire, path.subList(1, path.size())) : null;
+                    if (nested != null) {
                         nestedProperties.add(top.wireName);
                         top.claimed = true;
-                        local.computeIfAbsent(top, k -> new ArrayList<>()).add(new Bound(key,
-                                new ContractInput(BODY, wire, null, false, null, null), path,
-                                entry));
+                        checkType(key, entry, nested);
+                        local.computeIfAbsent(top, k -> new ArrayList<>())
+                                .add(new Bound(key, nested, path, entry));
                         continue;
                     }
                 }
@@ -838,28 +879,44 @@ public final class OasClientExpander {
             return null;
         }
 
+        /**
+         * @return the property a dotted {@code wireName} names inside the JSON body property
+         *         {@code top}, with its contract type and description, required when it and
+         *         every property above it are; a member of a free-form object is untyped and
+         *         optional; {@code null} when the contract has no such property
+         */
         @SuppressWarnings("rawtypes")
-        private static boolean nestedPathExists(Schema<?> schema, List<String> path) {
-            Schema<?> current = schema;
+        static ContractInput nestedProperty(ContractInput top, String wire, List<String> path) {
+            Schema<?> current = top.schema;
+            boolean required = top.required;
             for (String segment : path) {
                 if (segment.isEmpty()) {
-                    return false;
+                    return null;
                 }
-                if (current == null || current.getProperties() == null) {
-                    // A free-form object takes any member
-                    return current == null || !"string".equals(ikanosType(current))
-                            && !"number".equals(ikanosType(current))
-                            && !"integer".equals(ikanosType(current))
-                            && !"boolean".equals(ikanosType(current))
-                            && !"array".equals(ikanosType(current));
+                if (current == null) {
+                    // Below a free-form object: any member, untyped
+                    required = false;
+                    continue;
+                }
+                String type = ikanosType(current);
+                if (current.getProperties() == null) {
+                    if (type != null && !"object".equals(type)) {
+                        return null;
+                    }
+                    current = null;
+                    required = false;
+                    continue;
                 }
                 Map<String, Schema> properties = current.getProperties();
+                required = required && current.getRequired() != null
+                        && current.getRequired().contains(segment);
                 current = properties.get(segment);
                 if (current == null) {
-                    return false;
+                    return null;
                 }
             }
-            return true;
+            return new ContractInput(BODY, wire, current, required,
+                    current != null ? current.getDescription() : null, null);
         }
 
         private static List<String> bodyPath(ContractInput input) {
@@ -989,8 +1046,8 @@ public final class OasClientExpander {
                 if (("json".equals(body.kind()) || "json-whole".equals(body.kind())
                         || "text".equals(body.kind()) || "xml".equals(body.kind()))
                         && !body.mediaType().equalsIgnoreCase(JSON)
-                        && !"text/plain".equalsIgnoreCase(body.mediaType())
                         && !"application/xml".equalsIgnoreCase(body.mediaType())) {
+                    // A text body is sent as JSON unless a Content-Type says otherwise
                     InputParameterSpec contentType = new InputParameterSpec();
                     contentType.setName("Content-Type");
                     contentType.setIn("header");
