@@ -90,9 +90,10 @@ it needs; it does **not** validate features one by one at the package level.
 > **Central structural finding**: PACKAGE coverage is **not per-feature**. Only the **REST** and
 > **Control** adapters and the **CLI** (`create`/`validate`/`serve`) are exercised through the
 > installed package; the **MCP** adapter and the advanced features (lookup, aggregates, auth,
-> script, imports, OTel, tunnel) have **no package-level validation**. Most features sit at JVM.
-> Lifting a JVM-partial feature to PACKAGE is cheap (the harness and fixtures already exist);
-> covering a NONE feature from scratch is the larger effort.
+> imports, OTel, tunnel) have **no package-level validation**. The nightly e2e features and the
+> `scripting-image` check (script steps) run some of them in the Docker image instead. Most
+> features sit at JVM. Lifting a JVM-partial feature to PACKAGE is cheap (the harness and fixtures
+> already exist); covering a NONE feature from scratch is the larger effort.
 
 > **History.** Until [#914](https://github.com/naftiko/ikanos/issues/914) (engine 1.0.0-beta9) the
 > CLI was also released as a GraalVM native binary, and this level was called NATIVE: the nightly
@@ -135,7 +136,7 @@ delivery). The follow-up sub-issues (family A / B) are the actionable test outpu
 | 15 | OTel observability (tracing + Prometheus metrics) | SHIPPED | NONE | 5 / 5 | `ObservabilitySpecIntegrationTest` etc. load in-process without booting a server; no OTLP export driven end-to-end. All 5 roadmap phases (logging facade, tracing, metrics, spec-driven config, dashboarding) shipped; coverage still NONE. Design doc: `archives/opentelemetry-observability.md`. |
 | 16 | Reverse tunnel (Ziti) | SHIPPED | NONE | 2 / 6 | `TunnelSocketChannelTest`/`TunnelRouteTableTest`/`TunnelBootstrapTest` are unit-level; no launched capability routes a call through a Ziti network. Phases 1–2 shipped, 3 partial, 4–5 pending. Design doc: `reverse-tunnel-private-network.md`. |
 | 17 | MCP exposed auth (OAuth 2.1 / Bearer) | SHIPPED | NONE | no dedicated design doc | `ServerAdapterAuthenticationTest` is unit-level; no launched MCP adapter validates a token end-to-end. Base-spec primitive. |
-| 18 | Script step (`type: script`, JS/Python/Groovy) | SHIPPED | NONE | no dedicated design doc | `ScriptStepExecutorTest` / `OperationStepExecutorIntegrationTest` run in-process; no launched capability calls a scripted tool. Base-spec primitive. |
+| 18 | Script step (`type: script`, JS/Python/Groovy) | SHIPPED | PACKAGE | no dedicated design doc | The `scripting-image` workflow serves `.github/e2e/resources/scripting/capability.yml` in the image of the Dockerfile's `scripting` target and calls one MCP tool per language (Python, JavaScript, Groovy), each answering with a value its script computed; the default image must refuse the capability at load ([#748](https://github.com/naftiko/ikanos/issues/748)). In-process: `ScriptStepExecutorTest` and the `ikanos-script-*` module tests. Base-spec primitive. |
 | 19 | Import mechanism (`from:` across sections) | SHIPPED | NONE | 3 / 3 | `ImportResolverParameterizedTest` loads specs only; no launched capability uses `from:` imports. All 3 roadmap phases shipped (design doc checklist `[x]`); coverage still NONE. Design doc: `unified-import-mechanism.md`. |
 | 20 | OAS import/export | SHIPPED | NONE | 0–1 / 4 | `Oas*IntegrationTest` are in-process round-trips; no end-user CLI/HTTP flow. Phase 1 partial, 2–4 pending. Design doc: `openapi-interoperability.md`. |
 | 21 | MCP resources (`McpResource`) | SHIPPED | NONE | 6 / 6 | No launched MCP adapter serves a `resources:` block. Design doc: ITD *MCP Resources & Prompt Templates Support Proposal* (Notion `31b4adce…`) — all 6 roadmap phases shipped. |
@@ -193,7 +194,7 @@ backend are reusable as-is — only the **launch path** changes from in-process 
 - **OTel** (#15): launch a capability with a control port; assert `/metrics` returns Prometheus data and `/traces` returns the ring buffer; OTLP export against an in-process collector for enrichment.
 - **Reverse tunnel** (#16): Ziti needs a live controller — not feasible in a plain test. First step: a contract test through a stubbed `Tunnel` (`TunnelSocketChannelTest` already runs the Restlet client over one, below the capability); true PACKAGE e2e requires a Ziti sandbox (CI/nightly only).
 - **MCP auth** (#17): launch an MCP adapter with `authentication: bearer`/`oauth2`; drive with/without a valid token; assert 401 / 200.
-- **Script step** (#18): launch a capability exposing a `type: script` (JS) tool; call it; assert the scripted output.
+- **Script step** (#18): done in [#748](https://github.com/naftiko/ikanos/issues/748), see row #18.
 - **Imports** (#19): a fixture split across files using `from:`; launch the composed capability; assert all tools resolve.
 - **CLI serve** (#24): already exercised at package level by the nightly package regression guards — the same subprocess pattern is the PACKAGE vector to reuse for the other adapters.
 - **MCP resources / prompts** (#21/#22): extend a fixture with `resources:` / `prompts:`; launch; call `resources/*` / `prompts/*`.
@@ -213,7 +214,7 @@ a first end-user test for a NONE feature.
 | ✅ Done | A1 | Control port endpoints — real HTTP on every control route, on the JVM and on the installed package ([#608](https://github.com/naftiko/ikanos/issues/608)) | — |
 | 🔴 High | A1 | MCP resources end-to-end | Low — extend fixture |
 | 🔴 High | A1 | MCP prompts end-to-end | Low — extend fixture |
-| 🟠 Medium | A1 | Script step launched (JS) | Medium |
+| ✅ Done | A1 | Script step launched — Python, JavaScript and Groovy in the `scripting` image ([#748](https://github.com/naftiko/ikanos/issues/748)) | — |
 | 🟠 Medium | A1 | MCP adapter auth (bearer/OAuth2.1) | Medium |
 | 🟠 Medium | A1 | Import mechanism launched | Medium |
 | 🟠 Medium | A0 | **Extend the package smoke** (`serve-http` fixture) to drive the **MCP** adapter at package level — the fixture already declares a skills-only MCP port (formerly the Skill port) that is never probed; follow the control port pattern ([#608](https://github.com/naftiko/ikanos/issues/608)) | Medium — fixture exists, add a real client call |
@@ -232,7 +233,7 @@ a first end-user test for a NONE feature.
 | Consumed auth | bearer | basic, apikey, digest |
 | MCP tool hints | semantics→hints (in-process) | hints on the wire in `tools/list` |
 | OTel | in-process span/metric creation | OTLP export, W3C propagation over HTTP |
-| Script step | JS executor | Python, Groovy, dependency pre-evaluation |
+| Script step | JavaScript, Python and Groovy, launched in the `scripting` image | dependency pre-evaluation |
 | Control port | lifecycle | `/metrics`, `/traces`, `/status`, `/logs`, scripting endpoint |
 | Aggregates | ref resolution / hints override (in-process) | multi-adapter reuse via `step-9` launched |
 | OAS interoperability | import/export round-trip (in-process) | CLI `import-openapi` / `export-openapi` end-to-end |
@@ -249,6 +250,7 @@ a first end-user test for a NONE feature.
 
 | Date | Change |
 |---|---|
+| 2026-12-09 | Row #18 (script step) moved from NONE to PACKAGE ([#748](https://github.com/naftiko/ikanos/issues/748)): the `scripting-image` workflow runs a Python, a JavaScript and a Groovy script step in the image of the Dockerfile's `scripting` target. |
 | 2026-11-12 | Row #42: start-up check shipped in [#1054](https://github.com/naftiko/ikanos/issues/1054); the four MVP blocks are in. |
 | 2026-11-12 | Row #42: writes shipped in [#1053](https://github.com/naftiko/ikanos/issues/1053). |
 | 2026-11-12 | Row #42: stored procedures shipped in [#1052](https://github.com/naftiko/ikanos/issues/1052). |
