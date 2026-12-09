@@ -258,6 +258,21 @@ class ToolHandlerContentTest {
 
         assertEquals(Map.of("summary", "Report"), result.structuredContent());
         assertEquals("Report", ((McpSchema.TextContent) result.content().get(0)).text());
+        // MCP: a tool that returns structured content also returns its JSON as a text block
+        assertEquals(2, result.content().size());
+        assertEquals("{\"summary\":\"Report\"}",
+                ((McpSchema.TextContent) result.content().get(1)).text());
+    }
+
+    @Test
+    void withDeclaredContentShouldNotAddTextBlockWithoutStructuredContent() {
+        ToolHandler handler = handler(McpToolContentSpec.text("{{summary}}"));
+        McpSchema.CallToolResult mapped = new McpSchema.CallToolResult(
+                List.of(ToolHandler.textContent("{\"summary\":\"Report\"}")), false, null, null);
+
+        McpSchema.CallToolResult result = handler.withDeclaredContent("report", Map.of(), mapped);
+
+        assertEquals(1, result.content().size());
     }
 
     @Test

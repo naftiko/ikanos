@@ -760,6 +760,15 @@ public class McpServerAdapter extends ServerAdapter {
     }
 
     /**
+     * The URIs of the resources the declared {@code content} of a tool embeds, filled from the
+     * declared arguments ({@link ToolHandler#embeddedUris}), for the requirements of a
+     * {@code tools/call} ({@link ProtocolDispatcher#requirementsFor}).
+     */
+    List<String> embeddedToolUris(String toolName, Map<String, Object> arguments) {
+        return toolHandler.embeddedUris(toolName, arguments);
+    }
+
+    /**
      * The requirement a {@code resources/read} of {@code uri} must meet: the {@code authorization}
      * of the resource that serves it, as {@link ResourceHandler#find} picks it, else the adapter's.
      * A {@code skill://} URI that the skills serve ({@link #servesSkill}) answers to the adapter's,
