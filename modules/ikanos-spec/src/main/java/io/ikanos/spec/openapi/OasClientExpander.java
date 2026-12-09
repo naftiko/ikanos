@@ -1186,7 +1186,7 @@ public final class OasClientExpander {
                     ContractInput top = bodyProperty(contract, path.get(0));
                     ContractInput nested = top != null
                             ? nestedProperty(top, wire, path.subList(1, path.size())) : null;
-                    String readOnly = nested != null ? readOnlyOnPath(top, path) : null;
+                    String readOnly = top != null ? readOnlyOnPath(top, path) : null;
                     if (readOnly != null) {
                         errors.add(where + ": input '" + key + "' names the body field '"
                                 + readOnly + "', which the contract marks readOnly");
