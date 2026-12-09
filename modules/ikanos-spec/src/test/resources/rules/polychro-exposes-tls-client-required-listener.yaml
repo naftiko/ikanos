@@ -1,0 +1,65 @@
+---
+# Polychro fixture — ikanos-exposes-listener-tls-consistent MUST FIRE.
+#
+# A REST and an MCP adapter share port 8443 with the same certificate, key and client
+# authorities, but the MCP adapter makes the client certificate optional
+# (clientCertificateRequired: false, where the default is true): one listener asks for a
+# certificate one way.
+ikanos: "1.0.0-beta11"
+
+info:
+  title: "Exposed TLS — client certificate required on one adapter of a listener"
+  description: "Negative fixture: tls.clientCertificateRequired differs between adapters of a listener."
+
+capability:
+  binds:
+    - namespace: "tls"
+      description: "Certificate and key of the public listener."
+      keys:
+        TLS_CERTIFICATE: "tls-certificate"
+        TLS_PRIVATE_KEY: "tls-private-key"
+        CLIENT_CA_BUNDLE: "client-ca-bundle"
+  aggregates:
+    - namespace: "greeting"
+      flows:
+        hello:
+          description: "Builds a greeting."
+          outputParameters:
+            message:
+              type: "string"
+              value: "Hello!"
+  exposes:
+    - type: "rest"
+      port: 8443
+      path: "/api"
+      namespace: "greeting-api"
+      tls:
+        serverCertificate: "{{TLS_CERTIFICATE}}"
+        serverPrivateKey: "{{TLS_PRIVATE_KEY}}"
+        clientCertificateAuthorities: "{{CLIENT_CA_BUNDLE}}"
+      resources:
+        hello:
+          path: "/hello"
+          description: "Greets the caller."
+          operations:
+            say-hello:
+              method: "GET"
+              description: "Returns a greeting."
+              outputParameters:
+                message:
+                  type: "string"
+                  value: "Hello!"
+    - type: "mcp"
+      port: 8443
+      path: "/mcp"
+      namespace: "greeting-tools"
+      description: "Greeting tools."
+      tls:
+        serverCertificate: "{{TLS_CERTIFICATE}}"
+        serverPrivateKey: "{{TLS_PRIVATE_KEY}}"
+        clientCertificateAuthorities: "{{CLIENT_CA_BUNDLE}}"
+        clientCertificateRequired: false
+      tools:
+        hello:
+          description: "Returns a greeting."
+          ref: "greeting.hello"

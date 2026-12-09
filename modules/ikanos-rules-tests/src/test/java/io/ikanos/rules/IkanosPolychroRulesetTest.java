@@ -794,6 +794,8 @@ public class IkanosPolychroRulesetTest {
             "$.capability.exposes[0].tls.serverPrivateKey");
         assertReportsAt(fixture, "ikanos-tls-literal-pem",
             "$.capability.exposes[1].tls.serverPrivateKey");
+        assertReportsAt(fixture, "ikanos-tls-literal-pem",
+            "$.capability.exposes[1].tls.clientCertificateAuthorities");
         assertFalse(lintFixture(fixture).output().lines().anyMatch(line ->
                 line.startsWith("$.capability.exposes[1].tls.serverCertificate  ")
                     && line.contains("ikanos-tls-literal-pem")),
@@ -808,6 +810,22 @@ public class IkanosPolychroRulesetTest {
             "Expected ikanos-tls-literal-pem not to fire.\n" + result.output());
         assertTrue(result.output().contains("ikanos-tls-private-key-must-bind"),
             "Expected the literal key to be reported as a warning.\n" + result.output());
+    }
+
+    @Test
+    public void listenerTlsRuleShouldFireWhenOnlyOneAdapterOfAListenerVerifiesClients() {
+        assertRuleFires("rules/polychro-exposes-tls-client-ca-listener.yaml",
+            "ikanos-exposes-listener-tls-consistent");
+        assertReportsAt("rules/polychro-exposes-tls-client-ca-listener.yaml",
+            "ikanos-exposes-listener-tls-consistent", "$.capability.exposes[1].tls");
+    }
+
+    @Test
+    public void listenerTlsRuleShouldFireWhenAdaptersOfAListenerRequireClientsDifferently() {
+        assertRuleFires("rules/polychro-exposes-tls-client-required-listener.yaml",
+            "ikanos-exposes-listener-tls-consistent");
+        assertReportsAt("rules/polychro-exposes-tls-client-required-listener.yaml",
+            "ikanos-exposes-listener-tls-consistent", "$.capability.exposes[1].tls");
     }
 
     @Test
