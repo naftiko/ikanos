@@ -76,6 +76,31 @@ class ScriptRuntimeLoadIntegrationTest {
     }
 
     @Test
+    void loadShouldRefuseAScriptStepInASequenceWhoseRuntimeIsMissing() {
+        // A sequence is only allowed nested, here as the do of a forEach
+        String steps = """
+                    - name: each
+                      type: forEach
+                      items: orders
+                      as: order
+                      limit: 5
+                      do:
+                        type: sequence
+                        steps:
+                          - name: score
+                            type: script
+                            language: python
+                            location: "file:///app/scripts"
+                            file: "score.py"
+            """;
+
+        IllegalArgumentException ex = assertThrows(IllegalArgumentException.class,
+                () -> load(mcpTool(steps), ""));
+
+        assertEquals(MISSING_PYTHON, ex.getMessage());
+    }
+
+    @Test
     void loadShouldRefuseAScriptStepInAParallelTrackWhoseRuntimeIsMissing() {
         String steps = """
                     - name: both
