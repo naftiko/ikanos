@@ -218,6 +218,29 @@ public class ConsumedOasClientIntegrationTest {
         assertTrue(received.get(0).query().contains("PATH="), received.get(0).query());
     }
 
+    @Test
+    void toolCallShouldReachUpstreamThroughBoundRootFollowedByPath() throws Exception {
+        Path env = dir.resolve("env.yaml");
+        Files.writeString(env, "PETS_URL: \"http://127.0.0.1:" + port + "/\"\n");
+        String yaml = capabilityYaml()
+                .replace("baseUri: \"http://127.0.0.1:" + port + "/v1\"",
+                        "baseUri: \"{{PETS_URL}}/v1\"")
+                .replace("capability:\n  consumes:\n", """
+                        capability:
+                          binds:
+                            - namespace: pets-env
+                              location: "%s"
+                              keys:
+                                PETS_URL: PETS_URL
+                          consumes:
+                        """.formatted(env.toUri()));
+
+        JsonNode result = callTool(yaml, "get-pet", MAPPER.createObjectNode().put("pet-id", 7));
+
+        assertFalse(result.path("isError").asBoolean(), result.toString());
+        assertEquals("/v1/pets/7", received.get(0).path());
+    }
+
     private JsonNode callTool(String tool, ObjectNode arguments) throws Exception {
         return callTool(capabilityYaml(), tool, arguments);
     }
