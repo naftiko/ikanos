@@ -45,7 +45,7 @@ class ConsumedAuthenticationUnresolvedTest {
         request.getHeaders().add("x-api-user", "mallory");
         Map<String, Object> parameters = new java.util.HashMap<>();
         parameters.put(io.ikanos.engine.util.Resolver.CALLER_ROOT,
-                new io.ikanos.engine.util.CallerRoot(Map.of("claims", Map.of("sub", "alice"))));
+                new io.ikanos.validation.CallerRoot(Map.of("claims", Map.of("sub", "alice"))));
 
         ConsumedAuthentication.apply(apiKey("X-Api-User", "{{auth.this.claims.sub}}", "header"),
                 null, request, TARGET, parameters);
@@ -256,7 +256,7 @@ class ConsumedAuthenticationUnresolvedTest {
                 () -> ConsumedAuthentication.apply(bearer("{{tenant}}-{{auth.claims.sub}}"), null,
                         request, TARGET, parameters));
 
-        assertFalse(e instanceof io.ikanos.engine.util.CallerClaimMissingException,
+        assertFalse(e instanceof io.ikanos.validation.CallerClaimMissingException,
                 "A namespace credential is a configuration error, not the caller's: " + e);
         assertTrue(e.getMessage().contains("{{tenant}}"), e.getMessage());
         assertNull(request.getChallengeResponse());
@@ -272,7 +272,7 @@ class ConsumedAuthenticationUnresolvedTest {
                 () -> ConsumedAuthentication.apply(bearer("{{auth.claims.tenant}}"), null,
                         request, TARGET, parameters));
 
-        assertTrue(e instanceof io.ikanos.engine.util.CallerClaimMissingException,
+        assertTrue(e instanceof io.ikanos.validation.CallerClaimMissingException,
                 "Not a bind namespace: the token does not carry the claim as one value: " + e);
         assertNull(request.getChallengeResponse());
     }
@@ -288,7 +288,7 @@ class ConsumedAuthenticationUnresolvedTest {
                 () -> ConsumedAuthentication.apply(bearer("{{auth.claims.sub}}"), null, request,
                         TARGET, parameters));
 
-        assertFalse(e instanceof io.ikanos.engine.util.CallerClaimMissingException, e.toString());
+        assertFalse(e instanceof io.ikanos.validation.CallerClaimMissingException, e.toString());
         assertTrue(e.getMessage().contains("Rename it"), e.getMessage());
         assertFalse(e.getMessage().contains("s3cr3t"), "The error must not show a secret");
         assertNull(request.getChallengeResponse());
@@ -297,7 +297,7 @@ class ConsumedAuthenticationUnresolvedTest {
     private static Map<String, Object> callerWith(Map<String, Object> claims) {
         Map<String, Object> parameters = new java.util.HashMap<>();
         parameters.put(io.ikanos.engine.util.Resolver.CALLER_ROOT,
-                new io.ikanos.engine.util.CallerRoot(Map.of("claims", claims)));
+                new io.ikanos.validation.CallerRoot(Map.of("claims", claims)));
         return parameters;
     }
 

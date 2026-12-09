@@ -35,7 +35,7 @@ import java.util.regex.Pattern;
 import org.restlet.Context;
 import org.restlet.data.MediaType;
 import org.restlet.service.MetadataService;
-import io.ikanos.engine.util.BinarySize;
+import io.ikanos.validation.BinarySize;
 import io.ikanos.spec.consumes.http.ApiKeyAuthenticationSpec;
 import io.ikanos.spec.consumes.http.AuthenticationSpec;
 import io.ikanos.spec.exposes.mcp.McpFileDownloadsSpec;
@@ -47,6 +47,7 @@ import io.modelcontextprotocol.spec.McpSchema;
 import tools.jackson.core.JacksonException;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
+import io.ikanos.validation.FileInputs;
 
 /**
  * The download side of the MCP files extension for one adapter that declares {@code files}.
@@ -166,15 +167,7 @@ public final class McpFileDownloads {
      * ({@code awsSigV4} never gets here: an exposed adapter refuses it at load.)
      */
     public static boolean resendsCredential(AuthenticationSpec authentication) {
-        if (authentication == null) {
-            return true;
-        }
-        return switch (authentication.getType()) {
-            case "bearer", "basic", "oauth2" -> true;
-            case "apikey" -> authentication instanceof ApiKeyAuthenticationSpec apiKey
-                    && apiKey.isQueryPlacement();
-            default -> false;
-        };
+        return FileInputs.resendsCredential(authentication);
     }
 
     /** @return whether binary results can become hosted download targets on this adapter */

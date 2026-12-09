@@ -14,7 +14,7 @@
 package io.ikanos.engine.consumes;
 
 import java.util.List;
-import io.ikanos.engine.util.BinarySize;
+import io.ikanos.validation.BinarySize;
 import io.ikanos.spec.OperationSpec;
 import io.ikanos.spec.OutputParameterSpec;
 

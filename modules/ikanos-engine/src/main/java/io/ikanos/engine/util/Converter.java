@@ -73,6 +73,7 @@ import org.jsoup.nodes.Document;
 import org.jsoup.nodes.Element;
 import org.jsoup.select.Elements;
 import io.ikanos.spec.util.IkanosMappers;
+import io.ikanos.validation.JsonPaths;
 
 /**
  * Utility class for converting between different data formats (XML, YAML, CSV, Protocol Buffer,
@@ -644,7 +645,7 @@ public class Converter {
      * when it compiles.
      */
     public static String findCompileError(String mapping) {
-        return findCompileError(mapping, true);
+        return JsonPaths.findCompileError(mapping);
     }
 
     /**
@@ -652,28 +653,7 @@ public class Converter {
      * as {@link #jsonPathFind(JsonNode, String, boolean)} reads the mapping.
      */
     public static String findCompileError(String mapping, boolean retryWithBrackets) {
-        if (mapping == null || mapping.isBlank()) {
-            return null;
-        }
-        String m = mapping.trim();
-        if (m.equals("$") || m.equals("$.")) {
-            return null;
-        }
-        try {
-            JsonPath.compile(m);
-            return null;
-        } catch (Exception e) {
-            String fixed = retryWithBrackets ? fixJsonPathWithSpaces(m) : m;
-            if (!fixed.equals(m)) {
-                try {
-                    JsonPath.compile(fixed);
-                    return null;
-                } catch (Exception e2) {
-                    // Report the error of the expression as written
-                }
-            }
-            return e.getMessage() != null ? e.getMessage() : e.getClass().getSimpleName();
-        }
+        return JsonPaths.findCompileError(mapping, retryWithBrackets);
     }
 
     /**
@@ -684,19 +664,7 @@ public class Converter {
      * @return The fixed JSONPath expression with bracket notation for properties with spaces
      */
     public static String fixJsonPathWithSpaces(String mapping) {
-        if (mapping == null || !mapping.contains(" ")) {
-            return mapping;
-        }
-
-        // Pattern to match dot-notation properties that contain spaces (not already in brackets)
-        // Matches: . followed by characters that aren't special chars but contain a space
-        String result = mapping;
-
-        // Replace patterns like .foo bar with .['foo bar']
-        // Using regex to find dot followed by a property name with spaces
-        result = result.replaceAll("\\.([^.\\[\\]]+\\s+[^.\\[\\]]*)(?=[\\].\\[$]|$)", ".['$1']");
-
-        return result;
+        return JsonPaths.fixJsonPathWithSpaces(mapping);
     }
 
     private static String readFully(Reader reader) throws IOException {

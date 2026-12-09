@@ -27,8 +27,8 @@ import org.junit.jupiter.api.Test;
 import org.restlet.Request;
 import org.restlet.data.Method;
 import com.nimbusds.jwt.JWTClaimsSet;
-import io.ikanos.engine.util.CallerClaimMissingException;
-import io.ikanos.engine.util.CallerRoot;
+import io.ikanos.validation.CallerClaimMissingException;
+import io.ikanos.validation.CallerRoot;
 import io.ikanos.engine.util.Resolver;
 
 /** Unit tests for {@link CallerClaims}, the {@code {{auth.claims...}}} template root (#998). */
@@ -365,7 +365,7 @@ class CallerClaimsTest {
 
         assertNull(CallerClaims.claim(root, "profile.id"),
                 "#998: an identity header must not send the nested claim instead");
-        assertThrows(io.ikanos.engine.util.CallerClaimMissingException.class,
+        assertThrows(io.ikanos.validation.CallerClaimMissingException.class,
                 () -> Resolver.resolveMustacheTemplate("{{auth.claims.profile.id}}", parameters),
                 "#998: a template must not send the nested claim instead");
     }

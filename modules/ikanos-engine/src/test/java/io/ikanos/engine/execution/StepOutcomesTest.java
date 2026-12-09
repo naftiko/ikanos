@@ -27,6 +27,7 @@ import io.ikanos.spec.util.OperationStepCallSpec;
 import io.ikanos.spec.util.OperationStepEndSpec;
 import io.ikanos.spec.util.OperationStepSpec;
 
+import io.ikanos.validation.StepGuard;
 public class StepOutcomesTest {
 
     @Test

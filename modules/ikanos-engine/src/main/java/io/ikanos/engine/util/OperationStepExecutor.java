@@ -51,7 +51,7 @@ import io.ikanos.engine.execution.ChoiceRunner;
 import io.ikanos.engine.execution.NodeRunner;
 import io.ikanos.engine.execution.ForEachRunner;
 import io.ikanos.engine.execution.ParallelTracks;
-import io.ikanos.engine.execution.StepGuard;
+import io.ikanos.validation.StepGuard;
 import io.ikanos.engine.execution.StepNode;
 import io.ikanos.engine.execution.StepOutcomes;
 import io.ikanos.engine.execution.StepRun;
@@ -81,6 +81,10 @@ import io.opentelemetry.context.Scope;
 import io.ikanos.spec.util.IkanosMappers;
 import io.ikanos.spec.exposes.control.GuardManagementSpec;
 
+import io.ikanos.validation.InputDefaults;
+import io.ikanos.validation.FileInputs;
+import io.ikanos.validation.QualifiedName;
+import io.ikanos.validation.BinarySize;
 /**
  * Executor for orchestrated operation steps.
  * 
@@ -456,7 +460,7 @@ public class OperationStepExecutor {
                         if (reported != null && criteria != null && !criteria.isEmpty()) {
                             StepOutcomes.put(runtimeParameters, callStep.getName(), reported);
                             if (StepGuard.anyHolds(callStep.getName(), criteria,
-                                    StepGuard.parametersOf(run), capability != null
+                                    Elicitation.parameters(run), capability != null
                                             ? capability.getGuardEvaluationLimit()
                                             : GuardManagementSpec.DEFAULT_EVALUATION_LIMIT)) {
                                 // Accepted, as a non-2xx answer is: no output, no content
@@ -482,7 +486,7 @@ public class OperationStepExecutor {
                     JsonNode stepOutput = lastResult.isSuccessful()
                             ? storeCallOutput(callStep, lastResult, run) : null;
                     if (!StepGuard.anyHolds(callStep.getName(), criteria,
-                            StepGuard.parametersOf(run), capability != null
+                            Elicitation.parameters(run), capability != null
                                     ? capability.getGuardEvaluationLimit()
                                     : GuardManagementSpec.DEFAULT_EVALUATION_LIMIT)) {
                         failIfUnsuccessful(callStep.getName(), lastResult);

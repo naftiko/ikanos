@@ -32,7 +32,7 @@ import io.ikanos.engine.aggregates.AggregateFlow;
 import io.ikanos.engine.aggregates.FlowResult;
 import io.ikanos.engine.consumes.ConsumedResult;
 import io.ikanos.engine.consumes.Freshness;
-import io.ikanos.engine.util.BinarySize;
+import io.ikanos.validation.BinarySize;
 import io.ikanos.engine.util.FileLocations;
 import io.ikanos.engine.exposes.CallerClaims;
 import io.ikanos.engine.util.OperationStepExecutor;

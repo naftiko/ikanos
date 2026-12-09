@@ -23,8 +23,8 @@ import java.util.Set;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
 import tools.jackson.databind.node.ObjectNode;
-import io.ikanos.engine.util.CallerRoot;
-import io.ikanos.engine.util.InputDefaults;
+import io.ikanos.validation.CallerRoot;
+import io.ikanos.validation.InputDefaults;
 import io.ikanos.spec.InputParameterSpec;
 import io.ikanos.spec.util.IkanosMappers;
 

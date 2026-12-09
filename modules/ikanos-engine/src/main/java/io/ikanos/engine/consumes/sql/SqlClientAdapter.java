@@ -44,7 +44,7 @@ import io.ikanos.engine.consumes.ClientAdapter;
 import io.ikanos.engine.consumes.ConsumedInvocation;
 import io.ikanos.engine.consumes.ConsumedOperationView;
 import io.ikanos.engine.consumes.ConsumedResult;
-import io.ikanos.engine.util.CallerRoot;
+import io.ikanos.validation.CallerRoot;
 import io.ikanos.spec.InputParameterSpec;
 import io.ikanos.spec.consumes.sql.SqlClientSpec;
 import io.ikanos.spec.consumes.sql.SqlConnectionSpec;

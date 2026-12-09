@@ -22,7 +22,7 @@ package io.ikanos.engine.consumes.oauth2;
  *
  * <p>The message names the namespace, never the endpoint's answer, which can echo the submitted
  * secret. It is an {@link IllegalArgumentException}, like
- * {@link io.ikanos.engine.util.CallerClaimMissingException}, so that every path that handles a bad
+ * {@link io.ikanos.validation.CallerClaimMissingException}, so that every path that handles a bad
  * call already catches it; the adapters then find it in the cause chain ({@link #find}).</p>
  */
 public class TokenUnavailableException extends IllegalArgumentException {
