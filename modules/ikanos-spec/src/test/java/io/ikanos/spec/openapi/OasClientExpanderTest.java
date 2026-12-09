@@ -756,7 +756,39 @@ class OasClientExpanderTest {
         // The 3.0 resolver splits at "#/", so its file part is pet.yaml#x/../../outside.yaml
         Files.writeString(dir.resolve("pet.yaml"), "type: object\n");
         assertError(referencing("3.0.3", "'pet.yaml#x/../../outside.yaml#/Secret'"),
-                "createPet: {}\n", "neither a JSON pointer nor a plain name");
+                "createPet: {}\n", "has a fragment that is not a JSON pointer");
+    }
+
+    @Test
+    void expandShouldRefuseExternalReferenceWithPlainNameFragment() throws IOException {
+        // In 3.0 the file part is pet.yaml#x..-secret.yaml, which does not exist: the
+        // resolver's fallback would then climb one directory per '..' in the text
+        Files.writeString(dir.resolve("pet.yaml"), "type: object\n");
+        assertError(referencing("3.0.3", "'pet.yaml#x..-secret.yaml'"), "createPet: {}\n",
+                "has a fragment that is not a JSON pointer");
+    }
+
+    @Test
+    void expandShouldRefuseReferenceFromFileInOtherDirectory() throws IOException {
+        // swagger-parser may resolve sub/pet.yaml's $ref against api.yaml's directory instead
+        Path sub = Files.createDirectories(dir.resolve("sub"));
+        Files.writeString(sub.resolve("pet.yaml"),
+                "type: object\nproperties: { owner: { $ref: 'owner.yaml' } }\n");
+        Files.writeString(sub.resolve("owner.yaml"), "type: string\n");
+        assertError(referencing("3.0.3", "'sub/pet.yaml'"), "createPet: {}\n",
+                "only the files in the directory of the contract itself");
+    }
+
+    @Test
+    void expandShouldAcceptReferenceToFileInSubdirectory() throws IOException {
+        Path sub = Files.createDirectories(dir.resolve("sub"));
+        Files.writeString(sub.resolve("pet.yaml"), """
+                type: object
+                properties: { name: { type: string } }
+                """);
+        OasClientExpander.Result result = expandAll(client(
+                referencing("3.0.3", "'sub/pet.yaml'"), null, "", "createPet: {}\n"));
+        assertTrue(result.errors().isEmpty(), result.errors().toString());
     }
 
     @Test
