@@ -2995,6 +2995,27 @@ public class IkanosPolychroRulesetTest {
     }
 
     @Test
+    public void mcpToolInferredCallRuleShouldFindOperationOfConsumedOasAdapter() {
+        // #1417: a type oas adapter keeps its operations at the top level, keyed by call name
+        LintResult result = lintFixture("rules/polychro-oas-client-compliant.yaml");
+        assertEquals(0, findings(result, "ikanos-mcp-tool-inferred-call"), result.output());
+    }
+
+    @Test
+    public void flowCallSemanticsRuleShouldLeaveConsumedOasCallToEngine() {
+        // #1417: the method of an oas operation is in the contract file, out of reach of a rule
+        LintResult result = lintFixture("rules/polychro-oas-client-compliant.yaml");
+        assertEquals(0, findings(result, "ikanos-flow-call-semantics-conservative"),
+            result.output());
+    }
+
+    @Test
+    public void consumedOasAdapterFixtureShouldLintWithoutErrors() {
+        LintResult result = lintFixture("rules/polychro-oas-client-compliant.yaml");
+        assertEquals(0, result.exitCode(), result.output());
+    }
+
+    @Test
     public void mcpToolInferredCallRuleShouldNotFireWhenOperationMayBeImported() {
         LintResult result = lintFixture("rules/polychro-mcp-tool-inferred-call-imported.yaml");
         assertFalse(result.output().contains("ikanos-mcp-tool-inferred-call"),

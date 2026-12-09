@@ -1,0 +1,70 @@
+# OpenAPI client example (#1417).
+#
+# A capability calls a pet store API described by a local OpenAPI document
+# (`consumes: type: oas`). When the capability loads, the entry is expanded into the
+# `type: http` adapter the document describes: paths, methods, parameters and the
+# JSON request body come from ./openapi/petstore.yaml. Every contract parameter and
+# top-level body property is an input already; `inputParameters` only adjusts them.
+ikanos: "1.0.0-beta11"
+
+info:
+  title: "Pet store — OpenAPI client example"
+  description: "Read and add pets through an API described by a local OpenAPI document."
+
+capability:
+  binds:
+    - namespace: "petstore-secrets"
+      description: "Pet store API token."
+      location: "file:///./shared/secrets.yaml"
+      keys:
+        PETSTORE_TOKEN: "petstore-token"
+  consumes:
+    - type: "oas"
+      namespace: "petstore"
+      description: "Pet store."
+      spec: "./openapi/petstore.yaml"
+      descriptions: "contract"
+      authentication:
+        type: "bearer"
+        token: "{{PETSTORE_TOKEN}}"
+      operations:
+        getPetById:
+          description: "One pet by id."
+          outputParameters:
+            name: { type: "string", value: "$.name" }
+            status: { type: "string", value: "$.status" }
+        list-pets:
+          operationId: "listPets"
+          inputParameters:
+            page-size:
+              wireName: "limit"
+              type: "integer"
+              default: 50
+            api-version:
+              wireName: "X-Api-Version"
+              value: "2026-01"
+        createPet:
+          description: "Add a pet."
+          inputParameters:
+            owner-email:
+              wireName: "owner.email"
+
+  exposes:
+    - type: "mcp"
+      namespace: "pets-mcp"
+      port: 3001
+      tools:
+        get-pet:
+          description: "One pet with its name and status."
+          call: "petstore.getPetById"
+          inputParameters:
+            pet-id: { type: "integer", required: true, description: "Pet id." }
+          with:
+            petId: "{{pet-id}}"
+        list-pets:
+          description: "Pets, filtered by status."
+          call: "petstore.list-pets"
+          inputParameters:
+            status: { type: "string", description: "available, pending or sold." }
+          with:
+            status: "{{status}}"

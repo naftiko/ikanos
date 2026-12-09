@@ -48,6 +48,11 @@ export default function mcpToolInferredCall(targetVal) {
           names.add(o.key);
         }
       }
+    } else if (consumed.type === "oas") {
+      // Expanded into an HTTP adapter at load time, one operation per key (#1417)
+      for (const o of entries(consumed.operations)) {
+        names.add(o.key);
+      }
     }
     for (const name of names) {
       if (!operations.has(name)) {

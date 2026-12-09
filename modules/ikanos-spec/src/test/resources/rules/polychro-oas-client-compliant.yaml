@@ -1,0 +1,41 @@
+ikanos: 1.0.0-beta11
+info:
+  title: Consumed OpenAPI adapter compliant
+  description: Positive fixture for the rules that read consumed operations, with a type oas adapter (#1417)
+  tags:
+  - test
+capability:
+  consumes:
+  - type: oas
+    namespace: petstore
+    description: Pet store
+    spec: ./openapi/petstore.yaml
+    operations:
+      get-pet-by-id:
+        operationId: getPetById
+        description: One pet
+        outputParameters:
+          name:
+            type: string
+            value: $.name
+  aggregates:
+  - title: pet flows
+    namespace: pets
+    flows:
+      get-pet:
+        description: Safe flow; the method of its target is in the contract file
+        semantics:
+          safe: true
+          idempotent: true
+        call: petstore.get-pet-by-id
+  exposes:
+  - type: mcp
+    namespace: tools
+    address: localhost
+    port: 3000
+    tools:
+      get-pet-by-id:
+        description: Inferred from petstore.get-pet-by-id
+      get-pet:
+        description: One pet, through the flow
+        ref: pets.get-pet

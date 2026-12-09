@@ -37,12 +37,15 @@
             "$ref": "#/$defs/ConsumesSmithy"
           },
           {
+            "$ref": "#/$defs/ConsumesOas"
+          },
+          {
             "$ref": "#/$defs/ImportEntry"
           }
         ]
       },
       "minItems": 1,
-      "description": "Root section of a standalone consumes file. Each entry is an inline `ConsumesHttp` (`type: http`), an inline `ConsumesMcp` (`type: mcp`), an inline `ConsumesSql` (`type: sql`), `ConsumesGrpc` (`type: grpc`), `ConsumesGraphql` (`type: graphql`), `ConsumesSmithy` (`type: smithy`), or an `ImportEntry` (with a `from` URI). Not allowed in a capability document: use `capability.consumes`."
+      "description": "Root section of a standalone consumes file. Each entry is an inline `ConsumesHttp` (`type: http`), an inline `ConsumesMcp` (`type: mcp`), an inline `ConsumesSql` (`type: sql`), `ConsumesGrpc` (`type: grpc`), `ConsumesGraphql` (`type: graphql`), `ConsumesSmithy` (`type: smithy`), `ConsumesOas` (`type: oas`), or an `ImportEntry` (with a `from` URI). Not allowed in a capability document: use `capability.consumes`."
     },
     "exposes": {
       "type": "array",
@@ -1286,7 +1289,7 @@
         },
         "consumes": {
           "type": "array",
-          "description": "Consumed client adapters. Inline `ConsumesHttp`, `ConsumesMcp`, `ConsumesSql`, `ConsumesGrpc`, `ConsumesGraphql` or `ConsumesSmithy` entries, or `ImportEntry` references to a shared consumes file.",
+          "description": "Consumed client adapters. Inline `ConsumesHttp`, `ConsumesMcp`, `ConsumesSql`, `ConsumesGrpc`, `ConsumesGraphql`, `ConsumesSmithy` or `ConsumesOas` entries, or `ImportEntry` references to a shared consumes file.",
           "items": {
             "oneOf": [
               {
@@ -1306,6 +1309,9 @@
               },
               {
                 "$ref": "#/$defs/ConsumesSmithy"
+              },
+              {
+                "$ref": "#/$defs/ConsumesOas"
               },
               {
                 "$ref": "#/$defs/ImportEntry"
@@ -4019,7 +4025,7 @@
       "additionalProperties": false
     },
     "TunnelConfig": {
-      "description": "Tunnel transport configuration for a `ConsumesHttp`, `ConsumesGrpc`, `ConsumesGraphql` or `ConsumesSmithy`. Use `type: ziti` to dial through an OpenZiti overlay. Additional types (e.g. `frp`, `cloudflared`) may be added in future versions; the `type` discriminator keeps existing capabilities forward-compatible.\n\n**See also** \u2014 `TunnelZiti` for the OpenZiti shape. The capability `binds` block is the recommended source for tunnel identities \u2014 never inline the identity JSON directly.",
+      "description": "Tunnel transport configuration for a `ConsumesHttp`, `ConsumesOas`, `ConsumesGrpc`, `ConsumesGraphql` or `ConsumesSmithy`. Use `type: ziti` to dial through an OpenZiti overlay. Additional types (e.g. `frp`, `cloudflared`) may be added in future versions; the `type` discriminator keeps existing capabilities forward-compatible.\n\n**See also** \u2014 `TunnelZiti` for the OpenZiti shape. The capability `binds` block is the recommended source for tunnel identities \u2014 never inline the identity JSON directly.",
       "oneOf": [
         {
           "$ref": "#/$defs/TunnelZiti"
@@ -7126,6 +7132,168 @@
         "operation"
       ],
       "additionalProperties": false
+    },
+    "ConsumesOas": {
+      "type": "object",
+      "description": "Consumed HTTP API described by a local OpenAPI document (3.x or Swagger 2.0). Declares the operations of the document a capability may call, callable exactly like a consumed HTTP operation, from a unit's `call:` or a step's `what:` (`namespace.operation`).\n\n**Execution model** \u2014 When the capability loads, the entry is expanded into the `ConsumesHttp` adapter the document describes: one resource per listed operation, with its path, method, parameters and request body taken from the document. The engine's HTTP path is unchanged, and no extra module is needed. Every parameter of the operation (path-item level merged with operation level) and every top-level property of a JSON request body becomes a typed input, keyed by its contract name; `inputParameters` on an operation only adjusts them. API-key parameters of `securitySchemes` are not inputs: they belong to `authentication`.\n**Load-time checks** \u2014 An `operationId` the document does not have, a `wireName` it does not have, an input name used by two contract inputs (`id` in path and in query), and a parameter serialized as `deepObject`, `matrix`, `label` or through `content` fail the capability. `ikanos validate` reports them too, and warns when `authentication` matches none of the document's `securitySchemes`, or is missing where the document requires one.\n**See also** \u2014 `ConsumesHttp`, `ConsumesSmithy`, `ikanos import openapi` (writes a `ConsumesHttp` once, to edit by hand).",
+      "properties": {
+        "namespace": {
+          "$ref": "#/$defs/IdentifierKebab",
+          "description": "Unique adapter identifier (kebab-case). Used as the call target."
+        },
+        "type": {
+          "type": "string",
+          "const": "oas"
+        },
+        "description": {
+          "type": "string",
+          "description": "Description of this upstream API."
+        },
+        "baseUri": {
+          "type": "string",
+          "pattern": "^(https?://[^/]+(/[^{]*)?|\\{\\{[A-Za-z0-9_.-]+\\}\\})$",
+          "description": "Root URL of the upstream API. Optional: defaults to the first entry of the document's `servers`, with its variables set to their defaults; a relative or missing server fails the capability, and then `baseUri` is needed. Placeholders are resolved once at load time from `binds`."
+        },
+        "spec": {
+          "type": "string",
+          "minLength": 1,
+          "pattern": "^[^{}]+\\.([Yy][Aa]?[Mm][Ll]|[Jj][Ss][Oo][Nn])$",
+          "description": "Local OpenAPI document: a `.yaml`, `.yml` or `.json` file, a relative path inside the directory of the capability file. An absolute path, a URL, a `..` that leaves that directory and a symbolic link pointing outside it are refused, and so is every external `$ref` of the document that does. The document is never fetched: pin a remote one with `ikanos import openapi`, or copy it next to the capability."
+        },
+        "descriptions": {
+          "type": "string",
+          "enum": [
+            "local",
+            "contract"
+          ],
+          "default": "local",
+          "description": "Where operation and input descriptions come from. `local` (default): only the descriptions written here. `contract`: a missing operation description is filled from the document's `description`, then `summary`, and a missing input description from the parameter or property `description`; a local description still wins. Exposed tools and REST operations never inherit them."
+        },
+        "authentication": {
+          "$ref": "#/$defs/ConsumedHttpAuthentication",
+          "description": "Authentication applied to every request, as on `ConsumesHttp`. Never inferred from the document's `securitySchemes`: `ikanos validate` and the engine warn when it matches none of them."
+        },
+        "tunnel": {
+          "$ref": "#/$defs/TunnelConfig",
+          "description": "Optional reverse-tunnel transport, as on `ConsumesHttp`."
+        },
+        "inputParameters": {
+          "type": "object",
+          "propertyNames": {
+            "pattern": "^[a-zA-Z0-9-_*]+$"
+          },
+          "additionalProperties": {
+            "$ref": "#/$defs/ConsumedInputParameter"
+          },
+          "description": "Adapter-level parameters injected into every request, keyed by parameter name, as on `ConsumesHttp`."
+        },
+        "operations": {
+          "type": "object",
+          "propertyNames": {
+            "pattern": "^[a-zA-Z0-9_-]+$"
+          },
+          "additionalProperties": {
+            "$ref": "#/$defs/ConsumedOasOperation"
+          },
+          "minProperties": 1,
+          "description": "Callable operations, keyed by call name. The key is the document's `operationId` unless the operation sets `operationId`."
+        }
+      },
+      "required": [
+        "namespace",
+        "type",
+        "spec",
+        "operations"
+      ],
+      "additionalProperties": false
+    },
+    "ConsumedOasOperation": {
+      "type": "object",
+      "description": "One operation of a consumed OpenAPI document. Its path, method, parameters and request body come from the document.",
+      "properties": {
+        "title": {
+          "type": "string",
+          "description": "Human-readable title."
+        },
+        "tags": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "description": {
+          "type": "string",
+          "description": "Local description of the operation. With `descriptions: contract` on the adapter, a missing one is taken from the document."
+        },
+        "operationId": {
+          "type": "string",
+          "minLength": 1,
+          "description": "The document's `operationId`, when the key differs from it (`list-pets` calling `listPets`)."
+        },
+        "contentType": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Request body media type, among those the document offers for this operation. Default: `application/json`, or the only one offered. A JSON media type (`application/json`, `*+json`) sends the body's top-level properties as inputs; `application/x-www-form-urlencoded` and `multipart/*` send them as form fields or parts (an absent optional form field is sent empty); `text/plain` and XML send the whole body from one `body` input; any other type sends the bytes of a base64 `body` input."
+        },
+        "inputParameters": {
+          "type": "object",
+          "propertyNames": {
+            "pattern": "^[a-zA-Z0-9-_]+$"
+          },
+          "additionalProperties": {
+            "$ref": "#/$defs/ConsumedOasInputParameter"
+          },
+          "description": "Optional adjustments of the inputs the document gives, keyed by the Ikanos input name. Each entry names a contract input by `wireName` (its key when absent) and `in` (only needed when the name is used in two locations)."
+        },
+        "outputParameters": {
+          "type": "object",
+          "additionalProperties": {
+            "$ref": "#/$defs/ConsumedOutputParameter"
+          },
+          "description": "Values extracted with JsonPath from the response document, as on `ConsumedHttpOperation`. Never inferred from the document."
+        }
+      },
+      "additionalProperties": false
+    },
+    "ConsumedOasInputParameter": {
+      "description": "Adjusts one input of a consumed OpenAPI operation: a fixed `value` (not supplied by the caller), a `default`, a key of its own (`wireName` names the contract parameter or body property), or a narrower `type` (`integer` for a `number`). Every other contract input stays an input as is. A contract-required input without a value fails the call with `400` before it is sent; an absent optional input is left out, after `default` applies.",
+      "$ref": "#/$defs/McpToolInputParameterBase",
+      "not": {
+        "required": [
+          "schema"
+        ]
+      },
+      "properties": {
+        "items": {
+          "$ref": "#/$defs/McpToolInputSchemaInline"
+        },
+        "properties": {
+          "additionalProperties": {
+            "$ref": "#/$defs/McpToolInputSchemaInline"
+          }
+        },
+        "wireName": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Name of the contract parameter or body property, when it differs from the key. A dotted path (`address.city`) writes inside a JSON body property; the property it starts with is then no input of its own. Checked against the document when the capability loads."
+        },
+        "in": {
+          "type": "string",
+          "enum": [
+            "path",
+            "query",
+            "header",
+            "cookie",
+            "body"
+          ],
+          "description": "Location of the contract input, needed only when its name is used in two locations."
+        },
+        "value": {
+          "type": "string",
+          "description": "Fixed value sent for this input; the caller does not supply it. May use placeholders from `binds` or other inputs."
+        }
+      },
+      "unevaluatedProperties": false
     }
   }
 }
