@@ -3128,6 +3128,7 @@
           ],
           "type": "object",
           "properties": {
+            "mappings": { "maxItems": 0 },
             "outputParameters": {
               "type": "array",
               "items": {
@@ -3145,11 +3146,7 @@
             "anyOf": [
               { "required": ["call"] },
               { "required": ["steps"] },
-              { "required": ["location"] },
-              {
-                "required": ["mappings"],
-                "properties": { "mappings": { "minItems": 1 } }
-              }
+              { "required": ["location"] }
             ]
           }
         },
