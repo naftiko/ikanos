@@ -92,7 +92,6 @@ import org.restlet.ext.mcp.McpToolFilter;
 import reactor.core.publisher.Mono;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
-import tools.jackson.databind.node.ArrayNode;
 import tools.jackson.databind.node.ObjectNode;
 
 /**
@@ -608,18 +607,6 @@ final class RestletMcpServer {
                     // its _meta and get the log messages of what it runs before its response
                     capabilities.putObject("logging");
                     changed = true;
-                }
-                if (result instanceof ObjectNode fields
-                        && fields.get("supportedVersions") instanceof ArrayNode versions) {
-                    // The versions the endpoint serves are the ones a -32022 names in
-                    // data.supported: the modern one, and the legacy ones Restlet's stateless
-                    // edge answers
-                    for (String legacy : McpProtocol.LEGACY_VERSIONS) {
-                        if (!versions.valueStream().anyMatch(v -> legacy.equals(v.asString()))) {
-                            versions.add(legacy);
-                            changed = true;
-                        }
-                    }
                 }
                 for (String feature : List.of("tools", "resources", "prompts")) {
                     if (result.path("capabilities").path(feature) instanceof ObjectNode advertised) {
