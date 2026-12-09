@@ -30,6 +30,7 @@ import org.junit.jupiter.api.io.TempDir;
 import io.ikanos.spec.IkanosSpec;
 import io.ikanos.spec.InputParameterSpec;
 import io.ikanos.spec.consumes.ClientSpec;
+import io.ikanos.spec.consumes.http.ConsumedMtlsAuthenticationSpec;
 import io.ikanos.spec.consumes.http.HttpClientOperationSpec;
 import io.ikanos.spec.consumes.http.HttpClientResourceSpec;
 import io.ikanos.spec.consumes.http.HttpClientSpec;
@@ -38,6 +39,7 @@ import io.ikanos.spec.util.IkanosMappers;
 import io.ikanos.spec.util.VersionHelper;
 import io.swagger.v3.core.util.Json;
 import io.swagger.v3.oas.models.OpenAPI;
+import io.swagger.v3.oas.models.security.SecurityScheme;
 import io.swagger.v3.parser.util.DeserializationUtils;
 import tools.jackson.databind.JsonNode;
 
@@ -689,6 +691,25 @@ class OasClientExpanderTest {
                 result.warnings().toString());
     }
 
+    @Test
+    void expandShouldKeepMtlsAuthenticationOnExpandedAdapter() throws IOException {
+        HttpClientSpec http = expand(client(null, """
+                authentication:
+                  type: mtls
+                  clientCertificate: "{{CLIENT_CERT}}"
+                  clientPrivateKey: "{{CLIENT_KEY}}"
+                """, "listPets: {}\n"));
+
+        assertInstanceOf(ConsumedMtlsAuthenticationSpec.class, http.getAuthentication());
+    }
+
+    @Test
+    void matchesShouldPairMtlsWithMutualTlsScheme() {
+        SecurityScheme mutualTls = new SecurityScheme().type(SecurityScheme.Type.MUTUALTLS);
+
+        assertTrue(OasClientExpander.matches(new ConsumedMtlsAuthenticationSpec(), mutualTls));
+    }
+
     // -- contract file --------------------------------------------------------------------------
 
     @Test
@@ -826,7 +847,7 @@ class OasClientExpanderTest {
 
     @Test
     void readShouldRefuseSwagger12KeyBesideOpenApiVersion() throws IOException {
-        // The v3 reader gives up on 3.2, and the 1.2 reader takes the listing next
+        // A swaggerVersion key is refused whatever openapi says
         assertVersionRefused("""
                 {"openapi": "3.1.0", "swaggerVersion": "1.2", "apis": [{"path": "/x.json"}]}
                 """);
