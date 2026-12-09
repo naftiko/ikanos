@@ -328,13 +328,18 @@ public final class OasClientExpander {
 
     /**
      * Lets swagger-parser read a YAML contract as large as the size cap: its default limit is
-     * 3 Mi code points. A higher limit set by the operator ({@code -DmaxYamlCodePoints}) stays.
+     * 3 Mi code points, in its OpenAPI 3.x parser and in the Swagger 2.0 parser its converter
+     * uses. A higher limit set by the operator ({@code -DmaxYamlCodePoints}) stays.
      */
     static void raiseParserYamlLimit() {
-        DeserializationUtils.Options options = DeserializationUtils.getOptions();
-        Integer limit = options.getMaxYamlCodePoints();
-        if (limit == null || limit < MAX_YAML_CODE_POINTS) {
-            options.setMaxYamlCodePoints(MAX_YAML_CODE_POINTS);
+        DeserializationUtils.Options v3 = DeserializationUtils.getOptions();
+        if (v3.getMaxYamlCodePoints() == null || v3.getMaxYamlCodePoints() < MAX_YAML_CODE_POINTS) {
+            v3.setMaxYamlCodePoints(MAX_YAML_CODE_POINTS);
+        }
+        io.swagger.parser.util.DeserializationUtils.Options v2 =
+                io.swagger.parser.util.DeserializationUtils.getOptions();
+        if (v2.getMaxYamlCodePoints() == null || v2.getMaxYamlCodePoints() < MAX_YAML_CODE_POINTS) {
+            v2.setMaxYamlCodePoints(MAX_YAML_CODE_POINTS);
         }
     }
 
