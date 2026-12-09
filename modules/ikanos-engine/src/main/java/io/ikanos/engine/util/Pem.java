@@ -19,17 +19,26 @@ import java.security.GeneralSecurityException;
 import java.security.KeyFactory;
 import java.security.NoSuchAlgorithmException;
 import java.security.PrivateKey;
+import java.security.PublicKey;
+import java.security.SecureRandom;
+import java.security.Signature;
+import java.security.interfaces.RSAKey;
 import java.security.cert.Certificate;
 import java.security.cert.CertificateException;
 import java.security.cert.CertificateFactory;
 import java.security.cert.X509Certificate;
+import java.security.spec.AlgorithmParameterSpec;
 import java.security.spec.InvalidKeySpecException;
+import java.security.spec.MGF1ParameterSpec;
 import java.security.spec.PKCS8EncodedKeySpec;
+import java.security.spec.PSSParameterSpec;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Base64;
 import java.util.Collection;
 import java.util.List;
+import java.util.Locale;
+import java.util.Map;
 import javax.crypto.Cipher;
 import javax.crypto.EncryptedPrivateKeyInfo;
 import javax.crypto.SecretKey;
@@ -57,9 +66,26 @@ public final class Pem {
     private static final String KEY = "PRIVATE KEY";
     private static final String ENCRYPTED_KEY = "ENCRYPTED " + KEY;
 
-    /** The key algorithms tried, in turn, on a PKCS#8 key. */
-    private static final List<String> KEY_ALGORITHMS = List.of("RSA", "EC", "EdDSA", "XDH",
-            "RSASSA-PSS");
+    /**
+     * The key families whose key and certificate {@link #requireMatchingKey} can check, each with
+     * the signature it checks them with. {@link #KEY_ALGORITHMS} reads a key of each.
+     */
+    private static final Map<String, String> SIGNATURES = Map.of(
+            "RSA", "SHA256withRSA",
+            "RSASSA-PSS", "RSASSA-PSS",
+            "EC", "SHA256withECDSA",
+            "EdDSA", "EdDSA",
+            "ML-DSA", "ML-DSA");
+
+    /** The key families {@link #requireMatchingKey} supports, as its errors list them. */
+    private static final String SUPPORTED = "RSA, RSASSA-PSS, EC, EdDSA or ML-DSA";
+
+    /**
+     * The key algorithms tried, in turn, on a PKCS#8 key: the families of {@link #SIGNATURES},
+     * and XDH, which is read so that {@link #requireMatchingKey} can name it when it refuses it.
+     */
+    private static final List<String> KEY_ALGORITHMS = List.of("RSA", "EC", "EdDSA",
+            "RSASSA-PSS", "ML-DSA", "XDH");
 
     private Pem() {
     }
@@ -255,6 +281,84 @@ public final class Pem {
                 // Not this algorithm: try the next one
             }
         }
-        throw new IllegalArgumentException(what + " is not an RSA, EC or EdDSA PKCS#8 key");
+        throw new IllegalArgumentException(what + " is not an " + SUPPORTED + " PKCS#8 key");
+    }
+
+    /**
+     * Checks that a private key belongs to a certificate, by signing a random challenge with the
+     * key and verifying it with the certificate's public key, so a key of another certificate
+     * fails when it is loaded rather than at every handshake. The exposed {@code tls} and the
+     * consumed {@code mtls} share this check.
+     *
+     * @param key the private key
+     * @param certificateKey the public key of the certificate the key is given with
+     * @param what how errors name the key, such as "the clientPrivateKey"
+     * @param mismatch the error when the key is not the certificate's, such as "the
+     *        clientPrivateKey does not match the clientCertificate"
+     * @throws IllegalArgumentException when the key is not the certificate's, or is of a type this
+     *         check does not support
+     */
+    public static void requireMatchingKey(PrivateKey key, PublicKey certificateKey, String what,
+            String mismatch) {
+        String keyFamily = family(key.getAlgorithm());
+        if (keyFamily == null) {
+            throw new IllegalArgumentException(what + " is a " + key.getAlgorithm()
+                    + " key, which is not supported: use an " + SUPPORTED + " key");
+        }
+        String certificateFamily = family(certificateKey.getAlgorithm());
+        if (!compatible(keyFamily, certificateFamily)) {
+            throw new IllegalArgumentException(mismatch + " (a " + key.getAlgorithm()
+                    + " key for a " + certificateKey.getAlgorithm() + " certificate)");
+        }
+        // An RSA key signs RSASSA-PSS too: check with PSS when either side is a PSS key
+        String family = "RSASSA-PSS".equals(certificateFamily) ? certificateFamily : keyFamily;
+        boolean matches;
+        try {
+            byte[] challenge = new byte[32];
+            new SecureRandom().nextBytes(challenge);
+            Signature signer = signature(family, key);
+            signer.initSign(key);
+            signer.update(challenge);
+            byte[] signed = signer.sign();
+            Signature verifier = signature(family, key);
+            verifier.initVerify(certificateKey);
+            verifier.update(challenge);
+            matches = verifier.verify(signed);
+        } catch (GeneralSecurityException e) {
+            matches = false;
+        }
+        if (!matches) {
+            throw new IllegalArgumentException(mismatch);
+        }
+    }
+
+    /** The family of a key algorithm in {@link #SIGNATURES}, or {@code null}. */
+    private static String family(String algorithm) {
+        String upper = algorithm.toUpperCase(Locale.ROOT);
+        return switch (upper) {
+            case "RSA", "RSASSA-PSS", "EC" -> upper;
+            case "EDDSA", "ED25519", "ED448" -> "EdDSA";
+            default -> upper.startsWith("ML-DSA") ? "ML-DSA" : null;
+        };
+    }
+
+    private static boolean compatible(String keyFamily, String certificateFamily) {
+        return keyFamily.equals(certificateFamily)
+                || ("RSA".equals(keyFamily) || "RSASSA-PSS".equals(keyFamily))
+                        && ("RSA".equals(certificateFamily)
+                                || "RSASSA-PSS".equals(certificateFamily));
+    }
+
+    private static Signature signature(String family, PrivateKey key)
+            throws GeneralSecurityException {
+        Signature signature = Signature.getInstance(SIGNATURES.get(family));
+        if ("RSASSA-PSS".equals(family)) {
+            // A PSS key may restrict its parameters: sign with those, or with SHA-256 by default
+            AlgorithmParameterSpec parameters = key instanceof RSAKey rsa ? rsa.getParams() : null;
+            signature.setParameter(parameters instanceof PSSParameterSpec ? parameters
+                    : new PSSParameterSpec("SHA-256", "MGF1", MGF1ParameterSpec.SHA256, 32,
+                            PSSParameterSpec.TRAILER_FIELD_BC));
+        }
+        return signature;
     }
 }

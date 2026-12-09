@@ -136,6 +136,11 @@ public final class TestPki {
         return generate("EC", 256);
     }
 
+    /** @return an RSASSA-PSS key pair, its key without parameters, as {@code keytool} makes it */
+    public static KeyPair rsaPss() {
+        return generate("RSASSA-PSS", 2048);
+    }
+
     private static KeyPair generate(String algorithm, int size) {
         try {
             KeyPairGenerator generator = KeyPairGenerator.getInstance(algorithm);

@@ -13,13 +13,11 @@
  */
 package io.ikanos.engine.exposes;
 
-import java.nio.charset.StandardCharsets;
 import java.security.GeneralSecurityException;
 import java.security.KeyStore;
 import java.security.PrivateKey;
 import java.security.PublicKey;
 import java.security.SecureRandom;
-import java.security.Signature;
 import java.security.cert.Certificate;
 import java.security.cert.X509Certificate;
 import java.util.ArrayList;
@@ -158,43 +156,14 @@ public final class ServerTls {
     }
 
     /**
-     * Signs a sample with the key and verifies it with the certificate, so a key that belongs to
-     * another certificate fails the start rather than every handshake. A key type this check does
-     * not know is left to the handshake.
+     * Checks that the key belongs to the first certificate, with the check {@link Pem} shares, so
+     * a key of another certificate, or of a type the check does not support, fails the start
+     * rather than every handshake.
      */
     static void requireMatchingKey(PublicKey publicKey, PrivateKey privateKey, String adapter) {
-        String algorithm = signatureAlgorithm(publicKey.getAlgorithm());
-        if (algorithm == null) {
-            return;
-        }
-        boolean matches;
-        try {
-            byte[] sample = "ikanos-tls-key-check".getBytes(StandardCharsets.US_ASCII);
-            Signature signer = Signature.getInstance(algorithm);
-            signer.initSign(privateKey);
-            signer.update(sample);
-            byte[] signature = signer.sign();
-            Signature verifier = Signature.getInstance(algorithm);
-            verifier.initVerify(publicKey);
-            verifier.update(sample);
-            matches = verifier.verify(signature);
-        } catch (GeneralSecurityException e) {
-            matches = false;
-        }
-        if (!matches) {
-            throw new IllegalArgumentException("The tls.serverPrivateKey of " + adapter
-                    + " does not belong to the first certificate of tls.serverCertificate.");
-        }
-    }
-
-    private static String signatureAlgorithm(String keyAlgorithm) {
-        return switch (keyAlgorithm.toUpperCase(Locale.ROOT)) {
-            case "RSA" -> "SHA256withRSA";
-            case "EC" -> "SHA256withECDSA";
-            case "ED25519", "ED448", "EDDSA" -> "EdDSA";
-            case "ML-DSA" -> "ML-DSA";
-            default -> null;
-        };
+        String what = "The tls.serverPrivateKey of " + adapter;
+        Pem.requireMatchingKey(privateKey, publicKey, what,
+                what + " does not belong to the first certificate of tls.serverCertificate");
     }
 
     private static char[] newKeyPassword() {

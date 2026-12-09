@@ -119,6 +119,28 @@ class MtlsMaterialTest {
     }
 
     @Test
+    void loadShouldAcceptAnRsassaPssKeyAndCertificate() {
+        TestPki.Issued pss = pki.client("pss-client", TestPki.rsaPss(), Instant.now(),
+                Duration.ofDays(30));
+
+        assertNotNull(MtlsMaterial.load("partner", spec(), bindings(pss)).sslContext());
+    }
+
+    @Test
+    void loadShouldRefuseAnRsassaPssKeyOfAnotherCertificate() {
+        TestPki.Issued pss = pki.client("pss-client", TestPki.rsaPss(), Instant.now(),
+                Duration.ofDays(30));
+        Map<String, Object> bindings = bindings(pss);
+        bindings.put("CLIENT_PRIVATE_KEY", TestPki.keyPem(TestPki.rsaPss().getPrivate()));
+
+        IllegalArgumentException error = assertThrows(IllegalArgumentException.class,
+                () -> MtlsMaterial.load("partner", spec(), bindings));
+
+        assertEquals("consumes 'partner' mtls: the clientPrivateKey does not match the "
+                + "clientCertificate", error.getMessage());
+    }
+
+    @Test
     void loadShouldRefuseAnExpiredCertificate() {
         TestPki.Issued expired = pki.client("expired", TestPki.rsa(),
                 Instant.now().minus(Duration.ofDays(10)), Duration.ofDays(1));
