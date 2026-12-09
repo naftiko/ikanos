@@ -198,7 +198,7 @@ public final class OasClientExpander {
             return null;
         }
         if (oas.getAuthentication() instanceof ConsumedMtlsAuthenticationSpec
-                && oas.getBaseUri() == null
+                && (oas.getBaseUri() == null || oas.getBaseUri().isBlank())
                 && !baseUri.regionMatches(true, 0, "https://", 0, 8)) {
             // Found here rather than when the adapter is built, so ikanos validate reports it too
             errors.add(where + ": mtls authentication needs an https:// baseUri, but the spec's"
