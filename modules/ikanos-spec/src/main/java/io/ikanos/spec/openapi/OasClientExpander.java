@@ -398,11 +398,12 @@ public final class OasClientExpander {
                 if (target.isEmpty()) {
                     continue;
                 }
-                if (target.indexOf('%') >= 0) {
-                    // The OpenAPI 3.1 resolver reads a $ref as a URI and decodes it, so
-                    // %2e%2e would leave the directory the literal path stays in
+                if (target.indexOf('%') >= 0 || target.indexOf('?') >= 0) {
+                    // The OpenAPI 3.1 resolver reads a $ref as a URI: it decodes %2e%2e and
+                    // drops a ?query, so either would load a file other than the literal
+                    // path this check keeps inside the directory
                     errors.add(where + " $ref '" + target + "' in '" + name
-                            + "' is percent-encoded: write its path plainly");
+                            + "' is percent-encoded or has a query: write its path plainly");
                     continue;
                 }
                 Path next = contained(base, file.getParent(), target, where + " $ref", errors);
