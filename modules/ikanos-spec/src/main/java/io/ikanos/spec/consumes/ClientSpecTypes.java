@@ -60,6 +60,9 @@ public final class ClientSpecTypes {
      */
     public static final String OAS = OasClientSpec.TYPE;
 
+    /** The types expanded into another adapter type at load, which no client adapter runs. */
+    public static final Set<String> EXPANDED_AT_LOAD = Set.of(OAS);
+
     private static volatile Map<String, Class<? extends ClientSpec>> registry;
 
     private ClientSpecTypes() {

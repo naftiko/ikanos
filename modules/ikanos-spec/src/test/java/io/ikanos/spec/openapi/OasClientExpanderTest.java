@@ -225,6 +225,48 @@ class OasClientExpanderTest {
     }
 
     @Test
+    void expandShouldIgnoreAuthorizationAcceptAndContentTypeHeaders() throws IOException {
+        Files.writeString(dir.resolve("api.yaml"), """
+                openapi: 3.0.3
+                info: { title: t, version: '1' }
+                servers: [ { url: 'https://api.example.com' } ]
+                paths:
+                  /pets:
+                    get:
+                      operationId: listPets
+                      parameters:
+                        - { name: Authorization, in: header, required: true, schema: { type: string } }
+                        - { name: accept, in: header, required: true, schema: { type: string } }
+                        - { name: Content-Type, in: header, schema: { type: string } }
+                      responses: { '200': { description: ok } }
+                """);
+        HttpClientOperationSpec op = operation(expand(client("./api.yaml", null, "",
+                "listPets: {}\n")), "listPets");
+
+        assertEquals(List.of(), op.getContractInputs());
+    }
+
+    @Test
+    void expandShouldCopyContractEnumOntoInput() throws IOException {
+        Files.writeString(dir.resolve("api.yaml"), """
+                openapi: 3.0.3
+                info: { title: t, version: '1' }
+                servers: [ { url: 'https://api.example.com' } ]
+                paths:
+                  /pets:
+                    get:
+                      operationId: listPets
+                      parameters:
+                        - { name: status, in: query, schema: { type: string, enum: [sold, pending] } }
+                      responses: { '200': { description: ok } }
+                """);
+        HttpClientOperationSpec op = operation(expand(client("./api.yaml", null, "",
+                "listPets: {}\n")), "listPets");
+
+        assertEquals(List.of("sold", "pending"), contractInput(op, "status").getEnumeration());
+    }
+
+    @Test
     void expandShouldKeepRequiredParameterTheAdapterDeclaresWithoutValue() throws IOException {
         Files.writeString(dir.resolve("required-version.yaml"), PETSTORE.replace(
                 "name: X-Api-Version\n      in: header\n",

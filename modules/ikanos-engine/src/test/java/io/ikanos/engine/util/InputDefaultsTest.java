@@ -20,13 +20,16 @@ import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
+import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
 import io.ikanos.spec.IkanosSpec;
 import io.ikanos.spec.InputParameterSpec;
+import io.ikanos.spec.openapi.OasClientExpander;
 import io.ikanos.spec.util.IkanosMappers;
 import io.ikanos.spec.util.VersionHelper;
 import tools.jackson.databind.node.NullNode;
@@ -355,6 +358,45 @@ class InputDefaultsTest {
                 "consumed MCP tool 'upstream.search' input parameter 'flag': default does not"
                         + " match type 'boolean'"),
                 errors);
+    }
+
+    @Test
+    void findErrorsShouldCheckDefaultsOfExpandedOasOperation(@TempDir Path dir) throws Exception {
+        Files.writeString(dir.resolve("api.yaml"), """
+                openapi: 3.0.3
+                info: { title: t, version: '1' }
+                servers: [ { url: 'https://api.example.com' } ]
+                paths:
+                  /pets:
+                    get:
+                      operationId: listPets
+                      parameters:
+                        - { name: limit, in: query, schema: { type: integer } }
+                        - { name: status, in: query, schema: { type: string, enum: [sold] } }
+                      responses: { '200': { description: ok } }
+                """);
+        IkanosSpec spec = IkanosMappers.lenientYaml().readValue("""
+                ikanos: "%s"
+                capability:
+                  exposes: []
+                  consumes:
+                    - type: oas
+                      namespace: petstore
+                      spec: ./api.yaml
+                      operations:
+                        listPets:
+                          inputParameters:
+                            limit: { wireName: limit, default: "abc" }
+                            status: { wireName: status, default: "lost" }
+                """.formatted(IKANOS), IkanosSpec.class);
+        OasClientExpander.expand(spec, dir);
+
+        assertEquals(List.of(
+                "consumed operation 'petstore.listPets' input parameter 'limit': default does"
+                        + " not match type 'integer'",
+                "consumed operation 'petstore.listPets' input parameter 'status': default is"
+                        + " not one of the enum values"),
+                InputDefaults.findErrors(spec));
     }
 
     @Test

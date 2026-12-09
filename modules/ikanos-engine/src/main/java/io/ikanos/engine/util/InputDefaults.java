@@ -28,6 +28,9 @@ import io.ikanos.spec.aggregates.AggregateSpec;
 import io.ikanos.spec.consumes.ClientSpec;
 import io.ikanos.spec.consumes.ContractClientSpec;
 import io.ikanos.spec.consumes.ContractOperationSpec;
+import io.ikanos.spec.consumes.http.HttpClientOperationSpec;
+import io.ikanos.spec.consumes.http.HttpClientResourceSpec;
+import io.ikanos.spec.consumes.http.HttpClientSpec;
 import io.ikanos.spec.consumes.mcp.McpClientSpec;
 import io.ikanos.spec.consumes.mcp.McpClientToolSpec;
 import io.ikanos.spec.exposes.ServerSpec;
@@ -434,6 +437,21 @@ public final class InputDefaults {
                     if (operation.getValue() != null) {
                         visit(kind + contract.getNamespace() + "." + operation.getKey() + "'",
                                 operation.getValue().getInputParameters(), visitor);
+                    }
+                }
+            } else if (client instanceof HttpClientSpec http && http.getResources() != null) {
+                // Typed inputs of an expanded type: oas adapter
+                for (HttpClientResourceSpec resource : http.getResources().values()) {
+                    if (resource == null || resource.getOperations() == null) {
+                        continue;
+                    }
+                    for (Map.Entry<String, HttpClientOperationSpec> operation : resource
+                            .getOperations().entrySet()) {
+                        if (operation.getValue() != null) {
+                            visit("consumed operation '" + http.getNamespace() + "."
+                                    + operation.getKey() + "'",
+                                    operation.getValue().getContractInputs(), visitor);
+                        }
                     }
                 }
             }

@@ -75,9 +75,10 @@ import io.swagger.v3.parser.core.models.SwaggerParseResult;
  *       serialized in a way the HTTP adapter cannot send ({@code deepObject}, {@code matrix},
  *       {@code label}, {@code content}) and an {@code operationId} the contract does not have
  *       fail the load. API-key parameters of {@code securitySchemes} are not inputs: they
- *       belong to {@code authentication}, and neither are header and query parameters the
- *       adapter's own {@code inputParameters} already send on every request with a fixed
- *       {@code value} or a {@code template}.</li>
+ *       belong to {@code authentication}; {@code Authorization}, {@code Accept} and
+ *       {@code Content-Type} header parameters are ignored, as OpenAPI 3.x says; and neither are
+ *       header and query parameters the adapter's own {@code inputParameters} already send on
+ *       every request with a fixed {@code value} or a {@code template}.</li>
  *   <li>The typed inputs ride on the HTTP operation ({@link HttpClientOperationSpec#getContractInputs}),
  *       so the engine applies their defaults and refuses a call that misses a required one.</li>
  * </ul>
@@ -532,6 +533,9 @@ public final class OasClientExpander {
             InputParameterSpec local) {
     }
 
+    /** Header parameters OpenAPI 3.x says to ignore, in lower case. */
+    static final Set<String> IGNORED_HEADERS = Set.of("authorization", "accept", "content-type");
+
     static final class OperationExpander {
         private final OasClientSpec oas;
         private final OpenAPI openApi;
@@ -596,7 +600,8 @@ public final class OasClientExpander {
             }
             List<ContractInput> inputs = new ArrayList<>();
             for (Parameter parameter : merged.values()) {
-                if (isSecurityParameter(parameter) || isAdapterParameter(parameter)) {
+                if (isIgnoredHeader(parameter) || isSecurityParameter(parameter)
+                        || isAdapterParameter(parameter)) {
                     continue;
                 }
                 String in = parameter.getIn();
@@ -645,6 +650,16 @@ public final class OasClientExpander {
                 }
             }
             return false;
+        }
+
+        /**
+         * @return whether this is an {@code Authorization}, {@code Accept} or
+         *         {@code Content-Type} header parameter, which OpenAPI 3.x says to ignore: they
+         *         come from {@code authentication}, the response handling and the request body
+         */
+        static boolean isIgnoredHeader(Parameter parameter) {
+            return "header".equals(parameter.getIn())
+                    && IGNORED_HEADERS.contains(parameter.getName().toLowerCase(Locale.ROOT));
         }
 
         /**
@@ -1140,6 +1155,15 @@ public final class OasClientExpander {
             typed.setRequired(required);
             typed.setDescription(description(local != null ? local.getDescription() : null,
                     input.description));
+            if (local != null && !local.getEnumeration().isEmpty()) {
+                typed.getEnumeration().addAll(local.getEnumeration());
+            } else if (input.schema != null && input.schema.getEnum() != null) {
+                for (Object value : input.schema.getEnum()) {
+                    if (value != null) {
+                        typed.getEnumeration().add(value.toString());
+                    }
+                }
+            }
             return typed;
         }
 
