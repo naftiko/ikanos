@@ -1,0 +1,110 @@
+# Fixture — the checks the engine makes at load on an MCP resource with `ref`
+# (AggregateRefResolver.resolveMcpResourceRef), reported by ikanos-mcp-resource-ref.
+# MUST FIRE (7 times), on:
+#   - `task-flow`: the flow runs as a task
+#   - `unknown-variable`: the URI variable {nope} is neither a flow input nor read by `with`
+#   - `object-variable`: {filter} goes to an object input
+#   - `object-through-with`: `with` passes {key} to an object input
+#   - `object-through-schema`: {window} goes to an input whose `schema:` is an object
+#   - `required-unset`: the required input `id` is neither a variable nor set by `with`
+#   - `required-from-set`: the required input `order_id`, from an input parameter set, is not set
+# MUST NOT FIRE on the other resources (see polychro-mcp-resource-ref-compliant.yaml).
+ikanos: "1.0.0-beta11"
+info:
+  title: "Resource refs"
+  description: "Fixture where MCP resources reference flows the engine refuses."
+capability:
+  aggregates:
+  - namespace: shop
+    label: Shop
+    definitions:
+      inputParameterSets:
+        keys:
+          order_id: { type: string, required: true }
+      schemas:
+        date-range:
+          type: object
+          properties:
+            from: { type: string }
+    flows:
+      task-flow:
+        description: "A flow that runs as a task."
+        semantics:
+          interaction: { mode: task }
+        call: shop-api.get-order
+      get-simple:
+        description: "A flow with one optional input."
+        call: shop-api.get-order
+        inputParameters:
+          q: { type: string }
+      get-filtered:
+        description: "A flow with an object input."
+        call: shop-api.get-order
+        inputParameters:
+          filter:
+            type: object
+            properties:
+              status: { type: string }
+      get-order:
+        description: "A flow with a required input."
+        call: shop-api.get-order
+        inputParameters:
+          id: { type: integer, required: true }
+      get-by-set:
+        description: "A flow whose required input comes from a set."
+        call: shop-api.get-order
+        inputParameterSets: [keys]
+      get-by-schema:
+        description: "A flow whose input is an object through a schema."
+        call: shop-api.get-order
+        inputParameters:
+          window: { schema: date-range }
+  consumes:
+  - type: http
+    namespace: shop-api
+    description: "Shop API."
+    baseUri: https://shop.example.com
+    resources:
+      orders:
+        path: /orders
+        operations:
+          get-order:
+            method: GET
+            outputParameters:
+              order: { type: object, value: "$.order" }
+  exposes:
+  - type: mcp
+    port: 9092
+    namespace: shop-mcp
+    description: "Shop resources."
+    resources:
+      task-res:
+        title: Task
+        uri: data://tasks
+        ref: shop.task-flow
+      unknown-variable:
+        title: Unknown variable
+        uri: data://simple/{nope}
+        ref: shop.get-simple
+      object-variable:
+        title: Object variable
+        uri: data://filtered/{filter}
+        ref: shop.get-filtered
+      object-through-with:
+        title: Object through with
+        uri: data://filtered-with/{key}
+        ref: shop.get-filtered
+        with:
+          filter: "{{key}}"
+      object-through-schema:
+        title: Object through a schema
+        uri: data://windows/{window}
+        ref: shop.get-by-schema
+      required-unset:
+        title: Required input unset
+        uri: data://orders
+        ref: shop.get-order
+      required-from-set:
+        title: Required input of a set unset
+        uri: data://by-set
+        ref: shop.get-by-set

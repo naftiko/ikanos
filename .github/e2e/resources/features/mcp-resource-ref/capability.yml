@@ -1,0 +1,89 @@
+ikanos: "1.0.0-beta11"
+
+# Resource ref (#1342): an MCP resource with `ref` runs an aggregate flow on every
+# resources/read, with the variables of its URI template as the flow's inputs. `ship` reads a
+# ship of the registry mock through a flow, `order` reads a flow whose input is an integer,
+# so a read of a non-integer value fails. run.sh reads both.
+capability:
+  binds:
+  - namespace: "registry-env"
+    description: "Maritime Registry API credentials and config."
+    location: "file:///app/shared/secrets.yaml"
+    keys:
+      REGISTRY_TOKEN: "registry-bearer-token"
+      REGISTRY_VERSION: "registry-api-version"
+  - namespace: "bearer-env"
+    description: "Static bearer token for the MCP surface."
+    location: "file:///app/shared/secrets.yaml"
+    keys:
+      MCP_BEARER_TOKEN: "mcp-server-token"
+  aggregates:
+  - namespace: orders
+    title: "Orders"
+    flows:
+      get-ship:
+        description: "A ship of the registry, by IMO number."
+        semantics:
+          safe: true
+        inputParameters:
+          imo_number:
+            type: string
+            required: true
+            description: "IMO number of the ship"
+        call: registry.get-ship
+      get-order:
+        description: "An order, by its number."
+        semantics:
+          safe: true
+        inputParameters:
+          id:
+            type: integer
+            required: true
+            description: "Order number"
+        outputParameters:
+          name:
+            type: string
+            value: "Widget"
+  consumes:
+  - namespace: registry
+    type: http
+    description: "Maritime Registry API (Microcks mock)."
+    baseUri: "http://localhost:8080/rest/naftiko-shipyard-maritime-registry-api/1.0.0-alpha2"
+    authentication:
+      type: bearer
+      token: "{{REGISTRY_TOKEN}}"
+    inputParameters:
+      Registry-Version:
+        in: header
+        value: "{{REGISTRY_VERSION}}"
+    resources:
+      ship:
+        path: "/ships/{{imo_number}}"
+        description: "One ship of the registry."
+        operations:
+          get-ship:
+            method: GET
+            description: "Reads a ship."
+            inputParameters:
+              imo_number:
+                in: path
+  exposes:
+  - type: mcp
+    address: "0.0.0.0"
+    port: 3001
+    namespace: ref-resources
+    authentication:
+      type: bearer
+      token: "{{MCP_BEARER_TOKEN}}"
+    description: "Aggregate flows, as resources"
+    resources:
+      ship:
+        title: "Ship"
+        uri: "data://ships/{imo_number}"
+        mimeType: application/json
+        ref: orders.get-ship
+      order:
+        title: "Order"
+        uri: "data://orders/{id}"
+        mimeType: application/json
+        ref: orders.get-order
