@@ -16,7 +16,7 @@ package io.ikanos.engine.exposes.mcp;
 /**
  * The caller may not read a resource that a prompt message embeds: the resource's own
  * {@code authorization} (else the adapter's) asks for scopes or claims its token lacks, or for a
- * token the request does not carry. A {@code resources/read} of the same URI is refused the same
+ * credential the request does not carry. A {@code resources/read} of the same URI is refused the same
  * way.
  */
 public class EmbeddedResourceDeniedException extends IllegalStateException {

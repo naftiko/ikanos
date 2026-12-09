@@ -769,7 +769,7 @@ final class RestletMcpServer {
         Request http = Request.getCurrent();
         // The caller's validated claims, for {{auth.claims...}} templates (#998), as the default
         // server binds them around its dispatch
-        return CallerClaims.runAs(CallerClaims.of(http),
+        return CallerClaims.runAs(CallerClaims.of(http), AccessControl.isAnonymous(http),
                 () -> dispatcher.traced(body, http, context -> handler.handle(body, context), e -> {
                     throw new McpException(INVALID_REQUEST, "Invalid Request: " + e.getMessage());
                 }));

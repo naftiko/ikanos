@@ -1395,4 +1395,319 @@ class McpAnonymousAccessIntegrationTest {
         }
     }
 
+    // ─── Resources a prompt step names (read-time check) ────────────────────────
+
+    private static final String OAUTH2_OPTIONAL = """
+            type: "oauth2"
+            authorizationServerUri: "http://127.0.0.1:%AS%"
+            resource: "http://127.0.0.1:%PORT%/mcp"
+            scopes: ["orders.read"]
+            required: false
+            """;
+
+    private static final String APIKEY_OPTIONAL = """
+            type: "apikey"
+            key: "X-MCP-Key"
+            value: "abc-key-456"
+            required: false
+            """;
+
+    private static final String BEARER_OPTIONAL = """
+            type: "bearer"
+            token: "shop-token"
+            required: false
+            """;
+
+    /**
+     * An MCP adapter with the given optional {@code authentication} (at zero indentation, with
+     * {@code %AS%} and {@code %PORT%} for the authorization server and adapter ports) and
+     * {@code adapterAuthorization}, a skill {@code shop-guide}, and resources {@code docs://members}
+     * ({@code access: authenticated}), {@code docs://plain} (no {@code authorization} of its own),
+     * {@code docs://open} ({@code access: anonymous}) and the template
+     * {@code docs://notes/{id}} ({@code access: authenticated}), read from {@code upstream}. Its
+     * anonymous prompts embed the URI a guest picks when a step asks ({@code pick}) or the URI an
+     * argument names ({@code by-argument}).
+     */
+    private McpServerAdapter startStepEmbeddingShop(String authentication,
+            String adapterAuthorization) throws Exception {
+        // Nothing listens on the discard port: these tests never read a note
+        return startStepEmbeddingShop(authentication, adapterAuthorization, "http://127.0.0.1:9");
+    }
+
+    private McpServerAdapter startStepEmbeddingShop(String authentication,
+            String adapterAuthorization, String upstream) throws Exception {
+        int port = findFreePort();
+        String yaml = """
+                ikanos: "%s"
+                info:
+                  title: "Step embedding shop"
+                  description: "Prompts that embed the resource a step names"
+                capability:
+                  exposes:
+                    - type: "mcp"
+                      address: "127.0.0.1"
+                      port: %d
+                      namespace: "step-embedding-mcp"
+                      description: "A shop whose guest prompts embed resources"
+                      authentication:
+                %s
+                %s
+                      tools:
+                        - name: "ping"
+                          description: "Answers pong"
+                          outputParameters:
+                            - type: "string"
+                              value: "pong"
+                      resources:
+                        members:
+                          title: "Members"
+                          description: "Files for signed-in callers"
+                          uri: "docs://members"
+                          location: "file:///./src/test/resources/mcp/prompt-content"
+                          authorization:
+                            access: "authenticated"
+                        plain:
+                          title: "Plain"
+                          description: "Files without an authorization of their own"
+                          uri: "docs://plain"
+                          location: "file:///./src/test/resources/mcp/prompt-content"
+                        open:
+                          title: "Open"
+                          description: "Files for anyone"
+                          uri: "docs://open"
+                          location: "file:///./src/test/resources/mcp/prompt-content"
+                          authorization:
+                            access: "anonymous"
+                        notes:
+                          title: "Notes"
+                          description: "A note for signed-in callers"
+                          uri: "docs://notes/{id}"
+                          call: "shop.get-order"
+                          authorization:
+                            access: "authenticated"
+                      skills:
+                        shop-guide:
+                          description: "Guide a customer through the shop."
+                      prompts:
+                        pick:
+                          title: "Pick"
+                          description: "Embeds the file the caller picks"
+                          authorization:
+                            access: "anonymous"
+                          steps:
+                            - name: "pick"
+                              type: "elicit"
+                              message: "Which file?"
+                              fields:
+                                uri:
+                                  type: "string"
+                          template:
+                            - role: "user"
+                              resource: "{{pick.uri}}"
+                        by-argument:
+                          title: "By argument"
+                          description: "Embeds the file its caller names"
+                          authorization:
+                            access: "anonymous"
+                          arguments:
+                            uri:
+                              description: "The file"
+                          template:
+                            - role: "user"
+                              resource: "{{uri}}"
+                  consumes:
+                    - type: "http"
+                      namespace: "shop"
+                      baseUri: "%s"
+                      resources:
+                        order:
+                          path: "/orders/42"
+                          operations:
+                            get-order:
+                              method: "GET"
+                """.formatted(IKANOS, port,
+                authentication.replace("%AS%", String.valueOf(mockAsPort))
+                        .replace("%PORT%", String.valueOf(port)).indent(8).stripTrailing(),
+                adapterAuthorization.indent(6).stripTrailing(), upstream);
+        return startAdapter(yaml);
+    }
+
+    /**
+     * A {@code prompts/get} of {@code pick} whose step asks for a file, answered with {@code uri}
+     * on the retry: the response to the retry, or to the first request when it fails.
+     */
+    private HttpResponse<String> pickPrompt(McpServerAdapter adapter, String uri, String header,
+            String value) throws Exception {
+        String elicitation = ",\"io.modelcontextprotocol/clientCapabilities\":{\"elicitation\":{}}";
+        HttpResponse<String> asked = sendRaw(adapter, "prompts/get", "pick",
+                "{\"name\":\"pick\"}", header, value, elicitation);
+        if (asked.statusCode() != 200) {
+            return asked;
+        }
+        JsonNode result = JSON.readTree(asked.body()).path("result");
+        assertEquals("input_required", result.path("resultType").asString(), asked.body());
+        String key = result.path("inputRequests").propertyNames().iterator().next();
+        String retry = "{\"name\":\"pick\",\"requestState\":"
+                + JSON.writeValueAsString(result.path("requestState").asString())
+                + ",\"inputResponses\":{" + JSON.writeValueAsString(key)
+                + ":{\"action\":\"accept\",\"content\":{\"uri\":\"" + uri + "\"}}}}";
+        return sendRaw(adapter, "prompts/get", "pick", retry, header, value, elicitation);
+    }
+
+    private HttpResponse<String> readResource(McpServerAdapter adapter, String uri, String header,
+            String value) throws Exception {
+        return sendRaw(adapter, "resources/read", uri, "{\"uri\":\"" + uri + "\"}", header,
+                value);
+    }
+
+    /** The embedded read was refused as the read of a resource the caller may not read is. */
+    private static void assertNotEmbedded(HttpResponse<String> response, String uri,
+            String content) {
+        assertEquals(-32602, JSON.readTree(response.body()).path("error").path("code").asInt(),
+                response.body());
+        assertTrue(response.body().contains("may not read resource '" + uri + "'"),
+                response.body());
+        assertFalse(response.body().contains(content), response.body());
+    }
+
+    private static void assertEmbedded(HttpResponse<String> response, String content) {
+        assertEquals(200, response.statusCode(), response.body());
+        assertEquals("complete", JSON.readTree(response.body()).path("result")
+                .path("resultType").asString(), response.body());
+        assertTrue(response.body().contains(content), response.body());
+    }
+
+    private static final String GUIDELINES = "Architecture guidelines";
+    private static final String GUIDE = "Guide a customer through the shop.";
+
+    @Test
+    void promptStepShouldNotEmbedForAGuestWhatResourcesReadRefusesIt() throws Exception {
+        McpServerAdapter adapter = startStepEmbeddingShop(OAUTH2_OPTIONAL,
+                "authorization:\n  scopes: [\"orders.read\"]\n");
+        try {
+            // resources/read of the same URIs asks a guest to sign in
+            assertEquals(401, readResource(adapter, "docs://members/guidelines.md", null, null)
+                    .statusCode());
+            assertEquals(401, readResource(adapter, "skill://shop-guide/SKILL.md", null, null)
+                    .statusCode());
+
+            assertNotEmbedded(pickPrompt(adapter, "docs://members/guidelines.md", null, null),
+                    "docs://members/guidelines.md", GUIDELINES);
+            assertNotEmbedded(pickPrompt(adapter, "skill://shop-guide/SKILL.md", null, null),
+                    "skill://shop-guide/SKILL.md", GUIDE);
+            assertEmbedded(pickPrompt(adapter, "docs://open/guidelines.md", null, null),
+                    GUIDELINES);
+        } finally {
+            adapter.stop();
+        }
+    }
+
+    @Test
+    void promptStepShouldNotEmbedASkillFileForATokenWithoutTheAdapterScopes() throws Exception {
+        McpServerAdapter adapter = startStepEmbeddingShop(OAUTH2_OPTIONAL,
+                "authorization:\n  scopes: [\"orders.read\"]\n");
+        try {
+            String token = "Bearer " + token(adapter, new JWTClaimsSet.Builder()
+                    .subject("alice").claim("scope", "other"));
+
+            assertEquals(403, readResource(adapter, "skill://shop-guide/SKILL.md",
+                    "Authorization", token).statusCode());
+            assertNotEmbedded(pickPrompt(adapter, "skill://shop-guide/SKILL.md", "Authorization",
+                    token), "skill://shop-guide/SKILL.md", GUIDE);
+        } finally {
+            adapter.stop();
+        }
+    }
+
+    @Test
+    void promptStepShouldEmbedForATokenAllowedToReadTheResource() throws Exception {
+        McpServerAdapter adapter = startStepEmbeddingShop(OAUTH2_OPTIONAL,
+                "authorization:\n  scopes: [\"orders.read\"]\n");
+        try {
+            String token = "Bearer " + token(adapter, new JWTClaimsSet.Builder()
+                    .subject("alice").claim("scope", "orders.read"));
+
+            assertEmbedded(pickPrompt(adapter, "docs://members/guidelines.md", "Authorization",
+                    token), GUIDELINES);
+            assertEmbedded(pickPrompt(adapter, "skill://shop-guide/SKILL.md", "Authorization",
+                    token), GUIDE);
+        } finally {
+            adapter.stop();
+        }
+    }
+
+    @Test
+    void promptStepShouldNotEmbedForAGuestOfAStaticCredentialAdapter() throws Exception {
+        // bearer and apikey carry no scopes: a guest still reads only anonymous resources
+        for (String authentication : java.util.List.of(APIKEY_OPTIONAL, BEARER_OPTIONAL)) {
+            McpServerAdapter adapter = startStepEmbeddingShop(authentication, "");
+            try {
+                for (String uri : java.util.List.of("docs://members/guidelines.md",
+                        "docs://plain/guidelines.md")) {
+                    assertEquals(401, readResource(adapter, uri, null, null).statusCode());
+                    assertNotEmbedded(pickPrompt(adapter, uri, null, null), uri, GUIDELINES);
+                }
+                assertNotEmbedded(pickPrompt(adapter, "skill://shop-guide/SKILL.md", null, null),
+                        "skill://shop-guide/SKILL.md", GUIDE);
+                assertEmbedded(pickPrompt(adapter, "docs://open/guidelines.md", null, null),
+                        GUIDELINES);
+            } finally {
+                adapter.stop();
+            }
+        }
+    }
+
+    @Test
+    void promptStepShouldEmbedForACallerWithTheStaticCredential() throws Exception {
+        McpServerAdapter apiKey = startStepEmbeddingShop(APIKEY_OPTIONAL, "");
+        McpServerAdapter bearer = startStepEmbeddingShop(BEARER_OPTIONAL, "");
+        try {
+            assertEmbedded(pickPrompt(apiKey, "docs://members/guidelines.md", "X-MCP-Key",
+                    "abc-key-456"), GUIDELINES);
+            assertEmbedded(pickPrompt(bearer, "skill://shop-guide/SKILL.md", "Authorization",
+                    "Bearer shop-token"), GUIDE);
+        } finally {
+            apiKey.stop();
+            bearer.stop();
+        }
+    }
+
+    @Test
+    void promptArgumentThatLooksLikeAPlaceholderShouldNotSkipTheTransportCheck()
+            throws Exception {
+        // The note template matches either URI: a caller with the key reads it, a guest may not
+        try (RecordingUpstream upstream = new RecordingUpstream()) {
+            for (String authentication : java.util.List.of(OAUTH2_OPTIONAL, APIKEY_OPTIONAL)) {
+                McpServerAdapter adapter =
+                        startStepEmbeddingShop(authentication, "", upstream.baseUri());
+                try {
+                    for (String uri : java.util.List.of("docs://notes/1",
+                            "docs://notes/1{{x}}")) {
+                        HttpResponse<String> guest = byArgument(adapter, uri, null, null);
+
+                        assertEquals(401, guest.statusCode(), uri + ": " + guest.body());
+                        assertFalse(guest.body().contains("shipped"), guest.body());
+                    }
+                } finally {
+                    adapter.stop();
+                }
+            }
+            McpServerAdapter adapter =
+                    startStepEmbeddingShop(APIKEY_OPTIONAL, "", upstream.baseUri());
+            try {
+                assertEmbedded(byArgument(adapter, "docs://notes/1{{x}}", "X-MCP-Key",
+                        "abc-key-456"), "shipped");
+            } finally {
+                adapter.stop();
+            }
+        }
+    }
+
+    private HttpResponse<String> byArgument(McpServerAdapter adapter, String uri, String header,
+            String value) throws Exception {
+        return sendRaw(adapter, "prompts/get", "by-argument",
+                "{\"name\":\"by-argument\",\"arguments\":{\"uri\":\"" + uri + "\"}}",
+                header, value);
+    }
+
 }

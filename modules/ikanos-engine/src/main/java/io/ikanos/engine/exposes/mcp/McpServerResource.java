@@ -140,6 +140,8 @@ public class McpServerResource extends ServerResource {
             // The caller's validated claims, for {{auth.claims...}} templates of tools and
             // resources (#998): taken from this request here, read once by the handlers.
             var claims = CallerClaims.of(getRequest());
+            // Whether it came without a credential, for the reads made while it runs
+            boolean anonymous = AccessControl.isAnonymous(getRequest());
             var request = getRequest();
             DispatchResult result;
             // A request that asked for notifications, such as log messages (#73), from a client
@@ -150,7 +152,7 @@ public class McpServerResource extends ServerResource {
                 // starts (#920)
                 McpResponseStream stream = McpResponseStream.start(mapper, root.get("id"),
                         sink -> McpNotifications.sendingTo(mapper, root, sink,
-                                () -> CallerClaims.runAs(claims,
+                                () -> CallerClaims.runAs(claims, anonymous,
                                         () -> dispatcher.dispatchWithTracing(root, request))),
                         RequestSlot.defer(request));
                 result = stream.awaitFirst();
@@ -158,7 +160,7 @@ public class McpServerResource extends ServerResource {
                     return stream.representation();
                 }
             } else {
-                result = CallerClaims.runAs(claims,
+                result = CallerClaims.runAs(claims, anonymous,
                         () -> dispatcher.dispatchWithTracing(root, request));
             }
             if (result.isOnError()) {

@@ -587,7 +587,8 @@ public class McpServerAdapter extends ServerAdapter {
             // a task resumed at startup has none, so a template that reads {{auth.claims...}}
             // fails as a missing claim rather than run without them, until #1115 restores them.
             Map<String, Object> caller = CallerClaims.current();
-            return () -> CallerClaims.runAs(caller,
+            boolean anonymous = CallerClaims.isAnonymous();
+            return () -> CallerClaims.runAs(caller, anonymous,
                     () -> ToolsCallHandler.callTool(this, toolName, callArguments));
         };
     }
@@ -825,19 +826,22 @@ public class McpServerAdapter extends ServerAdapter {
      * questions belong to a read of that resource, which the rounds of a {@code prompts/get} do
      * not carry (#1307).
      *
-     * <p>The caller must also meet the resource's own {@code authorization} (else the adapter's),
-     * as for a {@code resources/read} of the URI: the HTTP transport checks the URIs known before
-     * the prompt runs ({@link ProtocolDispatcher#requirementsFor}), and this check, against the
-     * validated claims of the request being dispatched, covers the others, such as a URI a prompt
-     * step produced. It does not apply over stdio, which carries no token.</p>
+     * <p>The caller must also meet the resource's own {@code authorization} (else the adapter's,
+     * which a {@code skill://} file answers to), as for a {@code resources/read} of the URI. This
+     * check applies the whole rule to every URI read, against the validated claims of the request
+     * being dispatched and whether it carried a credential, so it covers a URI a prompt step
+     * produced as well as one the HTTP transport checked before the prompt ran
+     * ({@link ProtocolDispatcher#requirementsFor}), which only refuses it sooner, with the
+     * challenge. It does not apply over stdio, which carries no token.</p>
      *
      * @throws EmbeddedResourceDeniedException when the caller may not read the resource
      */
     List<ResourceHandler.ResourceContent> readPromptResource(String uri) throws Exception {
+        // Before the skills: a skill:// file answers to the adapter's requirement
+        requireReadableByCaller(uri);
         if (SkillHandler.isSkillUri(uri) && skillHandler != null && !skillHandler.isEmpty()) {
             return List.of(skillHandler.read(uri));
         }
-        requireReadableByCaller(uri);
         if (resourceMayElicit(uri)) {
             throw new IllegalStateException("Resource '" + uri
                     + "' may ask for input, which a prompt that embeds it cannot do");
@@ -846,15 +850,24 @@ public class McpServerAdapter extends ServerAdapter {
     }
 
     /**
-     * Refuses to read {@code uri} for a caller whose validated claims do not meet the requirement
-     * of a {@code resources/read} of it ({@link #resourceRequirementFor}); a request without a
-     * token meets none that asks for scopes or claims. Nothing is checked over stdio.
+     * Refuses to read {@code uri} for a caller that a {@code resources/read} of it would refuse
+     * ({@link #resourceRequirementFor}), whether or not the transport checked the URI before:
+     * a request without a credential ({@link CallerClaims#isAnonymous}) reads only a resource
+     * with {@code access: anonymous}, as {@link ProtocolDispatcher#allowsAnonymous} lets it, and
+     * a caller with one must meet the scopes and claims the resource asks for. Nothing is checked
+     * over stdio.
      */
     private void requireReadableByCaller(String uri) {
         if (getMcpServerSpec().isStdio()) {
             return;
         }
         AuthorizationSpec requirement = resourceRequirementFor(uri);
+        if (CallerClaims.isAnonymous()) {
+            if (requirement == null || !requirement.isAnonymous()) {
+                throw new EmbeddedResourceDeniedException(uri);
+            }
+            return;
+        }
         if (requirement == null || !requirement.requiresClaims()) {
             return;
         }

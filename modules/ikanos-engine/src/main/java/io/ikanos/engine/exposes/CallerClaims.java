@@ -56,6 +56,13 @@ public final class CallerClaims {
      */
     private static final ThreadLocal<Map<String, Object>> CURRENT = new ThreadLocal<>();
 
+    /**
+     * Whether the MCP request being dispatched on this thread came without a credential, let
+     * through by {@code authentication.required: false} ({@link AccessControl#isAnonymous}). Set
+     * next to {@link #CURRENT} by {@link #runAs(Map, boolean, Supplier)}.
+     */
+    private static final ThreadLocal<Boolean> ANONYMOUS = new ThreadLocal<>();
+
     private CallerClaims() {}
 
     /**
@@ -107,11 +114,26 @@ public final class CallerClaims {
 
     /**
      * Runs {@code work} with {@code root} as the caller root of this thread (MCP over HTTP), and
-     * clears it afterwards.
+     * clears it afterwards. Whether the caller came without a credential ({@link #isAnonymous})
+     * stays as it is on this thread: unset, such as for an application that embeds the engine
+     * and calls a handler with the claims it validated itself (#1126), it is not anonymous.
      */
     public static <T> T runAs(Map<String, Object> root, Supplier<T> work) {
+        return runAs(root, isAnonymous(), work);
+    }
+
+    /**
+     * Runs {@code work} with {@code root} as the caller root of this thread (MCP over HTTP), and
+     * {@code anonymous} as whether the request came without a credential, let through by
+     * {@code authentication.required: false} ({@link AccessControl#isAnonymous}); clears both
+     * afterwards. A read made while the request runs, such as of a resource a prompt embeds,
+     * checks both against the resource's requirement, as a {@code resources/read} would.
+     */
+    public static <T> T runAs(Map<String, Object> root, boolean anonymous, Supplier<T> work) {
         Map<String, Object> previous = CURRENT.get();
+        Boolean previousAnonymous = ANONYMOUS.get();
         CURRENT.set(root);
+        ANONYMOUS.set(anonymous);
         try {
             return work.get();
         } finally {
@@ -120,7 +142,20 @@ public final class CallerClaims {
             } else {
                 CURRENT.set(previous);
             }
+            if (previousAnonymous == null) {
+                ANONYMOUS.remove();
+            } else {
+                ANONYMOUS.set(previousAnonymous);
+            }
         }
+    }
+
+    /**
+     * @return whether the request dispatched on this thread came without a credential
+     *         ({@link #runAs(Map, boolean, Supplier)}); {@code false} outside of one
+     */
+    public static boolean isAnonymous() {
+        return Boolean.TRUE.equals(ANONYMOUS.get());
     }
 
     /**
