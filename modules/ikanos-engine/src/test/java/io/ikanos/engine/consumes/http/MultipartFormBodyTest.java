@@ -284,7 +284,7 @@ public class MultipartFormBodyTest {
     @Test
     public void buildShouldRejectTemplateWithOnlyTheCallerRoot() {
         Map<String, Object> parameters = new java.util.HashMap<>();
-        parameters.put(io.ikanos.engine.util.Resolver.CALLER_ROOT, new io.ikanos.engine.util.CallerRoot(
+        parameters.put(io.ikanos.engine.util.Resolver.CALLER_ROOT, new io.ikanos.validation.CallerRoot(
                 Map.of("claims", Map.of("sub", "alice"))));
 
         assertThrows(IllegalArgumentException.class,

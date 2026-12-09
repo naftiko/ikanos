@@ -179,55 +179,6 @@ class StandardRequestHeadersTest {
     }
 
     @Test
-    void elementsShouldCountQuotedCommaAsPartOfOneElement() {
-        assertEquals(2, StandardRequestHeaders.elements("\"a,b\", \"c\"",
-                StandardRequestHeaders.Syntax.LIST));
-    }
-
-    @Test
-    void elementsShouldSkipEmptyElements() {
-        assertEquals(2, StandardRequestHeaders.elements("a, , b,",
-                StandardRequestHeaders.Syntax.LIST));
-    }
-
-    @Test
-    void elementsShouldCountRepeatedElements() {
-        assertEquals(2, StandardRequestHeaders.elements("a, a",
-                StandardRequestHeaders.Syntax.LIST));
-    }
-
-    @Test
-    void elementsShouldSplitOnSemicolonWhenSyntaxIsCookie() {
-        assertEquals(2, StandardRequestHeaders.elements("a=1; b=2",
-                StandardRequestHeaders.Syntax.COOKIE));
-    }
-
-    @Test
-    void elementsShouldSkipDollarAttributesWhenSyntaxIsCookie() {
-        assertEquals(1, StandardRequestHeaders.elements("$Version=1; a=1; $Path=/",
-                StandardRequestHeaders.Syntax.COOKIE));
-    }
-
-    @Test
-    void elementsShouldKeepEscapedQuoteInsideQuotedString() {
-        assertEquals(2, StandardRequestHeaders.elements("\"a\\\"b, c\", d",
-                StandardRequestHeaders.Syntax.LIST));
-    }
-
-    @Test
-    void elementsShouldCloseQuotedStringAfterEscapedBackslash() {
-        // "a\\" is a quoted string ending with one escaped backslash, then ", b" is a new element
-        assertEquals(2, StandardRequestHeaders.elements("\"a\\\\\", b",
-                StandardRequestHeaders.Syntax.LIST));
-    }
-
-    @Test
-    void elementsShouldTreatCommentAsOneElementWhenSyntaxIsVia() {
-        assertEquals(2, StandardRequestHeaders.elements("1.1 proxy (x, y), 1.0 other",
-                StandardRequestHeaders.Syntax.VIA));
-    }
-
-    @Test
     void setShouldKeepQualityWhenAcceptLanguageHasQValues() {
         StandardRequestHeaders.set(request, "Accept-Language", "fr-CA, en;q=0.5");
 

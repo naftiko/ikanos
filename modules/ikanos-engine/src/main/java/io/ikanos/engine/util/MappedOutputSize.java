@@ -21,6 +21,7 @@ import java.util.Map;
 import java.util.Set;
 import tools.jackson.databind.JsonNode;
 
+import io.ikanos.validation.BinarySize;
 /**
  * Bounds the result a call builds from its mappings.
  *

@@ -15,7 +15,7 @@ package io.ikanos.engine.execution;
 
 import tools.jackson.databind.JsonNode;
 import io.ikanos.engine.observability.TelemetryBootstrap;
-import io.ikanos.engine.util.GuardNames;
+import io.ikanos.validation.GuardNames;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.HashSet;
@@ -28,6 +28,7 @@ import io.ikanos.durable.ExecutionView;
 import io.ikanos.durable.Failure;
 import io.ikanos.durable.Interpreter;
 
+import io.ikanos.validation.StepGuard;
 /**
  * The Ikanos {@link Interpreter} for a sequence of steps.
  *

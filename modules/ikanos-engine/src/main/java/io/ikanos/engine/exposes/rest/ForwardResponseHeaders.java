@@ -39,9 +39,7 @@ import org.restlet.data.Status;
 import org.restlet.engine.header.HeaderConstants;
 import org.restlet.representation.Representation;
 import io.ikanos.spec.IkanosSpec;
-import io.ikanos.spec.exposes.ServerSpec;
-import io.ikanos.spec.exposes.rest.RestServerResourceSpec;
-import io.ikanos.spec.exposes.rest.RestServerSpec;
+import io.ikanos.validation.TrustedResponseHeaders;
 
 /**
  * Relays an upstream response's headers to the caller in REST forward mode (#1002).
@@ -62,9 +60,7 @@ public final class ForwardResponseHeaders {
      * Headers that only make sense on one connection (RFC 9110 section 7.6.1), and
      * {@code Content-Length}, which the server connector computes. Never relayed.
      */
-    static final Set<String> HOP_BY_HOP = Set.of("connection", "keep-alive", "proxy-connection",
-            "te", "trailer", "transfer-encoding", "upgrade", "proxy-authenticate",
-            "proxy-authorization", "content-length");
+    static final Set<String> HOP_BY_HOP = TrustedResponseHeaders.HOP_BY_HOP;
 
     /** Standard headers relayed by default: response properties and entity headers. */
     static final Set<String> RELAYED_BY_DEFAULT = Set.of("location", "retry-after",
@@ -79,15 +75,7 @@ public final class ForwardResponseHeaders {
      * {@code Via}, {@code Warning} is obsolete (RFC 9111), CORS belongs to the
      * exposed adapter, and the rest are request headers).
      */
-    static final Set<String> NOT_RELAYABLE = Set.of("server", "via", "warning",
-            "set-cookie2", "authentication-info", "access-control-allow-credentials",
-            "access-control-allow-headers", "access-control-allow-methods",
-            "access-control-allow-origin", "access-control-expose-headers",
-            "access-control-max-age", "access-control-request-headers",
-            "access-control-request-method", "accept", "accept-charset", "accept-encoding",
-            "accept-language", "accept-patch", "authorization", "cookie", "expect", "from", "host",
-            "if-match", "if-modified-since", "if-none-match", "if-range", "if-unmodified-since",
-            "max-forwards", "range", "referer", "user-agent");
+    static final Set<String> NOT_RELAYABLE = TrustedResponseHeaders.NOT_RELAYABLE;
 
     /** How many times a query value is percent-decoded to find a URL or query nested in it. */
     static final int MAX_NESTED_DECODINGS = 4;
@@ -157,26 +145,7 @@ public final class ForwardResponseHeaders {
      *         relayed
      */
     public static void validate(List<String> names, String where) {
-        if (names == null) {
-            return;
-        }
-        for (String name : names) {
-            if (name == null || name.isBlank()) {
-                throw new IllegalArgumentException("trustedResponseHeaders of " + where
-                        + " has a blank entry. List header names only.");
-            }
-            String key = name.trim().toLowerCase(Locale.ROOT);
-            if (HOP_BY_HOP.contains(key)) {
-                throw new IllegalArgumentException("trustedResponseHeaders of " + where
-                        + " lists '" + name + "', a hop-by-hop header that forward mode never "
-                        + "relays.");
-            }
-            if (NOT_RELAYABLE.contains(key)) {
-                throw new IllegalArgumentException("trustedResponseHeaders of " + where
-                        + " lists '" + name + "', a standard header that forward mode cannot "
-                        + "relay.");
-            }
-        }
+        TrustedResponseHeaders.validate(names, where);
     }
 
     /**
@@ -188,34 +157,7 @@ public final class ForwardResponseHeaders {
      * @return one message per resource whose list is refused, in declaration order
      */
     public static List<String> findErrors(IkanosSpec spec) {
-        List<String> errors = new ArrayList<>();
-        if (spec == null) {
-            return errors;
-        }
-        List<ServerSpec> servers = new ArrayList<>();
-        if (spec.getExposes() != null) {
-            servers.addAll(spec.getExposes());
-        }
-        if (spec.getCapability() != null && spec.getCapability().getExposes() != null) {
-            servers.addAll(spec.getCapability().getExposes());
-        }
-        for (ServerSpec server : servers) {
-            if (!(server instanceof RestServerSpec rest) || rest.getResources() == null) {
-                continue;
-            }
-            for (RestServerResourceSpec resource : rest.getResources().values()) {
-                if (resource.getForward() == null) {
-                    continue;
-                }
-                try {
-                    validate(resource.getForward().getTrustedResponseHeaders(), "REST resource '"
-                            + resource.getPath() + "' in '" + rest.getNamespace() + "'");
-                } catch (IllegalArgumentException e) {
-                    errors.add(e.getMessage());
-                }
-            }
-        }
-        return errors;
+        return TrustedResponseHeaders.findErrors(spec);
     }
 
     /**

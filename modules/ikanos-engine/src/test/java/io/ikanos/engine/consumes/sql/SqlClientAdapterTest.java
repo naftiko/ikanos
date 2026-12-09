@@ -365,7 +365,7 @@ class SqlClientAdapterTest {
                 """);
         Map<String, Object> parameters = new HashMap<>();
         parameters.put(io.ikanos.engine.util.Resolver.CALLER_ROOT,
-                new io.ikanos.engine.util.CallerRoot(Map.of("claims", Map.of("sub", "alice"))));
+                new io.ikanos.validation.CallerRoot(Map.of("claims", Map.of("sub", "alice"))));
 
         ConsumedResult result = call("by-owner", parameters);
 

@@ -60,14 +60,16 @@ import io.ikanos.engine.exposes.CallerClaims;
 import io.ikanos.engine.exposes.mcp.handler.ToolsCallHandler;
 import io.ikanos.engine.exposes.mcp.files.McpFileDownloads;
 import io.ikanos.engine.exposes.mcp.files.McpFileUploads;
-import io.ikanos.engine.util.BinarySize;
-import io.ikanos.engine.util.FileInputs;
+import io.ikanos.validation.BinarySize;
+import io.ikanos.validation.FileInputs;
 import io.ikanos.spec.util.IkanosMappers;
 import io.ikanos.engine.consumes.sql.SqlWriteExposure;
 import io.ikanos.engine.execution.Elicitation;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
 
+import io.ikanos.validation.GuestSharedState;
+import io.ikanos.validation.McpResourceIdentifier;
 /**
  * MCP Server Adapter implementation.
  * 

@@ -27,6 +27,7 @@ import io.opentelemetry.context.Scope;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.node.ObjectNode;
 
+import io.ikanos.validation.StepGuard;
 /**
  * Runs the path a {@code choice} step picks (#1171): {@code then} when its {@code if} holds,
  * {@code else} otherwise, or nothing without {@code else}.
@@ -60,7 +61,7 @@ public final class ChoiceRunner {
         // The run's last result is kept unless the path produces one of its own: a choice that
         // runs no path, or a path that ends or calls nothing, leaves it, as a skipped step does
         boolean holds = StepGuard.holdsAs("The if of step '" + step.getName() + "'",
-                step.getIf(), StepGuard.parametersOf(run), nodeRunner.guardEvaluationLimit());
+                step.getIf(), Elicitation.parameters(run), nodeRunner.guardEvaluationLimit());
         OperationStepSpec path = holds ? step.getThen() : step.getElse();
         String taken = path == null ? "none" : holds ? "then" : "else";
         ObjectNode journaled = IkanosMappers.json().createObjectNode().put(PATH, taken);
@@ -77,7 +78,7 @@ public final class ChoiceRunner {
             inherited.forEach(pathRun.stepContext()::storeStepOutput);
             if (path instanceof OperationStepSequenceSpec sequence
                     && !StepGuard.holds(path.getName(), sequence.getOnlyIf(),
-                            StepGuard.parametersOf(pathRun), nodeRunner.guardEvaluationLimit())) {
+                            Elicitation.parameters(pathRun), nodeRunner.guardEvaluationLimit())) {
                 TelemetryBootstrap.get().recordStepSkipped(stepIndex, path.getName());
                 return journaled;
             }

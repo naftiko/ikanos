@@ -31,6 +31,7 @@ import io.ikanos.Capability;
 import io.ikanos.spec.IkanosSpec;
 import io.ikanos.spec.util.IkanosMappers;
 import io.ikanos.spec.util.VersionHelper;
+import io.ikanos.validation.GuestSharedState;
 
 /**
  * The load warning about the state callers without a credential share on an MCP adapter with
