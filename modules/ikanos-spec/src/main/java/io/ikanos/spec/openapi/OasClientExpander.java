@@ -805,6 +805,8 @@ public final class OasClientExpander {
         private boolean fieldsOnWholeBody;
         /** The inputs the document does not declare, for the warning once the operation loads. */
         private final List<String> undeclaredNamesSent = new ArrayList<>();
+        /** Body fields the document marks readOnly: never sent, so never an input. */
+        private final Set<String> readOnlyFields = new HashSet<>();
 
         OperationExpander(OasClientSpec oas, OpenAPI openApi, Located located,
                 OasOperationSpec operation, String where, List<String> errors,
@@ -835,6 +837,10 @@ public final class OasClientExpander {
                 // The contract's body is replaced: its problems do not matter, and contentType
                 // may name a media type the contract does not offer
                 errors.subList(beforeBody, errors.size()).clear();
+                if (located.operation().getRequestBody() == null) {
+                    warnings.add(where + ": body is set, but the contract operation has no"
+                            + " request body");
+                }
                 String contentType = operation.getContentType();
                 if (contentType != null && (body == null
                         || !contentType.equals(body.mediaType()))) {
@@ -1097,6 +1103,7 @@ public final class OasClientExpander {
                     }
                     if (propertySchema != null
                             && Boolean.TRUE.equals(propertySchema.getReadOnly())) {
+                        readOnlyFields.add(property.getKey());
                         continue;
                     }
                     inputs.add(new ContractInput(BODY, property.getKey(), propertySchema,
@@ -1211,12 +1218,16 @@ public final class OasClientExpander {
                     for (Parameter parameter : documentParameters) {
                         if (reason == null
                                 && sameName(parameter.getIn(), parameter.getName(), wire)) {
-                            reason = leftOutReason(parameter);
-                            if (reason != null) {
-                                reason = "the " + parameter.getIn() + " parameter '"
-                                        + parameter.getName() + "', which " + reason;
-                            }
+                            String left = leftOutReason(parameter);
+                            reason = "the " + parameter.getIn() + " parameter '"
+                                    + parameter.getName() + "', which " + (left != null ? left
+                                            : "OpenAPI says to ignore in the document: add in: "
+                                                    + parameter.getIn() + " to send it");
                         }
+                    }
+                    if (reason == null && readOnlyFields.contains(wire.split("\\.", -1)[0])) {
+                        reason = "the body field '" + wire.split("\\.", -1)[0]
+                                + "', which the contract marks readOnly";
                     }
                     errors.add(where + ": input '" + key + "' names " + (reason != null ? reason
                             : "'" + wire + "', which the contract operation does not have: add"
@@ -1264,7 +1275,10 @@ public final class OasClientExpander {
                         + "' writes the whole request body, but other inputs add fields to it");
             }
             for (Bound b : undeclared) {
-                undeclaredNamesSent.add(b.contract().in + " '" + b.contract().wireName + "'");
+                if (!declaredByDocument(b.contract().in, b.contract().wireName)) {
+                    undeclaredNamesSent.add(b.contract().in + " '" + b.contract().wireName
+                            + "'");
+                }
             }
             Map<String, Bound> byKey = new LinkedHashMap<>();
             for (Bound b : bound) {
@@ -1376,6 +1390,11 @@ public final class OasClientExpander {
                                 + "', which has an empty segment");
                         return null;
                     }
+                    if (readOnlyFields.contains(path.get(0))) {
+                        errors.add(where + ": input '" + key + "' names the body field '"
+                                + path.get(0) + "', which the contract marks readOnly");
+                        return null;
+                    }
                     if (freeForm) {
                         // Fields of a free-form object body: the whole body is no input then
                         fieldsOnWholeBody = true;
@@ -1405,6 +1424,20 @@ public final class OasClientExpander {
                     return null;
                 }
             }
+        }
+
+        /**
+         * @return whether the document declares this parameter, though the expansion left it
+         *         out (an {@code Accept} header an entry sends anyway)
+         */
+        private boolean declaredByDocument(String in, String wire) {
+            for (Parameter parameter : documentParameters) {
+                if (parameter.getIn().equals(in)
+                        && sameName(in, parameter.getName(), wire)) {
+                    return true;
+                }
+            }
+            return false;
         }
 
         /** @return whether two names name one parameter: header names ignore case */
@@ -1444,6 +1477,9 @@ public final class OasClientExpander {
             }
             if (isAdapterParameter(parameter)) {
                 return "the adapter's own inputParameters already send";
+            }
+            if ("cookie".equals(parameter.getIn())) {
+                return "is a cookie, which the HTTP adapter does not send";
             }
             return null;
         }
@@ -1630,7 +1666,8 @@ public final class OasClientExpander {
                         boolean json = "json".equals(body.kind())
                                 || "json-whole".equals(body.kind());
                         Object value = fixed == null ? placeholder
-                                : json ? typedValue(fixed, input.type) : fixed;
+                                : json ? typedValue(fixed, input.type != null ? input.type
+                                        : local != null ? local.getType() : null) : fixed;
                         if (path.isEmpty()) {
                             wholeBody = value;
                         } else if ("multipartForm".equals(body.kind())) {
@@ -1663,6 +1700,13 @@ public final class OasClientExpander {
                 http.setBody(body(sent, jsonData, parts, wholeBody));
             }
             String contentType = contentTypeHeader(body, shaped);
+            for (InputParameterSpec spec : contentType != null ? httpInputs.values()
+                    : List.<InputParameterSpec>of()) {
+                if ("Content-Type".equalsIgnoreCase(spec.getName())) {
+                    errors.add(where + ": input '" + spec.getName() + "' has the name of the"
+                            + " Content-Type header the body is sent with: give it another key");
+                }
+            }
             if (contentType != null) {
                 InputParameterSpec header = new InputParameterSpec();
                 header.setName("Content-Type");
