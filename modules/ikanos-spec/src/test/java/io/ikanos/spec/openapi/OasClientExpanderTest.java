@@ -813,6 +813,25 @@ class OasClientExpanderTest {
     }
 
     @Test
+    void readShouldRefuseSwagger12ResourceListing() throws IOException {
+        // Its API declarations are named by paths no $ref check ever reads
+        Files.writeString(dir.resolve("api.json"), """
+                {"swaggerVersion": "1.2", "apis": [{"path": "/../../outside.json"}]}
+                """);
+        List<String> errors = new ArrayList<>();
+        assertNull(OasClientExpander.read("./api.json", dir, "test", errors));
+        assertTrue(errors.stream().anyMatch(e -> e.contains("must declare openapi: 3.x")),
+                errors.toString());
+    }
+
+    @Test
+    void jsonShouldEscapeDeleteCharacter() {
+        JsonNode tree = IkanosMappers.lenientJson().createArrayNode().add("a" + (char) 0x7F);
+        assertEquals("[\"a\\u007f\"]",
+                new String(OasClientExpander.json(tree), StandardCharsets.US_ASCII));
+    }
+
+    @Test
     void readShouldNotFollowReferenceHiddenByLineSeparator() throws IOException {
         // SnakeYAML ends the comment at NEL and reads a $ref key; the check reads a comment
         String nel = String.valueOf((char) 0x85);
@@ -964,8 +983,8 @@ class OasClientExpanderTest {
     private void assertNotLeaked(String specPath) {
         List<String> errors = new ArrayList<>();
         OpenAPI api = OasClientExpander.read(specPath, dir, "test", errors);
-        String parsed = api == null ? "" : Json.pretty(api);
-        assertFalse(parsed.contains("LEAKED"), parsed);
+        assertTrue(errors.isEmpty(), errors.toString());
+        assertFalse(Json.pretty(api).contains("LEAKED"), Json.pretty(api));
     }
 
     /** Writes api.yaml, whose createPet body schema is the given $ref, quoted. */
