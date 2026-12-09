@@ -76,6 +76,12 @@
           json-schema-validator. Not published.
         -->
         <module>modules/ikanos-rules-tests</module>
+        <!--
+          Every check the engine applies when it loads a capability, without the engine's
+          runtime (#1280): the engine runs it at load, and ikanos validate and other tools call
+          it. Its enforcer rule keeps Restlet, Netty, the MCP SDK, OpenTelemetry and GraalVM out.
+        -->
+        <module>modules/ikanos-validation</module>
         <module>modules/ikanos-engine</module>
         <!--
           In-JVM tool execution for framework bridges (Spring AI, LangChain4j) and the
@@ -266,6 +272,11 @@
             <dependency>
                 <groupId>io.ikanos</groupId>
                 <artifactId>ikanos-spec</artifactId>
+                <version>${project.version}</version>
+            </dependency>
+            <dependency>
+                <groupId>io.ikanos</groupId>
+                <artifactId>ikanos-validation</artifactId>
                 <version>${project.version}</version>
             </dependency>
             <dependency>

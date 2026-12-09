@@ -88,7 +88,7 @@ public final class RestletUpstreamTransport {
 
     /** The largest message either way: the engine's 10 MiB cap, as the default transport's. */
     static final int MAX_MESSAGE_BYTES =
-            (int) io.ikanos.engine.util.BinarySize.DEFAULT_MAX_BINARY_SIZE_BYTES;
+            (int) io.ikanos.validation.BinarySize.DEFAULT_MAX_BINARY_SIZE_BYTES;
 
     /** Reactor context key of the {@link CallState} of a call. */
     static final String CALL_STATE = "io.ikanos.mcp.call-state";

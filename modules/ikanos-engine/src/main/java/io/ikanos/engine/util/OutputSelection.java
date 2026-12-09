@@ -18,7 +18,9 @@ import java.util.Map;
 import io.ikanos.spec.OutputParameterSpec;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.node.NullNode;
+import io.ikanos.validation.JsonPaths;
 
+import io.ikanos.validation.JsonPathInputs;
 /**
  * Reads the {@code mapping} of an output: binds its input placeholders, evaluates it, and keeps
  * the match its {@code select} names (#1104).
@@ -114,43 +116,7 @@ public final class OutputSelection {
      * @param mapping the mapping as written (may be {@code null})
      */
     public static boolean endsWithElementSelector(String mapping) {
-        if (mapping == null) {
-            return false;
-        }
-        String path = mapping.strip();
-        if (path.endsWith(".*")) {
-            return true;
-        }
-        if (!path.endsWith("]")) {
-            return false;
-        }
-        // Find where the last top-level bracket opens, outside quoted strings
-        int depth = 0;
-        int open = -1;
-        char quote = 0;
-        for (int i = 0; i < path.length(); i++) {
-            char c = path.charAt(i);
-            if (quote != 0) {
-                if (c == '\\') {
-                    i++;
-                } else if (c == quote) {
-                    quote = 0;
-                }
-            } else if (c == '\'' || c == '"') {
-                quote = c;
-            } else if (c == '[') {
-                if (depth++ == 0) {
-                    open = i;
-                }
-            } else if (c == ']' && depth > 0) {
-                depth--;
-            }
-        }
-        if (open < 0 || depth != 0) {
-            return false;
-        }
-        String inside = path.substring(open + 1, path.length() - 1).strip();
-        return inside.equals("*") || inside.startsWith("?");
+        return JsonPaths.endsWithElementSelector(mapping);
     }
 
     /**

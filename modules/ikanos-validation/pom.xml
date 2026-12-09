@@ -1,0 +1,111 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<project xmlns="http://maven.apache.org/POM/4.0.0"
+    xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+    xsi:schemaLocation="http://maven.apache.org/POM/4.0.0 http://maven.apache.org/xsd/maven-4.0.0.xsd">
+    <modelVersion>4.0.0</modelVersion>
+
+    <parent>
+        <groupId>io.ikanos</groupId>
+        <artifactId>ikanos-parent</artifactId>
+        <version>${revision}</version>
+        <relativePath>../../pom.xml</relativePath>
+    </parent>
+
+    <artifactId>ikanos-validation</artifactId>
+    <name>Ikanos Validation</name>
+    <description>Every check the engine applies when it loads a capability, without the engine's runtime: the engine, ikanos validate and other tools (the Naftiko CLI, a CI job) run the same checks and report the same reasons (#1280).</description>
+
+    <dependencies>
+        <dependency>
+            <groupId>io.ikanos</groupId>
+            <artifactId>ikanos-spec</artifactId>
+        </dependency>
+        <!-- Templates are compiled as the engine renders them (#849) -->
+        <dependency>
+            <groupId>com.samskivert</groupId>
+            <artifactId>jmustache</artifactId>
+        </dependency>
+        <!-- Output mappings are compiled as the engine reads them -->
+        <dependency>
+            <groupId>com.jayway.jsonpath</groupId>
+            <artifactId>json-path</artifactId>
+        </dependency>
+        <dependency>
+            <groupId>net.minidev</groupId>
+            <artifactId>json-smart</artifactId>
+        </dependency>
+        <!-- Step guards are parsed as the engine evaluates them -->
+        <dependency>
+            <groupId>dev.cel</groupId>
+            <artifactId>cel</artifactId>
+        </dependency>
+        <dependency>
+            <groupId>org.slf4j</groupId>
+            <artifactId>slf4j-api</artifactId>
+        </dependency>
+
+        <!-- Test -->
+        <dependency>
+            <groupId>org.junit.jupiter</groupId>
+            <artifactId>junit-jupiter</artifactId>
+            <scope>test</scope>
+        </dependency>
+        <dependency>
+            <groupId>org.assertj</groupId>
+            <artifactId>assertj-core</artifactId>
+            <scope>test</scope>
+        </dependency>
+    </dependencies>
+
+    <build>
+        <plugins>
+            <plugin>
+                <groupId>org.apache.maven.plugins</groupId>
+                <artifactId>maven-enforcer-plugin</artifactId>
+                <executions>
+                    <!-- Meant for the ikanos-durable-* modules: this module depends on ikanos-spec -->
+                    <execution>
+                        <id>durable-modules-jdk-only</id>
+                        <phase>none</phase>
+                    </execution>
+                    <!-- Tools embed this module to validate without the engine's runtime (#1280) -->
+                    <execution>
+                        <id>validation-without-engine-runtime</id>
+                        <goals>
+                            <goal>enforce</goal>
+                        </goals>
+                        <configuration>
+                            <rules>
+                                <bannedDependencies>
+                                    <excludes>
+                                        <exclude>io.ikanos:ikanos-engine</exclude>
+                                        <exclude>org.restlet*</exclude>
+                                        <exclude>io.netty</exclude>
+                                        <exclude>io.modelcontextprotocol*</exclude>
+                                        <exclude>io.opentelemetry*</exclude>
+                                        <exclude>org.graalvm*</exclude>
+                                    </excludes>
+                                    <searchTransitive>true</searchTransitive>
+                                    <message>ikanos-validation runs without the engine's runtime: no ikanos-engine, Restlet, Netty, MCP SDK, OpenTelemetry or GraalVM (#1280).</message>
+                                </bannedDependencies>
+                            </rules>
+                        </configuration>
+                    </execution>
+                </executions>
+            </plugin>
+            <plugin>
+                <groupId>org.jacoco</groupId>
+                <artifactId>jacoco-maven-plugin</artifactId>
+            </plugin>
+            <plugin>
+                <groupId>org.apache.maven.plugins</groupId>
+                <artifactId>maven-source-plugin</artifactId>
+            </plugin>
+            <plugin>
+                <groupId>org.apache.maven.plugins</groupId>
+                <artifactId>maven-javadoc-plugin</artifactId>
+            </plugin>
+        </plugins>
+    </build>
+
+</project>

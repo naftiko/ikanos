@@ -22,7 +22,7 @@ import io.ikanos.engine.exposes.mcp.McpServerAdapter;
 import io.ikanos.engine.exposes.mcp.PromptHandler;
 import io.ikanos.engine.exposes.mcp.PromptSteps;
 import io.ikanos.engine.execution.InputDeclinedException;
-import io.ikanos.engine.util.CallerClaimMissingException;
+import io.ikanos.validation.CallerClaimMissingException;
 import io.ikanos.engine.util.OperationStepExecutor;
 import io.ikanos.engine.exposes.mcp.ResourceHandler;
 import io.ikanos.engine.exposes.mcp.model.HandlerFailureResult;

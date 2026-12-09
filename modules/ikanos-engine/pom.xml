@@ -23,6 +23,10 @@
             <groupId>io.ikanos</groupId>
             <artifactId>ikanos-spec</artifactId>
         </dependency>
+        <dependency>
+            <groupId>io.ikanos</groupId>
+            <artifactId>ikanos-validation</artifactId>
+        </dependency>
 
         <!-- Durable execution engine: every flow and exposed step runs through its Interpreter -->
         <dependency>

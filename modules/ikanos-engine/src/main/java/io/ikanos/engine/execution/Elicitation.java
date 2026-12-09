@@ -95,7 +95,7 @@ public final class Elicitation {
      * @throws IllegalStateException naming the variables nothing provides
      * @throws IllegalArgumentException when the message reads the caller's claims in a way
      *         {@link Resolver#requireCallerValues} refuses, such as
-     *         {@link io.ikanos.engine.util.CallerClaimMissingException} for a claim the token
+     *         {@link io.ikanos.validation.CallerClaimMissingException} for a claim the token
      *         lacks, checked first as for every other template
      */
     static String message(OperationStepElicitSpec step, Map<String, Object> parameters) {
@@ -111,7 +111,7 @@ public final class Elicitation {
      * outputs of call, script and elicit steps), plus the outputs kept only in the step context,
      * such as a {@code lookup} step's. A run parameter wins over a step output of the same name.
      */
-    static Map<String, Object> parameters(StepRun run) {
+    public static Map<String, Object> parameters(StepRun run) {
         Map<String, Object> parameters = new HashMap<>(run.runtimeParameters());
         run.stepContext().getAllStepOutputs().forEach((name, output) -> {
             if (!parameters.containsKey(name) && output != null && !output.isNull()) {

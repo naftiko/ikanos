@@ -55,7 +55,7 @@ import io.ikanos.engine.execution.JsonPayloadCodec;
 import io.ikanos.engine.consumes.ConsumedOperationView;
 import io.ikanos.engine.consumes.ConsumedResult;
 import io.ikanos.engine.consumes.oauth2.TokenUnavailableException;
-import io.ikanos.engine.util.CallerRoot;
+import io.ikanos.validation.CallerRoot;
 import io.ikanos.engine.util.Resolver;
 import io.ikanos.spec.IkanosSpec;
 import io.ikanos.spec.consumes.ClientSpec;
@@ -751,7 +751,7 @@ class McpClientAdapterTest {
                 spec("{{auth.claims.sub}}", "")));
 
         String sealed = adapter.sealCredentials(Map.of("auth",
-                new io.ikanos.engine.util.CallerRoot(Map.of("claims", Map.of("sub", "alice"))),
+                new io.ikanos.validation.CallerRoot(Map.of("claims", Map.of("sub", "alice"))),
                 "invoice-id", "INV-1"));
         adapter.cancelTask("task-1", sealed);
 

@@ -19,6 +19,7 @@ import java.nio.charset.StandardCharsets;
 import org.junit.jupiter.api.Test;
 import io.ikanos.engine.util.FileSignatures.Verdict;
 
+import io.ikanos.validation.FileInputs;
 class FileSignaturesTest {
 
     private static byte[] ascii(String text) {

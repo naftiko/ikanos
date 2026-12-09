@@ -29,7 +29,7 @@ import org.restlet.representation.ByteArrayRepresentation;
 import org.restlet.representation.StringRepresentation;
 
 import io.ikanos.engine.consumes.ConsumedOperationView;
-import io.ikanos.engine.util.BinarySize;
+import io.ikanos.validation.BinarySize;
 import io.ikanos.engine.util.OperationStepExecutor.BinarySizeExceededException;
 import io.ikanos.spec.consumes.http.HttpClientOperationSpec;
 

@@ -42,7 +42,7 @@ import io.ikanos.engine.exposes.mcp.ResourceHandler;
 import io.ikanos.engine.exposes.mcp.files.OriginAllowlist;
 import io.ikanos.engine.observability.OtelRestletBridge;
 import io.ikanos.engine.observability.TelemetryBootstrap;
-import io.ikanos.engine.util.CallerClaimMissingException;
+import io.ikanos.validation.CallerClaimMissingException;
 import io.ikanos.engine.util.OperationStepExecutor;
 import io.ikanos.engine.util.MappedOutputSize;
 import io.ikanos.engine.util.OutputSelection;

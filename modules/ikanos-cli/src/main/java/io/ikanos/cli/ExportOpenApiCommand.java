@@ -20,7 +20,7 @@ import java.nio.file.Paths;
 import java.util.concurrent.Callable;
 import tools.jackson.databind.ObjectMapper;
 import io.swagger.v3.oas.models.SpecVersion;
-import io.ikanos.engine.definitions.DefinitionsExpander;
+import io.ikanos.validation.DefinitionsExpander;
 import io.ikanos.spec.IkanosSpec;
 import io.ikanos.spec.openapi.OasExportBuilder;
 import io.ikanos.spec.openapi.OasExportResult;

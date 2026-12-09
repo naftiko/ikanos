@@ -21,7 +21,6 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.TreeMap;
-import java.util.TreeSet;
 import java.util.function.BiConsumer;
 import java.util.function.Consumer;
 import java.util.function.Function;
@@ -44,6 +43,8 @@ import org.restlet.engine.header.RecipientInfoReader;
 import org.restlet.engine.header.StringReader;
 import org.restlet.engine.header.TagReader;
 import org.restlet.engine.header.WarningReader;
+import io.ikanos.validation.RequestHeaders;
+import io.ikanos.validation.RequestHeaders.Syntax;
 
 /**
  * Sets a header on an outgoing request, including a standard HTTP header (#1001).
@@ -109,45 +110,9 @@ public final class StandardRequestHeaders {
     private static final java.util.regex.Pattern MEDIA_TYPE = java.util.regex.Pattern
             .compile("[!#$%&'*+.^_`|~0-9A-Za-z-]+/[!#$%&'*+.^_`|~0-9A-Za-z-]+\\s*(;.*)?");
 
-    /** How the elements of a list-valued header are separated, for {@link #elements}. */
-    enum Syntax {
-        /** Comma-separated, with quoted strings. */
-        LIST(','),
-        /** Comma-separated, with quoted strings and {@code (…)} comments ({@code Via}). */
-        VIA(','),
-        /** Semicolon-separated, where {@code $}-prefixed attributes are not cookies. */
-        COOKIE(';');
-
-        final char separator;
-
-        Syntax(char separator) {
-            this.separator = separator;
-        }
-    }
-
     /** Standard request headers, by name, and how each one is set on the outgoing request. */
     private static final Map<String, BiConsumer<Request, String>> SETTERS =
             new TreeMap<>(String.CASE_INSENSITIVE_ORDER);
-
-    /** Standard headers whose value is a list, so that repeated lines can be joined. */
-    private static final Set<String> LIST_HEADERS = new TreeSet<>(String.CASE_INSENSITIVE_ORDER);
-
-    /**
-     * Standard headers that are never sent from a request property, with the reason. Restlet drops
-     * them when added as raw headers, so they cannot be forwarded either.
-     */
-    private static final Map<String, String> NOT_SENDABLE =
-            new TreeMap<>(String.CASE_INSENSITIVE_ORDER);
-
-    /**
-     * Standard headers that describe the request body. In forward mode the body is forwarded with
-     * them, so listing one in {@code trustedHeaders} is harmless and needs no copy.
-     */
-    private static final Set<String> ENTITY_HEADERS = new TreeSet<>(String.CASE_INSENSITIVE_ORDER);
-
-    /** Preconditions that guard a write: dropping one would turn it into an unconditional one. */
-    private static final Set<String> CONDITIONAL_HEADERS =
-            new TreeSet<>(String.CASE_INSENSITIVE_ORDER);
 
     static {
         SETTERS.put("Accept", (request, value) -> preferences(request, value,
@@ -190,48 +155,6 @@ public final class StandardRequestHeaders {
                 parse(value, Syntax.VIA, list -> new RecipientInfoReader(value).addValues(list))));
         SETTERS.put("Warning", (request, value) -> replace(request.getWarnings(),
                 parse(value, Syntax.LIST, list -> new WarningReader(value).addValues(list))));
-
-        LIST_HEADERS.addAll(Set.of("Accept", "Accept-Charset", "Accept-Language",
-                "Access-Control-Request-Headers", "Cache-Control", "Cookie", "If-Match",
-                "If-None-Match", "Via", "Warning"));
-
-        String connector = "is set by the HTTP connector";
-        for (String name : new String[] {"Content-Length", "Host"}) {
-            NOT_SENDABLE.put(name, connector);
-        }
-        String restlet = "is set by Restlet itself";
-        for (String name : new String[] {"Date", "Expect"}) {
-            NOT_SENDABLE.put(name, restlet);
-        }
-        String hopByHop = "is a hop-by-hop header (RFC 9110 §7.6.1), which applies to a "
-                + "single connection";
-        for (String name : new String[] {"Connection", "Keep-Alive", "Proxy-Connection", "TE",
-                "Trailer", "Transfer-Encoding", "Upgrade"}) {
-            NOT_SENDABLE.put(name, hopByHop);
-        }
-        // The HTTP client advertises gzip itself and decodes the response before the engine
-        // sees it, so a copied value would be sent twice and never reach the caller as asked
-        NOT_SENDABLE.put("Accept-Encoding",
-                "is set by the HTTP connector, which decodes compressed responses itself");
-        NOT_SENDABLE.put("Proxy-Authorization",
-                "is meant for the proxy that receives it, not for the upstream");
-        String response = "is a response header";
-        for (String name : new String[] {"Accept-Patch", "Accept-Ranges",
-                "Access-Control-Allow-Credentials", "Access-Control-Allow-Headers",
-                "Access-Control-Allow-Methods", "Access-Control-Allow-Origin",
-                "Access-Control-Expose-Headers", "Access-Control-Max-Age", "Age", "Allow",
-                "Authentication-Info", "ETag", "Expires", "Last-Modified", "Location",
-                "Proxy-Authenticate", "Retry-After", "Server", "Set-Cookie", "Vary",
-                "WWW-Authenticate"}) {
-            NOT_SENDABLE.put(name, response);
-        }
-
-        ENTITY_HEADERS.addAll(Set.of("Content-Disposition", "Content-Encoding",
-                "Content-Language", "Content-Location", "Content-MD5", "Content-Range",
-                "Content-Type"));
-
-        CONDITIONAL_HEADERS.addAll(
-                Set.of("If-Match", "If-None-Match", "If-Unmodified-Since", "If-Range"));
     }
 
     private StandardRequestHeaders() {
@@ -303,7 +226,7 @@ public final class StandardRequestHeaders {
      *         several lines of it can be joined into one value
      */
     public static boolean isListValued(String name) {
-        return LIST_HEADERS.contains(name);
+        return RequestHeaders.isListValued(name);
     }
 
     /**
@@ -311,7 +234,7 @@ public final class StandardRequestHeaders {
      *         …), which forward mode sends with the body itself
      */
     public static boolean isEntityHeader(String name) {
-        return ENTITY_HEADERS.contains(name);
+        return RequestHeaders.isEntityHeader(name);
     }
 
     /**
@@ -320,7 +243,7 @@ public final class StandardRequestHeaders {
      *         {@code If-Range})
      */
     public static boolean isConditional(String name) {
-        return CONDITIONAL_HEADERS.contains(name);
+        return RequestHeaders.isConditional(name);
     }
 
     /**
@@ -346,7 +269,7 @@ public final class StandardRequestHeaders {
      * @return why the header {@code name} can never be sent upstream, or {@code null} when it can
      */
     public static String notSendableReason(String name) {
-        return name == null ? null : NOT_SENDABLE.get(name);
+        return RequestHeaders.notSendableReason(name);
     }
 
     /**
@@ -486,43 +409,9 @@ public final class StandardRequestHeaders {
         target.addAll(parsed);
     }
 
-    /**
-     * @return the number of non-empty elements of {@code value}, split on the separator of
-     *         {@code syntax} outside quoted strings (with {@code \} escapes) and, for
-     *         {@link Syntax#VIA}, outside {@code (…)} comments. RFC 9110 §5.6.1 allows empty
-     *         elements. For {@link Syntax#COOKIE}, a {@code $}-prefixed attribute is not counted
-     */
+    /** @see RequestHeaders#elements */
     static int elements(String value, Syntax syntax) {
-        int count = 0;
-        StringBuilder current = new StringBuilder();
-        boolean quoted = false;
-        int comment = 0;
-        for (int i = 0; i < value.length(); i++) {
-            char c = value.charAt(i);
-            if ((quoted || comment > 0) && c == '\\' && i + 1 < value.length()) {
-                current.append(c).append(value.charAt(++i));
-                continue;
-            }
-            if (c == '"' && comment == 0) {
-                quoted = !quoted;
-            } else if (!quoted && syntax == Syntax.VIA && c == '(') {
-                comment++;
-            } else if (!quoted && comment > 0 && c == ')') {
-                comment--;
-            }
-            if (c == syntax.separator && !quoted && comment == 0) {
-                count += counts(current, syntax) ? 1 : 0;
-                current.setLength(0);
-            } else {
-                current.append(c);
-            }
-        }
-        return count + (counts(current, syntax) ? 1 : 0);
-    }
-
-    private static boolean counts(StringBuilder element, Syntax syntax) {
-        String trimmed = element.toString().trim();
-        return !trimmed.isEmpty() && !(syntax == Syntax.COOKIE && trimmed.startsWith("$"));
+        return RequestHeaders.elements(value, syntax);
     }
 
     private static Date date(String value) {

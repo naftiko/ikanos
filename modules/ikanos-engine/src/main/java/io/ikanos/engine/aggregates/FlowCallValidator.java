@@ -20,7 +20,7 @@ import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
-import io.ikanos.engine.util.QualifiedName;
+import io.ikanos.validation.QualifiedName;
 import io.ikanos.spec.CapabilitySpec;
 import io.ikanos.spec.IkanosSpec;
 import io.ikanos.spec.aggregates.AggregateFlowSpec;

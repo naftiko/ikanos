@@ -30,6 +30,7 @@ import io.ikanos.spec.util.IkanosMappers;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
 
+import io.ikanos.validation.CallerClaimMissingException;
 /**
  * Unit tests for {@code select} and input placeholders in output mappings (#1104), evaluated
  * against a response.

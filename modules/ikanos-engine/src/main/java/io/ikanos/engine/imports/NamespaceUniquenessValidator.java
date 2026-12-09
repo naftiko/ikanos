@@ -23,6 +23,7 @@ import io.ikanos.spec.consumes.ClientSpec;
 import io.ikanos.spec.exposes.ServerSpec;
 import io.ikanos.spec.util.BindingSpec;
 
+import io.ikanos.validation.RootSectionsValidator;
 /**
  * Checks that every namespace is declared once across the whole capability, not only within one
  * section.

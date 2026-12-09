@@ -34,8 +34,8 @@ import io.ikanos.engine.aggregates.AggregateRefResolver;
 import io.ikanos.engine.aggregates.FlowCallValidator;
 import io.ikanos.engine.execution.McpOnlyStepValidator;
 import io.ikanos.engine.execution.RequestKeyValidator;
-import io.ikanos.engine.util.OutputMappingValidator;
-import io.ikanos.engine.definitions.DefinitionsExpander;
+import io.ikanos.validation.OutputMappingValidator;
+import io.ikanos.validation.DefinitionsExpander;
 import io.ikanos.engine.step.StepHandler;
 import io.ikanos.engine.step.StepHandlerRegistry;
 import io.ikanos.engine.util.OperationStepExecutor;
@@ -48,18 +48,18 @@ import io.ikanos.engine.imports.ConsumesImportStrategy;
 import io.ikanos.engine.imports.ExposesImportStrategy;
 import io.ikanos.engine.imports.ImportResolver;
 import io.ikanos.engine.imports.NamespaceUniquenessValidator;
-import io.ikanos.engine.execution.StepGuardValidator;
-import io.ikanos.engine.imports.RootSectionsValidator;
+import io.ikanos.validation.StepGuardValidator;
+import io.ikanos.validation.RootSectionsValidator;
 import io.ikanos.engine.imports.SourceFileLoader;
-import io.ikanos.engine.consumes.BodyConditionValidator;
+import io.ikanos.validation.BodyConditionValidator;
 import io.ikanos.engine.consumes.ClientAdapterRegistry;
 import io.ikanos.engine.consumes.ConsumedReferenceValidator;
 import io.ikanos.engine.consumes.ConsumedWriteExposure;
-import io.ikanos.engine.consumes.ConsumedQueryParameterValidator;
-import io.ikanos.engine.consumes.ConsumedTemplateValidator;
+import io.ikanos.validation.ConsumedQueryParameterValidator;
+import io.ikanos.validation.ConsumedTemplateValidator;
 import io.ikanos.engine.consumes.http.ConsumedAuthentication;
 import io.ikanos.engine.consumes.http.ConsumedOAuth2Checks;
-import io.ikanos.engine.consumes.http.ConsumedHeaderValidator;
+import io.ikanos.validation.ConsumedHeaderValidator;
 import io.ikanos.engine.consumes.tunnel.Tunnel;
 import io.ikanos.engine.consumes.tunnel.TunnelBootstrap;
 import io.ikanos.engine.exposes.ExposeAddressOverride;
@@ -67,14 +67,14 @@ import io.ikanos.engine.scripting.ScriptRuntimes;
 import io.ikanos.engine.exposes.ServerAdapter;
 import io.ikanos.engine.exposes.ServerHost;
 import io.ikanos.engine.exposes.control.ControlServerAdapter;
-import io.ikanos.engine.exposes.mcp.InferredToolCallResolver;
+import io.ikanos.validation.InferredToolCallResolver;
 import io.ikanos.engine.exposes.mcp.McpServerAdapter;
-import io.ikanos.engine.exposes.rest.ForwardTrustedHeadersValidator;
+import io.ikanos.validation.ForwardTrustedHeadersValidator;
 import io.ikanos.engine.exposes.rest.RestServerAdapter;
 import io.ikanos.engine.observability.TelemetryBootstrap;
 import io.ikanos.engine.util.BindingResolver;
-import io.ikanos.engine.util.InputDefaults;
-import io.ikanos.engine.util.QualifiedName;
+import io.ikanos.validation.InputDefaults;
+import io.ikanos.validation.QualifiedName;
 import io.ikanos.spec.IkanosSpec;
 import io.ikanos.spec.consumes.ClientSpec;
 import io.ikanos.spec.exposes.control.ControlServerSpec;
@@ -208,7 +208,8 @@ public class Capability {
         // tools, resources, operations and flows (#910, #1000): after imports, which carry the
         // definitions with their adapter or aggregate, and before ref resolution, so a ref tool
         // or operation sees the inputs its sets give it.
-        DefinitionsExpander.expand(spec);
+        DefinitionsExpander.expand(spec,
+                warning -> Context.getCurrentLogger().log(Level.WARNING, warning));
 
         // An MCP tool without call, steps, ref or mock outputs calls the consumed operation named
         // like the tool (#988). Set that call now, so every later check sees an explicit `call:`.
