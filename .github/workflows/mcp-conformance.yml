@@ -110,7 +110,7 @@ jobs:
       if: always() && steps.server.outcome == 'success'
       env:
         GITHUB_TOKEN: ${{ github.token }}
-        # The commit whose policy files (SECURITY.md, VERSIONING.md...) the Policy Signals row
+        # The commit whose policy files (SECURITY.md...) the Policy Signals row
         # reads. Without it, tier-check reads the default branch, so a pull request that adds one
         # would not show it. A SHA, not a branch name: a fork's branch is not in this repository.
         POLICY_REF: ${{ github.event.pull_request.head.sha || github.sha }}
