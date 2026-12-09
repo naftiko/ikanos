@@ -1,0 +1,89 @@
+ikanos: "1.0.0-beta11"
+
+# Script steps in the scripting image (#748): one MCP tool per script language,
+# each computing its answer from its inputs, so a tool that answers proves the
+# language runs in the image (the Python one on GraalPy, on the Alpine base, with
+# native access denied). The scripts are mounted in /app/scripts. The default
+# image, without the ikanos-script-* modules, refuses this capability at load,
+# on the first tool: keep the Python one first.
+capability:
+  exposes:
+  - type: mcp
+    address: "0.0.0.0"
+    port: 3001
+    namespace: scripting-tools
+    description: "Tools whose single step is a script"
+    tools:
+      python-hypotenuse:
+        description: "Hypotenuse and squares of two sides, computed in Python"
+        inputParameters:
+          a:
+            type: number
+            description: "First side"
+            required: true
+          b:
+            type: number
+            description: "Second side"
+            required: true
+        steps:
+        - name: compute
+          type: script
+          language: python
+          location: "file:///app/scripts"
+          file: "hypotenuse.py"
+        outputParameters:
+          hypotenuse:
+            type: number
+          squares:
+            type: number
+        mappings:
+        - target: hypotenuse
+          value: $.compute.hypotenuse
+        - target: squares
+          value: $.compute.squares
+      javascript-hours:
+        description: "Hours needed to sail a distance at a speed, computed in JavaScript"
+        inputParameters:
+          distance:
+            type: number
+            description: "Distance in nautical miles"
+            required: true
+          speed:
+            type: number
+            description: "Speed in knots"
+            required: true
+        steps:
+        - name: compute
+          type: script
+          language: javascript
+          location: "file:///app/scripts"
+          file: "hours.js"
+        outputParameters:
+          hours:
+            type: number
+        mappings:
+        - target: hours
+          value: $.compute.hours
+      groovy-total:
+        description: "Total price of an order line, computed in Groovy"
+        inputParameters:
+          quantity:
+            type: number
+            description: "Number of units"
+            required: true
+          price:
+            type: number
+            description: "Price of one unit"
+            required: true
+        steps:
+        - name: compute
+          type: script
+          language: groovy
+          location: "file:///app/scripts"
+          file: "total.groovy"
+        outputParameters:
+          total:
+            type: number
+        mappings:
+        - target: total
+          value: $.compute.total

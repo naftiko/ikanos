@@ -1,0 +1,101 @@
+name: Scripting Image
+
+# ── Trigger decision ──────────────────────────────────────────────────────────
+# Builds the `scripting` target of deployment/Dockerfile and runs a capability
+# with one script step per language in it (#748): GraalPy and GraalJS on the
+# Alpine (musl) base image, with native access denied, are only proven there.
+# Unit tests run the script runtimes on the runner's JDK, never in the image.
+#
+# Two image builds take several minutes, so this runs only when what goes into
+# that image changes: the Dockerfile, the ikanos-script-* modules, the engine
+# code that runs script steps, the root pom (which pins the GraalVM and Groovy
+# versions), this check's own files, or the e2e helpers it uses.
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'deployment/Dockerfile'
+      - 'pom.xml'
+      - 'modules/ikanos-script-*/**'
+      - 'modules/ikanos-engine/src/main/java/io/ikanos/engine/scripting/**'
+      - '.github/e2e/resources/scripting/**'
+      - '.github/e2e/resources/features/_lib/helpers.sh'
+      - '.github/workflows/scripting-image.yml'
+  pull_request:
+    paths:
+      - 'deployment/Dockerfile'
+      - 'pom.xml'
+      - 'modules/ikanos-script-*/**'
+      - 'modules/ikanos-engine/src/main/java/io/ikanos/engine/scripting/**'
+      - '.github/e2e/resources/scripting/**'
+      - '.github/e2e/resources/features/_lib/helpers.sh'
+      - '.github/workflows/scripting-image.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  script-steps:
+    name: Script steps in the scripting image
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    env:
+      SCRIPTING_IMAGE: ikanos-scripting:${{ github.sha }}
+      DEFAULT_IMAGE: ikanos-default:${{ github.sha }}
+      IKANOS_CONTAINER: ikanos-scripting-run
+      FIXTURE_DIR: ${{ github.workspace }}/.github/e2e/resources/scripting
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+
+      # The default image is built second: it reuses the build stage of the first build
+      - name: Build the scripting image
+        run: docker build --target scripting -f deployment/Dockerfile -t "$SCRIPTING_IMAGE" .
+
+      - name: Build the default image
+        run: docker build -f deployment/Dockerfile -t "$DEFAULT_IMAGE" .
+
+      # Each tool answers with a value its script computed from the tool's inputs:
+      # a right answer proves the language runs in the image
+      - name: Run Python, JavaScript and Groovy script steps in the scripting image
+        run: |
+          docker run -d \
+            --name "$IKANOS_CONTAINER" \
+            --network host \
+            -v "${FIXTURE_DIR}/capability.yml:/app/test.capability.yaml:ro" \
+            -v "${FIXTURE_DIR}/scripts:/app/scripts:ro" \
+            "$SCRIPTING_IMAGE" \
+            serve /app/test.capability.yaml
+          STATUS=0
+          bash "${FIXTURE_DIR}/run.sh" || STATUS=1
+          if [ "$STATUS" -ne 0 ]; then
+            echo "Container logs:"
+            docker logs "$IKANOS_CONTAINER" 2>&1 | tail -n 200
+          fi
+          docker rm -f "$IKANOS_CONTAINER" > /dev/null
+          exit "$STATUS"
+
+      # Without the ikanos-script-* modules, the engine refuses the capability when it
+      # loads it, naming the modules its first script step needs
+      - name: Check that the default image refuses the capability at load
+        run: |
+          # shellcheck source=.github/e2e/resources/features/_lib/helpers.sh
+          source ".github/e2e/resources/features/_lib/helpers.sh"
+          docker run -d \
+            --name "$IKANOS_CONTAINER" \
+            --network host \
+            -v "${FIXTURE_DIR}/capability.yml:/app/test.capability.yaml:ro" \
+            -v "${FIXTURE_DIR}/scripts:/app/scripts:ro" \
+            "$DEFAULT_IMAGE" \
+            serve /app/test.capability.yaml
+          assert_refused "default-image-refuses-script-steps" \
+            "Script step 'compute' uses language 'python', which needs the ikanos-script-graalvm and ikanos-script-python modules on the class path (in the image, /app/lib)"
+          docker rm -f "$IKANOS_CONTAINER" > /dev/null
+          print_summary
+          [ "$FAILED" -eq 0 ]
+
+      - name: Remove the container
+        if: always()
+        run: docker rm -f "$IKANOS_CONTAINER" 2>/dev/null || true
