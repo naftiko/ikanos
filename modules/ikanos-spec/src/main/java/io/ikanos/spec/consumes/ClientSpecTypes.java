@@ -22,6 +22,7 @@ import io.ikanos.spec.consumes.http.HttpClientSpec;
 import io.ikanos.spec.consumes.mcp.McpClientSpec;
 import io.ikanos.spec.consumes.graphql.GraphqlClientSpec;
 import io.ikanos.spec.consumes.grpc.GrpcClientSpec;
+import io.ikanos.spec.consumes.oas.OasClientSpec;
 import io.ikanos.spec.consumes.smithy.SmithyClientSpec;
 import io.ikanos.spec.consumes.sql.SqlClientSpec;
 
@@ -52,6 +53,12 @@ public final class ClientSpecTypes {
 
     /** The built-in consumed Smithy type; its runtime is the optional ikanos-client-smithy. */
     public static final String SMITHY = SmithyClientSpec.TYPE;
+
+    /**
+     * The built-in consumed OpenAPI type; expanded into a {@code type: http} adapter when the
+     * capability loads, so it has no runtime of its own.
+     */
+    public static final String OAS = OasClientSpec.TYPE;
 
     private static volatile Map<String, Class<? extends ClientSpec>> registry;
 
@@ -101,6 +108,7 @@ public final class ClientSpecTypes {
         map.put(GRPC, GrpcClientSpec.class);
         map.put(GRAPHQL, GraphqlClientSpec.class);
         map.put(SMITHY, SmithyClientSpec.class);
+        map.put(OAS, OasClientSpec.class);
         for (ClientSpecType provider : providers) {
             String type = provider.type();
             if (type == null || type.isBlank()) {

@@ -1857,4 +1857,63 @@ public class ValidateCommandTest {
         return Path.of("..", "ikanos-docs", "tutorial", "step-1-shipyard-mock.yml")
                 .toAbsolutePath().normalize();
     }
+    private static final String OAS_CONTRACT = """
+            openapi: 3.0.3
+            info: { title: Pet store, version: 1.0.0 }
+            servers: [ { url: 'https://api.example.com/v1' } ]
+            paths:
+              /pets/{petId}:
+                get:
+                  operationId: getPetById
+                  parameters:
+                    - { name: petId, in: path, required: true, schema: { type: integer } }
+                  responses: { '200': { description: ok } }
+            """;
+
+    private Path oasCapability(String operation) throws Exception {
+        Files.writeString(tempDir.resolve("petstore.yaml"), OAS_CONTRACT);
+        Path yaml = tempDir.resolve("oas-capability.yaml");
+        Files.writeString(yaml, """
+                ikanos: "%s"
+                info:
+                  title: "Pet store"
+                  description: "Consumed OpenAPI adapter"
+                capability:
+                  consumes:
+                    - type: oas
+                      namespace: petstore
+                      spec: ./petstore.yaml
+                      operations:
+                        %s: {}
+                  exposes:
+                    - type: mcp
+                      namespace: pets
+                      port: 3001
+                      tools:
+                        get-pet:
+                          description: "One pet."
+                          call: petstore.%s
+                """.formatted(IKANOS, operation, operation));
+        return yaml;
+    }
+
+    @Test
+    public void callShouldValidateConsumedOasAdapterAgainstItsContract() throws Exception {
+        Path yaml = oasCapability("getPetById");
+
+        int exitCode = new CommandLine(new ValidateCommand()).execute(yaml.toString());
+
+        assertEquals(0, exitCode, errCapture.toString());
+    }
+
+    @Test
+    public void callShouldFailWhenConsumedOasOperationIdIsNotInContract() throws Exception {
+        Path yaml = oasCapability("getPet");
+
+        int exitCode = new CommandLine(new ValidateCommand()).execute(yaml.toString());
+
+        assertEquals(1, exitCode);
+        assertTrue(errCapture.toString().contains("operationId 'getPet' is not in"),
+                errCapture.toString());
+    }
 }

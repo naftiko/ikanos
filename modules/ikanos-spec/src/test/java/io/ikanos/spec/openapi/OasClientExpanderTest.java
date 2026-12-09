@@ -1,0 +1,691 @@
+/**
+ * Copyright 2025-2026 Naftiko
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License"); you may not use this file except
+ * in compliance with the License. You may obtain a copy of the License at
+ *
+ * http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software distributed under the License
+ * is distributed on an "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express
+ * or implied. See the License for the specific language governing permissions and limitations under
+ * the License.
+ */
+package io.ikanos.spec.openapi;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertInstanceOf;
+import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+import java.io.IOException;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.util.List;
+import java.util.Map;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
+import io.ikanos.spec.IkanosSpec;
+import io.ikanos.spec.InputParameterSpec;
+import io.ikanos.spec.consumes.ClientSpec;
+import io.ikanos.spec.consumes.http.HttpClientOperationSpec;
+import io.ikanos.spec.consumes.http.HttpClientResourceSpec;
+import io.ikanos.spec.consumes.http.HttpClientSpec;
+import io.ikanos.spec.consumes.oas.OasClientSpec;
+import io.ikanos.spec.util.IkanosMappers;
+import io.ikanos.spec.util.VersionHelper;
+
+/** Expansion of {@code consumes: type: oas} into the HTTP adapter its document describes. */
+class OasClientExpanderTest {
+
+    private static final String IKANOS = VersionHelper.getSchemaVersion();
+
+    private static final String PETSTORE = """
+            openapi: 3.0.3
+            info: { title: Pet store, version: 1.0.0 }
+            servers:
+              - url: https://api.example.com/{version}
+                variables:
+                  version: { default: v1 }
+            components:
+              securitySchemes:
+                bearerAuth: { type: http, scheme: bearer }
+                apiKeyAuth: { type: apiKey, in: header, name: X-Api-Key }
+              parameters:
+                ApiVersion:
+                  name: X-Api-Version
+                  in: header
+                  schema: { type: string }
+              schemas:
+                Pet:
+                  type: object
+                  required: [name]
+                  properties:
+                    id: { type: integer, readOnly: true }
+                    name: { type: string, description: Name of the pet. }
+                    status: { type: string }
+                    owner:
+                      type: object
+                      properties:
+                        email: { type: string }
+            security:
+              - bearerAuth: []
+            paths:
+              /pets:
+                parameters:
+                  - $ref: '#/components/parameters/ApiVersion'
+                get:
+                  operationId: listPets
+                  summary: List pets
+                  description: Pets, filtered by status.
+                  parameters:
+                    - { name: status, in: query, schema: { type: string } }
+                    - { name: limit, in: query, description: Most pets., schema: { type: integer } }
+                    - { name: 'tags[]', in: query, schema: { type: array, items: { type: string } } }
+                    - { name: X-Api-Key, in: header, schema: { type: string } }
+                  responses: { '200': { description: ok } }
+                post:
+                  operationId: createPet
+                  requestBody:
+                    required: true
+                    content:
+                      application/json:
+                        schema: { $ref: '#/components/schemas/Pet' }
+                  responses: { '201': { description: created } }
+              /pets/{petId}:
+                get:
+                  operationId: getPetById
+                  parameters:
+                    - { name: petId, in: path, required: true, schema: { type: integer } }
+                  responses: { '200': { description: ok } }
+              /items/{id}:
+                get:
+                  operationId: getItem
+                  parameters:
+                    - { name: id, in: path, required: true, schema: { type: string } }
+                    - { name: id, in: query, schema: { type: string } }
+                  responses: { '200': { description: ok } }
+              /search:
+                get:
+                  operationId: search
+                  parameters:
+                    - name: filter
+                      in: query
+                      style: deepObject
+                      schema: { type: object }
+                  responses: { '200': { description: ok } }
+              /upload:
+                put:
+                  operationId: upload
+                  requestBody:
+                    content:
+                      application/octet-stream:
+                        schema: { type: string, format: binary }
+                  responses: { '200': { description: ok } }
+              /trace:
+                options:
+                  operationId: probe
+                  responses: { '200': { description: ok } }
+            """;
+
+    @TempDir
+    Path dir;
+
+    // -- operations and paths -----------------------------------------------------------------
+
+    @Test
+    void expandShouldTakeMethodPathAndBaseUriFromContract() throws IOException {
+        HttpClientSpec http = expanded("""
+                getPetById:
+                  description: "One pet."
+                """);
+
+        HttpClientOperationSpec op = operation(http, "getPetById");
+        assertEquals("https://api.example.com/v1", http.getBaseUri());
+        assertEquals("GET", op.getMethod());
+        assertEquals("/pets/{{petId}}", resource(http, "getPetById").getPath());
+    }
+
+    @Test
+    void expandShouldKeepDeclaredBaseUri() throws IOException {
+        HttpClientSpec http = expanded("https://staging.example.com/v2/", """
+                getPetById: {}
+                """);
+
+        assertEquals("https://staging.example.com/v2", http.getBaseUri());
+    }
+
+    @Test
+    void expandShouldTypePathParameterAsRequiredInput() throws IOException {
+        InputParameterSpec petId = contractInput(operation(expanded("""
+                getPetById: {}
+                """), "getPetById"), "petId");
+
+        assertEquals("integer", petId.getType());
+        assertTrue(petId.isRequired());
+    }
+
+    @Test
+    void expandShouldFindOperationByExplicitOperationId() throws IOException {
+        HttpClientSpec http = expanded("""
+                list-pets:
+                  operationId: listPets
+                """);
+
+        assertEquals("/pets", resource(http, "list-pets").getPath());
+    }
+
+    @Test
+    void expandShouldRefuseOperationIdAbsentFromContract() throws IOException {
+        assertError("""
+                deletePet: {}
+                """, "operationId 'deletePet' is not in");
+    }
+
+    @Test
+    void expandShouldRefuseMethodTheHttpAdapterCannotSend() throws IOException {
+        assertError("""
+                probe: {}
+                """, "method OPTIONS");
+    }
+
+    // -- parameters -----------------------------------------------------------------------------
+
+    @Test
+    void expandShouldMergePathItemParameters() throws IOException {
+        HttpClientOperationSpec op = operation(expanded("""
+                listPets: {}
+                """), "listPets");
+
+        assertEquals("header", httpInput(op, "X-Api-Version").getIn());
+    }
+
+    @Test
+    void expandShouldLeaveApiKeyOfSecuritySchemesOut() throws IOException {
+        HttpClientOperationSpec op = operation(expanded("""
+                listPets: {}
+                """), "listPets");
+
+        assertNull(httpInput(op, "X-Api-Key"));
+    }
+
+    @Test
+    void expandShouldDeriveKeyForBracketedParameterName() throws IOException {
+        InputParameterSpec tags = httpInput(operation(expanded("""
+                listPets: {}
+                """), "listPets"), "tags");
+
+        assertEquals("tags[]", tags.getWireName());
+    }
+
+    @Test
+    void expandShouldRenameInputByWireName() throws IOException {
+        InputParameterSpec pageSize = httpInput(operation(expanded("""
+                listPets:
+                  inputParameters:
+                    page-size:
+                      wireName: limit
+                """), "listPets"), "page-size");
+
+        assertEquals("limit", pageSize.getWireName());
+    }
+
+    @Test
+    void expandShouldCarryLocalDefaultOnTypedInput() throws IOException {
+        InputParameterSpec pageSize = contractInput(operation(expanded("""
+                listPets:
+                  inputParameters:
+                    page-size:
+                      wireName: limit
+                      default: 50
+                """), "listPets"), "page-size");
+
+        assertEquals(50, pageSize.getDefaultValue().asInt());
+    }
+
+    @Test
+    void expandShouldSendFixedValueWithoutCallerInput() throws IOException {
+        HttpClientOperationSpec op = operation(expanded("""
+                listPets:
+                  inputParameters:
+                    api-version:
+                      wireName: X-Api-Version
+                      value: "2026-01"
+                """), "listPets");
+
+        assertEquals("2026-01", httpInput(op, "api-version").getValue());
+        assertNull(contractInput(op, "api-version"));
+    }
+
+    @Test
+    void expandShouldNarrowNumberToInteger() throws IOException {
+        InputParameterSpec limit = contractInput(operation(expanded("""
+                listPets:
+                  inputParameters:
+                    limit:
+                      type: integer
+                """), "listPets"), "limit");
+
+        assertEquals("integer", limit.getType());
+    }
+
+    @Test
+    void expandShouldRefuseWideningType() throws IOException {
+        assertError("""
+                getPetById:
+                  inputParameters:
+                    petId:
+                      type: string
+                """, "a type can only be narrowed");
+    }
+
+    @Test
+    void expandShouldRefuseWireNameAbsentFromContract() throws IOException {
+        assertError("""
+                listPets:
+                  inputParameters:
+                    page:
+                      wireName: offset
+                """, "which the contract operation does not have");
+    }
+
+    @Test
+    void expandShouldRefuseNameUsedInTwoLocations() throws IOException {
+        assertError("""
+                getItem: {}
+                """, "input 'id' is both the path parameter 'id' and the query parameter 'id'");
+    }
+
+    @Test
+    void expandShouldAcceptNameUsedInTwoLocationsWithDistinctKeys() throws IOException {
+        HttpClientSpec http = expanded("""
+                getItem:
+                  inputParameters:
+                    item-id:
+                      wireName: id
+                      in: path
+                    version-id:
+                      wireName: id
+                      in: query
+                """);
+
+        assertEquals("/items/{{item-id}}", resource(http, "getItem").getPath());
+        assertEquals("id", httpInput(operation(http, "getItem"), "version-id").getWireName());
+    }
+
+    @Test
+    void expandShouldAskForInWhenWireNameIsAmbiguous() throws IOException {
+        assertError("""
+                getItem:
+                  inputParameters:
+                    item-id:
+                      wireName: id
+                """, "add in to choose one");
+    }
+
+    @Test
+    void expandShouldRefuseDeepObjectParameter() throws IOException {
+        assertError("""
+                search: {}
+                """, "style deepObject");
+    }
+
+    // -- request body ---------------------------------------------------------------------------
+
+    @Test
+    void expandShouldSendJsonBodyPropertiesAsInputs() throws IOException {
+        HttpClientOperationSpec op = operation(expanded("""
+                createPet: {}
+                """), "createPet");
+
+        Map<?, ?> body = (Map<?, ?>) op.getBody();
+        assertEquals("json", body.get("type"));
+        assertEquals(Map.of("name", "{{name}}", "status", "{{status}}", "owner", "{{owner}}"),
+                body.get("data"));
+    }
+
+    @Test
+    void expandShouldRequireRequiredBodyProperty() throws IOException {
+        assertTrue(contractInput(operation(expanded("""
+                createPet: {}
+                """), "createPet"), "name").isRequired());
+    }
+
+    @Test
+    void expandShouldWriteDottedWireNameInsideBodyProperty() throws IOException {
+        HttpClientOperationSpec op = operation(expanded("""
+                createPet:
+                  inputParameters:
+                    owner-email:
+                      wireName: owner.email
+                """), "createPet");
+
+        Map<?, ?> data = (Map<?, ?>) ((Map<?, ?>) op.getBody()).get("data");
+        assertEquals(Map.of("email", "{{owner-email}}"), data.get("owner"));
+    }
+
+    @Test
+    void expandShouldRefuseDottedWireNameAbsentFromBodySchema() throws IOException {
+        assertError("""
+                createPet:
+                  inputParameters:
+                    owner-phone:
+                      wireName: owner.phone
+                """, "which the contract operation does not have");
+    }
+
+    @Test
+    void expandShouldSendFixedBodyValueWithContractType() throws IOException {
+        Files.writeString(dir.resolve("api.yaml"), """
+                openapi: 3.0.3
+                info: { title: t, version: '1' }
+                servers: [ { url: 'https://api.example.com' } ]
+                paths:
+                  /orders:
+                    post:
+                      operationId: createOrder
+                      requestBody:
+                        content:
+                          application/json; charset=utf-8:
+                            schema:
+                              type: object
+                              properties:
+                                quantity: { type: integer }
+                                note: { type: string }
+                      responses: { '200': { description: ok } }
+                """);
+        OasClientSpec oas = client("./api.yaml", null, "", """
+                createOrder:
+                  inputParameters:
+                    quantity: { value: "5" }
+                """);
+
+        Map<?, ?> body = (Map<?, ?>) operation(expand(oas), "createOrder").getBody();
+
+        assertEquals("json", body.get("type"));
+        assertEquals(Map.of("quantity", java.math.BigInteger.valueOf(5), "note", "{{note}}"),
+                body.get("data"));
+    }
+
+    @Test
+    void expandShouldSendBinaryBodyFromBase64Input() throws IOException {
+        Map<?, ?> body = (Map<?, ?>) operation(expanded("""
+                upload: {}
+                """), "upload").getBody();
+
+        assertEquals(Map.of("type", "binary", "data", "{{body}}",
+                "contentType", "application/octet-stream"), body);
+    }
+
+    @Test
+    void expandShouldRefuseContentTypeTheContractDoesNotOffer() throws IOException {
+        assertError("""
+                createPet:
+                  contentType: application/xml
+                """, "contentType 'application/xml' is not one of");
+    }
+
+    // -- descriptions ---------------------------------------------------------------------------
+
+    @Test
+    void expandShouldKeepDescriptionsLocalByDefault() throws IOException {
+        assertNull(operation(expanded("""
+                listPets: {}
+                """), "listPets").getDescription());
+    }
+
+    @Test
+    void expandShouldFillDescriptionsFromContractWhenAsked() throws IOException {
+        OasClientSpec oas = client(null, "descriptions: contract\n", """
+                listPets: {}
+                """);
+        HttpClientOperationSpec op = operation(expand(oas), "listPets");
+
+        assertEquals("Pets, filtered by status.", op.getDescription());
+        assertEquals("Most pets.", contractInput(op, "limit").getDescription());
+    }
+
+    // -- authentication -------------------------------------------------------------------------
+
+    @Test
+    void expandShouldWarnWhenContractRequiresAuthenticationNoneDeclared() throws IOException {
+        OasClientExpander.Result result = expandAll(client(null, "", """
+                listPets: {}
+                """));
+
+        assertTrue(result.warnings().get(0).contains("declares no authentication"),
+                result.warnings().toString());
+    }
+
+    @Test
+    void expandShouldNotWarnWhenAuthenticationMatchesScheme() throws IOException {
+        OasClientExpander.Result result = expandAll(client(null,
+                "authentication: { type: bearer, token: \"{{TOKEN}}\" }\n", """
+                        listPets: {}
+                        """));
+
+        assertEquals(List.of(), result.warnings());
+    }
+
+    @Test
+    void expandShouldWarnWhenAuthenticationMatchesNoScheme() throws IOException {
+        OasClientExpander.Result result = expandAll(client(null,
+                "authentication: { type: basic, username: u, password: p }\n", """
+                        listPets: {}
+                        """));
+
+        assertTrue(result.warnings().get(0).contains("matches none of the securitySchemes"),
+                result.warnings().toString());
+    }
+
+    // -- contract file --------------------------------------------------------------------------
+
+    @Test
+    void expandShouldRefuseSpecOutsideCapabilityDirectory() throws IOException {
+        Path capabilityDir = Files.createDirectory(dir.resolve("capability"));
+        OasClientSpec oas = client("../petstore.yaml", null, "", "getPetById: {}\n");
+
+        OasClientExpander.Result result = OasClientExpander.expandAll(spec(oas), capabilityDir);
+
+        assertTrue(result.errors().get(0).contains("inside the capability's directory"),
+                result.errors().toString());
+    }
+
+    @Test
+    void expandShouldRefuseRemoteSpec() throws IOException {
+        OasClientSpec oas = client("https://example.com/petstore.yaml", null, "",
+                "getPetById: {}\n");
+
+        assertTrue(expandAll(oas).errors().get(0).contains("contracts are never fetched"));
+    }
+
+    @Test
+    void expandShouldRefuseExternalReferenceOutsideDirectory() throws IOException {
+        Path capabilityDir = Files.createDirectory(dir.resolve("capability"));
+        Files.writeString(dir.resolve("pet.yaml"), "type: object\n");
+        Files.writeString(capabilityDir.resolve("api.yaml"), """
+                openapi: 3.0.3
+                info: { title: t, version: '1' }
+                servers: [ { url: 'https://api.example.com' } ]
+                paths:
+                  /pets:
+                    post:
+                      operationId: createPet
+                      requestBody:
+                        content:
+                          application/json:
+                            schema: { $ref: '../pet.yaml' }
+                      responses: { '200': { description: ok } }
+                """);
+        OasClientSpec oas = client("./api.yaml", null, "", "createPet: {}\n");
+
+        OasClientExpander.Result result = OasClientExpander.expandAll(spec(oas), capabilityDir);
+
+        assertTrue(result.errors().get(0).contains("$ref '../pet.yaml'"),
+                result.errors().toString());
+    }
+
+    @Test
+    void expandShouldFollowExternalReferenceInsideDirectory() throws IOException {
+        Files.createDirectory(dir.resolve("schemas"));
+        Files.writeString(dir.resolve("schemas/pet.yaml"), """
+                type: object
+                properties:
+                  name: { type: string }
+                """);
+        Files.writeString(dir.resolve("api.yaml"), """
+                openapi: 3.0.3
+                info: { title: t, version: '1' }
+                servers: [ { url: 'https://api.example.com' } ]
+                paths:
+                  /pets:
+                    post:
+                      operationId: createPet
+                      requestBody:
+                        content:
+                          application/json:
+                            schema: { $ref: './schemas/pet.yaml' }
+                      responses: { '200': { description: ok } }
+                """);
+        OasClientSpec oas = client("./api.yaml", null, "", "createPet: {}\n");
+
+        HttpClientSpec http = expand(oas);
+
+        assertEquals(Map.of("name", "{{name}}"),
+                ((Map<?, ?>) operation(http, "createPet").getBody()).get("data"));
+    }
+
+    @Test
+    void expandShouldRequireBaseUriWhenServerIsRelative() throws IOException {
+        Files.writeString(dir.resolve("api.json"), """
+                {"openapi": "3.0.3", "info": {"title": "t", "version": "1"},
+                 "servers": [{"url": "/v1"}],
+                 "paths": {"/pets": {"get": {"operationId": "listPets",
+                   "responses": {"200": {"description": "ok"}}}}}}
+                """);
+        OasClientSpec oas = client("./api.json", null, "", "listPets: {}\n");
+
+        assertTrue(expandAll(oas).errors().get(0).contains("declare baseUri"));
+    }
+
+    @Test
+    void expandShouldReadSwagger2Document() throws IOException {
+        Files.writeString(dir.resolve("swagger.yaml"), """
+                swagger: '2.0'
+                info: { title: t, version: '1' }
+                host: api.example.com
+                basePath: /v2
+                schemes: [https]
+                paths:
+                  /pets/{petId}:
+                    get:
+                      operationId: getPetById
+                      parameters:
+                        - { name: petId, in: path, required: true, type: integer }
+                      responses: { '200': { description: ok } }
+                """);
+        OasClientSpec oas = client("./swagger.yaml", null, "", "getPetById: {}\n");
+
+        HttpClientSpec http = expand(oas);
+
+        assertEquals("https://api.example.com/v2", http.getBaseUri());
+        assertEquals("/pets/{{petId}}", resource(http, "getPetById").getPath());
+    }
+
+    @Test
+    void expandAllShouldReplaceOasEntryWithHttpAdapter() throws IOException {
+        IkanosSpec spec = spec(client(null, "", "getPetById: {}\n"));
+
+        OasClientExpander.expandAll(spec, dir);
+
+        ClientSpec consumed = spec.getCapability().getConsumes().get(0);
+        assertInstanceOf(HttpClientSpec.class, consumed);
+        assertEquals("petstore", consumed.getNamespace());
+    }
+
+    @Test
+    void expandAllShouldLeaveEntryInErrorUnchanged() throws IOException {
+        IkanosSpec spec = spec(client(null, "", "deletePet: {}\n"));
+
+        OasClientExpander.Result result = OasClientExpander.expandAll(spec, dir);
+
+        assertFalse(result.errors().isEmpty());
+        assertInstanceOf(OasClientSpec.class, spec.getCapability().getConsumes().get(0));
+    }
+
+    // -- helpers --------------------------------------------------------------------------------
+
+    private HttpClientSpec expanded(String operations) throws IOException {
+        return expanded(null, operations);
+    }
+
+    private HttpClientSpec expanded(String baseUri, String operations) throws IOException {
+        return expand(client(baseUri, "", operations));
+    }
+
+    private HttpClientSpec expand(OasClientSpec oas) {
+        IkanosSpec spec = spec(oas);
+        OasClientExpander.Result result = OasClientExpander.expandAll(spec, dir);
+        assertEquals(List.of(), result.errors());
+        return (HttpClientSpec) spec.getCapability().getConsumes().get(0);
+    }
+
+    private OasClientExpander.Result expandAll(OasClientSpec oas) {
+        return OasClientExpander.expandAll(spec(oas), dir);
+    }
+
+    private void assertError(String operations, String expected) throws IOException {
+        OasClientExpander.Result result = expandAll(client(null, "", operations));
+        assertTrue(result.errors().stream().anyMatch(error -> error.contains(expected)),
+                "expected an error containing '" + expected + "', got " + result.errors());
+    }
+
+    private OasClientSpec client(String baseUri, String extra, String operations)
+            throws IOException {
+        Files.writeString(dir.resolve("petstore.yaml"), PETSTORE);
+        return client("./petstore.yaml", baseUri, extra, operations);
+    }
+
+    private OasClientSpec client(String specPath, String baseUri, String extra,
+            String operations) throws IOException {
+        StringBuilder yaml = new StringBuilder()
+                .append("type: oas\nnamespace: petstore\nspec: \"").append(specPath)
+                .append("\"\n");
+        if (baseUri != null) {
+            yaml.append("baseUri: \"").append(baseUri).append("\"\n");
+        }
+        yaml.append(extra).append("operations:\n");
+        operations.lines().forEach(line -> yaml.append("  ").append(line).append('\n'));
+        return (OasClientSpec) IkanosMappers.lenientYaml().readValue(yaml.toString(),
+                ClientSpec.class);
+    }
+
+    private static IkanosSpec spec(OasClientSpec oas) {
+        IkanosSpec spec = IkanosMappers.lenientYaml().readValue("""
+                ikanos: "%s"
+                capability:
+                  consumes: []
+                  exposes: []
+                """.formatted(IKANOS), IkanosSpec.class);
+        spec.getCapability().getConsumes().add(oas);
+        return spec;
+    }
+
+    private static HttpClientResourceSpec resource(HttpClientSpec http, String name) {
+        return http.getResources().get(name);
+    }
+
+    private static HttpClientOperationSpec operation(HttpClientSpec http, String name) {
+        return resource(http, name).getOperations().get(name);
+    }
+
+    private static InputParameterSpec httpInput(HttpClientOperationSpec op, String name) {
+        return op.getInputParameters().stream().filter(p -> name.equals(p.getName()))
+                .findFirst().orElse(null);
+    }
+
+    private static InputParameterSpec contractInput(HttpClientOperationSpec op, String name) {
+        return op.getContractInputs().stream().filter(p -> name.equals(p.getName()))
+                .findFirst().orElse(null);
+    }
+}
