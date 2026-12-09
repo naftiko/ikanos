@@ -45,6 +45,21 @@ public class PromptHandlerTest {
     }
 
     @Test
+    public void embeddedUrisShouldFillDeclaredArgumentsAndLeaveOutStepValues() {
+        McpServerPromptSpec spec = new McpServerPromptSpec();
+        spec.setName("embedding");
+        spec.getArguments().put("doc", new io.ikanos.spec.exposes.mcp.McpPromptArgumentSpec());
+        spec.getTemplate().addAll(java.util.List.of(resource("docs://literal"),
+                resource("docs://{{doc}}"), resource("{{undeclared}}"),
+                resource("docs://{{step.id}}")));
+        PromptHandler handler = new PromptHandler(Map.of(spec.getName(), spec));
+
+        assertEquals(java.util.List.of("docs://literal", "docs://admin"), handler.embeddedUris(
+                "embedding", Map.of("doc", "admin", "undeclared", "docs://other")));
+        assertTrue(handler.embeddedUris("unknown", Map.of()).isEmpty());
+    }
+
+    @Test
     public void renderShouldThrowWhenPromptUnknown() {
         McpServerPromptSpec spec = new McpServerPromptSpec();
         spec.setName("known-prompt");
