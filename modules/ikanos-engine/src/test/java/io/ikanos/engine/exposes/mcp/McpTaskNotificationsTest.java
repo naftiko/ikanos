@@ -249,6 +249,27 @@ class McpTaskNotificationsTest {
     }
 
     @Test
+    void openShouldShareTheLargerLimitAmongGuestsRatherThanHoldEachToTheSmallOne() {
+        String guest = AgentIdentityResolver.guestOwner(NAMESPACE);
+        for (int i = 0; i < McpTaskNotifications.MAX_SUBSCRIPTIONS_PER_OWNER + 1; i++) {
+            opened.add(notifications.open(guest, List.of(), null));
+        }
+
+        // Past the per-caller limit, and still open: guests share the pool of 256, as the
+        // callers a request without a credential cannot tell apart
+        assertEquals(McpTaskNotifications.MAX_SUBSCRIPTIONS_PER_OWNER + 1,
+                notifications.openStreams());
+        for (int i = McpTaskNotifications.MAX_SUBSCRIPTIONS_PER_OWNER + 1;
+                i < McpTaskNotifications.MAX_ANONYMOUS_SUBSCRIPTIONS; i++) {
+            opened.add(notifications.open(guest, List.of(), null));
+        }
+        IllegalStateException refused = assertThrows(IllegalStateException.class,
+                () -> notifications.open(guest, List.of(), null));
+        assertTrue(refused.getMessage().contains("callers it does not identify"),
+                "The message does not blame one caller: " + refused.getMessage());
+    }
+
+    @Test
     void agreedTasksShouldBeWrittenAsTaskIdsWhenAcknowledged() throws Exception {
         Request alice = request("alice", "records.read", null);
         String readTask = task("read-record", ownerOf(alice));
