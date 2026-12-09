@@ -1731,6 +1731,11 @@ class OasClientExpanderTest {
                                   type: object
                                   properties:
                                     id: { type: integer, readOnly: true }
+                                    meta:
+                                      type: object
+                                      readOnly: true
+                                      properties:
+                                        y: { type: string }
                       responses: { '200': { description: ok } }
                 """);
         for (String entry : List.of("{ wireName: owner.id }",
@@ -1741,6 +1746,11 @@ class OasClientExpanderTest {
                         oid: %s
                     """.formatted(entry))), "'owner.id', which the contract marks readOnly");
         }
+        assertErrors(expandAll(client("./api.yaml", null, "", """
+                createPet:
+                  inputParameters:
+                    mx: { wireName: owner.meta.x }
+                """)), "'owner.meta', which the contract marks readOnly");
     }
 
     @Test
