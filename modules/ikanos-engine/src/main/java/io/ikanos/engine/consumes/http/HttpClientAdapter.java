@@ -299,16 +299,17 @@ public class HttpClientAdapter extends ClientAdapter {
             parameters = new HashMap<>();
         }
 
-        // An operation expanded from a consumed OpenAPI adapter (#1417) has typed inputs: their
-        // defaults apply, and a required one without a value fails the call before it is sent
-        parameters = applyContractInputs(clientOp, parameters, operationName);
-
         // The operator's environment values replace any caller value of the same name before the
         // URI is resolved, not after (GHSA-23xc-9c84-r6qv)
         Resolver.applyEnvironmentParameters(getHttpClientSpec().getInputParameters(), parameters);
         Resolver.applyEnvironmentParameters(clientOp.getParentResource().getInputParameters(),
                 parameters);
         Resolver.applyEnvironmentParameters(clientOp.getInputParameters(), parameters);
+
+        // An operation expanded from a consumed OpenAPI adapter (#1417) has typed inputs: their
+        // defaults apply, and a required one without a value fails the call before it is sent.
+        // After the environment values, which can fill one
+        parameters = applyContractInputs(clientOp, parameters, operationName);
 
         List<InputParameterSpec> declared = declaredInputParameters(
                 getHttpClientSpec().getInputParameters(),

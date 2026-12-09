@@ -225,6 +225,32 @@ class OasClientExpanderTest {
     }
 
     @Test
+    void expandShouldResolveInternalParameterReferenceOfOpenApi31() throws IOException {
+        Files.writeString(dir.resolve("api.yaml"), """
+                openapi: 3.1.0
+                info: { title: t, version: '1' }
+                servers: [ { url: 'https://api.example.com' } ]
+                components:
+                  parameters:
+                    page:
+                      name: page
+                      in: query
+                      schema: { type: integer }
+                paths:
+                  /pets:
+                    get:
+                      operationId: listPets
+                      parameters:
+                        - $ref: '#/components/parameters/page'
+                      responses: { '200': { description: ok } }
+                """);
+        HttpClientOperationSpec op = operation(expand(client("./api.yaml", null, "",
+                "listPets: {}\n")), "listPets");
+
+        assertEquals("integer", contractInput(op, "page").getType());
+    }
+
+    @Test
     void expandShouldIgnoreAuthorizationAcceptAndContentTypeHeaders() throws IOException {
         Files.writeString(dir.resolve("api.yaml"), """
                 openapi: 3.0.3
@@ -291,6 +317,7 @@ class OasClientExpanderTest {
                 """));
 
         assertEquals("/pets/{{petId}}", resource(http, "getPetById").getPath());
+        assertFalse(contractInput(operation(http, "getPetById"), "petId").isRequired());
     }
 
     @Test
