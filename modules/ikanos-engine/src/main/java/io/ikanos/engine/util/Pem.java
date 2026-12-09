@@ -113,7 +113,7 @@ public final class Pem {
                     .generateCertificates(new ByteArrayInputStream(
                             certificateBlocks(text).getBytes(StandardCharsets.US_ASCII)));
         } catch (CertificateException e) {
-            throw new IllegalArgumentException(what + " is not a valid PEM certificate");
+            throw new IllegalArgumentException(what + " is not a valid PEM certificate", e);
         }
         List<X509Certificate> certificates = new ArrayList<>();
         for (Certificate certificate : read) {

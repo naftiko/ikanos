@@ -20,7 +20,6 @@ import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
-import java.security.GeneralSecurityException;
 import java.security.Key;
 import java.security.cert.CertificateException;
 import java.util.List;
@@ -103,9 +102,9 @@ class ServerTlsTest {
         IllegalArgumentException error = assertThrows(IllegalArgumentException.class,
                 () -> ServerTls.resolve(boundSpec(), bindings, ADAPTER));
 
-        assertTrue(error.getMessage().contains("cannot be read as a RSA key"),
+        assertEquals("The tls.serverPrivateKey of " + ADAPTER
+                + " does not belong to the first certificate of tls.serverCertificate.",
                 error.getMessage());
-        assertInstanceOf(GeneralSecurityException.class, error.getCause());
     }
 
     @Test
@@ -113,10 +112,9 @@ class ServerTlsTest {
         String pkcs1 = "-----BEGIN RSA PRIVATE KEY-----\nAAAA\n-----END RSA PRIVATE KEY-----\n";
 
         IllegalArgumentException error = assertThrows(IllegalArgumentException.class,
-                () -> ServerTls.parsePrivateKey(pkcs1, TlsTestCertificates.rsa().certificate(),
-                        ADAPTER));
+                () -> ServerTls.parsePrivateKey(pkcs1, ADAPTER));
 
-        assertTrue(error.getMessage().contains("RSA PRIVATE KEY"), error.getMessage());
+        assertTrue(error.getMessage().contains("PKCS#1 or SEC1"), error.getMessage());
         assertTrue(error.getMessage().contains("openssl pkcs8 -topk8 -nocrypt"),
                 error.getMessage());
     }
@@ -126,7 +124,7 @@ class ServerTlsTest {
         IllegalArgumentException error = assertThrows(IllegalArgumentException.class,
                 () -> ServerTls.parseCertificates("/etc/tls/server.crt", ADAPTER));
 
-        assertTrue(error.getMessage().contains("is not a PEM certificate"), error.getMessage());
+        assertTrue(error.getMessage().contains("neither PEM nor base64-encoded PEM"), error.getMessage());
         assertFalse(error.getMessage().contains("/etc/tls"), error.getMessage());
     }
 
@@ -137,7 +135,7 @@ class ServerTlsTest {
         IllegalArgumentException error = assertThrows(IllegalArgumentException.class,
                 () -> ServerTls.parseCertificates(broken, ADAPTER));
 
-        assertTrue(error.getMessage().contains("cannot be read as PEM certificates"),
+        assertTrue(error.getMessage().contains("is not a valid PEM certificate"),
                 error.getMessage());
         assertInstanceOf(CertificateException.class, error.getCause());
     }
