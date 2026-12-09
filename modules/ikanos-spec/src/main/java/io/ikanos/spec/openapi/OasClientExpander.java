@@ -330,7 +330,7 @@ public final class OasClientExpander {
         YAMLFactory factory = YAMLFactory.builder().loadSettings(LoadSettings.builder()
                 .setCodePointLimit(MAX_YAML_CODE_POINTS).build()).build();
         YAMLMapper mapper = YAMLMapper.builder(factory).build();
-        rejectAliases(mapper, content);
+        rejectAliasesAndTags(mapper, content);
         return mapper.readTree(content);
     }
 
@@ -338,13 +338,24 @@ public final class OasClientExpander {
      * Refuses a YAML alias: swagger-parser expands aliases with no bound, so nested ones can
      * exhaust the heap, and Ikanos documents do not support them either ({@code YamlAliases}).
      */
-    private static void rejectAliases(YAMLMapper mapper, byte[] content) {
+    private static void rejectAliasesAndTags(YAMLMapper mapper, byte[] content) {
         try (JsonParser parser = mapper.createParser(content)) {
             while (parser.nextToken() != null) {
-                if (parser instanceof YAMLParser yaml && yaml.isCurrentAlias()) {
+                if (!(parser instanceof YAMLParser yaml)) {
+                    continue;
+                }
+                if (yaml.isCurrentAlias()) {
                     throw new IllegalArgumentException("YAML alias '*" + parser.getString()
                             + "' at line " + parser.currentTokenLocation().getLineNr()
                             + " is not supported: repeat the anchored content instead");
+                }
+                // A tag makes the two YAML readers disagree on a value: '$ref: !!binary ...'
+                // is binary to this check and its base64 text, a path, to swagger-parser
+                String tag = yaml.getRawTag();
+                if (tag != null) {
+                    throw new IllegalArgumentException("YAML tag '" + tag + "' at line "
+                            + parser.currentTokenLocation().getLineNr()
+                            + " is not supported: write the value untagged");
                 }
             }
         }
@@ -390,7 +401,14 @@ public final class OasClientExpander {
                 return false;
             }
             List<String> refs = new ArrayList<>();
-            for (String id : keywords(tree, "$id", refs)) {
+            List<String> ids;
+            try {
+                ids = keywords(tree, "$id", refs);
+            } catch (IllegalArgumentException e) {
+                errors.add(where + " '" + name + "': " + e.getMessage());
+                return false;
+            }
+            for (String id : ids) {
                 if (!id.startsWith("#")) {
                     errors.add(where + " '" + name + "' has $id '" + id
                             + "', which would change where its $refs resolve: remove it");
@@ -455,20 +473,22 @@ public final class OasClientExpander {
             JsonNode node = nodes.poll();
             if (node.isObject()) {
                 JsonNode ref = node.get("$ref");
-                if (ref != null && ref.isString()) {
-                    refs.add(ref.asString());
+                if (ref != null && ref.isValueNode()) {
+                    refs.add(text(ref, "$ref"));
                 }
                 JsonNode mapping = node.path("discriminator").path("mapping");
                 if (mapping.isObject()) {
                     for (JsonNode target : mapping.values()) {
-                        if (target.isString() && !SCHEMA_NAME.matcher(target.asString()).matches()) {
-                            refs.add(target.asString());
+                        String value = target.isValueNode()
+                                ? text(target, "discriminator mapping value") : "";
+                        if (!value.isEmpty() && !SCHEMA_NAME.matcher(value).matches()) {
+                            refs.add(value);
                         }
                     }
                 }
                 JsonNode value = node.get(keyword);
-                if (value != null && value.isString()) {
-                    values.add(value.asString());
+                if (value != null && value.isValueNode()) {
+                    values.add(text(value, keyword));
                 }
                 node.values().forEach(nodes::add);
             } else if (node.isArray()) {
@@ -476,6 +496,18 @@ public final class OasClientExpander {
             }
         }
         return values;
+    }
+
+    /**
+     * @return the text of a value the parser reads as a reference; anything else is refused,
+     *         since the parser may still turn it into a path this check never saw
+     */
+    private static String text(JsonNode value, String what) {
+        if (!value.isString()) {
+            throw new IllegalArgumentException(what + " " + value
+                    + " is not a string: write it as one");
+        }
+        return value.asString();
     }
 
     /**
