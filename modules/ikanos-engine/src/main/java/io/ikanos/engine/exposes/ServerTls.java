@@ -219,7 +219,7 @@ public final class ServerTls {
             return store;
         } catch (GeneralSecurityException | java.io.IOException e) {
             throw new IllegalArgumentException("The tls.clientCertificateAuthorities of " + adapter
-                    + " cannot be trusted: " + e.getClass().getSimpleName());
+                    + " cannot be trusted: " + e.getClass().getSimpleName(), e);
         }
     }
 
