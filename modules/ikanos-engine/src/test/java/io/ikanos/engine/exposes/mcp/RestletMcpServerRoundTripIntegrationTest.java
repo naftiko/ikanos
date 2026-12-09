@@ -234,6 +234,25 @@ class RestletMcpServerRoundTripIntegrationTest {
         }
     }
 
+    /**
+     * An early response that is no InputResponse object breaks the request's schema: Restlet's
+     * server refuses it with -32602 naming its key, as MCP 2026-07-28 asks (Multi Round-Trip
+     * Requests, Error Handling), instead of asking for it (e2e early-input-responses).
+     */
+    @Test
+    void anEarlyResponseThatIsNotAnObjectShouldBeInvalidParams() throws Exception {
+        try (Server server = new Server(capability(""))) {
+            for (String response : new String[] {"12345", "null"}) {
+                JsonNode refused = server.call(arguments("VOY-1"), null, response, true);
+
+                assertEquals(-32602, refused.path("code").asInt(), refused.toString());
+                assertEquals(400, refused.path(HTTP_STATUS).asInt(), refused.toString());
+                assertTrue(refused.path("message").asString().contains(KEY),
+                        refused.toString());
+            }
+        }
+    }
+
     @Test
     void aClientWithoutElicitationShouldGetTheRequirementError() throws Exception {
         try (Server server = new Server(capability(""))) {
