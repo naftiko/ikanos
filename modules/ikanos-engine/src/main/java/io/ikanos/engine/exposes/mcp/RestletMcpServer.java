@@ -593,6 +593,9 @@ final class RestletMcpServer {
      * {@code listChanged} to tools, resources and prompts, which Ikanos never notifies, as its
      * lists are fixed at start, and has no switch for it. With resource subscriptions turned off,
      * Restlet 3.0.0-m4 still writes {@code subscribe: false}, where Ikanos leaves the field out.
+     * The SDK lists the modern version only in {@code supportedVersions}, where Restlet's
+     * {@code -32022} also names the legacy one its edge serves: the list is
+     * {@link ProtocolDispatcher#SERVED_PROTOCOL_VERSIONS}, as the server card's.
      */
     static McpInterceptor asTheDefaultServerAdvertises() {
         return (message, context, chain) -> chain.proceed(message, context).map(response -> {
@@ -613,6 +616,10 @@ final class RestletMcpServer {
                         changed |= advertised.remove("listChanged") != null;
                         changed |= advertised.remove("subscribe") != null;
                     }
+                }
+                if (result instanceof ObjectNode fields) {
+                    ProtocolDispatcher.putSupportedProtocolVersions(fields, "supportedVersions");
+                    changed = true;
                 }
                 if (changed) {
                     return JsonRpc.JSONRPCResponse.result(response.id(), result);
