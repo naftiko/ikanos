@@ -34,12 +34,13 @@ echo "================================================================"
 
 assert_ready mcp "$PORT" "$TOKEN"
 
-# One result, three blocks in the declared order: the summary rendered from the mapped
-# output, the static image, and the registry record read through the ship resource
+# One result, the three declared blocks in order: the summary rendered from the mapped
+# output, the static image, and the registry record read through the ship resource; then,
+# since the tool also returns structuredContent, that content serialized as a last text block
 run_mcp_request_test "tool-returns-text-image-and-resource" "tools/call" "ship-report" \
   "$PORT" '{"name":"ship-report","arguments":{"imo":"IMO-9321483"}}' "$TOKEN" \
   '(.isError // false) == false' \
-  '.content | length == 3' \
+  '.content | length == 4' \
   '.content[0].type == "text"' \
   '.content[0].text | endswith("(IMO-9321483) is active.")' \
   '.content[1].type == "image"' \
@@ -48,7 +49,10 @@ run_mcp_request_test "tool-returns-text-image-and-resource" "tools/call" "ship-r
   '.content[2].type == "resource"' \
   '.content[2].resource.uri == "shipyard://ships/IMO-9321483"' \
   '.content[2].resource.mimeType == "application/json"' \
-  '.content[2].resource.text | fromjson | .imo_number == "IMO-9321483"'
+  '.content[2].resource.text | fromjson | .imo_number == "IMO-9321483"' \
+  '.content[3].type == "text"' \
+  '(.content[3].text | fromjson) == .structuredContent' \
+  '.structuredContent.imo == "IMO-9321483"'
 
 print_summary
 
