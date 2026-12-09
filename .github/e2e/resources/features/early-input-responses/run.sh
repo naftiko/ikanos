@@ -99,15 +99,18 @@ check "early-input-responses-unexpected-keys-ask" "$UNEXPECTED" \
   ".result.inputRequests | keys == [\"$KEY\"]" \
   '.result.requestState | type == "string"'
 
-# ── 3. A first call whose early response is not an accepted form is asked ─────
+# ── 3. A first call whose early response is no InputResponse object is refused ─
+# MCP 2026-07-28 (Multi Round-Trip Requests, Error Handling): a request whose
+# inputResponses break the schema gets a JSON-RPC error, here -32602.
 INVALID=$(jq -cn --arg key "$KEY" '{arguments: {}, inputResponses: {($key): 12345}}')
-ASKED=$(call_tool "$INVALID")
-check "early-input-responses-invalid-response-asks" "$ASKED" \
-  '.result.resultType == "input_required"' \
-  ".result.inputRequests | keys == [\"$KEY\"]"
+REFUSED=$(call_tool "$INVALID")
+check "early-input-responses-invalid-response-refused" "$REFUSED" \
+  '.error.code == -32602' \
+  "(.error.message | contains(\"$KEY\"))" \
+  'has("result") | not'
 
-# ── 4. The retry with the state still completes as before ─────────────────────
-STATE=$(echo "$ASKED" | jq -r '.result.requestState // empty')
+# ── 4. The retry of the call asked in 2, with its state, completes as before ──
+STATE=$(echo "$UNEXPECTED" | jq -r '.result.requestState // empty')
 RETRY=$(jq -cn --arg state "$STATE" --arg key "$KEY" \
   '{arguments: {}, requestState: $state,
     inputResponses: {($key): {action: "accept", content: {imo_number: "IMO-9321483"}}}}')
