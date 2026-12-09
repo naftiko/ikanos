@@ -5729,7 +5729,7 @@
         "allowLoopbackHttpDiscovery": {
           "type": "boolean",
           "default": false,
-          "description": "`ConsumesMcp` only, for local test harnesses: lets authorization server discovery follow `http://` URLs (the Protected Resource Metadata, the authorization server metadata, the token endpoint and the `issuer`) whose host is on the loopback interface (`localhost`, `127.0.0.0/8`, `[::1]`). Refused unless the adapter's `endpoint` is itself on the loopback interface and `tokenEndpoint` is left out (otherwise nothing is discovered). An `http://` URL to any other host is refused all the same, and `https://` URLs are followed as without the flag. Off by default: discovery follows `https://` only, so that an upstream cannot point the token request at a listener on the loopback interface."
+          "description": "`ConsumesMcp` only, for local test harnesses: lets authorization server discovery follow `http://` URLs (the Protected Resource Metadata, the authorization server metadata, the token endpoint and the `issuer`) whose host is on the loopback interface (`localhost`, `127.0.0.0/8`, `[::1]`). Refused unless the adapter's `endpoint` is itself on the loopback interface and `tokenEndpoint` is left out (otherwise nothing is discovered). An `http://` URL to any other host is refused all the same, and `https://` URLs are followed as without the flag. Off by default: discovery follows `https://` only, so that an upstream cannot point the token request at a listener on the loopback interface. When on, the engine logs one WARN at start that names the adapter's namespace (no URL, client id or secret)."
         },
         "clientId": {
           "type": "string",

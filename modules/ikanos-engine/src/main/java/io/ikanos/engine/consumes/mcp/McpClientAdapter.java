@@ -473,6 +473,14 @@ public class McpClientAdapter extends ClientAdapter {
 
     @Override
     public void start() throws Exception {
+        if (getMcpClientSpec().getAuthentication() instanceof ConsumedOAuth2AuthenticationSpec o
+                && o.allowsLoopbackHttpDiscovery()) {
+            // Names the namespace only: no URL, client id or secret
+            Context.getCurrentLogger().warning("consumes '" + getNamespace()
+                    + "': allowLoopbackHttpDiscovery is on, so authorization server discovery"
+                    + " follows http:// URLs on the loopback interface. For local test"
+                    + " harnesses only.");
+        }
         client.start();
         // Started by the first call, unless discovery verifies the tools now: with discovery
         // off, the upstream may be unreachable when the capability starts
