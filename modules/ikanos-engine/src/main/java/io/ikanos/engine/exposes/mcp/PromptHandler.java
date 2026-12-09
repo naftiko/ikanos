@@ -169,9 +169,9 @@ public class PromptHandler {
     /**
      * The URIs of the resources the messages of an inline prompt embed, with each {@code {{arg}}}
      * placeholder filled from the declared ones among {@code arguments}, as a {@code prompts/get}
-     * fills it: a placeholder that
-     * names no declared argument (a prompt step's output, only known once the steps have run) stays as
-     * written. Empty for an unknown prompt, or one read from a file.
+     * fills it: a URI with a placeholder
+     * that names no declared argument (a prompt step's output, only known once the steps have
+     * run) is left out: {@code McpServerAdapter#readPromptResource} checks it when it reads it. Empty for an unknown prompt, or one read from a file.
      */
     public List<String> embeddedUris(String name, Map<String, Object> arguments) {
         McpServerPromptSpec spec = find(name);
@@ -184,7 +184,11 @@ public class PromptHandler {
         List<String> uris = new ArrayList<>();
         for (McpPromptMessageSpec msg : spec.getTemplate()) {
             if (msg.hasResource()) {
-                uris.add(substitute(msg.getResource(), args));
+                String uri = substitute(msg.getResource(), args);
+                // A placeholder left over is a step's output: known once the steps have run
+                if (!uri.contains("{{")) {
+                    uris.add(uri);
+                }
             }
         }
         return uris;
