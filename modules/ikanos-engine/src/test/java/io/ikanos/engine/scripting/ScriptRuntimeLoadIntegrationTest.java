@@ -230,6 +230,29 @@ class ScriptRuntimeLoadIntegrationTest {
         assertEquals(MISSING_PYTHON, ex.getMessage());
     }
 
+    @Test
+    void loadShouldRefuseAnMcpPromptScriptStepWhoseRuntimeIsMissing() {
+        String exposes = """
+                  - type: mcp
+                    port: 13110
+                    namespace: scoring
+                    description: Scores orders
+                    prompts:
+                      score-summary:
+                        description: Summarize the score
+                        steps:
+                %s
+                        template:
+                          - role: user
+                            content: "Score: {{score}}"
+                """.formatted(indent(PYTHON_STEP, 2));
+
+        IllegalArgumentException ex = assertThrows(IllegalArgumentException.class,
+                () -> load(exposes, ""));
+
+        assertEquals(MISSING_PYTHON, ex.getMessage());
+    }
+
     private static Capability load(String exposes, String control) throws Exception {
         return load(exposes, control, "");
     }
