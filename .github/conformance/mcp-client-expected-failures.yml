@@ -47,7 +47,7 @@ client:
   # authorization code grant.
 
   # --- Standard and custom headers (SEP-2243) ------------------------------------------------
-  # No x-mcp-header support: tool arguments are not mirrored into Mcp-Param-* headers, and a
-  # tool with an invalid x-mcp-header is not rejected. #1338
-  - http-custom-headers
+  # Restlet's MCP client mirrors x-mcp-header arguments into Mcp-Param-* headers, so
+  # http-custom-headers passes, and leaves out a tool with an invalid x-mcp-header; the driver
+  # still declares those tools with discovery: verify, which then fails at start. #1338
   - http-invalid-tool-headers
