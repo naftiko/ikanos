@@ -77,6 +77,15 @@ public class HttpClientOperationSpec extends OperationSpec {
 
     private final List<String> queryParameters = new CopyOnWriteArrayList<>();
 
+    /**
+     * The typed inputs of an operation expanded from a {@code type: oas} adapter (#1417), whose
+     * defaults the engine applies and whose required inputs it checks before it sends the
+     * request. Empty for a {@code type: http} operation. Never serialized: they come from the
+     * contract, not from the document.
+     */
+    @JsonIgnore
+    private final List<InputParameterSpec> contractInputs = new CopyOnWriteArrayList<>();
+
     public HttpClientOperationSpec() {
         this(null, null, null, null, null, null, null);
     }
@@ -160,6 +169,20 @@ public class HttpClientOperationSpec extends OperationSpec {
         }
         super.setInputParameters(
                 QueryParameterNames.expand(declaredInputParameters.get(), queryParameters));
+    }
+
+    /** @return the typed inputs of an operation expanded from a {@code type: oas} adapter */
+    @JsonIgnore
+    public List<InputParameterSpec> getContractInputs() {
+        return List.copyOf(contractInputs);
+    }
+
+    @JsonIgnore
+    public void setContractInputs(List<InputParameterSpec> inputs) {
+        contractInputs.clear();
+        if (inputs != null) {
+            contractInputs.addAll(inputs);
+        }
     }
 
     /**

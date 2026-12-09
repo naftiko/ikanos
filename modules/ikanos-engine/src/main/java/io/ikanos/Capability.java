@@ -36,6 +36,7 @@ import io.ikanos.engine.execution.McpOnlyStepValidator;
 import io.ikanos.engine.execution.RequestKeyValidator;
 import io.ikanos.engine.util.OutputMappingValidator;
 import io.ikanos.engine.definitions.DefinitionsExpander;
+import io.ikanos.spec.openapi.OasClientExpander;
 import io.ikanos.engine.step.StepHandler;
 import io.ikanos.engine.step.StepHandlerRegistry;
 import io.ikanos.engine.util.OperationStepExecutor;
@@ -198,6 +199,13 @@ public class Capability {
                     .resolveAll(spec.getCapability().getExposes(), capabilityPath);
             new ImportResolver<>(new BindsImportStrategy(), loader)
                     .resolveAll(spec.getCapability().getBinds(), capabilityPath);
+        }
+
+        // A consumed OpenAPI adapter becomes the HTTP adapter its local document describes
+        // (#1417): after imports, which may bring one, and before every check that reads the
+        // consumed HTTP operations.
+        for (String warning : OasClientExpander.expand(spec, this.capabilityDir.get())) {
+            Context.getCurrentLogger().log(Level.WARNING, warning);
         }
 
         // A namespace has one owner across all sections, so `call: namespace.name` resolves to
