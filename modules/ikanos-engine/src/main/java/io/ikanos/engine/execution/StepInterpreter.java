@@ -33,8 +33,9 @@ import io.ikanos.durable.Interpreter;
  * <p>It walks the tree in order: the first action without an outcome is scheduled; a failed
  * action fails the execution; the first step that asks the caller ({@code elicit},
  * {@code sample} or {@code roots}) without an answer awaits one, with every such step right
- * after it that reads none of the steps awaiting ({@link Elicitation#reads}), so they are asked
- * in one round; a lookup is evaluated in place, since it only reads earlier
+ * after it that reads none of the steps awaiting ({@link Elicitation#reads}, and the names its
+ * {@code onlyIf} reads), so they are asked in one round, and any other node, an {@code end} step
+ * included, ends the round before its guard is evaluated; a lookup is evaluated in place, since it only reads earlier
  * outputs; when every node is done, the execution completes. The step outputs themselves stay in
  * the {@link StepRun}, which the {@link NodeRunner} updates as each step runs. On a journaled
  * execution, an action whose outcome an earlier run recorded is not run again: its output is
@@ -67,6 +68,13 @@ public final class StepInterpreter implements Interpreter {
             }
             if (run.isSkipped(node.path())) {
                 continue;
+            }
+            // Once a step is asked, a node joins the round only if it asks the caller and reads none
+            // of the steps asked, its guard included: an end step, a call or a step guarded on a
+            // pending answer ends the round, before its guard is evaluated or the run ends there.
+            if (!asked.isEmpty() && node.kind() != StepNode.Kind.SKIP
+                    && !joinsRound(node, askedSteps)) {
+                break;
             }
             // An action with an outcome already ran, so its guard held: evaluating it again would
             // see the step's own output.
@@ -170,6 +178,20 @@ public final class StepInterpreter implements Interpreter {
             }
         }
         return asked.isEmpty() ? List.of(new Command.Complete(null)) : asked;
+    }
+
+    /**
+     * Whether {@code node} is asked in a round that already asks {@code askedSteps}: it asks the
+     * caller and reads none of them, in its request or in its {@code onlyIf}, which counts as a
+     * read since the guard cannot be decided before the step it names is answered.
+     */
+    private static boolean joinsRound(StepNode node, Set<String> askedSteps) {
+        if (!node.kind().awaitsCaller() || node.step() == null) {
+            return false;
+        }
+        Set<String> reads = new HashSet<>(Elicitation.reads(node.step()));
+        reads.addAll(StepGuard.referencedNames(node.step().getOnlyIf()));
+        return Collections.disjoint(reads, askedSteps);
     }
 
     /**
