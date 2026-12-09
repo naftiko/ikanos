@@ -820,7 +820,38 @@ class OasClientExpanderTest {
                 """);
         List<String> errors = new ArrayList<>();
         assertNull(OasClientExpander.read("./api.json", dir, "test", errors));
-        assertTrue(errors.stream().anyMatch(e -> e.contains("must declare openapi: 3.x")),
+        assertTrue(errors.stream().anyMatch(e -> e.contains("must declare either openapi")),
+                errors.toString());
+    }
+
+    @Test
+    void readShouldRefuseSwagger12KeyBesideOpenApiVersion() throws IOException {
+        // The v3 reader gives up on 3.2, and the 1.2 reader takes the listing next
+        assertVersionRefused("""
+                {"openapi": "3.1.0", "swaggerVersion": "1.2", "apis": [{"path": "/x.json"}]}
+                """);
+    }
+
+    @Test
+    void readShouldRefuseOpenApiVersionOtherThan30Or31() throws IOException {
+        assertVersionRefused("""
+                {"openapi": "3.2.0", "info": {"title": "t", "version": "1"}, "paths": {}}
+                """);
+    }
+
+    @Test
+    void readShouldRefuseDocumentDeclaringBothVersions() throws IOException {
+        assertVersionRefused("""
+                {"openapi": "3.0.3", "swagger": "2.0", "info": {"title": "t", "version": "1"},
+                 "paths": {}}
+                """);
+    }
+
+    private void assertVersionRefused(String document) throws IOException {
+        Files.writeString(dir.resolve("api.json"), document);
+        List<String> errors = new ArrayList<>();
+        assertNull(OasClientExpander.read("./api.json", dir, "test", errors));
+        assertTrue(errors.stream().anyMatch(e -> e.contains("must declare either openapi")),
                 errors.toString());
     }
 

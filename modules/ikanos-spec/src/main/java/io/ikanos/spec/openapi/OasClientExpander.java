@@ -13,8 +13,10 @@
  */
 package io.ikanos.spec.openapi;
 
+import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.io.UncheckedIOException;
+import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayDeque;
@@ -264,7 +266,7 @@ public final class OasClientExpander {
             // swagger-parser would try the other formats it knows, among them Swagger 1.2,
             // whose resource listing names API declarations by paths this check never reads
             errors.add(where + " spec '" + specPath
-                    + "' must declare openapi: 3.x or swagger: '2.0'");
+                    + "' must declare either openapi: 3.0 or 3.1, or swagger: '2.0'");
             return null;
         }
         Path sandbox = null;
@@ -298,10 +300,10 @@ public final class OasClientExpander {
      */
     static byte[] json(JsonNode tree) {
         byte[] raw = SANDBOX_WRITER.writeValueAsBytes(tree);
-        java.io.ByteArrayOutputStream out = new java.io.ByteArrayOutputStream(raw.length);
+        ByteArrayOutputStream out = new ByteArrayOutputStream(raw.length);
         for (byte b : raw) {
             if (b == 0x7F) {
-                out.writeBytes("\\u007f".getBytes(java.nio.charset.StandardCharsets.US_ASCII));
+                out.writeBytes("\\u007f".getBytes(StandardCharsets.US_ASCII));
             } else {
                 out.write(b);
             }
@@ -309,16 +311,21 @@ public final class OasClientExpander {
         return out.toByteArray();
     }
 
-    /** @return whether the root document declares OpenAPI 3.x or Swagger 2.0 */
+    /**
+     * @return whether the root document declares OpenAPI 3.0 or 3.1, or Swagger 2.0, and only
+     *         one of them: any other root falls through swagger-parser's readers to Swagger 1.2
+     */
     static boolean isOpenApiOrSwagger2(JsonNode root) {
         if (root == null || !root.isObject() || root.has("swaggerVersion")) {
             return false;
         }
         JsonNode openapi = root.get("openapi");
         JsonNode swagger = root.get("swagger");
-        return openapi != null && openapi.isString() && openapi.asString().startsWith("3.")
-                || swagger != null && (swagger.isString() || swagger.isNumber())
-                        && "2.0".equals(swagger.asString());
+        boolean v3 = openapi != null && openapi.isString()
+                && (openapi.asString().startsWith("3.0.") || openapi.asString().startsWith("3.1."));
+        boolean v2 = swagger != null && (swagger.isString() || swagger.isNumber())
+                && "2.0".equals(swagger.asString());
+        return v3 ? swagger == null : v2 && openapi == null;
     }
 
     private static OpenAPI parse(Path copy, String specPath, String where, List<String> errors) {
