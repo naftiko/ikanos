@@ -295,4 +295,57 @@ class ElicitationBatchTest {
                 NodePath.of("steps").child("client-roots")), awaited(commands));
         assertEquals(List.of("greeting"), ran);
     }
+
+    @Test
+    void anEndStepShouldEndTheRoundInsteadOfCompletingTheRun() {
+        Map<String, OperationStepSpec> steps = new LinkedHashMap<>();
+        steps.put("ship", form("ship", "Ship?", stringField("name")));
+        steps.put("stop", new io.ikanos.spec.util.OperationStepEndSpec("stop"));
+
+        List<Command> commands = next(steps, Map.of(), new ArrayList<>());
+
+        assertEquals(List.of(NodePath.of("steps").child("ship")), awaited(commands));
+    }
+
+    @Test
+    void aGuardedEndStepShouldEndTheRoundBeforeItsGuardIsDecided() {
+        Map<String, OperationStepSpec> steps = new LinkedHashMap<>();
+        steps.put("ship", form("ship", "Ship?", stringField("name")));
+        io.ikanos.spec.util.OperationStepEndSpec stop =
+                new io.ikanos.spec.util.OperationStepEndSpec("stop");
+        stop.setOnlyIf("ship.wants");
+        steps.put("stop", stop);
+
+        List<Command> commands = next(steps, Map.of(), new ArrayList<>());
+
+        assertEquals(List.of(NodePath.of("steps").child("ship")), awaited(commands));
+    }
+
+    @Test
+    void anElicitStepGuardedOnAPendingAnswerShouldEndTheRound() {
+        Map<String, OperationStepSpec> steps = new LinkedHashMap<>();
+        steps.put("a", form("a", "A?", stringField("wants")));
+        OperationStepElicitSpec b = form("b", "B?", stringField("x"));
+        b.setOnlyIf("a.wants");
+        steps.put("b", b);
+        steps.put("c", form("c", "C?", stringField("y")));
+
+        List<Command> commands = next(steps, Map.of(), new ArrayList<>());
+
+        assertEquals(List.of(NodePath.of("steps").child("a")), awaited(commands));
+    }
+
+    @Test
+    void anElicitStepGuardedOnAnInputShouldJoinTheRound() {
+        Map<String, OperationStepSpec> steps = new LinkedHashMap<>();
+        steps.put("a", form("a", "A?", stringField("wants")));
+        OperationStepElicitSpec b = form("b", "B?", stringField("x"));
+        b.setOnlyIf("true");
+        steps.put("b", b);
+
+        List<Command> commands = next(steps, Map.of(), new ArrayList<>());
+
+        assertEquals(List.of(NodePath.of("steps").child("a"), NodePath.of("steps").child("b")),
+                awaited(commands));
+    }
 }
