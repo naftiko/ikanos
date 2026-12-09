@@ -75,8 +75,9 @@ import io.swagger.v3.parser.core.models.SwaggerParseResult;
  *       serialized in a way the HTTP adapter cannot send ({@code deepObject}, {@code matrix},
  *       {@code label}, {@code content}) and an {@code operationId} the contract does not have
  *       fail the load. API-key parameters of {@code securitySchemes} are not inputs: they
- *       belong to {@code authentication}, and neither are parameters the adapter's own
- *       {@code inputParameters} already send on every request.</li>
+ *       belong to {@code authentication}, and neither are header and query parameters the
+ *       adapter's own {@code inputParameters} already send on every request with a fixed
+ *       {@code value} or a {@code template}.</li>
  *   <li>The typed inputs ride on the HTTP operation ({@link HttpClientOperationSpec#getContractInputs}),
  *       so the engine applies their defaults and refuses a call that misses a required one.</li>
  * </ul>
@@ -647,11 +648,20 @@ public final class OasClientExpander {
         }
 
         /**
-         * @return whether the adapter's own {@code inputParameters} already send this
-         *         parameter on every request, so the operation must not ask for it again
+         * @return whether the adapter's own {@code inputParameters} already send this header
+         *         or query parameter on every request, with a fixed {@code value} or a
+         *         {@code template}, so the operation must not ask for it again. An adapter entry
+         *         without one, or in a path or cookie, sends nothing of its own: the contract
+         *         parameter stays.
          */
         boolean isAdapterParameter(Parameter parameter) {
+            if (!"header".equals(parameter.getIn()) && !"query".equals(parameter.getIn())) {
+                return false;
+            }
             for (InputParameterSpec input : oas.getInputParameters()) {
+                if (isBlank(input.getValue()) && isBlank(input.getTemplate())) {
+                    continue;
+                }
                 String wire = input.getWireName() != null && !input.getWireName().isBlank()
                         ? input.getWireName() : input.getName();
                 if (wire == null || !parameter.getIn().equalsIgnoreCase(input.getIn())) {
@@ -664,6 +674,10 @@ public final class OasClientExpander {
                 }
             }
             return false;
+        }
+
+        private static boolean isBlank(String value) {
+            return value == null || value.isBlank();
         }
 
         /**

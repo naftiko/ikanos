@@ -225,6 +225,56 @@ class OasClientExpanderTest {
     }
 
     @Test
+    void expandShouldKeepRequiredParameterTheAdapterDeclaresWithoutValue() throws IOException {
+        Files.writeString(dir.resolve("required-version.yaml"), PETSTORE.replace(
+                "name: X-Api-Version\n      in: header\n",
+                "name: X-Api-Version\n      in: header\n      required: true\n"));
+        HttpClientOperationSpec op = operation(expand(client("./required-version.yaml", null, """
+                inputParameters:
+                  X-Api-Version: { in: header }
+                """, """
+                listPets: {}
+                """)), "listPets");
+
+        assertTrue(contractInput(op, "X-Api-Version").isRequired());
+    }
+
+    @Test
+    void expandShouldKeepPathParameterTheAdapterAlsoDeclares() throws IOException {
+        HttpClientSpec http = expand(client(null, """
+                inputParameters:
+                  petId: { in: path, value: "7" }
+                """, """
+                getPetById: {}
+                """));
+
+        assertEquals("/pets/{{petId}}", resource(http, "getPetById").getPath());
+    }
+
+    @Test
+    void expandShouldStillRefuseRequiredCookieTheAdapterAlsoDeclares() throws IOException {
+        Files.writeString(dir.resolve("api.yaml"), """
+                openapi: 3.0.3
+                info: { title: t, version: '1' }
+                servers: [ { url: 'https://api.example.com' } ]
+                paths:
+                  /pets:
+                    get:
+                      operationId: listPets
+                      parameters:
+                        - { name: session, in: cookie, required: true, schema: { type: string } }
+                      responses: { '200': { description: ok } }
+                """);
+        OasClientExpander.Result result = expandAll(client("./api.yaml", null, """
+                inputParameters:
+                  session: { in: cookie, value: "abc" }
+                """, "listPets: {}\n"));
+
+        assertTrue(result.errors().stream().anyMatch(e -> e.contains("sends no cookie")),
+                result.errors().toString());
+    }
+
+    @Test
     void expandShouldDeriveKeyForBracketedParameterName() throws IOException {
         InputParameterSpec tags = httpInput(operation(expanded("""
                 listPets: {}
