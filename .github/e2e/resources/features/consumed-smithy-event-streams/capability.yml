@@ -22,7 +22,7 @@ capability:
           count: { type: "integer" }
         outputParameters:
           topic: { type: "string", value: "$.topic" }
-          texts: { type: "array", items: { type: "string" }, value: "$.events[*].note.text" }
+          texts: { type: "array", value: "$.events[*].note.text" }
   exposes:
   - type: "mcp"
     port: 3001
