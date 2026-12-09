@@ -267,8 +267,57 @@ public class ResourceHandler {
         return requestedUri.equals(baseUri) || requestedUri.startsWith(baseUri + "/");
     }
 
+    /**
+     * Check {@code uri} as {@link #read(String)} checks it before reading the file of a static
+     * resource, without reading it. Restlet's MCP server finds only the files listed at start, so
+     * it answers a read of any other URI under a static resource as not found: this tells a
+     * directory or a malformed path, which are invalid, from a missing file.
+     *
+     * @param uri the concrete resource URI requested by the agent
+     * @return whether a static resource serves {@code uri} and its file is there
+     * @throws ResourceNotFoundException when the file is missing or outside the location
+     * @throws IllegalArgumentException when the URI names a directory or has an invalid segment
+     * @throws IOException when the location cannot be resolved
+     */
+    public boolean checkStatic(String uri) throws IOException {
+        McpServerResourceSpec spec = find(uri);
+        if (spec == null || !spec.isStatic()) {
+            return false;
+        }
+        staticFile(spec, uri);
+        return true;
+    }
+
     private List<ResourceContent> readStatic(McpServerResourceSpec spec, String requestedUri)
             throws IOException {
+        Path resolvedTarget = staticFile(spec, requestedUri);
+
+        String mimeType = spec.getMimeType() != null ? spec.getMimeType()
+                : probeMimeType(resolvedTarget);
+
+        // MIME-aware branch (§4.5 / §8.5): binary static files (image/*, audio/*, application/pdf,
+        // application/zip, …) must be returned as a base64 BlobResourceContents. Reading them as
+        // UTF-8 text silently corrupts the bytes. Only text-family MIME types take the text path.
+        if (isBinaryMime(mimeType)) {
+            long maxBytes = BinarySize.parseOrDefault(maxBinarySize);
+            long size = Files.size(resolvedTarget);
+            if (size > maxBytes) {
+                throw new OperationStepExecutor.BinarySizeExceededException(size, maxBytes);
+            }
+            byte[] bytes = Files.readAllBytes(resolvedTarget);
+            return List.of(ResourceContent.binary(requestedUri, mimeType,
+                    Base64.getEncoder().encodeToString(bytes)));
+        }
+
+        String text = Files.readString(resolvedTarget, StandardCharsets.UTF_8);
+        return List.of(ResourceContent.text(requestedUri, mimeType, text));
+    }
+
+    /**
+     * The file a static resource serves at {@code requestedUri}, checked as {@link #read} checks
+     * it: inside the location, there, and not a directory.
+     */
+    private Path staticFile(McpServerResourceSpec spec, String requestedUri) throws IOException {
         Path baseDir = locationToPath(spec.getLocation());
 
         String relative = requestedUri.equals(spec.getUri()) ? ""
@@ -326,26 +375,7 @@ public class ResourceHandler {
             throw new IllegalArgumentException(
                     "Resource URI resolves to a directory, not a file: " + requestedUri);
         }
-
-        String mimeType = spec.getMimeType() != null ? spec.getMimeType()
-                : probeMimeType(resolvedTarget);
-
-        // MIME-aware branch (§4.5 / §8.5): binary static files (image/*, audio/*, application/pdf,
-        // application/zip, …) must be returned as a base64 BlobResourceContents. Reading them as
-        // UTF-8 text silently corrupts the bytes. Only text-family MIME types take the text path.
-        if (isBinaryMime(mimeType)) {
-            long maxBytes = BinarySize.parseOrDefault(maxBinarySize);
-            long size = Files.size(resolvedTarget);
-            if (size > maxBytes) {
-                throw new OperationStepExecutor.BinarySizeExceededException(size, maxBytes);
-            }
-            byte[] bytes = Files.readAllBytes(resolvedTarget);
-            return List.of(ResourceContent.binary(requestedUri, mimeType,
-                    Base64.getEncoder().encodeToString(bytes)));
-        }
-
-        String text = Files.readString(resolvedTarget, StandardCharsets.UTF_8);
-        return List.of(ResourceContent.text(requestedUri, mimeType, text));
+        return resolvedTarget;
     }
 
     private static ResourceNotFoundException notFound(String requestedUri) {
