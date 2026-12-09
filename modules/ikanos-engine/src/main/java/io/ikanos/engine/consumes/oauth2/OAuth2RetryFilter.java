@@ -23,10 +23,11 @@ import org.restlet.Restlet;
  * token with {@code 401}, renews it and sends the request once more ({@link OAuth2Retry}).
  *
  * <p>Whatever sends the request is behind the filter, so the retry survives a change of
- * transport: today's {@code McpStreamableHttpTransport}, which sends through a Restlet
- * {@code Client}, and a connector that sends the request itself and only lets Ikanos customize
- * it before the send. The caller sees one response, as for any request: the retry's answer is
- * copied into the response it passed, so nothing of the refused one reaches it.</p>
+ * transport: a Restlet {@code Client}, as the MCP client's
+ * ({@code RestletUpstreamTransport.AuthorizingClient}, through {@code McpAuthorizationFilter}),
+ * and a connector that sends the request itself and only lets Ikanos customize it before the
+ * send. The caller sees one response, as for any request: the retry's answer is copied into
+ * the response it passed, so nothing of the refused one reaches it.</p>
  */
 public final class OAuth2RetryFilter extends Restlet {
 

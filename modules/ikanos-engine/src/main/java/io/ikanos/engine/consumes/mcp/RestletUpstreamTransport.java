@@ -31,6 +31,7 @@ import io.ikanos.engine.consumes.http.ConsumedAuthentication;
 import io.ikanos.engine.consumes.oauth2.OAuth2TokenManager;
 import io.ikanos.engine.consumes.oauth2.TokenUnavailableException;
 import io.ikanos.engine.observability.OtelRestletBridge;
+import io.ikanos.engine.util.McpClientCredentialsExtension;
 import io.ikanos.engine.observability.TelemetryBootstrap;
 import io.ikanos.spec.consumes.http.AuthenticationSpec;
 import io.ikanos.spec.util.IkanosMappers;
@@ -273,11 +274,15 @@ public final class RestletUpstreamTransport {
                 if (ConsumedAuthentication.canRender(authentication, startTemplates)) {
                     ConsumedAuthentication.apply(authentication, tokens, null, request,
                             endpoint, startTemplates);
+                    declareClientCredentials(request);
                 }
                 return;
             }
             ConsumedAuthentication.apply(state.withCredential() ? authentication : null,
                     tokens, null, request, endpoint, state.templates());
+            if (state.withCredential()) {
+                declareClientCredentials(request);
+            }
             try (Scope ignored = state.telemetry().makeCurrent()) {
                 OtelRestletBridge.injectContext(request);
             }
@@ -384,6 +389,31 @@ public final class RestletUpstreamTransport {
             }
         }
         return null;
+    }
+
+    /**
+     * Declares the OAuth Client Credentials extension (#1294) in the client capabilities of a
+     * request that carries a credential obtained with the {@code client_credentials} grant:
+     * Restlet 3.0.0-m4's client has no setting for the extensions it declares, so it is added to
+     * the request's body, in {@code _meta["io.modelcontextprotocol/clientCapabilities"]}, before
+     * the send. A request of any other authentication is left as it is.
+     *
+     * @param request the request about to be sent, with its credential
+     */
+    void declareClientCredentials(org.restlet.Request request) {
+        if (!McpClientCredentialsExtension.declaredBy(authentication)
+                || request.getEntity() == null) {
+            return;
+        }
+        String text = request.getEntityAsText();
+        JsonNode body = text == null ? null : JSON.readTree(text);
+        if (body instanceof ObjectNode message && message.path("params") instanceof ObjectNode params
+                && params.path("_meta") instanceof ObjectNode meta) {
+            meta.withObjectProperty(META_CLIENT_CAPABILITIES).withObjectProperty("extensions")
+                    .putObject(McpClientCredentialsExtension.EXTENSION_ID);
+            request.setEntity(new org.restlet.representation.StringRepresentation(
+                    JSON.writeValueAsString(message), request.getEntity().getMediaType()));
+        }
     }
 
     /** Stops the Restlet client; the connector is the adapter's to stop. */
