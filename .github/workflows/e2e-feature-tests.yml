@@ -144,7 +144,8 @@ jobs:
               -DskipTests -Djacoco.skip=true -Dmaven.javadoc.skip=true -Dmaven.source.skip=true
           mkdir -p "${RUNNER_TEMP}/ikanos-lib"
           cp modules/ikanos-client-grpc/target/ikanos-client-grpc-*-all.jar \
-            modules/ikanos-client-graphql/target/ikanos-client-graphql-*-all.jar             modules/ikanos-client-smithy/target/ikanos-client-smithy-*-all.jar \
+            modules/ikanos-client-graphql/target/ikanos-client-graphql-*-all.jar \
+            modules/ikanos-client-smithy/target/ikanos-client-smithy-*-all.jar \
             modules/ikanos-tool-search/target/ikanos-tool-search-*-all.jar \
             "${RUNNER_TEMP}/ikanos-lib/"
           ls -l "${RUNNER_TEMP}/ikanos-lib"
