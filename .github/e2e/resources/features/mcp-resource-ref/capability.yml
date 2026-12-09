@@ -76,6 +76,10 @@ capability:
       type: bearer
       token: "{{MCP_BEARER_TOKEN}}"
     description: "Aggregate flows, as resources"
+    tools:
+      get-ship:
+        description: "Read a ship of the registry, by IMO number"
+        ref: orders.get-ship
     resources:
       ship:
         title: "Ship"
