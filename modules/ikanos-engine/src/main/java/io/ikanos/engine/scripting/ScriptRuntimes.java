@@ -28,6 +28,7 @@ import io.ikanos.engine.step.StepHandlerRegistry;
 import io.ikanos.spec.CapabilitySpec;
 import io.ikanos.spec.exposes.ServerSpec;
 import io.ikanos.spec.exposes.control.ScriptingManagementSpec;
+import io.ikanos.spec.exposes.mcp.McpServerPromptSpec;
 import io.ikanos.spec.exposes.mcp.McpServerResourceSpec;
 import io.ikanos.spec.exposes.mcp.McpServerSpec;
 import io.ikanos.spec.exposes.mcp.McpServerToolSpec;
@@ -175,9 +176,9 @@ public final class ScriptRuntimes {
     }
 
     /**
-     * @return the script steps of the capability's MCP tools and resources, REST operations and
-     *         aggregate flows, except those a registered {@code StepHandler} replaces: they never
-     *         reach a script runtime
+     * @return the script steps of the capability's MCP tools, resources and prompts, REST
+     *         operations and aggregate flows, except those a registered {@code StepHandler}
+     *         replaces: they never reach a script runtime
      */
     static List<OperationStepScriptSpec> scriptSteps(CapabilitySpec spec, Capability capability) {
         List<OperationStepScriptSpec> found = new ArrayList<>();
@@ -212,6 +213,9 @@ public final class ScriptRuntimes {
                 }
                 for (McpServerResourceSpec resource : mcp.getResources().values()) {
                     collect(resource.getSteps(), found);
+                }
+                for (McpServerPromptSpec prompt : mcp.getPrompts().values()) {
+                    collect(prompt.getSteps(), found);
                 }
             } else if (server instanceof RestServerSpec rest) {
                 for (RestServerResourceSpec resource : rest.getResources().values()) {
