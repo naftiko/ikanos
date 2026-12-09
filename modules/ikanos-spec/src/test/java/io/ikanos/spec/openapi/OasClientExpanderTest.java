@@ -704,6 +704,19 @@ class OasClientExpanderTest {
     }
 
     @Test
+    void expandShouldRefuseMtlsWhenContractServerIsNotHttps() throws IOException {
+        Files.writeString(dir.resolve("plain.yaml"),
+                PETSTORE.replace("https://api.example.com", "http://api.example.com"));
+
+        assertErrors(expandAll(client("./plain.yaml", null, """
+                authentication:
+                  type: mtls
+                  clientCertificate: "{{CLIENT_CERT}}"
+                  clientPrivateKey: "{{CLIENT_KEY}}"
+                """, "listPets: {}\n")), "mtls authentication needs an https:// baseUri");
+    }
+
+    @Test
     void matchesShouldPairMtlsWithMutualTlsScheme() {
         SecurityScheme mutualTls = new SecurityScheme().type(SecurityScheme.Type.MUTUALTLS);
 

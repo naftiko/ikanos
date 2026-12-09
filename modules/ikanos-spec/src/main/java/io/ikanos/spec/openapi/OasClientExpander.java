@@ -46,6 +46,7 @@ import io.ikanos.spec.consumes.ClientSpec;
 import io.ikanos.spec.consumes.ContractFiles;
 import io.ikanos.spec.consumes.http.ApiKeyAuthenticationSpec;
 import io.ikanos.spec.consumes.http.AuthenticationSpec;
+import io.ikanos.spec.consumes.http.ConsumedMtlsAuthenticationSpec;
 import io.ikanos.spec.consumes.http.HttpClientOperationSpec;
 import io.ikanos.spec.consumes.http.HttpClientResourceSpec;
 import io.ikanos.spec.consumes.http.HttpClientSpec;
@@ -194,6 +195,14 @@ public final class OasClientExpander {
         }
         String baseUri = baseUri(oas, openApi, where, errors);
         if (baseUri == null) {
+            return null;
+        }
+        if (oas.getAuthentication() instanceof ConsumedMtlsAuthenticationSpec
+                && oas.getBaseUri() == null
+                && !baseUri.regionMatches(true, 0, "https://", 0, 8)) {
+            // Found here rather than when the adapter is built, so ikanos validate reports it too
+            errors.add(where + ": mtls authentication needs an https:// baseUri, but the spec's"
+                    + " server is '" + baseUri + "': declare baseUri");
             return null;
         }
         HttpClientSpec http;
