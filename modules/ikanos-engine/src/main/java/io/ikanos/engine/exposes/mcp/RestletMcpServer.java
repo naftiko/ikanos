@@ -180,6 +180,7 @@ final class RestletMcpServer {
         ToolSearchCatalog catalog = adapter.getToolSearchCatalog();
         server.getInterceptors().add(requestContext(catalog));
         server.getInterceptors().add(uploadRetries());
+        server.getInterceptors().add(staticResourceReads(adapter.getResourceHandler()));
         server.getToolFilters().add(toolFilter(servesDeferred(catalog) ? catalog : null,
                 adapter.getToolTags()));
         server.getToolFilters().add(appOnlyFilter(appOnlyTools(adapter)));
@@ -794,6 +795,39 @@ final class RestletMcpServer {
             }
             return chain.proceed(message, context);
         };
+    }
+
+    /**
+     * Answers a {@code resources/read} of a directory or a malformed path under a static
+     * resource as the Ikanos handler does: {@code -32602} without {@code data}, as the URI is
+     * invalid, not missing (#1309). Restlet registers only the files listed at start, so the SDK
+     * answers every other URI with the not-found of SEP-2164 ({@code data.uri}); the not-found
+     * stays for a missing file or a path that escapes the location.
+     */
+    static McpInterceptor staticResourceReads(ResourceHandler resources) {
+        return (message, context, chain) -> chain.proceed(message, context).map(response -> {
+            if (resources != null && message instanceof JsonRpc.JSONRPCRequest request
+                    && ResourcesReadHandler.METHOD_NAME.equals(request.method())
+                    && response.error() != null && response.error().data() != null) {
+                String uri = JSON.valueToTree(request.params()).path("uri").asString(null);
+                if (uri == null || !uri.equals(JSON.valueToTree(response.error().data())
+                        .path("uri").asString(null))) {
+                    return response;
+                }
+                try {
+                    resources.checkStatic(uri);
+                } catch (ResourceNotFoundException | java.io.IOException e) {
+                    return response;
+                } catch (IllegalArgumentException e) {
+                    return JsonRpc.JSONRPCResponse.error(request.id(),
+                            new JsonRpc.JSONRPCResponse.JSONRPCError(
+                                    io.ikanos.engine.exposes.mcp.model.JsonRpcError.INVALID_PARAMS
+                                            .getCode(),
+                                    "Invalid params: " + e.getMessage(), null));
+                }
+            }
+            return response;
+        });
     }
 
     /** A request as the JSON-RPC envelope Ikanos reads. */

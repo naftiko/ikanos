@@ -797,6 +797,44 @@ class RestletMcpServerIntegrationTest {
         }
     }
 
+    /**
+     * A directory or a malformed path under a static resource is invalid, not missing: -32602
+     * without data, as the Ikanos handler answers it, where a missing file keeps the SEP-2164
+     * data.uri (#1309, e2e resource-not-found).
+     */
+    @Test
+    void resourcesReadOfADirectoryShouldBeInvalidParamsWithoutData() throws Exception {
+        McpServerAdapter adapter = startText(views());
+        try {
+            String directory = "ui://ships/card";
+            String malformed = directory + "/bad~name.html";
+            String missing = directory + "/missing.html";
+
+            JsonNode read = result(adapter, "resources/read",
+                    JSON.createObjectNode().put("uri", VIEW), VIEW);
+            JsonNode ofDirectory = result(adapter, "resources/read",
+                    JSON.createObjectNode().put("uri", directory), directory);
+            JsonNode ofMalformed = result(adapter, "resources/read",
+                    JSON.createObjectNode().put("uri", malformed), malformed);
+            JsonNode ofMissing = result(adapter, "resources/read",
+                    JSON.createObjectNode().put("uri", missing), missing);
+
+            assertEquals(VIEW, read.path("contents").path(0).path("uri").asString(),
+                    "a listed file still reads: " + read);
+            assertEquals(-32602, ofDirectory.path("code").asInt(), "directory: " + ofDirectory);
+            assertFalse(ofDirectory.has("data"), "directory: " + ofDirectory);
+            assertTrue(ofDirectory.path("message").asString().contains("directory"),
+                    "directory: " + ofDirectory);
+            assertEquals(-32602, ofMalformed.path("code").asInt(), "malformed: " + ofMalformed);
+            assertFalse(ofMalformed.has("data"), "malformed: " + ofMalformed);
+            assertEquals(-32602, ofMissing.path("code").asInt(), "missing: " + ofMissing);
+            assertEquals(missing, ofMissing.path("data").path("uri").asString(),
+                    "missing: " + ofMissing);
+        } finally {
+            adapter.stop();
+        }
+    }
+
     /** A listing of one capability carries the adapter's cache hints. */
     private static void assertListingCarriesCacheHints(String capability, String method)
             throws Exception {
