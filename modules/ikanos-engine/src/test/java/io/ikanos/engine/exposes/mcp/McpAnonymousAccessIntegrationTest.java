@@ -1082,6 +1082,33 @@ class McpAnonymousAccessIntegrationTest {
                           location: "file:///./src/test/resources/mcp/prompt-content"
                           authorization:
                             access: "anonymous"
+                      tools:
+                        embed-tool:
+                          description: "Embeds the file its caller names"
+                          authorization:
+                            access: "anonymous"
+                          inputParameters:
+                            uri:
+                              type: "string"
+                              description: "The file"
+                              required: true
+                          outputParameters:
+                            note:
+                              type: "string"
+                              value: "Embedded"
+                          content:
+                            - text: "{{note}}"
+                            - resource: "{{uri}}"
+                        embed-from-output:
+                          description: "Embeds a file its output names"
+                          authorization:
+                            access: "anonymous"
+                          outputParameters:
+                            target:
+                              type: "string"
+                              value: "docs://admin/guidelines.md"
+                          content:
+                            - resource: "{{target}}"
                       prompts:
                         admin-literal:
                           title: "Admin literal"
@@ -1193,6 +1220,84 @@ class McpAnonymousAccessIntegrationTest {
         }
     }
 
+    private HttpResponse<String> callEmbedTool(McpServerAdapter adapter, String tool,
+            String authorization) throws Exception {
+        String arguments = "embed-tool".equals(tool)
+                ? "{\"uri\":\"docs://admin/guidelines.md\"}" : "{}";
+        return send(adapter, "tools/call", tool,
+                "{\"name\":\"" + tool + "\",\"arguments\":" + arguments + "}", authorization);
+    }
+
+    @Test
+    void toolContentShouldNotEmbedAProtectedResourceForACallerWithoutToken() throws Exception {
+        McpServerAdapter adapter = startEmbeddingShop();
+        try {
+            HttpResponse<String> response = callEmbedTool(adapter, "embed-tool", null);
+
+            assertEquals(401, response.statusCode(), response.body());
+            assertFalse(response.body().contains("Architecture guidelines"), response.body());
+        } finally {
+            adapter.stop();
+        }
+    }
+
+    @Test
+    void toolContentShouldNotEmbedAResourceWhoseScopesTheTokenLacks() throws Exception {
+        McpServerAdapter adapter = startEmbeddingShop();
+        try {
+            String token = token(adapter, new JWTClaimsSet.Builder().subject("alice")
+                    .claim("scope", "orders.read"));
+
+            HttpResponse<String> response =
+                    callEmbedTool(adapter, "embed-tool", "Bearer " + token);
+
+            assertEquals(403, response.statusCode(), response.body());
+        } finally {
+            adapter.stop();
+        }
+    }
+
+    @Test
+    void toolContentShouldRefuseAResourceNamedByTheOutputToACallerWithoutItsScopes()
+            throws Exception {
+        // The URI comes from the output: only known after the call, checked when it is read
+        McpServerAdapter adapter = startEmbeddingShop();
+        try {
+            HttpResponse<String> guest = callEmbedTool(adapter, "embed-from-output", null);
+            String token = token(adapter, new JWTClaimsSet.Builder().subject("alice")
+                    .claim("scope", "orders.read"));
+            HttpResponse<String> scoped =
+                    callEmbedTool(adapter, "embed-from-output", "Bearer " + token);
+
+            for (HttpResponse<String> response : java.util.List.of(guest, scoped)) {
+                assertEquals(200, response.statusCode(), response.body());
+                assertTrue(response.body().contains("may not read resource"), response.body());
+                assertFalse(response.body().contains("Architecture guidelines"),
+                        response.body());
+            }
+        } finally {
+            adapter.stop();
+        }
+    }
+
+    @Test
+    void toolContentShouldEmbedAProtectedResourceForATokenThatHoldsItsScopes() throws Exception {
+        McpServerAdapter adapter = startEmbeddingShop();
+        try {
+            String token = token(adapter, new JWTClaimsSet.Builder().subject("alice")
+                    .claim("scope", "fleet.admin"));
+
+            for (String tool : java.util.List.of("embed-tool", "embed-from-output")) {
+                HttpResponse<String> response = callEmbedTool(adapter, tool, "Bearer " + token);
+
+                assertEquals(200, response.statusCode(), response.body());
+                assertTrue(response.body().contains("Architecture guidelines"), response.body());
+            }
+        } finally {
+            adapter.stop();
+        }
+    }
+
     @Test
     void embeddedReadShouldRefuseAUriThatOnlyRenderingKnows() throws Exception {
         // A URI a prompt step produces is not known before the prompt runs: the read checks it
@@ -1215,7 +1320,7 @@ class McpAnonymousAccessIntegrationTest {
     private static java.util.List<ResourceHandler.ResourceContent> read(McpServerAdapter adapter,
             String uri) {
         try {
-            return adapter.readPromptResource(uri);
+            return adapter.readEmbeddedResource(uri);
         } catch (RuntimeException e) {
             throw e;
         } catch (Exception e) {

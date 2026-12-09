@@ -72,6 +72,10 @@ import io.ikanos.engine.execution.InteractionPendingException;
 public class ToolHandler {
 
     private static final ObjectMapper JSON = IkanosMappers.json();
+
+    /** A {@code {{name}}} placeholder of a declared content item. */
+    private static final java.util.regex.Pattern PLACEHOLDER =
+            java.util.regex.Pattern.compile("\\{\\{\\s*([^{}\\s]+)\\s*\\}\\}");
     /** Reads mapped output into structuredContent so its decimals, such as SQL NUMERICs, stay exact. */
     private static final ObjectMapper EXACT_JSON = IkanosMappers.jsonBuilder()
             .enable(DeserializationFeature.USE_BIG_DECIMAL_FOR_FLOATS)
@@ -529,12 +533,7 @@ public class ToolHandler {
                 || !isOutputText(result.content())) {
             return result;
         }
-        Map<String, Object> values = new HashMap<>();
-        Map<String, Object> declared = InputDefaults.apply(getInputParameters(toolName),
-                declaredArguments(toolName, arguments));
-        if (declared != null) {
-            values.putAll(declared);
-        }
+        Map<String, Object> values = argumentValues(toolName, arguments);
         values.putAll(outputProperties(result.content()));
 
         List<McpSchema.Content> blocks = new ArrayList<>();
@@ -542,13 +541,55 @@ public class ToolHandler {
             for (McpToolContentSpec item : toolSpec.getContent()) {
                 blocks.addAll(renderContent(toolName, item, values));
             }
-        } catch (IllegalArgumentException e) {
+        } catch (IllegalArgumentException | EmbeddedResourceDeniedException e) {
             return textResult(e.getMessage(), true);
         } catch (Exception e) {
             return errorResult("The content of the tool result could not be built",
                     "Content of tool '" + toolName + "' could not be built", e);
         }
+        if (result.structuredContent() != null) {
+            // MCP 2026-07-28 (Tools, Structured Content): a tool that returns structured content
+            // SHOULD also return its serialized JSON in a TextContent block, for a client that
+            // reads text only. It follows the declared blocks, which keep their positions.
+            blocks.add(textContent(JSON.writeValueAsString(result.structuredContent())));
+        }
         return new McpSchema.CallToolResult(blocks, false, result.structuredContent(), null);
+    }
+
+    /**
+     * The values a tool's declared {@code content} is rendered with before its output is known:
+     * the declared arguments, with their defaults.
+     */
+    private Map<String, Object> argumentValues(String toolName, Map<String, Object> arguments) {
+        Map<String, Object> values = new HashMap<>();
+        Map<String, Object> declared = InputDefaults.apply(getInputParameters(toolName),
+                declaredArguments(toolName, arguments));
+        if (declared != null) {
+            values.putAll(declared);
+        }
+        return values;
+    }
+
+    /**
+     * The URIs of the resources a tool's declared {@code content} embeds, rendered with the
+     * declared arguments only; a URI with a placeholder that names a property of the tool's
+     * output is left out, since it is only known once the tool ran, and {@link McpServerAdapter#readEmbeddedResource} checks that URI
+     * when it reads it. Empty for an unknown tool or one without {@code content}.
+     */
+    List<String> embeddedUris(String toolName, Map<String, Object> arguments) {
+        McpServerToolSpec toolSpec = toolSpec(toolName);
+        if (toolSpec == null || toolSpec.getContent().isEmpty()) {
+            return List.of();
+        }
+        Map<String, Object> values = argumentValues(toolName, arguments);
+        List<String> uris = new ArrayList<>();
+        for (McpToolContentSpec item : toolSpec.getContent()) {
+            if (item.getResource() != null && PLACEHOLDER.matcher(item.getResource())
+                    .results().allMatch(m -> values.containsKey(m.group(1)))) {
+                uris.add(Resolver.resolveMustacheTemplate(item.getResource(), values));
+            }
+        }
+        return uris;
     }
 
     /** Whether a result's content is a tool output as text: one text block, or no block. */

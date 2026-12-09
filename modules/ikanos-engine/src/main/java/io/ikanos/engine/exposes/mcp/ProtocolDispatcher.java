@@ -444,6 +444,10 @@ public class ProtocolDispatcher {
                     .equals(request.path("method").asString(""))) {
                 return promptRequirements(request);
             }
+            if (request != null && ToolsCallHandler.METHOD_NAME
+                    .equals(request.path("method").asString(""))) {
+                return toolRequirements(request, httpRequest);
+            }
             return Collections.singletonList(requirementFor(request, httpRequest));
         }
         Set<AuthorizationSpec> requirements = new LinkedHashSet<>();
@@ -480,6 +484,28 @@ public class ProtocolDispatcher {
             for (String uri : prompts.embeddedUris(params.path("name").asString(""), arguments)) {
                 requirements.add(adapter.resourceRequirementFor(uri));
             }
+        }
+        return new ArrayList<>(requirements);
+    }
+
+    /**
+     * The requirements of a {@code tools/call}: the tool's, and that of each resource its declared
+     * {@code content} embeds, as for a {@code prompts/get} ({@link #promptRequirements}). A URI
+     * that comes from the tool's output is only known after the call, and is checked when it is
+     * read ({@link McpServerAdapter#readEmbeddedResource}).
+     */
+    @SuppressWarnings("unchecked")
+    private List<AuthorizationSpec> toolRequirements(JsonNode request, Request httpRequest) {
+        Set<AuthorizationSpec> requirements = new LinkedHashSet<>();
+        requirements.add(requirementFor(request, httpRequest));
+        JsonNode params = request.path("params");
+        Map<String, Object> arguments = new HashMap<>();
+        JsonNode declared = params.path("arguments");
+        if (declared.isObject()) {
+            arguments = mapper.treeToValue(declared, Map.class);
+        }
+        for (String uri : adapter.embeddedToolUris(params.path("name").asString(""), arguments)) {
+            requirements.add(adapter.resourceRequirementFor(uri));
         }
         return new ArrayList<>(requirements);
     }
