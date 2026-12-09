@@ -837,7 +837,10 @@ public final class OasClientExpander {
                 // The contract's body is replaced: its problems do not matter, and contentType
                 // may name a media type the contract does not offer
                 errors.subList(beforeBody, errors.size()).clear();
-                if (located.operation().getRequestBody() == null) {
+                io.swagger.v3.oas.models.parameters.RequestBody documented =
+                        located.operation().getRequestBody();
+                if (documented == null || documented.getContent() == null
+                        || documented.getContent().isEmpty()) {
                     warnings.add(where + ": body is set, but the contract operation has no"
                             + " request body");
                 }
@@ -1183,6 +1186,12 @@ public final class OasClientExpander {
                     ContractInput top = bodyProperty(contract, path.get(0));
                     ContractInput nested = top != null
                             ? nestedProperty(top, wire, path.subList(1, path.size())) : null;
+                    String readOnly = nested != null ? readOnlyOnPath(top, path) : null;
+                    if (readOnly != null) {
+                        errors.add(where + ": input '" + key + "' names the body field '"
+                                + readOnly + "', which the contract marks readOnly");
+                        continue;
+                    }
                     if (nested != null) {
                         nestedProperties.add(top.wireName);
                         top.claimed = true;
@@ -1215,15 +1224,24 @@ public final class OasClientExpander {
                 }
                 if (candidates.isEmpty()) {
                     String reason = null;
+                    boolean reported = false;
                     for (Parameter parameter : documentParameters) {
-                        if (reason == null
+                        if (reason == null && !reported
                                 && sameName(parameter.getIn(), parameter.getName(), wire)) {
                             String left = leftOutReason(parameter);
+                            if (left == null && !isIgnoredHeader(parameter)) {
+                                // parameters() already said why it is no input
+                                reported = true;
+                                continue;
+                            }
                             reason = "the " + parameter.getIn() + " parameter '"
                                     + parameter.getName() + "', which " + (left != null ? left
                                             : "OpenAPI says to ignore in the document: add in: "
                                                     + parameter.getIn() + " to send it");
                         }
+                    }
+                    if (reported) {
+                        continue;
                     }
                     if (reason == null && readOnlyFields.contains(wire.split("\\.", -1)[0])) {
                         reason = "the body field '" + wire.split("\\.", -1)[0]
@@ -1341,6 +1359,10 @@ public final class OasClientExpander {
                             + parameter.getName() + "', which " + reason);
                     return null;
                 }
+                if (!isIgnoredHeader(parameter)) {
+                    // Left out for an error parameters() already reported
+                    return null;
+                }
             }
             for (ContractInput input : contract) {
                 if (BODY.equals(input.in) && input.wireName.equals(wire)) {
@@ -1402,6 +1424,12 @@ public final class OasClientExpander {
                     }
                     ContractInput top = bodyProperty(contract, path.get(0));
                     if (top != null) {
+                        String readOnly = readOnlyOnPath(top, path);
+                        if (readOnly != null) {
+                            errors.add(where + ": input '" + key + "' names the body field '"
+                                    + readOnly + "', which the contract marks readOnly");
+                            return null;
+                        }
                         String scalar = scalarOnPath(top, path);
                         if (scalar != null) {
                             errors.add(where + ": input '" + key + "' names '" + wire
@@ -1496,6 +1524,23 @@ public final class OasClientExpander {
             Schema<?> schema = body.inputs().get(0).schema;
             String type = schema != null ? ikanosType(schema) : null;
             return schema == null || type == null || "object".equals(type);
+        }
+
+        /**
+         * @return the dotted name of the first field below {@code top} along {@code path} that
+         *         the contract marks {@code readOnly}, or {@code null}
+         */
+        @SuppressWarnings("rawtypes")
+        static String readOnlyOnPath(ContractInput top, List<String> path) {
+            Schema<?> current = top.schema;
+            for (int i = 1; i < path.size() && current != null; i++) {
+                Map<String, Schema> properties = current.getProperties();
+                current = properties != null ? properties.get(path.get(i)) : null;
+                if (current != null && Boolean.TRUE.equals(current.getReadOnly())) {
+                    return String.join(".", path.subList(0, i + 1));
+                }
+            }
+            return null;
         }
 
         /**
