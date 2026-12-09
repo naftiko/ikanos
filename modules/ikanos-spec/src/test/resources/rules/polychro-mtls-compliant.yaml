@@ -1,6 +1,6 @@
 # Polychro fixture — mtls rules MUST NOT FIRE:
-#   - ikanos-mtls-https-base-uri: an https:// baseUri, and a baseUri taken whole
-#     from a binding (checked by the engine at load)
+#   - ikanos-mtls-https-base-uri: an https:// baseUri, and a baseUri that starts with a
+#     binding, whole or followed by a path (checked by the engine at load)
 #   - ikanos-mtls-binds-reference: every variable is a key of capability.binds, bare or with
 #     its namespace; a variable inside a section is not checked, as the engine skips it
 #   - ikanos-mtls-client-private-key-must-bind, -client-private-key-passphrase-must-bind and
@@ -52,6 +52,20 @@ capability:
           operations:
             get-health:
               method: GET
+    - type: http
+      namespace: regional-gateway
+      description: "A gateway whose bound root is followed by a path, checked by the engine."
+      baseUri: "{{GATEWAY_URL}}/v2"
+      authentication:
+        type: mtls
+        clientCertificate: "{{PARTNER_CLIENT_CERT}}"
+        clientPrivateKey: "{{PARTNER_CLIENT_PRIVATE_KEY}}"
+      resources:
+        status:
+          path: "/status"
+          operations:
+            get-status:
+              method: GET
   exposes:
     - type: rest
       address: localhost
@@ -74,3 +88,11 @@ capability:
               method: GET
               description: "Check the gateway's health."
               call: "gateway.get-health"
+        status:
+          path: "/status"
+          description: "Status of the regional gateway."
+          operations:
+            get-status:
+              method: GET
+              description: "Check the regional gateway's status."
+              call: "regional-gateway.get-status"

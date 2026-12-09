@@ -7,8 +7,9 @@
  *
  *   - "https-base-uri": the adapter's `baseUri` is not `https://`. The client certificate is
  *                       presented during the TLS handshake, so a plain HTTP upstream never asks
- *                       for it. A `baseUri` taken whole from a binding (`{{API_URL}}`) is checked
- *                       by the engine when the capability loads;
+ *                       for it. A `baseUri` that starts with a binding, whole (`{{API_URL}}`) or
+ *                       followed by a path (`{{API_URL}}/v2`), is checked by the engine when the
+ *                       capability loads;
  *   - "binds-reference": every variable of the four PEM fields (`clientCertificate`,
  *                       `clientPrivateKey`, `clientPrivateKeyPassphrase`,
  *                       `serverCertificateAuthorities`) is a key of `binds` or `capability.binds`,
@@ -27,7 +28,7 @@
  * adapter but `ConsumesHttp`, so no rule repeats those checks. Messages never quote a value: it
  * may be a private key.
  */
-const WHOLE_PLACEHOLDER = /^\{\{[A-Za-z0-9_.-]+\}\}$/;
+const BOUND_ROOT = /^\{\{[A-Za-z0-9_.-]+\}\}(\/[^{]*)?$/;
 /** A Mustache tag: `{{{name}}}`, or `{{name}}` with an optional sigil (`#`, `^`, `/`, `&`, ...). */
 const TAG = /\{\{\{\s*([^}]*?)\s*\}\}\}|\{\{\s*([#^\/!>&=]?)\s*([^}]*?)\s*\}\}/g;
 /** The PEM fields of `mtls`, all rendered from the bindings when the adapter is built. */
@@ -74,7 +75,7 @@ export default function consumedMtls(document, options) {
 }
 
 function checkBaseUri(baseUri, path, results) {
-  if (typeof baseUri !== "string" || WHOLE_PLACEHOLDER.test(baseUri)) {
+  if (typeof baseUri !== "string" || BOUND_ROOT.test(baseUri)) {
     return;
   }
   if (!/^https:\/\//i.test(baseUri)) {
