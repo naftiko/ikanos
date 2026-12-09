@@ -13,11 +13,14 @@
  */
 package io.ikanos.spec.openapi;
 
+import java.io.IOException;
+import java.io.UncheckedIOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.Deque;
+import java.util.Comparator;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -28,6 +31,7 @@ import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 import org.snakeyaml.engine.v2.api.LoadSettings;
 import tools.jackson.core.JsonParser;
+import tools.jackson.core.json.JsonWriteFeature;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.json.JsonMapper;
 import tools.jackson.dataformat.yaml.YAMLFactory;
@@ -252,9 +256,35 @@ public final class OasClientExpander {
         if (file == null) {
             return null;
         }
-        if (!checkReferences(base, file, where, errors)) {
+        Map<Path, JsonNode> checked = new LinkedHashMap<>();
+        if (!checkReferences(base, file, where, errors, checked)) {
             return null;
         }
+        Path sandbox = null;
+        try {
+            // swagger-parser reads copies of the trees the check read, as ASCII JSON: never the
+            // files themselves, which its YAML reader could read otherwise than this check's
+            sandbox = Files.createTempDirectory("ikanos-oas-");
+            for (Map.Entry<Path, JsonNode> entry : checked.entrySet()) {
+                Path copy = sandbox.resolve(base.relativize(entry.getKey()).toString());
+                Files.createDirectories(copy.getParent());
+                Files.write(copy, SANDBOX_WRITER.writeValueAsBytes(entry.getValue()));
+            }
+            return parse(sandbox.resolve(base.relativize(file).toString()), specPath, where,
+                    errors);
+        } catch (IOException e) {
+            errors.add(where + " cannot read spec '" + specPath + "': " + e.getMessage());
+            return null;
+        } finally {
+            delete(sandbox);
+        }
+    }
+
+    /** Writes the sandbox copies: JSON, which swagger-parser reads with Jackson, in ASCII. */
+    private static final JsonMapper SANDBOX_WRITER = JsonMapper.builder()
+            .enable(JsonWriteFeature.ESCAPE_NON_ASCII).build();
+
+    private static OpenAPI parse(Path copy, String specPath, String where, List<String> errors) {
         raiseParserYamlLimit();
         ParseOptions options = new ParseOptions();
         options.setResolve(true);
@@ -263,7 +293,7 @@ public final class OasClientExpander {
         try {
             // A file: URI, not a path: the 3.1 reference resolver reads the location as a URI,
             // and a Windows path (C:\...) is not one
-            result = new OpenAPIParser().readLocation(file.toUri().toString(), null, options);
+            result = new OpenAPIParser().readLocation(copy.toUri().toString(), null, options);
         } catch (RuntimeException e) {
             errors.add(where + " cannot read spec '" + specPath + "': " + e.getMessage());
             return null;
@@ -273,6 +303,24 @@ public final class OasClientExpander {
             return null;
         }
         return result.getOpenAPI();
+    }
+
+    /** Deletes the sandbox directory and its copies; a failure leaves them to the OS. */
+    private static void delete(Path sandbox) {
+        if (sandbox == null) {
+            return;
+        }
+        try (var paths = Files.walk(sandbox)) {
+            paths.sorted(Comparator.reverseOrder()).forEach(path -> {
+                try {
+                    Files.deleteIfExists(path);
+                } catch (IOException e) {
+                    throw new UncheckedIOException(e);
+                }
+            });
+        } catch (IOException | UncheckedIOException e) {
+            sandbox.toFile().deleteOnExit();
+        }
     }
 
     /** @return the parser's messages, as a suffix for an error, or an empty string */
@@ -382,9 +430,11 @@ public final class OasClientExpander {
      * Checks every external {@code $ref} of the document and of the files it references,
      * before the parser follows any: each must name a file inside {@code base}. A {@code $id}
      * other than a fragment is refused, since OpenAPI 3.1 resolves the {@code $ref}s below it
-     * against it, which could name a remote document or a file outside {@code base}.
+     * against it, which could name a remote document or a file outside {@code base}. Each file
+     * read goes into {@code checked} with its tree, which is all the parser gets to read.
      */
-    static boolean checkReferences(Path base, Path root, String where, List<String> errors) {
+    static boolean checkReferences(Path base, Path root, String where, List<String> errors,
+            Map<Path, JsonNode> checked) {
         Set<Path> seen = new HashSet<>();
         Deque<Path> pending = new ArrayDeque<>();
         pending.add(root);
@@ -400,6 +450,7 @@ public final class OasClientExpander {
                 errors.add(where + " cannot read '" + name + "': " + e.getMessage());
                 return false;
             }
+            checked.put(file, tree);
             List<String> refs = new ArrayList<>();
             List<String> ids;
             try {

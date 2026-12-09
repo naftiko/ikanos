@@ -23,6 +23,7 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.List;
+import java.util.ArrayList;
 import java.util.Map;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
@@ -35,6 +36,8 @@ import io.ikanos.spec.consumes.http.HttpClientSpec;
 import io.ikanos.spec.consumes.oas.OasClientSpec;
 import io.ikanos.spec.util.IkanosMappers;
 import io.ikanos.spec.util.VersionHelper;
+import io.swagger.v3.core.util.Json;
+import io.swagger.v3.oas.models.OpenAPI;
 import io.swagger.v3.parser.util.DeserializationUtils;
 import tools.jackson.databind.JsonNode;
 
@@ -810,6 +813,32 @@ class OasClientExpanderTest {
     }
 
     @Test
+    void readShouldNotFollowReferenceHiddenByLineSeparator() throws IOException {
+        // SnakeYAML ends the comment at NEL and reads a $ref key; the check reads a comment
+        String nel = String.valueOf((char) 0x85);
+        assertNotLeaked(withSchema("type: object # note" + nel + "              $ref: 'leak.yaml'"));
+    }
+
+    @Test
+    void readShouldNotMergeDiscriminatorMapping() throws IOException {
+        // SnakeYAML merges '<<'; the check reads it as a key like any other
+        assertNotLeaked(withSchema("""
+                type: object
+                              discriminator:
+                                propertyName: kind
+                                mapping: { <<: { dog: 'leak.yaml' } }"""));
+    }
+
+    @Test
+    void readShouldNotMergeTaggedKey() throws IOException {
+        assertNotLeaked(withSchema("""
+                type: object
+                              discriminator:
+                                propertyName: kind
+                                mapping: { !!merge zz: { dog: 'leak.yaml' } }"""));
+    }
+
+    @Test
     void expandShouldAcceptReferenceToFileInSubdirectory() throws IOException {
         Path sub = Files.createDirectories(dir.resolve("sub"));
         Files.writeString(sub.resolve("pet.yaml"), """
@@ -907,6 +936,36 @@ class OasClientExpanderTest {
                     Dog: { type: object, properties: { kind: { type: string } } }
                 """.formatted(mapping));
         return "./api.yaml";
+    }
+
+    /** Writes api.yaml with the given createPet body schema, and a decoy leak.yaml. */
+    private String withSchema(String schema) throws IOException {
+        Files.writeString(dir.resolve("leak.yaml"),
+                "type: object\nproperties: { LEAKED: { type: string } }\n");
+        Files.writeString(dir.resolve("api.yaml"), """
+                openapi: 3.0.3
+                info: { title: t, version: '1' }
+                servers: [ { url: 'https://api.example.com' } ]
+                paths:
+                  /pets:
+                    post:
+                      operationId: createPet
+                      requestBody:
+                        content:
+                          application/json:
+                            schema:
+                              %s
+                      responses: { '200': { description: ok } }
+                """.formatted(schema));
+        return "./api.yaml";
+    }
+
+    /** The decoy is never part of what swagger-parser read, whatever the check made of it. */
+    private void assertNotLeaked(String specPath) {
+        List<String> errors = new ArrayList<>();
+        OpenAPI api = OasClientExpander.read(specPath, dir, "test", errors);
+        String parsed = api == null ? "" : Json.pretty(api);
+        assertFalse(parsed.contains("LEAKED"), parsed);
     }
 
     /** Writes api.yaml, whose createPet body schema is the given $ref, quoted. */
