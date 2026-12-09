@@ -171,7 +171,7 @@ public class PromptHandler {
      * placeholder filled from the declared ones among {@code arguments}, as a {@code prompts/get}
      * fills it: a URI with a placeholder that names no argument the caller gave (a prompt step's
      * output, only known once the steps have run) is left out:
-     * {@code McpServerAdapter#readPromptResource} checks it when it reads it. Whether a URI is
+     * {@code McpServerAdapter#readEmbeddedResource} checks it when it reads it. Whether a URI is
      * left out depends on the template only, never on the values: an argument value that holds
      * what looks like a placeholder does not take the URI out of the check. Empty for an unknown
      * prompt, or one read from a file.

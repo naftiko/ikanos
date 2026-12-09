@@ -472,7 +472,7 @@ public class ProtocolDispatcher {
      * not read through a prompt what it could not read directly. A URI with a placeholder is
      * filled from the request's arguments, as rendering fills it; one that comes from a prompt
      * step is only known once the steps have run, and is checked then
-     * ({@link McpServerAdapter#readPromptResource}).
+     * ({@link McpServerAdapter#readEmbeddedResource}).
      */
     @SuppressWarnings("unchecked")
     private List<AuthorizationSpec> promptRequirements(JsonNode request) {
