@@ -26,6 +26,7 @@ import java.net.http.HttpResponse;
 import java.nio.charset.StandardCharsets;
 import java.util.Base64;
 import java.util.Date;
+import java.util.Map;
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
@@ -46,6 +47,7 @@ import com.nimbusds.jose.jwk.RSAKey;
 import com.nimbusds.jose.jwk.gen.RSAKeyGenerator;
 import com.nimbusds.jwt.JWTClaimsSet;
 import com.nimbusds.jwt.SignedJWT;
+import io.ikanos.engine.exposes.CallerClaims;
 import io.ikanos.spec.IkanosSpec;
 import io.ikanos.spec.util.IkanosMappers;
 import io.ikanos.spec.util.VersionHelper;
@@ -1036,6 +1038,189 @@ class McpAnonymousAccessIntegrationTest {
                               method: "GET"
                 """.formatted(IKANOS, port, mockAsPort, port);
         return startAdapter(yaml);
+    }
+
+    /**
+     * An OAuth2 MCP adapter with {@code required: false} whose prompts are anonymous and embed
+     * a resource: {@code docs://admin}, which requires {@code fleet.admin}, or {@code docs://open},
+     * which is anonymous, by a literal URI or by the URI an argument names.
+     */
+    private McpServerAdapter startEmbeddingShop() throws Exception {
+        int port = findFreePort();
+        String yaml = """
+                ikanos: "%s"
+                info:
+                  title: "Embedding shop"
+                  description: "Prompts that embed resources with their own authorization"
+                capability:
+                  exposes:
+                    - type: "mcp"
+                      address: "127.0.0.1"
+                      port: %d
+                      namespace: "embedding-mcp"
+                      description: "A shop whose prompts embed resources"
+                      authentication:
+                        type: "oauth2"
+                        authorizationServerUri: "http://127.0.0.1:%d"
+                        resource: "http://127.0.0.1:%d/mcp"
+                        scopes: ["orders.read", "fleet.admin"]
+                        required: false
+                      authorization:
+                        scopes: ["orders.read"]
+                      resources:
+                        admin:
+                          title: "Admin"
+                          description: "Files for administrators"
+                          uri: "docs://admin"
+                          location: "file:///./src/test/resources/mcp/prompt-content"
+                          authorization:
+                            scopes: ["fleet.admin"]
+                        open:
+                          title: "Open"
+                          description: "Files for anyone"
+                          uri: "docs://open"
+                          location: "file:///./src/test/resources/mcp/prompt-content"
+                          authorization:
+                            access: "anonymous"
+                      prompts:
+                        admin-literal:
+                          title: "Admin literal"
+                          description: "Embeds an administrators' file"
+                          authorization:
+                            access: "anonymous"
+                          template:
+                            - role: "user"
+                              resource: "docs://admin/guidelines.md"
+                        open-literal:
+                          title: "Open literal"
+                          description: "Embeds a file for anyone"
+                          authorization:
+                            access: "anonymous"
+                          template:
+                            - role: "user"
+                              resource: "docs://open/guidelines.md"
+                        embed-by-argument:
+                          title: "Embed by argument"
+                          description: "Embeds the file its caller names"
+                          authorization:
+                            access: "anonymous"
+                          arguments:
+                            uri:
+                              description: "The file"
+                          template:
+                            - role: "user"
+                              resource: "{{uri}}"
+                """.formatted(IKANOS, port, mockAsPort, port);
+        return startAdapter(yaml);
+    }
+
+    private HttpResponse<String> getPrompt(McpServerAdapter adapter, String prompt, String uri,
+            String authorization) throws Exception {
+        String arguments = uri == null ? "{}" : "{\"uri\":\"" + uri + "\"}";
+        return send(adapter, "prompts/get", prompt,
+                "{\"name\":\"" + prompt + "\",\"arguments\":" + arguments + "}", authorization);
+    }
+
+    @Test
+    void promptShouldNotEmbedAProtectedResourceForACallerWithoutToken() throws Exception {
+        McpServerAdapter adapter = startEmbeddingShop();
+        try {
+            HttpResponse<String> literal = getPrompt(adapter, "admin-literal", null, null);
+            HttpResponse<String> named = getPrompt(adapter, "embed-by-argument",
+                    "docs://admin/guidelines.md", null);
+
+            assertEquals(401, literal.statusCode(), literal.body());
+            assertEquals(401, named.statusCode(), named.body());
+            assertFalse(literal.body().contains("Architecture guidelines"), literal.body());
+            assertFalse(named.body().contains("Architecture guidelines"), named.body());
+        } finally {
+            adapter.stop();
+        }
+    }
+
+    @Test
+    void promptShouldNotEmbedAResourceWhoseScopesTheTokenLacks() throws Exception {
+        McpServerAdapter adapter = startEmbeddingShop();
+        try {
+            String token = token(adapter, new JWTClaimsSet.Builder().subject("alice")
+                    .claim("scope", "orders.read"));
+            HttpResponse<String> literal =
+                    getPrompt(adapter, "admin-literal", null, "Bearer " + token);
+            HttpResponse<String> named = getPrompt(adapter, "embed-by-argument",
+                    "docs://admin/guidelines.md", "Bearer " + token);
+
+            assertEquals(403, literal.statusCode(), literal.body());
+            assertEquals(403, named.statusCode(), named.body());
+        } finally {
+            adapter.stop();
+        }
+    }
+
+    @Test
+    void promptShouldEmbedAProtectedResourceForATokenThatHoldsItsScopes() throws Exception {
+        McpServerAdapter adapter = startEmbeddingShop();
+        try {
+            String token = token(adapter, new JWTClaimsSet.Builder().subject("alice")
+                    .claim("scope", "fleet.admin"));
+            HttpResponse<String> literal =
+                    getPrompt(adapter, "admin-literal", null, "Bearer " + token);
+            HttpResponse<String> named = getPrompt(adapter, "embed-by-argument",
+                    "docs://admin/guidelines.md", "Bearer " + token);
+
+            assertEquals(200, literal.statusCode(), literal.body());
+            assertTrue(literal.body().contains("Architecture guidelines"), literal.body());
+            assertEquals(200, named.statusCode(), named.body());
+            assertTrue(named.body().contains("Architecture guidelines"), named.body());
+        } finally {
+            adapter.stop();
+        }
+    }
+
+    @Test
+    void promptShouldEmbedAnAnonymousResourceForACallerWithoutToken() throws Exception {
+        McpServerAdapter adapter = startEmbeddingShop();
+        try {
+            HttpResponse<String> literal = getPrompt(adapter, "open-literal", null, null);
+            HttpResponse<String> named = getPrompt(adapter, "embed-by-argument",
+                    "docs://open/guidelines.md", null);
+
+            assertEquals(200, literal.statusCode(), literal.body());
+            assertTrue(literal.body().contains("Architecture guidelines"), literal.body());
+            assertEquals(200, named.statusCode(), named.body());
+            assertTrue(named.body().contains("Architecture guidelines"), named.body());
+        } finally {
+            adapter.stop();
+        }
+    }
+
+    @Test
+    void embeddedReadShouldRefuseAUriThatOnlyRenderingKnows() throws Exception {
+        // A URI a prompt step produces is not known before the prompt runs: the read checks it
+        McpServerAdapter adapter = startEmbeddingShop();
+        try {
+            Map<String, Object> scoped = Map.of("scope", "orders.read");
+            Map<String, Object> admin = Map.of("scope", "fleet.admin");
+
+            assertThrows(EmbeddedResourceDeniedException.class, () -> CallerClaims.runAs(
+                    CallerClaims.of(scoped), () -> read(adapter, "docs://admin/guidelines.md")));
+            assertThrows(EmbeddedResourceDeniedException.class,
+                    () -> read(adapter, "docs://admin/guidelines.md"));
+            assertEquals(1, CallerClaims.runAs(CallerClaims.of(admin),
+                    () -> read(adapter, "docs://admin/guidelines.md")).size());
+        } finally {
+            adapter.stop();
+        }
+    }
+
+    private static java.util.List<ResourceHandler.ResourceContent> read(McpServerAdapter adapter,
+            String uri) {
+        try {
+            return adapter.readPromptResource(uri);
+        } catch (RuntimeException e) {
+            throw e;
+        } catch (Exception e) {
+            throw new IllegalStateException(e);
+        }
     }
 
     /** A {@code completion/complete} of {@code ship_class} from "f", for the given ref. */

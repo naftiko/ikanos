@@ -1664,7 +1664,8 @@ rules:
   ikanos-mcp-embedded-resource-asks:
     message: "{{error}}"
     description: >
-      `prompts/get` has no round trips to ask the caller in. A prompt message that
+      The questions of a resource belong to a read of that resource, which the
+      rounds of a `prompts/get` do not carry. A prompt message that
       embeds, by a literal URI, a resource that may ask for input (an `elicit`,
       `sample` or `roots` step at any depth, or a call, through its `call:` or a `call` step, to a
       consumed MCP tool declared `mayElicit: true` or a flow that may ask) fails

@@ -440,6 +440,10 @@ public class ProtocolDispatcher {
     List<AuthorizationSpec> requirementsFor(JsonNode request, Request httpRequest) {
         List<String> targets = callToolTargets(request, httpRequest);
         if (targets == null) {
+            if (request != null && PromptsGetHandler.METHOD_NAME
+                    .equals(request.path("method").asString(""))) {
+                return promptRequirements(request);
+            }
             return Collections.singletonList(requirementFor(request, httpRequest));
         }
         Set<AuthorizationSpec> requirements = new LinkedHashSet<>();
@@ -448,6 +452,34 @@ public class ProtocolDispatcher {
         }
         for (String name : targets) {
             requirements.add(adapter.requirementFor(name));
+        }
+        return new ArrayList<>(requirements);
+    }
+
+    /**
+     * The requirements of a {@code prompts/get}: the prompt's, and that of each resource its
+     * messages embed, as a {@code resources/read} of that resource would meet, so a caller does
+     * not read through a prompt what it could not read directly. A URI with a placeholder is
+     * filled from the request's arguments, as rendering fills it; one that comes from a prompt
+     * step is only known once the steps have run, and is checked then
+     * ({@link McpServerAdapter#readPromptResource}).
+     */
+    @SuppressWarnings("unchecked")
+    private List<AuthorizationSpec> promptRequirements(JsonNode request) {
+        JsonNode params = request.path("params");
+        Set<AuthorizationSpec> requirements = new LinkedHashSet<>();
+        requirements.add(requirementFor(request, null));
+        PromptHandler prompts = adapter.getPromptHandler();
+        if (prompts != null) {
+            Map<String, Object> arguments = new HashMap<>();
+            JsonNode declared = params.path("arguments");
+            if (declared.isObject()) {
+                // As PromptsGetHandler reads them
+                arguments = mapper.treeToValue(declared, Map.class);
+            }
+            for (String uri : prompts.embeddedUris(params.path("name").asString(""), arguments)) {
+                requirements.add(adapter.resourceRequirementFor(uri));
+            }
         }
         return new ArrayList<>(requirements);
     }

@@ -17,6 +17,7 @@ import static io.ikanos.engine.exposes.mcp.model.JsonRpcError.INTERNAL_ERROR;
 import static io.ikanos.engine.exposes.mcp.model.JsonRpcError.INVALID_PARAMS;
 import static io.ikanos.engine.util.JsonRpcResponseBuilder.buildJsonRpcError;
 
+import io.ikanos.engine.exposes.mcp.EmbeddedResourceDeniedException;
 import io.ikanos.engine.exposes.mcp.McpErrors;
 import io.ikanos.engine.exposes.mcp.ResourceHandler;
 import io.ikanos.engine.exposes.mcp.ResourceNotFoundException;
@@ -84,6 +85,10 @@ final class ResourceReads {
         if (missing != null) {
             return new HandlerFailureResult(INVALID_PARAMS, buildJsonRpcError(idNode,
                     INVALID_PARAMS.getCode(), "Invalid params: " + missing.getMessage()));
+        }
+        if (error instanceof EmbeddedResourceDeniedException denied) {
+            return new HandlerFailureResult(INVALID_PARAMS, buildJsonRpcError(idNode,
+                    INVALID_PARAMS.getCode(), "Invalid params: " + denied.getMessage()));
         }
         if (error instanceof ResourceNotFoundException notFound) {
             // SEP-2164: the requested URI goes in data.uri
