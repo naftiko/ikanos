@@ -71,6 +71,7 @@ functions:
   - mcp-completions
   - mcp-prompt-content
   - mcp-embedded-resource-asks
+  - mcp-resource-ref
 
 rules:
 
@@ -1747,6 +1748,25 @@ rules:
     given: "$"
     then:
       function: mcp-prompt-steps
+
+  ikanos-mcp-resource-ref:
+    message: "{{error}}"
+    description: >
+      An MCP resource with `ref` runs an aggregate flow on every read, with the
+      variables of its URI template as the flow's inputs. The engine refuses at
+      load a resource whose flow runs as a task, a variable that is neither an
+      input of the flow nor read by the resource's `with`, a variable passed to an
+      input that is not a string, number, integer or boolean (directly or through
+      `with`), and a required input of the flow, without a default, that no
+      variable or `with` entry sets. The inputs are read as the engine expands
+      them, with the flow's `inputParameterSets` and `schema:` references. A flow
+      declared `safe: false` is reported by
+      `ikanos-aggregate-semantics-consistency`.
+    severity: error
+    recommended: true
+    given: "$"
+    then:
+      function: mcp-resource-ref
 
   ikanos-mcp-ui-tool-output-parameters:
     message: "An MCP tool with `ui` should declare `outputParameters`."

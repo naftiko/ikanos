@@ -1,0 +1,105 @@
+# Fixture — MCP resources with `ref` that the engine accepts at load: ikanos-mcp-resource-ref
+# MUST NOT FIRE.
+ikanos: "1.0.0-beta11"
+info:
+  title: "Resource refs"
+  description: "Fixture where MCP resources reference flows the engine accepts."
+capability:
+  aggregates:
+  - namespace: shop
+    label: Shop
+    definitions:
+      inputParameterSets:
+        keys:
+          order_id: { type: string, required: true }
+      schemas:
+        day: { type: string }
+    flows:
+      get-order:
+        description: "A flow with a required integer input."
+        call: shop-api.get-order
+        inputParameters:
+          id: { type: integer, required: true }
+      get-order-by-key:
+        description: "A flow whose input is named with a dash."
+        call: shop-api.get-order
+        inputParameters:
+          order-id: { type: string, required: true }
+      get-with-default:
+        description: "A flow whose required input has a default."
+        call: shop-api.get-order
+        inputParameters:
+          id: { type: integer, required: true, default: 1 }
+      get-by-set:
+        description: "A flow whose required input comes from a set."
+        call: shop-api.get-order
+        inputParameterSets: [keys]
+      get-by-day:
+        description: "A flow whose input is a string through a schema."
+        call: shop-api.get-order
+        inputParameters:
+          day: { schema: day, required: true }
+      get-untyped:
+        description: "A flow whose input has no type, so it is a string."
+        call: shop-api.get-order
+        inputParameters:
+          q: {}
+      get-safe:
+        description: "A safe flow, which a resource may read."
+        semantics: { safe: true }
+        call: shop-api.get-order
+  consumes:
+  - type: http
+    namespace: shop-api
+    description: "Shop API."
+    baseUri: https://shop.example.com
+    resources:
+      orders:
+        path: /orders
+        operations:
+          get-order:
+            method: GET
+            outputParameters:
+              order: { type: object, value: "$.order" }
+  exposes:
+  - type: mcp
+    port: 9092
+    namespace: shop-mcp
+    description: "Shop resources."
+    resources:
+      by-id:
+        title: Order
+        uri: data://orders/{id}
+        ref: shop.get-order
+      through-with:
+        title: Order by key
+        uri: data://orders-by-key/{key}
+        ref: shop.get-order-by-key
+        with:
+          order-id: "{{key}}"
+      through-the-namespace:
+        title: Order by alias
+        uri: data://orders-by-alias/{key}
+        ref: shop.get-order-by-key
+        with:
+          order-id: shop-mcp.key
+      default-needs-nothing:
+        title: Default order
+        uri: data://orders-default
+        ref: shop.get-with-default
+      from-set:
+        title: From a set
+        uri: data://by-set/{order_id}
+        ref: shop.get-by-set
+      from-schema:
+        title: From a schema
+        uri: data://days/{day}
+        ref: shop.get-by-day
+      untyped:
+        title: Untyped
+        uri: data://untyped/{q}
+        ref: shop.get-untyped
+      safe:
+        title: Safe
+        uri: data://safe
+        ref: shop.get-safe

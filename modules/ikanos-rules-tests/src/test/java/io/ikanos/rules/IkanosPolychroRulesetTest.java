@@ -2563,6 +2563,32 @@ public class IkanosPolychroRulesetTest {
     }
 
     @Test
+    public void resourceRefRuleShouldFireOnEachRefusalTheEngineMakesAtLoad() {
+        // #1342: mirrors AggregateRefResolver.resolveMcpResourceRef
+        LintResult result = lintFixture("rules/polychro-mcp-resource-ref-violations.yaml");
+        assertTrue(result.exitCode() != 0, "a refused resource ref fails the lint");
+        assertEquals(List.of(
+                "$.capability.exposes[0].resources.object-through-schema.uri",
+                "$.capability.exposes[0].resources.object-through-with.with",
+                "$.capability.exposes[0].resources.object-variable.uri",
+                "$.capability.exposes[0].resources.required-from-set.uri",
+                "$.capability.exposes[0].resources.required-unset.uri",
+                "$.capability.exposes[0].resources.task-res.ref",
+                "$.capability.exposes[0].resources.unknown-variable.uri"),
+            result.output().lines()
+                .filter(line -> line.contains("ikanos-mcp-resource-ref"))
+                .map(line -> line.substring(0, line.indexOf("  "))).sorted().toList(),
+            result.output());
+    }
+
+    @Test
+    public void resourceRefRuleShouldNotFireOnARefTheEngineAccepts() {
+        LintResult result = lintFixture("rules/polychro-mcp-resource-ref-compliant.yaml");
+        assertEquals(0, findings(result, "ikanos-mcp-resource-ref"), result.output());
+        assertEquals(0, result.exitCode(), result.output());
+    }
+
+    @Test
     public void elicitRequestKeyRuleShouldNotFireWhenEachEntryAsksUnderAKeyOnce() {
         LintResult result = lintFixture("rules/polychro-elicit-request-key-compliant.yaml");
         assertEquals(0, findings(result, "ikanos-elicit-request-key-unique"), result.output());
