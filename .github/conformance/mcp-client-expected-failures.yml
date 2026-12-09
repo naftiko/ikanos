@@ -17,7 +17,7 @@ client:
   # A consumed adapter has no user agent: Ikanos gets its own token with the client credentials
   # or refresh token grant, from a client it was registered as. It does no authorization code
   # grant (with PKCE), no Dynamic Client Registration and no Client ID Metadata Document, which
-  # these scenarios need, so it calls the server without a token and stops at the 401. #1311
+  # these scenarios need, so it calls the server without a token and stops at the 401. #1336
   - auth/metadata-default
   - auth/metadata-var1
   - auth/metadata-var2
@@ -48,6 +48,6 @@ client:
 
   # --- Standard and custom headers (SEP-2243) ------------------------------------------------
   # No x-mcp-header support: tool arguments are not mirrored into Mcp-Param-* headers, and a
-  # tool with an invalid x-mcp-header is not rejected. #1311
+  # tool with an invalid x-mcp-header is not rejected. #1338
   - http-custom-headers
   - http-invalid-tool-headers
