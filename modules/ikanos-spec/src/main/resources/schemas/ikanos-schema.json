@@ -1001,7 +1001,7 @@
         },
         "clientCertificateAuthorities": {
           "type": "string",
-          "description": "PEM bundle of the certificate authorities that issue the client certificates the adapter accepts. Declaring it turns on mutual TLS: the adapter asks every caller for a certificate and verifies it against these authorities only, never against the JVM's trust store. Usually a `{{VAR}}` expression resolved from `binds`, such as `{{CLIENT_CA_BUNDLE}}`. The `client` prefix names what the adapter expects from the client of the connection."
+          "description": "PEM bundle of the certificate authorities that issue the client certificates the adapter accepts. Declaring it turns on mutual TLS: the adapter asks every caller for a certificate and verifies it against these authorities only, never against the JVM's trust store. Usually a `{{VAR}}` expression resolved from `binds`, such as `{{CLIENT_CA_BUNDLE}}`. Three limits: MCP defines no client certificate profile, so a generic MCP host cannot present one and only clients built for this deployment can call an `mcp` adapter that requires it; on a `control` adapter a required certificate also refuses probes that present none, such as Kubernetes `httpGet` probes; revocation is not checked (no CRL or OCSP), so a revoked certificate keeps access until it expires or its authority leaves the bundle. The `client` prefix names what the adapter expects from the client of the connection."
         },
         "clientCertificateRequired": {
           "type": "boolean",
