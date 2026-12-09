@@ -160,6 +160,17 @@ function checkLiteralPem(adapter, path) {
       path: [...path, "tls", "serverCertificate"],
     });
   }
+  const authorities = tls.clientCertificateAuthorities;
+  if (typeof authorities === "string" && !MUSTACHE_TAG.test(authorities)
+      && !authorities.includes(CERTIFICATE_BEGIN)) {
+    results.push({
+      message: "tls.clientCertificateAuthorities of the " + label(adapter) + " is written into"
+        + " the capability but holds no PEM certificate (BEGIN CERTIFICATE), so the engine"
+        + " refuses to start. Write the PEM bundle of the authorities, or reference a binding"
+        + " key such as CLIENT_CA_BUNDLE in double braces.",
+      path: [...path, "tls", "clientCertificateAuthorities"],
+    });
+  }
   const key = tls.serverPrivateKey;
   if (typeof key === "string" && !MUSTACHE_TAG.test(key)) {
     const other = key.match(OTHER_KEY);

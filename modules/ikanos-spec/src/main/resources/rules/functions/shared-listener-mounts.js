@@ -142,7 +142,10 @@ function sharedListenerTls(doc) {
   return results;
 }
 
-/** A comparable form of a tls block, `null` when absent; minVersion defaults to 1.3. */
+/**
+ * A comparable form of a tls block, `null` when absent, as the engine compares them
+ * (`ServerTlsSpec.equals`): minVersion defaults to 1.3 and clientCertificateRequired to true.
+ */
 function canonicalTls(tls) {
   if (!tls || typeof tls !== "object") {
     return null;
@@ -152,5 +155,9 @@ function canonicalTls(tls) {
     tls.serverPrivateKey === undefined ? null : tls.serverPrivateKey,
     tls.minVersion === undefined ? "1.3" : tls.minVersion,
     tls.namedGroups === undefined ? null : tls.namedGroups,
+    tls.clientCertificateAuthorities === undefined ? null : tls.clientCertificateAuthorities,
+    tls.clientCertificateRequired === undefined || tls.clientCertificateRequired === null
+      ? true
+      : tls.clientCertificateRequired,
   ]);
 }

@@ -1,10 +1,11 @@
 ---
-# Polychro fixture — ikanos-tls-literal-pem MUST FIRE, three times.
+# Polychro fixture — ikanos-tls-literal-pem MUST FIRE, four times.
 #
 # Values written without a Mustache expression are read as is at startup, and
 # the engine refuses each of these: a certificate with no BEGIN CERTIFICATE
-# block, a PKCS#1 key (BEGIN RSA PRIVATE KEY), and a key with no PEM block at
-# all. None of the values is real key material.
+# block, a PKCS#1 key (BEGIN RSA PRIVATE KEY), a key with no PEM block at all,
+# and client certificate authorities with no BEGIN CERTIFICATE block. None of
+# the values is real key material.
 ikanos: "1.0.0-beta11"
 
 info:
@@ -46,6 +47,7 @@ capability:
           bm90LWEtY2VydGlmaWNhdGU=
           -----END CERTIFICATE-----
         serverPrivateKey: "not-a-key"
+        clientCertificateAuthorities: "not-a-certificate-bundle"
       tools:
         hello:
           description: "Returns a greeting."
