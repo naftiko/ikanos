@@ -122,6 +122,25 @@ capability:
       list-ships:
         description: "List ships through the upstream MCP server."
         hints: { readOnly: true }
+  # The same upstream, discovered over plain HTTP (#1337): the MCP server and Keycloak both run on
+  # the loopback interface, so `allowLoopbackHttpDiscovery` lets discovery follow the upstream's
+  # protected resource metadata and the realm's metadata, and no tokenEndpoint is declared. The
+  # token is audienced for the upstream (RFC 8707 resource), so the call only succeeds when the
+  # token endpoint was found and used. The engine logs a WARN at start for the flag.
+  - namespace: upstream-mcp-loopback-discovery
+    type: mcp
+    endpoint: "http://localhost:3004"
+    authentication:
+      type: oauth2
+      grant: clientCredentials
+      issuer: "http://localhost:8180/realms/e2e-test"
+      allowLoopbackHttpDiscovery: true
+      clientId: "ikanos-e2e-mcp"
+      clientSecret: "{{KC_SECRET}}"
+    tools:
+      list-ships:
+        description: "List ships through the upstream MCP server."
+        hints: { readOnly: true }
   # A GraphQL API (#1295, graphql-upstream.py, started by prepare.sh) that accepts a token only
   # when Keycloak's userinfo does, and refuses the first one it accepts the GraphQL way (200, no
   # data, UNAUTHENTICATED): the adapter sends its token, then renews it and sends the document
@@ -215,6 +234,9 @@ capability:
       list-ships-discovered:
         description: "Ships listed by the upstream MCP server, its authorization server discovered"
         call: upstream-mcp-discovery.list-ships
+      list-ships-loopback-discovered:
+        description: "Ships listed by the upstream MCP server, its authorization server discovered over loopback HTTP"
+        call: upstream-mcp-loopback-discovery.list-ships
       whoami-graphql:
         description: "Who the GraphQL adapter's token is"
         call: kc-graphql.whoami

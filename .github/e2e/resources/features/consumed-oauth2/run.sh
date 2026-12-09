@@ -74,6 +74,26 @@ else
   FAILED=$((FAILED + 1))
 fi
 
+# Authorization server discovery over loopback HTTP (#1337): the adapter declares no tokenEndpoint,
+# only Keycloak's realm as issuer and allowLoopbackHttpDiscovery. The upstream's token must be
+# audienced for it, so a list of ships means discovery found the token endpoint and the engine
+# used it. The engine logged a WARN for the flag, naming the adapter and nothing else.
+run_mcp_test "mcp-loopback-http-discovery" "list-ships-loopback-discovered" "$PORT" "{}" "unused" \
+  'type == "array"' 'length > 0'
+echo ""
+echo "  Test: mcp-loopback-http-discovery-warns  (engine log)"
+LOOPBACK_WARNINGS=$(docker logs "$IKANOS_CONTAINER" 2>&1 | grep "allowLoopbackHttpDiscovery is on" || true)
+if [ "$(echo "$LOOPBACK_WARNINGS" | grep -c .)" = "1" ] \
+  && echo "$LOOPBACK_WARNINGS" | grep -q "consumes 'upstream-mcp-loopback-discovery'" \
+  && ! echo "$LOOPBACK_WARNINGS" | grep -q -e "localhost" -e "8180" -e "ikanos-e2e-mcp"; then
+  echo "  PASS ✓ — mcp-loopback-http-discovery-warns"
+  PASSED=$((PASSED + 1))
+else
+  echo "  FAIL ✗ — expected a WARN naming only the namespace"
+  echo "    Log: $LOOPBACK_WARNINGS"
+  FAILED=$((FAILED + 1))
+fi
+
 # A contract adapter (#1295): the GraphQL API accepts only a token Keycloak accepts, and refuses
 # the first one it accepts with a 200 and an UNAUTHENTICATED error on the whole request. The call
 # succeeds with a renewed token: the adapter fetched and sent its token from the client module in

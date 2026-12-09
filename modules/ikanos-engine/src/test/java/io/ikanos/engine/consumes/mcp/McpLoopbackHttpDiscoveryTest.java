@@ -29,6 +29,7 @@ import org.restlet.data.Header;
 import org.restlet.data.MediaType;
 import org.restlet.data.Protocol;
 import org.restlet.data.Status;
+import io.ikanos.engine.LogCapture;
 import io.ikanos.engine.consumes.oauth2.TokenEndpointDiscovery.Discovered;
 import io.ikanos.engine.consumes.oauth2.TokenEndpointDiscovery.DiscoveryException;
 import io.ikanos.spec.consumes.ClientSpec;
@@ -182,6 +183,25 @@ class McpLoopbackHttpDiscoveryTest {
         assertEquals(List.of("tok-1"), upstream.mcpAuthorizations);
         assertTrue(upstream.reached(PRM) && upstream.reached(AS_METADATA),
                 upstream.requested.toString());
+    }
+
+    @Test
+    void startShouldLogOneWarningNamingOnlyTheNamespaceWithTheFlag() throws Exception {
+        // Built first: building an adapter may change the current Restlet context, whose logger
+        // is the one the capture attaches to
+        McpClientAdapter adapter = adapter(loopbackUpstream(), MCP, ISSUER, true);
+        List<String> warnings;
+        try (LogCapture logs = new LogCapture()) {
+            adapter.start();
+            warnings = logs.messages().stream()
+                    .filter(m -> m.contains("allowLoopbackHttpDiscovery")).toList();
+        }
+
+        assertEquals(1, warnings.size(), warnings.toString());
+        assertTrue(warnings.get(0).contains("'harness'"), warnings.get(0));
+        assertTrue(!warnings.get(0).contains("harness-secret")
+                && !warnings.get(0).contains("harness-client")
+                && !warnings.get(0).contains("localhost"), warnings.get(0));
     }
 
     @Test
