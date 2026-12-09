@@ -932,7 +932,7 @@ final class RestletMcpServer {
     /**
      * The completion handler of every prompt and resource template: answers a
      * {@code completion/complete} with {@link CompletionCompleteHandler}, as {@link #call} does,
-     * so both servers suggest the same values and refuse the same requests.
+     * so a completion gets the same values and refusals through either path.
      */
     static McpAsyncCompletionHandler completionHandler(ProtocolDispatcher dispatcher,
             McpJsonMapper mapper) {
