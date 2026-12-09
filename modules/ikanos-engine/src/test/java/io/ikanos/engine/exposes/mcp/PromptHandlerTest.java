@@ -60,6 +60,19 @@ public class PromptHandlerTest {
     }
 
     @Test
+    public void embeddedUrisShouldKeepAUriWhoseArgumentValueLooksLikeAPlaceholder() {
+        // Whether a URI waits for the steps depends on the template, never on a caller's value
+        McpServerPromptSpec spec = new McpServerPromptSpec();
+        spec.setName("embedding");
+        spec.getArguments().put("doc", new io.ikanos.spec.exposes.mcp.McpPromptArgumentSpec());
+        spec.getTemplate().add(resource("docs://{{doc}}"));
+        PromptHandler handler = new PromptHandler(Map.of(spec.getName(), spec));
+
+        assertEquals(java.util.List.of("docs://admin{{x}}"),
+                handler.embeddedUris("embedding", Map.of("doc", "admin{{x}}")));
+    }
+
+    @Test
     public void renderShouldThrowWhenPromptUnknown() {
         McpServerPromptSpec spec = new McpServerPromptSpec();
         spec.setName("known-prompt");

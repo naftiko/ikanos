@@ -169,9 +169,12 @@ public class PromptHandler {
     /**
      * The URIs of the resources the messages of an inline prompt embed, with each {@code {{arg}}}
      * placeholder filled from the declared ones among {@code arguments}, as a {@code prompts/get}
-     * fills it: a URI with a placeholder
-     * that names no declared argument (a prompt step's output, only known once the steps have
-     * run) is left out: {@code McpServerAdapter#readPromptResource} checks it when it reads it. Empty for an unknown prompt, or one read from a file.
+     * fills it: a URI with a placeholder that names no argument the caller gave (a prompt step's
+     * output, only known once the steps have run) is left out:
+     * {@code McpServerAdapter#readPromptResource} checks it when it reads it. Whether a URI is
+     * left out depends on the template only, never on the values: an argument value that holds
+     * what looks like a placeholder does not take the URI out of the check. Empty for an unknown
+     * prompt, or one read from a file.
      */
     public List<String> embeddedUris(String name, Map<String, Object> arguments) {
         McpServerPromptSpec spec = find(name);
@@ -183,12 +186,11 @@ public class PromptHandler {
                 PromptSteps.declaredArguments(spec, arguments));
         List<String> uris = new ArrayList<>();
         for (McpPromptMessageSpec msg : spec.getTemplate()) {
-            if (msg.hasResource()) {
-                String uri = substitute(msg.getResource(), args);
-                // A placeholder left over is a step's output: known once the steps have run
-                if (!uri.contains("{{")) {
-                    uris.add(uri);
-                }
+            // A placeholder that no argument fills is a step's output: known once the steps
+            // have run. Decided from the template, so a value cannot hide its URI
+            if (msg.hasResource() && PLACEHOLDER.matcher(msg.getResource()).results()
+                    .allMatch(placeholder -> args.containsKey(placeholder.group(1)))) {
+                uris.add(substitute(msg.getResource(), args));
             }
         }
         return uris;

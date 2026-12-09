@@ -173,11 +173,13 @@ public class ToolsCallHandler extends McpCallHandler {
                     String entry =
                             "mcp:" + adapter.getMcpServerSpec().getNamespace() + "/" + toolName;
                     // The task runs on another thread: it keeps the caller's validated claims
-                    // for {{auth.claims...}} templates (#998), taken from this request
+                    // for {{auth.claims...}} templates (#998), taken from this request, and
+                    // whether it came without a credential, for the reads it makes
                     Map<String, Object> caller = CallerClaims.current();
+                    boolean anonymous = CallerClaims.isAnonymous();
                     return new HandlerSuccessResult(adapter.getTaskService().create(entry,
-                            principal, argumentsNode,
-                            () -> CallerClaims.runAs(caller, () -> callTool(toolName, arguments))));
+                            principal, argumentsNode, () -> CallerClaims.runAs(caller, anonymous,
+                                    () -> callTool(toolName, arguments))));
                 }
                 // A client without tasks is answered synchronously only when the flow is expected
                 // to finish within the synchronous budget.
