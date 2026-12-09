@@ -266,7 +266,7 @@ public final class OasClientExpander {
             // swagger-parser would try the other formats it knows, among them Swagger 1.2,
             // whose resource listing names API declarations by paths this check never reads
             errors.add(where + " spec '" + specPath
-                    + "' must declare either openapi: 3.0 or 3.1, or swagger: '2.0'");
+                    + "' must declare either openapi: 3.0.x or 3.1.x, or swagger: '2.0'");
             return null;
         }
         Path sandbox = null;
@@ -735,6 +735,8 @@ public final class OasClientExpander {
                             key.getPlacement() == null ? "header" : key.getPlacement());
             // An OAuth2 or OpenID Connect access token is sent as a bearer token
             case OAUTH2, OPENIDCONNECT -> "oauth2".equals(type) || "bearer".equals(type);
+            // OpenAPI 3.1's mutualTLS: a client certificate presented during the handshake
+            case MUTUALTLS -> "mtls".equals(type);
             default -> false;
         };
     }

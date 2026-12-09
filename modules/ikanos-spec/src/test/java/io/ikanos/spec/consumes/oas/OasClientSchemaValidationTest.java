@@ -145,6 +145,15 @@ class OasClientSchemaValidationTest {
     }
 
     @Test
+    void schemaShouldAcceptMtlsAuthentication() throws Exception {
+        List<Error> errors = validate(OAS.replace(
+                "authentication: { type: bearer, token: \"{{TOKEN}}\" }",
+                "authentication: { type: mtls, clientCertificate: \"{{CERT}}\","
+                        + " clientPrivateKey: \"{{KEY}}\" }"));
+        assertTrue(errors.isEmpty(), errors.toString());
+    }
+
+    @Test
     void schemaShouldRefuseUnknownDescriptionsMode() throws Exception {
         assertFalse(validate(OAS.replace("descriptions: contract", "descriptions: both"))
                 .isEmpty());
