@@ -44,7 +44,7 @@ import io.ikanos.engine.exposes.mcp.AgentIdentityResolver;
 import io.ikanos.engine.exposes.mcp.InlineRounds;
 import io.ikanos.engine.exposes.mcp.InputRequests;
 import io.ikanos.engine.exposes.mcp.McpRequestState;
-import io.ikanos.engine.util.CallerRoot;
+import io.ikanos.validation.CallerRoot;
 import io.ikanos.engine.util.Resolver;
 import io.ikanos.spec.exposes.rest.RestServerOperationSpec;
 import io.ikanos.spec.util.IkanosMappers;

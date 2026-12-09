@@ -34,7 +34,9 @@ import io.opentelemetry.context.Context;
 import io.opentelemetry.context.Scope;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.node.ObjectNode;
+import io.ikanos.validation.StepGuardValidator;
 
+import io.ikanos.validation.StepGuard;
 /**
  * Runs the tracks of a {@code parallel} step at the same time (#1169).
  *
@@ -101,7 +103,7 @@ public final class ParallelTracks {
                     // The guard of a sequence track: a single step's runs with the step.
                     if (track.getValue() instanceof OperationStepSequenceSpec sequence
                             && !StepGuard.holds(name, sequence.getOnlyIf(),
-                                    StepGuard.parametersOf(trackRun),
+                                    Elicitation.parameters(trackRun),
                                     nodeRunner.guardEvaluationLimit())) {
                         TelemetryBootstrap.get().recordStepSkipped(stepIndex, name);
                         return trackRun;
@@ -193,12 +195,7 @@ public final class ParallelTracks {
 
     /** The steps of a track: its own step, or the steps of its {@code sequence}. */
     static Map<String, OperationStepSpec> stepsOf(String name, OperationStepSpec track) {
-        if (track instanceof OperationStepSequenceSpec sequence) {
-            return sequence.getSteps();
-        }
-        Map<String, OperationStepSpec> one = new LinkedHashMap<>();
-        one.put(name, track);
-        return one;
+        return StepGuardValidator.stepsOf(name, track);
     }
 
     /**

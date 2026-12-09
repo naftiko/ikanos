@@ -30,6 +30,7 @@ import picocli.CommandLine.Option;
 import picocli.CommandLine.Parameters;
 import picocli.CommandLine.Spec;
 
+import io.ikanos.validation.StepsMigrator;
 /**
  * {@code ikanos migrate}: rewrites capability documents written before steps became a list.
  *

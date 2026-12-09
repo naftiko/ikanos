@@ -17,7 +17,9 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import io.ikanos.engine.consumes.ConsumedResult;
+import io.ikanos.validation.StepOutcomeNames;
 
+import io.ikanos.validation.StepGuardValidator;
 /**
  * The protocol-neutral outcome of a call step, which guards and success criteria read as
  * {@code outcome.<step>}.
@@ -41,17 +43,16 @@ import io.ikanos.engine.consumes.ConsumedResult;
 public final class StepOutcomes {
 
     /** The template root under which the outcomes are read: {@code outcome.<step>}. */
-    public static final String ROOT = "outcome";
+    public static final String ROOT = StepOutcomeNames.ROOT;
 
-    public static final String SUCCESS = "success";
-    public static final String NOT_FOUND = "not-found";
-    public static final String THROTTLED = "throttled";
-    public static final String UNREACHABLE = "unreachable";
-    public static final String FAILURE = "failure";
+    public static final String SUCCESS = StepOutcomeNames.SUCCESS;
+    public static final String NOT_FOUND = StepOutcomeNames.NOT_FOUND;
+    public static final String THROTTLED = StepOutcomeNames.THROTTLED;
+    public static final String UNREACHABLE = StepOutcomeNames.UNREACHABLE;
+    public static final String FAILURE = StepOutcomeNames.FAILURE;
 
     /** Every outcome, in the order the spec lists them. */
-    public static final List<String> VOCABULARY =
-            List.of(SUCCESS, NOT_FOUND, THROTTLED, UNREACHABLE, FAILURE);
+    public static final List<String> VOCABULARY = StepOutcomeNames.VOCABULARY;
 
     private StepOutcomes() {
     }
@@ -165,7 +166,7 @@ public final class StepOutcomes {
 
     /** Whether {@code value} is the engine's own map of outcomes. */
     static boolean isOutcomes(Object value) {
-        return value instanceof OutcomeMap;
+        return StepOutcomeNames.isOutcomes(value);
     }
 
     /**
@@ -191,7 +192,8 @@ public final class StepOutcomes {
     }
 
     /** The map of outcomes, told apart from a caller's parameter of the same name. */
-    static final class OutcomeMap extends LinkedHashMap<String, Object> {
+    static final class OutcomeMap extends LinkedHashMap<String, Object>
+            implements StepOutcomeNames.Outcomes {
         private static final long serialVersionUID = 1L;
 
         /** The steps whose outcome this run recorded, as opposed to inherited. */

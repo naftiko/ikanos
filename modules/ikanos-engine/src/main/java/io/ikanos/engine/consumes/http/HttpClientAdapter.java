@@ -33,8 +33,8 @@ import io.ikanos.engine.consumes.tunnel.Tunnel;
 import io.ikanos.engine.consumes.tunnel.TunnelClientTransport;
 import io.ikanos.engine.consumes.tunnel.TunnelRouteTable;
 import io.ikanos.engine.observability.MtlsCertificates;
-import io.ikanos.engine.util.CallerRoot;
-import io.ikanos.engine.util.InputDefaults;
+import io.ikanos.validation.CallerRoot;
+import io.ikanos.validation.InputDefaults;
 import io.ikanos.engine.util.Resolver;
 import io.ikanos.spec.InputParameterSpec;
 import io.ikanos.spec.consumes.http.HttpClientOperationSpec;
@@ -58,7 +58,9 @@ import java.util.regex.Pattern;
 import io.ikanos.spec.util.IkanosMappers;
 import tools.jackson.core.JacksonException;
 import tools.jackson.core.StreamReadFeature;
+import io.ikanos.validation.RequestHeaders;
 
+import io.ikanos.validation.ConsumedHeaderValidator;
 /**
  * HTTP Client Adapter implementation
  */
@@ -559,11 +561,7 @@ public class HttpClientAdapter extends ClientAdapter {
      *         replace it
      */
     static boolean encodesBody(Object bodySpec) {
-        if (!(bodySpec instanceof Map<?, ?> bodyMap)) {
-            return false;
-        }
-        String type = String.valueOf(bodyMap.get("type"));
-        return "multipartForm".equalsIgnoreCase(type) || "formUrlEncoded".equalsIgnoreCase(type);
+        return RequestHeaders.encodesBody(bodySpec);
     }
 
     /**
@@ -572,15 +570,8 @@ public class HttpClientAdapter extends ClientAdapter {
      *         ({@code application/x-www-form-urlencoded}) body {@code bodySpec}
      */
     static boolean describesEncodedBody(Object bodySpec, MediaType mediaType) {
-        if (!(bodySpec instanceof Map<?, ?> bodyMap) || mediaType == null) {
-            return false;
-        }
-        String type = String.valueOf(bodyMap.get("type"));
-        if ("multipartForm".equalsIgnoreCase(type)) {
-            return "multipart".equalsIgnoreCase(mediaType.getMainType());
-        }
-        return "formUrlEncoded".equalsIgnoreCase(type)
-                && mediaType.equals(MediaType.APPLICATION_WWW_FORM, true);
+        return mediaType != null && RequestHeaders.describesEncodedBody(bodySpec,
+                mediaType.getMainType() + "/" + mediaType.getSubType());
     }
 
     /**

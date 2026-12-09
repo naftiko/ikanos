@@ -207,7 +207,7 @@ class FormUrlEncodedBodyTest {
     @Test
     void encodeShouldRejectUnresolvedTemplateWithOnlyTheCallerRoot() {
         Map<String, Object> parameters = new java.util.HashMap<>();
-        parameters.put(Resolver.CALLER_ROOT, new io.ikanos.engine.util.CallerRoot(
+        parameters.put(Resolver.CALLER_ROOT, new io.ikanos.validation.CallerRoot(
                 Map.of("claims", Map.of("sub", "alice"))));
 
         assertThrows(IllegalArgumentException.class,

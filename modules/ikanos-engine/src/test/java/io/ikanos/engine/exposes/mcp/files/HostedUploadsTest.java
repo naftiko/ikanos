@@ -31,7 +31,7 @@ import java.util.List;
 import java.util.Map;
 import org.junit.jupiter.api.Test;
 import io.ikanos.engine.exposes.mcp.files.HostedUploads.Received;
-import io.ikanos.engine.util.FileInputs;
+import io.ikanos.validation.FileInputs;
 import io.ikanos.spec.IkanosSpec;
 import io.ikanos.spec.InputParameterSpec;
 import io.ikanos.spec.consumes.http.ApiKeyAuthenticationSpec;

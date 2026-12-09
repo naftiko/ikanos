@@ -14,11 +14,9 @@
 package io.ikanos.engine.definitions;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
-import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.util.List;
-import java.util.Set;
 
 import org.junit.jupiter.api.Test;
 
@@ -33,6 +31,7 @@ import io.ikanos.spec.util.IkanosMappers;
 import io.ikanos.spec.util.StepOutputMappingSpec;
 import io.ikanos.spec.util.VersionHelper;
 
+import io.ikanos.validation.DefinitionsExpander;
 /**
  * Unit tests for mapping sets in steps-mode {@code mappings} (#1150): an entry that lists
  * {@code mappingSets} roots their paths with its {@code target} and {@code value}, and expands to
@@ -943,13 +942,6 @@ class StepMappingSetsExpanderTest {
                 + ".l1699\",\"value\":\"$.ships.flagship" + ".v".repeat(63) + ".x\""));
     }
 
-    @Test
-    void levelsShouldCountPropertyNamesAndArrayItemSteps() {
-        assertEquals(1, DefinitionsExpander.levels("imo"));
-        assertEquals(3, DefinitionsExpander.levels("specs.engine.power"));
-        assertEquals(5, DefinitionsExpander.levels("crew[].contact.phones[]"));
-    }
-
     private static String mappings(IkanosSpec spec, String tool) throws Exception {
         McpServerToolSpec unit = ((McpServerSpec) spec.getCapability().getExposes().get(0))
                 .getTools().get(tool);
@@ -966,23 +958,6 @@ class StepMappingSetsExpanderTest {
                       namespace: tools
                 %s      tools:
                 %s""".formatted(IKANOS, definitions.indent(6), tools.indent(8)));
-    }
-
-    @Test
-    void overlapsShouldMatchAnExplicitTargetItsAncestorsAndItsDescendants() {
-        Set<String> explicit = Set.of("flagship.specs.tonnage", "fleet");
-        Set<String> ancestors = DefinitionsExpander.Namespace.ancestors(explicit);
-
-        // Equal, an ancestor of an explicit target, and inside one
-        assertTrue(DefinitionsExpander.Namespace.overlaps(explicit, ancestors,
-                "flagship.specs.tonnage"));
-        assertTrue(DefinitionsExpander.Namespace.overlaps(explicit, ancestors, "flagship.specs"));
-        assertTrue(DefinitionsExpander.Namespace.overlaps(explicit, ancestors, "fleet.size"));
-        // A sibling, or a name that only starts like an explicit target
-        assertFalse(DefinitionsExpander.Namespace.overlaps(explicit, ancestors,
-                "flagship.specs.beam"));
-        assertFalse(DefinitionsExpander.Namespace.overlaps(explicit, ancestors, "fleets"));
-        assertFalse(DefinitionsExpander.Namespace.overlaps(explicit, ancestors, "flag"));
     }
 
     private static IkanosSpec read(String yaml) throws Exception {

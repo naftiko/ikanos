@@ -19,8 +19,8 @@ import java.util.List;
 import java.util.Map;
 
 import io.ikanos.engine.exposes.mcp.files.McpFiles;
-import io.ikanos.engine.util.BinarySize;
-import io.ikanos.engine.util.InputDefaults;
+import io.ikanos.validation.BinarySize;
+import io.ikanos.validation.InputDefaults;
 import io.ikanos.spec.InputParameterSpec;
 import io.ikanos.spec.util.IkanosMappers;
 import tools.jackson.databind.ObjectMapper;

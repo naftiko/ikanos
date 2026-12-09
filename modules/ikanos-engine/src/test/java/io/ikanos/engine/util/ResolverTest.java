@@ -34,6 +34,9 @@ import io.ikanos.spec.OutputParameterSpec;
 import io.ikanos.spec.InputParameterSpec;
 import io.ikanos.spec.util.IkanosMappers;
 
+import io.ikanos.validation.CallerRoot;
+import io.ikanos.validation.CallerClaimMissingException;
+import io.ikanos.validation.CallerRootExposedException;
 public class ResolverTest {
 
     private static final ObjectMapper MAPPER = IkanosMappers.json();

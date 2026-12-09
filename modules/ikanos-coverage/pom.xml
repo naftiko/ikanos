@@ -57,6 +57,12 @@
 
         <dependency>
             <groupId>io.ikanos</groupId>
+            <artifactId>ikanos-validation</artifactId>
+            <version>${project.version}</version>
+        </dependency>
+
+        <dependency>
+            <groupId>io.ikanos</groupId>
             <artifactId>ikanos-engine</artifactId>
             <version>${project.version}</version>
         </dependency>

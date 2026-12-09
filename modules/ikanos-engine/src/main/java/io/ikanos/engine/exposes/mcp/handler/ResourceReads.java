@@ -23,7 +23,7 @@ import io.ikanos.engine.exposes.mcp.ResourceHandler;
 import io.ikanos.engine.exposes.mcp.ResourceNotFoundException;
 import io.ikanos.engine.exposes.mcp.model.HandlerFailureResult;
 import io.ikanos.engine.exposes.mcp.model.HandlerResult;
-import io.ikanos.engine.util.CallerClaimMissingException;
+import io.ikanos.validation.CallerClaimMissingException;
 import io.ikanos.engine.util.OperationStepExecutor;
 import io.ikanos.engine.util.OutputSelectionException;
 import tools.jackson.databind.JsonNode;

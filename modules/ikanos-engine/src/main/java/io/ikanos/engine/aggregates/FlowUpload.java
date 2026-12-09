@@ -42,7 +42,7 @@ import org.restlet.Context;
 import io.ikanos.engine.consumes.ConsumedResult;
 import io.ikanos.engine.exposes.CallerClaims;
 import io.ikanos.engine.util.Converter;
-import io.ikanos.engine.util.FileInputs;
+import io.ikanos.validation.FileInputs;
 import io.ikanos.engine.util.FileSignatures;
 import io.ikanos.engine.util.OperationStepExecutor;
 import io.ikanos.spec.InputParameterSpec;

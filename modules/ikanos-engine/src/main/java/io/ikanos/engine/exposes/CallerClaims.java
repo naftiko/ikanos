@@ -22,7 +22,7 @@ import java.util.Map;
 import java.util.function.Supplier;
 import org.restlet.Request;
 import com.nimbusds.jwt.JWTClaimsSet;
-import io.ikanos.engine.util.CallerRoot;
+import io.ikanos.validation.CallerRoot;
 import io.ikanos.engine.util.Resolver;
 
 /**

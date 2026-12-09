@@ -20,7 +20,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 import java.util.List;
 import java.util.Map;
 import org.junit.jupiter.api.Test;
-import io.ikanos.engine.consumes.ConsumedTemplateValidator;
+import io.ikanos.validation.ConsumedTemplateValidator;
 import io.ikanos.engine.consumes.oauth2.TestKeys;
 import io.ikanos.spec.IkanosSpec;
 import io.ikanos.spec.consumes.ContractClientSpec;

@@ -27,7 +27,7 @@ import org.junit.jupiter.api.Test;
 import io.ikanos.engine.consumes.ConsumedOperationView;
 import io.ikanos.engine.consumes.ConsumedResult;
 import io.ikanos.engine.consumes.Outcome;
-import io.ikanos.engine.util.FileInputs;
+import io.ikanos.validation.FileInputs;
 import io.ikanos.spec.InputParameterSpec;
 import io.ikanos.spec.aggregates.AggregateFlowSpec;
 import io.ikanos.spec.aggregates.FlowUploadSpec;

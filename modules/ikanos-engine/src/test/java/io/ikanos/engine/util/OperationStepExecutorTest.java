@@ -44,6 +44,8 @@ import tools.jackson.databind.ObjectMapper;
 import io.ikanos.spec.util.IkanosMappers;
 import tools.jackson.databind.node.JsonNodeFactory;
 
+import io.ikanos.validation.CallerRoot;
+import io.ikanos.validation.CallerRootExposedException;
 /**
  * Unit tests for {@link OperationStepExecutor}: {@code mergeWithParameters}, {@code resolveHandlerWith},
  * and script steps run without a scripting spec.

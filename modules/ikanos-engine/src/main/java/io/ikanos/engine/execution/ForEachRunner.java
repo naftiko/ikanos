@@ -33,6 +33,7 @@ import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.node.ArrayNode;
 import tools.jackson.databind.node.NullNode;
 
+import io.ikanos.validation.StepGuard;
 /**
  * Runs the {@code do} of a {@code forEach} step once for each item of its list, in order
  * (#1170).
@@ -69,8 +70,8 @@ public final class ForEachRunner {
         Map<String, JsonNode> outputs = new LinkedHashMap<>(
                 run.stepContext().getAllStepOutputs());
         long evaluationLimit = nodeRunner.guardEvaluationLimit();
-        List<Object> items = itemsOf(step, StepGuard.parametersOf(run), evaluationLimit);
-        Integer limit = limitOf(step, StepGuard.parametersOf(run), evaluationLimit);
+        List<Object> items = itemsOf(step, Elicitation.parameters(run), evaluationLimit);
+        Integer limit = limitOf(step, Elicitation.parameters(run), evaluationLimit);
         if (limit != null && items.size() > limit) {
             // As SQL's LIMIT: the first items run, the rest are skipped and the call goes on.
             Context.getCurrentLogger().log(Level.WARNING, "Step '" + step.getName()
@@ -108,7 +109,7 @@ public final class ForEachRunner {
                 try (Scope itemOtel = itemSpan.makeCurrent()) {
                     if (step.getDo() instanceof io.ikanos.spec.util.OperationStepSequenceSpec seq
                             && !StepGuard.holds(step.getDo().getName(), seq.getOnlyIf(),
-                                    StepGuard.parametersOf(itemRun), evaluationLimit)) {
+                                    Elicitation.parameters(itemRun), evaluationLimit)) {
                         // Skipped for this item: a step.skip span under the item's, and no
                         // output.
                         TelemetryBootstrap.get().recordStepSkipped(stepIndex,
