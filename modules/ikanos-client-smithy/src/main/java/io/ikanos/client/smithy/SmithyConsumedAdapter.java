@@ -110,7 +110,6 @@ import io.ikanos.engine.consumes.http.ConsumedAuthentication;
 import io.ikanos.engine.consumes.oauth2.OAuth2RetryFilter;
 import io.ikanos.engine.consumes.oauth2.OAuth2TokenManager;
 import io.ikanos.engine.consumes.tunnel.Tunnel;
-import io.ikanos.engine.util.BinarySize;
 import io.ikanos.engine.util.Secrets;
 import io.ikanos.spec.InputParameterSpec;
 import io.ikanos.spec.consumes.http.AuthenticationSpec;
@@ -118,6 +117,7 @@ import io.ikanos.spec.consumes.http.AwsSigV4AuthenticationSpec;
 import io.ikanos.spec.consumes.smithy.SmithyClientSpec;
 import io.ikanos.spec.consumes.smithy.SmithyOperationSpec;
 import io.ikanos.spec.util.IkanosMappers;
+import io.ikanos.validation.BinarySize;
 
 /**
  * The {@code consumes: type: smithy} adapter: operations of a service described by a local
