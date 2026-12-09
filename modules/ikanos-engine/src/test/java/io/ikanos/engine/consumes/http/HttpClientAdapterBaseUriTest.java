@@ -79,6 +79,10 @@ class HttpClientAdapterBaseUriTest {
                         Map.of("GRAFANA_URL", "https://host.test/grafana")));
     }
 
+    /**
+     * Covers the helper alone: a capability cannot declare {@code {{API_URL}}/}, since
+     * {@code HttpClientSpec} refuses a {@code baseUri} ending in {@code /} when it is read.
+     */
     @Test
     void resolveBaseUriShouldDropTrailingSlashAfterRootAndPath() {
         assertEquals("https://api.example.com",
