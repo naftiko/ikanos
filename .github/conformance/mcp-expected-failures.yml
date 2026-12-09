@@ -10,7 +10,9 @@
 #
 # Every scenario here is scored for Tier 1. Scenarios outside the scored set (the tasks
 # extension, pending scenarios) are run and reported by tier-check but never gate the job.
-server:
+# An empty list when every scored check passes: write `server:` again, without `[]`, to
+# list a check under one of the sections below.
+server: []
   # --- Tools ---------------------------------------------------------------------------------
 
   # --- Prompts -------------------------------------------------------------------------------
