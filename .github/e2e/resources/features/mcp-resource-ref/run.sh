@@ -15,8 +15,7 @@
 # Called by the workflow with these env vars already set:
 #   IKANOS_IMAGE, IKANOS_CONTAINER, SECRETS_DIR, KC_CLIENT_SECRET, MCP_SERVER_TOKEN
 #
-# The workflow starts ikanos before calling this script and stops it after. It runs on the
-# default MCP server, and again on the Restlet one (-Dikanos.mcp.server=restlet).
+# The workflow starts ikanos before calling this script and stops it after.
 # Exit code: 0 = all passed, 1 = at least one failure
 
 set -e
