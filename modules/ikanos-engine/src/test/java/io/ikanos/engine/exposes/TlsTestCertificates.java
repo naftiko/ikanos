@@ -80,6 +80,18 @@ final class TlsTestCertificates {
                 "-keysize", "2048", "-sigalg", "SHA256withRSA")));
     }
 
+    /** @return an RSASSA-PSS 2048 certificate, the same one on every call */
+    static synchronized Identity rsaPss() {
+        return CACHE.computeIfAbsent("rsa-pss", k -> generate("rsa-pss", List.of("-keyalg",
+                "RSASSA-PSS", "-keysize", "2048", "-sigalg", "RSASSA-PSS")));
+    }
+
+    /** @return another RSASSA-PSS 2048 certificate, with a different key than {@link #rsaPss()} */
+    static synchronized Identity otherRsaPss() {
+        return CACHE.computeIfAbsent("other-rsa-pss", k -> generate("other-rsa-pss",
+                List.of("-keyalg", "RSASSA-PSS", "-keysize", "2048", "-sigalg", "RSASSA-PSS")));
+    }
+
     private static Identity generate(String name, List<String> keyOptions) {
         Path directory = null;
         try {

@@ -19,6 +19,7 @@ import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import java.security.KeyPair;
+import java.security.KeyPairGenerator;
 import java.security.PrivateKey;
 import java.security.cert.X509Certificate;
 import java.util.List;
@@ -156,5 +157,52 @@ class PemTest {
         assertTrue(error.getMessage().startsWith("the key is not a PKCS#8 PEM"),
                 error.getMessage());
         assertFalse(error.getMessage().contains("MII"), error.getMessage());
+    }
+
+    @Test
+    void requireMatchingKeyShouldCheckAnRsassaPssPair() {
+        KeyPair pss = TestPki.rsaPss();
+
+        Pem.requireMatchingKey(pss.getPrivate(), pss.getPublic(), "the key", "no match");
+        IllegalArgumentException error = assertThrows(IllegalArgumentException.class,
+                () -> Pem.requireMatchingKey(TestPki.rsaPss().getPrivate(), pss.getPublic(),
+                        "the key", "no match"));
+
+        assertEquals("no match", error.getMessage());
+    }
+
+    @Test
+    void requireMatchingKeyShouldCheckAnRsaKeyForAnRsassaPssCertificate() {
+        KeyPair pss = TestPki.rsaPss();
+
+        IllegalArgumentException error = assertThrows(IllegalArgumentException.class,
+                () -> Pem.requireMatchingKey(TestPki.rsa().getPrivate(), pss.getPublic(),
+                        "the key", "no match"));
+
+        assertEquals("no match", error.getMessage());
+    }
+
+    @Test
+    void privateKeyShouldReadAnMlDsaKeyThatRequireMatchingKeyChecks() throws Exception {
+        KeyPair mlDsa = KeyPairGenerator.getInstance("ML-DSA-65").generateKeyPair();
+        KeyPair other = KeyPairGenerator.getInstance("ML-DSA-65").generateKeyPair();
+
+        PrivateKey read = Pem.privateKey(TestPki.keyPem(mlDsa.getPrivate()), null, "the key");
+
+        Pem.requireMatchingKey(read, mlDsa.getPublic(), "the key", "no match");
+        assertThrows(IllegalArgumentException.class,
+                () -> Pem.requireMatchingKey(read, other.getPublic(), "the key", "no match"));
+    }
+
+    @Test
+    void requireMatchingKeyShouldRefuseAKeyTypeItDoesNotSupport() throws Exception {
+        KeyPair xdh = KeyPairGenerator.getInstance("X25519").generateKeyPair();
+
+        PrivateKey read = Pem.privateKey(TestPki.keyPem(xdh.getPrivate()), null, "the key");
+        IllegalArgumentException error = assertThrows(IllegalArgumentException.class,
+                () -> Pem.requireMatchingKey(read, xdh.getPublic(), "the key", "no match"));
+
+        assertEquals("the key is a XDH key, which is not supported: use an RSA, RSASSA-PSS, EC,"
+                + " EdDSA or ML-DSA key", error.getMessage());
     }
 }

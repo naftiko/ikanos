@@ -20,7 +20,6 @@ import java.security.Principal;
 import java.security.PrivateKey;
 import java.security.PublicKey;
 import java.security.SecureRandom;
-import java.security.Signature;
 import java.security.cert.CertificateExpiredException;
 import java.security.cert.CertificateNotYetValidException;
 import java.security.cert.X509Certificate;
@@ -175,50 +174,10 @@ public final class MtlsMaterial {
         }
     }
 
-    /**
-     * Checks that the key is the certificate's, by signing a challenge with the key and verifying
-     * it with the certificate's public key. Package-private for tests.
-     */
+    /** Checks that the key is the certificate's, with the check {@link Pem} shares. */
     static void checkKeyMatches(PrivateKey key, PublicKey publicKey) {
-        String algorithm = switch (key.getAlgorithm()) {
-            case "RSA" -> "SHA256withRSA";
-            case "EC" -> "SHA256withECDSA";
-            case "EdDSA", "Ed25519", "Ed448" -> "EdDSA";
-            default -> null;
-        };
-        if (algorithm == null || !compatible(key.getAlgorithm(), publicKey.getAlgorithm())) {
-            throw new IllegalArgumentException("the clientPrivateKey does not match the "
-                    + "clientCertificate (a " + key.getAlgorithm() + " key for a "
-                    + publicKey.getAlgorithm() + " certificate)");
-        }
-        try {
-            byte[] challenge = new byte[32];
-            new SecureRandom().nextBytes(challenge);
-            Signature signer = Signature.getInstance(algorithm);
-            signer.initSign(key);
-            signer.update(challenge);
-            byte[] signature = signer.sign();
-            Signature verifier = Signature.getInstance(algorithm);
-            verifier.initVerify(publicKey);
-            verifier.update(challenge);
-            if (!verifier.verify(signature)) {
-                throw new IllegalArgumentException(
-                        "the clientPrivateKey does not match the clientCertificate");
-            }
-        } catch (GeneralSecurityException e) {
-            throw new IllegalArgumentException(
-                    "the clientPrivateKey does not match the clientCertificate");
-        }
-    }
-
-    private static boolean compatible(String keyAlgorithm, String certificateAlgorithm) {
-        return keyAlgorithm.equals(certificateAlgorithm)
-                || (isEdDsa(keyAlgorithm) && isEdDsa(certificateAlgorithm));
-    }
-
-    private static boolean isEdDsa(String algorithm) {
-        return "EdDSA".equals(algorithm) || "Ed25519".equals(algorithm)
-                || "Ed448".equals(algorithm);
+        Pem.requireMatchingKey(key, publicKey, "the clientPrivateKey",
+                "the clientPrivateKey does not match the clientCertificate");
     }
 
     /** The key managers presenting {@code chain}, held in an in-memory key store. */

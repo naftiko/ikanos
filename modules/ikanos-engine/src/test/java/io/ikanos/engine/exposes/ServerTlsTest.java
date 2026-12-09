@@ -89,7 +89,29 @@ class ServerTlsTest {
                 () -> ServerTls.resolve(boundSpec(), bindings, ADAPTER));
 
         assertEquals("The tls.serverPrivateKey of " + ADAPTER
-                + " does not belong to the first certificate of tls.serverCertificate.",
+                + " does not belong to the first certificate of tls.serverCertificate",
+                error.getMessage());
+    }
+
+    @Test
+    void resolveShouldAcceptAnRsassaPssKeyAndCertificate() {
+        ServerTls tls = ServerTls.resolve(boundSpec(), bindings(TlsTestCertificates.rsaPss()),
+                ADAPTER);
+
+        assertEquals(List.of("TLSv1.3"), tls.getProtocols());
+    }
+
+    @Test
+    void resolveShouldRefuseAnRsassaPssKeyOfAnotherCertificate() {
+        Map<String, Object> bindings = Map.of(
+                "TLS_CERTIFICATE", TlsTestCertificates.rsaPss().certificatePem(),
+                "TLS_PRIVATE_KEY", TlsTestCertificates.otherRsaPss().privateKeyPem());
+
+        IllegalArgumentException error = assertThrows(IllegalArgumentException.class,
+                () -> ServerTls.resolve(boundSpec(), bindings, ADAPTER));
+
+        assertEquals("The tls.serverPrivateKey of " + ADAPTER
+                + " does not belong to the first certificate of tls.serverCertificate",
                 error.getMessage());
     }
 
@@ -103,8 +125,8 @@ class ServerTlsTest {
                 () -> ServerTls.resolve(boundSpec(), bindings, ADAPTER));
 
         assertEquals("The tls.serverPrivateKey of " + ADAPTER
-                + " does not belong to the first certificate of tls.serverCertificate.",
-                error.getMessage());
+                + " does not belong to the first certificate of tls.serverCertificate"
+                + " (a EC key for a RSA certificate)", error.getMessage());
     }
 
     @Test

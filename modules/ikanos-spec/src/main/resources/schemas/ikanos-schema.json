@@ -5718,7 +5718,7 @@
         "clientPrivateKey": {
           "type": "string",
           "minLength": 1,
-          "description": "PEM private key of the client certificate: PKCS#8 (`BEGIN PRIVATE KEY`), or encrypted PKCS#8 (`BEGIN ENCRYPTED PRIVATE KEY`) with `clientPrivateKeyPassphrase`. RSA, EC and EdDSA keys are read. Convert a PKCS#1 or SEC1 key with `openssl pkcs8 -topk8`. Bind it from a secret, such as `{{secrets.PARTNER_CLIENT_PRIVATE_KEY}}`; never write it into the capability."
+          "description": "PEM private key of the client certificate: PKCS#8 (`BEGIN PRIVATE KEY`), or encrypted PKCS#8 (`BEGIN ENCRYPTED PRIVATE KEY`) with `clientPrivateKeyPassphrase`. RSA, RSASSA-PSS, EC, EdDSA and ML-DSA keys are read; the key must be the clientCertificate's. Convert a PKCS#1 or SEC1 key with `openssl pkcs8 -topk8`. Bind it from a secret, such as `{{secrets.PARTNER_CLIENT_PRIVATE_KEY}}`; never write it into the capability."
         },
         "clientPrivateKeyPassphrase": {
           "type": "string",
