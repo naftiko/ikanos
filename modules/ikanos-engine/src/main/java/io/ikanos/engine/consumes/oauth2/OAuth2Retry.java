@@ -30,7 +30,7 @@ import io.ikanos.engine.observability.TelemetryBootstrap;
  * {@code 401}, renews the token once and sends the request once more (#1218). Shared by every
  * consumed path that speaks HTTP through a Restlet client: declared calls
  * ({@code HttpInvocation}), forward mode ({@code ResourceRestlet}) and the MCP client
- * ({@code McpStreamableHttpTransport}).
+ * ({@code McpAuthorizationFilter}, in front of {@code RestletUpstreamTransport}).
  *
  * <p>This is the HTTP form of the credential contract the design describes: the token travels as
  * {@code Authorization: Bearer} ({@link #attach}), a {@code 401} means it was refused

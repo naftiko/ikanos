@@ -14,6 +14,7 @@
 package io.ikanos.engine.consumes.mcp;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -22,6 +23,7 @@ import java.util.Map;
 import java.util.concurrent.CopyOnWriteArrayList;
 import org.junit.jupiter.api.Test;
 import io.ikanos.engine.consumes.oauth2.TokenUnavailableException;
+import io.ikanos.engine.util.McpClientCredentialsExtension;
 import org.restlet.Client;
 import org.restlet.Request;
 import org.restlet.Response;
@@ -279,5 +281,50 @@ class McpOAuth2DiscoveryTest {
 
         assertThrows(TokenUnavailableException.class,
                 () -> adapter.prepare("get-invoice", Map.of()).invoke());
+    }
+
+    /** The extensions a request declares in its client capabilities. */
+    private static JsonNode extensions(JsonNode rpc) {
+        return rpc.path("params").path("_meta")
+                .path(RestletUpstreamTransport.META_CLIENT_CAPABILITIES).path("extensions");
+    }
+
+    @Test
+    void everyCallShouldDeclareTheClientCredentialsExtensionWithClientCredentials()
+            throws Exception {
+        Upstream upstream = new Upstream();
+        McpClientAdapter adapter = adapter(upstream);
+        adapter.start();
+
+        adapter.prepare("get-invoice", Map.of()).invoke();
+
+        List<String> methods = upstream.mcpRequests.stream()
+                .map(rpc -> rpc.path("method").asString()).toList();
+        assertTrue(methods.containsAll(List.of("tools/list", "tools/call")), methods.toString());
+        for (JsonNode rpc : upstream.mcpRequests) {
+            JsonNode extension =
+                    extensions(rpc).path(McpClientCredentialsExtension.EXTENSION_ID);
+            assertTrue(extension.isObject() && extension.isEmpty(),
+                    "#1294: a clientCredentials call declares the extension: " + rpc);
+        }
+    }
+
+    @Test
+    void noCallShouldDeclareTheClientCredentialsExtensionWithRefreshToken() throws Exception {
+        Upstream upstream = new Upstream();
+        McpClientAdapter adapter = adapter(upstream, """
+                  grant: refreshToken
+                  clientSecret: billing-secret
+                  refreshToken: billing-refresh
+                """);
+        adapter.start();
+
+        adapter.prepare("get-invoice", Map.of()).invoke();
+
+        assertTrue(upstream.mcpRequests.size() >= 2, upstream.mcpRequests.toString());
+        for (JsonNode rpc : upstream.mcpRequests) {
+            assertFalse(extensions(rpc).has(McpClientCredentialsExtension.EXTENSION_ID),
+                    "#1294: only clientCredentials declares the extension: " + rpc);
+        }
     }
 }
