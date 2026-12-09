@@ -291,6 +291,27 @@ class OasClientExpanderTest {
     }
 
     @Test
+    void expandShouldReadSwagger2YamlContractAboveThreeMillionCodePoints() throws IOException {
+        // 250,000 lines of 14 code points under a vendor extension: 3.5 Mi code points
+        Files.writeString(dir.resolve("api.yaml"), """
+                swagger: '2.0'
+                info: { title: t, version: '1' }
+                host: api.example.com
+                schemes: [ https ]
+                paths:
+                  /pets:
+                    get:
+                      operationId: listPets
+                      responses: { '200': { description: ok } }
+                x-padding:
+                """ + "  - abcdefghij\n".repeat(250_000));
+
+        HttpClientSpec http = expand(client("./api.yaml", null, "", "listPets: {}\n"));
+
+        assertEquals("/pets", resource(http, "listPets").getPath());
+    }
+
+    @Test
     void expandShouldIgnoreAuthorizationAcceptAndContentTypeHeaders() throws IOException {
         Files.writeString(dir.resolve("api.yaml"), """
                 openapi: 3.0.3
