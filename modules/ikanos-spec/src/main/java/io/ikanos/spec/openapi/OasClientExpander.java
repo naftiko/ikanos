@@ -84,7 +84,12 @@ import io.swagger.v3.parser.util.DeserializationUtils;
  *       {@code wireName} (its key when absent) and {@code in} (needed when the name is used in two
  *       locations), and sets a fixed {@code value}, a {@code default}, a narrower {@code type}
  *       or a key of its own. A dotted {@code wireName} writes inside a JSON body property.</li>
- *   <li>A key used by two inputs, a {@code wireName} the contract does not have, a parameter
+ *   <li>An entry whose {@code wireName} the contract lacks is sent where its {@code in} says,
+ *       as on a {@code type: http} operation, and listed in a warning unless the adapter sets
+ *       {@code undeclaredInputs: ignore} (#1427). An operation's own {@code body} replaces the
+ *       contract's, whose fields are then no inputs.</li>
+ *   <li>A key used by two inputs, a {@code wireName} the contract does not have and no
+ *       {@code in} sends anyway, a parameter
  *       serialized in a way the HTTP adapter cannot send ({@code deepObject}, {@code matrix},
  *       {@code label}, {@code content}) and an {@code operationId} the contract does not have
  *       fail the load. API-key parameters of {@code securitySchemes} are not inputs: they
@@ -794,6 +799,12 @@ public final class OasClientExpander {
         private final List<String> errors;
         private final List<String> warnings;
         private final int errorsBefore;
+        /** Every parameter the document declares, before the expansion leaves any out. */
+        private List<Parameter> documentParameters = List.of();
+        /** Whether undeclared fields are added to a free-form object body (#1427). */
+        private boolean fieldsOnWholeBody;
+        /** The inputs the document does not declare, for the warning once the operation loads. */
+        private final List<String> undeclaredNamesSent = new ArrayList<>();
 
         OperationExpander(OasClientSpec oas, OpenAPI openApi, Located located,
                 OasOperationSpec operation, String where, List<String> errors,
@@ -816,15 +827,35 @@ public final class OasClientExpander {
                 return null;
             }
             List<ContractInput> contract = new ArrayList<>(parameters());
-            BodyShape body = bodyShape();
-            if (body != null) {
+            boolean shaped = operation.getBody() != null;
+            int beforeBody = errors.size();
+            // A shaped body keeps the document's default body only to know its field names
+            BodyShape body = bodyShape(shaped ? null : operation.getContentType());
+            if (shaped) {
+                // The contract's body is replaced: its problems do not matter, and contentType
+                // may name a media type the contract does not offer
+                errors.subList(beforeBody, errors.size()).clear();
+                String contentType = operation.getContentType();
+                if (contentType != null && (body == null
+                        || !contentType.equals(body.mediaType()))) {
+                    body = new BodyShape(contentType, kind(contentType), false,
+                            body != null ? body.inputs() : List.of());
+                }
+            } else if (body != null) {
                 contract.addAll(body.inputs());
             }
-            List<Bound> bound = bind(contract, body);
+            List<Bound> bound = bind(contract, body, shaped);
             if (errors.size() > errorsBefore) {
                 return null;
             }
-            return build(bound, body);
+            HttpClientOperationSpec http = build(bound, body, shaped);
+            if (http != null && !undeclaredNamesSent.isEmpty() && oas.warnUndeclaredInputs()) {
+                warnings.add(where + ": " + String.join(", ", undeclaredNamesSent)
+                        + (undeclaredNamesSent.size() == 1 ? " is" : " are")
+                        + " not in the contract operation (undeclaredInputs: ignore leaves this"
+                        + " out)");
+            }
+            return http;
         }
 
         // -- contract inputs ----------------------------------------------------------------
@@ -847,6 +878,7 @@ public final class OasClientExpander {
                     }
                 }
             }
+            documentParameters = new ArrayList<>(merged.values());
             List<ContractInput> inputs = new ArrayList<>();
             for (Parameter parameter : merged.values()) {
                 if (isIgnoredHeader(parameter) || isSecurityParameter(parameter)
@@ -886,6 +918,11 @@ public final class OasClientExpander {
         }
 
         private boolean isSecurityParameter(Parameter parameter) {
+            return isSecurityName(parameter.getIn(), parameter.getName());
+        }
+
+        /** @return whether an API key of the document's securitySchemes is sent here */
+        private boolean isSecurityName(String in, String name) {
             if (openApi.getComponents() == null
                     || openApi.getComponents().getSecuritySchemes() == null) {
                 return false;
@@ -893,8 +930,8 @@ public final class OasClientExpander {
             for (SecurityScheme scheme : openApi.getComponents().getSecuritySchemes().values()) {
                 if (scheme != null && scheme.getType() == SecurityScheme.Type.APIKEY
                         && scheme.getIn() != null && scheme.getName() != null
-                        && scheme.getIn().toString().equalsIgnoreCase(parameter.getIn())
-                        && scheme.getName().equalsIgnoreCase(parameter.getName())) {
+                        && scheme.getIn().toString().equalsIgnoreCase(in)
+                        && scheme.getName().equalsIgnoreCase(name)) {
                     return true;
                 }
             }
@@ -994,11 +1031,13 @@ public final class OasClientExpander {
         }
 
         /**
+         * @param contentType the media type the operation chooses, or {@code null} for the
+         *        default: {@code application/json}, or the only one offered
          * @return the request body: its media type, its kind ({@code json}, {@code json-whole},
          *         {@code formUrlEncoded}, {@code multipartForm}, {@code text}, {@code xml},
          *         {@code binary}) and its inputs, or {@code null} for an operation without one
          */
-        private BodyShape bodyShape() {
+        private BodyShape bodyShape(String contentType) {
             io.swagger.v3.oas.models.parameters.RequestBody requestBody =
                     located.operation().getRequestBody();
             if (requestBody != null && requestBody.get$ref() != null) {
@@ -1008,14 +1047,14 @@ public final class OasClientExpander {
             }
             if (requestBody == null || requestBody.getContent() == null
                     || requestBody.getContent().isEmpty()) {
-                if (operation.getContentType() != null) {
-                    errors.add(where + ": contentType '" + operation.getContentType()
+                if (contentType != null) {
+                    errors.add(where + ": contentType '" + contentType
                             + "' is set, but the operation has no request body");
                 }
                 return null;
             }
             Map<String, MediaType> content = requestBody.getContent();
-            String mediaType = operation.getContentType();
+            String mediaType = contentType;
             if (mediaType != null) {
                 if (!content.containsKey(mediaType)) {
                     errors.add(where + ": contentType '" + mediaType + "' is not one of "
@@ -1101,20 +1140,34 @@ public final class OasClientExpander {
 
         // -- binding ------------------------------------------------------------------------
 
-        private List<Bound> bind(List<ContractInput> contract, BodyShape body) {
+        /**
+         * @param body the contract's request body, or the one a shaped {@code body} is sent as
+         * @param shaped whether the operation's own {@code body} replaces the contract's, whose
+         *        fields are then no inputs and may not be named
+         */
+        private List<Bound> bind(List<ContractInput> contract, BodyShape body, boolean shaped) {
             // Bound in the contract's order, so parameters are sent as the contract lists them
             Map<ContractInput, List<Bound>> local = new java.util.IdentityHashMap<>();
             Set<String> nestedProperties = new HashSet<>();
+            // Inputs the contract does not declare, sent after its own (#1427)
+            List<Bound> undeclared = new ArrayList<>();
+            Set<String> undeclaredNames = new HashSet<>();
             for (InputParameterSpec entry : operation.getInputParameters()) {
                 String key = entry.getName();
                 String wire = entry.getWireName() != null && !entry.getWireName().isBlank()
                         ? entry.getWireName() : key;
                 List<ContractInput> candidates = new ArrayList<>();
                 for (ContractInput input : contract) {
-                    if (!input.wireName.isEmpty() && input.wireName.equals(wire)
+                    if (!input.wireName.isEmpty() && sameName(input.in, input.wireName, wire)
                             && (entry.getIn() == null || entry.getIn().equals(input.in))) {
                         candidates.add(input);
                     }
+                }
+                if (shaped && candidates.isEmpty() && (BODY.equals(entry.getIn())
+                        || (entry.getIn() == null && namesBodyField(body, wire)))) {
+                    errors.add(where + ": input '" + key + "' writes the request body, which"
+                            + " body replaces: its template names the values it sends");
+                    continue;
                 }
                 if (candidates.isEmpty() && body != null && "json".equals(body.kind())
                         && wire.contains(".")
@@ -1137,10 +1190,37 @@ public final class OasClientExpander {
                         && (entry.getIn() == null || BODY.equals(entry.getIn()))) {
                     candidates.add(body.inputs().get(0));
                 }
+                if (candidates.isEmpty() && entry.getIn() != null) {
+                    Bound added = undeclared(entry, key, wire, contract, body, nestedProperties);
+                    if (added == null) {
+                        continue;
+                    }
+                    String in = added.contract().in;
+                    // A body member written twice is caught when the body is built
+                    if (!BODY.equals(in) && !undeclaredNames.add(in + ":"
+                            + ("header".equals(in) ? wire.toLowerCase(Locale.ROOT) : wire))) {
+                        errors.add(where + ": two inputs name the " + in + " parameter '"
+                                + wire + "'");
+                        continue;
+                    }
+                    undeclared.add(added);
+                    continue;
+                }
                 if (candidates.isEmpty()) {
-                    errors.add(where + ": input '" + key + "' names '" + wire + "'"
-                            + (entry.getIn() != null ? " in " + entry.getIn() : "")
-                            + ", which the contract operation does not have");
+                    String reason = null;
+                    for (Parameter parameter : documentParameters) {
+                        if (reason == null
+                                && sameName(parameter.getIn(), parameter.getName(), wire)) {
+                            reason = leftOutReason(parameter);
+                            if (reason != null) {
+                                reason = "the " + parameter.getIn() + " parameter '"
+                                        + parameter.getName() + "', which " + reason;
+                            }
+                        }
+                    }
+                    errors.add(where + ": input '" + key + "' names " + (reason != null ? reason
+                            : "'" + wire + "', which the contract operation does not have: add"
+                                    + " in to send it anyway"));
                     continue;
                 }
                 if (candidates.size() > 1) {
@@ -1178,6 +1258,14 @@ public final class OasClientExpander {
                 }
                 bound.add(new Bound(key, input, bodyPath(input), null));
             }
+            bound.addAll(undeclared);
+            if (fieldsOnWholeBody && local.containsKey(body.inputs().get(0))) {
+                errors.add(where + ": input '" + local.get(body.inputs().get(0)).get(0).key()
+                        + "' writes the whole request body, but other inputs add fields to it");
+            }
+            for (Bound b : undeclared) {
+                undeclaredNamesSent.add(b.contract().in + " '" + b.contract().wireName + "'");
+            }
             Map<String, Bound> byKey = new LinkedHashMap<>();
             for (Bound b : bound) {
                 Bound previous = byKey.putIfAbsent(b.key(), b);
@@ -1188,6 +1276,209 @@ public final class OasClientExpander {
                 }
             }
             return bound;
+        }
+
+        /**
+         * @return whether {@code wire} names a field of the contract's request body, or the
+         *         whole body ({@code body}), or a member inside a field ({@code owner.email})
+         */
+        private static boolean namesBodyField(BodyShape body, String wire) {
+            if (body == null) {
+                return false;
+            }
+            String top = wire.split("\\.", -1)[0];
+            for (ContractInput input : body.inputs()) {
+                if (input.wireName.isEmpty() ? BODY.equals(wire) : input.wireName.equals(top)) {
+                    return true;
+                }
+            }
+            return false;
+        }
+
+        /**
+         * Binds an entry whose {@code wireName} the contract operation does not declare, sent
+         * where its {@code in} says, as on a {@code type: http} operation (#1427).
+         *
+         * @return the bound input, or {@code null} after adding an error
+         */
+        private Bound undeclared(InputParameterSpec entry, String key, String wire,
+                List<ContractInput> contract, BodyShape body, Set<String> nestedProperties) {
+            String in = entry.getIn();
+            String reserved = reservedReason(in, wire);
+            if (reserved != null) {
+                errors.add(where + ": input '" + key + "' names the " + in + " parameter '"
+                        + wire + "', which " + reserved);
+                return null;
+            }
+            // Checked against every parameter the document declares, the ones the expansion
+            // leaves out included (security, ignored headers, adapter-sent, cookie)
+            List<String> declaredIn = new ArrayList<>();
+            for (Parameter parameter : documentParameters) {
+                if (!sameName(parameter.getIn(), parameter.getName(), wire)) {
+                    continue;
+                }
+                if (!parameter.getIn().equals(in)) {
+                    declaredIn.add(parameter.getIn());
+                    continue;
+                }
+                String reason = leftOutReason(parameter);
+                if (reason != null) {
+                    errors.add(where + ": input '" + key + "' names the " + in + " parameter '"
+                            + parameter.getName() + "', which " + reason);
+                    return null;
+                }
+            }
+            for (ContractInput input : contract) {
+                if (BODY.equals(input.in) && input.wireName.equals(wire)) {
+                    declaredIn.add(BODY);
+                }
+            }
+            if (!declaredIn.isEmpty()) {
+                errors.add(where + ": input '" + key + "' names '" + wire + "' in " + in
+                        + ", but the contract has it in " + String.join(" and ", declaredIn)
+                        + ": an input the contract declares is sent where it says");
+                return null;
+            }
+            if (("query".equals(in) || "header".equals(in)) && adapterSends(in, wire)) {
+                errors.add(where + ": input '" + key + "' names the " + in + " parameter '"
+                        + wire + "', which the adapter's own inputParameters already send");
+                return null;
+            }
+            switch (in) {
+                case "query", "header" -> {
+                    ContractInput input = new ContractInput(in, wire, null, entry.isRequired(),
+                            null, null);
+                    input.claimed = true;
+                    return new Bound(key, input, null, entry);
+                }
+                case "path" -> {
+                    if (!located.path().contains("{" + wire + "}")) {
+                        errors.add(where + ": input '" + key + "' names '" + wire
+                                + "' in path, but the path has no placeholder '{" + wire
+                                + "}'");
+                        return null;
+                    }
+                    ContractInput input = new ContractInput(in, wire, null, true, null, null);
+                    input.claimed = true;
+                    return new Bound(key, input, null, entry);
+                }
+                case BODY -> {
+                    boolean freeForm = isFreeFormObjectBody(body);
+                    if (body == null || !("json".equals(body.kind()) || freeForm)) {
+                        errors.add(where + ": input '" + key + "' names '" + wire
+                                + "' in body, but the contract operation has no JSON object"
+                                + " body to add it to");
+                        return null;
+                    }
+                    List<String> path = List.of(wire.split("\\.", -1));
+                    if (path.contains("")) {
+                        errors.add(where + ": input '" + key + "' names '" + wire
+                                + "', which has an empty segment");
+                        return null;
+                    }
+                    if (freeForm) {
+                        // Fields of a free-form object body: the whole body is no input then
+                        fieldsOnWholeBody = true;
+                        nestedProperties.add(body.inputs().get(0).wireName);
+                    }
+                    ContractInput top = bodyProperty(contract, path.get(0));
+                    if (top != null) {
+                        String scalar = scalarOnPath(top, path);
+                        if (scalar != null) {
+                            errors.add(where + ": input '" + key + "' names '" + wire
+                                    + "' in body, but the contract types '" + scalar
+                                    + "' as no object, so nothing can be added below it");
+                            return null;
+                        }
+                        // A member below a declared field: the field is no input of its own
+                        nestedProperties.add(top.wireName);
+                        top.claimed = true;
+                    }
+                    ContractInput input = new ContractInput(BODY, wire, null,
+                            entry.isRequired(), null, null);
+                    input.claimed = true;
+                    return new Bound(key, input, path, entry);
+                }
+                default -> {
+                    errors.add(where + ": input '" + key + "' names '" + wire + "' in " + in
+                            + ", which an OpenAPI operation input cannot use");
+                    return null;
+                }
+            }
+        }
+
+        /** @return whether two names name one parameter: header names ignore case */
+        static boolean sameName(String in, String a, String b) {
+            return "header".equals(in) ? a.equalsIgnoreCase(b) : a.equals(b);
+        }
+
+        /**
+         * @return why no entry may send this parameter, declared by the document or not: the
+         *         {@code Authorization} and {@code Content-Type} headers and the API keys of the
+         *         document's {@code securitySchemes}; {@code null} when an entry may
+         */
+        private String reservedReason(String in, String name) {
+            if ("header".equals(in) && "authorization".equalsIgnoreCase(name)) {
+                return "authentication sends";
+            }
+            if ("header".equals(in) && "content-type".equalsIgnoreCase(name)) {
+                return "comes from the request body: set contentType instead";
+            }
+            if (isSecurityName(in, name)) {
+                return "is an API key of the document's securitySchemes: authentication sends it";
+            }
+            return null;
+        }
+
+        /**
+         * @return why a parameter the document declares is no input of the operation, or
+         *         {@code null} when an entry may still send it ({@code Accept}, which OpenAPI
+         *         says to ignore in the document, but a capability may set)
+         */
+        private String leftOutReason(Parameter parameter) {
+            if (isSecurityParameter(parameter)) {
+                return "is an API key of the document's securitySchemes: authentication sends it";
+            }
+            if (isIgnoredHeader(parameter) && !"accept".equalsIgnoreCase(parameter.getName())) {
+                return "comes from authentication or the request body, as OpenAPI says";
+            }
+            if (isAdapterParameter(parameter)) {
+                return "the adapter's own inputParameters already send";
+            }
+            return null;
+        }
+
+        /**
+         * @return whether the request body is a JSON object the document gives no properties
+         *         for (no schema, or an object without {@code properties}), so fields may be
+         *         added to it
+         */
+        private static boolean isFreeFormObjectBody(BodyShape body) {
+            if (body == null || !"json-whole".equals(body.kind()) || body.inputs().size() != 1) {
+                return false;
+            }
+            Schema<?> schema = body.inputs().get(0).schema;
+            String type = schema != null ? ikanosType(schema) : null;
+            return schema == null || type == null || "object".equals(type);
+        }
+
+        /**
+         * @return the dotted name of the first field along {@code path} that the contract
+         *         types as something other than an object, with more segments below it, or
+         *         {@code null} when every declared field on the way is an object or free-form
+         */
+        @SuppressWarnings("rawtypes")
+        static String scalarOnPath(ContractInput top, List<String> path) {
+            Schema<?> current = top.schema;
+            for (int i = 1; i < path.size() && current != null; i++) {
+                String type = ikanosType(current);
+                if (type != null && !"object".equals(type)) {
+                    return String.join(".", path.subList(0, i));
+                }
+                Map<String, Schema> properties = current.getProperties();
+                current = properties != null ? properties.get(path.get(i)) : null;
+            }
+            return null;
         }
 
         private static ContractInput bodyProperty(List<ContractInput> contract, String name) {
@@ -1273,7 +1564,8 @@ public final class OasClientExpander {
 
         // -- building -----------------------------------------------------------------------
 
-        private HttpClientOperationSpec build(List<Bound> bound, BodyShape body) {
+        private HttpClientOperationSpec build(List<Bound> bound, BodyShape body,
+                boolean shaped) {
             HttpClientOperationSpec http = new HttpClientOperationSpec();
             http.setName(operation.getName());
             http.setMethod(located.method());
@@ -1361,19 +1653,22 @@ public final class OasClientExpander {
             HttpClientResourceSpec resource = new HttpClientResourceSpec(
                     path(located.path(), pathKeys), operation.getName(), null);
             http.setParentResource(resource);
-            if (body != null) {
-                http.setBody(body(body, jsonData, parts, wholeBody));
-                if (("json".equals(body.kind()) || "json-whole".equals(body.kind())
-                        || "text".equals(body.kind()) || "xml".equals(body.kind()))
-                        && !body.mediaType().equalsIgnoreCase(JSON)
-                        && !"application/xml".equalsIgnoreCase(body.mediaType())) {
-                    // A text body is sent as JSON unless a Content-Type says otherwise
-                    InputParameterSpec contentType = new InputParameterSpec();
-                    contentType.setName("Content-Type");
-                    contentType.setIn("header");
-                    contentType.setValue(body.mediaType());
-                    httpInputs.put("header:Content-Type", contentType);
-                }
+            if (shaped) {
+                http.setBody(operation.getBody());
+            } else if (body != null) {
+                // Fields added to a free-form object body make it an object of fields
+                BodyShape sent = fieldsOnWholeBody
+                        ? new BodyShape(body.mediaType(), "json", body.required(), body.inputs())
+                        : body;
+                http.setBody(body(sent, jsonData, parts, wholeBody));
+            }
+            String contentType = contentTypeHeader(body, shaped);
+            if (contentType != null) {
+                InputParameterSpec header = new InputParameterSpec();
+                header.setName("Content-Type");
+                header.setIn("header");
+                header.setValue(contentType);
+                httpInputs.put("header:Content-Type", header);
             }
             // Keyed by name, as a declared map is: the keys of the bound inputs are unique
             Map<String, InputParameterSpec> inputs = new LinkedHashMap<>();
@@ -1381,6 +1676,44 @@ public final class OasClientExpander {
             http.setInputParameters(inputs);
             http.setContractInputs(typed);
             return errors.size() > errorsBefore ? null : http;
+        }
+
+        /**
+         * @return the media type to send as a {@code Content-Type} header, or {@code null} when
+         *         the HTTP adapter's own one for the body is right: a JSON body is sent as
+         *         {@code application/json}, an XML one as {@code application/xml}, and form,
+         *         multipart and binary bodies set their own. A shaped body is sent with the
+         *         document's media type, or {@code contentType}, whatever its form.
+         */
+        private String contentTypeHeader(BodyShape body, boolean shaped) {
+            if (body == null) {
+                return null;
+            }
+            String kind = shaped ? shapedKind(operation.getBody()) : body.kind();
+            if (kind == null || "formUrlEncoded".equals(kind) || "multipartForm".equals(kind)
+                    || "binary".equals(kind)) {
+                return null;
+            }
+            String mediaType = body.mediaType();
+            boolean json = "json".equals(kind) || "json-whole".equals(kind);
+            if ((json && mediaType.equalsIgnoreCase(JSON))
+                    || ("xml".equals(kind) && "application/xml".equalsIgnoreCase(mediaType))) {
+                return null;
+            }
+            return mediaType;
+        }
+
+        /**
+         * @return the kind of a shaped body ({@code json}, {@code text}, ...): its {@code type},
+         *         or {@code json} for a raw string, which the HTTP adapter sends as a JSON
+         *         template
+         */
+        private static String shapedKind(Object body) {
+            if (body instanceof String) {
+                return "json";
+            }
+            return body instanceof Map<?, ?> map && map.get("type") instanceof String type
+                    ? type : null;
         }
 
         /**

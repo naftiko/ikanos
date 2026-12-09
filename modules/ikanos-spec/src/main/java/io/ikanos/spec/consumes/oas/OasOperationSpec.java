@@ -25,12 +25,17 @@ import io.ikanos.spec.OperationSpec;
  * of the contract operation is an input already. An entry only sets a fixed {@code value}, a
  * {@code default}, a key other than the contract name ({@code wireName} names the contract
  * parameter, {@code in} picks its location when the name is used in two), or a narrower
- * {@code type}.</p>
+ * {@code type}. An entry may also add an input the contract does not declare, when it gives
+ * {@code in} (#1427).</p>
+ *
+ * <p>A {@code body}, with the same forms as on a {@code type: http} operation, replaces the
+ * request body the contract describes: the contract's body fields are then no inputs.</p>
  */
 public class OasOperationSpec extends OperationSpec {
 
     private final AtomicReference<String> operationId = new AtomicReference<>();
     private final AtomicReference<String> contentType = new AtomicReference<>();
+    private final AtomicReference<Object> body = new AtomicReference<>();
 
     /** @return the contract's {@code operationId}, or {@code null} to use the key */
     @JsonInclude(JsonInclude.Include.NON_NULL)
@@ -50,6 +55,19 @@ public class OasOperationSpec extends OperationSpec {
 
     public void setContentType(String contentType) {
         this.contentType.set(contentType);
+    }
+
+    /**
+     * @return the request body the capability shapes itself, in place of the contract's: a
+     *         {@code RequestBody} map or a raw string, or {@code null} for the contract's body
+     */
+    @JsonInclude(JsonInclude.Include.NON_NULL)
+    public Object getBody() {
+        return body.get();
+    }
+
+    public void setBody(Object body) {
+        this.body.set(body);
     }
 
     /** @return the {@code operationId} the operation names in the contract */

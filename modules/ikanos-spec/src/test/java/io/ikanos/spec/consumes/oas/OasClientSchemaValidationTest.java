@@ -154,6 +154,27 @@ class OasClientSchemaValidationTest {
     }
 
     @Test
+    void schemaShouldAcceptShapedBodyAndUndeclaredInput() throws Exception {
+        List<Error> errors = validate(OAS.replace("      descriptions: contract\n",
+                "      descriptions: contract\n      undeclaredInputs: ignore\n")
+                .replace("          contentType: application/json\n",
+                        "          contentType: application/json\n"
+                        + "          inputParameters:\n"
+                        + "            trace-id: { wireName: X-Trace-Id, in: header }\n"
+                        + "          body:\n"
+                        + "            type: json\n"
+                        + "            data: { pet: { name: \"{{name}}\" } }\n"));
+
+        assertTrue(errors.isEmpty(), errors.toString());
+    }
+
+    @Test
+    void schemaShouldRefuseUnknownUndeclaredInputsMode() throws Exception {
+        assertFalse(validate(OAS.replace("      descriptions: contract\n",
+                "      descriptions: contract\n      undeclaredInputs: refuse\n")).isEmpty());
+    }
+
+    @Test
     void schemaShouldRefuseUnknownDescriptionsMode() throws Exception {
         assertFalse(validate(OAS.replace("descriptions: contract", "descriptions: both"))
                 .isEmpty());
@@ -189,5 +210,18 @@ class OasClientSchemaValidationTest {
         assertEquals("application/json", oas.getOperations().get("createPet").getContentType());
         assertEquals("header", oas.getOperations().get("list-pets").getInputParameters().get(1)
                 .getIn());
+    }
+
+    @Test
+    void runtimeShouldReadShapedBodyAndUndeclaredInputsMode() throws Exception {
+        IkanosSpec spec = YAML.readValue(capability(OAS.replace("      descriptions: contract\n",
+                "      descriptions: contract\n      undeclaredInputs: ignore\n")
+                .replace("          contentType: application/json\n",
+                        "          contentType: application/json\n          body: \"{{text}}\"\n")),
+                IkanosSpec.class);
+        OasClientSpec oas = (OasClientSpec) spec.getCapability().getConsumes().get(0);
+
+        assertFalse(oas.warnUndeclaredInputs());
+        assertEquals("{{text}}", oas.getOperations().get("createPet").getBody());
     }
 }

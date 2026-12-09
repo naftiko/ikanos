@@ -46,10 +46,14 @@ public class OasClientSpec extends ClientSpec implements TunneledClientSpec {
     /** {@code descriptions} value: missing descriptions are filled from the contract. */
     public static final String DESCRIPTIONS_CONTRACT = "contract";
 
+    /** {@code undeclaredInputs} value: inputs the contract does not declare go unreported. */
+    public static final String UNDECLARED_IGNORE = "ignore";
+
     private final AtomicReference<String> description = new AtomicReference<>();
     private final AtomicReference<String> baseUri = new AtomicReference<>();
     private final AtomicReference<String> spec = new AtomicReference<>();
     private final AtomicReference<String> descriptions = new AtomicReference<>();
+    private final AtomicReference<String> undeclaredInputs = new AtomicReference<>();
     private final AtomicReference<AuthenticationSpec> authentication = new AtomicReference<>();
     private final AtomicReference<TunnelConfigSpec> tunnel = new AtomicReference<>();
 
@@ -103,6 +107,21 @@ public class OasClientSpec extends ClientSpec implements TunneledClientSpec {
 
     public void setDescriptions(String descriptions) {
         this.descriptions.set(descriptions);
+    }
+
+    /** @return {@code warn} or {@code ignore}, or {@code null} for {@code warn} */
+    @JsonInclude(JsonInclude.Include.NON_NULL)
+    public String getUndeclaredInputs() {
+        return undeclaredInputs.get();
+    }
+
+    public void setUndeclaredInputs(String undeclaredInputs) {
+        this.undeclaredInputs.set(undeclaredInputs);
+    }
+
+    /** @return whether inputs the contract does not declare are listed in a warning (#1427) */
+    public boolean warnUndeclaredInputs() {
+        return !UNDECLARED_IGNORE.equals(undeclaredInputs.get());
     }
 
     /** @return whether missing descriptions are filled from the contract */
