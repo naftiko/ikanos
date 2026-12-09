@@ -72,9 +72,10 @@ jobs:
           bash "${FIXTURE_DIR}/run.sh" || STATUS=1
           if [ "$STATUS" -ne 0 ]; then
             echo "Container logs:"
-            docker logs "$IKANOS_CONTAINER" 2>&1 | tail -n 200
+            docker logs "$IKANOS_CONTAINER" 2>&1 | tail -n 200 || true
           fi
-          docker rm -f "$IKANOS_CONTAINER" > /dev/null
+          # run.sh already removed the container when it never became ready
+          docker rm -f "$IKANOS_CONTAINER" > /dev/null 2>&1 || true
           exit "$STATUS"
 
       # Without the ikanos-script-* modules, the engine refuses the capability when it
