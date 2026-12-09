@@ -26,7 +26,11 @@ import java.util.Map;
 import java.util.Set;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
+import org.snakeyaml.engine.v2.api.LoadSettings;
 import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.json.JsonMapper;
+import tools.jackson.dataformat.yaml.YAMLFactory;
+import tools.jackson.dataformat.yaml.YAMLMapper;
 import io.ikanos.spec.CapabilitySpec;
 import io.ikanos.spec.IkanosSpec;
 import io.ikanos.spec.InputParameterSpec;
@@ -39,7 +43,6 @@ import io.ikanos.spec.consumes.http.HttpClientResourceSpec;
 import io.ikanos.spec.consumes.http.HttpClientSpec;
 import io.ikanos.spec.consumes.oas.OasClientSpec;
 import io.ikanos.spec.consumes.oas.OasOperationSpec;
-import io.ikanos.spec.util.IkanosMappers;
 import io.swagger.parser.OpenAPIParser;
 import io.swagger.v3.oas.models.OpenAPI;
 import io.swagger.v3.oas.models.Operation;
@@ -53,6 +56,7 @@ import io.swagger.v3.oas.models.servers.Server;
 import io.swagger.v3.oas.models.servers.ServerVariable;
 import io.swagger.v3.parser.core.models.ParseOptions;
 import io.swagger.v3.parser.core.models.SwaggerParseResult;
+import io.swagger.v3.parser.util.DeserializationUtils;
 
 /**
  * Expands each {@code consumes: type: oas} entry into the {@code type: http} adapter its local
@@ -245,6 +249,7 @@ public final class OasClientExpander {
         if (!checkReferences(base, file, where, errors)) {
             return null;
         }
+        raiseParserYamlLimit();
         ParseOptions options = new ParseOptions();
         options.setResolve(true);
         options.setResolveFully(true);
@@ -296,6 +301,43 @@ public final class OasClientExpander {
         return resolved;
     }
 
+    /** Code points a YAML contract may hold: as many as the bytes the size cap lets in. */
+    static final int MAX_YAML_CODE_POINTS = (int) ContractFiles.MAX_CONTRACT_BYTES;
+
+    /**
+     * Reads a contract file as JSON when it starts like JSON, since JSON indented with tabs is
+     * not YAML, and as YAML otherwise, up to {@link #MAX_YAML_CODE_POINTS} rather than the
+     * parser's default of 3 Mi code points.
+     */
+    static JsonNode readTree(byte[] content) {
+        int i = 0;
+        if (content.length >= 3 && (content[0] & 0xFF) == 0xEF && (content[1] & 0xFF) == 0xBB
+                && (content[2] & 0xFF) == 0xBF) {
+            i = 3;
+        }
+        while (i < content.length && Character.isWhitespace(content[i])) {
+            i++;
+        }
+        if (i < content.length && (content[i] == '{' || content[i] == '[')) {
+            return JsonMapper.builder().build().readTree(content);
+        }
+        YAMLFactory factory = YAMLFactory.builder().loadSettings(LoadSettings.builder()
+                .setCodePointLimit(MAX_YAML_CODE_POINTS).build()).build();
+        return YAMLMapper.builder(factory).build().readTree(content);
+    }
+
+    /**
+     * Lets swagger-parser read a YAML contract as large as the size cap: its default limit is
+     * 3 Mi code points. A higher limit set by the operator ({@code -DmaxYamlCodePoints}) stays.
+     */
+    static void raiseParserYamlLimit() {
+        DeserializationUtils.Options options = DeserializationUtils.getOptions();
+        Integer limit = options.getMaxYamlCodePoints();
+        if (limit == null || limit < MAX_YAML_CODE_POINTS) {
+            options.setMaxYamlCodePoints(MAX_YAML_CODE_POINTS);
+        }
+    }
+
     /**
      * Checks every external {@code $ref} of the document and of the files it references,
      * before the parser follows any: each must name a file inside {@code base}. A {@code $id}
@@ -313,8 +355,7 @@ public final class OasClientExpander {
             String name = base.relativize(file).toString();
             JsonNode tree;
             try {
-                tree = IkanosMappers.yaml().readTree(ContractFiles.read(file, where + " '"
-                        + name + "'"));
+                tree = readTree(ContractFiles.read(file, where + " '" + name + "'"));
             } catch (RuntimeException e) {
                 errors.add(where + " cannot read '" + name + "': " + e.getMessage());
                 return false;
@@ -669,12 +710,28 @@ public final class OasClientExpander {
          * @return whether the adapter's own {@code inputParameters} already send this header
          *         or query parameter on every request, so the operation must not ask for it
          *         again. A path parameter the adapter fills stays, for the path, but is not
-         *         required ({@link #adapterSends}); a cookie never counts, since the HTTP adapter
-         *         sends none.
+         *         required ({@link #adapterFillsPath}); a cookie never counts, since the HTTP
+         *         adapter sends none.
          */
         boolean isAdapterParameter(Parameter parameter) {
             return ("header".equals(parameter.getIn()) || "query".equals(parameter.getIn()))
                     && adapterSends(parameter.getIn(), parameter.getName());
+        }
+
+        /**
+         * @return whether the adapter's own {@code inputParameters} hold an {@code in: path}
+         *         entry named {@code key} with a fixed {@code value} or a {@code template}: the
+         *         engine stores its value under its name, which the path reads as
+         *         {@code {{key}}}
+         */
+        boolean adapterFillsPath(String key) {
+            for (InputParameterSpec input : oas.getInputParameters()) {
+                if ("path".equalsIgnoreCase(input.getIn()) && key.equals(input.getName())
+                        && !(isBlank(input.getValue()) && isBlank(input.getTemplate()))) {
+                    return true;
+                }
+            }
+            return false;
         }
 
         /**
@@ -1160,7 +1217,7 @@ public final class OasClientExpander {
             }
             boolean required = defaultValue == null && (input.required
                     || (local != null && local.isRequired()))
-                    && !("path".equals(input.in) && adapterSends("path", input.wireName));
+                    && !("path".equals(input.in) && adapterFillsPath(b.key()));
             typed.setRequired(required);
             typed.setDescription(description(local != null ? local.getDescription() : null,
                     input.description));
