@@ -1699,6 +1699,51 @@ class OasClientExpanderTest {
     }
 
     @Test
+    void expandShouldNotAdviseInForParameterRefusedForItsSerialization() throws IOException {
+        OasClientExpander.Result result = expandAll(client(null, "", """
+                search:
+                  inputParameters:
+                    filter: { value: x }
+                """));
+
+        assertErrors(result, "style deepObject");
+        assertFalse(result.errors().stream().anyMatch(e -> e.contains("add in")),
+                result.errors().toString());
+    }
+
+    @Test
+    void expandShouldRefuseNestedReadOnlyBodyField() throws IOException {
+        Files.writeString(dir.resolve("api.yaml"), """
+                openapi: 3.0.3
+                info: { title: t, version: '1' }
+                servers: [ { url: 'https://api.example.com' } ]
+                paths:
+                  /pets:
+                    post:
+                      operationId: createPet
+                      requestBody:
+                        content:
+                          application/json:
+                            schema:
+                              type: object
+                              properties:
+                                owner:
+                                  type: object
+                                  properties:
+                                    id: { type: integer, readOnly: true }
+                      responses: { '200': { description: ok } }
+                """);
+        for (String entry : List.of("{ wireName: owner.id }",
+                "{ wireName: owner.id, in: body }")) {
+            assertErrors(expandAll(client("./api.yaml", null, "", """
+                    createPet:
+                      inputParameters:
+                        oid: %s
+                    """.formatted(entry))), "'owner.id', which the contract marks readOnly");
+        }
+    }
+
+    @Test
     void expandShouldNotWarnWhenAnEntryFails() throws IOException {
         OasClientExpander.Result result = expandAll(client(null, "", """
                 listPets:
