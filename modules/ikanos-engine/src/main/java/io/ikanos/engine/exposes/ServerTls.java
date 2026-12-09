@@ -13,30 +13,23 @@
  */
 package io.ikanos.engine.exposes;
 
-import java.io.ByteArrayInputStream;
 import java.nio.charset.StandardCharsets;
 import java.security.GeneralSecurityException;
-import java.security.KeyFactory;
 import java.security.KeyStore;
 import java.security.PrivateKey;
 import java.security.PublicKey;
 import java.security.SecureRandom;
 import java.security.Signature;
 import java.security.cert.Certificate;
-import java.security.cert.CertificateException;
-import java.security.cert.CertificateFactory;
 import java.security.cert.X509Certificate;
-import java.security.spec.PKCS8EncodedKeySpec;
 import java.util.ArrayList;
 import java.util.Base64;
-import java.util.Collection;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
-import java.util.regex.Matcher;
-import java.util.regex.Pattern;
 import javax.net.ssl.SSLContext;
+import io.ikanos.engine.util.Pem;
 import io.ikanos.engine.util.Resolver;
 import io.ikanos.engine.util.Secrets;
 import io.ikanos.spec.exposes.ServerTlsSpec;
@@ -51,12 +44,6 @@ import io.ikanos.spec.exposes.ServerTlsSpec;
  * certificate value may be one too when a binding is misplaced.</p>
  */
 public final class ServerTls {
-
-    private static final Pattern PRIVATE_KEY = Pattern.compile(
-            "-----BEGIN PRIVATE KEY-----([A-Za-z0-9+/=\\s]+)-----END PRIVATE KEY-----");
-
-    private static final Pattern OTHER_KEY = Pattern.compile(
-            "-----BEGIN ((RSA |EC |DSA |OPENSSH |ENCRYPTED )PRIVATE KEY)-----");
 
     private static final String KEY_ALIAS = "ikanos";
 
@@ -95,7 +82,7 @@ public final class ServerTls {
         String certificatePem = render("serverCertificate", spec.getServerCertificate(), values, adapter);
         String privateKeyPem = render("serverPrivateKey", spec.getServerPrivateKey(), values, adapter);
         List<X509Certificate> chain = parseCertificates(certificatePem, adapter);
-        PrivateKey key = parsePrivateKey(privateKeyPem, chain.get(0), adapter);
+        PrivateKey key = parsePrivateKey(privateKeyPem, adapter);
         requireMatchingKey(chain.get(0).getPublicKey(), key, adapter);
         char[] password = newKeyPassword();
         KeyStore store = newKeyStore(key, password, chain, adapter);
@@ -160,55 +147,14 @@ public final class ServerTls {
                 + ".");
     }
 
+    /** Reads the chain with {@link Pem}, which the consumed {@code mtls} material shares. */
     static List<X509Certificate> parseCertificates(String pem, String adapter) {
-        String where = "The tls.serverCertificate of " + adapter;
-        if (!pem.contains("-----BEGIN CERTIFICATE-----")) {
-            throw new IllegalArgumentException(where
-                    + " is not a PEM certificate: it must start with -----BEGIN CERTIFICATE-----.");
-        }
-        Collection<? extends Certificate> parsed;
-        try {
-            parsed = CertificateFactory.getInstance("X.509").generateCertificates(
-                    new ByteArrayInputStream(pem.trim().getBytes(StandardCharsets.US_ASCII)));
-        } catch (CertificateException e) {
-            throw new IllegalArgumentException(where + " cannot be read as PEM certificates.", e);
-        }
-        List<X509Certificate> chain = new ArrayList<>();
-        for (Certificate certificate : parsed) {
-            chain.add((X509Certificate) certificate);
-        }
-        if (chain.isEmpty()) {
-            throw new IllegalArgumentException(where + " holds no certificate.");
-        }
-        return chain;
+        return Pem.certificates(pem, "The tls.serverCertificate of " + adapter);
     }
 
-    static PrivateKey parsePrivateKey(String pem, X509Certificate leaf, String adapter) {
-        String where = "The tls.serverPrivateKey of " + adapter;
-        Matcher other = OTHER_KEY.matcher(pem);
-        if (other.find()) {
-            throw new IllegalArgumentException(where + " is a PEM " + other.group(1)
-                    + ", which is not supported. Convert it to an unencrypted PKCS#8 key"
-                    + " (-----BEGIN PRIVATE KEY-----) with: openssl pkcs8 -topk8 -nocrypt");
-        }
-        Matcher matcher = PRIVATE_KEY.matcher(pem);
-        if (!matcher.find()) {
-            throw new IllegalArgumentException(where
-                    + " is not a PEM PKCS#8 key: it must start with -----BEGIN PRIVATE KEY-----.");
-        }
-        byte[] der;
-        try {
-            der = Base64.getMimeDecoder().decode(matcher.group(1));
-        } catch (IllegalArgumentException e) {
-            throw new IllegalArgumentException(where + " is not valid Base64.", e);
-        }
-        String algorithm = leaf.getPublicKey().getAlgorithm();
-        try {
-            return KeyFactory.getInstance(algorithm).generatePrivate(new PKCS8EncodedKeySpec(der));
-        } catch (GeneralSecurityException e) {
-            throw new IllegalArgumentException(where + " cannot be read as a " + algorithm
-                    + " key, the algorithm of the first certificate of tls.serverCertificate.", e);
-        }
+    /** Reads the key with {@link Pem}: PKCS#8 only, a PKCS#1 or SEC1 key is refused with the fix. */
+    static PrivateKey parsePrivateKey(String pem, String adapter) {
+        return Pem.privateKey(pem, null, "The tls.serverPrivateKey of " + adapter);
     }
 
     /**
