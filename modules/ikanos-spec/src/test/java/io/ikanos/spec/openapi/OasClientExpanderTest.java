@@ -734,6 +734,61 @@ class OasClientExpanderTest {
     }
 
     @Test
+    void expandShouldRefusePercentEncodedReference() throws IOException {
+        // A decoy with the literal name passes a path check; the 3.1 resolver decodes the $ref
+        Path decoy = Files.createDirectories(dir.resolve("%2e%2e"));
+        Files.writeString(decoy.resolve("pet.yaml"), "type: object\n");
+        assertError(referencing("3.1.0", "'%2e%2e/pet.yaml'"), "createPet: {}\n",
+                "is percent-encoded");
+    }
+
+    @Test
+    void expandShouldRefuseRemoteReference() throws IOException {
+        assertError(referencing("3.0.3", "'https://example.com/pet.yaml'"), "createPet: {}\n",
+                "$ref 'https://example.com/pet.yaml'");
+    }
+
+    @Test
+    void expandShouldRefuseYamlAlias() throws IOException {
+        Files.writeString(dir.resolve("api.yaml"), """
+                openapi: 3.0.3
+                info: { title: t, version: '1' }
+                servers: [ { url: 'https://api.example.com' } ]
+                x-shared: &shared { description: ok }
+                paths:
+                  /pets:
+                    get:
+                      operationId: listPets
+                      responses: { '200': *shared }
+                """);
+
+        OasClientExpander.Result result = expandAll(client("./api.yaml", null, "",
+                "listPets: {}\n"));
+
+        assertTrue(result.errors().stream().anyMatch(e -> e.contains("YAML alias '*shared'")),
+                result.errors().toString());
+    }
+
+    /** Writes api.yaml, whose createPet body schema is the given $ref, quoted. */
+    private String referencing(String version, String ref) throws IOException {
+        Files.writeString(dir.resolve("api.yaml"), """
+                openapi: %s
+                info: { title: t, version: '1' }
+                servers: [ { url: 'https://api.example.com' } ]
+                paths:
+                  /pets:
+                    post:
+                      operationId: createPet
+                      requestBody:
+                        content:
+                          application/json:
+                            schema: { $ref: %s }
+                      responses: { '200': { description: ok } }
+                """.formatted(version, ref));
+        return "./api.yaml";
+    }
+
+    @Test
     void expandShouldFollowExternalReferenceInsideDirectory() throws IOException {
         Files.createDirectory(dir.resolve("schemas"));
         Files.writeString(dir.resolve("schemas/pet.yaml"), """
@@ -1016,7 +1071,15 @@ class OasClientExpanderTest {
     }
 
     private void assertError(String operations, String expected) throws IOException {
-        OasClientExpander.Result result = expandAll(client(null, "", operations));
+        assertErrors(expandAll(client(null, "", operations)), expected);
+    }
+
+    private void assertError(String specPath, String operations, String expected)
+            throws IOException {
+        assertErrors(expandAll(client(specPath, null, "", operations)), expected);
+    }
+
+    private static void assertErrors(OasClientExpander.Result result, String expected) {
         assertTrue(result.errors().stream().anyMatch(error -> error.contains(expected)),
                 "expected an error containing '" + expected + "', got " + result.errors());
     }
