@@ -94,7 +94,8 @@ public class ConsumedOasClientIntegrationTest {
             """;
 
     /** One request the upstream received. */
-    record Received(String method, String path, String query, String apiVersion, String body) {
+    record Received(String method, String path, String query, String apiVersion, String body,
+            String traceId, String contentType) {
     }
 
     @TempDir
@@ -123,7 +124,10 @@ public class ConsumedOasClientIntegrationTest {
                 received.add(new Received(request.getMethod().getName(),
                         request.getResourceRef().getPath(),
                         request.getResourceRef().getQuery(),
-                        request.getHeaders().getFirstValue("X-Api-Version", true), body));
+                        request.getHeaders().getFirstValue("X-Api-Version", true), body,
+                        request.getHeaders().getFirstValue("X-Trace-Id", true),
+                        request.getEntity() != null && request.getEntity().getMediaType() != null
+                                ? request.getEntity().getMediaType().getName() : null));
                 response.setStatus(Status.SUCCESS_OK);
                 response.setEntity("{\"name\":\"Rex\"}", MediaType.APPLICATION_JSON);
             }
@@ -239,6 +243,61 @@ public class ConsumedOasClientIntegrationTest {
 
         assertFalse(result.path("isError").asBoolean(), result.toString());
         assertEquals("/v1/pets/7", received.get(0).path());
+    }
+
+    @Test
+    void toolCallShouldSendInputsTheContractDoesNotDeclare() throws Exception {
+        String yaml = capabilityYaml()
+                .replace("              value: \"2026-01\"\n", "              value: \"2026-01\"\n"
+                        + "            page: { in: query, default: 2 }\n"
+                        + "            trace-id: { wireName: X-Trace-Id, in: header, value: t-1 }\n")
+                .replace("              wireName: owner.email\n", "              wireName: owner.email\n"
+                        + "            nickname: { wireName: owner.nickname, in: body }\n")
+                .replace("owner-email: { type: string, description: \"Owner email\" }\n",
+                        "owner-email: { type: string, description: \"Owner email\" }\n"
+                        + "            nickname: { type: string, description: \"Nickname\" }\n");
+
+        callTool(yaml, "list-pets", MAPPER.createObjectNode().put("status", "sold"));
+        callTool(yaml, "create-pet", MAPPER.createObjectNode().put("name", "Rex")
+                .put("owner-email", "ann@example.com").put("nickname", "Annie"));
+
+        assertEquals("status=sold&limit=50&page=2", received.get(0).query());
+        assertEquals("t-1", received.get(0).traceId());
+        assertEquals(MAPPER.readTree("{\"name\":\"Rex\",\"owner\":{\"email\":"
+                + "\"ann@example.com\",\"nickname\":\"Annie\"}}"),
+                MAPPER.readTree(received.get(1).body()));
+    }
+
+    @Test
+    void toolCallShouldSendShapedBodyInPlaceOfContractBody() throws Exception {
+        String yaml = capabilityYaml().replace("          inputParameters:\n"
+                + "            owner-email:\n              wireName: owner.email\n",
+                "          body:\n            type: json\n            data:\n"
+                + "              pet: { name: \"{{name}}\", owner: \"{{owner-email}}\" }\n");
+
+        JsonNode result = callTool(yaml, "create-pet", MAPPER.createObjectNode()
+                .put("name", "Rex").put("owner-email", "ann@example.com"));
+
+        assertFalse(result.path("isError").asBoolean(), result.toString());
+        assertEquals("POST /v1/pets", received.get(0).method() + " " + received.get(0).path());
+        assertEquals(MAPPER.readTree("{\"pet\":{\"name\":\"Rex\",\"owner\":"
+                + "\"ann@example.com\"}}"), MAPPER.readTree(received.get(0).body()));
+        assertEquals("application/json", received.get(0).contentType());
+    }
+
+    @Test
+    void toolCallShouldSendShapedTextBodyWithItsContentType() throws Exception {
+        String yaml = capabilityYaml().replace("          inputParameters:\n"
+                + "            owner-email:\n              wireName: owner.email\n",
+                "          contentType: text/plain\n"
+                + "          body: { type: text, data: \"Pet {{name}}\" }\n");
+
+        JsonNode result = callTool(yaml, "create-pet", MAPPER.createObjectNode()
+                .put("name", "Rex"));
+
+        assertFalse(result.path("isError").asBoolean(), result.toString());
+        assertEquals("Pet Rex", received.get(0).body());
+        assertEquals("text/plain", received.get(0).contentType());
     }
 
     private JsonNode callTool(String tool, ObjectNode arguments) throws Exception {

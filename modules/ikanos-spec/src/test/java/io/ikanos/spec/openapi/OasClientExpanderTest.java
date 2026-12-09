@@ -1332,6 +1332,419 @@ class OasClientExpanderTest {
         assertInstanceOf(OasClientSpec.class, spec.getCapability().getConsumes().get(0));
     }
 
+    // -- inputs the document does not declare (#1427) ------------------------------------------
+
+    @Test
+    void expandShouldSendUndeclaredQueryParameterGivenIn() throws IOException {
+        HttpClientOperationSpec op = operation(expanded("""
+                listPets:
+                  inputParameters:
+                    page: { in: query, type: integer, default: 1 }
+                """), "listPets");
+
+        assertEquals("query", httpInput(op, "page").getIn());
+        InputParameterSpec page = contractInput(op, "page");
+        assertEquals("integer", page.getType());
+        assertFalse(page.isRequired());
+    }
+
+    @Test
+    void expandShouldSendUndeclaredHeaderUnderItsWireName() throws IOException {
+        HttpClientOperationSpec op = operation(expanded("""
+                listPets:
+                  inputParameters:
+                    trace-id: { wireName: X-Trace-Id, in: header, required: true }
+                """), "listPets");
+
+        InputParameterSpec header = httpInput(op, "trace-id");
+        assertEquals("header", header.getIn());
+        assertEquals("X-Trace-Id", header.getWireName());
+        assertTrue(contractInput(op, "trace-id").isRequired());
+    }
+
+    @Test
+    void expandShouldSendFixedUndeclaredQueryValue() throws IOException {
+        HttpClientOperationSpec op = operation(expanded("""
+                listPets:
+                  inputParameters:
+                    per-page: { wireName: per_page, in: query, value: "100" }
+                """), "listPets");
+
+        assertEquals("100", httpInput(op, "per-page").getValue());
+        assertNull(contractInput(op, "per-page"));
+    }
+
+    @Test
+    void expandShouldWriteUndeclaredBodyFieldsInsideJsonBody() throws IOException {
+        Map<?, ?> data = (Map<?, ?>) ((Map<?, ?>) operation(expanded("""
+                createPet:
+                  inputParameters:
+                    color: { in: body }
+                    nickname: { wireName: owner.nickname, in: body }
+                """), "createPet").getBody()).get("data");
+
+        assertEquals("{{color}}", data.get("color"));
+        assertEquals(Map.of("nickname", "{{nickname}}"), data.get("owner"));
+        assertEquals("{{name}}", data.get("name"));
+    }
+
+    @Test
+    void expandShouldKeepDeclaredSiblingsOfUndeclaredNestedField() throws IOException {
+        HttpClientOperationSpec op = operation(expanded("""
+                createPet:
+                  inputParameters:
+                    owner-email: { wireName: owner.email }
+                    nickname: { wireName: owner.nickname, in: body }
+                """), "createPet");
+
+        Map<?, ?> data = (Map<?, ?>) ((Map<?, ?>) op.getBody()).get("data");
+        assertEquals(Map.of("email", "{{owner-email}}", "nickname", "{{nickname}}"),
+                data.get("owner"));
+        assertNull(contractInput(op, "owner"));
+    }
+
+    @Test
+    void expandShouldFillUndeclaredPathPlaceholder() throws IOException {
+        Files.writeString(dir.resolve("api.yaml"), """
+                openapi: 3.0.3
+                info: { title: t, version: '1' }
+                servers: [ { url: 'https://api.example.com' } ]
+                paths:
+                  /things/{thingId}:
+                    get:
+                      operationId: getThing
+                      responses: { '200': { description: ok } }
+                """);
+        HttpClientSpec http = expand(client("./api.yaml", null, "", """
+                getThing:
+                  inputParameters:
+                    thing-id: { wireName: thingId, in: path }
+                """));
+        HttpClientOperationSpec op = operation(http, "getThing");
+
+        assertEquals("/things/{{thing-id}}", resource(http, "getThing").getPath());
+        assertTrue(contractInput(op, "thing-id").isRequired());
+    }
+
+    @Test
+    void expandShouldRefuseUndeclaredPathInputThePathDoesNotHave() throws IOException {
+        assertError("""
+                getPetById:
+                  inputParameters:
+                    owner-id: { wireName: ownerId, in: path }
+                """, "path has no placeholder '{ownerId}'");
+    }
+
+    @Test
+    void expandShouldStillRefuseUndeclaredNameWithoutIn() throws IOException {
+        assertError("""
+                listPets:
+                  inputParameters:
+                    statuss: {}
+                """, "names 'statuss', which the contract operation does not have: add in");
+    }
+
+    @Test
+    void expandShouldRefuseInThatContradictsTheContract() throws IOException {
+        assertError("""
+                listPets:
+                  inputParameters:
+                    status: { in: header }
+                """, "names 'status' in header, but the contract has it in query");
+    }
+
+    @Test
+    void expandShouldRefuseUndeclaredBodyFieldWithoutJsonBody() throws IOException {
+        assertError("""
+                getPetById:
+                  inputParameters:
+                    color: { in: body }
+                """, "the contract operation has no JSON object body");
+    }
+
+    @Test
+    void expandShouldWarnAboutUndeclaredInputs() throws IOException {
+        OasClientExpander.Result result = expandAll(client(null, "", """
+                listPets:
+                  inputParameters:
+                    page: { in: query }
+                    trace-id: { wireName: X-Trace-Id, in: header }
+                """));
+
+        assertEquals(List.of(), result.errors());
+        assertTrue(result.warnings().stream().anyMatch(w -> w.contains("listPets")
+                && w.contains("query 'page'") && w.contains("header 'X-Trace-Id'")),
+                result.warnings().toString());
+    }
+
+    @Test
+    void expandShouldNotWarnAboutUndeclaredInputsWhenIgnored() throws IOException {
+        OasClientExpander.Result result = expandAll(client(null, "undeclaredInputs: ignore\n", """
+                listPets:
+                  inputParameters:
+                    page: { in: query }
+                """));
+
+        assertEquals(List.of(), result.errors());
+        assertFalse(result.warnings().stream().anyMatch(w -> w.contains("not in the contract")),
+                result.warnings().toString());
+    }
+
+    @Test
+    void expandShouldBindHeaderNamedInOtherCase() throws IOException {
+        HttpClientOperationSpec op = operation(expanded("""
+                listPets:
+                  inputParameters:
+                    api: { wireName: x-api-version, in: header }
+                """), "listPets");
+
+        assertEquals("X-Api-Version", httpInput(op, "api").getWireName());
+        assertNull(contractInput(op, "X-Api-Version"));
+    }
+
+    @Test
+    void expandShouldRefuseApiKeyOfSecuritySchemesAsUndeclaredInput() throws IOException {
+        assertError("""
+                listPets:
+                  inputParameters:
+                    key: { wireName: X-Api-Key, in: header }
+                """, "is an API key of the document's securitySchemes");
+    }
+
+    @Test
+    void expandShouldRefuseUndeclaredInputTheAdapterAlreadySends() throws IOException {
+        assertErrors(expandAll(client(null, """
+                inputParameters:
+                  x-api-version: { in: header, value: "2026-01" }
+                """, """
+                listPets:
+                  inputParameters:
+                    version: { wireName: X-Api-Version, in: header }
+                    trace: { wireName: X-Trace-Id, in: header }
+                """)), "the adapter's own inputParameters already send");
+    }
+
+    @Test
+    void expandShouldRefuseUndeclaredMemberBelowScalarField() throws IOException {
+        assertError("""
+                createPet:
+                  inputParameters:
+                    x: { wireName: status.foo, in: body }
+                """, "types 'status' as no object");
+    }
+
+    @Test
+    void expandShouldRefuseTwoUndeclaredInputsForOneParameter() throws IOException {
+        assertError("""
+                listPets:
+                  inputParameters:
+                    a: { wireName: page, in: query }
+                    b: { wireName: page, in: query }
+                """, "two inputs name the query parameter 'page'");
+    }
+
+    @Test
+    void expandShouldAddFieldsToFreeFormObjectBody() throws IOException {
+        Files.writeString(dir.resolve("api.yaml"), """
+                openapi: 3.0.3
+                info: { title: t, version: '1' }
+                servers: [ { url: 'https://api.example.com' } ]
+                paths:
+                  /events:
+                    post:
+                      operationId: sendEvent
+                      requestBody:
+                        content:
+                          application/json:
+                            schema: { type: object }
+                      responses: { '200': { description: ok } }
+                """);
+        HttpClientOperationSpec op = operation(expand(client("./api.yaml", null, "", """
+                sendEvent:
+                  inputParameters:
+                    kind: { in: body }
+                """)), "sendEvent");
+
+        Map<?, ?> body = (Map<?, ?>) op.getBody();
+        assertEquals("json", body.get("type"));
+        assertEquals(Map.of("kind", "{{kind}}"), body.get("data"));
+        assertNull(contractInput(op, "body"));
+    }
+
+    @Test
+    void expandShouldRefuseUndeclaredApiKeyAuthorizationAndContentType() throws IOException {
+        assertError("""
+                createPet:
+                  inputParameters:
+                    key: { wireName: X-Api-Key, in: header, value: other }
+                """, "is an API key of the document's securitySchemes");
+        assertError("""
+                createPet:
+                  inputParameters:
+                    auth: { wireName: Authorization, in: header, value: Bearer x }
+                """, "which authentication sends");
+        assertError("""
+                createPet:
+                  inputParameters:
+                    ct: { wireName: content-type, in: header, value: application/json }
+                """, "set contentType instead");
+    }
+
+    @Test
+    void expandShouldExplainWhyDeclaredParameterIsNoInputWithoutIn() throws IOException {
+        assertError("""
+                listPets:
+                  inputParameters:
+                    key: { wireName: X-Api-Key }
+                """, "names the header parameter 'X-Api-Key', which is an API key");
+    }
+
+    @Test
+    void expandShouldNotWarnWhenOperationFailsAfterBinding() throws IOException {
+        OasClientExpander.Result result = expandAll(client(null, "", """
+                listPets:
+                  inputParameters:
+                    limit: { wireName: page, in: query }
+                """));
+
+        assertFalse(result.errors().isEmpty());
+        assertFalse(result.warnings().stream().anyMatch(w -> w.contains("not in the contract")),
+                result.warnings().toString());
+    }
+
+    @Test
+    void expandShouldNotWarnWhenAnEntryFails() throws IOException {
+        OasClientExpander.Result result = expandAll(client(null, "", """
+                listPets:
+                  inputParameters:
+                    page: { in: query }
+                    statuss: {}
+                """));
+
+        assertFalse(result.errors().isEmpty());
+        assertFalse(result.warnings().stream().anyMatch(w -> w.contains("not in the contract")),
+                result.warnings().toString());
+    }
+
+    // -- a body the capability shapes (#1427) ---------------------------------------------------
+
+    @Test
+    void expandShouldSendShapedBodyWithContentTypeItSets() throws IOException {
+        HttpClientOperationSpec op = operation(expanded("""
+                createPet:
+                  contentType: application/merge-patch+json
+                  body: { type: json, data: { name: "{{name}}" } }
+                """), "createPet");
+
+        assertEquals("application/merge-patch+json", httpInput(op, "Content-Type").getValue());
+    }
+
+    @Test
+    void expandShouldRefuseBodyFieldEntryNextToShapedBodyOfOtherMediaType()
+            throws IOException {
+        assertError("""
+                createPet:
+                  contentType: text/plain
+                  inputParameters:
+                    name: {}
+                  body: "Pet {{name}}"
+                """, "input 'name' writes the request body, which body replaces");
+    }
+
+    @Test
+    void expandShouldSendShapedBodyInPlaceOfContractBody() throws IOException {
+        HttpClientOperationSpec op = operation(expanded("""
+                createPet:
+                  body:
+                    type: json
+                    data:
+                      pet: { name: "{{name}}", tags: ["{{tag}}"] }
+                """), "createPet");
+
+        Map<?, ?> body = (Map<?, ?>) op.getBody();
+        assertEquals("json", body.get("type"));
+        assertEquals(Map.of("pet", Map.of("name", "{{name}}", "tags", List.of("{{tag}}"))),
+                body.get("data"));
+        assertNull(contractInput(op, "name"));
+        assertNull(contractInput(op, "status"));
+        assertEquals("POST", op.getMethod());
+    }
+
+    @Test
+    void expandShouldKeepContractParametersNextToShapedBody() throws IOException {
+        Files.writeString(dir.resolve("api.yaml"), """
+                openapi: 3.0.3
+                info: { title: t, version: '1' }
+                servers: [ { url: 'https://api.example.com' } ]
+                paths:
+                  /projects/{id}/notes:
+                    post:
+                      operationId: addNote
+                      parameters:
+                        - { name: id, in: path, required: true, schema: { type: integer } }
+                      requestBody:
+                        content:
+                          application/json:
+                            schema:
+                              type: object
+                              properties:
+                                body: { type: string }
+                      responses: { '200': { description: ok } }
+                """);
+        HttpClientOperationSpec op = operation(expand(client("./api.yaml", null, "", """
+                addNote:
+                  body: { type: json, data: { body: "Note: {{text}}" } }
+                """)), "addNote");
+
+        assertEquals("integer", contractInput(op, "id").getType());
+        assertNull(contractInput(op, "body"));
+    }
+
+    @Test
+    void expandShouldSendShapedTextBodyWithContractContentType() throws IOException {
+        Files.writeString(dir.resolve("api.yaml"), """
+                openapi: 3.0.3
+                info: { title: t, version: '1' }
+                servers: [ { url: 'https://api.example.com' } ]
+                paths:
+                  /notes:
+                    post:
+                      operationId: addNote
+                      requestBody:
+                        content:
+                          text/plain:
+                            schema: { type: string }
+                      responses: { '200': { description: ok } }
+                """);
+        HttpClientOperationSpec op = operation(expand(client("./api.yaml", null, "", """
+                addNote:
+                  body: { type: text, data: "Note: {{text}}" }
+                """)), "addNote");
+
+        assertEquals(Map.of("type", "text", "data", "Note: {{text}}"), op.getBody());
+        assertEquals("text/plain", httpInput(op, "Content-Type").getValue());
+    }
+
+    @Test
+    void expandShouldRefuseBodyFieldEntryNextToShapedBody() throws IOException {
+        assertError("""
+                createPet:
+                  inputParameters:
+                    name: { default: Rex }
+                  body: { type: json, data: { pet: { name: "{{name}}" } } }
+                """, "input 'name' writes the request body, which body replaces");
+    }
+
+    @Test
+    void expandShouldRefuseUndeclaredBodyEntryNextToShapedBody() throws IOException {
+        assertError("""
+                createPet:
+                  inputParameters:
+                    color: { in: body }
+                  body: { type: json, data: { pet: { color: "{{color}}" } } }
+                """, "input 'color' writes the request body, which body replaces");
+    }
+
     // -- helpers --------------------------------------------------------------------------------
 
     private HttpClientSpec expanded(String operations) throws IOException {

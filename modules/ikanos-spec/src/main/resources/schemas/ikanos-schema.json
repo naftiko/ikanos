@@ -7135,7 +7135,7 @@
     },
     "ConsumesOas": {
       "type": "object",
-      "description": "Consumed HTTP API described by a local OpenAPI document (3.0, 3.1 or Swagger 2.0). Declares the operations of the document a capability may call, callable exactly like a consumed HTTP operation, from a unit's `call:` or a step's `what:` (`namespace.operation`).\n\n**Execution model** \u2014 When the capability loads, the entry is expanded into the `ConsumesHttp` adapter the document describes: one resource per listed operation, with its path, method, parameters and request body taken from the document. The engine's HTTP path is unchanged, and no extra module is needed. Every parameter of the operation (path-item level merged with operation level) and every top-level property of a JSON request body becomes a typed input, keyed by its contract name; `inputParameters` on an operation only adjusts them. API-key parameters of `securitySchemes` are not inputs: they belong to `authentication`; `Authorization`, `Accept` and `Content-Type` header parameters are ignored, as OpenAPI 3.x says; neither are header and query parameters the adapter's own `inputParameters` already send with a `value` or `template` (a path parameter they fill that way stays, but is not required, and an `environment` entry fills an input of its name).\n**Load-time checks** \u2014 An `operationId` the document does not have, a `wireName` it does not have, an input name used by two contract inputs (`id` in path and in query), a parameter serialized as `deepObject`, `matrix`, `label` or through `content`, a required cookie parameter (the HTTP adapter sends no cookie: an optional one is left out with a warning) a `$ref` that does not resolve, a `$ref` whose path is percent-encoded or has a query or whose fragment is not a JSON pointer (an internal `$ref` may also name a plain anchor), a file outside the contract's own directory that references another file, a discriminator `mapping` value that names a file outside the directory or a remote document, a schema `$id` other than a fragment, a `$ref`, `$id` or `mapping` value that is not a string, a YAML alias (swagger-parser would expand it with no bound), a YAML tag and a document that does not declare exactly one of `openapi: 3.0.x` or `3.1.x` and `swagger: \"2.0\"` fail the capability. The document is read as YAML 1.2: `yes` and `no` are strings. `ikanos validate` reports them too, and warns when `authentication` matches none of the document's `securitySchemes`, or is missing where the document requires one.\n**See also** \u2014 `ConsumesHttp`, `ConsumesSmithy`, `ikanos import openapi` (writes a `ConsumesHttp` once, to edit by hand).",
+      "description": "Consumed HTTP API described by a local OpenAPI document (3.0, 3.1 or Swagger 2.0). Declares the operations of the document a capability may call, callable exactly like a consumed HTTP operation, from a unit's `call:` or a step's `what:` (`namespace.operation`).\n\n**Execution model** \u2014 When the capability loads, the entry is expanded into the `ConsumesHttp` adapter the document describes: one resource per listed operation, with its path, method, parameters and request body taken from the document. The engine's HTTP path is unchanged, and no extra module is needed. Every parameter of the operation (path-item level merged with operation level) and every top-level property of a JSON request body becomes a typed input, keyed by its contract name; `inputParameters` on an operation only adjusts them. API-key parameters of `securitySchemes` are not inputs: they belong to `authentication`; `Authorization`, `Accept` and `Content-Type` header parameters are ignored, as OpenAPI 3.x says; neither are header and query parameters the adapter's own `inputParameters` already send with a `value` or `template` (a path parameter they fill that way stays, but is not required, and an `environment` entry fills an input of its name).\n**Load-time checks** \u2014 An `operationId` the document does not have, a `wireName` it does not have (unless the entry gives `in`), an input name used by two contract inputs (`id` in path and in query), a parameter serialized as `deepObject`, `matrix`, `label` or through `content`, a required cookie parameter (the HTTP adapter sends no cookie: an optional one is left out with a warning) a `$ref` that does not resolve, a `$ref` whose path is percent-encoded or has a query or whose fragment is not a JSON pointer (an internal `$ref` may also name a plain anchor), a file outside the contract's own directory that references another file, a discriminator `mapping` value that names a file outside the directory or a remote document, a schema `$id` other than a fragment, a `$ref`, `$id` or `mapping` value that is not a string, a YAML alias (swagger-parser would expand it with no bound), a YAML tag and a document that does not declare exactly one of `openapi: 3.0.x` or `3.1.x` and `swagger: \"2.0\"` fail the capability. The document is read as YAML 1.2: `yes` and `no` are strings. `ikanos validate` reports them too, and warns when `authentication` matches none of the document's `securitySchemes`, or is missing where the document requires one.\n**See also** \u2014 `ConsumesHttp`, `ConsumesSmithy`, `ikanos import openapi` (writes a `ConsumesHttp` once, to edit by hand).",
       "properties": {
         "namespace": {
           "$ref": "#/$defs/IdentifierKebab",
@@ -7168,6 +7168,15 @@
           ],
           "default": "local",
           "description": "Where operation and input descriptions come from. `local` (default): only the descriptions written here. `contract`: a missing operation description is filled from the document's `description`, then `summary`, and a missing input description from the parameter or property `description`; a local description still wins. Exposed tools and REST operations never inherit them."
+        },
+        "undeclaredInputs": {
+          "type": "string",
+          "enum": [
+            "warn",
+            "ignore"
+          ],
+          "default": "warn",
+          "description": "Whether operation inputs the document does not declare (an entry with `in` whose `wireName` the document lacks) are listed in a load-time warning. `warn` (default): one warning per operation names them, so the places where the capability goes beyond the document stay visible. `ignore`: no warning."
         },
         "authentication": {
           "oneOf": [
@@ -7250,7 +7259,11 @@
           "additionalProperties": {
             "$ref": "#/$defs/ConsumedOasInputParameter"
           },
-          "description": "Optional adjustments of the inputs the document gives, keyed by the Ikanos input name. Each entry names a contract input by `wireName` (its key when absent) and `in` (only needed when the name is used in two locations)."
+          "description": "Optional adjustments of the inputs the document gives, keyed by the Ikanos input name. Each entry names a contract input by `wireName` (its key when absent) and `in` (only needed when the name is used in two locations). An entry may also add an input the document does not declare, when it gives `in`: it is then sent as on `ConsumedHttpOperation`, and listed in a warning unless the adapter sets `undeclaredInputs: ignore`."
+        },
+        "body": {
+          "$ref": "#/$defs/RequestBody",
+          "description": "Request body shaped by the capability, with the same forms as on `ConsumedHttpOperation` (`json` data with placeholders, `text`, a raw string, ...). It replaces the body the document describes: the document's body fields are then no inputs, and an `inputParameters` entry that names one, or gives `in: body`, fails the load. The path, method and parameters still come from the document. It is sent with the document's media type, or the one `contentType` sets, which may then be any, as its `Content-Type`; a `formUrlEncoded`, `multipartForm` or `binary` body keeps the one its form sets."
         },
         "outputParameters": {
           "type": "object",
@@ -7263,7 +7276,7 @@
       "additionalProperties": false
     },
     "ConsumedOasInputParameter": {
-      "description": "Adjusts one input of a consumed OpenAPI operation: a fixed `value` (not supplied by the caller), a `default`, a key of its own (`wireName` names the contract parameter or body property), or a narrower `type` (`integer` for a `number`). Every other contract input stays an input as is. A contract-required input without a value fails the call with `400` before it is sent; an absent optional input is left out, after `default` applies.",
+      "description": "Adjusts one input of a consumed OpenAPI operation: a fixed `value` (not supplied by the caller), a `default`, a key of its own (`wireName` names the contract parameter or body property), or a narrower `type` (`integer` for a `number`); or, with `in`, adds an input the document does not declare. Every other contract input stays an input as is. A contract-required input without a value fails the call with `400` before it is sent; an absent optional input is left out, after `default` applies.",
       "$ref": "#/$defs/McpToolInputParameterBase",
       "not": {
         "required": [
@@ -7292,7 +7305,7 @@
             "header",
             "body"
           ],
-          "description": "Location of the contract input, needed only when its name is used in two locations."
+          "description": "Location of the contract input, needed only when its name is used in two locations. Required to add an input the document does not declare: a query or header parameter, a `{placeholder}` of the document's path that has no parameter, or a field of a JSON object body (dotted for a nested one, as `owner.nickname`; a free-form object body then sends its fields). Header names ignore case. The load fails for a name the document declares in another location, an API key of its `securitySchemes`, an `Authorization` or `Content-Type` header, declared or not (an `Accept` header may be set), a parameter the adapter's own `inputParameters` already send, two entries for one parameter, a member below a field the document types as no object, and `body` on an operation without a JSON object body. Without `in`, a name the document lacks fails the load, so a typo is still caught."
         },
         "value": {
           "type": "string",
