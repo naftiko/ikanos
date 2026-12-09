@@ -3,7 +3,8 @@ name: Scripting Image
 # ── Trigger decision ──────────────────────────────────────────────────────────
 # Builds the `scripting` target of deployment/Dockerfile and runs a capability
 # with one script step per language in it (#748): GraalPy and GraalJS on the
-# Alpine (musl) base image, with native access denied, are only proven there.
+# Alpine (musl) base image, with native access denied, are only proven there,
+# on both platforms the engine image is published for (amd64 and arm64).
 # Unit tests run the script runtimes on the runner's JDK, never in the image.
 #
 # Two image builds take several minutes, so this runs only when what goes into
@@ -42,8 +43,18 @@ permissions:
 
 jobs:
   script-steps:
-    name: Script steps in the scripting image
-    runs-on: ubuntu-latest
+    name: Script steps in the scripting image (${{ matrix.platform }})
+    # The engine image is published for both platforms (publish-engine-image.yml), and
+    # GraalPy and GraalJS ship native parts per architecture: prove each one on musl
+    runs-on: ${{ matrix.runner }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - platform: linux/amd64
+            runner: ubuntu-latest
+          - platform: linux/arm64
+            runner: ubuntu-24.04-arm
     timeout-minutes: 45
     env:
       SCRIPTING_IMAGE: ikanos-scripting:${{ github.sha }}
