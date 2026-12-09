@@ -133,6 +133,63 @@ else
   PASSED=$((PASSED + 1))
 fi
 
+# ── 6-8. Mutual TLS (#1371): the adapter on MTLS_PORT verifies client certificates ──
+MTLS_PORT=3002
+MTLS_URL="https://localhost:$MTLS_PORT"
+# mtls_call [CURL_ARGS...]: tools/call hello on the mutual TLS adapter, with the given client
+# certificate arguments; curl exits non-zero when the handshake is refused
+mtls_call() {
+  curl -s --max-time 10 --cacert "$CA" "$MTLS_URL" "$@" \
+    -H "Content-Type: application/json" \
+    -H "MCP-Protocol-Version: $MCP_VERSION" \
+    -H "Mcp-Method: tools/call" -H "Mcp-Name: hello" \
+    -d "$(jq -cn --arg version "$MCP_VERSION" '{jsonrpc: "2.0", id: 1, method: "tools/call",
+      params: {name: "hello", arguments: {},
+        _meta: {"io.modelcontextprotocol/protocolVersion": $version,
+          "io.modelcontextprotocol/clientCapabilities": {}}}}')"
+}
+CLIENT=(--cert "${SECRETS_DIR}/exposed-https-client.pem"
+  --key "${SECRETS_DIR}/exposed-https-client-key.pem")
+ROGUE=(--cert "${SECRETS_DIR}/exposed-https-rogue-client.pem"
+  --key "${SECRETS_DIR}/exposed-https-rogue-client-key.pem")
+
+echo ""
+echo "  Test: exposed-mtls-client-accepted  (type: mcp over mtls, client issued by the authority)"
+RESPONSE=""
+for _ in $(seq 1 15); do
+  RESPONSE=$(mtls_call "${CLIENT[@]}" || true)
+  echo "$RESPONSE" | jq -e '.result' > /dev/null 2>&1 && break
+  sleep 2
+done
+if echo "$RESPONSE" | jq -e '.result.isError != true
+    and (.result.content[0].text | fromjson | .msg == "hello over mtls")' > /dev/null 2>&1; then
+  echo "  PASS ✓ — exposed-mtls-client-accepted"
+  PASSED=$((PASSED + 1))
+else
+  echo "  FAIL ✗ — a client certificate the authority issued was not answered. Raw: $RESPONSE"
+  FAILED=$((FAILED + 1))
+fi
+
+echo ""
+echo "  Test: exposed-mtls-no-certificate-refused  (type: handshake, expected: failure)"
+if RESPONSE=$(mtls_call) && [ -n "$RESPONSE" ]; then
+  echo "  FAIL ✗ — a caller without a client certificate was answered: $RESPONSE"
+  FAILED=$((FAILED + 1))
+else
+  echo "  PASS ✓ — exposed-mtls-no-certificate-refused"
+  PASSED=$((PASSED + 1))
+fi
+
+echo ""
+echo "  Test: exposed-mtls-other-authority-refused  (type: handshake, expected: failure)"
+if RESPONSE=$(mtls_call "${ROGUE[@]}") && [ -n "$RESPONSE" ]; then
+  echo "  FAIL ✗ — a client certificate from another authority was answered: $RESPONSE"
+  FAILED=$((FAILED + 1))
+else
+  echo "  PASS ✓ — exposed-mtls-other-authority-refused"
+  PASSED=$((PASSED + 1))
+fi
+
 print_summary
 
 [ "$FAILED" -gt 0 ] && exit 1 || exit 0
