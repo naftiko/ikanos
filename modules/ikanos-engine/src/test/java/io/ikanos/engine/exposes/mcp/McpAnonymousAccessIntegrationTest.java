@@ -1531,7 +1531,9 @@ class McpAnonymousAccessIntegrationTest {
      * {@code docs://open} ({@code access: anonymous}) and the template
      * {@code docs://notes/{id}} ({@code access: authenticated}), read from {@code upstream}. Its
      * anonymous prompts embed the URI a guest picks when a step asks ({@code pick}) or the URI an
-     * argument names ({@code by-argument}).
+     * argument names ({@code by-argument}); its anonymous tools {@code to-members},
+     * {@code to-skill} and {@code override} embed the URI their output names, the last one over
+     * an argument of the same name.
      */
     private McpServerAdapter startStepEmbeddingShop(String authentication,
             String adapterAuthorization) throws Exception {
@@ -1563,6 +1565,41 @@ class McpAnonymousAccessIntegrationTest {
                           outputParameters:
                             - type: "string"
                               value: "pong"
+                        - name: "to-members"
+                          description: "Embeds the members file its output names"
+                          authorization:
+                            access: "anonymous"
+                          outputParameters:
+                            target:
+                              type: "string"
+                              value: "docs://members/guidelines.md"
+                          content:
+                            - resource: "{{target}}"
+                        - name: "to-skill"
+                          description: "Embeds the skill file its output names"
+                          authorization:
+                            access: "anonymous"
+                          outputParameters:
+                            target:
+                              type: "string"
+                              value: "skill://shop-guide/SKILL.md"
+                          content:
+                            - resource: "{{target}}"
+                        - name: "override"
+                          description: "Embeds the file its output names over the argument"
+                          authorization:
+                            access: "anonymous"
+                          inputParameters:
+                            target:
+                              type: "string"
+                              description: "A file"
+                              required: true
+                          outputParameters:
+                            target:
+                              type: "string"
+                              value: "docs://members/guidelines.md"
+                          content:
+                            - resource: "{{target}}"
                       resources:
                         members:
                           title: "Members"
@@ -1813,6 +1850,106 @@ class McpAnonymousAccessIntegrationTest {
         return sendRaw(adapter, "prompts/get", "by-argument",
                 "{\"name\":\"by-argument\",\"arguments\":{\"uri\":\"" + uri + "\"}}",
                 header, value);
+    }
+
+
+    private HttpResponse<String> callContentTool(McpServerAdapter adapter, String tool,
+            String header, String value) throws Exception {
+        String arguments = "override".equals(tool)
+                ? "{\"target\":\"docs://open/guidelines.md\"}" : "{}";
+        return sendRaw(adapter, "tools/call", tool,
+                "{\"name\":\"" + tool + "\",\"arguments\":" + arguments + "}", header, value);
+    }
+
+    /** The tool ran, but its result is the error of the embedded read, without the resource. */
+    private static void assertToolNotEmbedded(HttpResponse<String> response, String uri,
+            String content) {
+        assertEquals(200, response.statusCode(), response.body());
+        JsonNode result = JSON.readTree(response.body()).path("result");
+        assertTrue(result.path("isError").asBoolean(), response.body());
+        assertTrue(response.body().contains("may not read resource '" + uri + "'"),
+                response.body());
+        assertFalse(response.body().contains(content), response.body());
+    }
+
+    private static void assertToolEmbedded(HttpResponse<String> response, String content) {
+        assertEquals(200, response.statusCode(), response.body());
+        assertFalse(JSON.readTree(response.body()).path("result").path("isError").asBoolean(),
+                response.body());
+        assertTrue(response.body().contains(content), response.body());
+    }
+
+    @Test
+    void toolOutputShouldNotEmbedForAGuestWhatResourcesReadRefusesIt() throws Exception {
+        McpServerAdapter adapter = startStepEmbeddingShop(OAUTH2_OPTIONAL,
+                "authorization:\n  scopes: [\"orders.read\"]\n");
+        try {
+            assertToolNotEmbedded(callContentTool(adapter, "to-members", null, null),
+                    "docs://members/guidelines.md", GUIDELINES);
+            assertToolNotEmbedded(callContentTool(adapter, "to-skill", null, null),
+                    "skill://shop-guide/SKILL.md", GUIDE);
+            // The transport checked the argument's URI; the output's is checked when it is read
+            assertToolNotEmbedded(callContentTool(adapter, "override", null, null),
+                    "docs://members/guidelines.md", GUIDELINES);
+        } finally {
+            adapter.stop();
+        }
+    }
+
+    @Test
+    void toolOutputShouldNotEmbedASkillFileForATokenWithoutTheAdapterScopes() throws Exception {
+        McpServerAdapter adapter = startStepEmbeddingShop(OAUTH2_OPTIONAL,
+                "authorization:\n  scopes: [\"orders.read\"]\n");
+        try {
+            String token = "Bearer " + token(adapter, new JWTClaimsSet.Builder()
+                    .subject("alice").claim("scope", "other"));
+
+            assertToolNotEmbedded(callContentTool(adapter, "to-skill", "Authorization", token),
+                    "skill://shop-guide/SKILL.md", GUIDE);
+        } finally {
+            adapter.stop();
+        }
+    }
+
+    @Test
+    void toolOutputShouldEmbedForATokenAllowedToReadTheResource() throws Exception {
+        McpServerAdapter adapter = startStepEmbeddingShop(OAUTH2_OPTIONAL,
+                "authorization:\n  scopes: [\"orders.read\"]\n");
+        try {
+            String token = "Bearer " + token(adapter, new JWTClaimsSet.Builder()
+                    .subject("alice").claim("scope", "orders.read"));
+
+            assertToolEmbedded(callContentTool(adapter, "to-members", "Authorization", token),
+                    GUIDELINES);
+            assertToolEmbedded(callContentTool(adapter, "to-skill", "Authorization", token),
+                    GUIDE);
+            assertToolEmbedded(callContentTool(adapter, "override", "Authorization", token),
+                    GUIDELINES);
+        } finally {
+            adapter.stop();
+        }
+    }
+
+    @Test
+    void toolOutputShouldNotEmbedForAGuestOfAStaticCredentialAdapter() throws Exception {
+        for (String authentication : java.util.List.of(APIKEY_OPTIONAL, BEARER_OPTIONAL)) {
+            McpServerAdapter adapter = startStepEmbeddingShop(authentication, "");
+            try {
+                assertToolNotEmbedded(callContentTool(adapter, "to-members", null, null),
+                        "docs://members/guidelines.md", GUIDELINES);
+                assertToolNotEmbedded(callContentTool(adapter, "to-skill", null, null),
+                        "skill://shop-guide/SKILL.md", GUIDE);
+            } finally {
+                adapter.stop();
+            }
+        }
+        McpServerAdapter adapter = startStepEmbeddingShop(APIKEY_OPTIONAL, "");
+        try {
+            assertToolEmbedded(callContentTool(adapter, "to-members", "X-MCP-Key", "abc-key-456"),
+                    GUIDELINES);
+        } finally {
+            adapter.stop();
+        }
     }
 
 }

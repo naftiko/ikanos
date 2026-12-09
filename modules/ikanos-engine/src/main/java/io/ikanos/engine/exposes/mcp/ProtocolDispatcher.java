@@ -427,9 +427,10 @@ public class ProtocolDispatcher {
      * Returns every requirement the caller's token must meet for this JSON-RPC request, in the
      * order they are checked. Most requests have one, {@link #requirementFor(JsonNode, Request)}.
      * A call of the call meta-tool in deferred mode runs other tools, so it gets the requirement
-     * of each tool it names, as a direct {@code tools/call} of that tool would: the meta-tool's
-     * name alone gives the adapter's requirement, and a token without a tool's scopes or claims
-     * could otherwise run that tool through the meta-tool. A name that is no tool gets the
+     * of each tool it names, and of each resource that tool's {@code content} embeds, as a direct
+     * {@code tools/call} of that tool would: the meta-tool's name alone gives the adapter's
+     * requirement, and a token without a tool's scopes or claims could otherwise run that tool
+     * through the meta-tool. A name that is no tool gets the
      * adapter's requirement, as a direct call of an unknown tool does, and so does a batch the
      * meta-tool refuses as a whole (no calls, or more than {@code maxToolCalls}).
      *
@@ -454,8 +455,13 @@ public class ProtocolDispatcher {
         if (targets.isEmpty()) {
             requirements.add(AccessControl.effective(serverSpec, null));
         }
-        for (String name : targets) {
-            requirements.add(adapter.requirementFor(name));
+        // Each call also answers to the resources its tool's content embeds, as a direct
+        // tools/call of that tool does (toolRequirements)
+        JsonNode calls = request.path("params").path("arguments").path("calls");
+        for (int i = 0; i < targets.size(); i++) {
+            requirements.add(adapter.requirementFor(targets.get(i)));
+            addEmbeddedToolRequirements(targets.get(i), calls.path(i).path("arguments"),
+                    requirements);
         }
         return new ArrayList<>(requirements);
     }
@@ -494,20 +500,28 @@ public class ProtocolDispatcher {
      * that comes from the tool's output is only known after the call, and is checked when it is
      * read ({@link McpServerAdapter#readEmbeddedResource}).
      */
-    @SuppressWarnings("unchecked")
     private List<AuthorizationSpec> toolRequirements(JsonNode request, Request httpRequest) {
         Set<AuthorizationSpec> requirements = new LinkedHashSet<>();
         requirements.add(requirementFor(request, httpRequest));
         JsonNode params = request.path("params");
-        Map<String, Object> arguments = new HashMap<>();
-        JsonNode declared = params.path("arguments");
-        if (declared.isObject()) {
-            arguments = mapper.treeToValue(declared, Map.class);
-        }
-        for (String uri : adapter.embeddedToolUris(params.path("name").asString(""), arguments)) {
+        addEmbeddedToolRequirements(params.path("name").asString(""), params.path("arguments"),
+                requirements);
+        return new ArrayList<>(requirements);
+    }
+
+    /**
+     * Adds the requirement of each resource the declared {@code content} of {@code toolName}
+     * embeds, with its URI rendered from {@code arguments}
+     * ({@link McpServerAdapter#embeddedToolUris}).
+     */
+    @SuppressWarnings("unchecked")
+    private void addEmbeddedToolRequirements(String toolName, JsonNode arguments,
+            Set<AuthorizationSpec> requirements) {
+        Map<String, Object> values = arguments.isObject()
+                ? mapper.treeToValue(arguments, Map.class) : new HashMap<>();
+        for (String uri : adapter.embeddedToolUris(toolName, values)) {
             requirements.add(adapter.resourceRequirementFor(uri));
         }
-        return new ArrayList<>(requirements);
     }
 
     /**
