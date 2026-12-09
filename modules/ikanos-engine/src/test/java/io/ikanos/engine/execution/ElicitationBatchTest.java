@@ -335,6 +335,37 @@ class ElicitationBatchTest {
         assertEquals(List.of(NodePath.of("steps").child("a")), awaited(commands));
     }
 
+    @ParameterizedTest
+    @ValueSource(strings = {"pick-ship.wants", "pick_ship.wants == 'yes'"})
+    void anElicitStepGuardedOnAPendingDashedStepShouldEndTheRound(String guard) {
+        // A CEL guard names a dashed step in its snake form: pick_ship reads pick-ship
+        Map<String, OperationStepSpec> steps = new LinkedHashMap<>();
+        steps.put("pick-ship", form("pick-ship", "Ship?", stringField("wants")));
+        OperationStepElicitSpec confirm = form("confirm", "Confirm?", stringField("ok"));
+        confirm.setOnlyIf(guard);
+        steps.put("confirm", confirm);
+        steps.put("c", form("c", "C?", stringField("y")));
+
+        List<Command> commands = next(steps, Map.of(), new ArrayList<>());
+
+        assertEquals(List.of(NodePath.of("steps").child("pick-ship")), awaited(commands));
+    }
+
+    @Test
+    void aGuardedEndStepShouldEndTheRoundWhenItsGuardNamesADashedStepInItsSnakeForm() {
+        Map<String, OperationStepSpec> steps = new LinkedHashMap<>();
+        steps.put("pick-ship", form("pick-ship", "Ship?", stringField("wants")));
+        io.ikanos.spec.util.OperationStepEndSpec stop =
+                new io.ikanos.spec.util.OperationStepEndSpec("stop");
+        stop.setOnlyIf("pick_ship.wants == 'no'");
+        steps.put("stop", stop);
+        steps.put("c", form("c", "C?", stringField("y")));
+
+        List<Command> commands = next(steps, Map.of(), new ArrayList<>());
+
+        assertEquals(List.of(NodePath.of("steps").child("pick-ship")), awaited(commands));
+    }
+
     @Test
     void anElicitStepGuardedOnAnInputShouldJoinTheRound() {
         Map<String, OperationStepSpec> steps = new LinkedHashMap<>();
