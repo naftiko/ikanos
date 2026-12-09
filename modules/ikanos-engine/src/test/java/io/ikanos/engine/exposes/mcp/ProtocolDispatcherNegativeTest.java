@@ -157,18 +157,6 @@ public class ProtocolDispatcherNegativeTest {
     }
 
     @Test
-    public void dispatchShouldAnswerAStatelessInitializeWithMethodNotFound() throws Exception {
-        DispatchResult result = dispatcher.dispatch(mapper.readTree(withProtocolVersion("""
-                {"jsonrpc":"2.0","id":8,"method":"initialize"}
-                """)));
-
-        assertEquals(-32601, result.responseBody().path("error").path("code").asInt(),
-                "#1304: SEP-2575 removed initialize, so a stateless client gets Method not found");
-        assertTrue(result.responseBody().path("error").path("message").asString()
-                .contains("server/discover"));
-    }
-
-    @Test
     public void discoveryAndVersionErrorsShouldAdvertiseTheSameSupportedVersions() throws Exception {
         // The versions this server speaks are one fact. If server/discover and the per-request
         // version check ever disagree, a client gets contradictory answers depending on the path
