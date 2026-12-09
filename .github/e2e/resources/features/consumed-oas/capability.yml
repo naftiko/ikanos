@@ -1,0 +1,91 @@
+ikanos: "1.0.0-beta11"
+
+# A consumed adapter of type oas (#1417): its operations come from the Maritime Registry
+# OpenAPI 3.1 document that Microcks mocks, which prepare.sh copies to /app/shared. The
+# capability names only the operations it calls; their parameters, request body and types are
+# read from the contract when it loads.
+capability:
+  binds:
+  - namespace: "registry-env"
+    description: "Maritime Registry API credentials and config."
+    location: "file:///app/shared/secrets.yaml"
+    keys:
+      REGISTRY_TOKEN: "registry-bearer-token"
+  - namespace: "bearer-env"
+    description: "Static bearer token for the MCP surface."
+    location: "file:///app/shared/secrets.yaml"
+    keys:
+      MCP_BEARER_TOKEN: "mcp-server-token"
+  consumes:
+  - namespace: registry
+    type: oas
+    description: "Maritime Registry API (Microcks mock), from its OpenAPI contract."
+    baseUri: "http://localhost:8080/rest/naftiko-shipyard-maritime-registry-api/1.0.0-alpha2"
+    spec: ./shared/maritime-registry-api.yaml
+    authentication:
+      type: bearer
+      token: "{{REGISTRY_TOKEN}}"
+    operations:
+      # A path parameter, imo_number
+      get-ship: {}
+      # A query parameter the capability fills with a default: Microcks answers only the
+      # active ships when status=active reaches it
+      list-active-ships:
+        operationId: list-ships
+        inputParameters:
+          status:
+            default: active
+      # A JSON body built from the properties of CreateVoyageRequest, a $ref the 3.1 resolver
+      # follows; Microcks echoes shipImo, departurePort and arrivalPort from the body it receives
+      create-voyage: {}
+  exposes:
+  - type: mcp
+    address: "0.0.0.0"
+    port: 3001
+    namespace: oas-tools
+    authentication:
+      type: bearer
+      token: "{{MCP_BEARER_TOKEN}}"
+    description: "Maritime Registry tools from an OpenAPI contract"
+    tools:
+      get-ship:
+        description: "Retrieve a ship by its IMO number"
+        inputParameters:
+          imo:
+            type: string
+            required: true
+            description: "IMO number of the ship"
+        call: registry.get-ship
+        with:
+          imo_number: "{{imo}}"
+      list-active-ships:
+        description: "List the ships in operation"
+        call: registry.list-active-ships
+      plan-voyage:
+        description: "Plan a voyage"
+        inputParameters:
+          shipImo:
+            type: string
+            required: true
+            description: "IMO number of the ship"
+          departurePort:
+            type: string
+            required: true
+            description: "Port of departure"
+          arrivalPort:
+            type: string
+            required: true
+            description: "Port of arrival"
+          departureDate:
+            type: string
+            required: true
+            description: "Departure date (ISO-8601)"
+          arrivalDate:
+            type: string
+            required: true
+            description: "Arrival date (ISO-8601)"
+          crewIds:
+            type: array
+            required: true
+            description: "Crew member IDs"
+        call: registry.create-voyage

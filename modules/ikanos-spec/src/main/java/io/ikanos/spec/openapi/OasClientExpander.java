@@ -27,10 +27,12 @@ import java.util.Set;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 import org.snakeyaml.engine.v2.api.LoadSettings;
+import tools.jackson.core.JsonParser;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.json.JsonMapper;
 import tools.jackson.dataformat.yaml.YAMLFactory;
 import tools.jackson.dataformat.yaml.YAMLMapper;
+import tools.jackson.dataformat.yaml.YAMLParser;
 import io.ikanos.spec.CapabilitySpec;
 import io.ikanos.spec.IkanosSpec;
 import io.ikanos.spec.InputParameterSpec;
@@ -323,7 +325,25 @@ public final class OasClientExpander {
         }
         YAMLFactory factory = YAMLFactory.builder().loadSettings(LoadSettings.builder()
                 .setCodePointLimit(MAX_YAML_CODE_POINTS).build()).build();
-        return YAMLMapper.builder(factory).build().readTree(content);
+        YAMLMapper mapper = YAMLMapper.builder(factory).build();
+        rejectAliases(mapper, content);
+        return mapper.readTree(content);
+    }
+
+    /**
+     * Refuses a YAML alias: swagger-parser expands aliases with no bound, so nested ones can
+     * exhaust the heap, and Ikanos documents do not support them either ({@code YamlAliases}).
+     */
+    private static void rejectAliases(YAMLMapper mapper, byte[] content) {
+        try (JsonParser parser = mapper.createParser(content)) {
+            while (parser.nextToken() != null) {
+                if (parser instanceof YAMLParser yaml && yaml.isCurrentAlias()) {
+                    throw new IllegalArgumentException("YAML alias '*" + parser.getString()
+                            + "' at line " + parser.currentTokenLocation().getLineNr()
+                            + " is not supported: repeat the anchored content instead");
+                }
+            }
+        }
     }
 
     /**
@@ -376,6 +396,13 @@ public final class OasClientExpander {
                 int hash = ref.indexOf('#');
                 String target = hash >= 0 ? ref.substring(0, hash) : ref;
                 if (target.isEmpty()) {
+                    continue;
+                }
+                if (target.indexOf('%') >= 0) {
+                    // The OpenAPI 3.1 resolver reads a $ref as a URI and decodes it, so
+                    // %2e%2e would leave the directory the literal path stays in
+                    errors.add(where + " $ref '" + target + "' in '" + name
+                            + "' is percent-encoded: write its path plainly");
                     continue;
                 }
                 Path next = contained(base, file.getParent(), target, where + " $ref", errors);
