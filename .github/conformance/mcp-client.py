@@ -97,8 +97,10 @@ def plan(scenario, context):
             calls.append((call["name"], arguments))
         return tools, "verify", calls
     if scenario == "http-invalid-tool-headers":
-        # Every tool the scenario advertises with primitive arguments, valid or not: Ikanos
-        # reads no x-mcp-header, so it rejects none of them
+        # Every tool the scenario advertises with primitive arguments, valid or not. The MCP
+        # client leaves out the ones whose x-mcp-header is invalid, with a warning (#1338): their
+        # calls fail in Ikanos, never reaching the server, which the scenario allows (a client
+        # error). Discovery is off, since verify would fail on a declared tool left out
         names = ["valid_tool", "invalid_empty_header", "invalid_number_header",
                  "invalid_duplicate_same_case", "invalid_duplicate_diff_case",
                  "invalid_space_in_name", "invalid_colon_in_name", "invalid_non_ascii_name",
@@ -112,7 +114,7 @@ def plan(scenario, context):
         tools = {name: tool(params.get(name, {"value": ("string", True)})) for name in names}
         calls = [(name, {arg: sample(kind) for arg, (kind, _) in tools[name]["params"].items()})
                  for name in names]
-        return tools, "verify", calls
+        return tools, "off", calls
     return {"test-tool": tool()}, "off", [("test-tool", {})]
 
 

@@ -533,7 +533,8 @@ public class McpClientAdapter extends ClientAdapter {
         for (McpClientToolSpec tool : getMcpClientSpec().getTools().values()) {
             JsonNode upstream = byName.get(tool.getName());
             if (upstream == null) {
-                problems.add("tool '" + tool.getName() + "' not found upstream");
+                problems.add("tool '" + tool.getName() + "' not found upstream (or left out by"
+                        + " the MCP client for an invalid x-mcp-header annotation, as it logs)");
                 continue;
             }
             JsonNode inputProps = upstream.path("inputSchema").path("properties");

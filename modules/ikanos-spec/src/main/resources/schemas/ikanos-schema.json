@@ -4229,7 +4229,7 @@
             false
           ],
           "default": "verify",
-          "description": "`verify` (default): at start-up, list upstream tools and fail if a declared tool or a required upstream argument is missing; cache the advertised `outputSchema` for output validation. `off`: no start-up call (the first call discovers the upstream), no output validation. YAML 1.1 reads a bare `off` as boolean `false`, so `false` is accepted as an alias of `off`."
+          "description": "`verify` (default): at start-up, list upstream tools and fail if a declared tool or a required upstream argument is missing; cache the advertised `outputSchema` for output validation. Either way the MCP client reads the `x-mcp-header` annotations of each listed tool's `inputSchema` (SEP-2243) and mirrors the annotated arguments of every call into `Mcp-Param-*` headers; it leaves out a tool with an invalid annotation, with a warning naming the tool and the reason, so `verify` fails on a declared tool left out, while with `off` a call to it fails without being sent and the other tools stay usable. `off`: no start-up call (the first call discovers the upstream), no output validation. YAML 1.1 reads a bare `off` as boolean `false`, so `false` is accepted as an alias of `off`."
         },
         "tools": {
           "type": "object",
