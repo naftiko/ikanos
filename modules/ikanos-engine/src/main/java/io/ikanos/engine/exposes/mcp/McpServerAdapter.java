@@ -941,6 +941,8 @@ public class McpServerAdapter extends ServerAdapter {
 
     @Override
     public void start() throws Exception {
+        // Before Restlet's server starts and builds its tools feature with the SDK's validator
+        McpSchemaValidation.install();
         if (fileUploads != null) {
             fileUploads.start();
         }
