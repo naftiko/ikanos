@@ -127,6 +127,9 @@ class McpPromptContentIntegrationTest {
         assertEquals(-32602, error.path("code").asInt());
         assertTrue(error.path("message").asString().contains("docs://elsewhere"),
                 error.toString());
+        // SEP-2164: the requested URI goes in data.uri, as resources/read answers it
+        assertEquals("docs://elsewhere", error.path("data").path("uri").asString(),
+                error.toString());
     }
 
     @Test
