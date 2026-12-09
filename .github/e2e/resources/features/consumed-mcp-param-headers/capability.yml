@@ -1,0 +1,57 @@
+ikanos: "1.0.0-beta11"
+
+# A consumed MCP adapter, on Restlet's MCP client, against a small upstream (upstream.py,
+# started by run.sh) whose forecast tool annotates its region argument with x-mcp-header
+# (SEP-2243, #1338): the client mirrors it into Mcp-Param-Region, which the upstream
+# requires, and leaves out the broken tool, whose annotation is invalid.
+info:
+  title: "Forecast consumer"
+  description: "Consumes the forecast upstream over MCP, for the consumed-mcp-param-headers e2e feature."
+capability:
+  consumes:
+  - type: mcp
+    namespace: weather
+    description: "The forecast upstream, which annotates an argument with x-mcp-header."
+    endpoint: "http://localhost:3007/"
+    discovery: off
+    tools:
+      forecast:
+        description: "Forecast for a region."
+        hints: { readOnly: true }
+        inputParameters:
+          region: { type: string, description: "Region of the forecast.", required: true }
+          query: { type: string, description: "What to forecast." }
+        outputParameters:
+          regionHeader: { type: string, value: "$.regionHeader" }
+          otherParamHeaders: { type: array, value: "$.otherParamHeaders" }
+          called: { type: array, value: "$.called" }
+      broken:
+        description: "A tool whose x-mcp-header annotation is invalid."
+        hints: { readOnly: true }
+        inputParameters:
+          value: { type: string, description: "Any value.", required: true }
+  exposes:
+  - type: mcp
+    address: "0.0.0.0"
+    port: 3001
+    namespace: forecast-consumer
+    description: "Forecast tools served through the forecast upstream."
+    tools:
+      forecast:
+        description: "Forecast for a region, through the upstream."
+        hints: { readOnly: true }
+        call: weather.forecast
+        inputParameters:
+          region: { type: string, required: true, description: "Region of the forecast." }
+          query: { type: string, description: "What to forecast." }
+        with:
+          region: "{{region}}"
+          query: "{{query}}"
+      broken:
+        description: "Calls the upstream tool whose annotation is invalid."
+        hints: { readOnly: true }
+        call: weather.broken
+        inputParameters:
+          value: { type: string, required: true, description: "Any value." }
+        with:
+          value: "{{value}}"
