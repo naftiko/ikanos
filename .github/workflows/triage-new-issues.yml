@@ -5,10 +5,10 @@ name: Triage new issues
 # covers issues opened through the API or the gh CLI, which skip the forms.
 #
 # The MCP SDK tier-check (mcp-conformance.yml) counts the open issues that carry a label: Tier 1
-# needs 90% of them. A maintainer then confirms the issue within the triage time and replaces
-# "needs confirmation" with a status, a type and, where it applies, a priority.
+# needs 90% of them. A maintainer then confirms the issue and replaces "needs confirmation" with
+# a status, a type and, where it applies, a priority.
 #
-# The label must exist (a maintainer creates it on GitHub). Until a maintainer creates it, the job only logs a
+# The label must exist (a maintainer creates it on GitHub). Until it does, the job only logs a
 # warning and leaves the issue unlabelled, so a missing label never turns the run red.
 #
 # This makes tier-check's Triage row pass by construction, since it counts any label as triaged.
