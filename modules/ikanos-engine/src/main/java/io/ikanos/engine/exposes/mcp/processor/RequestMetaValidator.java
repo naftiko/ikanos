@@ -30,9 +30,9 @@ import tools.jackson.databind.JsonNode;
  * {@code -32602 Invalid params}, which Streamable HTTP answers with {@code 400 Bad Request}.
  *
  * <p>It runs before the protocol version check, so a request that names no version is told its
- * {@code _meta} is invalid, not that its version is unsupported. Over HTTP, {@code
- * McpServerResource} runs {@link #invalidMeta} before it compares the headers with the body, so a
- * missing {@code _meta} is not reported as a header mismatch either.</p>
+ * {@code _meta} is invalid, not that its version is unsupported. Over HTTP, Restlet's MCP edge
+ * compares the headers with the body before this check runs, so a request that both lacks
+ * {@code _meta} and sends a mismatched header is reported as a header mismatch.</p>
  */
 public class RequestMetaValidator implements DispatchPreProcessor {
 
