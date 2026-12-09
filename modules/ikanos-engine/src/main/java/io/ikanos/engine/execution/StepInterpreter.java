@@ -15,6 +15,7 @@ package io.ikanos.engine.execution;
 
 import tools.jackson.databind.JsonNode;
 import io.ikanos.engine.observability.TelemetryBootstrap;
+import io.ikanos.engine.util.GuardNames;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.HashSet;
@@ -183,15 +184,20 @@ public final class StepInterpreter implements Interpreter {
     /**
      * Whether {@code node} is asked in a round that already asks {@code askedSteps}: it asks the
      * caller and reads none of them, in its request or in its {@code onlyIf}, which counts as a
-     * read since the guard cannot be decided before the step it names is answered.
+     * read since the guard cannot be decided before the step it names is answered. A guard
+     * names a step as it reads it ({@link GuardNames#matches}): {@code pick_ship} reads an asked
+     * step {@code pick-ship}.
      */
     private static boolean joinsRound(StepNode node, Set<String> askedSteps) {
         if (!node.kind().awaitsCaller() || node.step() == null) {
             return false;
         }
-        Set<String> reads = new HashSet<>(Elicitation.reads(node.step()));
-        reads.addAll(StepGuard.referencedNames(node.step().getOnlyIf()));
-        return Collections.disjoint(reads, askedSteps);
+        for (String name : StepGuard.referencedNames(node.step().getOnlyIf())) {
+            if (!GuardNames.matches(askedSteps, name).isEmpty()) {
+                return false;
+            }
+        }
+        return Collections.disjoint(Elicitation.reads(node.step()), askedSteps);
     }
 
     /**
