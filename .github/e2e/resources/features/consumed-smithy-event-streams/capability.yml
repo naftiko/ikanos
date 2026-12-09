@@ -1,0 +1,36 @@
+ikanos: "1.0.0-beta11"
+
+# Smithy event streams (#1368): a consumed smithy operation whose output is an event stream,
+# answered by upstream.py, re-exposed as an MCP tool. The events become an array, read with
+# $.events[*].note.text. run.sh serves this file from the feature directory, next to the model,
+# with the ikanos-client-smithy module in /app/lib.
+capability:
+  consumes:
+  - type: "smithy"
+    namespace: "streamer"
+    description: "A service that streams notes, answered by upstream.py."
+    baseUri: "http://127.0.0.1:3007"
+    model: "./streamer.smithy"
+    service: "example.streamer#Streamer"
+    operations:
+      subscribe:
+        description: "The notes of a topic, as an output event stream."
+        operation: "Subscribe"
+        timeoutMs: 10000
+        inputParameters:
+          topic: { type: "string", required: true }
+          count: { type: "integer" }
+        outputParameters:
+          topic: { type: "string", value: "$.topic" }
+          texts: { type: "array", items: { type: "string" }, value: "$.events[*].note.text" }
+  exposes:
+  - type: "mcp"
+    port: 3001
+    namespace: "notes"
+    tools:
+      subscribe:
+        description: "The notes of a topic, collected from the upstream's event stream."
+        call: "streamer.subscribe"
+        inputParameters:
+          topic: { type: "string", required: true, description: "The topic." }
+          count: { type: "integer", required: true, description: "How many notes." }
