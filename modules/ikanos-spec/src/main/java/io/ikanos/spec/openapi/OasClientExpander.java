@@ -101,6 +101,10 @@ public final class OasClientExpander {
     private static final Pattern SPEC_FILE =
             Pattern.compile("(?i)^[^{}]+\\.(ya?ml|json)$");
     private static final Pattern URI_SCHEME = Pattern.compile("^[A-Za-z][A-Za-z0-9+.-]*:.*");
+    /** A plain-name fragment: it has no '/', so it cannot climb out of a directory. */
+    private static final Pattern ANCHOR = Pattern.compile("^[A-Za-z_][A-Za-z0-9_.-]*$");
+    /** A discriminator mapping value swagger-parser reads as a schema name, not a file. */
+    private static final Pattern SCHEMA_NAME = Pattern.compile("^[^./#:]+$");
     private static final Pattern PATH_VARIABLE = Pattern.compile("\\{([^}]+)}");
     private static final Pattern SERVER_VARIABLE = Pattern.compile("\\{([^}]+)}");
     private static final Set<String> HTTP_METHODS =
@@ -395,6 +399,15 @@ public final class OasClientExpander {
             for (String ref : refs) {
                 int hash = ref.indexOf('#');
                 String target = hash >= 0 ? ref.substring(0, hash) : ref;
+                String fragment = hash >= 0 ? ref.substring(hash + 1) : "";
+                if (fragment.indexOf('#') >= 0 || !fragment.isEmpty()
+                        && !fragment.startsWith("/") && !ANCHOR.matcher(fragment).matches()) {
+                    // The OpenAPI 3.0 resolver splits a $ref at its first "#/", not its first
+                    // '#': with any other fragment, its file part is not the one checked here
+                    errors.add(where + " $ref '" + ref + "' in '" + name
+                            + "' has a fragment that is neither a JSON pointer nor a plain name");
+                    continue;
+                }
                 if (target.isEmpty()) {
                     continue;
                 }
@@ -417,7 +430,9 @@ public final class OasClientExpander {
 
     /**
      * @return the string values of {@code keyword} anywhere in {@code tree}; the {@code $ref}
-     *         values are added to {@code refs}
+     *         values are added to {@code refs}, and so are the discriminator mapping values
+     *         that are not bare schema names, which the OpenAPI 3.0 resolver loads as
+     *         {@code $ref}s
      */
     private static List<String> keywords(JsonNode tree, String keyword, List<String> refs) {
         List<String> values = new ArrayList<>();
@@ -431,6 +446,14 @@ public final class OasClientExpander {
                 JsonNode ref = node.get("$ref");
                 if (ref != null && ref.isString()) {
                     refs.add(ref.asString());
+                }
+                JsonNode mapping = node.path("discriminator").path("mapping");
+                if (mapping.isObject()) {
+                    for (JsonNode target : mapping.values()) {
+                        if (target.isString() && !SCHEMA_NAME.matcher(target.asString()).matches()) {
+                            refs.add(target.asString());
+                        }
+                    }
                 }
                 JsonNode value = node.get(keyword);
                 if (value != null && value.isString()) {

@@ -752,6 +752,33 @@ class OasClientExpanderTest {
     }
 
     @Test
+    void expandShouldRefuseReferenceWithFragmentThatIsNotPointer() throws IOException {
+        // The 3.0 resolver splits at "#/", so its file part is pet.yaml#x/../../outside.yaml
+        Files.writeString(dir.resolve("pet.yaml"), "type: object\n");
+        assertError(referencing("3.0.3", "'pet.yaml#x/../../outside.yaml#/Secret'"),
+                "createPet: {}\n", "neither a JSON pointer nor a plain name");
+    }
+
+    @Test
+    void expandShouldRefuseDiscriminatorMappingOutsideDirectory() throws IOException {
+        assertError(discriminated("'../outside.yaml#/Secret'"), "createPet: {}\n",
+                "../outside.yaml");
+    }
+
+    @Test
+    void expandShouldRefuseRemoteDiscriminatorMapping() throws IOException {
+        assertError(discriminated("'http://127.0.0.1:9/x.yaml#/S'"), "createPet: {}\n",
+                "http://127.0.0.1:9/x.yaml");
+    }
+
+    @Test
+    void expandShouldAcceptDiscriminatorMappingToSchemaName() throws IOException {
+        OasClientExpander.Result result = expandAll(client(discriminated("Dog"), null, "",
+                "createPet: {}\n"));
+        assertTrue(result.errors().isEmpty(), result.errors().toString());
+    }
+
+    @Test
     void expandShouldAcceptPercentEncodedFragment() throws IOException {
         // A JSON pointer in a fragment is URI-encoded: only the path before '#' is refused
         Files.writeString(dir.resolve("pet.yaml"), """
@@ -762,8 +789,8 @@ class OasClientExpanderTest {
         OasClientExpander.Result result = expandAll(client(
                 referencing("3.1.0", "'pet.yaml#/components/schemas/Pet%20One'"), null, "",
                 "createPet: {}\n"));
-        assertTrue(result.errors().stream().noneMatch(error -> error.contains("percent-encoded")),
-                result.errors().toString());
+        // The 3.1 resolver decodes the pointer, so the reference resolves: no error at all
+        assertTrue(result.errors().isEmpty(), result.errors().toString());
     }
 
     @Test
@@ -791,6 +818,33 @@ class OasClientExpanderTest {
 
         assertTrue(result.errors().stream().anyMatch(e -> e.contains("YAML alias '*shared'")),
                 result.errors().toString());
+    }
+
+    /** Writes a 3.0.3 api.yaml whose createPet body schema maps "dog" to the given value. */
+    private String discriminated(String mapping) throws IOException {
+        Files.writeString(dir.resolve("api.yaml"), """
+                openapi: 3.0.3
+                info: { title: t, version: '1' }
+                servers: [ { url: 'https://api.example.com' } ]
+                paths:
+                  /pets:
+                    post:
+                      operationId: createPet
+                      requestBody:
+                        content:
+                          application/json:
+                            schema:
+                              type: object
+                              properties: { kind: { type: string } }
+                              discriminator:
+                                propertyName: kind
+                                mapping: { dog: %s }
+                      responses: { '200': { description: ok } }
+                components:
+                  schemas:
+                    Dog: { type: object, properties: { kind: { type: string } } }
+                """.formatted(mapping));
+        return "./api.yaml";
     }
 
     /** Writes api.yaml, whose createPet body schema is the given $ref, quoted. */
