@@ -91,7 +91,7 @@ import tools.jackson.databind.node.ObjectNode;
  * </ul>
  *
  * <p>A caller keeps at most {@link #MAX_SUBSCRIPTIONS_PER_OWNER} streams open, and the callers the
- * adapter cannot tell apart share {@link #MAX_ANONYMOUS_SUBSCRIPTIONS}: past that,
+ * adapter cannot tell apart, guests included, share {@link #MAX_ANONYMOUS_SUBSCRIPTIONS}: past that,
  * {@code subscriptions/listen} gets {@code -32600}.</p>
  *
  * <p>The changes heard are those this process makes ({@link McpTaskService#onChange}). On a store
@@ -182,6 +182,7 @@ final class McpTaskNotifications {
     /** Whether the adapter serves HTTP, where a token carries authorization and an expiry. */
     private final boolean http;
     private final String anonymousOwner;
+    private final String guestOwner;
     private final Set<TaskStream> streams = ConcurrentHashMap.newKeySet();
     /** The time, in nanoseconds, that dates the reads the streams share. */
     private final LongSupplier clock;
@@ -218,6 +219,7 @@ final class McpTaskNotifications {
         this.dispatcher = dispatcher;
         this.http = http;
         this.anonymousOwner = AgentIdentityResolver.anonymousOwner(namespace);
+        this.guestOwner = AgentIdentityResolver.guestOwner(namespace);
     }
 
     /** The {@code taskIds} field, honoured with the tasks {@link #interceptor()} agreed to. */
@@ -347,11 +349,12 @@ final class McpTaskNotifications {
     /**
      * Refuses a stream to a caller that already keeps its limit open. A stream holds a
      * connection and a stream slot for as long as it is open: this bounds what one caller keeps.
-     * Callers the adapter cannot tell apart (no authentication, bearer, apikey) share one owner,
-     * so they share a larger limit.
+     * Callers the adapter cannot tell apart (no authentication, bearer, apikey, and the guests
+     * of an adapter that lets a request through without a credential) share one owner each, so
+     * they share a larger limit and one guest cannot use up the streams of the others.
      */
     private void checkLimit(String owner) {
-        boolean anonymous = anonymousOwner.equals(owner);
+        boolean anonymous = anonymousOwner.equals(owner) || guestOwner.equals(owner);
         int limit = anonymous ? MAX_ANONYMOUS_SUBSCRIPTIONS : MAX_SUBSCRIPTIONS_PER_OWNER;
         long open = streams.stream().filter(stream -> stream.owner.equals(owner)).count();
         if (open >= limit) {

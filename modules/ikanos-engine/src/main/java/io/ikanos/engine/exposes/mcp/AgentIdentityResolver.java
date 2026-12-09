@@ -180,11 +180,19 @@ public class AgentIdentityResolver {
             // Let through without a credential (#1291): apart from the callers that sent one,
             // who also name nobody under bearer and apikey, and vouched for by nothing, so a
             // forwarded identity it sends is ignored.
-            return owner(namespace, GUEST);
+            return guestOwner(namespace);
         }
         return identity.filter(id -> AgentIdentity.SOURCE_FORWARDED.equals(id.source()))
                 .map(id -> owner(namespace, "forwarded", id.id()))
                 .orElseGet(() -> anonymousOwner(namespace));
+    }
+
+    /**
+     * The owner of a request to the adapter {@code namespace} let through without a credential
+     * (#1291), which no more names a caller than {@link #anonymousOwner} does.
+     */
+    public static String guestOwner(String namespace) {
+        return owner(namespace, GUEST);
     }
 
     /** The owner of a request to the adapter {@code namespace} that names no caller. */
