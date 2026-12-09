@@ -16,8 +16,6 @@ package io.ikanos.engine.exposes.mcp;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
-import java.io.ByteArrayInputStream;
-import java.io.ByteArrayOutputStream;
 import java.net.ServerSocket;
 import java.net.URI;
 import java.net.http.HttpClient;
@@ -186,11 +184,12 @@ class McpLoggingIntegrationTest {
     }
 
     @Test
-    void clientThatDoesNotReadSseShouldGetPlainJson() throws Exception {
+    void clientThatDoesNotAcceptSseShouldBeRefusedAsOnEveryRestletRequest() throws Exception {
         HttpResponse<String> response = post(callBody("ship-order", "\"debug\""),
                 "application/json");
 
-        assertTrue(contentType(response).startsWith("application/json"), contentType(response));
+        // Streamable HTTP asks a client to accept both, and Restlet refuses any other
+        assertEquals(406, response.statusCode(), response.body());
         assertFalse(response.body().contains("notifications/message"), response.body());
     }
 
@@ -243,10 +242,14 @@ class McpLoggingIntegrationTest {
             // The tool has started and waits on its upstream: the response has started too
             readUntil(lines, "Tool 'ship-order' started");
 
-            HttpResponse<String> refused = post(callBody("order-status", null), BOTH);
+            HttpResponse<String> refused;
+            try {
+                refused = post(callBody("order-status", null), BOTH);
+            } finally {
+                gate.countDown();
+            }
             assertEquals(503, refused.statusCode(), refused.body());
 
-            gate.countDown();
             while (lines.hasNext()) {
                 lines.next();
             }
@@ -257,19 +260,9 @@ class McpLoggingIntegrationTest {
 
     @Test
     void stdioShouldWriteTheLogMessagesBeforeTheResponse() throws Exception {
-        ByteArrayOutputStream out = new ByteArrayOutputStream();
-        String input = callBody("ship-order", "\"info\"") + "\n";
+        List<JsonNode> lines = stdioLines(callBody("ship-order", "\"info\""));
 
-        new StdioJsonRpcHandler(new ProtocolDispatcher(adapter("transport: \"stdio\"")),
-                new ByteArrayInputStream(input.getBytes(StandardCharsets.UTF_8)), out).run();
-
-        List<JsonNode> lines = new ArrayList<>();
-        for (String line : out.toString(StandardCharsets.UTF_8).split("\\R")) {
-            if (!line.isBlank()) {
-                lines.add(JSON.readTree(line));
-            }
-        }
-        assertEquals(3, lines.size(), out.toString(StandardCharsets.UTF_8));
+        assertEquals(3, lines.size(), lines.toString());
         assertEquals("notifications/message", lines.get(0).path("method").asString());
         assertEquals("notifications/message", lines.get(1).path("method").asString());
         assertEquals(7, lines.get(2).path("id").asInt());
@@ -277,29 +270,19 @@ class McpLoggingIntegrationTest {
 
     @Test
     void stdioCallWithoutALogLevelShouldWriteTheResponseOnly() throws Exception {
-        ByteArrayOutputStream out = new ByteArrayOutputStream();
-        String input = callBody("ship-order", null) + "\n";
+        List<JsonNode> lines = stdioLines(callBody("ship-order", null));
 
-        new StdioJsonRpcHandler(new ProtocolDispatcher(adapter("transport: \"stdio\"")),
-                new ByteArrayInputStream(input.getBytes(StandardCharsets.UTF_8)), out).run();
-
-        String written = out.toString(StandardCharsets.UTF_8).trim();
-        assertFalse(written.contains("notifications/message"), written);
-        assertEquals(7, JSON.readTree(written).path("id").asInt());
+        assertEquals(1, lines.size(), lines.toString());
+        assertEquals(7, lines.get(0).path("id").asInt());
     }
 
     @Test
     void discoverShouldAdvertiseLogging() throws Exception {
-        ProtocolDispatcher dispatcher = new ProtocolDispatcher(adapter("transport: \"stdio\""));
+        try (McpStdioSession session = new McpStdioSession(adapter("transport: \"stdio\""))) {
+            JsonNode result = session.result(ServerDiscoverHandler.METHOD_NAME, JSON.createObjectNode());
 
-        JsonNode result = dispatcher.dispatch(JSON.readTree("{\"jsonrpc\":\"2.0\",\"id\":1,"
-                + "\"method\":\"" + ServerDiscoverHandler.METHOD_NAME + "\",\"params\":{"
-                + "\"_meta\":{\"io.modelcontextprotocol/clientCapabilities\":{},"
-                + "\"io.modelcontextprotocol/protocolVersion\":\""
-                + ProtocolDispatcher.MCP_PROTOCOL_VERSION + "\"}}}")).responseBody();
-
-        assertTrue(result.path("result").path("capabilities").path("logging").isObject(),
-                result.toString());
+            assertTrue(result.path("capabilities").path("logging").isObject(), result.toString());
+        }
     }
 
     @Test
@@ -330,6 +313,20 @@ class McpLoggingIntegrationTest {
         JsonNode body = JSON.readTree(response.body());
         assertEquals(-32601, body.path("error").path("code").asInt(), response.body());
         assertEquals(3, body.path("id").asInt());
+    }
+
+    /** The lines the server writes over stdio for {@code body}, up to its response. */
+    private List<JsonNode> stdioLines(String body) throws Exception {
+        List<JsonNode> lines = new ArrayList<>();
+        try (McpStdioSession session = new McpStdioSession(adapter("transport: \"stdio\""))) {
+            session.send(body);
+            JsonNode line;
+            do {
+                line = session.next();
+                lines.add(line);
+            } while (!line.has("id"));
+        }
+        return lines;
     }
 
     private HttpResponse<String> post(String body, String accept) throws Exception {

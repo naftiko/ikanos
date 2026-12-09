@@ -17,8 +17,6 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTimeoutPreemptively;
 import static org.junit.jupiter.api.Assertions.assertTrue;
-import java.io.ByteArrayInputStream;
-import java.io.ByteArrayOutputStream;
 import java.net.ServerSocket;
 import java.net.URI;
 import java.net.http.HttpClient;
@@ -259,23 +257,24 @@ class McpProgressIntegrationTest {
     }
 
     @Test
-    void clientThatDoesNotReadSseShouldGetPlainJson() throws Exception {
+    void clientThatDoesNotAcceptSseShouldBeRefusedAsOnEveryRestletRequest() throws Exception {
         HttpResponse<String> response = post(callBody("ship-order", "\"progress-3\""),
                 "application/json");
 
-        assertTrue(response.headers().firstValue("Content-Type").orElse("")
-                .startsWith("application/json"));
+        // Streamable HTTP asks a client to accept both, and Restlet refuses any other
+        assertEquals(406, response.statusCode(), response.body());
         assertFalse(response.body().contains("notifications/progress"), response.body());
     }
 
     @Test
-    void toolWithoutStepsShouldGetPlainJson() throws Exception {
+    void toolWithoutStepsShouldReportNoProgress() throws Exception {
         HttpResponse<String> response = post(callBody("order-status", "\"progress-4\""), BOTH);
 
         assertEquals(200, response.statusCode(), response.body());
-        assertTrue(response.headers().firstValue("Content-Type").orElse("")
-                .startsWith("application/json"));
         assertFalse(response.body().contains("notifications/progress"), response.body());
+        // Answered on the stream the request asked for, whose last event is the result
+        List<JsonNode> events = events(response.body());
+        assertEquals(7, events.get(events.size() - 1).path("id").asInt(), response.body());
     }
 
     @Test
@@ -289,21 +288,12 @@ class McpProgressIntegrationTest {
 
     @Test
     void stdioShouldWriteTheNotificationsBeforeTheResponse() throws Exception {
-        ByteArrayOutputStream out = new ByteArrayOutputStream();
-        String input = callBody("ship-order", "\"progress-6\"") + "\n";
+        List<JsonNode> lines = stdioLines(callBody("ship-order", "\"progress-6\""));
 
-        new StdioJsonRpcHandler(new ProtocolDispatcher(adapter("transport: \"stdio\"")),
-                new ByteArrayInputStream(input.getBytes(StandardCharsets.UTF_8)), out).run();
-
-        List<JsonNode> lines = new ArrayList<>();
-        for (String line : out.toString(StandardCharsets.UTF_8).split("\\R")) {
-            if (!line.isBlank()) {
-                lines.add(JSON.readTree(line));
-            }
-        }
-        assertEquals(4, lines.size(), out.toString(StandardCharsets.UTF_8));
+        assertEquals(4, lines.size(), lines.toString());
         for (int i = 0; i < 3; i++) {
             assertEquals("notifications/progress", lines.get(i).path("method").asString());
+            assertEquals("progress-6", lines.get(i).path("params").path("progressToken").asString());
             assertEquals(i, lines.get(i).path("params").path("progress").asLong());
         }
         assertEquals(7, lines.get(3).path("id").asInt());
@@ -311,15 +301,24 @@ class McpProgressIntegrationTest {
 
     @Test
     void stdioCallWithoutATokenShouldWriteTheResponseOnly() throws Exception {
-        ByteArrayOutputStream out = new ByteArrayOutputStream();
-        String input = callBody("ship-order", null) + "\n";
+        List<JsonNode> lines = stdioLines(callBody("ship-order", null));
 
-        new StdioJsonRpcHandler(new ProtocolDispatcher(adapter("transport: \"stdio\"")),
-                new ByteArrayInputStream(input.getBytes(StandardCharsets.UTF_8)), out).run();
+        assertEquals(1, lines.size(), lines.toString());
+        assertEquals(7, lines.get(0).path("id").asInt());
+    }
 
-        String written = out.toString(StandardCharsets.UTF_8).trim();
-        assertFalse(written.contains("notifications/progress"), written);
-        assertEquals(7, JSON.readTree(written).path("id").asInt());
+    /** The lines the server writes over stdio for {@code body}, up to its response. */
+    private List<JsonNode> stdioLines(String body) throws Exception {
+        List<JsonNode> lines = new ArrayList<>();
+        try (McpStdioSession session = new McpStdioSession(adapter("transport: \"stdio\""))) {
+            session.send(body);
+            JsonNode line;
+            do {
+                line = session.next();
+                lines.add(line);
+            } while (!line.has("id"));
+        }
+        return lines;
     }
 
     private HttpResponse<String> post(String body, String accept) throws Exception {

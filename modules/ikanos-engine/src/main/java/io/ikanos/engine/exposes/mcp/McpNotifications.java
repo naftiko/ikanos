@@ -24,7 +24,8 @@ import tools.jackson.databind.node.ObjectNode;
 /**
  * The notifications a request asked for in its {@code _meta}, sent before its response on the
  * request's own stream, as MCP 2026-07-28 allows without a session: lines before the response on
- * stdio, events of an SSE response on Streamable HTTP ({@link McpResponseStream}).
+ * stdio, events of an SSE response on Streamable HTTP, both written by Restlet's notifier
+ * ({@code RestletMcpServer#toolCall}).
  *
  * <p>This is the one place that reads what a request asked to be notified of and sets the engine
  * listeners that produce the notifications, for every transport: the log messages of

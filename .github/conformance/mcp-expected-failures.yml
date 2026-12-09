@@ -14,18 +14,9 @@
 # list a check under one of the sections below.
 server: []
   # --- Tools ---------------------------------------------------------------------------------
-  # No notifications/progress from a running tool. #1213
-  - tools-call-with-progress:tools-call-with-progress
 
   # --- Prompts -------------------------------------------------------------------------------
 
   # --- Stateless lifecycle (SEP-2575) ----------------------------------------------------------
-  # Restlet's legacy edge serves 2025-11-25, so -32022 lists it in data.supported, which the
-  # check does not correlate with the versions the server reports. #1256
-  - server-stateless:sep-2575-server-unsupported-version-error
-  # The diagnostic tool test_streaming_elicitation needs a response stream. #1304
-  - server-stateless:sep-2575-http-server-no-independent-requests-on-stream
-  # The diagnostic tool test_logging_tool needs MCP logging. #73
-  - server-stateless:sep-2575-server-no-log-without-loglevel
 
   # --- Input requests (SEP-2322) ---------------------------------------------------------------
