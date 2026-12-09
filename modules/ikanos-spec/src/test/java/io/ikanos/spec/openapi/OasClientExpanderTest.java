@@ -743,6 +743,30 @@ class OasClientExpanderTest {
     }
 
     @Test
+    void expandShouldRefuseReferenceWithQuery() throws IOException {
+        // The 3.1 resolver drops the query, so it would load ../outside.yaml, while the path
+        // check normalizes the whole text to pet.yaml, inside the directory
+        Files.writeString(dir.resolve("pet.yaml"), "type: object\n");
+        assertError(referencing("3.1.0", "'../outside.yaml?/../pet.yaml'"), "createPet: {}\n",
+                "has a query");
+    }
+
+    @Test
+    void expandShouldAcceptPercentEncodedFragment() throws IOException {
+        // A JSON pointer in a fragment is URI-encoded: only the path before '#' is refused
+        Files.writeString(dir.resolve("pet.yaml"), """
+                components:
+                  schemas:
+                    Pet One: { type: object, properties: { name: { type: string } } }
+                """);
+        OasClientExpander.Result result = expandAll(client(
+                referencing("3.1.0", "'pet.yaml#/components/schemas/Pet%20One'"), null, "",
+                "createPet: {}\n"));
+        assertTrue(result.errors().stream().noneMatch(error -> error.contains("percent-encoded")),
+                result.errors().toString());
+    }
+
+    @Test
     void expandShouldRefuseRemoteReference() throws IOException {
         assertError(referencing("3.0.3", "'https://example.com/pet.yaml'"), "createPet: {}\n",
                 "$ref 'https://example.com/pet.yaml'");
