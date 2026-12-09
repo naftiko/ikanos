@@ -210,6 +210,21 @@ class OasClientExpanderTest {
     }
 
     @Test
+    void expandShouldLeaveOutRequiredParameterTheAdapterAlreadySends() throws IOException {
+        Files.writeString(dir.resolve("required-version.yaml"), PETSTORE.replace(
+                "name: X-Api-Version\n      in: header\n",
+                "name: X-Api-Version\n      in: header\n      required: true\n"));
+        HttpClientOperationSpec op = operation(expand(client("./required-version.yaml", null, """
+                inputParameters:
+                  x-api-version: { in: header, value: "2026-01" }
+                """, """
+                listPets: {}
+                """)), "listPets");
+
+        assertNull(contractInput(op, "X-Api-Version"));
+    }
+
+    @Test
     void expandShouldDeriveKeyForBracketedParameterName() throws IOException {
         InputParameterSpec tags = httpInput(operation(expanded("""
                 listPets: {}

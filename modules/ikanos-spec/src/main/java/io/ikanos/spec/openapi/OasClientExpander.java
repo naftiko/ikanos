@@ -75,7 +75,8 @@ import io.swagger.v3.parser.core.models.SwaggerParseResult;
  *       serialized in a way the HTTP adapter cannot send ({@code deepObject}, {@code matrix},
  *       {@code label}, {@code content}) and an {@code operationId} the contract does not have
  *       fail the load. API-key parameters of {@code securitySchemes} are not inputs: they
- *       belong to {@code authentication}.</li>
+ *       belong to {@code authentication}, and neither are parameters the adapter's own
+ *       {@code inputParameters} already send on every request.</li>
  *   <li>The typed inputs ride on the HTTP operation ({@link HttpClientOperationSpec#getContractInputs}),
  *       so the engine applies their defaults and refuses a call that misses a required one.</li>
  * </ul>
@@ -594,7 +595,7 @@ public final class OasClientExpander {
             }
             List<ContractInput> inputs = new ArrayList<>();
             for (Parameter parameter : merged.values()) {
-                if (isSecurityParameter(parameter)) {
+                if (isSecurityParameter(parameter) || isAdapterParameter(parameter)) {
                     continue;
                 }
                 String in = parameter.getIn();
@@ -639,6 +640,26 @@ public final class OasClientExpander {
                         && scheme.getIn() != null && scheme.getName() != null
                         && scheme.getIn().toString().equalsIgnoreCase(parameter.getIn())
                         && scheme.getName().equalsIgnoreCase(parameter.getName())) {
+                    return true;
+                }
+            }
+            return false;
+        }
+
+        /**
+         * @return whether the adapter's own {@code inputParameters} already send this
+         *         parameter on every request, so the operation must not ask for it again
+         */
+        boolean isAdapterParameter(Parameter parameter) {
+            for (InputParameterSpec input : oas.getInputParameters()) {
+                String wire = input.getWireName() != null && !input.getWireName().isBlank()
+                        ? input.getWireName() : input.getName();
+                if (wire == null || !parameter.getIn().equalsIgnoreCase(input.getIn())) {
+                    continue;
+                }
+                boolean header = "header".equals(parameter.getIn());
+                if (header ? wire.equalsIgnoreCase(parameter.getName())
+                        : wire.equals(parameter.getName())) {
                     return true;
                 }
             }
