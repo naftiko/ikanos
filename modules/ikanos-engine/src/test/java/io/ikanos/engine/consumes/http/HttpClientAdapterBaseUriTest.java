@@ -59,6 +59,62 @@ class HttpClientAdapterBaseUriTest {
     }
 
     @Test
+    void resolveBaseUriShouldAppendPathToRootFromBinding() {
+        assertEquals("https://gitlab.example.com/api/v4",
+                HttpClientAdapter.resolveBaseUri("gitlab", "{{GITLAB_URL}}/api/v4",
+                        Map.of("GITLAB_URL", "https://gitlab.example.com")));
+    }
+
+    @Test
+    void resolveBaseUriShouldDropTrailingSlashOfRootBeforePath() {
+        assertEquals("http://localhost:3000/api",
+                HttpClientAdapter.resolveBaseUri("grafana", "{{GRAFANA_URL}}/api",
+                        Map.of("GRAFANA_URL", "http://localhost:3000/")));
+    }
+
+    @Test
+    void resolveBaseUriShouldKeepPathOfRootBeforePath() {
+        assertEquals("https://host.test/grafana/api",
+                HttpClientAdapter.resolveBaseUri("grafana", "{{GRAFANA_URL}}/api",
+                        Map.of("GRAFANA_URL", "https://host.test/grafana")));
+    }
+
+    @Test
+    void resolveBaseUriShouldDropTrailingSlashAfterRootAndPath() {
+        assertEquals("https://api.example.com",
+                HttpClientAdapter.resolveBaseUri("api", "{{API_URL}}/",
+                        Map.of("API_URL", "https://api.example.com")));
+    }
+
+    @Test
+    void resolveBaseUriShouldFailWhenRootBeforePathHasNoScheme() {
+        IllegalArgumentException error = assertThrows(IllegalArgumentException.class,
+                () -> HttpClientAdapter.resolveBaseUri("gitlab", "{{GITLAB_URL}}/api/v4",
+                        Map.of("GITLAB_URL", "gitlab.example.com")));
+        assertTrue(error.getMessage().contains("absolute http(s) URI"), error.getMessage());
+        assertFalse(error.getMessage().contains("gitlab.example.com"),
+                "the resolved value may be secret and must not be echoed: " + error.getMessage());
+    }
+
+    @Test
+    void resolveBaseUriShouldFailWhenRootBeforePathHasAQuery() {
+        IllegalArgumentException error = assertThrows(IllegalArgumentException.class,
+                () -> HttpClientAdapter.resolveBaseUri("api", "{{API_URL}}/v1",
+                        Map.of("API_URL", "https://host.test?tenant=secret")));
+        assertTrue(error.getMessage().contains("query"), error.getMessage());
+        assertFalse(error.getMessage().contains("secret"),
+                "the resolved value may be secret and must not be echoed: " + error.getMessage());
+    }
+
+    @Test
+    void resolveBaseUriShouldFailWhenRootBeforePathIsNotBound() {
+        IllegalArgumentException error = assertThrows(IllegalArgumentException.class,
+                () -> HttpClientAdapter.resolveBaseUri("gitlab", "{{GITLAB_URL}}/api/v4",
+                        Map.of("OTHER", "x")));
+        assertTrue(error.getMessage().contains("GITLAB_URL"), error.getMessage());
+    }
+
+    @Test
     void resolveBaseUriShouldNotEncodeBoundValue() {
         assertEquals("https://host.test/a/b?x=1",
                 HttpClientAdapter.resolveBaseUri("api", "{{URL}}",

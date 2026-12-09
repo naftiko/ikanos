@@ -49,7 +49,8 @@ import tools.jackson.databind.node.ObjectNode;
  * Integration test: a consumed {@code baseUri} built from a binding reaches the bound host, a tool
  * argument with the same name cannot redirect the call, and an unbound placeholder fails the
  * capability at load time (#745). The binding is declared under {@code capability.binds}, inline or
- * imported from a shared binds file (#955).
+ * imported from a shared binds file (#955). A bound server root may be followed by a literal path
+ * (#1422).
  */
 class HttpClientBaseUriBindingIntegrationTest {
 
@@ -101,6 +102,28 @@ class HttpClientBaseUriBindingIntegrationTest {
                     """;
             Capability capability = load(capabilityYaml(importedBind, "\"{{LAGO_API_URL}}\""),
                     tempDir.toString());
+
+            JsonNode result = callTool(capability, "list-plans", MAPPER.createObjectNode());
+
+            assertFalse(result.path("isError").asBoolean(), "tool call failed: " + result);
+            assertEquals(1, hits.get(), "the bound upstream must receive the call");
+        } finally {
+            upstream.stop();
+        }
+    }
+
+    /** A bound server root, with a trailing slash, followed by a literal path (#1422). */
+    @Test
+    void toolCallShouldUseBaseUriFromBoundRootFollowedByPath() throws Exception {
+        AtomicInteger hits = new AtomicInteger();
+        int port = findFreePort();
+        Component upstream = createUpstream(port, hits);
+        upstream.start();
+        try {
+            Path binds = tempDir.resolve("env.yaml");
+            Files.writeString(binds, "LAGO_API_URL: \"http://localhost:" + port + "/\"\n");
+            Capability capability = load(capabilityYaml(inlineBind(binds.toUri().toString()),
+                    "\"{{LAGO_API_URL}}/api/v1\""), null);
 
             JsonNode result = callTool(capability, "list-plans", MAPPER.createObjectNode());
 
