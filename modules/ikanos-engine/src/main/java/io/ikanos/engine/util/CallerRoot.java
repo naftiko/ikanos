@@ -29,10 +29,31 @@ import java.util.Set;
 public final class CallerRoot extends AbstractMap<String, Object> {
 
     private final Map<String, Object> content;
+    private final Map<String, Object> validatedClaims;
 
     /** @param content the root's entries, such as {@code claims}; copied, never changed */
     public CallerRoot(Map<String, Object> content) {
+        this(content, null);
+    }
+
+    /**
+     * @param content the root's entries, such as {@code claims}; copied, never changed
+     * @param validatedClaims the claims as the token carries them, which {@link #validatedClaims}
+     *        returns, or {@code null}
+     */
+    public CallerRoot(Map<String, Object> content, Map<String, Object> validatedClaims) {
         this.content = Map.copyOf(content);
+        this.validatedClaims = validatedClaims == null ? null : Map.copyOf(validatedClaims);
+    }
+
+    /**
+     * The claims as the token carries them (a list stays a list), not as templates read them
+     * ({@code claims}, where a list is one text), which access control checks; {@code null} when
+     * the root was not built from validated claims. Not an entry of the map, so no template
+     * reads it.
+     */
+    public Map<String, Object> validatedClaims() {
+        return validatedClaims;
     }
 
     @Override

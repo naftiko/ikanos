@@ -2,7 +2,8 @@
  * Polychro rule function: mcp-embedded-resource-asks
  *
  * Reports a prompt message of an exposed MCP adapter that embeds, by a literal URI, a resource
- * whose steps may ask the caller for input (#1307). `prompts/get` has no round trips to ask in,
+ * whose steps may ask the caller for input (#1307). The questions of a resource belong to a read of
+ * that resource, which the rounds of a `prompts/get` do not carry,
  * so the engine refuses to load the adapter (`McpServerAdapter.requireEmbeddedResourcesThatDoNotAsk`).
  * This function decides as the engine does:
  *
@@ -43,7 +44,7 @@ export default function mcpEmbeddedResourceAsks(targetVal) {
         }
         results.push({
           message: "MCP prompt '" + name + "' embeds resource '" + message.resource
-            + "', which may ask for input (elicit): prompts/get cannot ask. The adapter fails"
+            + "', which may ask for input (elicit), and the rounds of a prompts/get do not carry its questions. The adapter fails"
             + " to load: embed a resource that does not ask, or ask in a tool.",
           path: [...path, "prompts", key, "template", position, "resource"],
         });

@@ -811,7 +811,8 @@ public class McpServerAdapter extends ServerAdapter {
                         && resourceMayElicit(uri)) {
                     throw new IllegalStateException("MCP prompt '" + prompt.getName()
                             + "' embeds resource '" + uri + "', which may ask for input:"
-                            + " prompts/get cannot ask");
+                            + " the questions of a resource belong to a read of that resource,"
+                            + " which the rounds of a prompts/get do not carry");
                 }
             }
         }
@@ -820,18 +821,47 @@ public class McpServerAdapter extends ServerAdapter {
     /**
      * Read a resource a prompt message embeds: a {@code skill://} file from the skills snapshot
      * when this adapter publishes skills, otherwise a declared resource, as
-     * {@code resources/read} does. A resource whose steps may ask for input is refused:
-     * {@code prompts/get} has no round trips to ask in (#1307).
+     * {@code resources/read} does. A resource whose steps may ask for input is refused: its
+     * questions belong to a read of that resource, which the rounds of a {@code prompts/get} do
+     * not carry (#1307).
+     *
+     * <p>The caller must also meet the resource's own {@code authorization} (else the adapter's),
+     * as for a {@code resources/read} of the URI: the HTTP transport checks the URIs known before
+     * the prompt runs ({@link ProtocolDispatcher#requirementsFor}), and this check, against the
+     * validated claims of the request being dispatched, covers the others, such as a URI a prompt
+     * step produced. It does not apply over stdio, which carries no token.</p>
+     *
+     * @throws EmbeddedResourceDeniedException when the caller may not read the resource
      */
     List<ResourceHandler.ResourceContent> readPromptResource(String uri) throws Exception {
         if (SkillHandler.isSkillUri(uri) && skillHandler != null && !skillHandler.isEmpty()) {
             return List.of(skillHandler.read(uri));
         }
+        requireReadableByCaller(uri);
         if (resourceMayElicit(uri)) {
             throw new IllegalStateException("Resource '" + uri
                     + "' may ask for input, which a prompt that embeds it cannot do");
         }
         return resourceHandler.read(uri);
+    }
+
+    /**
+     * Refuses to read {@code uri} for a caller whose validated claims do not meet the requirement
+     * of a {@code resources/read} of it ({@link #resourceRequirementFor}); a request without a
+     * token meets none that asks for scopes or claims. Nothing is checked over stdio.
+     */
+    private void requireReadableByCaller(String uri) {
+        if (getMcpServerSpec().isStdio()) {
+            return;
+        }
+        AuthorizationSpec requirement = resourceRequirementFor(uri);
+        if (requirement == null || !requirement.requiresClaims()) {
+            return;
+        }
+        Map<String, Object> claims = CallerClaims.currentValidatedClaims();
+        if (AccessControl.check(requirement, claims) != null) {
+            throw new EmbeddedResourceDeniedException(uri);
+        }
     }
 
     public SkillHandler getSkillHandler() {

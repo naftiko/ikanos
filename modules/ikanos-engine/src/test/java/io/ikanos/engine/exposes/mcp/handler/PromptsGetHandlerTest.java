@@ -34,6 +34,7 @@ import static org.mockito.Mockito.when;
 import io.ikanos.engine.consumes.oauth2.TokenUnavailableException;
 import io.ikanos.engine.exposes.mcp.model.HandlerResult;
 import io.ikanos.engine.util.OutputSelectionException;
+import io.ikanos.spec.exposes.mcp.McpServerSpec;
 import io.ikanos.spec.util.IkanosMappers;
 
 class PromptsGetHandlerTest {
@@ -94,6 +95,7 @@ class PromptsGetHandlerTest {
     void handleShouldAnswerTokenUnavailableWhenEmbeddedResourceGetsNoToken() throws Exception {
         PromptHandler prompts = mock();
         when(adapter.getPromptHandler()).thenReturn(prompts);
+        when(adapter.getMcpServerSpec()).thenReturn(mock(McpServerSpec.class));
         when(prompts.render(anyString(), any())).thenThrow(new PromptHandler
                 .EmbeddedResourceException("guidelines", "docs://pages/naming",
                         new TokenUnavailableException("docs", 30)));

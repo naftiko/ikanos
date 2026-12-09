@@ -17,6 +17,8 @@ import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.node.ArrayNode;
 import tools.jackson.databind.node.ObjectNode;
 import io.ikanos.engine.consumes.Freshness;
+import io.ikanos.engine.consumes.mcp.InsufficientScopeException;
+import io.ikanos.engine.consumes.oauth2.TokenUnavailableException;
 import io.ikanos.engine.exposes.mcp.McpErrors;
 import io.ikanos.engine.exposes.mcp.McpServerAdapter;
 import io.ikanos.engine.exposes.mcp.ResourceHandler;
@@ -100,15 +102,6 @@ public class ResourcesReadHandler extends McpCallHandler {
             return new HandlerFailureResult(INTERNAL_ERROR,
                     McpErrors.internalError(idNode, "Error handling resources/read", cause));
         }
-    }
-
-    /**
-     * The error of a read whose consumed {@code oauth2} adapter could not get an access token
-     * (#260), or {@code null} when that is not why it failed. Neither the caller's params nor
-     * the upstream are at fault, so it is neither invalid params nor an upstream failure.
-     */
-    private static HandlerResult tokenUnavailable(JsonNode idNode, String uri, Throwable error) {
-        return tokenFailure(idNode, "Resource '" + uri + "'", error);
     }
 
     /**

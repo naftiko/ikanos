@@ -84,7 +84,8 @@ public final class CallerClaims {
      * @return the caller root ({@code {claims: {...}}}), or {@code null} for {@code null} claims
      */
     public static Map<String, Object> of(Map<String, Object> claims) {
-        return claims == null ? null : new CallerRoot(Map.of(CLAIMS, view(claims)));
+        return claims == null ? null
+                : new CallerRoot(Map.of(CLAIMS, view(claims)), claims);
     }
 
     /**
@@ -120,6 +121,16 @@ public final class CallerClaims {
                 CURRENT.set(previous);
             }
         }
+    }
+
+    /**
+     * The validated claims of the caller of this thread, as its token carries them, for an access
+     * check made while the request runs ({@link AccessControl#check}); {@code null} when there is
+     * none: no token, or no {@link #runAs}.
+     */
+    public static Map<String, Object> currentValidatedClaims() {
+        return CURRENT.get() instanceof CallerRoot root
+                ? root.validatedClaims() : null;
     }
 
     /** @return the caller root set by {@link #runAs} on this thread, or {@code null}. */
