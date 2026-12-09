@@ -65,14 +65,27 @@ class McpLoopbackHttpDiscoveryTest {
         volatile String metadataUrl;
 
         Upstream(String endpoint, String metadataUrl) {
-            super(Protocol.HTTP);
+            super(noRedirects(), Protocol.HTTP);
             this.endpoint = endpoint;
             this.metadataUrl = metadataUrl;
+        }
+
+        /** Restlet's MCP client takes only a connector that does not follow redirects. */
+        private static org.restlet.Context noRedirects() {
+            org.restlet.Context context = new org.restlet.Context();
+            context.getParameters().set("followRedirects", "false");
+            return context;
         }
 
         @Override
         public synchronized void start() {
             // no connector
+        }
+
+        @Override
+        public boolean isStarted() {
+            // Restlet's MCP client takes only a started connector, and this one answers at once
+            return true;
         }
 
         @Override
@@ -110,13 +123,21 @@ class McpLoopbackHttpDiscoveryTest {
                         "Bearer resource_metadata=\"" + metadataUrl + "\""));
                 return;
             }
-            mcpAuthorizations.add(authorization);
             JsonNode rpc;
             try {
                 rpc = IkanosMappers.json().readTree(request.getEntity().getText());
             } catch (Exception e) {
                 throw new IllegalStateException(e);
             }
+            if (rpc.path("method").asString().equals("server/discover")) {
+                // The probe Restlet's client sends when it starts
+                json(response, "{\"jsonrpc\":\"2.0\",\"id\":" + rpc.path("id") + ",\"result\":"
+                        + "{\"supportedVersions\":[\"2026-07-28\"],\"capabilities\":{\"tools\":{}},"
+                        + "\"serverInfo\":{\"name\":\"harness\",\"version\":\"1\"},"
+                        + "\"resultType\":\"complete\"}}");
+                return;
+            }
+            mcpAuthorizations.add(authorization);
             json(response, "{\"jsonrpc\":\"2.0\",\"id\":" + rpc.path("id") + ",\"result\":"
                     + "{\"tools\":[{\"name\":\"test-tool\",\"inputSchema\":{\"type\":\"object\"}}]}}");
         }
