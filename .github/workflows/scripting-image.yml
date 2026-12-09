@@ -9,7 +9,10 @@ name: Scripting Image
 # Two image builds take several minutes, so this runs only when what goes into
 # that image changes: the Dockerfile, the ikanos-script-* modules, the engine
 # code that runs script steps, the root pom (which pins the GraalVM and Groovy
-# versions), this check's own files, or the e2e helpers it uses.
+# versions), this check's own files, or the e2e helpers it uses. It also runs
+# nightly on main: the runtime stage starts from a floating tag
+# (eclipse-temurin:25-jre-alpine) and runs `apk upgrade`, so a new musl or JRE
+# build reaches the image with no change in this repository.
 on:
   push:
     branches: [main]
@@ -30,6 +33,8 @@ on:
       - '.github/e2e/resources/scripting/**'
       - '.github/e2e/resources/features/_lib/helpers.sh'
       - '.github/workflows/scripting-image.yml'
+  schedule:
+    - cron: '30 2 * * *'
   workflow_dispatch:
 
 permissions:
