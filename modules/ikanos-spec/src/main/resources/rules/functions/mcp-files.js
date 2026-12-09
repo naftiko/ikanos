@@ -15,8 +15,8 @@
  *                     `ref`s), or that a REST operation with `download` calls (the
  *                     same way), has a `baseUri` that is neither `https` nor `http` on
  *                     a loopback host. Its answer carries the presigned URL or the
- *                     download URL the client is sent to. A `baseUri` taken whole
- *                     from a binding, and a namespace imported from another
+ *                     download URL the client is sent to. A `baseUri` whose scheme
+ *                     comes from a binding, and a namespace imported from another
  *                     document, are out of reach of a single-document lint and skipped;
  *   - "omit-allowlist": an MCP adapter with `files` returns `credentials: omit`
  *                     targets (a tool that `ref`s a flow with `upload`, or a tool with
@@ -48,7 +48,7 @@
  * expression: the linter could read double braces as a placeholder.
  */
 const HTTPS_OR_LOOPBACK =
-  /^(https:\/\/|http:\/\/(localhost|127\.0\.0\.1|\[::1\])(:[0-9]+)?(\/|$)|\{\{[A-Za-z0-9_.-]+\}\}$)/i;
+  /^(https:\/\/|http:\/\/(localhost|127\.0\.0\.1|\[::1\])(:[0-9]+)?(\/|$)|\{\{[A-Za-z0-9_.-]+\}\}(\/[^{]*)?$)/i;
 
 export default function mcpFiles(targetVal, options) {
   if (!targetVal || typeof targetVal !== "object") {
