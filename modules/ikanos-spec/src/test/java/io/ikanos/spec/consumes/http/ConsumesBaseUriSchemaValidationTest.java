@@ -35,7 +35,8 @@ import tools.jackson.databind.ObjectMapper;
 import tools.jackson.dataformat.yaml.YAMLMapper;
 
 /**
- * Validates the {@code consumes[].baseUri} pattern, including binding placeholders (#745).
+ * Validates the {@code consumes[].baseUri} pattern, including binding placeholders (#745) and a
+ * placeholder followed by a literal path (#1422).
  */
 class ConsumesBaseUriSchemaValidationTest {
 
@@ -87,7 +88,9 @@ class ConsumesBaseUriSchemaValidationTest {
             "https://api.getlago.com/api/v1",
             "http://localhost:3000",
             "https://{{LAGO_HOST}}/api/v1",
-            "{{LAGO_API_URL}}"})
+            "{{LAGO_API_URL}}",
+            "{{GITLAB_URL}}/api/v4",
+            "{{API_URL}}/"})
     void schemaShouldAcceptBaseUri(String baseUri) throws Exception {
         List<Error> errors = validate(baseUri);
         assertTrue(errors.isEmpty(), "Expected no errors for " + baseUri + ", got: " + errors);
@@ -97,7 +100,9 @@ class ConsumesBaseUriSchemaValidationTest {
     @ValueSource(strings = {
             "ftp://api.test",
             "https://api.test/{{tenant}}/v1",
-            "{{API_URL}}/v1",
+            "{{API_URL}}v1",
+            "{{API_URL}}/{{VERSION}}",
+            "{{HOST}}{{PATH}}",
             "prefix{{API_URL}}"})
     void schemaShouldRejectBaseUri(String baseUri) throws Exception {
         assertFalse(validate(baseUri).isEmpty(), baseUri + " must be rejected");
