@@ -10,9 +10,10 @@ name: Scripting Image
 # Two image builds take several minutes, so the images are built only when what
 # goes into them changes: the Dockerfile, the ikanos-script-* modules, the engine
 # code that runs script steps, this check's own files, or the e2e helpers it
-# uses. On pull requests the workflow always starts, because "Scripting image"
-# (the last job) is a required check: the changes job decides whether to build,
-# and the last job passes when the script steps passed or had nothing to prove.
+# uses. The workflow always starts on pull requests and pushes to main, because
+# "Scripting image" (the last job) is a required check: the changes job, which
+# holds the only list of those paths, decides whether to build, and the last job
+# passes when the script steps passed or had nothing to prove.
 # It also runs nightly on main, which covers the root pom (it pins the
 # GraalVM and Groovy versions, but most pom changes are unrelated bumps, so a
 # pom change does not trigger two image builds) and the floating base: the
@@ -20,18 +21,12 @@ name: Scripting Image
 # `apk upgrade`, so a new musl or JRE build reaches the image with no change in
 # this repository.
 on:
+  # No paths filter: "Scripting image" is a required check, and a required check
+  # whose workflow never starts leaves the PR waiting for it. The changes job
+  # applies the paths instead, and the gate job always reports. On a push to main
+  # that touches none of them, that costs two short jobs, as on a pull request.
   push:
     branches: [main]
-    paths:
-      - 'deployment/Dockerfile'
-      - 'modules/ikanos-script-*/**'
-      - 'modules/ikanos-engine/src/main/java/io/ikanos/engine/scripting/**'
-      - '.github/e2e/resources/scripting/**'
-      - '.github/e2e/resources/features/_lib/helpers.sh'
-      - '.github/workflows/scripting-image.yml'
-  # No paths filter on pull requests: "Scripting image" is a required check, and a
-  # required check whose workflow never starts leaves the PR waiting for it. The
-  # changes job applies the same paths instead, and the gate job always reports.
   pull_request:
   schedule:
     - cron: '30 2 * * *'
@@ -42,8 +37,8 @@ permissions:
 
 jobs:
   # Whether this run must build the images: on a pull request, only when it changes
-  # one of the paths the push trigger lists; every other event (push to main with
-  # those paths, nightly, manual) always builds
+  # one of the paths below against its base; on a push to main, only when the pushed
+  # commits change one of them; nightly and manual runs always build
   changes:
     name: Detect scripting changes
     runs-on: ubuntu-latest
@@ -51,24 +46,41 @@ jobs:
       run: ${{ steps.diff.outputs.run }}
     steps:
       - name: Checkout repository
-        if: github.event_name == 'pull_request'
+        if: github.event_name == 'pull_request' || github.event_name == 'push'
         uses: actions/checkout@v7
         with:
           fetch-depth: 0
 
-      - name: Compare with the base branch
+      - name: Compare with the base branch or the previous head
         id: diff
         env:
           EVENT_NAME: ${{ github.event_name }}
           BASE_REF: ${{ github.base_ref }}
+          BEFORE: ${{ github.event.before }}
+          AFTER: ${{ github.sha }}
         run: |
-          if [ "$EVENT_NAME" != "pull_request" ]; then
-            echo "run=true" >> "$GITHUB_OUTPUT"
-            exit 0
-          fi
-          # Keep in step with the paths of the push trigger above
+          # What goes into the scripting image: the only list of these paths
           PATTERN='^(deployment/Dockerfile$|modules/ikanos-script-[^/]+/|modules/ikanos-engine/src/main/java/io/ikanos/engine/scripting/|\.github/e2e/resources/scripting/|\.github/e2e/resources/features/_lib/helpers\.sh$|\.github/workflows/scripting-image\.yml$)'
-          CHANGED=$(git diff --name-only "origin/${BASE_REF}...HEAD")
+          case "$EVENT_NAME" in
+            pull_request)
+              # The PR's own files: a three-dot diff against its base
+              CHANGED=$(git diff --name-only "origin/${BASE_REF}...HEAD")
+              ;;
+            push)
+              # A new branch (all zeros) or a previous head no longer in the history
+              # (a force push) leaves nothing to compare with: build
+              if [ -z "${BEFORE//0/}" ] || ! git cat-file -e "${BEFORE}^{commit}" 2>/dev/null; then
+                echo "run=true" >> "$GITHUB_OUTPUT"
+                echo "No previous head to compare with: the images are built."
+                exit 0
+              fi
+              CHANGED=$(git diff --name-only "${BEFORE}..${AFTER}")
+              ;;
+            *)
+              echo "run=true" >> "$GITHUB_OUTPUT"
+              exit 0
+              ;;
+          esac
           if grep -Eq "$PATTERN" <<< "$CHANGED"; then
             echo "run=true" >> "$GITHUB_OUTPUT"
             grep -E "$PATTERN" <<< "$CHANGED" | sed 's/^/  changed: /'
