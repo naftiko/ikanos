@@ -1613,6 +1613,92 @@ class OasClientExpanderTest {
     }
 
     @Test
+    void expandShouldTypeFixedUndeclaredBodyValueByEntryType() throws IOException {
+        Map<?, ?> data = (Map<?, ?>) ((Map<?, ?>) operation(expanded("""
+                createPet:
+                  inputParameters:
+                    age: { in: body, type: integer, value: "5" }
+                    flag: { in: body, type: boolean, value: "true" }
+                """), "createPet").getBody()).get("data");
+
+        assertEquals(java.math.BigInteger.valueOf(5), data.get("age"));
+        assertEquals(Boolean.TRUE, data.get("flag"));
+    }
+
+    @Test
+    void expandShouldRefuseKeyNamedLikeGeneratedContentTypeHeader() throws IOException {
+        assertError("""
+                createPet:
+                  contentType: application/merge-patch+json
+                  inputParameters:
+                    Content-Type: { wireName: X-Ct, in: header, value: zzz }
+                  body: { type: json, data: { name: "{{name}}" } }
+                """, "has the name of the Content-Type header the body is sent with");
+    }
+
+    @Test
+    void expandShouldRefuseReadOnlyBodyField() throws IOException {
+        assertError("""
+                createPet:
+                  inputParameters:
+                    id: { in: body }
+                """, "names the body field 'id', which the contract marks readOnly");
+        assertError("""
+                createPet:
+                  inputParameters:
+                    id: {}
+                """, "names the body field 'id', which the contract marks readOnly");
+    }
+
+    @Test
+    void expandShouldSendDeclaredAcceptHeaderWithoutCallingItUndeclared() throws IOException {
+        Files.writeString(dir.resolve("api.yaml"), """
+                openapi: 3.0.3
+                info: { title: t, version: '1' }
+                servers: [ { url: 'https://api.example.com' } ]
+                paths:
+                  /pets:
+                    get:
+                      operationId: listPets
+                      parameters:
+                        - { name: Accept, in: header, schema: { type: string } }
+                        - { name: session, in: cookie, schema: { type: string } }
+                      responses: { '200': { description: ok } }
+                """);
+        OasClientExpander.Result result = expandAll(client("./api.yaml", null, "", """
+                listPets:
+                  inputParameters:
+                    accept: { in: header, value: application/vnd.raw+json }
+                """));
+
+        assertEquals(List.of(), result.errors());
+        assertFalse(result.warnings().stream().anyMatch(w -> w.contains("not in the contract")),
+                result.warnings().toString());
+        assertErrors(expandAll(client("./api.yaml", null, "", """
+                listPets:
+                  inputParameters:
+                    accept: {}
+                """)), "OpenAPI says to ignore in the document: add in: header");
+        assertErrors(expandAll(client("./api.yaml", null, "", """
+                listPets:
+                  inputParameters:
+                    session: {}
+                """)), "is a cookie, which the HTTP adapter does not send");
+    }
+
+    @Test
+    void expandShouldWarnAboutShapedBodyWithoutContractRequestBody() throws IOException {
+        OasClientExpander.Result result = expandAll(client(null, "", """
+                listPets:
+                  body: { type: json, data: { q: "{{q}}" } }
+                """));
+
+        assertEquals(List.of(), result.errors());
+        assertTrue(result.warnings().stream().anyMatch(w -> w.contains("no request body")),
+                result.warnings().toString());
+    }
+
+    @Test
     void expandShouldNotWarnWhenAnEntryFails() throws IOException {
         OasClientExpander.Result result = expandAll(client(null, "", """
                 listPets:
