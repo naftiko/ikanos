@@ -134,7 +134,7 @@ public class McpCallHandlersFactory {
                 new PromptsGetHandler(adapter, List.of(MCP_PROTOCOL_VERSION, MCP_METHOD, MCP_NAME),
                         validators, List.of(serverDataAppender)),
                 new ServerDiscoverHandler(adapter, List.of(MCP_PROTOCOL_VERSION, MCP_METHOD),
-                        List.of(protocolsVersionsValidator), List.of(cacheDataAppender, serverDataAppender))
+                        validators, List.of(cacheDataAppender, serverDataAppender))
         ));
 
         // Skills Extension (SEP-2640) methods exist only when the server serves skills.

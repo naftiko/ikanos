@@ -16,6 +16,7 @@ package io.ikanos.engine.exposes.mcp;
 import io.ikanos.engine.exposes.AccessControl;
 import io.ikanos.engine.exposes.CacheScopes;
 import io.ikanos.engine.exposes.CallerClaims;
+import io.ikanos.engine.exposes.RequestSlot;
 import io.ikanos.engine.exposes.mcp.handler.CompletionCompleteHandler;
 import io.ikanos.engine.exposes.mcp.handler.McpCallHandler;
 import io.ikanos.engine.exposes.mcp.handler.PromptsGetHandler;
@@ -50,6 +51,7 @@ import io.modelcontextprotocol.json.McpJsonMapper;
 import io.modelcontextprotocol.modern.JsonRpc;
 import io.modelcontextprotocol.modern.McpException;
 import io.modelcontextprotocol.modern.McpSchema;
+import io.modelcontextprotocol.modern.server.McpSyncNotifier;
 import io.modelcontextprotocol.modern.server.McpSyncResponse;
 import io.modelcontextprotocol.modern.server.feature.McpAsyncCompletionHandler;
 import io.modelcontextprotocol.modern.server.feature.McpAsyncPrompt;
@@ -90,6 +92,7 @@ import org.restlet.ext.mcp.McpToolFilter;
 import reactor.core.publisher.Mono;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.ArrayNode;
 import tools.jackson.databind.node.ObjectNode;
 
 /**
@@ -99,8 +102,8 @@ import tools.jackson.databind.node.ObjectNode;
  * {@link ToolsCallHandler}, within the same span, identity, owner and caller claims, after the
  * {@code authorization} check.
  *
- * <p>It serves tools, resources, resource templates, prompts, Skills, tasks, MCP Apps views
- * and deferred tool search, over HTTP and over stdio ({@link #serveStdio}).</p>
+ * <p>It serves tools, resources, resource templates, prompts, completions, Skills, tasks, MCP
+ * Apps views and deferred tool search, over HTTP and over stdio ({@link #serveStdio}).</p>
  */
 final class RestletMcpServer {
 
@@ -171,6 +174,7 @@ final class RestletMcpServer {
         // (restlet-framework-java#1751), and server/discover says resources.subscribe false
         server.setResourceSubscriptions(false);
         server.getInterceptors().add(asTheDefaultServerAdvertises());
+        server.getInterceptors().add(logLevelMustBeALevel());
         server.setSubscriptionRestriction(withoutResourceUpdates());
         // What the endpoint URL asks, read on every request: Restlet answers tools/list itself,
         // so the tag filter is a tool filter there
@@ -194,9 +198,17 @@ final class RestletMcpServer {
             McpSchema.Tool definition = mapper.convertValue(
                     McpToolJson.write(tool, adapter.getToolLabels(), JSON), McpSchema.Tool.class);
             server.getTools().add(McpBlocking.tool(McpSyncTool.of(definition,
-                    (ctx, request) -> McpSyncResponse.result(
-                            call(dispatcher, calls, mapper, request)))));
+                    (ctx, request) -> toolCall(dispatcher, calls, mapper, request))));
         }
+        // Completions (#1210): Restlet serves completion/complete itself, and refuses to register
+        // it as a method, so every prompt and template gets a completion handler that answers
+        // with CompletionCompleteHandler, only when a prompt argument or resource template
+        // declares completions. Each prompt and template gets one, so a known one without
+        // completions gets an empty list; the authorization interceptor checks the requirement
+        // of the prompt or template the ref names (ProtocolDispatcher#requirementsFor).
+        McpAsyncCompletionHandler completions =
+                CompletionCompleteHandler.servesCompletions(adapter.getMcpServerSpec())
+                        ? completionHandler(dispatcher, mapper) : null;
         // Resources, templates and prompts, listed from the JSON Ikanos's list handlers write,
         // and read or rendered by its handlers: Ikanos picks which resource serves a URI
         McpCallHandler reads = dispatcher.getMethodHandler(ResourcesReadHandler.METHOD_NAME);
@@ -579,12 +591,9 @@ final class RestletMcpServer {
 
     /**
      * Advertises only what Ikanos does on {@code server/discover}: Restlet adds
-     * {@code listChanged} to tools, resources and prompts, and {@code subscribe} to resources,
-     * which Ikanos never notifies.
-     *
-     * <p>TODO(Restlet M4, #1269): Restlet 3.0.0-m3 always advertises {@code subscribe}; once
-     * {@code setResourceSubscriptions(false)} (restlet-framework-java#1751) is there, call it
-     * instead of removing that field here.</p>
+     * {@code listChanged} to tools, resources and prompts, which Ikanos never notifies, as its
+     * lists are fixed at start, and has no switch for it. With resource subscriptions turned off,
+     * Restlet 3.0.0-m4 still writes {@code subscribe: false}, where Ikanos leaves the field out.
      */
     static McpInterceptor asTheDefaultServerAdvertises() {
         return (message, context, chain) -> chain.proceed(message, context).map(response -> {
@@ -593,6 +602,25 @@ final class RestletMcpServer {
                     && response.result() != null) {
                 JsonNode result = JSON.valueToTree(response.result());
                 boolean changed = false;
+                if (result.path("capabilities") instanceof ObjectNode capabilities
+                        && !capabilities.has("logging")) {
+                    // MCP logging (#73): any request may set io.modelcontextprotocol/logLevel in
+                    // its _meta and get the log messages of what it runs before its response
+                    capabilities.putObject("logging");
+                    changed = true;
+                }
+                if (result instanceof ObjectNode fields
+                        && fields.get("supportedVersions") instanceof ArrayNode versions) {
+                    // The versions the endpoint serves are the ones a -32022 names in
+                    // data.supported: the modern one, and the legacy ones Restlet's stateless
+                    // edge answers
+                    for (String legacy : McpProtocol.LEGACY_VERSIONS) {
+                        if (!versions.valueStream().anyMatch(v -> legacy.equals(v.asString()))) {
+                            versions.add(legacy);
+                            changed = true;
+                        }
+                    }
+                }
                 for (String feature : List.of("tools", "resources", "prompts")) {
                     if (result.path("capabilities").path(feature) instanceof ObjectNode advertised) {
                         changed |= advertised.remove("listChanged") != null;
@@ -605,6 +633,28 @@ final class RestletMcpServer {
             }
             return response;
         });
+    }
+
+    /**
+     * Refuses a request whose {@code io.modelcontextprotocol/logLevel} is no MCP log level with
+     * {@code -32602}, whatever its method, as a client configuration error is said rather than
+     * ignored (#73).
+     */
+    static McpInterceptor logLevelMustBeALevel() {
+        return (message, context, chain) -> {
+            if (message instanceof JsonRpc.JSONRPCRequest request && request.params() != null) {
+                try {
+                    McpLogging.levelOf(envelope(request.id(), request.method(), request.params()));
+                } catch (IllegalArgumentException e) {
+                    return Mono.just(JsonRpc.JSONRPCResponse.error(request.id(),
+                            new JsonRpc.JSONRPCResponse.JSONRPCError(
+                                    io.ikanos.engine.exposes.mcp.model.JsonRpcError.INVALID_PARAMS
+                                            .getCode(),
+                                    "Invalid params: " + e.getMessage(), null)));
+                }
+            }
+            return chain.proceed(message, context);
+        };
     }
 
     /**
@@ -762,6 +812,53 @@ final class RestletMcpServer {
         envelope.put("method", method);
         envelope.put("params", params);
         return JSON.valueToTree(envelope);
+    }
+
+    /**
+     * Answers a {@code tools/call} as {@link #call} does, and streams before the result the
+     * notifications the request asked for in its {@code _meta}: the log messages of
+     * {@code io.modelcontextprotocol/logLevel} (#73) and the progress of its
+     * {@code progressToken} (#1213), on the request's own stream, as Restlet writes it (events of
+     * an SSE response over HTTP, whose clients must accept {@code text/event-stream}, or lines
+     * before the response over stdio). A request that asks for none is answered as a plain
+     * result.
+     */
+    static McpSyncResponse<McpSchema.CallToolOutcome> toolCall(ProtocolDispatcher dispatcher,
+            McpCallHandler calls, McpJsonMapper mapper, McpSchema.CallToolRequest request) {
+        JsonNode asked = envelope(0, ToolsCallHandler.METHOD_NAME,
+                mapper.convertValue(request, Map.class));
+        if (!McpNotifications.requested(asked)) {
+            return McpSyncResponse.result(call(dispatcher, calls, mapper, request));
+        }
+        // The request keeps its slot in the adapter's maxRequestsInProgress until the stream
+        // ends, not until the response starts (#920)
+        Runnable giveBackSlot = RequestSlot.defer(Request.getCurrent());
+        return McpSyncResponse.streaming(notifier -> {
+            try {
+                return McpNotifications.sendingTo(JSON, asked,
+                        notification -> forward(notifier, notification),
+                        () -> call(dispatcher, calls, mapper, request));
+            } finally {
+                giveBackSlot.run();
+            }
+        });
+    }
+
+    /**
+     * Hands a notification the engine produced to Restlet's notifier of the request: progress as
+     * progress, which Restlet keys on the request's token and keeps increasing, any other as the
+     * notification of its method.
+     */
+    static void forward(McpSyncNotifier notifier, ObjectNode notification) {
+        JsonNode params = notification.path("params");
+        if (McpProgress.METHOD.equals(notification.path("method").asString())) {
+            notifier.progress(params.path("progress").asDouble(),
+                    params.has("total") ? params.path("total").asDouble() : null,
+                    params.path("message").asString(null));
+        } else {
+            notifier.notify(notification.path("method").asString(),
+                    JSON.treeToValue(params, Map.class));
+        }
     }
 
     /**
