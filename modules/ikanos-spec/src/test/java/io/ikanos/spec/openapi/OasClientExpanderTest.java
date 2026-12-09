@@ -780,6 +780,36 @@ class OasClientExpanderTest {
     }
 
     @Test
+    void expandShouldRefuseBinaryTaggedReferenceInOpenApi30() throws IOException {
+        // swagger-parser would read the base64 text, an absolute path, as the $ref
+        assertError(referencing("3.0.3", "!!binary /etc//passwd"), "createPet: {}\n",
+                "YAML tag");
+    }
+
+    @Test
+    void expandShouldRefuseBinaryTaggedReferenceInOpenApi31() throws IOException {
+        assertError(referencing("3.1.0", "!!binary /etc//passwd"), "createPet: {}\n",
+                "YAML tag");
+    }
+
+    @Test
+    void expandShouldRefuseReferenceThatIsNotString() throws IOException {
+        assertError(referencing("3.0.3", "15"), "createPet: {}\n", "$ref 15 is not a string");
+    }
+
+    @Test
+    void expandShouldAcceptSchemaPropertyNamedLikeKeyword() throws IOException {
+        // A property named $id is an object, not the $id keyword
+        Files.writeString(dir.resolve("pet.yaml"), """
+                type: object
+                properties: { $id: { type: string } }
+                """);
+        OasClientExpander.Result result = expandAll(client(
+                referencing("3.0.3", "'pet.yaml'"), null, "", "createPet: {}\n"));
+        assertTrue(result.errors().isEmpty(), result.errors().toString());
+    }
+
+    @Test
     void expandShouldAcceptReferenceToFileInSubdirectory() throws IOException {
         Path sub = Files.createDirectories(dir.resolve("sub"));
         Files.writeString(sub.resolve("pet.yaml"), """
