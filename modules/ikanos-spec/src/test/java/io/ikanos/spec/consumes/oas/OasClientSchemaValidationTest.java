@@ -128,6 +128,23 @@ class OasClientSchemaValidationTest {
     }
 
     @Test
+    void schemaShouldAcceptPlaceholderFollowedByPathAsBaseUri() throws Exception {
+        List<Error> errors = validate(withBaseUri("{{PETS_URL}}/v2"));
+
+        assertTrue(errors.isEmpty(), errors.toString());
+    }
+
+    @Test
+    void schemaShouldRefusePlaceholderInsideBaseUriPath() throws Exception {
+        assertFalse(validate(withBaseUri("{{PETS_URL}}/{{V}}")).isEmpty());
+    }
+
+    private static String withBaseUri(String baseUri) {
+        return OAS.replace("      spec: ./contracts/petstore.yaml\n",
+                "      spec: ./contracts/petstore.yaml\n      baseUri: \"" + baseUri + "\"\n");
+    }
+
+    @Test
     void schemaShouldRefuseUnknownDescriptionsMode() throws Exception {
         assertFalse(validate(OAS.replace("descriptions: contract", "descriptions: both"))
                 .isEmpty());

@@ -7151,8 +7151,8 @@
         },
         "baseUri": {
           "type": "string",
-          "pattern": "^(https?://[^/]+(/[^{]*)?|\\{\\{[A-Za-z0-9_.-]+\\}\\})$",
-          "description": "Root URL of the upstream API. Optional: defaults to the first entry of the document's `servers` (for Swagger 2.0, `schemes`, `host` and `basePath`), with its variables set to their defaults; a relative or missing server fails the capability, and then `baseUri` is needed. A declared `baseUri` replaces that whole URL, its path included: to keep a path such as `/v2` or a Swagger 2.0 `basePath` of `/api`, write it, as in `https://{{API_HOST}}/v2`. Placeholders are resolved once at load time from `binds`."
+          "pattern": "^(https?://[^/]+(/[^{]*)?|\\{\\{[A-Za-z0-9_.-]+\\}\\}(/[^{]*)?)$",
+          "description": "Root URL of the upstream API. Optional: defaults to the first entry of the document's `servers` (for Swagger 2.0, `schemes`, `host` and `basePath`), with its variables set to their defaults; a relative or missing server fails the capability, and then `baseUri` is needed. A declared `baseUri` replaces that whole URL, its path included: to keep a path such as `/v2` or a Swagger 2.0 `basePath` of `/api`, write it, as in `{{API_URL}}/v2` or `https://{{API_HOST}}/v2`. A placeholder followed by a path takes the server root from a binding, scheme included, as on `ConsumesHttp`. Placeholders are resolved once at load time from `binds`."
         },
         "spec": {
           "type": "string",
