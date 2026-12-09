@@ -19,6 +19,7 @@ import static org.junit.jupiter.api.Assertions.assertInstanceOf;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import java.io.IOException;
+import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.List;
@@ -34,6 +35,8 @@ import io.ikanos.spec.consumes.http.HttpClientSpec;
 import io.ikanos.spec.consumes.oas.OasClientSpec;
 import io.ikanos.spec.util.IkanosMappers;
 import io.ikanos.spec.util.VersionHelper;
+import io.swagger.v3.parser.util.DeserializationUtils;
+import tools.jackson.databind.JsonNode;
 
 /** Expansion of {@code consumes: type: oas} into the HTTP adapter its document describes. */
 class OasClientExpanderTest {
@@ -251,6 +254,43 @@ class OasClientExpanderTest {
     }
 
     @Test
+    void expandShouldReadJsonContractIndentedWithTabs() throws IOException {
+        Files.writeString(dir.resolve("api.json"), String.join("\n",
+                "{",
+                "\t\"swagger\": \"2.0\",",
+                "\t\"info\": { \"title\": \"t\", \"version\": \"1\" },",
+                "\t\"host\": \"api.example.com\",",
+                "\t\"schemes\": [\"https\"],",
+                "\t\"paths\": {",
+                "\t\t\"/pets\": { \"get\": { \"operationId\": \"listPets\",",
+                "\t\t\t\"responses\": { \"200\": { \"description\": \"ok\" } } } }",
+                "\t}",
+                "}"));
+
+        HttpClientSpec http = expand(client("./api.json", null, "", "listPets: {}\n"));
+
+        assertEquals("/pets", resource(http, "listPets").getPath());
+    }
+
+    @Test
+    void readTreeShouldReadYamlAboveThreeMillionCodePoints() {
+        // 250,000 lines of 14 code points: 3.5 Mi code points
+        String yaml = "items:\n" + "  - abcdefghij\n".repeat(250_000);
+
+        JsonNode tree = OasClientExpander.readTree(yaml.getBytes(StandardCharsets.UTF_8));
+
+        assertEquals(250_000, tree.path("items").size());
+    }
+
+    @Test
+    void raiseParserYamlLimitShouldLetParserReadContractAsLargeAsSizeCap() {
+        OasClientExpander.raiseParserYamlLimit();
+
+        assertTrue(DeserializationUtils.getOptions().getMaxYamlCodePoints()
+                >= OasClientExpander.MAX_YAML_CODE_POINTS);
+    }
+
+    @Test
     void expandShouldIgnoreAuthorizationAcceptAndContentTypeHeaders() throws IOException {
         Files.writeString(dir.resolve("api.yaml"), """
                 openapi: 3.0.3
@@ -318,6 +358,19 @@ class OasClientExpanderTest {
 
         assertEquals("/pets/{{petId}}", resource(http, "getPetById").getPath());
         assertFalse(contractInput(operation(http, "getPetById"), "petId").isRequired());
+    }
+
+    @Test
+    void expandShouldKeepRenamedPathParameterRequiredWhenAdapterFillsAnotherName()
+            throws IOException {
+        HttpClientSpec http = expand(client(null, """
+                inputParameters:
+                  pet-id: { in: path, wireName: petId, value: "7" }
+                """, """
+                getPetById: {}
+                """));
+
+        assertTrue(contractInput(operation(http, "getPetById"), "petId").isRequired());
     }
 
     @Test
