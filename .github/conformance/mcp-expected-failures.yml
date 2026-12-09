@@ -18,9 +18,5 @@ server: []
   # --- Prompts -------------------------------------------------------------------------------
 
   # --- Stateless lifecycle (SEP-2575) ----------------------------------------------------------
-  # The unsupported-version error (-32022) is written by Restlet's edge, which lists the legacy
-  # version it serves in data.supported, where the suite expects the 2026-07-28 set only.
-  # Restlet-side gap; no ikanos issue tracks it yet.
-  - server-stateless:sep-2575-server-unsupported-version-error
 
   # --- Input requests (SEP-2322) ---------------------------------------------------------------

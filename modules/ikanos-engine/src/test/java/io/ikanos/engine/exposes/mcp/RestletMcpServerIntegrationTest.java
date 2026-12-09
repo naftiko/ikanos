@@ -28,6 +28,8 @@ import java.net.URI;
 import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
+import java.util.HashSet;
+import java.util.Set;
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
@@ -191,6 +193,34 @@ class RestletMcpServerIntegrationTest {
         assertEquals(-32022, error.path("code").asInt(), "error: " + error);
         assertTrue(error.path("data").path("supported").toString().contains("2025-11-25"),
                 "error: " + error);
+    }
+
+    /**
+     * The versions the {@code -32022} of Restlet's edge names in {@code data.supported} are the
+     * ones {@code server/discover} lists, as SEP-2575 asks (conformance scenario
+     * {@code sep-2575-server-unsupported-version-error}): a client that discovers first and a
+     * client that is refused are told the same.
+     */
+    @Test
+    void discoveryAndVersionErrorsShouldListTheSameVersionsOnTheEndpoint() throws Exception {
+        JsonNode discovered = send(restlet, "server/discover", JSON.createObjectNode(), null)
+                .path("result").path("supportedVersions");
+        ObjectNode meta = clientMeta().put("io.modelcontextprotocol/protocolVersion",
+                "1900-01-01");
+        JsonNode refused = JSON.readTree(post(restlet, "", "tools/list", meta, null,
+                "application/json, text/event-stream").body()).path("error");
+
+        assertEquals(-32022, refused.path("code").asInt(), "error: " + refused);
+        assertEquals(VERSION, discovered.path(0).asString(), "supportedVersions: " + discovered);
+        assertEquals(versions(refused.path("data").path("supported")), versions(discovered),
+                "data.supported: " + refused + ", supportedVersions: " + discovered);
+    }
+
+    private static Set<String> versions(JsonNode array) {
+        Set<String> versions = new HashSet<>();
+        array.forEach(version -> versions.add(version.asString()));
+        assertFalse(versions.isEmpty(), "no version listed");
+        return versions;
     }
 
     /** Restlet gives {@code tools/list} its own cache hints. */

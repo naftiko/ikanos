@@ -49,6 +49,7 @@ import io.opentelemetry.api.trace.Span;
 import io.opentelemetry.context.Context;
 import io.opentelemetry.context.Scope;
 import org.restlet.Request;
+import org.restlet.ext.mcp.McpProtocol;
 
 import java.util.ArrayList;
 import java.util.Collections;
@@ -84,12 +85,22 @@ public class ProtocolDispatcher {
     public static final String MCP_PROTOCOL_VERSION = "2026-07-28";
 
     /**
-     * Every MCP protocol version this server speaks. This is the single source of truth for
-     * version negotiation: the {@code server/discover} result, the per-request version check and
-     * every {@code UnsupportedProtocolVersionError} are built from it, so supporting a new
-     * version is a one-line change here.
+     * The MCP protocol versions a stateless request may name in its {@code _meta}: the one the
+     * handlers speak. The per-request version check reads it; {@link #SERVED_PROTOCOL_VERSIONS}
+     * adds the legacy version Restlet's edge serves.
      */
     public static final List<String> SUPPORTED_PROTOCOL_VERSIONS = List.of(MCP_PROTOCOL_VERSION);
+
+    /**
+     * Every MCP protocol version the endpoint serves: {@link #SUPPORTED_PROTOCOL_VERSIONS}, then
+     * the legacy version Restlet's stateless edge answers ({@code McpProtocol.VERSION}). The
+     * {@code -32022} of Restlet's edge names these in {@code data.supported}, so
+     * {@code server/discover}'s {@code supportedVersions}, the server card's
+     * {@code supportedProtocolVersions} and the dispatcher's own {@code -32022} list them too: a
+     * client that discovers first and a client that is refused are told the same.
+     */
+    public static final List<String> SERVED_PROTOCOL_VERSIONS =
+            List.of(MCP_PROTOCOL_VERSION, McpProtocol.VERSION);
 
     /**
      * Methods a request without a credential may call on an adapter with
@@ -124,7 +135,7 @@ public class ProtocolDispatcher {
     private final ToolSearchCatalog toolSearchCatalog;
 
     /**
-     * Writes {@link #SUPPORTED_PROTOCOL_VERSIONS} into {@code node} as a JSON array named
+     * Writes {@link #SERVED_PROTOCOL_VERSIONS} into {@code node} as a JSON array named
      * {@code fieldName}, e.g. {@code supportedVersions} or {@code supported}.
      *
      * @param node the object to add the array to
@@ -133,7 +144,7 @@ public class ProtocolDispatcher {
      */
     public static ArrayNode putSupportedProtocolVersions(ObjectNode node, String fieldName) {
         ArrayNode versions = node.putArray(fieldName);
-        SUPPORTED_PROTOCOL_VERSIONS.forEach(versions::add);
+        SERVED_PROTOCOL_VERSIONS.forEach(versions::add);
         return versions;
     }
 

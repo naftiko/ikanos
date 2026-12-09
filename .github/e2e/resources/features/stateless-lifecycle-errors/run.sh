@@ -81,6 +81,25 @@ else
   FAILED=$((FAILED + 1))
 fi
 
+# server/discover lists every version the error names (SEP-2575)
+DISCOVERED=$(curl -s "http://localhost:$PORT" \
+  -H "Content-Type: application/json" \
+  -H "Accept: application/json, text/event-stream" \
+  -H "Authorization: Bearer $TOKEN" \
+  -H "MCP-Protocol-Version: $MCP_VERSION" \
+  -H "Mcp-Method: server/discover" \
+  -d "{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"server/discover\",\"params\":{\"_meta\":{$CAPS,$VERSION}}}" || true)
+if jq -e -n --argjson refused "$LAST_BODY" --argjson discovered "$DISCOVERED" \
+    '($discovered.result.supportedVersions | length) > 0
+      and ($refused.error.data.supported - $discovered.result.supportedVersions) == []' \
+    > /dev/null 2>&1; then
+  echo "  PASS ✓ — stateless-unsupported-version-discovered"
+  PASSED=$((PASSED + 1))
+else
+  echo "  FAIL ✗ — stateless-unsupported-version-discovered: $DISCOVERED"
+  FAILED=$((FAILED + 1))
+fi
+
 # ── 3. A removed method is Method not found with 404 ─────────────────────────
 expect "stateless-initialize-not-found" initialize "{\"_meta\":{$CAPS,$VERSION}}" 404 -32601
 expect "stateless-ping-not-found" ping "{\"_meta\":{$CAPS,$VERSION}}" 404 -32601
