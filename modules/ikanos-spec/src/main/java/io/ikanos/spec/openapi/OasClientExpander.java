@@ -78,7 +78,8 @@ import io.swagger.v3.parser.core.models.SwaggerParseResult;
  *       belong to {@code authentication}; {@code Authorization}, {@code Accept} and
  *       {@code Content-Type} header parameters are ignored, as OpenAPI 3.x says; and neither are
  *       header and query parameters the adapter's own {@code inputParameters} already send on
- *       every request with a fixed {@code value} or a {@code template}.</li>
+ *       every request with a fixed {@code value} or a {@code template}; a path parameter they
+ *       fill that way is not required.</li>
  *   <li>The typed inputs ride on the HTTP operation ({@link HttpClientOperationSpec#getContractInputs}),
  *       so the engine applies their defaults and refuses a call that misses a required one.</li>
  * </ul>
@@ -249,7 +250,9 @@ public final class OasClientExpander {
         options.setResolveFully(true);
         SwaggerParseResult result;
         try {
-            result = new OpenAPIParser().readLocation(file.toString(), null, options);
+            // A file: URI, not a path: the 3.1 reference resolver reads the location as a URI,
+            // and a Windows path (C:\...) is not one
+            result = new OpenAPIParser().readLocation(file.toUri().toString(), null, options);
         } catch (RuntimeException e) {
             errors.add(where + " cannot read spec '" + specPath + "': " + e.getMessage());
             return null;
@@ -664,27 +667,32 @@ public final class OasClientExpander {
 
         /**
          * @return whether the adapter's own {@code inputParameters} already send this header
-         *         or query parameter on every request, with a fixed {@code value} or a
-         *         {@code template}, so the operation must not ask for it again. An adapter entry
-         *         without one, or in a path or cookie, sends nothing of its own: the contract
-         *         parameter stays.
+         *         or query parameter on every request, so the operation must not ask for it
+         *         again. A path parameter the adapter fills stays, for the path, but is not
+         *         required ({@link #adapterSends}); a cookie never counts, since the HTTP adapter
+         *         sends none.
          */
         boolean isAdapterParameter(Parameter parameter) {
-            if (!"header".equals(parameter.getIn()) && !"query".equals(parameter.getIn())) {
-                return false;
-            }
+            return ("header".equals(parameter.getIn()) || "query".equals(parameter.getIn()))
+                    && adapterSends(parameter.getIn(), parameter.getName());
+        }
+
+        /**
+         * @return whether the adapter's own {@code inputParameters} hold an entry in {@code in}
+         *         for this wire name with a fixed {@code value} or a {@code template}: an entry
+         *         without one sends only what the caller gives
+         */
+        boolean adapterSends(String in, String name) {
             for (InputParameterSpec input : oas.getInputParameters()) {
                 if (isBlank(input.getValue()) && isBlank(input.getTemplate())) {
                     continue;
                 }
                 String wire = input.getWireName() != null && !input.getWireName().isBlank()
                         ? input.getWireName() : input.getName();
-                if (wire == null || !parameter.getIn().equalsIgnoreCase(input.getIn())) {
+                if (wire == null || !in.equalsIgnoreCase(input.getIn())) {
                     continue;
                 }
-                boolean header = "header".equals(parameter.getIn());
-                if (header ? wire.equalsIgnoreCase(parameter.getName())
-                        : wire.equals(parameter.getName())) {
+                if ("header".equals(in) ? wire.equalsIgnoreCase(name) : wire.equals(name)) {
                     return true;
                 }
             }
@@ -1151,7 +1159,8 @@ public final class OasClientExpander {
                 typed.setDefaultValue(defaultValue);
             }
             boolean required = defaultValue == null && (input.required
-                    || (local != null && local.isRequired()));
+                    || (local != null && local.isRequired()))
+                    && !("path".equals(input.in) && adapterSends("path", input.wireName));
             typed.setRequired(required);
             typed.setDescription(description(local != null ? local.getDescription() : null,
                     input.description));

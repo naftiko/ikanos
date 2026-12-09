@@ -201,8 +201,29 @@ public class ConsumedOasClientIntegrationTest {
         assertNull(received.get(0).body());
     }
 
+    @Test
+    void toolCallShouldTakeRequiredInputFromAdapterEnvironment() throws Exception {
+        Files.writeString(dir.resolve("petstore.yaml"), CONTRACT.replace(
+                "- { name: status, in: query, schema: { type: string } }",
+                "- { name: PATH, in: query, required: true, schema: { type: string } }"));
+        String yaml = capabilityYaml().replace("spec: ./petstore.yaml\n", """
+                spec: ./petstore.yaml
+                      inputParameters:
+                        PATH: { in: environment }
+                """);
+
+        JsonNode result = callTool(yaml, "list-pets", MAPPER.createObjectNode());
+
+        assertFalse(result.path("isError").asBoolean(), result.toString());
+        assertTrue(received.get(0).query().contains("PATH="), received.get(0).query());
+    }
+
     private JsonNode callTool(String tool, ObjectNode arguments) throws Exception {
-        Capability capability = capability(capabilityYaml());
+        return callTool(capabilityYaml(), tool, arguments);
+    }
+
+    private JsonNode callTool(String yaml, String tool, ObjectNode arguments) throws Exception {
+        Capability capability = capability(yaml);
         ProtocolDispatcher dispatcher = new ProtocolDispatcher(
                 (McpServerAdapter) capability.getServerAdapters().get(0));
         ObjectNode request = MAPPER.createObjectNode();
