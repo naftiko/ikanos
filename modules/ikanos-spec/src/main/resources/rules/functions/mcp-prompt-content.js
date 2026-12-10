@@ -191,6 +191,8 @@ function templateMatches(specUri, uri) {
     .split(/(\{[^}]+\})/)
     .map((part) => (/^\{[^}]+\}$/.test(part) ? "[^/]+" : escapeRegExp(part)))
     .join("");
+  // `pattern` is built from escapeRegExp output and `[^/]+`, so it matches literally.
+  // nosemgrep: javascript.lang.security.audit.detect-non-literal-regexp.detect-non-literal-regexp
   return new RegExp("^" + pattern + "$").test(uri);
 }
 
