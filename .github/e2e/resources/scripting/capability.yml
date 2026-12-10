@@ -1,4 +1,4 @@
-ikanos: "1.0.0-beta11"
+ikanos: "1.0.0-beta12"
 
 # Script steps in the scripting image (#748): one MCP tool per script language,
 # each computing its answer from its inputs, so a tool that answers proves the

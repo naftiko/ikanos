@@ -53,7 +53,7 @@ def main():
     # example folder is covered automatically.
     search_paths = [
         "modules/ikanos-docs/tutorial",
-        ".github/e2e/resources/features",
+        ".github/e2e/resources",
         "README.md",
     ]
     repo_root = Path(".")
