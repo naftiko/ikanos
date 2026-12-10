@@ -69,4 +69,19 @@ public class HtmlIntegrationTest {
             assertEquals("$99", root.get("tables").get(0).get(1).get("Price").asString());
         }
     }
+
+    @Test
+    public void convertHtmlToJsonShouldNameEveryColumnOfAGroupedHeader() throws Exception {
+        try (InputStreamReader htmlReader = new InputStreamReader(
+                HtmlIntegrationTest.class.getClassLoader()
+                        .getResourceAsStream("schemas/sample-grouped-sales.html"),
+                StandardCharsets.UTF_8)) {
+            JsonNode root = Converter.convertHtmlToJson(htmlReader, "table.sales");
+
+            JsonNode south = root.get("tables").get(0).get(1);
+            assertEquals("South", south.get("Region").asString());
+            assertEquals("150", south.get("Sales Q1").asString());
+            assertEquals("250", south.get("Sales Q2").asString());
+        }
+    }
 }
