@@ -17,6 +17,7 @@ COPY modules/ikanos-durable-store-memory ./modules/ikanos-durable-store-memory
 COPY modules/ikanos-durable-store-jdbc ./modules/ikanos-durable-store-jdbc
 COPY modules/ikanos-tool-approval ./modules/ikanos-tool-approval
 COPY modules/ikanos-spec ./modules/ikanos-spec
+COPY modules/ikanos-validation ./modules/ikanos-validation
 COPY modules/ikanos-engine ./modules/ikanos-engine
 COPY modules/ikanos-cli ./modules/ikanos-cli
 COPY modules/ikanos-docs ./modules/ikanos-docs
