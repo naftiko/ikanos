@@ -11,7 +11,7 @@
 # `outputParameters`. The endpoint is HTTP/2 without TLS (h2c): reach the service
 # on localhost, inside a mesh that encrypts the hop, or through a `tunnel`.
 # Requires the ikanos-client-grpc module at runtime.
-ikanos: "1.0.0-beta11"
+ikanos: "1.0.0-beta12"
 
 info:
   title: "Orders — gRPC client example"

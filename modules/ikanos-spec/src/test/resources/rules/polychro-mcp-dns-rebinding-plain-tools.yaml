@@ -3,7 +3,7 @@
 #
 # The adapter listens on every interface and declares no allowlist, but serves nothing private
 # on GET: no files, no card. GET answers 405, and the default Origin check refuses a rebound POST.
-ikanos: "1.0.0-beta11"
+ikanos: "1.0.0-beta12"
 
 info:
   title: "MCP DNS rebinding — plain tools on a public address"

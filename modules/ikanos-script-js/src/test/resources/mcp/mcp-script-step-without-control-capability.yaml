@@ -1,4 +1,4 @@
-ikanos: 1.0.0-beta11
+ikanos: 1.0.0-beta12
 info:
   title: Script step without a control adapter
   description: A tool with a script step, and no control adapter declaring management.scripting (#1148)

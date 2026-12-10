@@ -1,4 +1,4 @@
-ikanos: "1.0.0-beta11"
+ikanos: "1.0.0-beta12"
 
 # Batched input requests (#1308): elicit steps that read nothing of each other
 # are asked in one round, the caller may answer them in part, and an answer

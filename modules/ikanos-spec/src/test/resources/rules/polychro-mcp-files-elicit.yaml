@@ -6,7 +6,7 @@
 #     idempotent) nor on import-readonly (hints readOnly), and MUST fire on import-destructive
 #     (hints destructive without readOnly resolves readOnly to false, so the safe semantics of
 #     its flow no longer count).
-ikanos: "1.0.0-beta11"
+ikanos: "1.0.0-beta12"
 info:
   title: "MCP files elicit"
   description: "Capability whose hosted upload tools may ask for input, directly or not."

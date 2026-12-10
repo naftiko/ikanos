@@ -1,6 +1,6 @@
 # Polychro fixture — ikanos-mcp-resource-completions-template-variable MUST NOT FIRE:
 #   each completions key is a variable of the template URI.
-ikanos: "1.0.0-beta11"
+ikanos: "1.0.0-beta12"
 info:
   title: "MCP completions rules — compliant"
   description: "Fixture whose resource completions match the resource URI variables."

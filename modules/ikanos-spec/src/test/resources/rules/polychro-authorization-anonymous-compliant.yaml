@@ -4,7 +4,7 @@
 # MCP adapters with `authentication.required: false` open selected tools, resources and prompts
 # to callers without a credential with `authorization.access: anonymous` (issue #1291), with
 # OAuth 2.1 and with a static API key, which needs no oauth2 for `access` alone.
-ikanos: "1.0.0-beta11"
+ikanos: "1.0.0-beta12"
 
 info:
   title: "Anonymous access — compliant"

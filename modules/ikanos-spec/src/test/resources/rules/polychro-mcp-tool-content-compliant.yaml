@@ -2,7 +2,7 @@
 # a base64 image, base64 audio, data from a placeholder, and embedded resources the adapter
 # serves (a file under a static resource, a URI matching a template, a skill file, a templated
 # URI whose literal prefix a resource starts with).
-ikanos: "1.0.0-beta11"
+ikanos: "1.0.0-beta12"
 info:
   title: "MCP tool content — compliant"
   description: "Fixture with MCP tool content that embeds served resources and base64 media."

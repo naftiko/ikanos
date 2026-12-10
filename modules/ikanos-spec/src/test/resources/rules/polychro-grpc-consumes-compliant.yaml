@@ -1,7 +1,7 @@
 # Polychro fixture - consumed gRPC rules MUST NOT FIRE:
 #   - a credential over https://, over a loopback address, through a tunnel, to a host taken
 #     from a binding (the engine checks it at load), or a literal header over plaintext http://
-ikanos: "1.0.0-beta11"
+ikanos: "1.0.0-beta12"
 info:
   title: "Consumed gRPC rules - compliant"
   description: "Fixture that complies with each consumed gRPC Polychro rule."

@@ -5,7 +5,7 @@
 # authorities, but the MCP adapter makes the client certificate optional
 # (clientCertificateRequired: false, where the default is true): one listener asks for a
 # certificate one way.
-ikanos: "1.0.0-beta11"
+ikanos: "1.0.0-beta12"
 
 info:
   title: "Exposed TLS — client certificate required on one adapter of a listener"

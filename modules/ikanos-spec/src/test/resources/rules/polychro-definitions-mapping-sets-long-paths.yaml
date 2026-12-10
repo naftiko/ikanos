@@ -1,4 +1,4 @@
-ikanos: "1.0.0-beta11"
+ikanos: "1.0.0-beta12"
 info:
   title: "Long mapping set paths"
   description: "A mapping set with a long path and many paths the schema lacks (#1133)."

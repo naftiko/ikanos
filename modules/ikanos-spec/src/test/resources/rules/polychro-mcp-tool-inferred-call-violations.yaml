@@ -1,4 +1,4 @@
-ikanos: 1.0.0-beta11
+ikanos: 1.0.0-beta12
 info:
   title: Inferred MCP tool calls violations
   description: Negative fixture for the inferred MCP tool call rule

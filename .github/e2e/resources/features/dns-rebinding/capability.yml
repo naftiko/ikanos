@@ -1,4 +1,4 @@
-ikanos: "1.0.0-beta11"
+ikanos: "1.0.0-beta12"
 
 # DNS rebinding protection (#1209): an MCP adapter bound to every interface checks
 # Host against its allowedHosts, and checks a present Origin against its default (the

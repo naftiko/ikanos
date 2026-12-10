@@ -1,4 +1,4 @@
-ikanos: "1.0.0-beta11"
+ikanos: "1.0.0-beta12"
 
 # Mixed-content tool results (#1214): ship-report reads a ship from the registry (Microcks
 # mock) and returns three content blocks in one result: a text summary rendered from its

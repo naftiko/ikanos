@@ -1,4 +1,4 @@
-ikanos: "1.0.0-beta11"
+ikanos: "1.0.0-beta12"
 
 # Sampling and roots input requests (#1211): a sample step asks the client's
 # model for a completion (sampling/createMessage), a roots step asks for the

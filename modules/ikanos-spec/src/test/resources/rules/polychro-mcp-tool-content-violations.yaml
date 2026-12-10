@@ -1,7 +1,7 @@
 # Polychro fixture — mixed-content MCP tool results (issue #1214) MUST FAIL linting: two
 # embedded URIs the adapter does not serve (no resource at the URI, a literal prefix no resource
 # starts with), an image whose data is not base64 and audio whose data is unpadded.
-ikanos: "1.0.0-beta11"
+ikanos: "1.0.0-beta12"
 info:
   title: "MCP tool content — violations"
   description: "Fixture with MCP tool content embedding undeclared resources and bad media."

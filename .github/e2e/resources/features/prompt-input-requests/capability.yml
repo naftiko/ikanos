@@ -1,4 +1,4 @@
-ikanos: "1.0.0-beta11"
+ikanos: "1.0.0-beta12"
 
 # Prompts that ask for input (#1307): a prompt's steps run before its messages
 # are rendered. Its elicit step makes prompts/get answer an InputRequiredResult,

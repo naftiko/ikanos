@@ -36,7 +36,7 @@ Ikanos is effectively an agentic workflow engine whose flows run as long-lived M
 A complete capability in a dozen lines. It serves one MCP tool, with no upstream API and no code:
 
 ```yaml
-ikanos: "1.0.0-beta11"
+ikanos: "1.0.0-beta12"
 
 capability:
   exposes:

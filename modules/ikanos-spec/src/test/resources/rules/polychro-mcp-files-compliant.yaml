@@ -3,7 +3,7 @@
 # (accept), transfer targets fetched over https (or http on loopback, or a baseUri taken whole
 # from a binding, which lint cannot check), files.allowedOrigins declared, the flow with an
 # upload declared idempotent, and no hosted uploads.
-ikanos: "1.0.0-beta11"
+ikanos: "1.0.0-beta12"
 info:
   title: "MCP files compliant"
   description: "Capability whose file inputs and transfer targets follow the MCP files rules."

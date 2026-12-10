@@ -3,7 +3,7 @@
 #
 # The adapter listens on every interface, serves download links (files) and declares
 # allowedOrigins only: Host is unchecked, and a browser sends no Origin on GET.
-ikanos: "1.0.0-beta11"
+ikanos: "1.0.0-beta12"
 
 info:
   title: "MCP DNS rebinding — public address with allowedOrigins only"

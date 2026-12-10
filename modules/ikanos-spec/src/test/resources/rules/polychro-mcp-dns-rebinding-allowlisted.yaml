@@ -2,7 +2,7 @@
 # Polychro fixture — ikanos-mcp-dns-rebinding-public-address MUST NOT FIRE.
 #
 # The adapter listens on every interface but declares allowedHosts and allowedOrigins.
-ikanos: "1.0.0-beta11"
+ikanos: "1.0.0-beta12"
 
 info:
   title: "MCP DNS rebinding — public address with allowlist"

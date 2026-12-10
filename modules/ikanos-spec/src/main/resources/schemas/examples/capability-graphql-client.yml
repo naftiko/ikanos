@@ -8,7 +8,7 @@
 # `id` is given and `create` otherwise. With `schema`, every document is checked
 # against the SDL file when the capability loads.
 # Requires the ikanos-client-graphql module at runtime.
-ikanos: "1.0.0-beta11"
+ikanos: "1.0.0-beta12"
 
 info:
   title: "Issues — GraphQL client example"

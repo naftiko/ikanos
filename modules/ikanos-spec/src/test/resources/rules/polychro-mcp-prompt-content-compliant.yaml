@@ -1,7 +1,7 @@
 # Polychro fixture — image and embedded-resource prompt messages (issue #1212) MUST NOT FAIL
 # linting: each embedded URI is served by the adapter (a static file, a dynamic resource, a
 # template match, a skill file) or carries a placeholder, and each image is valid base64.
-ikanos: "1.0.0-beta11"
+ikanos: "1.0.0-beta12"
 info:
   title: "MCP prompt content — compliant"
   description: "Fixture with MCP prompt messages carrying images and embedded resources."

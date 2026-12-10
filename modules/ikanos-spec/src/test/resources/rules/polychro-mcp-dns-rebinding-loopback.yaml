@@ -3,7 +3,7 @@
 #
 # The adapter listens on loopback (no address: localhost), protected by default,
 # even though it serves download links (files) on GET.
-ikanos: "1.0.0-beta11"
+ikanos: "1.0.0-beta12"
 
 info:
   title: "MCP DNS rebinding — loopback address"

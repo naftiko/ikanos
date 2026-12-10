@@ -11,7 +11,7 @@
 #   - sign-off-upstream:   calls a consumed MCP tool declared mayElicit: true;
 #   - draft-reply:         has a sample step (#1211);
 #   - list-roots:          has a roots step (#1211).
-ikanos: "1.0.0-beta11"
+ikanos: "1.0.0-beta12"
 info:
   title: "MCP embedded resource asks — violations"
   description: "Fixture with MCP prompts that embed resources that may ask for input."

@@ -1,4 +1,4 @@
-ikanos: 1.0.0-beta11
+ikanos: 1.0.0-beta12
 info:
   title: Tool hints over flow steps
   description: Fixture for ikanos-flow-call-semantics-conservative on MCP tools whose call steps reach flows (#828)

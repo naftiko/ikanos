@@ -3,7 +3,7 @@
 #     (`caller-claim`), an unbound clientSecret, an unbound variable in the token endpoint
 #     and in a token request parameter (`unbound-secret`), and a namespace no binding
 #     declares (`unknown-namespace`)
-ikanos: "1.0.0-beta11"
+ikanos: "1.0.0-beta12"
 info:
   title: "Consumed oauth2 engine rules — violations"
   description: "Fixture that uses oauth2 variables no binding gives."

@@ -1,7 +1,7 @@
 # Spectral fixture — a SQL write procedure reached inside the do of a forEach.
 # MUST FIRE ikanos-sql-write-exposure (error) once: an MCP tool claiming readOnly
 # whose only write sits in a sequence do, so the rule must walk the do to see it.
-ikanos: "1.0.0-beta11"
+ikanos: "1.0.0-beta12"
 info:
   title: "Consumed SQL rules — a write inside a forEach do"
   description: "Fixture where a SQL write is reached inside the do of a forEach step."

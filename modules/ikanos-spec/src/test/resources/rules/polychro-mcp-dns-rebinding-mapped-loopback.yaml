@@ -3,7 +3,7 @@
 #
 # The adapter listens on ::ffff:7f00:1, IPv4-mapped 127.0.0.1, which the engine reads as loopback,
 # even though it serves download links (files) on GET.
-ikanos: "1.0.0-beta11"
+ikanos: "1.0.0-beta12"
 
 info:
   title: "MCP DNS rebinding — IPv4-mapped loopback in hex"

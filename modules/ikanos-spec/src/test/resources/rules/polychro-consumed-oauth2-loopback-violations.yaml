@@ -4,7 +4,7 @@
 #   - allowLoopbackHttpDiscovery on a remote MCP endpoint
 #   - allowLoopbackHttpDiscovery on an MCP endpoint whose real host is evil.com (userinfo)
 #   - an http:// issuer without allowLoopbackHttpDiscovery
-ikanos: "1.0.0-beta11"
+ikanos: "1.0.0-beta12"
 info:
   title: "Consumed oauth2 loopback discovery — violations"
   description: "Fixture that misuses allowLoopbackHttpDiscovery."

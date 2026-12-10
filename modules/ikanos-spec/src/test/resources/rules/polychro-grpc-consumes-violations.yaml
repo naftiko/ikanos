@@ -3,7 +3,7 @@
 #   - ikanos-grpc-credential-plaintext, four times: a credential over plaintext http:// to a
 #     remote host, as authentication, as a static Authorization header, as a header whose value
 #     comes from a binding, and behind a userinfo bypass whose real host is evil.com
-ikanos: "1.0.0-beta11"
+ikanos: "1.0.0-beta12"
 info:
   title: "Consumed gRPC rules - violations"
   description: "Fixture that violates each consumed gRPC Polychro rule."

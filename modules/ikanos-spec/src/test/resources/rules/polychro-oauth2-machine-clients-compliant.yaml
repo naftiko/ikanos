@@ -2,7 +2,7 @@
 #
 # - fleet-mcp: an MCP adapter over HTTP that accepts machine clients.
 # - fleet-api: a REST adapter that declares `machineClients: false`, the default.
-ikanos: "1.0.0-beta11"
+ikanos: "1.0.0-beta12"
 
 info:
   title: "OAuth2 machine clients - compliant"

@@ -1,4 +1,4 @@
-ikanos: "1.0.0-beta11"
+ikanos: "1.0.0-beta12"
 
 # completion/complete (#1210): a prompt argument and a resource-template
 # variable declare completion values, which the server filters by the prefix

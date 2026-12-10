@@ -4,7 +4,7 @@
 # MCP adapters with `authentication.required: false` whose `access: anonymous` tools create no
 # state that callers without a credential would share (issue #1291): the task tool and the file
 # tool require a credential, and a header apikey keeps binary results inline (no download link).
-ikanos: "1.0.0-beta11"
+ikanos: "1.0.0-beta12"
 
 info:
   title: "Anonymous shared state — compliant"

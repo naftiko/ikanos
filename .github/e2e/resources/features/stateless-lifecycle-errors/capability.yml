@@ -1,4 +1,4 @@
-ikanos: "1.0.0-beta11"
+ikanos: "1.0.0-beta12"
 
 # SEP-2575 stateless lifecycle errors (#1304): every MCP 2026-07-28 request
 # carries a complete _meta, or gets -32602 with HTTP 400; an unsupported

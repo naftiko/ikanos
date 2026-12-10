@@ -1,4 +1,4 @@
-ikanos: "1.0.0-beta11"
+ikanos: "1.0.0-beta12"
 
 # Consumed mtls (#379): does Ikanos present its client certificate during the TLS handshake?
 # The upstream is Microcks behind the mtls gateway (see mtls-gateway.conf), an HTTPS proxy that

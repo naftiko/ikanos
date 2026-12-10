@@ -1,4 +1,4 @@
-ikanos: "1.0.0-beta11"
+ikanos: "1.0.0-beta12"
 
 # Task status notifications (#1152): a task-mode tool in a capability with
 # `memory` durability. The task waits on its elicit step until tasks/update

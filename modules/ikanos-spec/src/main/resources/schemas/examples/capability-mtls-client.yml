@@ -9,7 +9,7 @@
 # server certificate come from `binds`, as PEM text or base64-encoded PEM, and
 # are read and checked when the capability loads: a missing, malformed,
 # mismatched or expired certificate stops it before any call is sent.
-ikanos: "1.0.0-beta11"
+ikanos: "1.0.0-beta12"
 
 info:
   title: "B2B partner orders — mTLS client example"

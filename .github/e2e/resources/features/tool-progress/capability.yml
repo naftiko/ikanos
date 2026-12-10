@@ -1,4 +1,4 @@
-ikanos: "1.0.0-beta11"
+ikanos: "1.0.0-beta12"
 
 # Progress notifications on tools/call (#1213): a client that passes a
 # progressToken gets notifications/progress on an SSE response, one when the

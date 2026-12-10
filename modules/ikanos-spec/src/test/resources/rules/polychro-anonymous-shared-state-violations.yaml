@@ -4,7 +4,7 @@
 # MCP adapters with `authentication.required: false` whose `access: anonymous` tools create state
 # that every caller without a credential shares as one guest owner (issue #1291): a task under the
 # memory durability mode, and hosted download links and upload slots.
-ikanos: "1.0.0-beta11"
+ikanos: "1.0.0-beta12"
 
 info:
   title: "Anonymous shared state — violations"

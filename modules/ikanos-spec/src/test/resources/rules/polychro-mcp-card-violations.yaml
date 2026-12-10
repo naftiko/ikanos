@@ -3,7 +3,7 @@
 # The card has no name source (no info.publisher, no card.name), a version range,
 # a description over 100 characters, an info.title over 100 characters (the title),
 # authenticated: true without authentication, and a repository off the known forges.
-ikanos: "1.0.0-beta11"
+ikanos: "1.0.0-beta12"
 
 info:
   title: "Server card violations, with a display name that runs well past the one hundred characters a card title allows"

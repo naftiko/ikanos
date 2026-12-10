@@ -2,7 +2,7 @@
 #
 # Three card urls the engine refuses to load: a placeholder no binding declares, one
 # that names the whole bind namespace, and a namespaced key the namespace does not declare.
-ikanos: "1.0.0-beta11"
+ikanos: "1.0.0-beta12"
 
 info:
   title: "Server card urls"

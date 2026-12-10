@@ -3,7 +3,7 @@
 #
 # A REST and an MCP adapter share port 8443 with the same certificate and key, but only
 # the REST adapter verifies client certificates: one listener has one trust store.
-ikanos: "1.0.0-beta11"
+ikanos: "1.0.0-beta12"
 
 info:
   title: "Exposed TLS — client authorities on one adapter of a listener"

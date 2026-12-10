@@ -12,7 +12,7 @@
 #   roster body's $onlyIf on a caller claim, the second through a step that
 #   calls a flow, the third through a call in a parallel track, the fourth in
 #   the do of a forEach, the fifth in the else of a choice, the sixth through ref to that flow.
-ikanos: "1.0.0-beta11"
+ikanos: "1.0.0-beta12"
 info:
   title: "Body marker rules — violations"
   description: "Fixture that breaks every structured JSON body marker rule."

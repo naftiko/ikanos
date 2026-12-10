@@ -9,7 +9,7 @@
 #     bare or with its namespace
 #   - ikanos-consumed-oauth2-loopback-discovery: allowLoopbackHttpDiscovery on a loopback
 #     MCP endpoint that discovers its token endpoint, with a loopback http:// issuer
-ikanos: "1.0.0-beta11"
+ikanos: "1.0.0-beta12"
 info:
   title: "Consumed oauth2 rules — compliant"
   description: "Fixture where every consumed oauth2 token endpoint is acceptable."

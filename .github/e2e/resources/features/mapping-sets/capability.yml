@@ -1,4 +1,4 @@
-ikanos: "1.0.0-beta11"
+ikanos: "1.0.0-beta12"
 
 # Mapping sets (#1133, #1150): the MCP adapter declares how a registry ship
 # binds its schemas once, in two named mapping sets, and three tools reuse them.

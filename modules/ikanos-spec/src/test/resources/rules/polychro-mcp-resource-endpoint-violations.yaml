@@ -1,7 +1,7 @@
 # Fixture: ikanos-mcp-oauth2-resource-endpoint MUST FIRE (issue #1153).
 #
 # - billing-mcp: `resource` names another path than the endpoint `/mcp` or a parent of it.
-ikanos: "1.0.0-beta11"
+ikanos: "1.0.0-beta12"
 
 info:
   title: "MCP resource endpoint - violations"

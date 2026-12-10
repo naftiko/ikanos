@@ -18,7 +18,7 @@
 #   - ikanos-files-upload-elicit on tool import-asking, ikanos-files-upload-takes-file on flow
 #     documents.no-file-upload, ikanos-files-upload-accept-peek on flow documents.typed-scan;
 #   - ikanos-files-download-needs-files and ikanos-files-input-needs-files on adapter no-files.
-ikanos: "1.0.0-beta11"
+ikanos: "1.0.0-beta12"
 info:
   title: "MCP files violations"
   description: "Capability whose file inputs and transfer targets break the MCP files rules."

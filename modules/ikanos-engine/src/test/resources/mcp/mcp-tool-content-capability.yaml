@@ -1,4 +1,4 @@
-ikanos: 1.0.0-beta11
+ikanos: 1.0.0-beta12
 info:
   title: MCP Tool Content Capability
   description: Tools whose results mix text, images, audio and embedded resources (issue 1214)

@@ -1,7 +1,7 @@
 # Polychro fixture — ikanos-mcp-resource-completions-template-variable MUST FIRE:
 #   a template completes a name that is not one of its variables, and a resource that is not
 #   a template declares completions.
-ikanos: "1.0.0-beta11"
+ikanos: "1.0.0-beta12"
 info:
   title: "MCP completions rules — violations"
   description: "Fixture whose resource completions do not match the resource URIs."

@@ -6,7 +6,7 @@
 # block, a PKCS#1 key (BEGIN RSA PRIVATE KEY), a key with no PEM block at all,
 # and client certificate authorities with no BEGIN CERTIFICATE block. None of
 # the values is real key material.
-ikanos: "1.0.0-beta11"
+ikanos: "1.0.0-beta12"
 
 info:
   title: "Exposed TLS — literal values that are not PEM"

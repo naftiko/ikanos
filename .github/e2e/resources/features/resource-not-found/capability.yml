@@ -1,4 +1,4 @@
-ikanos: "1.0.0-beta11"
+ikanos: "1.0.0-beta12"
 
 # Resource not found (#1309, SEP-2164): resources/read for a URI that no
 # resource serves answers -32602 with the requested URI in data.uri. The

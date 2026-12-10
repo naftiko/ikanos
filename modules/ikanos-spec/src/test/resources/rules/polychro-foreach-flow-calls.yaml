@@ -1,7 +1,7 @@
 # Spectral fixture — a flow call inside the do of a forEach step.
 # MUST FIRE ikanos-flow-call-target-exists: the only call to the missing flow
 # sits in a sequence do, so the rule must walk the do to see it.
-ikanos: "1.0.0-beta11"
+ikanos: "1.0.0-beta12"
 info:
   title: "Flow call inside a forEach do"
   description: "Fixture where a forEach do calls a flow that does not exist."
