@@ -112,6 +112,8 @@ function templateMatches(specUri, uri) {
     last = match.index + match[0].length;
   }
   pattern += escapeRegExp(specUri.slice(last));
+  // `pattern` is built from escapeRegExp output and `([^/]+)`, so it matches literally.
+  // nosemgrep: javascript.lang.security.audit.detect-non-literal-regexp.detect-non-literal-regexp
   return new RegExp("^" + pattern + "$").test(uri);
 }
 

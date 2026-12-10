@@ -139,6 +139,8 @@ function readsVariable(variable, value, namespace) {
   if (namespace !== null && value === namespace + "." + variable) {
     return true;
   }
+  // `variable` comes from TEMPLATE_VARIABLE (`[a-zA-Z0-9_]+`), so it holds no regex metacharacter.
+  // nosemgrep: javascript.lang.security.audit.detect-non-literal-regexp.detect-non-literal-regexp
   return new RegExp("\\{\\{\\s*" + variable + "\\s*\\}\\}").test(value);
 }
 
