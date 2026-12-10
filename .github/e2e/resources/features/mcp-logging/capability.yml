@@ -1,4 +1,4 @@
-ikanos: "1.0.0-beta11"
+ikanos: "1.0.0-beta12"
 
 # MCP logging (#73): a request that sets io.modelcontextprotocol/logLevel in
 # its _meta gets notifications/message on an SSE response, at that level and

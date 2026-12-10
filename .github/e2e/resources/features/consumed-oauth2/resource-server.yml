@@ -1,4 +1,4 @@
-ikanos: "1.0.0-beta11"
+ikanos: "1.0.0-beta12"
 
 # The upstream MCP server of the consumed-oauth2 feature: validates Keycloak JWTs, and
 # advertises its authorization server through Protected Resource Metadata (RFC 9728).

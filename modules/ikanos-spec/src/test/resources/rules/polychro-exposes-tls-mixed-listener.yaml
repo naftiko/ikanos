@@ -3,7 +3,7 @@
 #
 # A REST and an MCP adapter share port 8443, but only the REST adapter declares
 # tls: one listener cannot serve both HTTPS and plain HTTP.
-ikanos: "1.0.0-beta11"
+ikanos: "1.0.0-beta12"
 
 info:
   title: "Exposed TLS — mixed listener"

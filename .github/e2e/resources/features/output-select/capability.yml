@@ -1,4 +1,4 @@
-ikanos: "1.0.0-beta11"
+ikanos: "1.0.0-beta12"
 
 # Output selection (#1104): the tool lists every ship of the Microcks mock of
 # list-ships and keeps the one whose name is the caller's input, with an input

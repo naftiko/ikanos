@@ -1,4 +1,4 @@
-ikanos: "1.0.0-beta11"
+ikanos: "1.0.0-beta12"
 
 # A consumed MCP adapter, on Restlet's MCP client, against a small upstream (upstream.py,
 # started by run.sh) whose forecast tool annotates its region argument with x-mcp-header

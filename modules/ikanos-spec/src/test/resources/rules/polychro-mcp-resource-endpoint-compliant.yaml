@@ -4,7 +4,7 @@
 # - same-mcp: `resource` is the endpoint itself.
 # - audience-mcp: an explicit `audience` is set, so `resource` is not checked.
 # - mounted-mcp: no `path`, so it answers on any path.
-ikanos: "1.0.0-beta11"
+ikanos: "1.0.0-beta12"
 
 info:
   title: "MCP resource endpoint - compliant"

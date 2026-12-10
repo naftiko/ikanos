@@ -6,7 +6,7 @@
 # BEGIN PRIVATE KEY block. The rule only checks the PEM framing, so the Base64
 # bodies are placeholders, not key material. ikanos-tls-private-key-must-bind
 # still warns about the literal key.
-ikanos: "1.0.0-beta11"
+ikanos: "1.0.0-beta12"
 
 info:
   title: "Exposed TLS — literal PEM values"

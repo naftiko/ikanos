@@ -1,6 +1,6 @@
 # Fixture — MCP resources with `ref` that the engine accepts at load: ikanos-mcp-resource-ref
 # MUST NOT FIRE.
-ikanos: "1.0.0-beta11"
+ikanos: "1.0.0-beta12"
 info:
   title: "Resource refs"
   description: "Fixture where MCP resources reference flows the engine accepts."

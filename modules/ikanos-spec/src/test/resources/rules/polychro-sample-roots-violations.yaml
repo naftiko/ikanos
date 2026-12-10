@@ -1,4 +1,4 @@
-ikanos: 1.0.0-beta11
+ikanos: 1.0.0-beta12
 info:
   title: Sample and roots violations
   description: Negative fixture for the rules on sample and roots steps, under the none mode

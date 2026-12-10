@@ -1,4 +1,4 @@
-ikanos: "1.0.0-beta11"
+ikanos: "1.0.0-beta12"
 
 # Consumed OAuth2 (#1221): the adapter gets, shares and renews its own access token.
 # The "API" is Keycloak's userinfo endpoint, which answers 200 only to a valid access token

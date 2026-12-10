@@ -2,7 +2,7 @@
 #
 # - fleet-api: a REST adapter declares `machineClients: true`, which only MCP adapters advertise.
 # - fleet-stdio: an MCP adapter on the stdio transport declares `machineClients: true`.
-ikanos: "1.0.0-beta11"
+ikanos: "1.0.0-beta12"
 
 info:
   title: "OAuth2 machine clients - violations"

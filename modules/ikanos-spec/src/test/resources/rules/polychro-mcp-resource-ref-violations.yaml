@@ -9,7 +9,7 @@
 #   - `required-unset`: the required input `id` is neither a variable nor set by `with`
 #   - `required-from-set`: the required input `order_id`, from an input parameter set, is not set
 # MUST NOT FIRE on the other resources (see polychro-mcp-resource-ref-compliant.yaml).
-ikanos: "1.0.0-beta11"
+ikanos: "1.0.0-beta12"
 info:
   title: "Resource refs"
   description: "Fixture where MCP resources reference flows the engine refuses."

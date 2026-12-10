@@ -1,4 +1,4 @@
-ikanos: 1.0.0-beta11
+ikanos: 1.0.0-beta12
 info:
   title: Aggregate Step Namespace Test
   description: Test capability for namespace-qualified references in aggregate function

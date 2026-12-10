@@ -5,7 +5,7 @@
 #     its namespace; a variable inside a section is not checked, as the engine skips it
 #   - ikanos-mtls-client-private-key-must-bind, -client-private-key-passphrase-must-bind and
 #     -client-certificate-must-bind: no field holds literal text
-ikanos: "1.0.0-beta11"
+ikanos: "1.0.0-beta12"
 info:
   title: "mtls rules — compliant"
   description: "Fixture where every mtls adapter binds its material and calls over HTTPS."

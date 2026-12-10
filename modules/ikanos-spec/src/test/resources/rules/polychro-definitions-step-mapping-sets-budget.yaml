@@ -1,4 +1,4 @@
-ikanos: "1.0.0-beta11"
+ikanos: "1.0.0-beta12"
 info:
   title: "Step mapping sets budget"
   description: "Mapping set entries charged to the expansion budget on each steps-mode use (#1150)."

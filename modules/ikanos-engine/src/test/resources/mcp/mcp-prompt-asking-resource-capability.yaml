@@ -1,4 +1,4 @@
-ikanos: 1.0.0-beta11
+ikanos: 1.0.0-beta12
 info:
   title: MCP Prompt Asking Resource Capability
   description: A prompt that embeds, by a literal URI, a resource that asks for input (issue 1212)

@@ -1,4 +1,4 @@
-ikanos: 1.0.0-beta11
+ikanos: 1.0.0-beta12
 info:
   title: MCP Prompt Names Capability
   description: Prompts named in snake_case, camelCase, with dots and in kebab-case (issue 1305)

@@ -1,4 +1,4 @@
-ikanos: 1.0.0-beta11
+ikanos: 1.0.0-beta12
 info:
   title: "local mode with a postgres store"
   description: "Negative fixture: local mode with a postgres store"

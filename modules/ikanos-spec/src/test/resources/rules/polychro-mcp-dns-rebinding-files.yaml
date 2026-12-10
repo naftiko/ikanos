@@ -3,7 +3,7 @@
 #
 # The adapter listens on every interface, declares no allowedHosts, and serves download links
 # on GET (files), where a browser sends no Origin.
-ikanos: "1.0.0-beta11"
+ikanos: "1.0.0-beta12"
 
 info:
   title: "MCP DNS rebinding — download links on a public address"

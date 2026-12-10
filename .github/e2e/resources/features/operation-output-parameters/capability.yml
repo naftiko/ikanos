@@ -1,4 +1,4 @@
-ikanos: "1.0.0-beta11"
+ikanos: "1.0.0-beta12"
 
 # A direct call: applies the consumed operation's own outputParameters when the
 # exposing tool or REST operation declares none (#1321). The Microcks mock of

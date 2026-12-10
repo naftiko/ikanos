@@ -4,7 +4,7 @@
 # tls.serverPrivateKey is written into the capability instead of being read from a
 # binding. The value here is not a real key: the rule only looks for a binding
 # reference.
-ikanos: "1.0.0-beta11"
+ikanos: "1.0.0-beta12"
 
 info:
   title: "Exposed TLS — literal key"

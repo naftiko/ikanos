@@ -6,7 +6,7 @@
 # input fills the member its `wireName` names in the input structure; the output
 # structure is read as JSON by `outputParameters`.
 # Requires the ikanos-client-smithy module at runtime.
-ikanos: "1.0.0-beta11"
+ikanos: "1.0.0-beta12"
 
 info:
   title: "Customers — Smithy client example"

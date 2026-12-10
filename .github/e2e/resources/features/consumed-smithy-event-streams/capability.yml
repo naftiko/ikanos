@@ -1,4 +1,4 @@
-ikanos: "1.0.0-beta11"
+ikanos: "1.0.0-beta12"
 
 # Smithy event streams (#1368): a consumed smithy operation whose output is an event stream,
 # answered by upstream.py, re-exposed as an MCP tool. The events become an array, read with

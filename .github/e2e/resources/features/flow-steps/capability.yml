@@ -1,4 +1,4 @@
-ikanos: "1.0.0-beta11"
+ikanos: "1.0.0-beta12"
 
 # Flow steps (#1166 to #1171) against the Maritime Registry mock: a guard
 # (`onlyIf`), success criteria with a step outcome, a `choice` whose `else`

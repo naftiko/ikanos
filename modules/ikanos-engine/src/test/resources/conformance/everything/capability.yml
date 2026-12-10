@@ -11,7 +11,7 @@
 # that adapter answers with mock outputs. Binary content (image, audio, blob) comes from a
 # static file server on port 3103 serving the files/ directory, which the workflow starts
 # before Ikanos (python3 -m http.server 3103 --directory <this directory>/files).
-ikanos: "1.0.0-beta11"
+ikanos: "1.0.0-beta12"
 info:
   title: "MCP conformance everything"
   description: "Fixture exposing every MCP feature Ikanos supports, for the MCP conformance suite"

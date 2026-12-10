@@ -1,4 +1,4 @@
-ikanos: "1.0.0-beta11"
+ikanos: "1.0.0-beta12"
 
 # Exposed HTTPS (#744): an MCP adapter on localhost served over TLS with a tls block, and a
 # second one on its own port that also verifies client certificates (mutual TLS, #1371). The

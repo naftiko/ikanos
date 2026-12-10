@@ -1,4 +1,4 @@
-ikanos: "1.0.0-beta11"
+ikanos: "1.0.0-beta12"
 
 # The upstream MCP server of the consumed-mcp feature: a second Ikanos, which run.sh
 # starts before the consumer (capability.yml). It answers a plain call, asks a question

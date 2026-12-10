@@ -3,7 +3,7 @@
 #
 # The adapter listens on every interface and serves download links, but declares allowedHosts:
 # a rebound request carries a foreign Host and is refused.
-ikanos: "1.0.0-beta11"
+ikanos: "1.0.0-beta12"
 
 info:
   title: "MCP DNS rebinding — download links behind allowedHosts"

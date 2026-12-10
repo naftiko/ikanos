@@ -10,7 +10,7 @@
 #       an argument named like its step
 # MUST NOT FIRE on the prompt `look_up_then_ask`, which reads before it asks, nor
 # ikanos-mcp-prompt-argument-step-name on the prompts whose names are distinct.
-ikanos: "1.0.0-beta11"
+ikanos: "1.0.0-beta12"
 info:
   title: "Prompt steps"
   description: "Fixture where MCP prompts run steps before they render."

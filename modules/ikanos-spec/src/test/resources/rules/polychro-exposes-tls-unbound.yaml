@@ -3,7 +3,7 @@
 #
 # tls.serverPrivateKey references key TLS_PRIVATE_KEY, which no binding declares, so
 # the engine would refuse to start.
-ikanos: "1.0.0-beta11"
+ikanos: "1.0.0-beta12"
 
 info:
   title: "Exposed TLS — unbound key"

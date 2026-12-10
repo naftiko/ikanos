@@ -1,7 +1,7 @@
 # Polychro fixture — MCP-valid prompt names (issue #1305) MUST NOT FAIL linting:
 #   prompts keep the snake_case, camelCase or dotted names of the MCP server they
 #   re-implement, and a kebab-case prompt sits next to them.
-ikanos: "1.0.0-beta11"
+ikanos: "1.0.0-beta12"
 info:
   title: "MCP prompt names — compliant"
   description: "Fixture with MCP prompts named in snake_case, camelCase and with dots."

@@ -1,4 +1,4 @@
-ikanos: "1.0.0-beta11"
+ikanos: "1.0.0-beta12"
 
 # Resource ref (#1342): an MCP resource with `ref` runs an aggregate flow on every
 # resources/read, with the variables of its URI template as the flow's inputs. `ship` reads a

@@ -1,4 +1,4 @@
-ikanos: "1.0.0-beta11"
+ikanos: "1.0.0-beta12"
 
 # Refused on purpose: the engine must not start this capability. A consumed gRPC
 # adapter sends a bearer token over a plaintext http:// endpoint to a remote host,

@@ -7,7 +7,7 @@
 #   - ikanos-mtls-client-private-key-passphrase-must-bind: a literal passphrase (once)
 #   - ikanos-mtls-client-certificate-must-bind: a literal certificate (once)
 # The key below is not a key: a placeholder shaped like a literal value.
-ikanos: "1.0.0-beta11"
+ikanos: "1.0.0-beta12"
 info:
   title: "mtls rules — violations"
   description: "Fixture where mtls adapters write their material into the capability."

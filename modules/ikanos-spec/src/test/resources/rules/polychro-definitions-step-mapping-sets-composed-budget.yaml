@@ -1,4 +1,4 @@
-ikanos: "1.0.0-beta11"
+ikanos: "1.0.0-beta12"
 info:
   title: "Step mapping sets composed budget"
   description: "The text a steps-mode use of mapping sets composes, charged to the expansion budget (#1150)."

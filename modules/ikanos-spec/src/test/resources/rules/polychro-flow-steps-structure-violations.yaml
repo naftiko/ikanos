@@ -1,4 +1,4 @@
-ikanos: 1.0.0-beta11
+ikanos: 1.0.0-beta12
 info:
   title: Misplaced nested steps
   description: Negative fixture for the flow-steps-structure rules, one violation of each

@@ -1,4 +1,4 @@
-ikanos: 1.0.0-beta11
+ikanos: 1.0.0-beta12
 info:
   title: MCP Prompt Hyphenated Arguments Capability
   description: A prompt whose argument names contain hyphens (issue 1347)

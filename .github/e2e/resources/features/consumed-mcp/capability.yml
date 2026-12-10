@@ -1,4 +1,4 @@
-ikanos: "1.0.0-beta11"
+ikanos: "1.0.0-beta12"
 
 # A consumed MCP adapter, on Restlet's MCP client, against a second Ikanos as the
 # upstream (upstream.yml, started by run.sh). Only a journaled run, a task or an entry

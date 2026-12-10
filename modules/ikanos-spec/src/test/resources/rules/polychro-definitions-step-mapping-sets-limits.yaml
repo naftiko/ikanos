@@ -1,4 +1,4 @@
-ikanos: "1.0.0-beta11"
+ikanos: "1.0.0-beta12"
 info:
   title: "Step mapping set limits"
   description: "Mapping set text and step mapping targets bounded (#1150)."

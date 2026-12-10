@@ -4,7 +4,7 @@
 #   incident tools say what sets them apart. `get-invoice` is described in Japanese, whose
 #   letters are words, not separators, and `get-invoice-ja` and `get-invoice-zh` in Japanese and
 #   Chinese with no punctuation to split them. The deferred adapter's tools are all described.
-ikanos: "1.0.0-beta11"
+ikanos: "1.0.0-beta12"
 info:
   title: "MCP tool description rules — compliant"
   description: "Fixture that satisfies every MCP tool description Polychro rule."

@@ -2,7 +2,7 @@
 #   - ikanos-consumed-oauth2-token-endpoint-https, three times:
 #       plain HTTP to a remote host (HTTP adapter), and a userinfo bypass whose
 #       real host is evil.com (HTTP and MCP adapters)
-ikanos: "1.0.0-beta11"
+ikanos: "1.0.0-beta12"
 info:
   title: "Consumed oauth2 rules — violations"
   description: "Fixture that violates each consumed oauth2 Polychro rule."

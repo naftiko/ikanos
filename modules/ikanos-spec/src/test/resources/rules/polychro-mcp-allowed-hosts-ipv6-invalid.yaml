@@ -2,7 +2,7 @@
 # Polychro fixture — ikanos-mcp-allowed-hosts-ipv6-literal MUST FIRE on both entries.
 #
 # [1:2] is not an IPv6 address: the schema lets it through, the engine refuses it.
-ikanos: "1.0.0-beta11"
+ikanos: "1.0.0-beta12"
 
 info:
   title: "MCP DNS rebinding — invalid IPv6 literals"

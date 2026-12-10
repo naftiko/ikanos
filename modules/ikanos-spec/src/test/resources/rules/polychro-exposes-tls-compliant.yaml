@@ -7,7 +7,7 @@
 # other), with the certificate, key and client authorities bound; the REST adapter checks a bearer
 # token over that TLS. A third adapter, in `trust: forwarded` mode, sits behind
 # a gateway that terminates TLS, so its plain HTTP listener is not reported.
-ikanos: "1.0.0-beta11"
+ikanos: "1.0.0-beta12"
 
 info:
   title: "Exposed TLS — compliant"

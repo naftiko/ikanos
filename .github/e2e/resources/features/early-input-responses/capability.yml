@@ -1,4 +1,4 @@
-ikanos: "1.0.0-beta11"
+ikanos: "1.0.0-beta12"
 
 # Input responses sent before their input request (SEP-2322, #1320): a first
 # tools/call, without a requestState, may carry inputResponses. The step it

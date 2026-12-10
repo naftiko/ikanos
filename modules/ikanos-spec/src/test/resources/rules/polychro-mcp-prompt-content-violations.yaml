@@ -2,7 +2,7 @@
 # linting: three embedded URIs the adapter does not serve (no resource at the URI, a skill the
 # adapter does not publish, a literal prefix no resource starts with) and two images whose data
 # is not base64 (not base64 at all, and unpadded).
-ikanos: "1.0.0-beta11"
+ikanos: "1.0.0-beta12"
 info:
   title: "MCP prompt content — violations"
   description: "Fixture with MCP prompt messages embedding undeclared resources and bad images."

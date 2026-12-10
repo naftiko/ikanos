@@ -1,4 +1,4 @@
-ikanos: "1.0.0-beta11"
+ikanos: "1.0.0-beta12"
 
 # The address override (#1386): a file written for a laptop, its REST adapter on
 # localhost and its MCP adapter without an address (MCP then takes localhost).

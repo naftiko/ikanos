@@ -1,4 +1,4 @@
-ikanos: "1.0.0-beta11"
+ikanos: "1.0.0-beta12"
 
 # URL mode elicitation (#1151): the tool sends its caller to a page, and the
 # step's check decides, on the retry, whether the interaction is done. Here

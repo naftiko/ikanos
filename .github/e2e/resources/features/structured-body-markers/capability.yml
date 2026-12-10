@@ -1,4 +1,4 @@
-ikanos: "1.0.0-beta11"
+ikanos: "1.0.0-beta12"
 
 # Structured JSON body markers (#1132): the tool builds the body of a consumed
 # POST from $first and $onlyIf, and the Microcks mock of create-voyage echoes

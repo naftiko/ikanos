@@ -3,7 +3,7 @@
 #
 # tls.clientCertificateAuthorities references key CLIENT_CA_BUNDLE, which no binding
 # declares, so the engine would refuse to start.
-ikanos: "1.0.0-beta11"
+ikanos: "1.0.0-beta12"
 
 info:
   title: "Exposed TLS — unbound client authorities"

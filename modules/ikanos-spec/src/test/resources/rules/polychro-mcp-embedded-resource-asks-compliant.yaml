@@ -8,7 +8,7 @@
 #   - the other resources do not ask: a consumed operation, a flow that does not ask, a consumed
 #     MCP tool without mayElicit, and a skill file.
 # The tool report embeds resources the same way in its content (#1214).
-ikanos: "1.0.0-beta11"
+ikanos: "1.0.0-beta12"
 info:
   title: "MCP embedded resource asks — compliant"
   description: "Fixture with MCP prompts that embed resources that do not ask for input."

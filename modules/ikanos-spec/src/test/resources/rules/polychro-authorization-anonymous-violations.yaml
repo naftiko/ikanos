@@ -5,7 +5,7 @@
 # - prompt 'assistant' sets 'access' on an adapter without authentication
 # - adapter 'guest-mcp' lists oauth2 scopes that no authorization requires: its only one
 #   is an 'access' (ikanos-oauth2-scopes-not-enforced)
-ikanos: "1.0.0-beta11"
+ikanos: "1.0.0-beta12"
 
 info:
   title: "Anonymous access — violations"
