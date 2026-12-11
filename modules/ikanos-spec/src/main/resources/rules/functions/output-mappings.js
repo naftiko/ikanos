@@ -47,6 +47,19 @@ export default function outputMappings(targetVal, options) {
 
   for (const c of entries(capability.consumes)) {
     const consumed = c.value;
+    if (consumed && consumed.type === "oas") {
+      // A consumed OpenAPI adapter keeps its operations at the top level (#1417)
+      for (const o of entries(consumed.operations)) {
+        const location = "Consumed adapter '" + consumed.namespace + "', operation '" + o.key
+          + "'";
+        const base = ["capability", "consumes"].concat(c.locator, "operations", o.locator,
+          "outputParameters");
+        for (const out of entries(o.value && o.value.outputParameters)) {
+          walkConsumed(out.value, location, base.concat(out.locator), report);
+        }
+      }
+      continue;
+    }
     if (!consumed || consumed.type !== "http") {
       continue;
     }

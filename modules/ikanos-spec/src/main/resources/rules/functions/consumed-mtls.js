@@ -25,8 +25,8 @@
  *                       "binds-reference"'s.
  *
  * The schema already requires `clientCertificate` and `clientPrivateKey`, and refuses `mtls` on any
- * adapter but `ConsumesHttp`, so no rule repeats those checks. Messages never quote a value: it
- * may be a private key.
+ * adapter but `ConsumesHttp` and `ConsumesOas`, so no rule repeats those checks. Messages never
+ * quote a value: it may be a private key.
  */
 const BOUND_ROOT = /^\{\{[A-Za-z0-9_.-]+\}\}(\/[^{]*)?$/;
 /** A Mustache tag: `{{{name}}}`, or `{{name}}` with an optional sigil (`#`, `^`, `/`, `&`, ...). */

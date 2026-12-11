@@ -89,15 +89,19 @@ class ClientAdapterRegistryTest {
      * are registered through two independent {@code META-INF/services} files. A provider that
      * registers on one side only would make a capability parse and then fail at adapter creation,
      * or the reverse. On this classpath both sides must expose the same set, which includes the
-     * test {@code fake} adapter.
+     * test {@code fake} adapter, except the types expanded into another type at load
+     * ({@link ClientSpecTypes#EXPANDED_AT_LOAD}).
      */
     @Test
     void defaultRegistryShouldExposeSameTypesAsSpecRegistry() {
         java.util.Set<String> adapters = new java.util.HashSet<>(
                 ClientAdapterRegistry.getDefault().registeredTypes());
         adapters.addAll(ClientAdapterRegistry.MODULES.keySet());
-        assertEquals(Set.copyOf(ClientSpecTypes.registeredTypes()), adapters,
-                "every spec type has an adapter, built in or from its ikanos-client-* module");
+        java.util.Set<String> run = new java.util.HashSet<>(ClientSpecTypes.registeredTypes());
+        run.removeAll(ClientSpecTypes.EXPANDED_AT_LOAD);
+        assertEquals(run, adapters,
+                "every spec type not expanded at load has an adapter, built in or from its"
+                        + " ikanos-client-* module");
         assertTrue(ClientAdapterRegistry.getDefault().registeredTypes().contains("fake"),
                 "the test fake adapter should be discovered on both sides");
     }

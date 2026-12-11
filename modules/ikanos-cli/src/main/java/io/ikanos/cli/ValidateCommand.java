@@ -29,6 +29,7 @@ import io.ikanos.engine.consumes.ConsumedTemplateValidator;
 import io.ikanos.engine.util.OutputMappingValidator;
 import io.ikanos.engine.consumes.http.ConsumedHeaderValidator;
 import io.ikanos.engine.definitions.DefinitionsExpander;
+import io.ikanos.spec.openapi.OasClientExpander;
 import io.ikanos.engine.exposes.AccessControl;
 import io.ikanos.engine.exposes.mcp.GuestSharedState;
 import io.ikanos.engine.exposes.mcp.McpResourceIdentifier;
@@ -154,6 +155,13 @@ public class ValidateCommand implements Callable<Integer> {
             IkanosSpec spec = schemaValid && elicitErrors.isEmpty()
                     ? IkanosMappers.lenientYaml().treeToValue(dataNode, IkanosSpec.class)
                     : null;
+            // A consumed OpenAPI adapter is checked against its local document and expanded
+            // into the HTTP adapter it describes, as at load (#1417), so every check below
+            // reads the expanded operations
+            OasClientExpander.Result oas = spec != null
+                    ? OasClientExpander.expandAll(spec,
+                            fileToValidate.toAbsolutePath().getParent())
+                    : new OasClientExpander.Result(List.of(), List.of());
             List<String> templateErrors = spec != null
                     ? ConsumedTemplateValidator.findErrors(spec) : List.of();
             List<String> queryParameterErrors = spec != null
@@ -200,6 +208,7 @@ public class ValidateCommand implements Callable<Integer> {
             List<String> guardErrors =
                     spec != null ? StepGuardValidator.findErrors(spec) : List.of();
             List<String> warnings = new ArrayList<>(definitions.warnings());
+            warnings.addAll(oas.warnings());
             // A body $onlyIf that matches more than one input of its caller (#1132)
             List<String> bodyConditionErrors = new ArrayList<>();
             if (spec != null) {
@@ -229,7 +238,8 @@ public class ValidateCommand implements Callable<Integer> {
             }
 
             // Display validation result.
-            if (schemaValid && elicitErrors.isEmpty() && templateErrors.isEmpty() && queryParameterErrors.isEmpty()
+            if (schemaValid && elicitErrors.isEmpty() && oas.errors().isEmpty()
+                    && templateErrors.isEmpty() && queryParameterErrors.isEmpty()
                     && headerErrors.isEmpty() && forwardErrors.isEmpty()
                     && definitions.errors().isEmpty()
                     && inferredCallErrors.isEmpty() && defaultErrors.isEmpty()
@@ -276,6 +286,10 @@ public class ValidateCommand implements Callable<Integer> {
                     errorCount++;
                 }
                 for (String error : elicitErrors) {
+                    System.err.println("\n  [" + errorCount + "] " + error);
+                    errorCount++;
+                }
+                for (String error : oas.errors()) {
                     System.err.println("\n  [" + errorCount + "] " + error);
                     errorCount++;
                 }

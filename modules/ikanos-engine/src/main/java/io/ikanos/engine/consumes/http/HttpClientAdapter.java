@@ -33,6 +33,8 @@ import io.ikanos.engine.consumes.tunnel.Tunnel;
 import io.ikanos.engine.consumes.tunnel.TunnelClientTransport;
 import io.ikanos.engine.consumes.tunnel.TunnelRouteTable;
 import io.ikanos.engine.observability.MtlsCertificates;
+import io.ikanos.engine.util.CallerRoot;
+import io.ikanos.engine.util.InputDefaults;
 import io.ikanos.engine.util.Resolver;
 import io.ikanos.spec.InputParameterSpec;
 import io.ikanos.spec.consumes.http.HttpClientOperationSpec;
@@ -304,6 +306,11 @@ public class HttpClientAdapter extends ClientAdapter {
                 parameters);
         Resolver.applyEnvironmentParameters(clientOp.getInputParameters(), parameters);
 
+        // An operation expanded from a consumed OpenAPI adapter (#1417) has typed inputs: their
+        // defaults apply, and a required one without a value fails the call before it is sent.
+        // After the environment values, which can fill one
+        parameters = applyContractInputs(clientOp, parameters, operationName);
+
         List<InputParameterSpec> declared = declaredInputParameters(
                 getHttpClientSpec().getInputParameters(),
                 clientOp.getParentResource().getInputParameters(),
@@ -451,6 +458,32 @@ public class HttpClientAdapter extends ClientAdapter {
         setChallengeResponse(null, clientRequest, clientRequest.getResourceRef().toString(),
                 parameters);
         return new HttpInvocation(this, clientOp, clientRequest);
+    }
+
+    /**
+     * Applies the defaults of the typed inputs of an operation expanded from a consumed OpenAPI
+     * adapter (#1417), and refuses a call that leaves a required one without a value.
+     *
+     * @return {@code parameters}, or a copy holding the defaults
+     * @throws IllegalArgumentException naming the first required input without a value
+     */
+    static Map<String, Object> applyContractInputs(HttpClientOperationSpec clientOp,
+            Map<String, Object> parameters, String operationName) {
+        List<InputParameterSpec> inputs = clientOp.getContractInputs();
+        if (inputs.isEmpty()) {
+            return parameters;
+        }
+        Map<String, Object> applied = InputDefaults.apply(inputs, parameters);
+        for (InputParameterSpec input : inputs) {
+            Object value = applied != null ? applied.get(input.getName()) : null;
+            boolean absent = value == null || value instanceof CallerRoot
+                    || (value instanceof JsonNode node && (node.isNull() || node.isMissingNode()));
+            if (absent && input.isRequired()) {
+                throw new IllegalArgumentException("Missing required input '"
+                        + input.getName() + "' for operation '" + operationName + "'");
+            }
+        }
+        return applied;
     }
 
     /**

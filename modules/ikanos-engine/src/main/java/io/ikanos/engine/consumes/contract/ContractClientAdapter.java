@@ -13,12 +13,9 @@
  */
 package io.ikanos.engine.consumes.contract;
 
-import java.io.IOException;
-import java.io.InputStream;
 import java.net.URI;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
-import java.nio.file.InvalidPathException;
 import java.nio.file.Path;
 import java.util.Base64;
 import java.util.Collections;
@@ -48,6 +45,7 @@ import io.ikanos.engine.observability.TelemetryBootstrap;
 import io.ikanos.engine.util.Secrets;
 import io.ikanos.spec.InputParameterSpec;
 import io.ikanos.spec.consumes.ContractClientSpec;
+import io.ikanos.spec.consumes.ContractFiles;
 import io.ikanos.spec.consumes.ContractOperationSpec;
 import io.ikanos.spec.consumes.http.ApiKeyAuthenticationSpec;
 import io.ikanos.spec.consumes.http.AuthenticationSpec;
@@ -68,7 +66,7 @@ import io.ikanos.spec.consumes.http.ConsumedOAuth2AuthenticationSpec;
 public abstract class ContractClientAdapter extends ClientAdapter {
 
     /** Largest contract file read, in bytes. */
-    public static final long MAX_CONTRACT_BYTES = 16L * 1024 * 1024;
+    public static final long MAX_CONTRACT_BYTES = ContractFiles.MAX_CONTRACT_BYTES;
 
     private static final Pattern LOOPBACK_IPV4 = Pattern.compile(
             "127(\\.(25[0-5]|2[0-4]\\d|1\\d\\d|[1-9]?\\d)){3}");
@@ -207,36 +205,11 @@ public abstract class ContractClientAdapter extends ClientAdapter {
             throw new IllegalArgumentException(where() + " " + field
                     + " must be a local file: contracts are never fetched");
         }
-        String outside = where() + " " + field + " '" + value
-                + "' must be a relative path inside the capability's directory";
-        Path file;
-        try {
-            file = Path.of(value);
-        } catch (InvalidPathException e) {
-            throw new IllegalArgumentException(outside, e);
-        }
-        if (file.isAbsolute() || file.getRoot() != null) {
-            throw new IllegalArgumentException(outside);
-        }
         Capability capability = getCapability();
         Path dir = capability != null ? capability.getCapabilityDir() : null;
         Path base = (dir != null ? dir : Path.of("")).toAbsolutePath().normalize();
-        Path resolved = base.resolve(file).normalize();
-        if (!resolved.startsWith(base)) {
-            throw new IllegalArgumentException(outside);
-        }
-        if (Files.exists(resolved)) {
-            try {
-                if (!resolved.toRealPath().startsWith(base.toRealPath())) {
-                    throw new IllegalArgumentException(outside
-                            + ": it links outside the directory");
-                }
-            } catch (IOException e) {
-                throw new IllegalArgumentException(where() + " cannot read " + field + " '"
-                        + resolved + "': " + e.getMessage(), e);
-            }
-        }
-        return resolved;
+        // Shared with the oas adapter's document and its $refs (ContractFiles)
+        return ContractFiles.contained(base, base, value, where() + " " + field);
     }
 
     /**
@@ -244,22 +217,7 @@ public abstract class ContractClientAdapter extends ClientAdapter {
      * ({@link #contractPath}), refused when larger than {@link #MAX_CONTRACT_BYTES}.
      */
     protected byte[] readContract(String field, String path) {
-        Path file = contractPath(field, path);
-        if (!Files.isRegularFile(file)) {
-            throw new IllegalArgumentException(where() + " cannot read " + field + " '" + file
-                    + "': not a regular file");
-        }
-        try (InputStream in = Files.newInputStream(file)) {
-            byte[] bytes = in.readNBytes((int) MAX_CONTRACT_BYTES + 1);
-            if (bytes.length > MAX_CONTRACT_BYTES) {
-                throw new IllegalArgumentException(where() + " " + field + " is more than "
-                        + MAX_CONTRACT_BYTES + " bytes");
-            }
-            return bytes;
-        } catch (IOException e) {
-            throw new IllegalArgumentException(where() + " cannot read " + field + " '" + file
-                    + "': " + e.getMessage(), e);
-        }
+        return ContractFiles.read(contractPath(field, path), where() + " " + field);
     }
 
     /**

@@ -160,6 +160,9 @@ function buildModel(capability) {
   const mcpTools = new Map(); // "ns.tool" -> hints
   const httpOperations = new Map(); // "ns.op" -> method
   const importedNamespaces = new Set(); // effective namespace of each consumes import
+  // Consumed OpenAPI adapters (#1417): their methods are in the contract file, out of reach of
+  // a rule, so the engine checks their calls once it has expanded them
+  const contractNamespaces = new Set();
   for (const c of entries(capability.consumes)) {
     const consumed = c.value;
     if (consumed && typeof consumed.import === "string") {
@@ -169,7 +172,9 @@ function buildModel(capability) {
     if (!consumed || typeof consumed.namespace !== "string") {
       continue;
     }
-    if (consumed.type === "mcp") {
+    if (consumed.type === "oas") {
+      contractNamespaces.add(consumed.namespace);
+    } else if (consumed.type === "mcp") {
       for (const t of entries(consumed.tools)) {
         mcpTools.set(consumed.namespace + "." + t.key,
           t.value && typeof t.value.hints === "object" ? t.value.hints : null);
@@ -186,7 +191,8 @@ function buildModel(capability) {
     }
   }
 
-  return { flows, aggregateNamespaces, mcpTools, httpOperations, importedNamespaces };
+  return { flows, aggregateNamespaces, mcpTools, httpOperations, importedNamespaces,
+    contractNamespaces };
 }
 
 function checkTargets(model) {
@@ -333,6 +339,9 @@ function checkSemantics(model, capability) {
     const target = split(ref);
     if (target && model.importedNamespaces.has(target.namespace)) {
       return true; // defined in an imported document: cannot be checked here
+    }
+    if (target && model.contractNamespaces.has(target.namespace)) {
+      return true; // method given by an OpenAPI contract file: checked when the engine loads
     }
     if (model.mcpTools.has(ref)) {
       const hints = model.mcpTools.get(ref) || {};
