@@ -1,7 +1,7 @@
 # Polychro fixture — MCP files rules MUST NOT FIRE (#1047): the shapes of
 # polychro-mcp-files-violations.yaml, with every file input bounded (maxSize) and typed
-# (accept), transfer targets fetched over https (or http on loopback, or a baseUri taken whole
-# from a binding, which lint cannot check), files.allowedOrigins declared, the flow with an
+# (accept), transfer targets fetched over https (or http on loopback, or a baseUri whose scheme
+# comes from a binding, {{URL}}/path, which lint cannot check), files.allowedOrigins declared, the flow with an
 # upload declared idempotent, and no hosted uploads.
 ikanos: "1.0.0-beta12"
 info:
@@ -42,7 +42,7 @@ capability:
     - type: "http"
       namespace: "exports"
       description: "Export API, at a bound address."
-      baseUri: "{{EXPORTS_URL}}"
+      baseUri: "{{EXPORTS_URL}}/v1"
       resources:
         exports:
           path: "/exports"

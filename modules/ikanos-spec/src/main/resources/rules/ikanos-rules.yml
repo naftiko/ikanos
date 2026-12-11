@@ -1327,9 +1327,10 @@ rules:
     description: >
       A consumed HTTP adapter with `mtls` authentication presents its client
       certificate during the TLS handshake, so its `baseUri` must be `https://`:
-      a plain HTTP upstream never asks for the certificate. A `baseUri` taken
-      whole from a binding (`{{API_URL}}`) is checked by the engine when the
-      capability loads, since its value is not known at lint time.
+      a plain HTTP upstream never asks for the certificate. A `baseUri` that
+      starts with a binding, whole (`{{API_URL}}`) or followed by a path
+      (`{{API_URL}}/v2`), is checked by the engine when the capability loads,
+      since its value is not known at lint time.
     severity: error
     recommended: true
     given: "$"
@@ -2739,9 +2740,9 @@ rules:
       client sends a file to, or downloads it from, with no credential
       (`credentials: omit`, or the redirect of a REST operation), or confirm what was
       stored there. Their consumed adapter must use an `https` `baseUri`, or
-      `http` on a loopback host for local development. A `baseUri` taken whole from a
-      binding, and a namespace imported from another document, are not known at lint
-      time and are skipped. At runtime, the engine refuses a presigned upload URL that
+      `http` on a loopback host for local development. A `baseUri` whose scheme comes
+      from a binding (`{{URL}}` or `{{URL}}/v1`), and a namespace imported from another
+      document, are not known at lint time and are skipped. At runtime, the engine refuses a presigned upload URL that
       is not `https` (or `http` on a loopback host) with an error result; a `download`
       URL that is not `https` is not turned into a target, and the tool returns its
       mapped output instead, which still carries the URL, unless `files.allowedOrigins`

@@ -51,6 +51,8 @@ import java.util.IdentityHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
 import io.ikanos.spec.util.IkanosMappers;
 import tools.jackson.core.JacksonException;
 import tools.jackson.core.StreamReadFeature;
@@ -61,6 +63,14 @@ import tools.jackson.core.StreamReadFeature;
 public class HttpClientAdapter extends ClientAdapter {
 
     private static final ObjectMapper JSON = IkanosMappers.json();
+
+    /**
+     * A {@code baseUri} made of one binding placeholder and a literal path, such as
+     * {@code {{GITLAB_URL}}/api/v4} (#1422). The placeholder is the server root, scheme included,
+     * as self-hosted APIs usually expose it.
+     */
+    private static final Pattern ROOT_VARIABLE_AND_PATH =
+            Pattern.compile("(\\{\\{[A-Za-z0-9_.-]+\\}\\})(/[^{]*)");
 
     /**
      * Fully-qualified class name of the {@link IkanosHttpClientHelper} that Restlet instantiates
@@ -200,19 +210,48 @@ public class HttpClientAdapter extends ClientAdapter {
     /**
      * Resolve {@code baseUri} against the capability bindings, once, when the adapter is built
      * (see {@link #resolveUriFromBindings}). A trailing {@code /} is removed from a resolved value,
-     * since a resource path is appended to it; the {@code ikanos-consumes-baseuri-no-trailing-slash}
+     * and from a placeholder followed by a literal path, before that path, since a resource path
+     * is appended to it; the {@code ikanos-consumes-baseuri-no-trailing-slash}
      * lint rule only sees the placeholder, so it cannot catch a bound value ending in {@code /}.
      */
     static String resolveBaseUri(String namespace, String baseUri, Map<String, Object> bindings) {
+        Matcher rootAndPath = baseUri == null ? null : ROOT_VARIABLE_AND_PATH.matcher(baseUri);
+        if (rootAndPath != null && rootAndPath.matches()) {
+            return resolveRootAndPath(namespace, rootAndPath.group(1), rootAndPath.group(2),
+                    bindings);
+        }
         String resolved = resolveUriFromBindings(namespace, "baseUri", baseUri, bindings);
         if (resolved == null || resolved.equals(baseUri)) {
             return resolved;
         }
-        int end = resolved.length();
-        while (end > 0 && resolved.charAt(end - 1) == '/') {
+        return withoutTrailingSlashes(resolved);
+    }
+
+    /**
+     * Resolve the root placeholder alone, check it as a whole {@code baseUri}, drop its trailing
+     * {@code /} so that {@code http://host/} and {@code /api} give {@code http://host/api}, then
+     * append the literal path. A root with a query or a fragment is refused, since the path would
+     * land inside it.
+     */
+    private static String resolveRootAndPath(String namespace, String root, String path,
+            Map<String, Object> bindings) {
+        String resolvedRoot = withoutTrailingSlashes(
+                resolveUriFromBindings(namespace, "baseUri", root, bindings));
+        URI parsed = URI.create(resolvedRoot);
+        if (parsed.getRawQuery() != null || parsed.getRawFragment() != null) {
+            throw new IllegalArgumentException("consumes '" + namespace + "' baseUri placeholder "
+                    + root + " must resolve to a URI without a query or a fragment, since a path"
+                    + " follows it");
+        }
+        return withoutTrailingSlashes(resolvedRoot + path);
+    }
+
+    private static String withoutTrailingSlashes(String value) {
+        int end = value.length();
+        while (end > 0 && value.charAt(end - 1) == '/') {
             end--;
         }
-        return resolved.substring(0, end);
+        return value.substring(0, end);
     }
 
     /**
