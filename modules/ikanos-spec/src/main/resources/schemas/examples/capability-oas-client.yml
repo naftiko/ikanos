@@ -4,7 +4,8 @@
 # (`consumes: type: oas`). When the capability loads, the entry is expanded into the
 # `type: http` adapter the document describes: paths, methods, parameters and the
 # JSON request body come from ./openapi/petstore.yaml. Every contract parameter and
-# top-level body property is an input already; `inputParameters` only adjusts them.
+# top-level body property is an input already; `inputParameters` adjusts them, or adds
+# one the document lacks when it gives `in`.
 ikanos: "1.0.0-beta11"
 
 info:
@@ -43,6 +44,10 @@ capability:
             api-version:
               wireName: "X-Api-Version"
               value: "2026-01"
+            # Not in the document: `in` says where to send it (#1427)
+            page:
+              in: "query"
+              type: "integer"
         createPet:
           description: "Add a pet."
           inputParameters:
