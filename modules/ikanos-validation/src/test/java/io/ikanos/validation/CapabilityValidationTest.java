@@ -216,4 +216,170 @@ class CapabilityValidationTest {
         assertEquals(java.util.List.of("$.capability.exposes[0]"),
                 CapabilityValidation.removedSkillAdapters(data));
     }
+
+    // ------------------------------------------------------------------ the API, without the engine
+
+    @org.junit.jupiter.api.io.TempDir
+    java.nio.file.Path folder;
+
+    /** A document with one consumed operation and the REST route that calls it. */
+    private static String capability(String inputParameters) {
+        return """
+                ikanos: "%s"
+                info:
+                  title: "Items"
+                  description: "Items, for agents"
+                capability:
+                  consumes:
+                    - namespace: "up"
+                      type: "http"
+                      baseUri: "https://api.example.com"
+                      resources:
+                        items:
+                          path: "/items"
+                          operations:
+                            update:
+                              method: "PUT"
+                %s
+                  exposes:
+                    - type: "rest"
+                      port: 3000
+                      namespace: "demo"
+                      resources:
+                        items:
+                          path: "/items"
+                          operations:
+                            put:
+                              method: "PUT"
+                              call: "up.update"
+                """.formatted(IKANOS, inputParameters);
+    }
+
+    /** The file a tool reads, then validates, through the API alone. */
+    private CapabilityValidation.Report validateFile(String yaml) throws java.io.IOException {
+        java.nio.file.Path file = java.nio.file.Files.writeString(folder.resolve("items.ikanos.yaml"), yaml);
+        return CapabilityValidation.validate(CapabilityValidation.read(file),
+                file.toAbsolutePath().getParent());
+    }
+
+    /**
+     * These tests are the API without the engine: no engine class is on this module's class path, so the
+     * header checks run the module's own strict grammar, not the engine's HeaderValues.
+     */
+    @Test
+    public void theEngineIsNotOnTheClassPath() {
+        org.junit.jupiter.api.Assertions.assertThrows(ClassNotFoundException.class,
+                () -> Class.forName("io.ikanos.engine.Capability"));
+    }
+
+    @Test
+    public void aValidDocumentGivesAnEmptyReport() throws Exception {
+        CapabilityValidation.Report report = validateFile(capability(""));
+
+        assertEquals(java.util.List.of(), report.errors());
+        org.junit.jupiter.api.Assertions.assertTrue(report.isValid());
+    }
+
+    /** naftiko/platform-cli#44: a consumed Content-Length header input can never be sent. */
+    @Test
+    public void aConsumedContentLengthHeaderInputIsRefused() throws Exception {
+        CapabilityValidation.Report report = validateFile(capability(
+                "              inputParameters:\n                Content-Length:\n                  in: \"header\""));
+
+        org.junit.jupiter.api.Assertions.assertFalse(report.isValid());
+        org.junit.jupiter.api.Assertions.assertTrue(report.errors().stream()
+                .anyMatch(error -> error.message().contains("Content-Length is set by the HTTP connector")),
+                report.errors().toString());
+    }
+
+    /** A fixed If-Match that isn't an entity tag: the strict grammar refuses it, as the engine would. */
+    @Test
+    public void aStaticIfMatchThatIsNotAnEntityTagIsRefused() throws Exception {
+        CapabilityValidation.Report report = validateFile(capability("              inputParameters:\n"
+                + "                If-Match:\n                  in: \"header\"\n                  value: \"v1\""));
+
+        org.junit.jupiter.api.Assertions.assertFalse(report.isValid());
+        org.junit.jupiter.api.Assertions.assertTrue(report.errors().stream()
+                .anyMatch(error -> error.message().contains("Invalid value for the If-Match header")),
+                report.errors().toString());
+    }
+
+    @Test
+    public void aSchemaErrorComesWithItsPath() throws Exception {
+        CapabilityValidation.Report report = validateFile(capability("").replace("method: \"PUT\"\n\n",
+                "method: \"FETCH\"\n\n"));
+
+        org.junit.jupiter.api.Assertions.assertFalse(report.isValid());
+        org.junit.jupiter.api.Assertions.assertTrue(report.errors().stream().anyMatch(error -> error.path() != null
+                && error.path().equals("$.capability.consumes[0].resources.items.operations.update.method")),
+                report.errors().toString());
+    }
+
+    /** A consumed OpenAPI adapter (#1417), its contract next to the capability. */
+    private static String oasCapability(String spec) {
+        return """
+                ikanos: "%s"
+                info:
+                  title: "Pets"
+                  description: "Pets, for agents"
+                capability:
+                  consumes:
+                    - type: "oas"
+                      namespace: "petstore"
+                      spec: "%s"
+                      operations:
+                        list-pets:
+                          operationId: "listPets"
+                  exposes:
+                    - type: "rest"
+                      port: 3000
+                      namespace: "demo"
+                      resources:
+                        pets:
+                          path: "/pets"
+                          operations:
+                            list:
+                              method: "GET"
+                              call: "petstore.list-pets"
+                """.formatted(IKANOS, spec);
+    }
+
+    private void writeContract(java.nio.file.Path dir) throws java.io.IOException {
+        java.nio.file.Files.writeString(dir.resolve("api.yaml"), """
+                openapi: 3.0.3
+                info: { title: t, version: '1' }
+                servers: [ { url: 'https://api.example.com' } ]
+                paths:
+                  /pets:
+                    get:
+                      operationId: listPets
+                      responses: { '200': { description: ok } }
+                """);
+    }
+
+    /**
+     * The consumed OpenAPI adapter is expanded from the document in the capability's folder, as
+     * the engine does at load, through the API alone.
+     */
+    @Test
+    public void aConsumedOpenApiAdapterIsExpandedFromTheCapabilitysFolder() throws Exception {
+        writeContract(folder);
+
+        CapabilityValidation.Report report = validateFile(oasCapability("./api.yaml"));
+
+        assertEquals(java.util.List.of(), report.errors());
+    }
+
+    /** The folder is where the contract is read: without it there, the adapter is refused. */
+    @Test
+    public void aConsumedOpenApiAdapterWhoseContractIsMissingIsRefused() throws Exception {
+        org.junit.jupiter.api.Assertions.assertFalse(validateFile(oasCapability("./missing.yaml")).isValid());
+
+        writeContract(folder);
+        JsonNode document = CapabilityValidation.read(java.nio.file.Files.writeString(
+                folder.resolve("pets.ikanos.yaml"), oasCapability("./api.yaml")));
+        java.nio.file.Path elsewhere = java.nio.file.Files.createDirectory(folder.resolve("elsewhere"));
+        org.junit.jupiter.api.Assertions.assertTrue(CapabilityValidation.validate(document, folder).isValid());
+        org.junit.jupiter.api.Assertions.assertFalse(CapabilityValidation.validate(document, elsewhere).isValid());
+    }
 }
