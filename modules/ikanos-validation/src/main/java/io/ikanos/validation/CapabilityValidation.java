@@ -40,8 +40,12 @@ import tools.jackson.databind.node.ObjectNode;
 /**
  * Validates a capability document as the engine loads it, without the engine (#1280): the JSON
  * Schema of {@code ikanos-spec}, then every load-time check the engine applies, with the same
- * reasons. {@code ikanos validate} prints this report, and other tools (the Naftiko CLI, a CI
- * job) can run it with this module alone.
+ * reasons. {@code ikanos validate} prints this report.
+ *
+ * <p>Tools are meant to reach these checks through the Ikanos ruleset, whose Java functions call
+ * this module (naftiko/polychro#247), so {@code polychro lint}, an editor and the Naftiko CLI get
+ * them as they get the other rules. Until those functions exist, the Naftiko CLI calls this API
+ * directly: an interim path, removed once they do. Don't build a new tool on it.
  *
  * <pre>{@code
  * Path file = Path.of("capability.yml").toAbsolutePath();

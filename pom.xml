@@ -78,8 +78,10 @@
         <module>modules/ikanos-rules-tests</module>
         <!--
           Every check the engine applies when it loads a capability, without the engine's
-          runtime (#1280): the engine runs it at load, and ikanos validate and other tools call
-          it. Its enforcer rule keeps Restlet, Netty, the MCP SDK, OpenTelemetry and GraalVM out.
+          runtime (#1280): the engine runs it at load, and ikanos validate calls it. Tools reach
+          it through the Ikanos ruleset's Java functions (naftiko/polychro#247); the Naftiko CLI's
+          direct call is an interim path until those exist. Its enforcer rule keeps Restlet,
+          Netty, the MCP SDK, OpenTelemetry and GraalVM out.
         -->
         <module>modules/ikanos-validation</module>
         <module>modules/ikanos-engine</module>
