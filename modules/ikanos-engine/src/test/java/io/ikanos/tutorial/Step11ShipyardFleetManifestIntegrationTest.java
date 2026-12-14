@@ -56,7 +56,7 @@ public class Step11ShipyardFleetManifestIntegrationTest
     private List<ServerAdapter> allAdapters = new ArrayList<>();
 
     @AfterEach
-    public void stopAllServers() throws Exception {
+    public void stopAllServers() {
         for (ServerAdapter a : allAdapters) {
             try {
                 a.stop();
@@ -64,15 +64,20 @@ public class Step11ShipyardFleetManifestIntegrationTest
                 // ignore
             }
         }
+        allAdapters.clear();
     }
 
     @BeforeEach
     public void startServer() throws Exception {
-        IkanosSpec spec = loadSpec(CAPABILITY_FILE);
         useMcpServerToken(SECRETS_FILE);
+        // Another process can take a picked port before the adapters bind it (#832)
+        TestUtils.startOnFreePorts(2, this::startOnPorts, this::stopAllServers);
+    }
+
+    private void startOnPorts(int[] ports) throws Exception {
+        IkanosSpec spec = loadSpec(CAPABILITY_FILE);
         disableMcpAuthentication(spec);
 
-        int[] ports = TestUtils.freePorts(2);
         restPort = ports[0];
         int mcpPort = ports[1];
 
