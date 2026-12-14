@@ -13,7 +13,7 @@
 
     <artifactId>ikanos-validation</artifactId>
     <name>Ikanos Validation</name>
-    <description>Every check the engine applies when it loads a capability, without the engine's runtime: the engine, ikanos validate and other tools (the Naftiko CLI, a CI job) run the same checks and report the same reasons (#1280).</description>
+    <description>Every check the engine applies when it loads a capability, without the engine's runtime: the engine and ikanos validate run the same checks and report the same reasons (#1280). Tools reach them through the Ikanos ruleset, whose Java functions call this module (naftiko/polychro#247); the Naftiko CLI's direct call is an interim path, removed once those functions exist.</description>
 
     <dependencies>
         <dependency>
