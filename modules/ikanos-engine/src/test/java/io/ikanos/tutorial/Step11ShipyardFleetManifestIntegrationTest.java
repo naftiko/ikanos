@@ -71,10 +71,10 @@ public class Step11ShipyardFleetManifestIntegrationTest
     public void startServer() throws Exception {
         useMcpServerToken(SECRETS_FILE);
         // Another process can take a picked port before the adapters bind it (#832)
-        TestUtils.startOnFreePorts(2, this::startOnPorts, this::stopAllServers);
+        TestUtils.startOnFreePorts(2, this::startAdaptersOn, this::stopAllServers);
     }
 
-    private void startOnPorts(int[] ports) throws Exception {
+    private void startAdaptersOn(int[] ports) throws Exception {
         IkanosSpec spec = loadSpec(CAPABILITY_FILE);
         disableMcpAuthentication(spec);
 
