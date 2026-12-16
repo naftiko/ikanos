@@ -17,7 +17,8 @@
 #
 # The workflow runs prepare.sh, starts ikanos, calls this script and stops ikanos after.
 # Each tool calls an operation that ikanos expanded from the Maritime Registry OpenAPI
-# document: a path parameter, a query parameter with a default, and a JSON request body.
+# document: a path parameter, a query parameter with a default, a JSON request body, and a
+# body the capability shapes itself.
 # Exit code: 0 = all passed, 1 = at least one failure
 
 set -e
@@ -58,6 +59,17 @@ run_mcp_test "oas-json-body" "plan-voyage" "$MCP_PORT" \
   ".shipImo == \"$IMO\"" \
   '.departurePort == "Bergen"' \
   '.arrivalPort == "Rotterdam"' \
+  '.status == "planned"'
+
+# A shaped body (#1427): the capability writes the body, with the arrival port fixed, and adds a
+# header the contract does not declare; Microcks echoes the body it receives
+run_mcp_test "oas-shaped-body" "plan-voyage-to-rotterdam" "$MCP_PORT" \
+  "{\"ship\":\"$IMO\",\"from\":\"Hamburg\",\"departs\":\"2026-05-02T08:00:00Z\",\"arrives\":\"2026-05-03T18:00:00Z\"}" \
+  "$TOKEN" \
+  ".shipImo == \"$IMO\"" \
+  '.departurePort == "Hamburg"' \
+  '.arrivalPort == "Rotterdam"' \
+  '.departureDate == "2026-05-02T08:00:00Z"' \
   '.status == "planned"'
 
 print_summary

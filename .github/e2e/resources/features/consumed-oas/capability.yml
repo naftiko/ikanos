@@ -41,6 +41,25 @@ capability:
       # A JSON body built from the properties of CreateVoyageRequest, a $ref the 3.1 resolver
       # follows; Microcks echoes shipImo, departurePort and arrivalPort from the body it receives
       create-voyage: {}
+      # A body the capability shapes itself (#1427), in place of the contract's: the arrival
+      # port is fixed here, the other fields come from the tool's inputs, which Microcks echoes.
+      # X-Request-Source is a header the contract does not declare, sent because it gives `in`
+      plan-voyage-to-rotterdam:
+        operationId: create-voyage
+        inputParameters:
+          request-source:
+            wireName: X-Request-Source
+            in: header
+            value: ikanos-e2e
+        body:
+          type: json
+          data:
+            shipImo: "{{ship}}"
+            departurePort: "{{from}}"
+            arrivalPort: "Rotterdam"
+            departureDate: "{{departs}}"
+            arrivalDate: "{{arrives}}"
+            crewIds: ["CREW-001"]
   exposes:
   - type: mcp
     address: "0.0.0.0"
@@ -92,3 +111,23 @@ capability:
             required: true
             description: "Crew member IDs"
         call: registry.create-voyage
+      plan-voyage-to-rotterdam:
+        description: "Plan a voyage to Rotterdam"
+        inputParameters:
+          ship:
+            type: string
+            required: true
+            description: "IMO number of the ship"
+          from:
+            type: string
+            required: true
+            description: "Port of departure"
+          departs:
+            type: string
+            required: true
+            description: "Departure date (ISO-8601)"
+          arrives:
+            type: string
+            required: true
+            description: "Arrival date (ISO-8601)"
+        call: registry.plan-voyage-to-rotterdam
