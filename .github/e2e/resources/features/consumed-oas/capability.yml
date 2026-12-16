@@ -1,4 +1,4 @@
-ikanos: "1.0.0-beta11"
+ikanos: "1.0.0-beta12"
 
 # A consumed adapter of type oas (#1417): its operations come from the Maritime Registry
 # OpenAPI 3.1 document that Microcks mocks, which prepare.sh copies to /app/shared. The
@@ -11,6 +11,7 @@ capability:
     location: "file:///app/shared/secrets.yaml"
     keys:
       REGISTRY_TOKEN: "registry-bearer-token"
+      REGISTRY_ROOT: "registry-root"
   - namespace: "bearer-env"
     description: "Static bearer token for the MCP surface."
     location: "file:///app/shared/secrets.yaml"
@@ -20,7 +21,9 @@ capability:
   - namespace: registry
     type: oas
     description: "Maritime Registry API (Microcks mock), from its OpenAPI contract."
-    baseUri: "http://localhost:8080/rest/naftiko-shipyard-maritime-registry-api/1.0.0-alpha2"
+    # A bound root followed by a path (#1422): the binding gives the scheme and host, the
+    # path stays written here
+    baseUri: "{{REGISTRY_ROOT}}/rest/naftiko-shipyard-maritime-registry-api/1.0.0-alpha2"
     spec: ./shared/maritime-registry-api.yaml
     authentication:
       type: bearer
