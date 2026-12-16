@@ -1994,6 +1994,31 @@ public class IkanosPolychroRulesetTest {
     }
 
     @Test
+    public void bodyMarkerRulesShouldFireForTheShapedBodyOfAnOasOperation() {
+        // #1427: a type oas operation that shapes its body gets the body checks of an http one
+        LintResult result = lintFixtureAtSeverity(
+            "rules/polychro-body-markers-oas-violations.yaml", "warn");
+        assertEquals(2, findings(result, "ikanos-body-markers"),
+            "Expected ikanos-body-markers on the root $onlyIf and the placeholder.\n"
+                + result.output());
+        assertEquals(1, findings(result, "ikanos-body-onlyif-ambiguous"),
+            "Expected is_lead, for promote, a tool with no call.\n" + result.output());
+        assertEquals(1, findings(result, "ikanos-body-onlyif-claims-cache-public"),
+            "Expected the public resource roster.\n" + result.output());
+        assertEquals(0, findings(result, "ikanos-body-onlyif-unknown-input"),
+            "Expected no unknown input: the contract file may give silent.\n"
+                + result.output());
+    }
+
+    @Test
+    public void bodyMarkerRulesShouldNotFireForAWellShapedOasBody() {
+        LintResult result = lintFixtureAtSeverity(
+            "rules/polychro-body-markers-oas-compliant.yaml", "info");
+        assertTrue(!result.output().contains("ikanos-body-"),
+            "Expected no body marker findings.\n" + result.output());
+    }
+
+    @Test
     public void sqlNoUrlCredentialsRuleShouldFireForAPasswordInTheUrl() {
         LintResult result = lintFixture("rules/polychro-sql-credentials-violations.yaml");
         assertEquals(2, findings(result, "ikanos-sql-no-url-credentials"),

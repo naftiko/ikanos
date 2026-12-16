@@ -1,0 +1,70 @@
+# Spectral fixture — structured JSON body marker rules on a type oas adapter (#1427) MUST FIRE:
+#   ikanos-body-markers (2): an $onlyIf on the root and an $onlyIf written as a
+#   placeholder, in the shaped body of create-voyage;
+#   ikanos-body-onlyif-ambiguous (1): is_lead, for the inputs of promote, a tool with
+#   no call that calls the oas operation of its name;
+#   ikanos-body-onlyif-claims-cache-public (1): the public resource roster, which
+#   calls the roster body's $onlyIf on a caller claim.
+# MUST NOT FIRE: ikanos-body-onlyif-unknown-input on silent, which assign-crew does
+# not declare: the contract file, out of reach of a rule, may give it.
+ikanos: "1.0.0-beta12"
+info:
+  title: "Body marker rules on an oas adapter — violations"
+  description: "Fixture that breaks the structured JSON body marker rules on a type oas adapter."
+capability:
+  consumes:
+    - type: oas
+      namespace: registry
+      description: "Ship registry API."
+      spec: "./openapi/registry.yaml"
+      operations:
+        create-voyage:
+          description: "Plans a voyage."
+          body:
+            type: json
+            data:
+              $onlyIf: urgent
+              priority: { $onlyIf: "{{urgent}}", level: high }
+        promote:
+          description: "Promotes a crew member."
+          body:
+            type: json
+            data:
+              lead: { $onlyIf: is_lead, rank: lead }
+        assign-crew:
+          description: "Assigns a crew."
+          body:
+            type: json
+            data:
+              notify: { $onlyIf: silent, quiet: true }
+        roster:
+          description: "The crew roster."
+          body:
+            type: json
+            data:
+              all: { $onlyIf: auth.claims.admin, scope: all }
+  exposes:
+    - type: mcp
+      namespace: tools
+      address: localhost
+      port: 3000
+      tools:
+        create-voyage:
+          description: "Plans a voyage."
+          call: registry.create-voyage
+          inputParameters:
+            urgent: { type: boolean, description: "Urgent." }
+        promote:
+          description: "Promotes a crew member."
+          inputParameters:
+            is_lead: { type: boolean, description: "Lead." }
+            is-lead: { type: boolean, description: "Lead, dashed." }
+        assign-crew:
+          description: "Assigns a crew."
+          call: registry.assign-crew
+      resources:
+        roster:
+          uri: "data://roster"
+          description: "The crew roster."
+          cacheScope: public
+          call: registry.roster
