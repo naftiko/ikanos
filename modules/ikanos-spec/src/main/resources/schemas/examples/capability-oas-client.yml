@@ -5,7 +5,7 @@
 # `type: http` adapter the document describes: paths, methods, parameters and the
 # JSON request body come from ./openapi/petstore.yaml. Every contract parameter and
 # top-level body property is an input already; `inputParameters` only adjusts them.
-ikanos: "1.0.0-beta11"
+ikanos: "1.0.0-beta12"
 
 info:
   title: "Pet store — OpenAPI client example"
