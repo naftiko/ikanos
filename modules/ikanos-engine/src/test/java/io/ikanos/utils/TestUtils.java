@@ -3,6 +3,8 @@ package io.ikanos.utils;
 import java.io.IOException;
 import java.net.BindException;
 import java.net.ServerSocket;
+import java.util.ArrayList;
+import java.util.List;
 import tools.jackson.databind.ObjectMapper;
 import io.ikanos.spec.IkanosSpec;
 import io.ikanos.spec.util.IkanosMappers;
@@ -64,7 +66,8 @@ public class TestUtils {
      * <p>A port from {@link #freePorts} is only free when it is read: another process can bind it
      * before the server starts, and Jetty then fails with "Failed to bind". On such a failure,
      * {@code cleanup} runs and {@code starter} gets new ports, up to {@value #BIND_ATTEMPTS}
-     * attempts. Any other failure is thrown at once.</p>
+     * attempts. Any other failure is thrown at once. The failure thrown carries the earlier
+     * attempts' failures, and any failure of {@code cleanup}, as suppressed exceptions.</p>
      */
     public static void startOnFreePorts(int count, PortsStarter starter, Cleanup cleanup)
             throws Exception {
@@ -73,20 +76,34 @@ public class TestUtils {
 
     static void startOnPorts(PortSource portSource, PortsStarter starter, Cleanup cleanup)
             throws Exception {
+        List<Exception> earlierFailures = new ArrayList<>();
         for (int attempt = 1; ; attempt++) {
             try {
                 starter.start(portSource.next());
                 return;
             } catch (Exception e) {
                 if (attempt >= BIND_ATTEMPTS || !isBindFailure(e)) {
+                    earlierFailures.forEach(e::addSuppressed);
                     throw e;
                 }
-                cleanup.run();
+                try {
+                    cleanup.run();
+                } catch (Exception cleanupFailure) {
+                    e.addSuppressed(cleanupFailure);
+                    earlierFailures.forEach(e::addSuppressed);
+                    throw e;
+                }
+                earlierFailures.add(e);
             }
         }
     }
 
-    /** Whether {@code failure} comes from a port another process already holds. */
+    /**
+     * Whether {@code failure} comes from a bind, most often on a port another process already holds.
+     * A {@link BindException} also covers an address the host cannot assign ("Cannot assign
+     * requested address"): fresh ports don't help there, so the attempts run out and the failure
+     * is thrown as before, only later.
+     */
     static boolean isBindFailure(Throwable failure) {
         for (Throwable t = failure; t != null; t = t.getCause()) {
             if (t instanceof BindException) {

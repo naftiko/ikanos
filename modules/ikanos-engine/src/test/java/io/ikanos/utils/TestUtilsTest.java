@@ -19,6 +19,9 @@ import org.junit.jupiter.api.Test;
 
 class TestUtilsTest {
 
+    /** An IPv4 literal on both sides, so a runner where localhost resolves to ::1 changes nothing. */
+    private static final String LOOPBACK = "127.0.0.1";
+
     private final List<Server> servers = new ArrayList<>();
 
     @AfterEach
@@ -76,7 +79,7 @@ class TestUtilsTest {
         try (ServerSocket taken = takeLoopbackPort()) {
             int[] attempts = {0};
 
-            IOException failure = assertThrows(IOException.class,
+            Exception failure = assertThrows(Exception.class,
                     () -> TestUtils.startOnPorts(() -> new int[] {taken.getLocalPort()}, ports -> {
                         attempts[0]++;
                         startServer(ports[0]);
@@ -84,6 +87,43 @@ class TestUtilsTest {
 
             assertEquals(3, attempts[0]);
             assertTrue(TestUtils.isBindFailure(failure), failure.toString());
+        }
+    }
+
+    @Test
+    void startOnPortsShouldKeepTheEarlierBindFailuresWhenItGivesUp() throws Exception {
+        try (ServerSocket taken = takeLoopbackPort()) {
+            List<Exception> thrown = new ArrayList<>();
+
+            Exception failure = assertThrows(Exception.class,
+                    () -> TestUtils.startOnPorts(() -> new int[] {taken.getLocalPort()}, ports -> {
+                        try {
+                            startServer(ports[0]);
+                        } catch (Exception e) {
+                            thrown.add(e);
+                            throw e;
+                        }
+                    }, () -> { }));
+
+            // Jetty adds suppressed exceptions of its own, so look for the earlier attempts' ones
+            assertEquals(List.of(true, true), thrown.subList(0, 2).stream()
+                    .map(earlier -> List.of(failure.getSuppressed()).contains(earlier)).toList());
+        }
+    }
+
+    @Test
+    void startOnPortsShouldThrowTheBindFailureWhenTheCleanupFails() throws Exception {
+        IllegalStateException cleanupFailure = new IllegalStateException("adapter failed to stop");
+        try (ServerSocket taken = takeLoopbackPort()) {
+            Exception failure = assertThrows(Exception.class,
+                    () -> TestUtils.startOnPorts(() -> new int[] {taken.getLocalPort()},
+                            ports -> startServer(ports[0]), () -> {
+                                throw cleanupFailure;
+                            }));
+
+            assertTrue(TestUtils.isBindFailure(failure), failure.toString());
+            assertTrue(List.of(failure.getSuppressed()).contains(cleanupFailure),
+                    Arrays.toString(failure.getSuppressed()));
         }
     }
 
@@ -104,11 +144,11 @@ class TestUtilsTest {
 
     /** Holds a port on the address the servers bind, as another process on the runner would. */
     private static ServerSocket takeLoopbackPort() throws IOException {
-        return new ServerSocket(0, 50, InetAddress.getByName("localhost"));
+        return new ServerSocket(0, 50, InetAddress.getByName(LOOPBACK));
     }
 
     private void startServer(int port) throws Exception {
-        Server server = new Server(Protocol.HTTP, "localhost", port, null);
+        Server server = new Server(Protocol.HTTP, LOOPBACK, port, null);
         servers.add(server);
         server.start();
     }
