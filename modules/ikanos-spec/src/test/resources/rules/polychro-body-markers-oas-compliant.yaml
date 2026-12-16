@@ -1,0 +1,50 @@
+# Spectral fixture — structured JSON body marker rules on a type oas adapter (#1427)
+# MUST NOT FIRE: well-formed markers in a shaped body, an $onlyIf on an input the
+# contract file gives, and a private resource that reaches a caller claim.
+ikanos: "1.0.0-beta12"
+info:
+  title: "Body marker rules on an oas adapter — compliant"
+  description: "Positive fixture for the structured JSON body marker rules on a type oas adapter."
+capability:
+  consumes:
+    - type: oas
+      namespace: registry
+      description: "Ship registry API."
+      spec: "./openapi/registry.yaml"
+      operations:
+        create-voyage:
+          description: "Plans a voyage."
+          body:
+            type: json
+            data:
+              ship: "{{ship}}"
+              priority: { $onlyIf: urgent, level: high }
+              escort:
+                $first:
+                  - { $onlyIf: is_escorted, kind: naval }
+                  - { kind: none }
+        roster:
+          description: "The crew roster."
+          body:
+            type: json
+            data:
+              all: { $onlyIf: auth.claims.admin, scope: all }
+  exposes:
+    - type: mcp
+      namespace: tools
+      address: localhost
+      port: 3000
+      tools:
+        create-voyage:
+          description: "Plans a voyage."
+          call: registry.create-voyage
+          inputParameters:
+            urgent: { type: boolean, description: "Urgent." }
+            is_escorted: { type: boolean, description: "Escorted." }
+            ship: { type: string, description: "Ship IMO." }
+      resources:
+        roster:
+          uri: "data://roster"
+          description: "The crew roster."
+          cacheScope: private
+          call: registry.roster

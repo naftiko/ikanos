@@ -2,8 +2,9 @@
  * Spectral custom function: body-markers
  *
  * Checks the `$onlyIf`, `$first` and `$keep` markers of the structured JSON body
- * data of consumed HTTP operations (#1132), as the engine does when the
- * capability loads and in `ikanos validate` (`JsonBodyMarkers.findErrors`,
+ * data of consumed HTTP operations (#1132), and of the operations of a `type: oas`
+ * adapter that shape their body (#1427), as the engine does when the capability
+ * loads and in `ikanos validate` (`JsonBodyMarkers.findErrors`,
  * `ConsumedTemplateValidator` and `BodyConditionValidator`).
  * `functionOptions.check` picks the rule:
  *
@@ -18,7 +19,8 @@
  *   that calls the operation, such as `is_admin` for `is_admin` and `is-admin`.
  * - `unknown` (`ikanos-body-onlyif-unknown-input`): an `$onlyIf` that is not a
  *   dotted path names an input of such a caller; otherwise its object is never
- *   sent from it.
+ *   sent from it. Not on a `type: oas` operation: its contract file, out of reach
+ *   of a rule, gives it inputs too.
  * - `cache` (`ikanos-body-onlyif-claims-cache-public`): an MCP resource whose
  *   results are `cacheScope: public` does not call, directly or through
  *   aggregate flows, a consumed adapter whose body has an `$onlyIf` on a caller
@@ -58,7 +60,10 @@ const KEEP = "$keep";
 const NAME = /^[A-Za-z0-9_-]+(\.[A-Za-z0-9_-]+)*$/;
 const CLAIM = /^auth\.claims\.[^ \t\n\x0B\f\r{}]+$/;
 
-/** The body of each consumed HTTP operation, with its location and its inputs. */
+/**
+ * The body of each consumed HTTP operation, and of each `type: oas` operation
+ * that shapes its body, with its location and its declared inputs.
+ */
 function consumedBodies(document) {
   const bodies = [];
   collectBodies(document.consumes, ["consumes"], bodies);
@@ -73,8 +78,25 @@ function collectBodies(consumes, basePath, bodies) {
     return;
   }
   consumes.forEach((adapter, index) => {
-    if (!isObject(adapter) || (adapter.type !== undefined && adapter.type !== "http")
-        || !isObject(adapter.resources)) {
+    if (!isObject(adapter)) {
+      return;
+    }
+    if (adapter.type === "oas") {
+      // Expanded into an HTTP adapter at load time, one operation per key (#1417)
+      for (const [name, operation] of entriesOf(adapter.operations)) {
+        if (isObject(operation) && isObject(operation.body)) {
+          bodies.push({
+            operation: adapter.namespace + "." + name,
+            body: operation.body,
+            path: [...basePath, index, "operations", name, "body"],
+            inputs: [...names(adapter.inputParameters), ...names(operation.inputParameters)],
+            contractInputs: true,
+          });
+        }
+      }
+      return;
+    }
+    if ((adapter.type !== undefined && adapter.type !== "http") || !isObject(adapter.resources)) {
       return;
     }
     for (const [resourceName, resource] of Object.entries(adapter.resources)) {
@@ -91,6 +113,7 @@ function collectBodies(consumes, basePath, bodies) {
           path: [...basePath, index, "resources", resourceName, "operations", name, "body"],
           inputs: [...names(adapter.inputParameters), ...names(resource.inputParameters),
             ...names(operation.inputParameters)],
+          contractInputs: false,
         });
       }
     }
@@ -228,7 +251,8 @@ function checkConditions(document, bodies, check, results) {
     const conditions = new Set();
     collectConditions(body.body.data, conditions);
     if (conditions.size > 0) {
-      byOperation.set(body.operation, { conditions, inputs: body.inputs });
+      byOperation.set(body.operation, { conditions, inputs: body.inputs,
+        contractInputs: body.contractInputs });
     }
   }
   if (byOperation.size === 0) {
@@ -253,7 +277,8 @@ function checkConditions(document, bodies, check, results) {
             + matches.join(", ") + "), since '-' is written '_': rename one of them",
           path: caller.at,
         });
-      } else if (check === "unknown" && !name.includes(".") && matches.length === 0) {
+      } else if (check === "unknown" && !name.includes(".") && matches.length === 0
+          && !body.contractInputs) {
         results.push({
           message: marker + ", but '" + name + "' is not one of its inputs: that object is never"
             + " sent from it",
@@ -428,6 +453,8 @@ function inferredCall(document, name) {
     let found = false;
     if (adapter.type === "mcp") {
       found = entriesOf(adapter.tools).some(([toolName]) => toolName === name);
+    } else if (adapter.type === "oas") {
+      found = entriesOf(adapter.operations).some(([operation]) => operation === name);
     } else {
       found = entriesOf(adapter.resources).some(([, resource]) => isObject(resource)
         && entriesOf(resource.operations).some(([operation]) => operation === name));
