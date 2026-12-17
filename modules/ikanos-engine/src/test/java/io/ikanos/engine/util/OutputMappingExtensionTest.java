@@ -142,4 +142,31 @@ public class OutputMappingExtensionTest {
         assertTrue(mapped.isString());
         assertEquals("abcde", mapped.asString());
     }
+
+    @Test
+    public void resolveOutputMappingsShouldCutAMappedValueOnACodePointBoundary() throws Exception {
+        JsonNode root = mapper.readTree("{\"long\":\"\\uD83D\\uDE00\\uD83D\\uDE01abc\"}");
+
+        OutputParameterSpec spec = new OutputParameterSpec();
+        spec.setType("string");
+        spec.setMapping("$.long");
+        spec.setMaxLength("1");
+
+        JsonNode mapped = invokeBuild(spec, root);
+        assertEquals("😀", mapped.asString());
+    }
+
+    @Test
+    public void resolveOutputMappingsShouldKeepAMappedValueWhenMaxLengthIsNegative()
+            throws Exception {
+        JsonNode root = mapper.readTree("{\"long\":\"abcdef\"}");
+
+        OutputParameterSpec spec = new OutputParameterSpec();
+        spec.setType("string");
+        spec.setMapping("$.long");
+        spec.setMaxLength("-1");
+
+        JsonNode mapped = invokeBuild(spec, root);
+        assertEquals("abcdef", mapped.asString());
+    }
 }
