@@ -30,6 +30,7 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 import tools.jackson.databind.JsonNode;
 import io.ikanos.spec.exposes.ServerSpecDeserializer;
+import io.ikanos.spec.exposes.mcp.McpMetaSpec;
 import io.ikanos.spec.util.IkanosMappers;
 import io.ikanos.spec.util.VersionHelper;
 import picocli.CommandLine;
@@ -982,6 +983,51 @@ public class ValidateCommandTest {
         assertTrue(err.contains("Path: $.capability.exposes[1]"), err);
         assertFalse(err.contains("[2]"),
                 "The removed adapter should not also be reported as a schema mismatch:\n" + err);
+    }
+
+    @Test
+    public void callShouldReportTheMigrationForUiOutsideMeta() {
+        Path yaml = tempDir.resolve("ui-outside-meta.yaml");
+        assertDoesNotThrow(() -> Files.writeString(yaml, """
+                ikanos: "%s"
+                info:
+                  title: "Legacy MCP Apps"
+                  description: "Still declares ui outside meta"
+                capability:
+                  exposes:
+                    - type: "mcp"
+                      port: 3000
+                      namespace: "weather"
+                      description: "Weather"
+                      resources:
+                        forecast-view:
+                          title: "Forecast view"
+                          description: "Forecast chart"
+                          uri: "ui://weather/forecast"
+                          location: "file:///opt/weather/ui"
+                          mimeType: "text/html;profile=mcp-app"
+                          ui:
+                            prefersBorder: true
+                      tools:
+                        get-forecast:
+                          description: "Forecast"
+                          ui:
+                            resourceUri: "ui://weather/forecast/index.html"
+                          outputParameters:
+                            summary:
+                              type: "string"
+                              value: "sunny"
+                """.formatted(IKANOS)));
+
+        int exitCode = new CommandLine(new ValidateCommand()).execute(yaml.toString());
+
+        String err = errCapture.toString();
+        assertEquals(1, exitCode);
+        assertTrue(err.contains(McpMetaSpec.UI_MOVED), err);
+        assertTrue(err.contains("Path: $.capability.exposes[0].tools.get-forecast.ui"), err);
+        assertTrue(err.contains("Path: $.capability.exposes[0].resources.forecast-view.ui"), err);
+        assertFalse(err.contains("[3]"),
+                "The moved ui blocks should not also be reported as schema errors:\n" + err);
     }
 
     /** #842: whatever the engine refuses to load, {@code validate} refuses first. */

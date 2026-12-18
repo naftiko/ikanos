@@ -711,6 +711,73 @@ class RestletMcpServerIntegrationTest {
     }
 
     /**
+     * A resource's {@code meta} reaches the wire one-to-one (#1290): Restlet registers the
+     * resources from the JSON Ikanos lists and converts each read to the SDK's types, and both
+     * keep {@code ui} and the free-form keys next to it.
+     */
+    @Test
+    void resourcesListAndReadShouldCarryTheFreeFormMetaKeysOfAView() throws Exception {
+        McpServerAdapter adapter = startText(views().replace(
+                "        mimeType: text/html;profile=mcp-app\n", """
+                        mimeType: text/html;profile=mcp-app
+                        meta:
+                          ui:
+                            prefersBorder: true
+                          openai/widgetDescription: Ship card
+                          vendor/hints:
+                            layout: card
+                """));
+        try {
+            JsonNode listed = result(adapter, "resources/list", JSON.createObjectNode(), null);
+            JsonNode read = result(adapter, "resources/read",
+                    JSON.createObjectNode().put("uri", VIEW), VIEW);
+
+            JsonNode entry = null;
+            for (JsonNode resource : listed.path("resources")) {
+                if (VIEW.equals(resource.path("uri").asString())) {
+                    entry = resource;
+                }
+            }
+            assertTrue(entry != null, "resources/list: " + listed);
+            for (JsonNode meta : new JsonNode[] {entry.path("_meta"),
+                    read.path("contents").path(0).path("_meta")}) {
+                assertTrue(meta.path("ui").path("prefersBorder").asBoolean(), "_meta: " + meta);
+                assertEquals("Ship card", meta.path("openai/widgetDescription").asString(),
+                        "_meta: " + meta);
+                assertEquals("card", meta.path("vendor/hints").path("layout").asString(),
+                        "_meta: " + meta);
+            }
+        } finally {
+            adapter.stop();
+        }
+    }
+
+    /** A templated resource lists its {@code meta} on its template, as a static one does. */
+    @Test
+    void resourcesTemplatesListShouldCarryTheMetaOfATemplatedResource() throws Exception {
+        McpServerAdapter adapter = startText(Files.readString(Path.of(RESOURCES)).replace(
+                "        uri: data://users/{userId}/profile\n", """
+                        uri: data://users/{userId}/profile
+                        meta:
+                          vendor/hints:
+                            layout: card
+                """));
+        try {
+            JsonNode templates = result(adapter, "resources/templates/list",
+                    JSON.createObjectNode(), null).path("resourceTemplates");
+
+            JsonNode template = templates.valueStream()
+                    .filter(t -> "data://users/{userId}/profile".equals(
+                            t.path("uriTemplate").asString()))
+                    .findFirst().orElseThrow();
+            assertEquals("card", template.path("_meta").path("vendor/hints").path("layout")
+                    .asString(), "template: " + template);
+        } finally {
+            adapter.stop();
+        }
+    }
+
+    /**
      * Restlet resolves a URI against the templates registered at startup, then the handler
      * re-matches it: the two matchers must agree, or the read is Restlet's not-found where the
      * handler serves it. The upstream of the fixture is not running, so the answer is the

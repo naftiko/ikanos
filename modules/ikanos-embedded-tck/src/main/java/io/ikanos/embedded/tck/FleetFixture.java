@@ -192,10 +192,11 @@ public final class FleetFixture implements AutoCloseable {
                         call: registry.rename
                       refresh-view:
                         description: Refresh the ship view
-                        ui:
-                          resourceUri: ui://fleet/view/index.html
-                          visibility:
-                          - app
+                        meta:
+                          ui:
+                            resourceUri: ui://fleet/view/index.html
+                            visibility:
+                            - app
                         call: registry.list-ships
                         with:
                           status: active

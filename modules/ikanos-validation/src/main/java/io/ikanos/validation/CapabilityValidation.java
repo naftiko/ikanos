@@ -27,6 +27,7 @@ import com.networknt.schema.SchemaRegistry;
 import com.networknt.schema.SpecificationVersion;
 import io.ikanos.spec.IkanosSpec;
 import io.ikanos.spec.exposes.ServerSpecDeserializer;
+import io.ikanos.spec.exposes.mcp.McpMetaSpec;
 import io.ikanos.spec.openapi.OasClientExpander;
 import io.ikanos.spec.util.IkanosMappers;
 import io.ikanos.spec.util.IkanosMetaSchemaFactory;
@@ -161,7 +162,12 @@ public final class CapabilityValidation {
         List<String> rootSections = misplacedRootSections(dataNode);
         List<String> removedAdapters = removedSkillAdapters(dataNode);
         List<String> earlierSteps = StepsMigrator.findEarlierForms(dataNode);
+        // A ui block left outside meta (#1290) is reported with its migration message too
+        List<String> movedUi = movedUiBlocks(dataNode);
         JsonNode toValidate = withoutSections(dataNode, rootSections);
+        if (!movedUi.isEmpty()) {
+            toValidate = withoutMovedUi(toValidate);
+        }
         if (!earlierSteps.isEmpty()) {
             toValidate = toValidate.deepCopy();
             StepsMigrator.migrateNode(toValidate);
@@ -183,7 +189,8 @@ public final class CapabilityValidation {
         // document matches the schema, so the spec can be read.
         boolean schemaValid =
                 errors.isEmpty() && removedAdapters.isEmpty() && rootSections.isEmpty()
-                        && removedDisplayKeys.isEmpty() && earlierSteps.isEmpty();
+                        && removedDisplayKeys.isEmpty() && earlierSteps.isEmpty()
+                        && movedUi.isEmpty();
         // Elicit steps the engine refuses at load (#1151), which reading the document into
         // the spec would report as a read error: a mode without its shape, a URL whose
         // scheme or host is a value.
@@ -285,6 +292,9 @@ public final class CapabilityValidation {
         }
         for (String path : removedDisplayKeys) {
             problems.add(new Problem(RemovedDisplayKeyHandler.MESSAGE, path));
+        }
+        for (String path : movedUi) {
+            problems.add(new Problem(McpMetaSpec.UI_MOVED, path));
         }
         for (com.networknt.schema.Error error : errors) {
             problems.add(new Problem(error.getMessage(), error.getInstanceLocation().toString()));
@@ -539,6 +549,89 @@ public final class CapabilityValidation {
         } else if (node.isArray()) {
             for (int i = 0; i < node.size(); i++) {
                 removeDisplayKeys(node.get(i), path + "[" + i + "]", paths);
+            }
+        }
+    }
+
+    /**
+     * Paths of the {@code ui} blocks still declared on an MCP tool or resource outside
+     * {@code meta}, which moved to {@code meta.ui} (#1290), in a capability and at the root of a
+     * standalone exposes file.
+     */
+    public static List<String> movedUiBlocks(JsonNode dataNode) {
+        List<String> paths = new ArrayList<>();
+        collectMovedUiBlocks(dataNode.path("capability").path("exposes"),
+                "$.capability.exposes", paths);
+        if (!dataNode.has("capability")) {
+            collectMovedUiBlocks(dataNode.path("exposes"), "$.exposes", paths);
+        }
+        return paths;
+    }
+
+    private static void collectMovedUiBlocks(JsonNode exposes, String basePath,
+            List<String> paths) {
+        if (!exposes.isArray()) {
+            return;
+        }
+        for (int i = 0; i < exposes.size(); i++) {
+            JsonNode entry = exposes.get(i);
+            if ("mcp".equals(entry.path("type").asString(null))) {
+                String adapterPath = basePath + "[" + i + "]";
+                collectUiEntries(entry.path("tools"), adapterPath + ".tools", paths);
+                collectUiEntries(entry.path("resources"), adapterPath + ".resources", paths);
+            }
+        }
+    }
+
+    private static void collectUiEntries(JsonNode collection, String basePath,
+            List<String> paths) {
+        if (collection.isArray()) {
+            for (int i = 0; i < collection.size(); i++) {
+                if (collection.get(i).has("ui")) {
+                    paths.add(basePath + "[" + i + "].ui");
+                }
+            }
+        } else if (collection.isObject()) {
+            for (String name : collection.propertyNames()) {
+                if (collection.get(name).has("ui")) {
+                    paths.add(basePath + "." + name + ".ui");
+                }
+            }
+        }
+    }
+
+    /**
+     * A copy of the document without the {@code ui} blocks reported by {@link #movedUiBlocks}, so
+     * that the schema does not also report each one, through the {@code oneOf} over adapter
+     * types, as a mismatch against every adapter type. The document itself is left untouched.
+     */
+    static JsonNode withoutMovedUi(JsonNode dataNode) {
+        JsonNode copy = dataNode.deepCopy();
+        stripMovedUi(copy.path("capability").path("exposes"));
+        if (!copy.has("capability")) {
+            stripMovedUi(copy.path("exposes"));
+        }
+        return copy;
+    }
+
+    private static void stripMovedUi(JsonNode exposes) {
+        if (!exposes.isArray()) {
+            return;
+        }
+        for (JsonNode entry : exposes) {
+            if ("mcp".equals(entry.path("type").asString(null))) {
+                stripUiEntries(entry.path("tools"));
+                stripUiEntries(entry.path("resources"));
+            }
+        }
+    }
+
+    private static void stripUiEntries(JsonNode collection) {
+        if (collection.isArray() || collection.isObject()) {
+            for (JsonNode item : collection) {
+                if (item instanceof ObjectNode object) {
+                    object.remove("ui");
+                }
             }
         }
     }
