@@ -2,7 +2,7 @@
 #   a tool and a resource still declare `ui` outside `meta` (moved in 1.0.0-beta12, #1290).
 ikanos: "1.0.0-beta12"
 info:
-  display: "MCP Apps ui outside meta — violation"
+  title: "MCP Apps ui outside meta — violation"
   description: "Fixture that still declares the ui blocks moved under meta in 1.0.0-beta12."
 capability:
   consumes:
@@ -22,7 +22,7 @@ capability:
       port: 3001
       resources:
         forecast-view:
-          display: Forecast view
+          title: Forecast view
           description: Interactive forecast chart.
           uri: ui://weather/forecast
           location: file:///opt/capabilities/weather/ui/forecast
