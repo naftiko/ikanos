@@ -3,7 +3,7 @@
 ikanos: "1.0.0-beta12"
 info:
   display: "MCP Apps ui outside meta — violation"
-  description: "Fixture that still declares the ui blocks moved under meta in Beta 11."
+  description: "Fixture that still declares the ui blocks moved under meta in 1.0.0-beta12."
 capability:
   consumes:
     - type: http

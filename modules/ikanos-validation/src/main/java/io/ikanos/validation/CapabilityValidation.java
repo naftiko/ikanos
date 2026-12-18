@@ -164,7 +164,10 @@ public final class CapabilityValidation {
         List<String> earlierSteps = StepsMigrator.findEarlierForms(dataNode);
         // A ui block left outside meta (#1290) is reported with its migration message too
         List<String> movedUi = movedUiBlocks(dataNode);
-        JsonNode toValidate = withoutMovedUi(withoutSections(dataNode, rootSections));
+        JsonNode toValidate = withoutSections(dataNode, rootSections);
+        if (!movedUi.isEmpty()) {
+            toValidate = withoutMovedUi(toValidate);
+        }
         if (!earlierSteps.isEmpty()) {
             toValidate = toValidate.deepCopy();
             StepsMigrator.migrateNode(toValidate);

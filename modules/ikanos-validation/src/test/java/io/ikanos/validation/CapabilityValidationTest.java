@@ -217,6 +217,75 @@ class CapabilityValidationTest {
                 CapabilityValidation.removedSkillAdapters(data));
     }
 
+    /** #1290: a ui block left on an MCP tool or resource, outside meta, in map or list form. */
+    @Test
+    public void movedUiBlocksShouldFindUiOutsideMetaOnMcpToolsAndResourcesOnly() throws Exception {
+        JsonNode data = IkanosMappers.yaml().readTree("""
+                ikanos: "%s"
+                capability:
+                  exposes:
+                    - type: "rest"
+                      port: 3000
+                      resources:
+                        items:
+                          ui: {}
+                    - type: "mcp"
+                      port: 3001
+                      tools:
+                        legacy:
+                          ui:
+                            resourceUri: "ui://app/view/index.html"
+                        migrated:
+                          meta:
+                            ui:
+                              resourceUri: "ui://app/view/index.html"
+                      resources:
+                        - name: "view"
+                          ui:
+                            prefersBorder: true
+                """.formatted(IKANOS));
+
+        assertEquals(java.util.List.of("$.capability.exposes[1].tools.legacy.ui",
+                "$.capability.exposes[1].resources[0].ui"),
+                CapabilityValidation.movedUiBlocks(data));
+    }
+
+    @Test
+    public void movedUiBlocksShouldBeFoundInStandaloneExposesFiles() throws Exception {
+        JsonNode data = IkanosMappers.yaml().readTree("""
+                ikanos: "%s"
+                exposes:
+                  - type: "mcp"
+                    port: 3001
+                    tools:
+                      legacy:
+                        ui:
+                          resourceUri: "ui://app/view/index.html"
+                """.formatted(IKANOS));
+
+        assertEquals(java.util.List.of("$.exposes[0].tools.legacy.ui"),
+                CapabilityValidation.movedUiBlocks(data));
+    }
+
+    @Test
+    public void withoutMovedUiShouldLeaveTheDocumentItselfUntouched() throws Exception {
+        JsonNode data = IkanosMappers.yaml().readTree("""
+                capability:
+                  exposes:
+                    - type: "mcp"
+                      tools:
+                        legacy:
+                          ui: {}
+                """);
+
+        JsonNode stripped = CapabilityValidation.withoutMovedUi(data);
+
+        org.junit.jupiter.api.Assertions.assertFalse(stripped.path("capability").path("exposes")
+                .path(0).path("tools").path("legacy").has("ui"));
+        org.junit.jupiter.api.Assertions.assertTrue(data.path("capability").path("exposes")
+                .path(0).path("tools").path("legacy").has("ui"));
+    }
+
     // ------------------------------------------------------------------ the API, without the engine
 
     @org.junit.jupiter.api.io.TempDir
@@ -313,6 +382,39 @@ class CapabilityValidationTest {
         org.junit.jupiter.api.Assertions.assertTrue(report.errors().stream().anyMatch(error -> error.path() != null
                 && error.path().equals("$.capability.consumes[0].resources.items.operations.update.method")),
                 report.errors().toString());
+    }
+
+    /** #1290: a ui block outside meta gets its migration message, and no schema error besides. */
+    @Test
+    public void aUiBlockOutsideMetaIsReportedWithItsMigrationMessageOnly() throws Exception {
+        CapabilityValidation.Report report = validateFile("""
+                ikanos: "%s"
+                info:
+                  title: "Weather"
+                  description: "Weather, for agents"
+                capability:
+                  exposes:
+                    - type: "mcp"
+                      port: 3000
+                      namespace: "weather"
+                      description: "Weather"
+                      tools:
+                        get-forecast:
+                          description: "Forecast"
+                          ui:
+                            resourceUri: "ui://weather/forecast/index.html"
+                          outputParameters:
+                            summary:
+                              type: "string"
+                              value: "sunny"
+                """.formatted(IKANOS));
+
+        org.junit.jupiter.api.Assertions.assertFalse(report.isValid());
+        assertEquals(java.util.List.of("$.capability.exposes[0].tools.get-forecast.ui"),
+                report.errors().stream().map(CapabilityValidation.Problem::path).toList(),
+                report.errors().toString());
+        assertEquals(io.ikanos.spec.exposes.mcp.McpMetaSpec.UI_MOVED,
+                report.errors().getFirst().message());
     }
 
     /** A consumed OpenAPI adapter (#1417), its contract next to the capability. */
