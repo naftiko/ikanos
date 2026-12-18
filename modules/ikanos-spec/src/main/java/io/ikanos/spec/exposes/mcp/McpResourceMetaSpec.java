@@ -14,9 +14,10 @@
 package io.ikanos.spec.exposes.mcp;
 
 /**
- * The {@code meta} block of an exposed MCP resource, emitted as its {@code _meta} on both the
- * {@code resources/list} entry and the {@code resources/read} content items. {@code meta.ui}
- * carries the security envelope and rendering preferences of an MCP Apps view (SEP-1865).
+ * The {@code meta} block of an exposed MCP resource, emitted as its {@code _meta} on its
+ * {@code resources/list} entry ({@code resources/templates/list} for a templated resource) and on
+ * the {@code resources/read} content items. {@code meta.ui} carries the security envelope and
+ * rendering preferences of an MCP Apps view (SEP-1865).
  */
 public class McpResourceMetaSpec extends McpMetaSpec<McpResourceUiSpec> {
 }
