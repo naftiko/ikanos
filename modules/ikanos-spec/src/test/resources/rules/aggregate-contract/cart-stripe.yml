@@ -1,0 +1,50 @@
+# Implementation of the `cart` contract under a namespace of its own, which the rule's
+# `implementations` option maps to `cart`, in steps mode, with its shared inputs in an input
+# parameter set. ikanos-aggregate-contract MUST NOT fire.
+ikanos: "1.0.0-beta12"
+
+aggregates:
+  - namespace: cart-stripe
+    title: Cart on Stripe
+    definitions:
+      inputParameterSets:
+        line:
+          sku: { required: true, description: "Product SKU." }
+          quantity: { type: integer, required: true, description: "How many." }
+    flows:
+      create-cart:
+        description: Create an empty cart as a Stripe checkout session draft.
+        inputParameters:
+          currency: { required: true, description: "ISO 4217 currency code." }
+          customer-id: { description: "Customer the cart belongs to." }
+        steps:
+          - name: session
+            type: call
+            what: stripe.create-session
+            with:
+              currency: "{{currency}}"
+        mappings:
+          - { target: cart-id, value: "$.session.id" }
+          - { target: total, value: "$.session.amount_total" }
+        outputParameters:
+          cart-id: { type: string }
+          total: { type: number }
+      add-item:
+        description: Add a product to a Stripe checkout session draft.
+        inputParameterSets: [line]
+        inputParameters:
+          cart-id: { required: true, description: "Cart to add to." }
+        steps:
+          - name: line
+            type: call
+            what: stripe.add-line-item
+            with:
+              session: "{{cart-id}}"
+              price: "{{sku}}"
+              quantity: "{{quantity}}"
+        mappings:
+          - { target: total, value: "$.line.amount_total" }
+          - { target: line-count, value: "$.line.line_items.total_count" }
+        outputParameters:
+          total: { type: number }
+          line-count: { type: number }
