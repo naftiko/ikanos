@@ -4,7 +4,7 @@
  * Enforces `ikanos-mcp-ui-resource-mime-type`: every exposed MCP resource whose
  * `uri` starts with `ui://` (an MCP Apps view, SEP-1865) must declare
  * `mimeType: text/html;profile=mcp-app`. Hosts ignore any other type, and the
- * engine refuses to start when a tool's `ui.resourceUri` resolves to one.
+ * engine refuses to start when a tool's `meta.ui.resourceUri` resolves to one.
  *
  * Walks both `capability.exposes` and root-level `exposes` (shared section
  * documents). Resources are a keyed map (phase-2 shape); an array is also
