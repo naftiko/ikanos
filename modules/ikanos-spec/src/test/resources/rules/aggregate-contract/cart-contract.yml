@@ -1,0 +1,65 @@
+# Contract aggregates for ikanos-aggregate-contract (issue #1292). Implementations of the `cart`
+# and `orders` aggregates are checked against them.
+# - `cart` is a mock: flow names, inputs, and scalar outputs with mock values.
+# - `orders` is in steps mode, which also declares nested outputs: an array of objects and an
+#   object shaped by a schema of the definitions.
+ikanos: "1.0.0-beta12"
+
+aggregates:
+  - namespace: cart
+    title: Cart
+    flows:
+      create-cart:
+        description: Create an empty cart.
+        inputParameters:
+          currency: { type: string, required: true, description: "ISO 4217 currency code." }
+          customer-id: { description: "Customer the cart belongs to." }
+        outputParameters:
+          cart-id: { type: string, value: "cart-1" }
+          total: { type: number, value: "0" }
+      add-item:
+        description: Add a product to a cart.
+        inputParameters:
+          cart-id: { required: true, description: "Cart to add to." }
+          sku: { required: true, description: "Product SKU." }
+          quantity: { type: integer, required: true, description: "How many." }
+        outputParameters:
+          total: { type: number, value: "0" }
+          line-count: { type: number, value: "1" }
+  - namespace: orders
+    title: Orders
+    definitions:
+      schemas:
+        customer:
+          type: object
+          properties:
+            id: { type: string }
+            email: { type: string }
+    flows:
+      get-order:
+        description: Get an order with its lines and customer.
+        inputParameters:
+          order-id: { required: true, description: "Order to read." }
+          options:
+            type: object
+            description: "What to include."
+            properties:
+              expand: { type: boolean, description: "Include the product details." }
+        steps:
+          - name: fetch
+            type: call
+            what: backend.get-order
+            with:
+              id: "{{order-id}}"
+        mappings:
+          - { target: order-id, value: "$.fetch.id" }
+          - { target: lines, value: "$.fetch.lines" }
+          - { target: customer, value: "$.fetch.customer" }
+        outputParameters:
+          order-id: { type: string }
+          lines:
+            type: array
+            items:
+              sku: { type: string }
+              quantity: { type: number }
+          customer: { schema: customer }
