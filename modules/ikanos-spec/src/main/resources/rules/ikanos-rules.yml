@@ -33,6 +33,7 @@ functionsDir: ./functions
 functions:
   - unique-namespaces
   - aggregate-semantics-consistency
+  - aggregate-contract
   - control-port-validation
   - script-defaults-required
   - standalone-no-imports
@@ -363,6 +364,38 @@ rules:
     given: "$"
     then:
       function: aggregate-semantics-consistency
+
+  ikanos-aggregate-contract:
+    message: "{{error}}"
+    description: >
+      An aggregate that implements a contract aggregate must keep its flows,
+      inputs and outputs, so that a capability can switch backends by changing
+      only which implementation it imports. Opt-in: redefine the rule in your own
+      ruleset and pass the contract aggregates in `functionOptions.contracts` (a
+      list of aggregates, a shared aggregates document or a capability). An
+      implementation is paired with the contract aggregate of the same namespace,
+      or of the namespace `functionOptions.implementations` maps it to. Reported:
+      a missing contract flow; a contract input that is missing, typed
+      differently, or required where the contract makes it optional (nested
+      properties and items included); a required input the contract does not
+      declare; a contract output that is missing or typed differently, at any
+      depth. Extra flows, extra optional inputs and extra outputs are allowed.
+      Each call-mode output a caller may receive is compared: those up to the
+      first that always yields a value. A contract is read from its first
+      output. An input may accept more than the contract's (`number` for
+      `integer`, a top-level `string` for a scalar), an input without `type` is
+      a `string`, and outputs count `integer` as `number`. Value constraints
+      (`enum`, `minimum`, `maximum`, `format`, `additionalProperties`, file
+      `accept` and `maxSize`) are not compared. `schema:` references are
+      resolved against each aggregate's definitions. Where the implementation
+      declares no shape (no outputs, an object without properties or with
+      empty ones and a mapping, an array without items), nothing below it is
+      compared. Import entries are not followed.
+    severity: error
+    recommended: false
+    given: "$"
+    then:
+      function: aggregate-contract
 
   ikanos-flow-call-target-exists:
     message: "A call to an aggregate flow must name an existing flow."

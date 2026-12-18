@@ -128,6 +128,9 @@ These rules are not covered there yet:
   as the engine renders them.
 - [Polychro](https://github.com/naftiko/polychro) lints it against this schema and the
   [Ikanos rules](../rules/ikanos-rules.yml), which add checks the schema cannot express.
+- The opt-in rule `ikanos-aggregate-contract` checks that aggregates implementing a contract
+  aggregate keep its flows, inputs and outputs. See
+  [the contract example](../../../test/resources/rules/aggregate-contract/README.md).
 
 ## Changing the schema
 

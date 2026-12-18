@@ -1,0 +1,74 @@
+# Implementation that breaks the `cart` contract. ikanos-aggregate-contract MUST FIRE for:
+# - create-cart: input currency typed integer; input customer-id required where the contract
+#   makes it optional; input store-id required and not in the contract; output total missing;
+#   output cart-id typed number;
+# - add-item: missing;
+# - orders, get-order: input options is a string, since it declares properties but no type;
+#   and outputs order-id, lines and customer are missing from the first output, an object with
+#   empty properties and no mapping, which always returns {}: the second output, typed wrong,
+#   is never returned, so it is not compared.
+# A second aggregate that is in no contract is not checked.
+ikanos: "1.0.0-beta12"
+
+capability:
+  consumes:
+    - type: http
+      namespace: shop
+      description: "Shop API."
+      baseUri: "https://shop.example.com"
+      resources:
+        carts:
+          path: "/carts"
+          operations:
+            create-cart: { method: POST }
+            add-lines: { method: POST }
+        products:
+          path: "/products"
+          operations:
+            find-product: { method: GET }
+        orders:
+          path: "/orders"
+          operations:
+            get-order: { method: GET }
+  aggregates:
+    - namespace: cart
+      title: Broken cart
+      flows:
+        create-cart:
+          description: Create an empty cart.
+          call: shop.create-cart
+          inputParameters:
+            currency: { type: integer, required: true, description: "Currency number." }
+            customer-id: { required: true, description: "Customer the cart belongs to." }
+            store-id: { required: true, description: "Store of the cart." }
+          outputParameters:
+            - type: object
+              properties:
+                cart-id: { type: number, mapping: "$.id" }
+        add-items:
+          description: Add several products to a cart.
+          call: shop.add-lines
+    - namespace: orders
+      title: Orders with an untyped input
+      flows:
+        get-order:
+          description: Get an order.
+          call: shop.get-order
+          inputParameters:
+            order-id: { required: true, description: "Order to read." }
+            options:
+              description: "What to include, with no type: a string."
+              properties:
+                expand: { type: boolean, description: "Include the product details." }
+          outputParameters:
+            - type: object
+              properties: {}
+            - type: object
+              properties:
+                order-id: { type: number, mapping: "$.id" }
+    - namespace: catalog
+      title: Catalog
+      flows:
+        find-product:
+          description: Find a product.
+          call: shop.find-product

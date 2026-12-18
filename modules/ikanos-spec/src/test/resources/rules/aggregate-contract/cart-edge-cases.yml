@@ -1,0 +1,69 @@
+# Implementations of the `cart` and `orders` contracts in forms the rule must read as matching.
+# ikanos-aggregate-contract MUST NOT fire:
+# - cart, create-cart: a call with no outputParameters, which may return anything, is not
+#   compared with the contract's outputs;
+# - cart, add-item: mock mode, with a string quantity, which accepts the contract's integer as
+#   text;
+# - orders, get-order: a customer schema reached through an alias of another schema, and line
+#   items in the steps-mode map form with a property named `type`.
+ikanos: "1.0.0-beta12"
+
+aggregates:
+  - namespace: cart
+    title: Cart edge cases
+    flows:
+      create-cart:
+        description: Create an empty cart through another service.
+        call: carts.create
+        inputParameters:
+          currency: { required: true, description: "ISO 4217 currency code." }
+          customer-id: { description: "Customer the cart belongs to." }
+      add-item:
+        description: Add a product to a cart, as a mock.
+        inputParameters:
+          cart-id: { required: true, description: "Cart to add to." }
+          sku: { required: true, description: "Product SKU." }
+          quantity: { type: string, required: true, description: "How many, as text." }
+        outputParameters:
+          total: { type: number, value: "12.5" }
+          line-count: { type: number, value: "1" }
+  - namespace: orders
+    title: Orders edge cases
+    definitions:
+      schemas:
+        buyer:
+          schema: person
+        person:
+          type: object
+          properties:
+            id: { type: string }
+            email: { type: string }
+    flows:
+      get-order:
+        description: Get an order with its lines and customer.
+        inputParameters:
+          order-id: { required: true, description: "Order to read." }
+          options:
+            type: object
+            description: "What to include."
+            properties:
+              expand: { type: boolean, description: "Include the product details." }
+        steps:
+          - name: fetch
+            type: call
+            what: backend.get-order
+            with:
+              id: "{{order-id}}"
+        mappings:
+          - { target: order-id, value: "$.fetch.id" }
+          - { target: lines, value: "$.fetch.lines" }
+          - { target: customer, value: "$.fetch.customer" }
+        outputParameters:
+          order-id: { type: string }
+          lines:
+            type: array
+            items:
+              type: { type: string }
+              sku: { type: string }
+              quantity: { type: number }
+          customer: { schema: buyer }
