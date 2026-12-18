@@ -752,6 +752,31 @@ class RestletMcpServerIntegrationTest {
         }
     }
 
+    /** A templated resource lists its {@code meta} on its template, as a static one does. */
+    @Test
+    void resourcesTemplatesListShouldCarryTheMetaOfATemplatedResource() throws Exception {
+        McpServerAdapter adapter = startText(Files.readString(Path.of(RESOURCES)).replace(
+                "        uri: data://users/{userId}/profile\n", """
+                        uri: data://users/{userId}/profile
+                        meta:
+                          vendor/hints:
+                            layout: card
+                """));
+        try {
+            JsonNode templates = result(adapter, "resources/templates/list",
+                    JSON.createObjectNode(), null).path("resourceTemplates");
+
+            JsonNode template = templates.valueStream()
+                    .filter(t -> "data://users/{userId}/profile".equals(
+                            t.path("uriTemplate").asString()))
+                    .findFirst().orElseThrow();
+            assertEquals("card", template.path("_meta").path("vendor/hints").path("layout")
+                    .asString(), "template: " + template);
+        } finally {
+            adapter.stop();
+        }
+    }
+
     /**
      * Restlet resolves a URI against the templates registered at startup, then the handler
      * re-matches it: the two matchers must agree, or the read is Restlet's not-found where the

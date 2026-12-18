@@ -3210,7 +3210,7 @@
     },
     "McpResourceMeta": {
       "type": "object",
-      "description": "Metadata emitted one-to-one as the resource's _meta, on both the resources/list entry and the resources/read content items. 'ui' carries the security envelope and rendering preferences of an MCP Apps view. Every other key is free-form and passed through as written.",
+      "description": "Metadata emitted one-to-one as the resource's _meta, on its resources/list entry (resources/templates/list for a templated resource) and on the resources/read content items. 'ui' carries the security envelope and rendering preferences of an MCP Apps view. Every other key is free-form and passed through as written.",
       "properties": {
         "ui": {
           "$ref": "#/$defs/McpResourceUi"
