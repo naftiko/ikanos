@@ -8,7 +8,7 @@
 project:
   name: ikanos
   description: The Ikanos command-line interface
-  longDescription: The open source capability engine for Spec-Driven Integration.
+  longDescription: The open source Declarative MCP Framework, whose Capability Engine runs Capability Specs for Spec-Driven Integration.
   links:
     homepage: https://github.com/naftiko/ikanos
   authors:
