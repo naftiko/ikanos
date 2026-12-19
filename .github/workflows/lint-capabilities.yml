@@ -59,3 +59,27 @@ jobs:
         run: |
           "$POLYCHRO" --version
           scripts/lint-capabilities.sh
+
+      # The opt-in contract rule (#1292) runs with a project ruleset of its own, as a project
+      # would run it: the contract and its two implementations must be schema-valid and pass,
+      # and each implementation that breaks the contract must fail with ikanos-aggregate-contract.
+      - name: Check the aggregate contract example
+        run: |
+          dir=modules/ikanos-spec/src/test/resources/rules/aggregate-contract
+          schema=modules/ikanos-spec/src/main/resources/schemas/ikanos-schema.json
+          "$POLYCHRO" lint --schema "$schema" --ruleset "$dir/contract-rules.yml" \
+            "$dir/cart-contract.yml" "$dir/cart-shopify.yml" "$dir/cart-stripe.yml" \
+            "$dir/cart-edge-cases.yml"
+          for broken in cart-violations.yml cart-nested-violations.yml; do
+            set +e
+            out=$("$POLYCHRO" lint --format json --schema "$schema" --ruleset "$dir/contract-rules.yml" "$dir/$broken")
+            code=$?
+            set -e
+            # A function that throws is reported under the rule's code too: refuse that as well.
+            if [ "$code" -ne 2 ] || ! printf '%s' "$out" | grep -q 'ikanos-aggregate-contract' \
+              || printf '%s' "$out" | grep -q 'execution failed'; then
+              echo "$broken must fail with ikanos-aggregate-contract (exit $code):"
+              printf '%s\n' "$out"
+              exit 1
+            fi
+          done
