@@ -1508,12 +1508,25 @@ public class OperationStepExecutor {
     /**
      * The output of a call step: its own projection of the response when it declares one and a
      * value maps, which then becomes the run's last result; otherwise the consumed operation's.
+     *
+     * @throws IllegalStateException when the projection passes the mapped-output bound
+     *         ({@link MappedOutputSize}): the step fails, as a call-mode unit does, rather than
+     *         keep the raw response it was meant to reduce
+     * @throws OutputSelectionException when a {@code select: single} output matches no element,
+     *         or several
      */
     private JsonNode projectStepOutput(OperationStepCallSpec callStep, ConsumedResult result,
             JsonNode rawOutput, StepRun run) throws IOException {
         List<OutputParameterSpec> own = callStep.getOutputParameters();
         if (own != null && !own.isEmpty()) {
-            JsonNode projected = firstMappedNode(rawOutput, own, run.runtimeParameters());
+            JsonNode projected;
+            try {
+                projected = firstMappedNode(rawOutput, own, run.runtimeParameters());
+            } catch (IOException e) {
+                // Not a body that failed to parse, which storeCallOutput skips: fail the step
+                throw new IllegalStateException("Step '" + callStep.getName() + "': "
+                        + e.getMessage(), e);
+            }
             if (projected != null) {
                 run.setLastResult(new ProjectedResult(result, projected));
                 return projected;

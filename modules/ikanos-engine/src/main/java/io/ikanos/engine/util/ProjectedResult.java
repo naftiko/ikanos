@@ -35,12 +35,13 @@ final class ProjectedResult implements ConsumedResult {
 
     /**
      * @param live the call's live result, whose body was already read
-     * @param projected the projected value; {@code null} or JSON {@code null} for no body
+     * @param projected the projected value, JSON {@code null} when a selection kept nothing,
+     *        which is answered as {@code null}, as a call-mode unit answers it (#1104);
+     *        {@code null} or missing for no body
      */
     ProjectedResult(ConsumedResult live, JsonNode projected) {
         this.live = live;
-        this.body = projected == null || projected.isNull() || projected.isMissingNode() ? null
-                : projected;
+        this.body = projected == null || projected.isMissingNode() ? null : projected;
     }
 
     @Override
