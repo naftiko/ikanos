@@ -537,6 +537,18 @@ public class Converter {
      */
     static JsonNode jsonPathFind(JsonNode root, String mapping, boolean retryWithBrackets,
             String authored) {
+        return jsonPathFind(root, mapping, retryWithBrackets, authored, JsonPathLimits.DEFAULT);
+    }
+
+    /**
+     * Same as {@link #jsonPathFind(JsonNode, String, boolean, String)}, within the given limits
+     * (#1462).
+     *
+     * @throws JsonPathLimitException when the evaluation reads more nodes, or returns more
+     *         values, than {@code limits} allow
+     */
+    static JsonNode jsonPathFind(JsonNode root, String mapping, boolean retryWithBrackets,
+            String authored, JsonPathLimits limits) {
         if (mapping == null || mapping.isEmpty()) {
             return MissingNode.getInstance();
         }
@@ -547,10 +559,13 @@ public class Converter {
             return root == null ? MissingNode.getInstance() : root;
         }
 
+        String named = authored != null ? authored : m;
         try {
-            return JsonPath.using(JSON_PATH).parse(root).read(m, JsonNode.class);
+            return bounded(limits, named).parse(root).read(m, JsonNode.class);
         } catch (PathNotFoundException pnfe) {
             return MissingNode.getInstance();
+        } catch (JsonPathLimitException e) {
+            throw e;
         } catch (Exception e) {
             // If the path contains properties with spaces, try to fix it by converting to bracket
             // notation
@@ -560,10 +575,12 @@ public class Converter {
 
                 if (!fixedMapping.equals(m)) {
                     try {
-                        return JsonPath.using(JSON_PATH).parse(root).read(fixedMapping,
+                        return bounded(limits, named).parse(root).read(fixedMapping,
                                 JsonNode.class);
                     } catch (PathNotFoundException pnfe) {
                         return MissingNode.getInstance();
+                    } catch (JsonPathLimitException e2) {
+                        throw e2;
                     } catch (Exception e2) {
                         warnOnce(fixedMapping, e2);
                         return MissingNode.getInstance();
@@ -578,6 +595,80 @@ public class Converter {
                 warnOnce(m, e);
             }
             return MissingNode.getInstance();
+        }
+    }
+
+    /**
+     * A JSONPath context for one evaluation within {@code limits}: a provider that counts the
+     * nodes the evaluation reads, and a listener that counts the values it returns. Both throw a
+     * {@link JsonPathLimitException} naming {@code mapping} once a limit is passed, so the
+     * evaluation stops there instead of walking the rest of the document.
+     *
+     * @param limits the limits of this evaluation
+     * @param mapping the mapping as authored, for the error: never a text bound to inputs
+     */
+    static com.jayway.jsonpath.ParseContext bounded(JsonPathLimits limits, String mapping) {
+        int[] results = new int[1];
+        Configuration configuration = JSON_PATH
+                .jsonProvider(new BoundedJsonProvider(limits.maxNodes(), mapping))
+                .addEvaluationListeners(found -> {
+                    if (++results[0] > limits.maxResults()) {
+                        throw new JsonPathLimitException("JSONPath mapping '" + mapping
+                                + "' returns more than " + limits.maxResults() + " values");
+                    }
+                    return com.jayway.jsonpath.EvaluationListener.EvaluationContinuation.CONTINUE;
+                });
+        return JsonPath.using(configuration);
+    }
+
+    /**
+     * The JSON provider of one evaluation, counting the nodes it reads: one per property or array
+     * element read, and one per key or element of a node a scan or a wildcard goes through
+     * (#1462). Not thread-safe: one instance per evaluation.
+     */
+    static final class BoundedJsonProvider extends Jackson3JsonNodeJsonProvider {
+
+        private final int maxNodes;
+        private final String mapping;
+        private long read;
+
+        BoundedJsonProvider(int maxNodes, String mapping) {
+            super(MAPPER);
+            this.maxNodes = maxNodes;
+            this.mapping = mapping;
+        }
+
+        private void count(int nodes) {
+            read += nodes;
+            if (read > maxNodes) {
+                throw new JsonPathLimitException("JSONPath mapping '" + mapping
+                        + "' reads more than " + maxNodes + " nodes");
+            }
+        }
+
+        @Override
+        public Object getMapValue(Object obj, String key) {
+            count(1);
+            return super.getMapValue(obj, key);
+        }
+
+        @Override
+        public Object getArrayIndex(Object obj, int idx) {
+            count(1);
+            return super.getArrayIndex(obj, idx);
+        }
+
+        @Override
+        public java.util.Collection<String> getPropertyKeys(Object obj) {
+            java.util.Collection<String> keys = super.getPropertyKeys(obj);
+            count(keys.size());
+            return keys;
+        }
+
+        @Override
+        public Iterable<?> toIterable(Object obj) {
+            count(length(obj));
+            return super.toIterable(obj);
         }
     }
 
