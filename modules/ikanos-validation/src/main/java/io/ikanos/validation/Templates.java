@@ -30,6 +30,7 @@ import tools.jackson.databind.node.ArrayNode;
 import tools.jackson.databind.node.JsonNodeFactory;
 import tools.jackson.databind.node.NullNode;
 import tools.jackson.databind.node.ObjectNode;
+import com.samskivert.mustache.BasicCollector;
 import com.samskivert.mustache.Mustache;
 import com.samskivert.mustache.MustacheException;
 import com.samskivert.mustache.Template;
@@ -62,6 +63,31 @@ public class Templates {
      * checking the rendered output.
      */
     private static final String UNRESOLVED_VARIABLE = "{{{{name}}}}";
+
+    /**
+     * Resolves a name on a map, a list, an array or an iterator only (an index for the last
+     * three), never through reflection on another value (#1461). JMustache's default collector
+     * reads the zero-argument methods and the fields of any value, so {@code {{param.length}}}
+     * rendered the length of a string and a dotted name could walk from a value into the classes
+     * behind it. Every template is rendered from maps, lists and scalars, so nothing an author
+     * writes relies on that lookup, and a template that is not the author's (a submitted flow)
+     * cannot use it.
+     */
+    static final Mustache.Collector COLLECTOR = new BasicCollector() {
+        @Override
+        public <K, V> Map<K, V> createFetcherCache() {
+            return new java.util.concurrent.ConcurrentHashMap<>();
+        }
+    };
+
+    /**
+     * A JMustache compiler with the {@link #COLLECTOR}: every template is compiled from here.
+     *
+     * @return a new compiler, to be configured further
+     */
+    public static Mustache.Compiler compiler() {
+        return Mustache.compiler().withCollector(COLLECTOR);
+    }
 
     /** Utility class: extended by the engine's {@code Resolver} only. */
     protected Templates() {
@@ -532,7 +558,7 @@ public class Templates {
         // absent key disappears, #847), but a bare missing variable is written back as its own
         // {{name}}, so an exposes-side credential template never collapses to an empty string.
         // Required-value checks do not read this leftover: they call missingVariables(...).
-        Mustache.Compiler compiler = Mustache.compiler().escapeHTML(false)
+        Mustache.Compiler compiler = compiler().escapeHTML(false)
                 .defaultValue(noInputs ? UNRESOLVED_VARIABLE : "");
         if (!noParameters) {
             // The formatter runs on every rendered value, whatever its path or tag, and only on
@@ -625,7 +651,7 @@ public class Templates {
     public static Object lookupVariable(String name, Map<String, Object> parameters) {
         Object[] found = new Object[1];
         // No default value: a missing or null variable makes JMustache throw.
-        Mustache.Compiler compiler = Mustache.compiler().withFormatter(value -> {
+        Mustache.Compiler compiler = compiler().withFormatter(value -> {
             found[0] = value;
             return "";
         });
@@ -648,7 +674,7 @@ public class Templates {
      * @throws com.samskivert.mustache.MustacheException if the template cannot be parsed
      */
     public static Template compileTemplate(String template) {
-        return compileTemplate(Mustache.compiler().escapeHTML(false), template);
+        return compileTemplate(compiler().escapeHTML(false), template);
     }
 
     /**
@@ -778,7 +804,7 @@ public class Templates {
             return false;
         }
         // The formatter also receives the default value written for a missing variable
-        Mustache.Compiler compiler = Mustache.compiler().escapeHTML(false)
+        Mustache.Compiler compiler = compiler().escapeHTML(false)
                 .defaultValue(EMPTY_VARIABLE)
                 .withFormatter(value -> value == null || EMPTY_VARIABLE.equals(value)
                         || String.valueOf(value).isBlank() ? EMPTY_VARIABLE : "x");
@@ -1374,7 +1400,7 @@ public class Templates {
         for (Map.Entry<String, Object> entry : parameters.entrySet()) {
             wrapped.put(entry.getKey(), wrapJsonCollections(entry.getValue()));
         }
-        Mustache.Compiler compiler = Mustache.compiler().escapeHTML(false).defaultValue("")
+        Mustache.Compiler compiler = compiler().escapeHTML(false).defaultValue("")
                 .withFormatter(value -> {
                     requireNoCallerRoot(value);
                     Object raw = value instanceof JsonValue json ? json.value() : value;
