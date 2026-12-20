@@ -94,6 +94,8 @@ export default function outputMappings(targetVal, options) {
         outputs(tool.outputParameters, adapter + ", tool '" + t.key + "'",
           serverPath.concat("tools", t.locator, "outputParameters"), inputs, checkNames,
           sets, report);
+        stepOutputs(tool, adapter + ", tool '" + t.key + "'",
+          serverPath.concat("tools", t.locator), inputs, checkNames, sets, report);
       }
       for (const r of entries(server.resources)) {
         const resource = r.value || {};
@@ -107,6 +109,8 @@ export default function outputMappings(targetVal, options) {
         outputs(resource.outputParameters, adapter + ", resource '" + r.key + "'",
           serverPath.concat("resources", r.locator, "outputParameters"), inputs, true, sets,
           report);
+        stepOutputs(resource, adapter + ", resource '" + r.key + "'",
+          serverPath.concat("resources", r.locator), inputs, true, sets, report);
       }
     } else if (server.type === "rest") {
       const adapter = "REST adapter '" + server.namespace + "'";
@@ -123,6 +127,9 @@ export default function outputMappings(targetVal, options) {
           outputs(operation.outputParameters, adapter + ", operation '" + o.key + "'",
             serverPath.concat("resources", r.locator, "operations", o.locator,
               "outputParameters"), inputs, checkNames, sets, report);
+          stepOutputs(operation, adapter + ", operation '" + o.key + "'",
+            serverPath.concat("resources", r.locator, "operations", o.locator), inputs,
+            checkNames, sets, report);
         }
       }
     }
@@ -138,6 +145,9 @@ export default function outputMappings(targetVal, options) {
       outputs(flow.outputParameters, "Aggregate '" + aggregate.namespace + "', flow '" + f.key
         + "'", ["capability", "aggregates"].concat(a.locator, "flows", f.locator,
         "outputParameters"), inputs, true, sets, report);
+      stepOutputs(flow, "Aggregate '" + aggregate.namespace + "', flow '" + f.key + "'",
+        ["capability", "aggregates"].concat(a.locator, "flows", f.locator), inputs, true, sets,
+        report);
     }
   }
   return results;
@@ -157,6 +167,53 @@ function walkConsumed(output, location, path, report) {
   }
   for (const child of children(output, path)) {
     walkConsumed(child.value, location, child.path, report);
+  }
+}
+
+/**
+ * The steps of a step list, at any depth (sequence steps, choice paths, forEach bodies and
+ * parallel tracks), each with its path in the document.
+ */
+function allSteps(steps, path) {
+  const found = [];
+  const visit = (step, at) => {
+    if (!step || typeof step !== "object" || Array.isArray(step)) {
+      return;
+    }
+    found.push({ step, path: at });
+    if (step.type === "sequence" && Array.isArray(step.steps)) {
+      step.steps.forEach((inner, index) => visit(inner, at.concat("steps", index)));
+    } else if (step.type === "choice") {
+      ["then", "else"].forEach((key) => visit(step[key], at.concat(key)));
+    } else if (step.type === "forEach") {
+      visit(step.do, at.concat("do"));
+    } else if (step.type === "parallel" && Array.isArray(step.tracks)) {
+      step.tracks.forEach((track, index) => visit(track, at.concat("tracks", index)));
+    }
+  };
+  if (Array.isArray(steps)) {
+    steps.forEach((step, index) => visit(step, path.concat(index)));
+  }
+  return found;
+}
+
+/**
+ * Check the outputs of the call steps of a unit, at any depth (#1463), as the unit's own: their
+ * filters may read the unit's inputs and the outputs of its steps, by step name.
+ */
+function stepOutputs(unit, location, unitPath, inputs, checkNames, sets, report) {
+  const steps = allSteps(unit.steps, unitPath.concat("steps"));
+  const known = new Set(inputs);
+  for (const s of steps) {
+    if (typeof s.step.name === "string") {
+      known.add(s.step.name);
+    }
+  }
+  for (const s of steps) {
+    if (s.step.type === "call") {
+      outputs(s.step.outputParameters, location + ", step '" + s.step.name + "'",
+        s.path.concat("outputParameters"), known, checkNames, sets, report);
+    }
   }
 }
 

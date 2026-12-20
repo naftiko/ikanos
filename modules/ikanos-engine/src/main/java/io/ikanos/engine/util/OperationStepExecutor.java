@@ -1441,6 +1441,16 @@ public class OperationStepExecutor {
 
     private String firstMapped(JsonNode root, List<OutputParameterSpec> outputParameters,
             Map<String, Object> parameters) throws IOException {
+        JsonNode mapped = firstMappedNode(root, outputParameters, parameters);
+        return mapped != null ? mapper.writeValueAsString(mapped) : null;
+    }
+
+    /**
+     * The value of the first output parameter that maps one from {@code root}: JSON
+     * {@code null} when a selecting one kept nothing, {@code null} when none mapped a value.
+     */
+    private JsonNode firstMappedNode(JsonNode root, List<OutputParameterSpec> outputParameters,
+            Map<String, Object> parameters) throws IOException {
         boolean selective = false;
         for (OutputParameterSpec outputParam : outputParameters) {
             JsonNode mapped;
@@ -1453,12 +1463,12 @@ public class OperationStepExecutor {
                 throw e.getCause();
             }
             if (mapped != null && !(mapped instanceof NullNode)) {
-                return mapper.writeValueAsString(mapped);
+                return mapped;
             }
             selective |= OutputSelection.isSelective(outputParam);
         }
         // A selection that keeps nothing is null, never the raw response it filtered (#1104)
-        return selective ? "null" : null;
+        return selective ? NullNode.instance : null;
     }
 
     /**
@@ -1469,6 +1479,11 @@ public class OperationStepExecutor {
      * never JSON, and reading them as text would replace the original bytes with a decoded
      * string, so they are skipped. A native tree (SQL rows) is read as is: reparsing its text
      * would round its decimals.</p>
+     *
+     * <p>A step that declares its own {@code outputParameters} (#1463) projects the response as
+     * a call-mode tool does: the first that maps a value is the step's output, in place of the
+     * consumed operation's projection, and replaces the live result as the run's last result.
+     * When none maps a value, the step keeps the response, as a call-mode tool answers it.</p>
      */
     private JsonNode storeCallOutput(OperationStepCallSpec callStep, ConsumedResult result,
             StepRun run) {
@@ -1476,7 +1491,7 @@ public class OperationStepExecutor {
             try {
                 JsonNode rawOutput = stepDocument(result);
                 if (rawOutput != null) {
-                    JsonNode stepOutput = resolveStepOutput(result.operation(), rawOutput);
+                    JsonNode stepOutput = projectStepOutput(callStep, result, rawOutput, run);
                     run.stepContext().storeStepOutput(callStep.getName(), stepOutput);
                     addStepOutputToParameters(run.runtimeParameters(), callStep.getName(),
                             stepOutput);
@@ -1488,6 +1503,24 @@ public class OperationStepExecutor {
             }
         }
         return null;
+    }
+
+    /**
+     * The output of a call step: its own projection of the response when it declares one and a
+     * value maps, which then becomes the run's last result; otherwise the consumed operation's.
+     */
+    private JsonNode projectStepOutput(OperationStepCallSpec callStep, ConsumedResult result,
+            JsonNode rawOutput, StepRun run) throws IOException {
+        List<OutputParameterSpec> own = callStep.getOutputParameters();
+        if (own != null && !own.isEmpty()) {
+            JsonNode projected = firstMappedNode(rawOutput, own, run.runtimeParameters());
+            if (projected != null) {
+                run.setLastResult(new ProjectedResult(result, projected));
+                return projected;
+            }
+            return rawOutput;
+        }
+        return resolveStepOutput(result.operation(), rawOutput);
     }
 
     /**
