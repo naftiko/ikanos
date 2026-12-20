@@ -1,0 +1,373 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://ikanos.io/schemas/submitted-flow.json",
+  "title": "Ikanos submitted flow",
+  "description": "A flow an agent submits through the `run-flow` meta-tool of declarative code mode (experimental). It is an allowlist over the step grammar of the Ikanos Specification: only the step types and fields listed here are accepted, and a step type or field added to the specification later is refused until it is listed. Values the agent would hard-code go in the `inputs` of the call, declared in `inputParameters`, so the flow text stays free of data.",
+  "type": "object",
+  "properties": {
+    "inputParameters": {
+      "type": "array",
+      "description": "The values the flow reads from the call's `inputs`, by name.",
+      "items": {
+        "$ref": "#/$defs/SubmittedInput"
+      },
+      "maxItems": 50
+    },
+    "steps": {
+      "type": "array",
+      "description": "The steps, run in order.",
+      "items": {
+        "$ref": "#/$defs/SubmittedStep"
+      },
+      "minItems": 1
+    },
+    "mappings": {
+      "type": "array",
+      "description": "How the step outputs become the flow's result, as the `mappings` of an exposed tool. Without them, the result is the output of the last step that has one.",
+      "items": {
+        "$ref": "#/$defs/SubmittedMapping"
+      }
+    }
+  },
+  "required": [
+    "steps"
+  ],
+  "additionalProperties": false,
+  "$defs": {
+    "Name": {
+      "type": "string",
+      "pattern": "^[a-zA-Z0-9-]+$",
+      "maxLength": 64
+    },
+    "ToolName": {
+      "type": "string",
+      "description": "The name of an exposed tool of the endpoint, as `search-tools` returns it. The `{namespace}.{name}` form, which names consumed operations and aggregate flows, is refused.",
+      "pattern": "^[a-zA-Z0-9_-]+$",
+      "maxLength": 128
+    },
+    "Expression": {
+      "type": "string",
+      "minLength": 1,
+      "description": "A guard: a bare name, or a CEL expression over the inputs and earlier step outputs."
+    },
+    "SubmittedInput": {
+      "type": "object",
+      "properties": {
+        "name": {
+          "$ref": "#/$defs/Name"
+        },
+        "type": {
+          "type": "string",
+          "enum": [
+            "string",
+            "number",
+            "integer",
+            "boolean",
+            "array",
+            "object"
+          ]
+        },
+        "description": {
+          "type": "string",
+          "maxLength": 1024
+        },
+        "required": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "name",
+        "type"
+      ],
+      "additionalProperties": false
+    },
+    "SubmittedMapping": {
+      "type": "object",
+      "properties": {
+        "target": {
+          "type": "string",
+          "pattern": "^[a-zA-Z0-9-_.]+$",
+          "maxLength": 256
+        },
+        "value": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 1024
+        }
+      },
+      "required": [
+        "target",
+        "value"
+      ],
+      "additionalProperties": false
+    },
+    "With": {
+      "type": "object",
+      "description": "The arguments of the called tool: a value, or a Mustache template with escaped tags only.",
+      "propertyNames": {
+        "pattern": "^[a-zA-Z0-9_-]+$"
+      },
+      "additionalProperties": {
+        "oneOf": [
+          {
+            "type": "string",
+            "maxLength": 4096
+          },
+          {
+            "type": "number"
+          },
+          {
+            "type": "boolean"
+          }
+        ]
+      },
+      "maxProperties": 50
+    },
+    "SubmittedStep": {
+      "description": "A step of a list (`steps`, `tracks`): any submitted step, with a `name`.",
+      "allOf": [
+        {
+          "$ref": "#/$defs/SubmittedStepAny"
+        },
+        {
+          "required": [
+            "name"
+          ]
+        }
+      ]
+    },
+    "SubmittedStepAny": {
+      "oneOf": [
+        {
+          "$ref": "#/$defs/CallStep"
+        },
+        {
+          "$ref": "#/$defs/LookupStep"
+        },
+        {
+          "$ref": "#/$defs/ChoiceStep"
+        },
+        {
+          "$ref": "#/$defs/SequenceStep"
+        },
+        {
+          "$ref": "#/$defs/EndStep"
+        },
+        {
+          "$ref": "#/$defs/ForEachStep"
+        },
+        {
+          "$ref": "#/$defs/ParallelStep"
+        }
+      ]
+    },
+    "CallStep": {
+      "type": "object",
+      "properties": {
+        "name": {
+          "$ref": "#/$defs/Name"
+        },
+        "type": {
+          "const": "call"
+        },
+        "onlyIf": {
+          "$ref": "#/$defs/Expression"
+        },
+        "what": {
+          "$ref": "#/$defs/ToolName"
+        },
+        "with": {
+          "$ref": "#/$defs/With"
+        },
+        "successCriteria": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/Expression"
+          },
+          "minItems": 1,
+          "maxItems": 5
+        }
+      },
+      "required": [
+        "type",
+        "what"
+      ],
+      "additionalProperties": false
+    },
+    "LookupStep": {
+      "type": "object",
+      "properties": {
+        "name": {
+          "$ref": "#/$defs/Name"
+        },
+        "type": {
+          "const": "lookup"
+        },
+        "onlyIf": {
+          "$ref": "#/$defs/Expression"
+        },
+        "index": {
+          "$ref": "#/$defs/Name"
+        },
+        "match": {
+          "$ref": "#/$defs/Name"
+        },
+        "lookupValue": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 1024
+        },
+        "outputParameters": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "maxLength": 128
+          },
+          "minItems": 1,
+          "maxItems": 50
+        }
+      },
+      "required": [
+        "type",
+        "index",
+        "match",
+        "lookupValue",
+        "outputParameters"
+      ],
+      "additionalProperties": false
+    },
+    "ChoiceStep": {
+      "type": "object",
+      "properties": {
+        "name": {
+          "$ref": "#/$defs/Name"
+        },
+        "type": {
+          "const": "choice"
+        },
+        "onlyIf": {
+          "$ref": "#/$defs/Expression"
+        },
+        "if": {
+          "$ref": "#/$defs/Expression"
+        },
+        "then": {
+          "$ref": "#/$defs/SubmittedStepAny"
+        },
+        "else": {
+          "$ref": "#/$defs/SubmittedStepAny"
+        }
+      },
+      "required": [
+        "type",
+        "if",
+        "then"
+      ],
+      "additionalProperties": false
+    },
+    "SequenceStep": {
+      "type": "object",
+      "properties": {
+        "name": {
+          "$ref": "#/$defs/Name"
+        },
+        "type": {
+          "const": "sequence"
+        },
+        "onlyIf": {
+          "$ref": "#/$defs/Expression"
+        },
+        "steps": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/SubmittedStep"
+          },
+          "minItems": 1
+        }
+      },
+      "required": [
+        "type",
+        "steps"
+      ],
+      "additionalProperties": false
+    },
+    "EndStep": {
+      "type": "object",
+      "properties": {
+        "name": {
+          "$ref": "#/$defs/Name"
+        },
+        "type": {
+          "const": "end"
+        },
+        "onlyIf": {
+          "$ref": "#/$defs/Expression"
+        }
+      },
+      "required": [
+        "type"
+      ],
+      "additionalProperties": false
+    },
+    "ForEachStep": {
+      "type": "object",
+      "description": "Runs `do` for each item, at most `limit` items and never more than the endpoint's `maxLoopItems`, whatever `limit` says.",
+      "properties": {
+        "name": {
+          "$ref": "#/$defs/Name"
+        },
+        "type": {
+          "const": "forEach"
+        },
+        "onlyIf": {
+          "$ref": "#/$defs/Expression"
+        },
+        "items": {
+          "$ref": "#/$defs/Expression"
+        },
+        "as": {
+          "$ref": "#/$defs/Name"
+        },
+        "limit": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "do": {
+          "$ref": "#/$defs/SubmittedStepAny"
+        }
+      },
+      "required": [
+        "type",
+        "items",
+        "do"
+      ],
+      "additionalProperties": false
+    },
+    "ParallelStep": {
+      "type": "object",
+      "properties": {
+        "name": {
+          "$ref": "#/$defs/Name"
+        },
+        "type": {
+          "const": "parallel"
+        },
+        "onlyIf": {
+          "$ref": "#/$defs/Expression"
+        },
+        "tracks": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/SubmittedStep"
+          },
+          "minItems": 2
+        }
+      },
+      "required": [
+        "type",
+        "tracks"
+      ],
+      "additionalProperties": false
+    }
+  }
+}

@@ -66,6 +66,7 @@ public class McpServerToolSpec {
     private final AtomicReference<McpToolUiSpec> ui = new AtomicReference<>();
     private final AtomicReference<McpToolDownloadSpec> download = new AtomicReference<>();
     private final AtomicReference<AuthorizationSpec> authorization = new AtomicReference<>();
+    private final AtomicReference<McpToolCodeModeSpec> codeMode = new AtomicReference<>();
 
     @JsonInclude(JsonInclude.Include.NON_EMPTY)
     @JsonDeserialize(using = InputParameterMapDeserializer.class)
@@ -240,6 +241,11 @@ public class McpServerToolSpec {
     @JsonInclude(JsonInclude.Include.NON_NULL)
     public McpToolUiSpec getUi() { return ui.get(); }
     public void setUi(McpToolUiSpec ui) { this.ui.set(ui); }
+
+    /** @return how a flow submitted through code mode may use this tool, or {@code null} */
+    @JsonInclude(JsonInclude.Include.NON_NULL)
+    public McpToolCodeModeSpec getCodeMode() { return codeMode.get(); }
+    public void setCodeMode(McpToolCodeModeSpec codeMode) { this.codeMode.set(codeMode); }
 
     /**
      * @return the output properties that describe a file the consumed API serves (experimental

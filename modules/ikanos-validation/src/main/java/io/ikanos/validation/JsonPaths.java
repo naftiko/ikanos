@@ -61,6 +61,64 @@ public final class JsonPaths {
         }
     }
 
+    /** Most deep scans ({@code ..}) one mapping of a submitted flow may use. */
+    public static final int MAX_SUBMITTED_DEEP_SCANS = 1;
+
+    /**
+     * Why a JSONPath of a flow submitted through code mode is refused, or {@code null} when it is
+     * accepted (#1462). On top of compiling as written (with no retry in bracket notation), it
+     * may not use a regular expression filter ({@code =~}, which runs on a backtracking engine),
+     * more than {@link #MAX_SUBMITTED_DEEP_SCANS} deep scan, or a {@code {{...}}} placeholder.
+     * Quoted text is not read for these features.
+     *
+     * @param mapping the JSONPath, as submitted
+     * @return the reason it is refused, or {@code null}
+     */
+    public static String findSubmittedError(String mapping) {
+        if (mapping == null || mapping.isBlank()) {
+            return "the JSONPath is empty";
+        }
+        String unquoted = withoutQuotedText(mapping);
+        if (unquoted.contains("=~")) {
+            return "regular expression filters (=~) are not accepted in a submitted flow";
+        }
+        if (unquoted.contains("{{")) {
+            return "placeholders ({{...}}) are not accepted in a submitted flow's JSONPath";
+        }
+        int scans = 0;
+        for (int i = unquoted.indexOf(".."); i >= 0; i = unquoted.indexOf("..", i + 2)) {
+            scans++;
+        }
+        if (scans > MAX_SUBMITTED_DEEP_SCANS) {
+            return "at most " + MAX_SUBMITTED_DEEP_SCANS + " deep scan (..) is accepted in a"
+                    + " submitted flow's JSONPath";
+        }
+        return findCompileError(mapping, false);
+    }
+
+    /** The mapping with the content of each quoted string removed, quotes kept. */
+    static String withoutQuotedText(String mapping) {
+        StringBuilder out = new StringBuilder(mapping.length());
+        char quote = 0;
+        for (int i = 0; i < mapping.length(); i++) {
+            char c = mapping.charAt(i);
+            if (quote != 0) {
+                if (c == '\\') {
+                    i++;
+                } else if (c == quote) {
+                    quote = 0;
+                    out.append(c);
+                }
+            } else {
+                if (c == '\'' || c == '"') {
+                    quote = c;
+                }
+                out.append(c);
+            }
+        }
+        return out.toString();
+    }
+
     /**
      * Convert JSONPath expressions with spaces in property names to bracket notation. For example:
      * $.foo bar.baz becomes $['foo bar'].baz
