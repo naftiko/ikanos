@@ -7,7 +7,7 @@
 [![Trivy](https://img.shields.io/endpoint?url=https://raw.githubusercontent.com/naftiko/ikanos/badges/main/ikanos-trivy.json)](https://github.com/naftiko/ikanos/actions/workflows/nightly-quality-gate.yml)
 [![Gitleaks](https://img.shields.io/endpoint?url=https://raw.githubusercontent.com/naftiko/ikanos/badges/main/ikanos-gitleaks.json)](https://github.com/naftiko/ikanos/actions/workflows/nightly-quality-gate.yml)
 
-**Ikanos** is the open source **Declarative MCP Framework**. Instead of coding an MCP server, you declare it in YAML: the tools, resources, prompts and Agent Skills your agents see, and the data and APIs you already own behind them. Ikanos serves it, governed and right-sized for each agent job, and serves the same contract as REST.
+**Ikanos** is the open source **declarative MCP framework**. Instead of coding an MCP server, you declare it in YAML: the tools, resources, prompts and Agent Skills your agents see, and the data and APIs you already own behind them. Ikanos serves it, governed and right-sized for each agent job, and serves the same contract as REST.
 
 Under the hood, the Ikanos **Capability Engine** takes a **Capability Spec** as input and runs it as written, with no code to generate or compile. The spec is the integration: that is **Spec-Driven Integration**.
 
@@ -78,7 +78,7 @@ See **[Who is it for?](https://shipyard.naftiko.io/ikanos/latest/concepts/who-is
 
 | Feature | Description |
 |---|---|
-| **Declarative MCP Framework** | MCP servers declared, not coded: one Capability Spec per agent job, written entirely in **YAML** with `consumes`, `aggregates`, `exposes` and `binds`, and run as written by the Capability Engine (Spec-Driven Integration). Linted by embedded [Polychro](https://github.com/naftiko/polychro) |
+| **Declarative MCP framework** | MCP servers declared, not coded: one Capability Spec per agent job, written entirely in **YAML** with `consumes`, `aggregates`, `exposes` and `binds`, and run as written by the Capability Engine (Spec-Driven Integration). Linted by embedded [Polychro](https://github.com/naftiko/polychro) |
 | **Consume Anything You Own** | **HTTP** APIs, **gRPC**, **GraphQL**, **Smithy**, **SQL** databases over JDBC and upstream **MCP servers**, with Bearer, API key, Basic, Digest or **OAuth 2.0** authentication |
 | **Data Format Conversion** | Protobuf, XML, YAML, CSV, TSV, PSV, Avro, HTML, Markdown → JSON, plus byte-faithful binary |
 | **Templating & Querying** | Mustache templates, JSONPath expressions and CEL expressions to map, filter, select and decide on the data an agent needs |
