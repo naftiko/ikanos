@@ -33,6 +33,7 @@ import io.ikanos.engine.consumes.ConsumedInvocation;
 import io.ikanos.engine.consumes.ConsumedResult;
 import io.ikanos.engine.consumes.http.StandardRequestHeaders;
 import io.ikanos.engine.util.OperationStepExecutor;
+import io.ikanos.engine.util.OutputSelectionException;
 import io.ikanos.spec.util.OperationStepElicitSpec;
 import io.ikanos.spec.util.OperationStepRootsSpec;
 import io.ikanos.spec.util.OperationStepSampleSpec;
@@ -364,6 +365,12 @@ public final class Executions {
                     .equals(failed.failure().errorClass())) {
                 return OperationStepExecutor.StepFailedException.restored(
                         failed.failure().message());
+            }
+            // A step selection that matched nothing, or several, too, so a retry after a restart
+            // still answers the selection error (#1463)
+            if (OutputSelectionException.class.getSimpleName()
+                    .equals(failed.failure().errorClass())) {
+                return OutputSelectionException.restored(failed.failure().message());
             }
             // A refused precondition too, so a retry after a restart is still bad input (#1001)
             if (StandardRequestHeaders.InvalidPreconditionException.class.getSimpleName()

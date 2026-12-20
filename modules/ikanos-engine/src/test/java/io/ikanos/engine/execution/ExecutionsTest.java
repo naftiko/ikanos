@@ -23,6 +23,7 @@ import io.ikanos.durable.ExecutionResult;
 import io.ikanos.durable.Failure;
 import io.ikanos.engine.consumes.http.StandardRequestHeaders.InvalidPreconditionException;
 import io.ikanos.engine.util.OperationStepExecutor.StepFailedException;
+import io.ikanos.engine.util.OutputSelectionException;
 
 /** What a failure recorded by an earlier run of a journaled execution is raised as. */
 class ExecutionsTest {
@@ -87,5 +88,28 @@ class ExecutionsTest {
                         "Step 'book' failed: no response received")));
 
         assertEquals(0, assertInstanceOf(StepFailedException.class, raised).getStatusCode());
+    }
+
+    @Test
+    void aSelectionThatMatchedNothingBeforeARestartShouldBeRaisedAsOneAgain() {
+        // A step projection's select: single matched nothing (#1463): a retry after a restart
+        // still answers the selection error (404 on REST), not an internal failure
+        RuntimeException raised = Executions.rethrowable(new StepRun(null),
+                new ExecutionResult.Failed(StepInterpreter.failureOf(
+                        new OutputSelectionException(0))));
+
+        OutputSelectionException selection =
+                assertInstanceOf(OutputSelectionException.class, raised);
+        assertEquals(0, selection.getMatches());
+        assertEquals(new OutputSelectionException(0).getMessage(), selection.getMessage());
+    }
+
+    @Test
+    void aSelectionThatMatchedSeveralBeforeARestartShouldKeepItsCount() {
+        RuntimeException raised = Executions.rethrowable(new StepRun(null),
+                new ExecutionResult.Failed(StepInterpreter.failureOf(
+                        new OutputSelectionException(3))));
+
+        assertEquals(3, assertInstanceOf(OutputSelectionException.class, raised).getMatches());
     }
 }

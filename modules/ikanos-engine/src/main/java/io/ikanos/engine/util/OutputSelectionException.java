@@ -31,6 +31,30 @@ public class OutputSelectionException extends RuntimeException {
     }
 
     /**
+     * The exception a durable run journaled as a step's failure, read back from its message
+     * (#1463), so a replay after a restart answers as the first run did.
+     *
+     * @param message the journaled message
+     * @return the exception, with the count the message gives; 0 when it gives none
+     */
+    public static OutputSelectionException restored(String message) {
+        if (message != null) {
+            int space = message.indexOf(' ');
+            if (space > 0) {
+                try {
+                    int matches = Integer.parseInt(message.substring(0, space));
+                    if (matches > 1) {
+                        return new OutputSelectionException(matches);
+                    }
+                } catch (NumberFormatException e) {
+                    // "No result matches the request": nothing matched
+                }
+            }
+        }
+        return new OutputSelectionException(0);
+    }
+
+    /**
      * @return how many elements the mapping matched: 0, or more than 1
      */
     public int getMatches() {
