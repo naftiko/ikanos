@@ -1,0 +1,448 @@
+/**
+ * Copyright 2025-2026 Naftiko
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License"); you may not use this file except
+ * in compliance with the License. You may obtain a copy of the License at
+ *
+ * http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software distributed under the License
+ * is distributed on an "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express
+ * or implied. See the License for the specific language governing permissions and limitations under
+ * the License.
+ */
+package io.ikanos.validation;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+
+import java.io.InputStream;
+import java.util.HashSet;
+import java.util.List;
+import java.util.Map;
+import java.util.Set;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
+import tools.jackson.databind.JsonNode;
+import io.ikanos.spec.util.IkanosMappers;
+import io.ikanos.spec.util.OperationStepForEachSpec;
+import io.ikanos.validation.SubmittedFlowValidator.Limits;
+import io.ikanos.validation.SubmittedFlowValidator.Problem;
+import io.ikanos.validation.SubmittedFlowValidator.Result;
+import io.ikanos.validation.SubmittedFlowValidator.Tool;
+import io.ikanos.validation.SubmittedFlowValidator.ToolCatalog;
+
+class SubmittedFlowValidatorTest {
+
+    private static final Limits LIMITS = new Limits(16_384, 50, 4, 4, 100, 50);
+
+    /** list-ships and get-ship read data; notify sends it out; purge may delete. */
+    private static final Map<String, Tool> TOOLS = Map.of(
+            "list-ships", new Tool("list-ships", true, false, false),
+            "get-ship", new Tool("get-ship", true, false, false),
+            "notify", new Tool("notify", false, true, false),
+            "purge", new Tool("purge", false, false, true),
+            "echo", new Tool("echo", true, true, false));
+
+    private static final ToolCatalog CATALOG = TOOLS::get;
+
+    private static Result validate(String flow) {
+        return SubmittedFlowValidator.validate(flow, LIMITS, CATALOG);
+    }
+
+    private static Problem onlyProblem(Result result) {
+        assertFalse(result.accepted(), "expected a refusal");
+        return result.problems().get(0);
+    }
+
+    private static final String TWO_CALLS = """
+            inputParameters:
+              - name: ship-id
+                type: string
+                required: true
+            steps:
+              - name: ship
+                type: call
+                what: get-ship
+                with:
+                  id: "{{ship-id}}"
+              - name: fleet
+                type: call
+                what: list-ships
+            mappings:
+              - target: name
+                value: $.ship.name
+            """;
+
+    @Test
+    void validateShouldAcceptAFlowOverOfferedTools() {
+        Result result = validate(TWO_CALLS);
+        assertTrue(result.accepted(), () -> result.problems().toString());
+        assertEquals(List.of("get-ship", "list-ships"),
+                List.copyOf(result.flow().tools().keySet()));
+        assertEquals(2, result.flow().worstCaseToolCalls());
+        assertEquals(2, result.flow().unit().getSteps().size());
+        assertFalse(result.flow().needsApproval());
+    }
+
+    @Test
+    void hashShouldIgnoreFormattingAndKeyOrder() {
+        String reordered = """
+                steps: [{type: call, name: ship, with: {id: "{{ship-id}}"}, what: get-ship},
+                        {what: list-ships, name: fleet, type: call}]
+                mappings: [{value: $.ship.name, target: name}]
+                inputParameters: [{type: string, name: ship-id, required: true}]
+                """;
+        assertEquals(validate(TWO_CALLS).flow().hash(), validate(reordered).flow().hash());
+    }
+
+    @Test
+    void validateShouldRefuseAFlowLongerThanTheLimit() {
+        Result result = SubmittedFlowValidator.validate(TWO_CALLS,
+                new Limits(100, 50, 4, 4, 100, 50), CATALOG);
+        assertEquals(SubmittedFlowValidator.FLOW_TOO_LARGE, onlyProblem(result).code());
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {
+        "steps:\n  - &a {name: a, type: call, what: notify}\n  - *a\n",
+        "steps:\n  - !!map {name: a, type: call, what: notify}\n",
+        "steps:\n  - name: a\n    name: b\n    type: call\n    what: notify\n",
+        "- not a mapping\n",
+        "steps: [unclosed\n"})
+    void validateShouldRefuseADocumentTheParserMustNotRead(String flow) {
+        assertEquals(SubmittedFlowValidator.INVALID_DOCUMENT, onlyProblem(validate(flow)).code());
+    }
+
+    @Test
+    void validateShouldRefuseANestingDeeperThanTheParserBound() {
+        String deep = "steps: " + "[".repeat(40) + "]".repeat(40) + "\n";
+        assertEquals(SubmittedFlowValidator.INVALID_DOCUMENT, onlyProblem(validate(deep)).code());
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"script", "elicit", "sample", "roots"})
+    void validateShouldRefuseEachRefusedStepType(String type) {
+        Problem problem = onlyProblem(validate("steps:\n  - name: s\n    type: " + type + "\n"));
+        assertEquals(SubmittedFlowValidator.NOT_ALLOWED, problem.code());
+        assertTrue(problem.message().contains(type), problem.message());
+    }
+
+    @Test
+    void validateShouldRefuseAFieldTheAllowlistDoesNotList() {
+        Problem problem = onlyProblem(validate(
+                "steps:\n  - {name: s, type: call, what: notify, call: x.y}\n"));
+        assertEquals(SubmittedFlowValidator.NOT_ALLOWED, problem.code());
+    }
+
+    @Test
+    void validateShouldRefuseMappingSetsAndDefinitions() {
+        assertEquals(SubmittedFlowValidator.NOT_ALLOWED, onlyProblem(validate(
+                "definitions: {}\nsteps:\n  - {name: s, type: call, what: notify}\n")).code());
+    }
+
+    @Test
+    void validateShouldRefuseTheNamespaceFormOfACall() {
+        assertEquals(SubmittedFlowValidator.NOT_ALLOWED, onlyProblem(validate(
+                "steps:\n  - {name: s, type: call, what: crm.get-contact}\n")).code());
+    }
+
+    @Test
+    void validateShouldRefuseAForEachLimitThatIsAnExpression() {
+        assertEquals(SubmittedFlowValidator.NOT_ALLOWED, onlyProblem(validate("""
+                steps:
+                  - {name: all, type: call, what: list-ships}
+                  - name: each
+                    type: forEach
+                    items: all.ships
+                    limit: "all.count"
+                    do: {type: call, what: get-ship}
+                """)).code());
+    }
+
+    @Test
+    void validateShouldRefuseAnUnknownAndAForbiddenToolAlike() {
+        Problem unknown = onlyProblem(validate("steps:\n  - {name: s, type: call, what: nope}\n"));
+        // admin-tool exists on the endpoint, but the catalog does not offer it to this caller
+        Problem forbidden = onlyProblem(
+                validate("steps:\n  - {name: s, type: call, what: admin-tool}\n"));
+        assertEquals(SubmittedFlowValidator.UNKNOWN_TOOL, unknown.code());
+        assertEquals(unknown.code(), forbidden.code());
+        assertEquals(unknown.message().replace("nope", "x"),
+                forbidden.message().replace("admin-tool", "x"));
+    }
+
+    @Test
+    void validateShouldRefuseTwoStepsWithOneName() {
+        assertEquals(SubmittedFlowValidator.DUPLICATE_NAME, onlyProblem(validate("""
+                steps:
+                  - {name: s, type: call, what: notify}
+                  - {name: s, type: call, what: notify}
+                """)).code());
+    }
+
+    @Test
+    void validateShouldRefuseAnEndInsideAForEach() {
+        assertEquals(SubmittedFlowValidator.MISPLACED_STEP, onlyProblem(validate("""
+                steps:
+                  - {name: all, type: call, what: list-ships}
+                  - {name: each, type: forEach, items: all.ships, do: {type: end}}
+                """)).code());
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"auth.claims.sub == 'x'", "env.HOME != ''", "secrets"})
+    void validateShouldRefuseAGuardReadingANameTheFlowDoesNotHave(String guard) {
+        Problem problem = onlyProblem(validate(
+                "steps:\n  - {name: s, type: call, what: notify, onlyIf: \"" + guard + "\"}\n"));
+        assertEquals(SubmittedFlowValidator.UNKNOWN_VARIABLE, problem.code());
+    }
+
+    @Test
+    void validateShouldRefuseAGuardThatDoesNotCompile() {
+        assertEquals(SubmittedFlowValidator.INVALID_GUARD, onlyProblem(validate(
+                "steps:\n  - {name: s, type: call, what: notify, onlyIf: \"a ==\"}\n")).code());
+    }
+
+    @Test
+    void validateShouldRefuseAGuardLongerThanTheLimit() {
+        String guard = "s".repeat(SubmittedFlowValidator.MAX_EXPRESSION_LENGTH + 1);
+        assertEquals(SubmittedFlowValidator.INVALID_GUARD, onlyProblem(validate(
+                "steps:\n  - {name: s, type: call, what: notify, onlyIf: " + guard + "}\n"))
+                .code());
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"{{{ship.name}}}", "{{&ship.name}}", "{{> partial}}",
+        "{{=<% %>=}}"})
+    void validateShouldRefuseATemplateWithARefusedTag(String template) {
+        Problem problem = onlyProblem(validate("""
+                steps:
+                  - {name: ship, type: call, what: get-ship}
+                  - {name: send, type: call, what: notify, with: {text: "%s"}}
+                """.formatted(template)));
+        assertEquals(SubmittedFlowValidator.INVALID_TEMPLATE, problem.code());
+    }
+
+    @Test
+    void validateShouldRefuseATemplateReadingTheCallerClaims() {
+        assertEquals(SubmittedFlowValidator.UNKNOWN_VARIABLE, onlyProblem(validate(
+                "steps:\n  - {name: s, type: call, what: notify,"
+                        + " with: {to: \"{{auth.claims.email}}\"}}\n")).code());
+    }
+
+    @Test
+    void validateShouldAcceptASectionOverAStepOutput() {
+        Result result = validate("""
+                steps:
+                  - {name: fleet, type: call, what: list-ships}
+                  - name: send
+                    type: call
+                    what: notify
+                    with: {text: "{{#fleet.ships}}{{name}} {{/fleet.ships}}"}
+                """);
+        assertTrue(result.accepted(), () -> result.problems().toString());
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"$.fleet.ships[?(@.name =~ /(a+)+$/)]", "$..ships..name",
+        "$.fleet.ships[?(@.id == {{x}})]", "$.fleet[?(", ""})
+    void validateShouldRefuseAMappingWithARefusedFeature(String mapping) {
+        Problem problem = onlyProblem(validate("""
+                steps:
+                  - {name: fleet, type: call, what: list-ships}
+                mappings:
+                  - {target: out, value: "%s"}
+                """.formatted(mapping)));
+        assertTrue(Set.of(SubmittedFlowValidator.INVALID_MAPPING,
+                SubmittedFlowValidator.NOT_ALLOWED).contains(problem.code()), problem::toString);
+    }
+
+    @Test
+    void validateShouldAcceptARegexInsideAQuotedString() {
+        assertTrue(validate("""
+                steps:
+                  - {name: fleet, type: call, what: list-ships}
+                mappings:
+                  - {target: out, value: "$.fleet.ships[?(@.name == 'a =~ b')]"}
+                """).accepted());
+    }
+
+    @Test
+    void validateShouldRefuseMoreStepsThanTheLimit() {
+        StringBuilder flow = new StringBuilder("steps:\n");
+        for (int i = 0; i < 51; i++) {
+            flow.append("  - {name: s").append(i).append(", type: lookup, index: s0,")
+                    .append(" match: id, lookupValue: $.x, outputParameters: [id]}\n");
+        }
+        assertEquals(SubmittedFlowValidator.TOO_COSTLY, onlyProblem(validate(flow.toString()))
+                .code());
+    }
+
+    @Test
+    void validateShouldRefuseMoreTracksThanTheLimit() {
+        assertEquals(SubmittedFlowValidator.TOO_COSTLY, onlyProblem(validate("""
+                steps:
+                  - name: p
+                    type: parallel
+                    tracks:
+                      - {name: a, type: call, what: get-ship}
+                      - {name: b, type: call, what: get-ship}
+                      - {name: c, type: call, what: get-ship}
+                      - {name: d, type: call, what: get-ship}
+                      - {name: e, type: call, what: get-ship}
+                """)).code());
+    }
+
+    @Test
+    void validateShouldRefuseNestedLoopsThatMultiplyPastTheToolCallLimit() {
+        Problem problem = onlyProblem(validate("""
+                steps:
+                  - {name: all, type: call, what: list-ships}
+                  - name: outer
+                    type: forEach
+                    items: all.ships
+                    limit: 10
+                    do:
+                      name: inner
+                      type: forEach
+                      items: all.ships
+                      as: other
+                      limit: 10
+                      do: {name: one, type: call, what: get-ship}
+                """));
+        assertEquals(SubmittedFlowValidator.TOO_COSTLY, problem.code());
+        assertTrue(problem.message().contains("101"), problem.message());
+    }
+
+    @Test
+    void validateShouldRefuseStepsNestedPastTheDepthLimit() {
+        assertEquals(SubmittedFlowValidator.TOO_COSTLY, onlyProblem(validate("""
+                steps:
+                  - name: a
+                    type: sequence
+                    steps:
+                      - name: b
+                        type: sequence
+                        steps:
+                          - name: c
+                            type: sequence
+                            steps:
+                              - name: d
+                                type: sequence
+                                steps:
+                                  - name: e
+                                    type: sequence
+                                    steps: [{name: f, type: call, what: notify}]
+                """)).code());
+    }
+
+    @Test
+    void validateShouldCapAForEachLimitAtMaxLoopItems() {
+        Result result = validate("""
+                steps:
+                  - {name: all, type: call, what: list-ships}
+                  - {name: each, type: forEach, items: all.ships, limit: 5000,
+                     do: {name: one, type: lookup, index: all, match: id, lookupValue: $.x,
+                          outputParameters: [id]}}
+                """);
+        assertTrue(result.accepted(), () -> result.problems().toString());
+        assertEquals(100, ((OperationStepForEachSpec) result.flow().unit().getSteps()
+                .get("each")).getLimit());
+    }
+
+    @Test
+    void validateShouldGiveAForEachWithoutLimitTheLoopLimit() {
+        Result result = SubmittedFlowValidator.validate("""
+                steps:
+                  - {name: all, type: call, what: list-ships}
+                  - {name: each, type: forEach, items: all.ships,
+                     do: {name: one, type: call, what: get-ship}}
+                """, new Limits(16_384, 50, 4, 4, 100, 200), CATALOG);
+        assertEquals(101, result.flow().worstCaseToolCalls());
+        assertEquals(100, ((OperationStepForEachSpec) result.flow().unit().getSteps()
+                .get("each")).getLimit());
+    }
+
+    @Test
+    void planShouldAskApprovalForAToolThatNeedsIt() {
+        Result result = validate("steps:\n  - {name: p, type: call, what: purge}\n");
+        assertEquals(List.of("calls purge, which may change or delete data"),
+                result.flow().approvals());
+    }
+
+    @Test
+    void planShouldAskApprovalForASourceToSinkPath() {
+        Result result = validate("""
+                steps:
+                  - {name: ship, type: call, what: get-ship}
+                  - {name: send, type: call, what: notify, with: {text: "{{ship.name}}"}}
+                """);
+        assertTrue(result.flow().needsApproval());
+        assertTrue(result.flow().approvals().get(0).contains("get-ship"));
+    }
+
+    @Test
+    void planShouldNotAskApprovalForOneCallOfAToolThatIsBothSourceAndSink() {
+        assertFalse(validate("steps:\n  - {name: e, type: call, what: echo}\n").flow()
+                .needsApproval());
+    }
+
+    @Test
+    void planShouldAskApprovalForAToolThatIsBothSourceAndSinkInALoop() {
+        assertTrue(validate("""
+                steps:
+                  - {name: all, type: call, what: list-ships}
+                  - {name: each, type: forEach, items: all.ships, limit: 2,
+                     do: {name: e, type: call, what: echo}}
+                """).flow().needsApproval());
+    }
+
+    @Test
+    void checkInputsShouldRefuseMissingMistypedAndUndeclaredInputs() {
+        var flow = validate(TWO_CALLS).flow();
+        JsonNode missing = IkanosMappers.json().readTree("{}");
+        JsonNode mistyped = IkanosMappers.json().readTree("{\"ship-id\": 3}");
+        JsonNode undeclared = IkanosMappers.json().readTree(
+                "{\"ship-id\": \"a\", \"other\": 1}");
+        assertEquals(1, flow.checkInputs(missing).size());
+        assertEquals(1, flow.checkInputs(mistyped).size());
+        assertEquals(1, flow.checkInputs(undeclared).size());
+        assertTrue(flow.checkInputs(IkanosMappers.json().readTree("{\"ship-id\": \"a\"}"))
+                .isEmpty());
+    }
+
+    @Test
+    void parameterizedShouldRemoveLiteralValuesAndDescriptions() {
+        String flow = """
+                inputParameters: [{name: q, type: string, description: my secret query}]
+                steps:
+                  - {name: s, type: call, what: notify, with: {to: "ops@example.com",
+                     text: "{{q}}", count: 3}}
+                """;
+        String parameterized = validate(flow).flow().parameterized().toString();
+        assertFalse(parameterized.contains("ops@example.com"), parameterized);
+        assertFalse(parameterized.contains("my secret query"), parameterized);
+        assertFalse(parameterized.contains("3"), parameterized);
+        assertTrue(parameterized.contains("{{q}}"), parameterized);
+    }
+
+    @Test
+    void allowlistShouldClassifyEveryStepTypeOfTheShippedSchema() throws Exception {
+        JsonNode schema;
+        try (InputStream in = getClass().getClassLoader()
+                .getResourceAsStream("schemas/ikanos-schema.json")) {
+            assertNotNull(in);
+            schema = IkanosMappers.json().readTree(in);
+        }
+        Set<String> classified = new HashSet<>(SubmittedFlowValidator.ALLOWED_STEP_TYPES);
+        classified.addAll(SubmittedFlowValidator.REFUSED_STEP_TYPES);
+        for (JsonNode type : schema.at("/$defs/OperationStepBase/properties/type/enum")) {
+            assertTrue(classified.contains(type.asString()), "step type '" + type.asString()
+                    + "' is neither allowed nor refused in submitted flows");
+        }
+    }
+}

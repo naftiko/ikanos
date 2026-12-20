@@ -39,6 +39,7 @@ public class ControlManagementSpec {
     private final AtomicReference<ScriptingManagementSpec> scripting = new AtomicReference<>();
     private final AtomicReference<FlowManagementSpec> flows = new AtomicReference<>();
     private final AtomicReference<GuardManagementSpec> guards = new AtomicReference<>();
+    private final AtomicReference<CodeModeManagementSpec> codeMode = new AtomicReference<>();
 
     public boolean isHealth() {
         return health.get();
@@ -117,6 +118,15 @@ public class ControlManagementSpec {
 
     public void setGuards(GuardManagementSpec guards) {
         this.guards.set(guards);
+    }
+
+    @JsonInclude(JsonInclude.Include.NON_NULL)
+    public CodeModeManagementSpec getCodeMode() {
+        return codeMode.get();
+    }
+
+    public void setCodeMode(CodeModeManagementSpec codeMode) {
+        this.codeMode.set(codeMode);
     }
 
     /**
