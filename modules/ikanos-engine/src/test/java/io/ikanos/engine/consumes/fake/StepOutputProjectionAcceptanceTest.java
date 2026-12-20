@@ -15,15 +15,29 @@ package io.ikanos.engine.consumes.fake;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertInstanceOf;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
+import java.util.List;
 import java.util.Map;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.restlet.Request;
+import org.restlet.Response;
+import org.restlet.data.Method;
+import org.restlet.data.Status;
 import io.ikanos.Capability;
 import io.ikanos.engine.exposes.mcp.McpServerAdapter;
+import io.ikanos.engine.exposes.mcp.handler.PromptsGetHandler;
+import io.ikanos.engine.exposes.mcp.model.HandlerFailureResult;
+import io.ikanos.engine.exposes.mcp.model.HandlerResult;
+import io.ikanos.engine.exposes.mcp.model.JsonRpcError;
+import io.ikanos.engine.exposes.rest.ResourceRestlet;
+import io.ikanos.engine.exposes.rest.RestServerAdapter;
+import io.ikanos.engine.util.OutputSelectionException;
 import io.ikanos.spec.IkanosSpec;
+import io.ikanos.spec.exposes.rest.RestServerSpec;
 import io.ikanos.spec.util.IkanosMappers;
 import io.ikanos.spec.util.VersionHelper;
 import io.modelcontextprotocol.spec.McpSchema;
@@ -192,5 +206,199 @@ class StepOutputProjectionAcceptanceTest {
 
         assertTrue(String.valueOf(e.getMessage()).contains("step 'commits'"),
                 String.valueOf(e.getMessage()));
+    }
+
+    /**
+     * An MCP tool, an MCP prompt and a REST operation whose one step selects from the files of a
+     * pull request:
+     * {@code single} or {@code first}, as the {@code %s} placeholder says, of the renamed files,
+     * which there are none of.
+     */
+    private static final String SELECTING = """
+            ikanos: "%s"
+            capability:
+              consumes:
+                - type: fake
+                  namespace: github
+                  operations:
+                    get-pull-request-files:
+                      outputParameters: []
+                  responses:
+                    get-pull-request-files: >-
+                      [{"filename":"a.java","status":"added"},
+                      {"filename":"b.java","status":"removed"}]
+              exposes:
+                - type: mcp
+                  address: localhost
+                  port: 0
+                  namespace: github-mcp
+                  description: Pull request tools
+                  tools:
+                    renamed-file:
+                      description: The renamed file of a pull request
+                      steps:
+                        - name: files
+                          type: call
+                          what: github.get-pull-request-files
+                          outputParameters:
+                            - type: object
+                              mapping: "$[?(@.status == 'renamed')]"
+                              select: %s
+                  prompts:
+                    renamed-file:
+                      title: Renamed file
+                      description: Review the renamed file of a pull request
+                      steps:
+                        - name: files
+                          type: call
+                          what: github.get-pull-request-files
+                          outputParameters:
+                            - type: object
+                              mapping: "$[?(@.status == 'renamed')]"
+                              select: %s
+                      template:
+                        - role: user
+                          content: "Review {{files.filename}}."
+                - type: rest
+                  address: localhost
+                  port: 0
+                  namespace: github-rest
+                  resources:
+                    - path: /renamed
+                      name: renamed
+                      operations:
+                        - method: GET
+                          name: renamed-file
+                          steps:
+                            - name: files
+                              type: call
+                              what: github.get-pull-request-files
+                              outputParameters:
+                                - type: object
+                                  mapping: "$[?(@.status == 'renamed')]"
+                                  select: %s
+            """;
+
+    private static Capability selecting(String select) throws Exception {
+        return new Capability(IkanosMappers.lenientYaml().readValue(
+                SELECTING.formatted(IKANOS, select, select, select), IkanosSpec.class));
+    }
+
+    private static Response get(Capability capability, String path) {
+        RestServerAdapter adapter = (RestServerAdapter) capability.getServerAdapters().get(1);
+        RestServerSpec spec = (RestServerSpec) adapter.getSpec();
+        ResourceRestlet restlet = new ResourceRestlet(capability, spec,
+                spec.getResources().values().stream()
+                        .filter(r -> path.equals(r.getPath())).findFirst().orElseThrow());
+        Request request = new Request(Method.GET, "http://localhost" + path);
+        Response response = new Response(request);
+        restlet.handle(request, response);
+        return response;
+    }
+
+    @Test
+    void toolShouldAnswerTheSelectionErrorWhenASingleStepProjectionMatchesNothing()
+            throws Exception {
+        McpServerAdapter mcp = (McpServerAdapter) selecting("single").getServerAdapters().get(0);
+
+        McpSchema.CallToolResult result =
+                mcp.getToolHandler().handleToolCall("renamed-file", Map.of());
+
+        assertTrue(Boolean.TRUE.equals(result.isError()), String.valueOf(result));
+        assertEquals(new OutputSelectionException(0).getMessage(),
+                ((McpSchema.TextContent) result.content().get(0)).text());
+    }
+
+    @Test
+    void promptShouldAnswerInvalidParamsWhenASingleStepProjectionMatchesNothing()
+            throws Exception {
+        McpServerAdapter mcp = (McpServerAdapter) selecting("single").getServerAdapters().get(0);
+        PromptsGetHandler handler = new PromptsGetHandler(mcp, List.of(), List.of(), List.of());
+
+        HandlerResult result = handler.handle(IkanosMappers.json().readTree("""
+                {"jsonrpc":"2.0","id":1,"method":"prompts/get",
+                 "params":{"name":"renamed-file"}}"""));
+
+        HandlerFailureResult failure = assertInstanceOf(HandlerFailureResult.class, result);
+        assertEquals(JsonRpcError.INVALID_PARAMS, failure.rpcError());
+        assertTrue(failure.body().toString().contains("No result matches the request"),
+                failure.body().toString());
+    }
+
+    @Test
+    void operationShouldAnswerNotFoundWhenASingleStepProjectionMatchesNothing()
+            throws Exception {
+        Response response = get(selecting("single"), "/renamed");
+
+        assertEquals(Status.CLIENT_ERROR_NOT_FOUND, response.getStatus());
+        assertEquals(new OutputSelectionException(0).getMessage(),
+                response.getEntity().getText());
+    }
+
+    @Test
+    void toolShouldAnswerNullWhenAStepSelectionKeepsNothing() throws Exception {
+        McpServerAdapter mcp = (McpServerAdapter) selecting("first").getServerAdapters().get(0);
+
+        McpSchema.CallToolResult result =
+                mcp.getToolHandler().handleToolCall("renamed-file", Map.of());
+
+        assertFalse(Boolean.TRUE.equals(result.isError()), String.valueOf(result));
+        assertEquals(1, result.content().size(), String.valueOf(result));
+        assertEquals("null", ((McpSchema.TextContent) result.content().get(0)).text());
+    }
+
+    @Test
+    void operationShouldAnswerNullWhenAStepSelectionKeepsNothing() throws Exception {
+        Response response = get(selecting("first"), "/renamed");
+
+        assertEquals(Status.SUCCESS_OK, response.getStatus());
+        assertEquals("null", response.getEntity().getText());
+    }
+
+    @Test
+    void toolShouldFailRatherThanAnswerTheRawResponseWhenAStepProjectionIsTooLarge()
+            throws Exception {
+        // One large value placed under many properties passes the mapped-output bound
+        String blob = "x".repeat(2 * 1024 * 1024);
+        StringBuilder properties = new StringBuilder();
+        for (int i = 0; i < 10; i++) {
+            properties.append("                        copy").append(i)
+                    .append(": { type: string, mapping: \"$.blob\" }\n");
+        }
+        String yaml = """
+                ikanos: "%s"
+                capability:
+                  consumes:
+                    - type: fake
+                      namespace: store
+                      operations:
+                        get-blob:
+                          outputParameters: []
+                      responses:
+                        get-blob: '{"blob":"%s"}'
+                  exposes:
+                    - type: mcp
+                      address: localhost
+                      port: 0
+                      namespace: store-mcp
+                      description: Store tools
+                      tools:
+                        copies:
+                          description: Copies of a blob
+                          steps:
+                            - name: blob
+                              type: call
+                              what: store.get-blob
+                              outputParameters:
+                                - type: object
+                                  properties:
+                %s""".formatted(IKANOS, blob, properties);
+        McpServerAdapter mcp = mcp(yaml);
+
+        McpSchema.CallToolResult result = mcp.getToolHandler().handleToolCall("copies", Map.of());
+
+        assertTrue(Boolean.TRUE.equals(result.isError()), "the projection is refused");
+        String text = ((McpSchema.TextContent) result.content().get(0)).text();
+        assertFalse(text.contains(blob.substring(0, 1024)), "the raw response is not answered");
     }
 }

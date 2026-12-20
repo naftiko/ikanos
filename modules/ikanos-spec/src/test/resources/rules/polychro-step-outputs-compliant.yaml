@@ -66,3 +66,21 @@ capability:
                     items:
                       schema: commit
                       mappingSets: [commit]
+      prompts:
+        review-file:
+          title: "Review a file"
+          description: "Reviews the file of a pull request that has a status."
+          arguments:
+            status:
+              description: "The status of the file."
+          steps:
+            - name: file
+              type: call
+              what: github.get-pull-request-files
+              outputParameters:
+                - type: object
+                  mapping: "$[?(@.status == {{status}})]"
+                  select: first
+          template:
+            - role: user
+              content: "Review {{file.filename}}."

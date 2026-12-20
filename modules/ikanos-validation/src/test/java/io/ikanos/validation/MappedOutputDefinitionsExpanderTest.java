@@ -709,6 +709,48 @@ class MappedOutputDefinitionsExpanderTest {
     }
 
     @Test
+    void expandAllShouldRejectAMappingSetInTheStepOutputOfAnMcpPrompt() throws Exception {
+        IkanosSpec spec = read("""
+                ikanos: "%s"
+                capability:
+                  exposes:
+                    - type: mcp
+                      port: 3000
+                      namespace: tools
+                      definitions:
+                        mappingSets:
+                          ship:
+                            imo: "$.imo_number"
+                      prompts:
+                        brief:
+                          title: "Brief"
+                          description: "Brief the flagship."
+                          steps:
+                            - name: ship
+                              type: call
+                              what: erp.get-ship
+                              outputParameters:
+                                - type: object
+                                  properties:
+                                    imo: { type: string }
+                                  mappingSets: [ship]
+                          template:
+                            - role: user
+                              content: "Brief {{ship.imo}}."
+                      tools:
+                        get-ship:
+                          description: "Get ship."
+                          call: erp.get-ship
+                """.formatted(IKANOS));
+
+        List<String> errors = DefinitionsExpander.expandAll(spec).errors();
+
+        assertEquals(List.of("MCP adapter 'tools', prompt 'brief': 'schema:', 'mappings' and"
+                + " 'mappingSets' are not supported in the output of an MCP prompt step."
+                + " Declare the output inline."), errors);
+    }
+
+    @Test
     void expandAllShouldExpandASchemaInTheOutputOfANestedStep() throws Exception {
         IkanosSpec spec = read("""
                 ikanos: "%s"

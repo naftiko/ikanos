@@ -37,6 +37,7 @@ import io.ikanos.spec.OutputParameterSpec;
 import io.ikanos.spec.aggregates.AggregateFlowSpec;
 import io.ikanos.spec.aggregates.AggregateSpec;
 import io.ikanos.spec.exposes.ServerSpec;
+import io.ikanos.spec.exposes.mcp.McpServerPromptSpec;
 import io.ikanos.spec.exposes.mcp.McpServerResourceSpec;
 import io.ikanos.spec.exposes.mcp.McpServerSpec;
 import io.ikanos.spec.exposes.mcp.McpServerToolSpec;
@@ -310,6 +311,10 @@ public final class DefinitionsExpander {
                 for (Map.Entry<String, McpServerResourceSpec> resource
                         : mcp.getResources().entrySet()) {
                     ns.rejectResourceSchemas(resource.getKey(), resource.getValue());
+                }
+                for (Map.Entry<String, McpServerPromptSpec> prompt
+                        : mcp.getPrompts().entrySet()) {
+                    ns.rejectPromptSchemas(prompt.getKey(), prompt.getValue());
                 }
                 ns.finish();
             } else if (server instanceof RestServerSpec rest) {
@@ -815,6 +820,32 @@ public final class DefinitionsExpander {
                     errors.add(owner + ", resource '" + name + "': 'schema:', 'mappings' and"
                             + " 'mappingSets' are not supported in an MCP resource output. Declare"
                             + " the output inline.");
+                    return;
+                }
+            }
+        }
+
+        /**
+         * Report {@code schema:}, {@code mappings} or {@code mappingSets} anywhere in the outputs
+         * of the call steps of an MCP prompt (#1463): definitions do not reach prompts, so the
+         * reference would never be expanded.
+         */
+        void rejectPromptSchemas(String key, McpServerPromptSpec prompt) {
+            String name = prompt.getName() != null ? prompt.getName() : key;
+            List<OutputParameterSpec> all = new ArrayList<>();
+            for (OperationStepSpec step : NestedSteps.all(prompt.getSteps())) {
+                if (step instanceof OperationStepCallSpec call) {
+                    all.addAll(call.getOutputParameters());
+                }
+            }
+            for (OutputParameterSpec output : all) {
+                markListedMappingSets(output);
+            }
+            for (OutputParameterSpec output : all) {
+                if (referencesSchema(output) || hasMappings(output)) {
+                    errors.add(owner + ", prompt '" + name + "': 'schema:', 'mappings' and"
+                            + " 'mappingSets' are not supported in the output of an MCP prompt"
+                            + " step. Declare the output inline.");
                     return;
                 }
             }

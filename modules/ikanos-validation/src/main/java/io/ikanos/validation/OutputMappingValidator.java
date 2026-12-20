@@ -31,6 +31,7 @@ import io.ikanos.spec.consumes.http.HttpClientOperationSpec;
 import io.ikanos.spec.consumes.http.HttpClientResourceSpec;
 import io.ikanos.spec.consumes.http.HttpClientSpec;
 import io.ikanos.spec.exposes.ServerSpec;
+import io.ikanos.spec.exposes.mcp.McpServerPromptSpec;
 import io.ikanos.spec.exposes.mcp.McpServerResourceSpec;
 import io.ikanos.spec.exposes.mcp.McpServerSpec;
 import io.ikanos.spec.exposes.mcp.McpServerToolSpec;
@@ -216,6 +217,14 @@ public final class OutputMappingValidator {
                 String location = adapter + ", resource '" + resource.getName() + "'";
                 outputs(resource.getOutputParameters(), location, inputs, true);
                 stepOutputs(resource.getSteps(), location, inputs, true);
+            }
+            for (Map.Entry<String, McpServerPromptSpec> prompt : mcp.getPrompts().entrySet()) {
+                // A prompt's step outputs read its arguments (#1463)
+                Set<String> inputs = new LinkedHashSet<>(prompt.getValue().getArguments().keySet());
+                String name = prompt.getValue().getName() != null ? prompt.getValue().getName()
+                        : prompt.getKey();
+                stepOutputs(prompt.getValue().getSteps(), adapter + ", prompt '" + name + "'",
+                        inputs, true);
             }
         }
 

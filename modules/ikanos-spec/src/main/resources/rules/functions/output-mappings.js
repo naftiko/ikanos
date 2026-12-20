@@ -20,7 +20,8 @@
  *
  * check: inputs (warnings)
  *   - a placeholder that names no input the MCP tool, MCP resource, REST operation or aggregate
- *     flow declares;
+ *     flow declares (in a call step's output, #1463, nor a step of the unit; in an MCP prompt's
+ *     step output, no argument of the prompt nor a step);
  *   - a `{{name}}` inside a quoted string or a regular expression, which stays literal text.
  *
  * In an exposed output, `value` is a static value, never a mapping: only `mapping` is read. In a
@@ -111,6 +112,12 @@ export default function outputMappings(targetVal, options) {
           report);
         stepOutputs(resource, adapter + ", resource '" + r.key + "'",
           serverPath.concat("resources", r.locator), inputs, true, sets, report);
+      }
+      for (const p of entries(server.prompts)) {
+        // A prompt's step outputs read its arguments (#1463)
+        const prompt = p.value || {};
+        stepOutputs(prompt, adapter + ", prompt '" + p.key + "'",
+          serverPath.concat("prompts", p.locator), names(prompt.arguments), true, sets, report);
       }
     } else if (server.type === "rest") {
       const adapter = "REST adapter '" + server.namespace + "'";

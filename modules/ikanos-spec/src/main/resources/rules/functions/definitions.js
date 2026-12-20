@@ -35,7 +35,9 @@
  *                   does not have.
  *
  * The `outputParameters` of a call step (#1463), at any depth, are mapped
- * outputs of the unit that holds the step, checked as a call-mode unit's.
+ * outputs of the unit that holds the step, checked as a call-mode unit's. In
+ * an MCP resource or an MCP prompt, which definitions do not reach, they take
+ * no `schema:`, `mappings` or `mappingSets`.
  *
  * Covers MCP adapters, REST adapters and aggregates in a capability and at the
  * root of a standalone file. The engine and `ikanos validate` run the same checks when
@@ -541,6 +543,14 @@ function checkUnused(model, results) {
         walkOutput(p.value, r.path.concat("outputParameters", ...p.locator), refs);
       }
       for (const o of stepOutputs(r.value, r.path)) {
+        walkOutput(o.value, o.path, refs);
+      }
+      refs.filter((ref) => ref.kind === "mappingSet").forEach(use);
+    }
+    // So are those listed in the step outputs of an MCP prompt (#1463)
+    for (const p of unitsAt(model.owner.node.prompts, model.owner.path.concat("prompts"))) {
+      const refs = [];
+      for (const o of stepOutputs(p.value, p.path)) {
         walkOutput(o.value, o.path, refs);
       }
       refs.filter((ref) => ref.kind === "mappingSet").forEach(use);
@@ -1569,6 +1579,19 @@ function checkMappings(model, results) {
           });
         }
       });
+    }
+    // Nor do they reach the call steps of an MCP prompt (#1463)
+    for (const p of unitsAt(model.owner.node.prompts, model.owner.path.concat("prompts"))) {
+      for (const o of stepOutputs(p.value, p.path)) {
+        if (bindsDefinitions(o.value)) {
+          results.push({
+            message: model.owner.label + ", prompt '" + p.key + "': 'schema:', 'mappings'"
+              + " and 'mappingSets' are not supported in the output of an MCP prompt step."
+              + " Declare the output inline.",
+            path: o.path,
+          });
+        }
+      }
     }
   }
 }

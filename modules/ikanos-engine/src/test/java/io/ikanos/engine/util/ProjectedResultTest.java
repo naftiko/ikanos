@@ -108,13 +108,24 @@ class ProjectedResultTest {
     }
 
     @Test
-    void projectedResultShouldHaveNoBodyWhenTheProjectionIsNull() throws Exception {
-        ProjectedResult result = new ProjectedResult(new Live(), NullNode.instance);
+    void projectedResultShouldHaveNoBodyWhenThereIsNoProjection() throws Exception {
+        ProjectedResult result = new ProjectedResult(new Live(), null);
 
         assertFalse(result.hasBody());
         assertNull(result.text());
         assertNull(result.mediaType());
         assertNull(result.bytes(10));
+    }
+
+    @Test
+    void projectedResultShouldAnswerJsonNullWhenTheSelectionKeptNothing() throws Exception {
+        // As a call-mode unit answers a selection that keeps nothing (#1104)
+        ProjectedResult result = new ProjectedResult(new Live(), NullNode.instance);
+
+        assertTrue(result.hasBody());
+        assertEquals("null", result.text());
+        assertEquals("application/json", result.mediaType());
+        assertSame(NullNode.instance, result.document());
     }
 
     @Test

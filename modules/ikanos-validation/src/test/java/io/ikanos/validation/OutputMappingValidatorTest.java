@@ -444,6 +444,54 @@ class OutputMappingValidatorTest {
                 OutputMappingValidator.findWarnings(spec));
     }
 
+    @Test
+    void findWarningsShouldCheckThePlaceholdersOfAPromptStepOutput() throws Exception {
+        IkanosSpec spec = IkanosMappers.yaml().readValue("""
+                ikanos: "%s"
+                capability:
+                  consumes:
+                    - type: http
+                      namespace: lago
+                      baseUri: "https://api.example.com"
+                      resources:
+                        invoices:
+                          path: "/invoices"
+                          operations:
+                            list-invoices:
+                              method: GET
+                  exposes:
+                    - type: mcp
+                      port: 3000
+                      namespace: billing
+                      prompts:
+                        invoice-brief:
+                          title: "Invoice brief"
+                          description: "Brief an invoice."
+                          arguments:
+                            number:
+                              description: "Invoice number."
+                          steps:
+                            - name: invoice
+                              type: call
+                              what: lago.list-invoices
+                              outputParameters:
+                                - type: object
+                                  mapping: "$.invoices[?(@.number == {{number}})]"
+                                  select: first
+                                - type: object
+                                  mapping: "$.invoices[?(@.number == {{numbr}})]"
+                          template:
+                            - role: user
+                              content: "Brief {{invoice.id}}."
+                """.formatted(IKANOS), IkanosSpec.class);
+
+        assertEquals(List.of(), OutputMappingValidator.findErrors(spec));
+        assertEquals(List.of("MCP adapter 'billing', prompt 'invoice-brief', step 'invoice':"
+                + " placeholder {{numbr}} in mapping '$.invoices[?(@.number == {{numbr}})]' names"
+                + " no declared input, so it reads null unless one is passed."),
+                OutputMappingValidator.findWarnings(spec));
+    }
+
     /** A steps-mode tool with input {@code number}, running {@code steps}. */
     private static IkanosSpec steps(String steps) throws Exception {
         String yaml = """

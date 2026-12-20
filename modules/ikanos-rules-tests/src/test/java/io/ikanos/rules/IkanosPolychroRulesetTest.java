@@ -3115,6 +3115,13 @@ public class IkanosPolychroRulesetTest {
             line.contains("  warn  ikanos-output-mapping-inputs  ")
                 && line.contains("tool 'pull-request-read', step 'files': placeholder {{statuz}}")),
             output);
+        assertTrue(output.lines().anyMatch(line ->
+            line.contains("  warn  ikanos-output-mapping-inputs  ")
+                && line.contains("prompt 'review-file', step 'file': placeholder {{statuz}}")),
+            output);
+        assertTrue(output.lines().anyMatch(line -> line.contains("ikanos-definitions-mappings")
+            && line.contains("prompt 'review-file': 'schema:', 'mappings' and 'mappingSets' are"
+                + " not supported in the output of an MCP prompt step")), output);
     }
 
     @Test
