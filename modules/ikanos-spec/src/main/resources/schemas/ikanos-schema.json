@@ -4831,6 +4831,14 @@
                 "minLength": 1
               },
               "minItems": 1
+            },
+            "outputParameters": {
+              "type": "array",
+              "description": "The step's own projection of its result, in the mapped form of a call-mode tool's `outputParameters`: typed values with a JSONPath `mapping` read from the raw response, `items` and `properties`, or `schema:` with `mappings` and `mappingSets` from the `definitions` of the MCP adapter, REST adapter or aggregate that holds the step (not in an MCP resource, which definitions do not reach). The first entry that maps a value becomes the step's output, which later steps, `mappings` and lookups read, in place of the consumed operation's own `outputParameters`; it also becomes the result a unit without `mappings` returns when the step is its last call. Mappings may read the unit's inputs in their filters (`{{name}}`). Useful when guarded steps call different operations and each answer needs its own shape, such as a list of objects reduced to a few fields per item.\n\n**Example**:\n```yaml\nsteps:\n  - name: files\n    type: call\n    what: github.get-pull-request-files\n    onlyIf: \"method == 'get_files'\"\n    outputParameters:\n      - type: array\n        mapping: \"$\"\n        items:\n          type: object\n          properties:\n            filename: { type: string, mapping: \"$.filename\" }\n            status: { type: string, mapping: \"$.status\" }\n```",
+              "items": {
+                "$ref": "#/$defs/MappedOutputParameter"
+              },
+              "minItems": 1
             }
           },
           "required": [

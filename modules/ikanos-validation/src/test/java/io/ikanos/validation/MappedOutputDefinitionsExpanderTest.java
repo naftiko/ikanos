@@ -26,6 +26,8 @@ import io.ikanos.spec.aggregates.AggregateFlowSpec;
 import io.ikanos.spec.exposes.mcp.McpServerSpec;
 import io.ikanos.spec.exposes.mcp.McpServerToolSpec;
 import io.ikanos.spec.util.IkanosMappers;
+import io.ikanos.spec.util.OperationStepCallSpec;
+import io.ikanos.spec.util.OperationStepChoiceSpec;
 import io.ikanos.spec.util.VersionHelper;
 
 /**
@@ -664,6 +666,91 @@ class MappedOutputDefinitionsExpanderTest {
                 + " and 'mappingSets' are not supported in an MCP resource output. Declare the"
                 + " output"
                 + " inline."), errors);
+    }
+
+    @Test
+    void expandAllShouldRejectASchemaInTheStepOutputOfAnMcpResource() throws Exception {
+        IkanosSpec spec = read("""
+                ikanos: "%s"
+                capability:
+                  exposes:
+                    - type: mcp
+                      port: 3000
+                      namespace: tools
+                      definitions:
+                        schemas:
+                          ship:
+                            type: object
+                            properties:
+                              imo: { type: string }
+                      resources:
+                        flagship:
+                          description: "The flagship."
+                          uri: "data://flagship"
+                          steps:
+                            - name: ship
+                              type: call
+                              what: erp.get-ship
+                              outputParameters:
+                                - schema: ship
+                                  mappings:
+                                    imo: "$.imo_number"
+                      tools:
+                        get-ship:
+                          description: "Get ship."
+                          call: erp.get-ship
+                """.formatted(IKANOS));
+
+        List<String> errors = DefinitionsExpander.expandAll(spec).errors();
+
+        assertEquals(List.of("MCP adapter 'tools', resource 'flagship': 'schema:', 'mappings'"
+                + " and 'mappingSets' are not supported in an MCP resource output. Declare the"
+                + " output inline."), errors);
+    }
+
+    @Test
+    void expandAllShouldExpandASchemaInTheOutputOfANestedStep() throws Exception {
+        IkanosSpec spec = read("""
+                ikanos: "%s"
+                capability:
+                  exposes:
+                    - type: mcp
+                      port: 3000
+                      namespace: tools
+                      definitions:
+                        schemas:
+                          ship:
+                            type: object
+                            properties:
+                              imo: { type: string }
+                      tools:
+                        get-ship:
+                          description: "Get ship."
+                          inputParameters:
+                            kind: { type: string, description: "Kind." }
+                          steps:
+                            - name: pick
+                              type: choice
+                              if: "kind == 'ship'"
+                              then:
+                                name: ship
+                                type: call
+                                what: erp.get-ship
+                                outputParameters:
+                                  - schema: ship
+                                    mappings:
+                                      imo: "$.imo_number"
+                """.formatted(IKANOS));
+
+        DefinitionsExpander.Result result = DefinitionsExpander.expandAll(spec);
+
+        assertEquals(List.of(), result.errors());
+        McpServerSpec mcp = (McpServerSpec) spec.getCapability().getExposes().get(0);
+        OperationStepCallSpec ship = (OperationStepCallSpec) ((OperationStepChoiceSpec)
+                mcp.getTools().get("get-ship").getSteps().get("pick")).getThen();
+        OutputParameterSpec output = ship.getOutputParameters().get(0);
+        assertEquals("object", output.getType());
+        assertEquals("$.imo_number", output.getProperties().get(0).getMapping());
     }
 
     @Test
