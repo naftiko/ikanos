@@ -58,7 +58,8 @@ class PostgresStoresTest extends StoreConformanceTest {
     private static EmbeddedPostgres server;
 
     private String url;
-    private final List<Stores> replicas = new ArrayList<>();
+    /** Opened from several threads at once, by {@link #race} and the event log tests. */
+    private final List<Stores> replicas = new java.util.concurrent.CopyOnWriteArrayList<>();
 
     @BeforeAll
     static void startServer() throws IOException {
@@ -240,6 +241,19 @@ class PostgresStoresTest extends StoreConformanceTest {
         assertTrue(fromStart.truncated(), "A reader from 0 missed the dropped sequence 2");
         assertTrue(!stores.events().read(java.util.Set.of("a"), 2, 10).truncated(),
                 "A reader past the dropped event missed nothing");
+    }
+
+    @Test
+    void eventLogPruneShouldMeasureAgesToTheDatabaseTimeWhenNoClockIsGiven() {
+        Stores onDatabaseTime = replicaOnDatabaseTime();
+        onDatabaseTime.events().append(List.of(event("fresh", "a")));
+        // A replica whose clock runs a day ahead of the database
+        java.time.Instant ahead = java.time.Instant.now().plus(Duration.ofDays(1));
+
+        long dropped = onDatabaseTime.events().prune(ahead, name -> new io.ikanos.durable.store
+                .EventLog.Retention(Duration.ofHours(1), 0, Duration.ZERO));
+
+        assertEquals(0, dropped, "The event is an hour old at most on the database's clock");
     }
 
     @Test

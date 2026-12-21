@@ -71,7 +71,8 @@ public interface EventLog {
     /**
      * Drops the events that retention no longer keeps.
      *
-     * @param now the time ages are measured to
+     * @param now the time ages are measured to, on the store's clock; a store that records events
+     *        at its database's time measures them to that time instead
      * @param retention the retention of each name; {@code null} keeps a name's events
      * @return how many events were dropped
      */
