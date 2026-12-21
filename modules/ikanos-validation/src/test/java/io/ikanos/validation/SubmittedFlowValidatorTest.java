@@ -217,7 +217,8 @@ class SubmittedFlowValidatorTest {
 
     @ParameterizedTest
     @ValueSource(strings = {"{{{ship.name}}}", "{{&ship.name}}", "{{> partial}}",
-        "{{=<% %>=}}"})
+        "{{=<% %>=}}", "{{#ship}}{{/ship}}", "{{^ship}}none{{/ship}}", "{{$b}}{{ship}}{{/b}}",
+        "{{<parent}}{{/parent}}", "{{! comment}}", "{{.}}"})
     void validateShouldRefuseATemplateWithARefusedTag(String template) {
         Problem problem = onlyProblem(validate("""
                 steps:
@@ -234,22 +235,84 @@ class SubmittedFlowValidatorTest {
                         + " with: {to: \"{{auth.claims.email}}\"}}\n")).code());
     }
 
-    @Test
-    void validateShouldAcceptASectionOverAStepOutput() {
+    @ParameterizedTest
+    @ValueSource(strings = {"{{#ship}}{{/ship}}{{auth.claims.email}}",
+        "{{$b}}{{auth.claims.email}}{{/b}}"})
+    void validateShouldRefuseATemplateThatHidesACallerClaimReadBehindASection(String template) {
         Result result = validate("""
                 steps:
+                  - {name: ship, type: call, what: get-ship}
+                  - {name: send, type: call, what: notify, with: {text: "%s"}}
+                """.formatted(template));
+        assertFalse(result.accepted());
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {
+        "inputParameters: [{name: auth, type: string}]\nsteps:\n  - {name: s, type: call, what: notify}\n",
+        "steps:\n  - {name: auth, type: call, what: list-ships}\n",
+        "steps:\n  - {name: loop, type: forEach, items: \"[1]\", as: auth,"
+                + " do: {name: s, type: call, what: get-ship}}\n",
+        "steps:\n  - {name: outcome, type: call, what: list-ships}\n"})
+    void validateShouldRefuseAReservedName(String flow) {
+        assertEquals(SubmittedFlowValidator.DUPLICATE_NAME, onlyProblem(validate(flow)).code());
+    }
+
+    @Test
+    void validateShouldRefuseALoopItemNamedLikeAnInput() {
+        assertEquals(SubmittedFlowValidator.DUPLICATE_NAME, onlyProblem(validate("""
+                inputParameters: [{name: id, type: string}]
+                steps:
+                  - {name: loop, type: forEach, items: "[1]", as: id,
+                     do: {name: s, type: call, what: get-ship}}
+                """)).code());
+    }
+
+    @Test
+    void validateShouldRefuseADefaultLoopItemNameWhateverTheOrderOfTheSteps() {
+        String loop = "  - {name: loop, type: forEach, items: \"[1]\","
+                + " do: {name: s, type: call, what: get-ship}}\n";
+        String step = "  - {name: item, type: call, what: list-ships}\n";
+        assertEquals(SubmittedFlowValidator.DUPLICATE_NAME,
+                onlyProblem(validate("steps:\n" + loop + step)).code());
+        assertEquals(SubmittedFlowValidator.DUPLICATE_NAME,
+                onlyProblem(validate("steps:\n" + step + loop)).code());
+    }
+
+    @Test
+    void validateShouldAcceptTwoLoopsWithTheDefaultItemName() {
+        Result result = validate("""
+                steps:
+                  - {name: a, type: forEach, items: "[1]", limit: 2, do: {name: s, type: call, what: get-ship}}
+                  - {name: b, type: forEach, items: "[1]", limit: 2, do: {name: t, type: call, what: get-ship}}
+                """);
+        assertTrue(result.accepted(), () -> result.problems().toString());
+    }
+
+    @Test
+    void validateShouldRefuseALookupValueReadingTheCallerClaims() {
+        assertFalse(validate("""
+                steps:
                   - {name: fleet, type: call, what: list-ships}
-                  - name: send
-                    type: call
-                    what: notify
-                    with: {text: "{{#fleet.ships}}{{name}} {{/fleet.ships}}"}
+                  - {name: find, type: lookup, index: fleet, match: id,
+                     lookupValue: "$['{{auth.claims.sub}}']", outputParameters: [name]}
+                """).accepted());
+    }
+
+    @Test
+    void validateShouldAcceptAToolArgumentNamedType() {
+        Result result = validate("""
+                steps:
+                  - {name: s, type: call, what: notify, with: {type: sample}}
                 """);
         assertTrue(result.accepted(), () -> result.problems().toString());
     }
 
     @ParameterizedTest
     @ValueSource(strings = {"$.fleet.ships[?(@.name =~ /(a+)+$/)]", "$..ships..name",
-        "$.fleet.ships[?(@.id == {{x}})]", "$.fleet[?(", ""})
+        "$.fleet.ships[?(@.id == {{x}})]", "$.fleet[?(", "",
+        "$.it's[?(@.x =~ /a/)]", "$.it's..a..b", "$.a'b{{x}}",
+        "$.fleet.ships[?(@.name == 'a =~ b')]"})
     void validateShouldRefuseAMappingWithARefusedFeature(String mapping) {
         Problem problem = onlyProblem(validate("""
                 steps:
@@ -259,16 +322,6 @@ class SubmittedFlowValidatorTest {
                 """.formatted(mapping)));
         assertTrue(Set.of(SubmittedFlowValidator.INVALID_MAPPING,
                 SubmittedFlowValidator.NOT_ALLOWED).contains(problem.code()), problem::toString);
-    }
-
-    @Test
-    void validateShouldAcceptARegexInsideAQuotedString() {
-        assertTrue(validate("""
-                steps:
-                  - {name: fleet, type: call, what: list-ships}
-                mappings:
-                  - {target: out, value: "$.fleet.ships[?(@.name == 'a =~ b')]"}
-                """).accepted());
     }
 
     @Test
@@ -428,6 +481,25 @@ class SubmittedFlowValidatorTest {
         assertFalse(parameterized.contains("my secret query"), parameterized);
         assertFalse(parameterized.contains("3"), parameterized);
         assertTrue(parameterized.contains("{{q}}"), parameterized);
+    }
+
+    @Test
+    void parameterizedShouldRemoveTheTextAroundPlaceholdersAndQuotedLiterals() {
+        String flow = """
+                inputParameters: [{name: q, type: string}]
+                steps:
+                  - {name: fleet, type: call, what: list-ships,
+                     onlyIf: "q == 'jane@example.com'"}
+                  - {name: s, type: call, what: notify,
+                     with: {text: "Card 4111-1111 for {{q}}!"}}
+                mappings:
+                  - {target: out, value: "$.fleet[?(@.owner == 'acme-secret')]"}
+                """;
+        String parameterized = validate(flow).flow().parameterized().toString();
+        assertFalse(parameterized.contains("4111"), parameterized);
+        assertFalse(parameterized.contains("jane@example.com"), parameterized);
+        assertFalse(parameterized.contains("acme-secret"), parameterized);
+        assertTrue(parameterized.contains("<value>{{q}}<value>"), parameterized);
     }
 
     @Test

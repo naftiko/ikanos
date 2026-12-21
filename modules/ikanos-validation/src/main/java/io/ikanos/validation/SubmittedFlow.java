@@ -107,11 +107,23 @@ public record SubmittedFlow(JsonNode tree, String hash, McpServerToolSpec unit,
         };
     }
 
+    /** A whole Mustache tag, kept in a parameterized template. */
+    private static final java.util.regex.Pattern TAG =
+            java.util.regex.Pattern.compile("\\{\\{[^}]*}}");
+
+    /** A quoted literal of a guard or a JSONPath, with its escapes. */
+    private static final java.util.regex.Pattern QUOTED =
+            java.util.regex.Pattern.compile("'(?:[^'\\\\]|\\\\.)*'|\"(?:[^\"\\\\]|\\\\.)*\"");
+
+    /** What a parameterized flow keeps in place of a literal. */
+    static final String VALUE = "<value>";
+
     /**
      * The flow as logs, traces and {@code ikanos export flows} keep it: the canonical tree with
-     * every literal value an agent wrote in a {@code with} replaced by {@code "<value>"}, and the
-     * descriptions of its inputs removed, so neither data nor free text is kept. Templates,
-     * guards and mappings are logic and stay.
+     * the descriptions of its inputs removed and every literal an agent wrote replaced by
+     * {@code "<value>"}: a {@code with} value without a placeholder, the text around the
+     * placeholders of one with them, and the quoted strings of guards, lookup values and
+     * mappings. Names, placeholders, operators and numbers are logic and stay.
      *
      * @return a new tree, in canonical key order
      */
@@ -120,6 +132,11 @@ public record SubmittedFlow(JsonNode tree, String hash, McpServerToolSpec unit,
         for (JsonNode input : copy.path("inputParameters")) {
             if (input instanceof ObjectNode object) {
                 object.remove("description");
+            }
+        }
+        for (JsonNode mapping : copy.path("mappings")) {
+            if (mapping instanceof ObjectNode object && object.get("value") != null) {
+                object.put("value", withoutQuoted(object.get("value").asString()));
             }
         }
         parameterize(copy);
@@ -131,9 +148,19 @@ public record SubmittedFlow(JsonNode tree, String hash, McpServerToolSpec unit,
             if (object.get("with") instanceof ObjectNode with) {
                 for (String key : new ArrayList<>(with.propertyNames())) {
                     JsonNode value = with.get(key);
-                    if (!(value.isString() && value.asString().contains("{{"))) {
-                        with.put(key, "<value>");
-                    }
+                    with.put(key, value.isString() && value.asString().contains("{{")
+                            ? onlyTags(value.asString()) : VALUE);
+                }
+            }
+            for (String key : List.of("onlyIf", "if", "items", "lookupValue")) {
+                if (object.get(key) != null && object.get(key).isString()) {
+                    object.put(key, withoutQuoted(object.get(key).asString()));
+                }
+            }
+            if (object.get("successCriteria") instanceof tools.jackson.databind.node.ArrayNode
+                    criteria) {
+                for (int i = 0; i < criteria.size(); i++) {
+                    criteria.set(i, withoutQuoted(criteria.get(i).asString()));
                 }
             }
             for (JsonNode child : object) {
@@ -144,5 +171,28 @@ public record SubmittedFlow(JsonNode tree, String hash, McpServerToolSpec unit,
                 parameterize(child);
             }
         }
+    }
+
+    /** A template with each run of text between its tags replaced by {@link #VALUE}. */
+    static String onlyTags(String template) {
+        StringBuilder out = new StringBuilder();
+        java.util.regex.Matcher tags = TAG.matcher(template);
+        int last = 0;
+        while (tags.find()) {
+            if (tags.start() > last) {
+                out.append(VALUE);
+            }
+            out.append(tags.group());
+            last = tags.end();
+        }
+        if (last < template.length()) {
+            out.append(VALUE);
+        }
+        return out.toString();
+    }
+
+    /** An expression with each quoted literal replaced by a quoted {@link #VALUE}. */
+    static String withoutQuoted(String expression) {
+        return QUOTED.matcher(expression).replaceAll("'" + VALUE + "'");
     }
 }
