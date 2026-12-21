@@ -3043,6 +3043,22 @@ rules:
       functionOptions:
         check: webhook-verification-timestamp
 
+  ikanos-event-ordered-source:
+    message: "{{error}}"
+    description: >
+      A trigger with `on.ordered` runs one execution at a time per ordering key
+      (`key`) or per Kafka partition (`partition`), so its events must carry one.
+      Ordered by key, each consumed source it starts on must declare its `key`;
+      ordered by partition, each must be a Kafka source. An aggregate contract
+      carries neither. The engine refuses the capability when it loads.
+    severity: error
+    recommended: true
+    given: "$"
+    then:
+      function: events
+      functionOptions:
+        check: event-ordered-source
+
   ikanos-event-has-producer:
     message: "{{error}}"
     description: >

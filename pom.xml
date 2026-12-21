@@ -503,6 +503,12 @@
                 <artifactId>org.restlet.ext.mcp</artifactId>
                 <version>${restlet.version}</version>
             </dependency>
+            <!-- The WebSocket client of stream event sources (MCP Events, #1481) -->
+            <dependency>
+                <groupId>org.restlet</groupId>
+                <artifactId>org.restlet.ext.websocket</artifactId>
+                <version>${restlet.version}</version>
+            </dependency>
             <dependency>
                 <groupId>org.slf4j</groupId>
                 <artifactId>slf4j-api</artifactId>

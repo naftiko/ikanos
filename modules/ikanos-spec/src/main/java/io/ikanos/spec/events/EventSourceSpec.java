@@ -25,7 +25,9 @@ import com.fasterxml.jackson.annotation.JsonInclude;
  * reports, how its deliveries arrive, and how each one maps to the envelope
  * {@code {eventId, name, timestamp, data}}.
  *
- * <p>The engine runs the sources delivered by {@code webhook}, {@code poll} and {@code mcp}.</p>
+ * <p>The engine runs the sources delivered by {@code webhook}, {@code poll}, {@code mcp} and
+ * {@code stream}. A source may name each event's ordering {@code key}, on which a trigger with
+ * {@code on.ordered: key} runs one execution at a time.</p>
  */
 @JsonInclude(JsonInclude.Include.NON_NULL)
 public class EventSourceSpec {
@@ -35,6 +37,7 @@ public class EventSourceSpec {
     private volatile EventDeliverySpec delivery;
     private volatile String eventId;
     private volatile String timestamp;
+    private volatile String key;
     private volatile Map<String, EventPayloadParameterSpec> outputParameters;
     private volatile OnFailureSpec onFailure;
 
@@ -58,6 +61,13 @@ public class EventSourceSpec {
     /** @return the JSONPath to the time of the event, or {@code null} for the receipt time */
     public String getTimestamp() { return timestamp; }
     public void setTimestamp(String timestamp) { this.timestamp = timestamp; }
+
+    /**
+     * @return a JSONPath (starting with {@code $}) or a CEL expression over the delivery that
+     *         gives the event's ordering key, or {@code null}
+     */
+    public String getKey() { return key; }
+    public void setKey(String key) { this.key = key; }
 
     /** @return the typed payload fields, each with its {@code mapping}; empty when none */
     @JsonInclude(JsonInclude.Include.NON_EMPTY)

@@ -476,6 +476,148 @@ class EventsValidatorTest {
         assertOneError(errorsWith("w.url == publicUrl", "w.url == endpoint"), "endpoint");
     }
 
+    /** A stream source of the registry, appended to its events. */
+    private static final String STREAM = """
+                        ship-moved:
+                          delivery:
+                            type: stream
+                            protocol: sse
+                            call: registry.list-changes
+                            match: "event == 'ship.moved'"
+                          eventId: "$.id"
+                          key: "data.imo"
+                          outputParameters:
+                            imo: { type: string, mapping: "$.data.imo" }
+                """;
+
+    /** The document with the stream source, and {@code record-departure} started by it. */
+    private static String withStream(String stream) {
+        return document().replace("""
+                  aggregates:
+                """, stream + """
+                  aggregates:
+                """);
+    }
+
+    @Test
+    void checkShouldAcceptAStreamSourceWithAKeyAndAnOrderedTrigger() {
+        String yaml = withStream(STREAM).replace("""
+                            event: registry.ship-status-changed
+                            when: "data.newStatus == 'departed'"
+                            key: "data.imo + eventId"
+                """, """
+                            event: registry.ship-moved
+                            ordered: key
+                """);
+        EventsValidator.Findings findings = EventsValidator.check(spec(yaml));
+        assertEquals(List.of(), findings.errors());
+        assertEquals(List.of(), EventsValidator.notRunYet(spec(yaml)).stream()
+                .filter(place -> place.contains("ordered")).toList());
+    }
+
+    @Test
+    void checkShouldRefuseAStreamMatchOverAnUnknownName() {
+        assertOneError(errors(withStream(STREAM.replace("event == 'ship.moved'",
+                "kind == 'ship.moved'"))), "The match of event source 'registry.ship-moved'");
+    }
+
+    @Test
+    void checkShouldRefuseAKeyThatIsNotAKey() {
+        assertOneError(errors(withStream(STREAM.replace("key: \"data.imo\"",
+                "key: \"id == ''\""))), "The key of event source 'registry.ship-moved'");
+    }
+
+    @Test
+    void checkShouldRefuseASubscribeOnAnSseStream() {
+        assertOneError(errors(withStream(STREAM.replace("""
+                            match: "event == 'ship.moved'"
+                """, """
+                            match: "event == 'ship.moved'"
+                            subscribe: "{}"
+                """))), "only a websocket stream sends");
+    }
+
+    @Test
+    void checkShouldRefuseAStreamOfAnotherAdaptersOperation() {
+        assertOneError(errors(withStream(STREAM.replace("call: registry.list-changes",
+                "call: other.list-changes"))), "The stream call of event source");
+    }
+
+    @Test
+    void checkShouldRefuseAWebSocketStreamOnAnAdapterWithATunnel() {
+        String yaml = withStream(STREAM.replace("protocol: sse", "protocol: websocket")
+                .replace("match: \"event == 'ship.moved'\"", "match: \"data.kind == 'moved'\""))
+                .replace("""
+                      baseUri: "https://registry.example/api"
+                """, """
+                      baseUri: "https://registry.example/api"
+                      tunnel:
+                        type: ziti
+                        service: registry
+                        identity: "{{ZITI_IDENTITY}}"
+                """);
+        List<String> errors = errors(yaml);
+        assertTrue(errors.stream().anyMatch(error -> error.contains("declares a tunnel")),
+                errors.toString());
+    }
+
+    @Test
+    void checkShouldRefuseAStreamOnAnMcpAdapter() {
+        String yaml = document().replace("""
+                  aggregates:
+                """, """
+                    - type: mcp
+                      namespace: upstream
+                      endpoint: "https://upstream.example/mcp"
+                      events:
+                        moved:
+                          delivery:
+                            type: stream
+                            protocol: sse
+                            call: upstream.watch
+                          eventId: "$.id"
+                  aggregates:
+                """);
+        List<String> errors = errors(yaml);
+        assertTrue(errors.stream().anyMatch(error -> error.contains("is a mcp adapter")),
+                errors.toString());
+    }
+
+    @Test
+    void checkShouldRefuseAnOrderedTriggerOnASourceWithoutKey() {
+        assertOneError(errorsWith("""
+                            when: "data.newStatus == 'departed'"
+                """, """
+                            when: "data.newStatus == 'departed'"
+                            ordered: key
+                """), "declares no key");
+    }
+
+    @Test
+    void checkShouldRefuseAnOrderedTriggerOnAContract() {
+        assertOneError(errorsWith("""
+                            event: voyages.ship-departed
+                            with: { imo: "$.data.imo" }
+                """, """
+                            event: voyages.ship-departed
+                            ordered: key
+                            with: { imo: "$.data.imo" }
+                """), "is an aggregate contract");
+    }
+
+    @Test
+    void checkShouldRefuseATriggerOrderedByPartitionOnASourceWithoutPartitions() {
+        String yaml = withStream(STREAM).replace("""
+                            event: registry.ship-status-changed
+                            when: "data.newStatus == 'departed'"
+                            key: "data.imo + eventId"
+                """, """
+                            event: registry.ship-moved
+                            ordered: partition
+                """);
+        assertOneError(errors(yaml), "has no partitions");
+    }
+
     @Test
     void declaredShouldNameEveryPlaceThatUsesEvents() {
         List<String> places = EventsValidator.declared(spec(document()));

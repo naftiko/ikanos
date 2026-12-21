@@ -27,6 +27,10 @@ import com.fasterxml.jackson.annotation.JsonInclude;
  * first answer or after it ({@code startFrom});</li>
  * <li>{@code mcp}: an event type of an upstream MCP server ({@code event}, with the subscription
  * arguments in {@code with}).</li>
+ * <li>{@code stream}: a stream the upstream keeps open, opened by calling an operation of the
+ * adapter ({@code call}, {@code with}) over Server-Sent Events or WebSocket ({@code protocol}),
+ * each message one delivery, picked by {@code match}, its resume point at {@code cursor} (the
+ * SSE event ID by default); a WebSocket session first sends {@code subscribe}.</li>
  * </ul>
  */
 @JsonInclude(JsonInclude.Include.NON_NULL)
@@ -36,6 +40,13 @@ public class EventDeliverySpec {
     public static final String WEBHOOK = "webhook";
     public static final String POLL = "poll";
     public static final String MCP = "mcp";
+    public static final String STREAM = "stream";
+
+    /** The stream protocols: Server-Sent Events. */
+    public static final String SSE = "sse";
+
+    /** The stream protocols: WebSocket. */
+    public static final String WEBSOCKET = "websocket";
 
     /** Where a check source with no checkpoint starts: after what is there now (the default). */
     public static final String LATEST = "latest";
@@ -52,6 +63,8 @@ public class EventDeliverySpec {
     private volatile Integer intervalMs;
     private volatile String event;
     private volatile String startFrom;
+    private volatile String protocol;
+    private volatile String subscribe;
 
     public EventDeliverySpec() {}
 
@@ -91,6 +104,17 @@ public class EventDeliverySpec {
      */
     public String getStartFrom() { return startFrom; }
     public void setStartFrom(String startFrom) { this.startFrom = startFrom; }
+
+    /** @return {@value #SSE} or {@value #WEBSOCKET}, for a {@code stream} delivery */
+    public String getProtocol() { return protocol; }
+    public void setProtocol(String protocol) { this.protocol = protocol; }
+
+    /**
+     * @return the text a {@code websocket} stream sends on each new session, a Mustache template
+     *         whose {@code cursor} is the checkpoint, or {@code null}
+     */
+    public String getSubscribe() { return subscribe; }
+    public void setSubscribe(String subscribe) { this.subscribe = subscribe; }
 
     /** @return the upstream MCP event type */
     public String getEvent() { return event; }

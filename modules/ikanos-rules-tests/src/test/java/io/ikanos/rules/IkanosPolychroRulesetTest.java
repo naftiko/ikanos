@@ -3408,6 +3408,12 @@ public class IkanosPolychroRulesetTest {
     }
 
     @Test
+    public void orderedSourceRuleShouldFireOnAnOrderedTriggerOnASourceWithoutKey() {
+        assertFiresOn(EVENT_FLOWS_VIOLATIONS, "ikanos-event-ordered-source", List.of(
+            FLOWS + "track-issue.on.ordered"));
+    }
+
+    @Test
     public void eventRulesShouldNotFireOnTheCompliantFixture() {
         String output = lintFixtureAtSeverity("rules/polychro-events-compliant.yaml", "info")
             .output();

@@ -13,7 +13,6 @@
  */
 package io.ikanos.engine.events;
 
-import java.math.BigDecimal;
 import java.time.Duration;
 import java.util.LinkedHashMap;
 import java.util.Map;
@@ -30,8 +29,9 @@ import tools.jackson.databind.ObjectMapper;
 /**
  * The {@code on:} trigger of one flow (plan item 11): which events start it, the guard each
  * event must pass before an execution exists ({@code when}), the inputs it gets from the
- * envelope ({@code with}), and the key that makes its start idempotent ({@code key}, by default
- * the event ID, kept {@code keyTtlMs}).
+ * envelope ({@code with}), the key that makes its start idempotent ({@code key}, by default
+ * the event ID, kept {@code keyTtlMs}), and the lane its executions run one at a time in
+ * ({@code ordered}).
  */
 final class FlowTrigger {
 
@@ -102,12 +102,29 @@ final class FlowTrigger {
         }
         Object value = StepGuard.value("The key of the trigger of flow '" + ref + "'",
                 spec.getKey(), event.guardParameters(), evaluationLimit);
-        if (value == null || String.valueOf(value).isBlank()) {
+        String key = SourceMapping.text(value);
+        if (key == null || key.isBlank()) {
             throw new IllegalArgumentException("The key of the trigger of flow '" + ref
                     + "' gives no value for event '" + event.name() + "'");
         }
-        return value instanceof Double number && number == Math.rint(number)
-                ? BigDecimal.valueOf(number).toBigInteger().toString() : String.valueOf(value);
+        return key;
+    }
+
+    /** Whether the flow's executions run one at a time per lane ({@code ordered}). */
+    boolean isOrdered() {
+        return spec.getOrdered() != null;
+    }
+
+    /**
+     * The lane an execution for the event runs in, one at a time and in the order the events
+     * arrived, or {@code null} when the trigger is not ordered: the flow and the event's ordering
+     * key, the empty key for an event that has none.
+     */
+    String lane(EventEnvelope event) {
+        if (!isOrdered()) {
+            return null;
+        }
+        return ref + "\n" + spec.getOrdered() + "\n" + (event.key() == null ? "" : event.key());
     }
 
     /** The flow's inputs, each read by its {@code with} JSONPath from the envelope. */

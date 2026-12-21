@@ -70,6 +70,20 @@ capability:
           onFailure:
             retry: { maxAttempts: 3, initialDelayMs: 1000, maxDelayMs: 60000, multiplier: 2 }
             deadLetter: store
+        ship-moved:
+          description: A ship reported its position
+          delivery:
+            type: stream
+            protocol: websocket
+            call: registry.list-changes
+            with: { since: "{{cursor}}" }
+            match: "data.kind == 'moved'"
+            cursor: "$.data.seq"
+            subscribe: '{"subscribe": "positions", "after": "{{cursor}}"}'
+          eventId: "$.data.seq"
+          key: "$.data.imo"
+          outputParameters:
+            imo: { type: string, mapping: "$.data.imo" }
   aggregates:
     - title: Voyages
       namespace: voyages
@@ -107,6 +121,19 @@ capability:
               with:
                 imo: "{{imo}}"
                 name: "$.get-ship.vessel_name"
+        track-ship:
+          description: Tracks a ship's positions, one at a time per ship
+          on:
+            event: registry.ship-moved
+            ordered: key
+            with: { imo: "$.data.imo" }
+          inputParameters:
+            imo: { type: string, description: The ship's IMO number, required: true }
+          steps:
+            - name: get-ship
+              type: call
+              what: registry.get-ship
+              with: { imo_number: "{{imo}}" }
         clear-departure:
           description: Clears a departure once a berth is assigned
           on:
