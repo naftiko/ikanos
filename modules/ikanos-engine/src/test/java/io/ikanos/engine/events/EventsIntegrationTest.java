@@ -41,7 +41,15 @@ import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
+import java.lang.reflect.Field;
+import java.util.Map;
+
 import io.ikanos.Capability;
+import io.ikanos.durable.ExecutionId;
+import io.ikanos.durable.store.ExecutionRecord;
+import io.ikanos.durable.store.ExecutionStatus;
+import io.ikanos.durable.store.Stores;
+import io.ikanos.engine.execution.Durability;
 import io.ikanos.durable.EventIds;
 import io.ikanos.durable.store.LoggedEvent;
 import io.ikanos.spec.IkanosSpec;
@@ -131,6 +139,10 @@ class EventsIntegrationTest {
                           description: A departure was cleared
                           outputParameters:
                             imo: { type: string, required: true }
+                        departure-audited:
+                          description: A departure was audited
+                          outputParameters:
+                            imo: { type: string, required: true }
                       flows:
                         record-departure:
                           description: Records a departure
@@ -144,6 +156,19 @@ class EventsIntegrationTest {
                             - name: publish
                               type: emit
                               event: voyages.ship-departed
+                              with: { imo: "{{imo}}" }
+                        audit-departure:
+                          description: Audits a departure, keyed by nothing for a departure
+                          on:
+                            event: registry.ship-status-changed
+                            key: "data.newStatus == 'departed' ? '' : data.imo"
+                            with: { imo: "$.data.imo" }
+                          inputParameters:
+                            imo: { type: string, description: The ship, required: true }
+                          steps:
+                            - name: publish
+                              type: emit
+                              event: voyages.departure-audited
                               with: { imo: "{{imo}}" }
                         clear-departure:
                           description: Clears a departure
@@ -232,6 +257,8 @@ class EventsIntegrationTest {
                 count(found, "voyages.departure-cleared") == 1);
         assertEquals(1, count(events, "voyages.ship-departed"), events.toString());
         assertEquals(1, count(events, "voyages.departure-cleared"), events.toString());
+        // The audit flow's key gives nothing for a departure: skipped, the others still start
+        assertEquals(0, count(events, "voyages.departure-audited"), events.toString());
 
         EventEnvelope departed = EventEnvelope.of(events.stream()
                 .filter(e -> e.event().name().equals("voyages.ship-departed")).findFirst()
@@ -244,6 +271,25 @@ class EventsIntegrationTest {
         Thread.sleep(700);
         assertEquals(1, count(events(), "voyages.ship-departed"));
         assertEquals(1, count(events(), "voyages.departure-cleared"));
+    }
+
+    @Test
+    void webhookShouldAnswer500WhileAnotherStartOfTheSameKeyIsInProgress() throws Exception {
+        int port = freePort();
+        capability = load(durability("memory", null), port);
+        capability.start();
+        Field field = Durability.class.getDeclaredField("stores");
+        field.setAccessible(true);
+        Stores stores = (Stores) field.get(capability.getDurability());
+        // Indexed, its envelope not yet journaled: a start cut short, or still in progress
+        stores.index().create(new ExecutionRecord(new ExecutionId(TriggeredExecutions.baseId(
+                "voyages.record-departure", "d-9")), "sha256:any", "event:voyages.record-departure",
+                ExecutionStatus.RUNNING, Instant.now(), null, Map.of()));
+
+        assertEquals(500, deliver(port, "msg-9", departure("d-9", "IMO9", "departed"), true)
+                .statusCode());
+        Thread.sleep(700);
+        assertEquals(0, count(events(), "voyages.ship-departed"));
     }
 
     @Test
@@ -272,11 +318,14 @@ class EventsIntegrationTest {
         assertEquals(400, deliver(port, "msg-3", "not json", true).statusCode());
         assertEquals(422, deliver(port, "msg-4",
                 "{\"delivery_id\":\"d-4\",\"imo_number\":{\"a\":1}}", true).statusCode());
-        // Passes no 'when': acknowledged, starts nothing
+        // Passes no 'when' of record-departure: only the audit flow starts
         assertEquals(204, deliver(port, "msg-5", departure("d-5", "IMO1", "docked"), true)
                 .statusCode());
+        List<LoggedEvent> events = awaitEvents(found ->
+                count(found, "voyages.departure-audited") == 1);
         Thread.sleep(700);
-        assertEquals(List.of(), events());
+        assertEquals(1, count(events, "voyages.departure-audited"), events.toString());
+        assertEquals(0, count(events(), "voyages.ship-departed"));
     }
 
     @Test

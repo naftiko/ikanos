@@ -15,7 +15,6 @@ package io.ikanos.engine.events;
 
 import java.nio.charset.StandardCharsets;
 import java.security.GeneralSecurityException;
-import java.security.MessageDigest;
 import java.time.Clock;
 import java.util.ArrayList;
 import java.util.Base64;
@@ -29,6 +28,7 @@ import java.util.Objects;
 import javax.crypto.Mac;
 import javax.crypto.spec.SecretKeySpec;
 
+import io.ikanos.engine.util.Secrets;
 import io.ikanos.spec.events.WebhooksSpec;
 import io.ikanos.validation.EventExpressions;
 import dev.cel.common.types.CelType;
@@ -256,7 +256,7 @@ final class WebhookVerifier {
             byte[] expected = hmac(mac, key, signed);
             for (byte[] signature : given) {
                 // Every comparison runs, so the time taken does not tell which one matched
-                matched |= MessageDigest.isEqual(expected, signature);
+                matched |= Secrets.matches(expected, signature);
             }
         }
         return matched;

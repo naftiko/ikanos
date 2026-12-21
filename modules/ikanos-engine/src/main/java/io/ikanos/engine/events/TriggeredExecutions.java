@@ -203,10 +203,13 @@ final class TriggeredExecutions {
             Instant now = clock.instant();
             if (runner.input(id).isEmpty()) {
                 // A start cut short before its envelope was recorded, which was never
-                // acknowledged: the redelivery starts the next one, unless that start may still
-                // be in progress on another replica.
+                // acknowledged: the redelivery starts the next one. While that start may still
+                // be in progress on another replica, this one fails, so the upstream redelivers
+                // (or the follower reads the event again) rather than the event being taken
+                // for a repeat and lost.
                 if (created.plus(runner.leaseFor()).isAfter(now)) {
-                    return false;
+                    throw new IllegalStateException("The start of flow '" + trigger.ref()
+                            + "' for this event is in progress elsewhere; try again later");
                 }
                 continue;
             }
@@ -237,14 +240,26 @@ final class TriggeredExecutions {
             }
             seen.put(remembered, now.plus(ttl));
         }
-        workers.execute(() -> {
+        // Tracked like a journaled run, so drain waits for it
+        ExecutionId id = new ExecutionId("direct:" + java.util.UUID.randomUUID());
+        FutureTask<Void> task = new FutureTask<>(() -> {
             try {
                 runFlow(trigger, event, inputs);
             } catch (Exception e) {
                 LOGGER.log(Level.WARNING, "Flow '" + trigger.ref() + "' failed for event '"
                         + event.eventId() + "' of '" + event.name() + "'", e);
+            } finally {
+                running.remove(id);
             }
+            return null;
         });
+        running.put(id, task);
+        try {
+            workers.execute(task);
+        } catch (RuntimeException e) {
+            running.remove(id, task);
+            throw e;
+        }
         return true;
     }
 
@@ -412,6 +427,8 @@ final class TriggeredExecutions {
     /**
      * Stops starting executions and waits at most {@code timeout} for those running: each
      * finishes the step in flight, journals it and stops, to be resumed by the next process.
+     * Under {@code none}, a flow has no journal to stop at: it is waited for until it ends or
+     * the timeout passes, and is lost if still running then.
      *
      * @return the number still running when the timeout passed
      */

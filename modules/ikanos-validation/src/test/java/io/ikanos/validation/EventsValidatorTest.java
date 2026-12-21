@@ -505,6 +505,35 @@ class EventsValidatorTest {
     }
 
     @Test
+    void checkShouldRefuseAStepThatAsksTheCallerInAFlowATriggeredFlowCalls() {
+        String yaml = document().replace("""
+                          steps:
+                            - name: publish
+                              type: emit
+                """, """
+                          steps:
+                            - name: ask
+                              type: call
+                              what: voyages.confirm
+                            - name: publish
+                              type: emit
+                """).replace("""
+                      flows:
+                """, """
+                      flows:
+                        confirm:
+                          description: Asks to confirm
+                          steps:
+                            - name: confirm
+                              type: elicit
+                              message: Record it?
+                              fields:
+                                ok: { type: boolean, description: Whether to record it }
+                """);
+        assertOneError(errors(yaml), "elicit step 'confirm' of flow 'voyages.confirm'");
+    }
+
+    @Test
     void findUnboundVariablesShouldAcceptVariablesTheBindingsGive() {
         Map<String, Object> bindings = Map.of("REGISTRY_HOOK_URL", "https://hooks.example/r",
                 "hooks", Map.of("REGISTRY_WEBHOOK_SECRET", "whsec_x"));

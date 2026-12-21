@@ -278,7 +278,9 @@ public final class EventsRuntime {
      *
      * @param fromLog whether the events were read from the log
      * @return the executions started, and the starts dropped as repeats
-     * @throws IllegalArgumentException when an event does not fit a trigger
+     * @throws IllegalArgumentException when the events fit no trigger they name, such as a
+     *         key that gives no value: a trigger they do not fit is skipped, and logged, when
+     *         another starts or finds its flow
      */
     Delivery deliver(List<EventEnvelope> events, boolean fromLog) {
         List<EventRecord> published = new ArrayList<>();
@@ -293,17 +295,31 @@ public final class EventsRuntime {
         }
         int started = 0;
         int repeated = 0;
+        IllegalArgumentException refused = null;
         for (EventEnvelope event : events) {
             for (FlowTrigger trigger : triggers.getOrDefault(event.name(), List.of())) {
-                if (!trigger.admits(event)) {
-                    continue;
-                }
-                if (executions.start(trigger, event, fromLog)) {
-                    started++;
-                } else {
-                    repeated++;
+                try {
+                    if (!trigger.admits(event)) {
+                        continue;
+                    }
+                    if (executions.start(trigger, event, fromLog)) {
+                        started++;
+                    } else {
+                        repeated++;
+                    }
+                } catch (IllegalArgumentException e) {
+                    // This flow cannot start on it, such as a key that gives no value: the
+                    // others still do
+                    LOGGER.log(Level.WARNING, "Flow '" + trigger.ref() + "' does not start on"
+                            + " event '" + event.eventId() + "' of '" + event.name() + "': "
+                            + e.getMessage());
+                    refused = refused == null ? e : refused;
                 }
             }
+        }
+        if (refused != null && started == 0 && repeated == 0) {
+            // No flow could start on the delivery: refused, so the upstream sees it
+            throw refused;
         }
         return new Delivery(started, repeated);
     }
@@ -388,7 +404,9 @@ public final class EventsRuntime {
 
     /**
      * Reads the log from its start, or from its head under {@code none}, whose log is new, and
-     * starts the flows on each contract event whose key is still kept.
+     * starts the flows on each contract event whose key is still kept. An event an emit step
+     * appended in this process wakes it at once; one committed through the journal's outbox
+     * is read at the next poll.
      */
     private void follow(Set<String> names) {
         long cursor = runner == null ? log.head() : 0L;
