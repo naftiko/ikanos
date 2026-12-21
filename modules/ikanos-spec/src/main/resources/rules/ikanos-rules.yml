@@ -16,7 +16,7 @@
 # Custom functions (functions/*.js) are called as `function(input, options)`; the
 # `path` of each result is relative to the node the rule targets.
 #
-# Rules are organized into six categories:
+# Rules are organized into nine categories:
 #   1. Structure & consistency      — validate cross-object constraints not covered by schema
 #   2. Quality & discoverability    — promote good description hygiene for agent discovery
 #   3. Security                     — guard against injection and unsafe content
@@ -25,6 +25,7 @@
 #   6. Imports                      — unified import directive validation (§11 of blueprint)
 #   7. Cache hints                  — ttlMs / cacheScope / ttlFromUpstream against the spec
 #   8. MCP files (experimental)     — file inputs and file transfer targets
+#   9. Code mode (experimental)     — MCP adapters that run agent-written flows
 
 extends: []
 
@@ -73,6 +74,7 @@ functions:
   - mcp-prompt-content
   - mcp-embedded-resource-asks
   - mcp-resource-ref
+  - code-mode
 
 rules:
 
@@ -2922,4 +2924,75 @@ rules:
       function: mcp-files
       functionOptions:
         check: upload-accept-peek
+
+  # ────────────────────────────────────────────────────────────────
+  # 9. CODE MODE (experimental) — #1467
+  # ────────────────────────────────────────────────────────────────
+
+  ikanos-code-mode-production:
+    message: "{{error}}"
+    description: >
+      Declarative code mode (`codeMode.mode` `code` or `hybrid`) lets an agent run
+      flows it writes over the tools of an MCP adapter. It is experimental and meant
+      for development engines. The specification has no field that says where a
+      capability runs, so this rule reads the convention of `info.tags`: a document
+      tagged `production` or `prod` (any case) should not turn code mode on.
+    severity: warn
+    recommended: true
+    given: "$"
+    then:
+      function: code-mode
+      functionOptions:
+        check: production
+
+  ikanos-code-mode-authorization:
+    message: "{{error}}"
+    description: >
+      `codeMode.authorization` says who may use code mode (`search-tools`,
+      `get-schema` and `run-flow`), on top of each tool's own `authorization`. When
+      neither it nor the adapter's `authorization` is declared, any authenticated
+      caller of the adapter may run flows. Declare it, with `access: authenticated`
+      when that is the intent, so that the choice is explicit.
+    severity: warn
+    recommended: true
+    given: "$"
+    then:
+      function: code-mode
+      functionOptions:
+        check: authorization
+
+  ikanos-code-mode-tool-hints:
+    message: "{{error}}"
+    description: >
+      With `codeMode.approval: auto` (the default), a flow submitted through code mode
+      needs the caller's approval before it runs when it calls a tool that may be
+      destructive: one whose resolved hints (its own, its flow's `semantics`, then the
+      adapter's) say neither `readOnly: true` nor `destructive`. A tool that says
+      nothing therefore asks for approval in every flow that calls it. Declare its
+      hints, or decide with `codeMode.approval: always` or `never`. Tools with
+      `codeMode.callable: false` are skipped.
+    severity: warn
+    recommended: true
+    given: "$"
+    then:
+      function: code-mode
+      functionOptions:
+        check: hints
+
+  ikanos-code-mode-control-authentication:
+    message: "{{error}}"
+    description: >
+      Code mode is turned on and off by the flag of the control port
+      (`management.codeMode`, `PUT /code-mode`). The engine refuses to load an MCP
+      adapter in `code` or `hybrid` mode unless the capability's control port
+      requires `authentication`. This rule reports the same problem in the editor,
+      including a capability without a control port. A shared section document,
+      whose control port is in the capability that imports it, is skipped.
+    severity: error
+    recommended: true
+    given: "$"
+    then:
+      function: code-mode
+      functionOptions:
+        check: control-authentication
 

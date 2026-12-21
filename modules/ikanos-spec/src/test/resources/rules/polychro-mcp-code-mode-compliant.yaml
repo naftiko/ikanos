@@ -1,0 +1,105 @@
+# Polychro fixture — no ikanos-code-mode-* rule MUST FIRE (#1467):
+#   code mode in a document not tagged for production, with codeMode.authorization, an
+#   authenticated control port that carries the flag, and tools whose hints decide (their own,
+#   a flow's safe semantics, or the adapter's), or that decide with codeMode.approval or are
+#   not callable. Adapter legacy keeps code mode off, so its tool without hints is not checked.
+ikanos: "1.0.0-beta12"
+info:
+  title: "Code mode compliant"
+  description: "Capability whose code mode adapter satisfies every code mode rule."
+  tags:
+    - "operations"
+    - "development"
+capability:
+  binds:
+    - namespace: "secrets"
+      description: "Tokens of the MCP endpoints and of the control port."
+      location: "file:///./shared/secrets.yaml"
+      keys:
+        MCP_TOKEN: "ops-mcp-token"
+        CONTROL_TOKEN: "ops-control-token"
+  consumes:
+    - type: "http"
+      namespace: "ops-api"
+      description: "Operations API."
+      baseUri: "https://ops.internal.test"
+      resources:
+        ops:
+          path: "/v1/ops"
+          operations:
+            read:
+              method: "GET"
+            run:
+              method: "POST"
+  aggregates:
+    - title: "Status"
+      namespace: "status"
+      flows:
+        summary:
+          description: "Summarize the status of the services."
+          semantics:
+            safe: true
+          call: "ops-api.read"
+  exposes:
+    - type: "mcp"
+      namespace: "ops"
+      port: 3001
+      description: "Operations tools."
+      authentication:
+        type: "bearer"
+        token: "{{secrets.MCP_TOKEN}}"
+      hints:
+        openWorld: false
+      codeMode:
+        mode: "hybrid"
+        authorization:
+          access: "authenticated"
+      tools:
+        read-status:
+          description: "Read the status of the services."
+          hints:
+            readOnly: true
+          call: "ops-api.read"
+        status-summary:
+          description: "Summarize the status of the services in one paragraph."
+          ref: "status.summary"
+        restart-service:
+          description: "Restart a service."
+          hints:
+            readOnly: false
+            destructive: false
+          call: "ops-api.run"
+        drop-table:
+          description: "Drop a table of the operations database."
+          hints:
+            destructive: true
+          call: "ops-api.run"
+        page-oncall:
+          description: "Page the engineer on call."
+          codeMode:
+            approval: "always"
+          call: "ops-api.run"
+        hidden:
+          description: "Run a maintenance task, never from a submitted flow."
+          codeMode:
+            callable: false
+          call: "ops-api.run"
+    - type: "mcp"
+      namespace: "legacy"
+      port: 3002
+      description: "Legacy operations tools, without code mode."
+      authentication:
+        type: "bearer"
+        token: "{{secrets.MCP_TOKEN}}"
+      tools:
+        purge-cache:
+          description: "Purge the cache of a service."
+          call: "ops-api.run"
+    - type: "control"
+      port: 9090
+      authentication:
+        type: "bearer"
+        token: "{{secrets.CONTROL_TOKEN}}"
+      management:
+        codeMode:
+          enabled: true

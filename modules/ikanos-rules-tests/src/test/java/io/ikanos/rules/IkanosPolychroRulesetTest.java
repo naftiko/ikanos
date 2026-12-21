@@ -3319,6 +3319,92 @@ public class IkanosPolychroRulesetTest {
         assertEquals(0, result.exitCode(), result.output());
     }
 
+    // ────────────────────────────────────────────────────────────────
+    // Code mode rules (#1467)
+    // ────────────────────────────────────────────────────────────────
+
+    private static final String CODE_MODE_VIOLATIONS =
+        "rules/polychro-mcp-code-mode-violations.yaml";
+
+    @Test
+    public void codeModeProductionRuleShouldWarnOnEveryCodeModeAdapterOfAProductionDocument() {
+        LintResult result = lintFixture(CODE_MODE_VIOLATIONS);
+        String output = result.output();
+        assertEquals(2, findings(result, "ikanos-code-mode-production"), output);
+        assertTrue(output.lines().allMatch(line -> !line.contains("ikanos-code-mode-production")
+            || line.contains("  warn  ")), output);
+        assertTrue(output.contains("MCP adapter 'ops' turns code mode on (hybrid) in a document"
+            + " tagged 'Production'"), output);
+        assertReportsAt(CODE_MODE_VIOLATIONS, "ikanos-code-mode-production",
+            "$.capability.exposes[1].codeMode.mode");
+    }
+
+    @Test
+    public void codeModeAuthorizationRuleShouldWarnWhenNoAuthorizationRestrictsCodeMode() {
+        LintResult result = lintFixture(CODE_MODE_VIOLATIONS);
+        String output = result.output();
+        // Adapter reports declares codeMode.authorization
+        assertEquals(1, findings(result, "ikanos-code-mode-authorization"), output);
+        assertTrue(output.lines().anyMatch(line -> line.contains("  warn  ")
+            && line.contains("ikanos-code-mode-authorization")
+            && line.contains("MCP adapter 'ops' turns code mode on without")), output);
+        assertReportsAt(CODE_MODE_VIOLATIONS, "ikanos-code-mode-authorization",
+            "$.capability.exposes[0].codeMode");
+    }
+
+    @Test
+    public void codeModeToolHintsRuleShouldWarnOnToolsWhoseHintsDoNotDecideApproval() {
+        LintResult result = lintFixture(CODE_MODE_VIOLATIONS);
+        String output = result.output();
+        // Not read-status, drop-table, page-oncall, probe, hidden, nor the tool of reports
+        assertEquals(3, findings(result, "ikanos-code-mode-tool-hints"), output);
+        assertTrue(output.lines().allMatch(line -> !line.contains("ikanos-code-mode-tool-hints")
+            || line.contains("  warn  ")), output);
+        assertTrue(output.contains("MCP tool 'purge-cache' of code mode adapter 'ops' says"
+            + " neither readOnly: true nor destructive"), output);
+        assertReportsAt(CODE_MODE_VIOLATIONS, "ikanos-code-mode-tool-hints",
+            "$.capability.exposes[0].tools.restart-service");
+        assertReportsAt(CODE_MODE_VIOLATIONS, "ikanos-code-mode-tool-hints",
+            "$.capability.exposes[0].tools.rotate-keys");
+    }
+
+    @Test
+    public void codeModeControlRuleShouldFailWhenTheControlPortHasNoAuthentication() {
+        assertRuleFires(CODE_MODE_VIOLATIONS, "ikanos-code-mode-control-authentication");
+        LintResult result = lintFixture(CODE_MODE_VIOLATIONS);
+        assertEquals(1, findings(result, "ikanos-code-mode-control-authentication"),
+            result.output());
+        assertTrue(result.output().contains("code mode is on for MCP adapters 'ops', 'reports'"),
+            result.output());
+        assertReportsAt(CODE_MODE_VIOLATIONS, "ikanos-code-mode-control-authentication",
+            "$.capability.exposes[2]");
+    }
+
+    @Test
+    public void codeModeControlRuleShouldFailWhenThereIsNoControlPort() {
+        String fixture = "rules/polychro-mcp-code-mode-no-control.yaml";
+        assertRuleFires(fixture, "ikanos-code-mode-control-authentication");
+        assertReportsAt(fixture, "ikanos-code-mode-control-authentication",
+            "$.capability.exposes[0].codeMode.mode");
+        assertTrue(lintFixture(fixture).output().contains(
+            "MCP adapter 'ops' turns code mode on, but the capability has no control port"));
+    }
+
+    @Test
+    public void codeModeRulesShouldNotFireOnTheCompliantFixture() {
+        LintResult result = lintFixtureAtSeverity("rules/polychro-mcp-code-mode-compliant.yaml",
+            "info");
+        assertFalse(result.output().contains("ikanos-code-mode-"), result.output());
+    }
+
+    @Test
+    public void codeModeRulesShouldPassTheShippedCodeModeExample() {
+        LintResult result = lint(
+            "src/main/resources/schemas/examples/capability-mcp-code-mode.yml", "warn");
+        assertEquals(0, result.exitCode(), result.output());
+        assertFalse(result.output().contains("ikanos-code-mode-"), result.output());
+    }
+
     /**
      * Lint a fixture file under {@code src/test/resources/}, failing on findings at
      * {@code severity} or above.
