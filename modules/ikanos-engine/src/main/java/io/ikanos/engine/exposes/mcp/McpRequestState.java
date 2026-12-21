@@ -13,7 +13,6 @@
  */
 package io.ikanos.engine.exposes.mcp;
 
-import java.nio.ByteBuffer;
 import java.nio.charset.StandardCharsets;
 import java.security.GeneralSecurityException;
 import java.security.MessageDigest;
@@ -27,14 +26,13 @@ import java.util.HexFormat;
 import java.util.List;
 import java.util.Map;
 import java.util.TreeMap;
-import javax.crypto.Cipher;
 import javax.crypto.KeyGenerator;
 import javax.crypto.SecretKey;
 import javax.crypto.spec.SecretKeySpec;
-import javax.crypto.spec.GCMParameterSpec;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
 import tools.jackson.databind.node.ObjectNode;
+import io.ikanos.engine.util.Sealing;
 import io.ikanos.spec.util.IkanosMappers;
 
 /**
@@ -56,8 +54,8 @@ public final class McpRequestState {
     /** How long a state stays valid. */
     static final Duration TTL = Duration.ofMinutes(10);
 
-    private static final int IV_BYTES = 12;
-    private static final int TAG_BITS = 128;
+    /** A state is bound by what it holds (principal, scope, digest), not by an AAD. */
+    private static final byte[] NO_AAD = new byte[0];
     private static final SecureRandom RANDOM = new SecureRandom();
     private static final ObjectMapper MAPPER = IkanosMappers.json();
 
@@ -241,17 +239,8 @@ public final class McpRequestState {
                 : clock.millis() + TTL.toMillis());
         payload.set("a", answers);
         payload.set("k", MAPPER.valueToTree(pending));
-        try {
-            byte[] iv = new byte[IV_BYTES];
-            RANDOM.nextBytes(iv);
-            Cipher cipher = Cipher.getInstance("AES/GCM/NoPadding");
-            cipher.init(Cipher.ENCRYPT_MODE, key, new GCMParameterSpec(TAG_BITS, iv));
-            byte[] sealed = cipher.doFinal(MAPPER.writeValueAsBytes(payload));
-            return Base64.getUrlEncoder().withoutPadding().encodeToString(
-                    ByteBuffer.allocate(iv.length + sealed.length).put(iv).put(sealed).array());
-        } catch (GeneralSecurityException e) {
-            throw new IllegalStateException("Cannot seal requestState", e);
-        }
+        return Base64.getUrlEncoder().withoutPadding().encodeToString(
+                Sealing.seal(key, NO_AAD, MAPPER.writeValueAsBytes(payload)));
     }
 
     /**
@@ -263,15 +252,10 @@ public final class McpRequestState {
     public Content open(String token, String principal, String requestDigest) {
         JsonNode payload;
         try {
-            byte[] bytes = Base64.getUrlDecoder().decode(token);
-            if (bytes.length <= IV_BYTES) {
-                throw new IllegalArgumentException("Invalid requestState");
-            }
-            Cipher cipher = Cipher.getInstance("AES/GCM/NoPadding");
-            cipher.init(Cipher.DECRYPT_MODE, key,
-                    new GCMParameterSpec(TAG_BITS, bytes, 0, IV_BYTES));
-            payload = MAPPER.readTree(cipher.doFinal(bytes, IV_BYTES, bytes.length - IV_BYTES));
-        } catch (GeneralSecurityException | IllegalArgumentException e) {
+            byte[] opened = Sealing.open(key, NO_AAD, Base64.getUrlDecoder().decode(token))
+                    .orElseThrow(() -> new IllegalArgumentException("Invalid requestState"));
+            payload = MAPPER.readTree(opened);
+        } catch (IllegalArgumentException e) {
             throw new IllegalArgumentException("Invalid requestState", e);
         }
         if (!principal.equals(payload.path("p").asString())
