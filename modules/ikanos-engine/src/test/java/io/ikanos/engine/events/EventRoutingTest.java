@@ -166,4 +166,17 @@ class EventRoutingTest {
 
         assertTrue(e.getMessage().contains("'imo'"), e.getMessage());
     }
+
+    @Test
+    void checkShouldRefuseAnIntegerTextThatExpandsToTooManyDigits() {
+        for (String text : List.of("1e10000000", "1e-10000000")) {
+            assertThrows(IllegalArgumentException.class,
+                    () -> EventPayloads.check("event 'x'", fields("count", "integer"),
+                            JSON.readTree("{\"count\":\"" + text + "\"}")),
+                    text);
+        }
+        ObjectNode checked = EventPayloads.check("event 'x'", fields("count", "integer"),
+                JSON.readTree("{\"count\":\"1.5e3\"}"));
+        assertEquals("{\"count\":1500}", checked.toString());
+    }
 }
