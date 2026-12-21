@@ -73,6 +73,7 @@ class CheckSourcesIntegrationTest {
     private final List<ObjectNode> changes = new CopyOnWriteArrayList<>();
     private final AtomicBoolean shipsDown = new AtomicBoolean();
     private final AtomicInteger shipCalls = new AtomicInteger();
+    private final AtomicInteger changesCalls = new AtomicInteger();
     private Capability capability;
     /** A second capability, reading the first one's events as an upstream MCP source. */
     private Capability consumer;
@@ -103,6 +104,7 @@ class CheckSourcesIntegrationTest {
     private int upstream() throws IOException {
         HttpServer server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
         server.createContext("/api/changes", exchange -> {
+            changesCalls.incrementAndGet();
             String query = exchange.getRequestURI().getQuery();
             String since = query == null || !query.startsWith("since=") ? ""
                     : query.substring("since=".length());
@@ -268,6 +270,12 @@ class CheckSourcesIntegrationTest {
         assertTrue(condition.getAsBoolean(), what);
     }
 
+    /** Waits until the source's first poll is over: its second call has come. */
+    private void awaitFirstPoll() throws Exception {
+        int before = changesCalls.get();
+        await(() -> changesCalls.get() >= before + 2, "the first poll");
+    }
+
     private HttpResponse<String> control(String method, String path) throws Exception {
         return client.send(HttpRequest.newBuilder(
                 URI.create("http://localhost:" + controlPort + path))
@@ -288,7 +296,7 @@ class CheckSourcesIntegrationTest {
         change("c1", "IMO1");
         start(local());
         // From latest: what the registry listed before the first poll starts nothing
-        Thread.sleep(1_500);
+        awaitFirstPoll();
         assertEquals(0, shipCalls.get());
 
         change("c2", "IMO2");
@@ -306,7 +314,7 @@ class CheckSourcesIntegrationTest {
     @Test
     void failedFlowShouldBeTriedAgainThenKeptAsADeadLetterAndReplayed() throws Exception {
         start(local());
-        Thread.sleep(1_500);
+        awaitFirstPoll();
         shipsDown.set(true);
 
         change("c1", "IMO1");
@@ -335,12 +343,16 @@ class CheckSourcesIntegrationTest {
                 + java.net.URLEncoder.encode(id, StandardCharsets.UTF_8));
         assertEquals(202, replayed.statusCode(), replayed.body());
         await(() -> departed().contains("IMO1"), "IMO1 departed after the replay");
+        // Replayed once: no longer listed, and not replayed again
+        assertEquals(0, deadLetters().size());
+        assertEquals(404, control("POST", "/events/dead-letters/"
+                + java.net.URLEncoder.encode(id, StandardCharsets.UTF_8)).statusCode());
     }
 
     @Test
     void itemThatDoesNotFitShouldBeKeptAsADeadLetterAndRefusedOnReplay() throws Exception {
         start(local());
-        Thread.sleep(1_500);
+        awaitFirstPoll();
 
         change("c1", null);
         change("c2", "IMO2");
@@ -363,7 +375,7 @@ class CheckSourcesIntegrationTest {
     @Test
     void pollSourceUnderNoneShouldKeepDeadLettersInMemory() throws Exception {
         start("");
-        Thread.sleep(1_500);
+        awaitFirstPoll();
         shipsDown.set(true);
 
         change("c1", "IMO1");

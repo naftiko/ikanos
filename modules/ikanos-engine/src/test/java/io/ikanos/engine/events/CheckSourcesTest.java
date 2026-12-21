@@ -25,6 +25,7 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.Set;
 import java.util.concurrent.atomic.AtomicReference;
 
 import org.junit.jupiter.api.AfterEach;
@@ -87,6 +88,11 @@ class CheckSourcesTest {
             eventId: "$.item.id"
             outputParameters:
               imo: { type: string, mapping: "$.item.imo" }
+            """;
+
+    private static final String ON_FAILURE = """
+            onFailure:
+              deadLetter: store
             """;
 
     /** What a poll source hands over and keeps as dead letters. */
@@ -390,7 +396,7 @@ class CheckSourcesTest {
 
     @Test
     void deadLettersInMemoryShouldKeepTheNewestAndListTheOldestFirst() {
-        DeadLetters letters = new DeadLetters(null, Clock.systemUTC());
+        DeadLetters letters = new DeadLetters(null, Clock.systemUTC(), Set.of());
         for (int i = 0; i < DeadLetters.MAX_IN_MEMORY + 2; i++) {
             ObjectNode delivery = JSON.createObjectNode();
             delivery.putObject("item").put("n", i);
@@ -408,6 +414,109 @@ class CheckSourcesTest {
         assertEquals("registry.ship-changed", listed.path("source").asString());
         assertEquals(DeadLetters.INVALID_PAYLOAD,
                 listed.path("failure").path("class").asString());
+    }
+
+    @Test
+    void deadLettersInMemoryShouldKeepADeliveryReadAgainOnce() {
+        DeadLetters letters = new DeadLetters(null, Clock.systemUTC(), Set.of());
+        ObjectNode delivery = JSON.createObjectNode();
+        delivery.putObject("item").put("n", 1);
+
+        letters.payload("registry.ship-changed", delivery, "no event ID");
+        letters.payload("registry.ship-changed", delivery.deepCopy(), "no event ID");
+
+        assertEquals(1, letters.list(10).size());
+    }
+
+    @Test
+    void deadLettersInMemoryShouldBeReplayedOnce() {
+        DeadLetters letters = new DeadLetters(null, Clock.systemUTC(), Set.of());
+        ObjectNode delivery = JSON.createObjectNode();
+        delivery.putObject("item").put("n", 1);
+        letters.payload("registry.ship-changed", delivery, "no event ID");
+        String id = letters.list(10).get(0).id();
+
+        letters.checkNotReplayed(id);
+        letters.markReplayed(id);
+
+        assertTrue(letters.list(10).isEmpty());
+        assertThrows(DeadLetters.AlreadyReplayed.class, () -> letters.checkNotReplayed(id));
+        assertThrows(DeadLetters.AlreadyReplayed.class, () -> letters.markReplayed(id));
+    }
+
+    @Test
+    void deadLettersShouldKeepOnlyTheSourcesThatAskForThem() {
+        DeadLetters letters = new DeadLetters(null, Clock.systemUTC(),
+                Set.of("registry.ship-changed"));
+
+        assertTrue(letters.keeps("registry.ship-changed"));
+        assertFalse(letters.keeps("registry.other"));
+        assertFalse(letters.keeps("voyages.ship-departed"));
+    }
+
+    @Test
+    void offerShouldDeadLetterADeliveryWhoseEventIdCannotBeComputed() {
+        SourceCheckpoints checkpoints = new SourceCheckpoints(null, Clock.systemUTC(), "a");
+        Recorder sink = new Recorder();
+        PollSource source = poll(POLLED.replace("eventId: \"$.item.id\"",
+                "eventId: \"string(1 / int(item.zero))\"") + ON_FAILURE, checkpoints, sink,
+                (step, call, params) -> null);
+        ObjectNode delivery = JSON.createObjectNode();
+        ObjectNode item = delivery.putObject("item").put("zero", 0).put("imo", "IMO1");
+
+        source.offer(delivery, Map.of(PollSource.ITEM, item));
+
+        assertTrue(sink.delivered.isEmpty());
+        assertEquals(1, sink.dead.size(), sink.dead.toString());
+    }
+
+    @Test
+    void offerShouldDeadLetterADeliveryWhoseEnrichmentFails() {
+        SourceCheckpoints checkpoints = new SourceCheckpoints(null, Clock.systemUTC(), "a");
+        Recorder sink = new Recorder();
+        sink.failure = new DirectRoute.EnrichmentFailed("ship lookup failed", null);
+        PollSource source = poll(POLLED + ON_FAILURE, checkpoints, sink,
+                (step, call, params) -> null);
+        ObjectNode delivery = JSON.createObjectNode();
+        ObjectNode item = delivery.putObject("item").put("id", "c1").put("imo", "IMO1");
+
+        source.offer(delivery, Map.of(PollSource.ITEM, item));
+
+        assertEquals(List.of("registry.ship-changed: ship lookup failed"), sink.dead);
+    }
+
+    @Test
+    void offerShouldLetAStoreFailureThroughSoTheReadIsTriedAgain() {
+        SourceCheckpoints checkpoints = new SourceCheckpoints(null, Clock.systemUTC(), "a");
+        Recorder sink = new Recorder();
+        sink.failure = new IllegalStateException("store down");
+        PollSource source = poll(POLLED + ON_FAILURE, checkpoints, sink,
+                (step, call, params) -> null);
+        ObjectNode delivery = JSON.createObjectNode();
+        ObjectNode item = delivery.putObject("item").put("id", "c1").put("imo", "IMO1");
+
+        assertThrows(IllegalStateException.class,
+                () -> source.offer(delivery, Map.of(PollSource.ITEM, item)));
+        assertTrue(sink.dead.isEmpty());
+    }
+
+    @Test
+    void pollFromLatestShouldKeepSkippingUntilTheUpstreamGivesACursor() throws Exception {
+        SourceCheckpoints checkpoints = new SourceCheckpoints(null, Clock.systemUTC(), "a");
+        Recorder sink = new Recorder();
+        AtomicReference<String> page = new AtomicReference<>(
+                "{\"changes\":[{\"id\":\"c1\",\"imo\":\"IMO1\"}]}");
+        PollSource source = poll(POLLED, checkpoints, sink, answering(page, new ArrayList<>()));
+
+        source.read(checkpoints.read(source.name()));
+        assertEquals(Optional.empty(), checkpoints.read(source.name()));
+        source.read(checkpoints.read(source.name()));
+
+        assertTrue(sink.delivered.isEmpty(), sink.delivered.toString());
+        page.set("{\"changes\":[{\"id\":\"c2\",\"imo\":\"IMO2\"}],\"next\":\"c2\"}");
+        source.read(checkpoints.read(source.name()));
+        assertTrue(sink.delivered.isEmpty(), sink.delivered.toString());
+        assertEquals(Optional.of(Optional.of("c2")), checkpoints.read(source.name()));
     }
 
     @Test

@@ -151,7 +151,7 @@ final class TriggeredExecutions {
      * @param triggers the triggers, by flow
      */
     TriggeredExecutions(JournaledRunner runner, Clock clock, Map<String, FlowTrigger> triggers) {
-        this(runner, clock, triggers, Map.of(), new DeadLetters(runner, clock));
+        this(runner, clock, triggers, Map.of(), new DeadLetters(runner, clock, java.util.Set.of()));
     }
 
     /**
@@ -361,11 +361,11 @@ final class TriggeredExecutions {
                 LOGGER.log(Level.WARNING, "Flow '" + trigger.ref() + "' failed for event '"
                         + event.eventId() + "' of '" + event.name() + "' (attempt " + attempt
                         + " of " + policy.maxAttempts() + ")", e);
-                if (attempt == policy.maxAttempts() && policy.maxAttempts() > 1) {
+                if (attempt == policy.maxAttempts() && deadLetters.keeps(event.name())) {
                     deadLetters.flow(trigger.ref(), event, MAPPER.valueToTree(inputs),
                             new Failure(e.getClass().getSimpleName(), "After " + attempt
-                                    + " attempts: " + (e.getMessage() == null ? ""
-                                            : e.getMessage())));
+                                    + (attempt == 1 ? " attempt: " : " attempts: ")
+                                    + (e.getMessage() == null ? "" : e.getMessage())));
                 }
             }
         }
@@ -391,11 +391,12 @@ final class TriggeredExecutions {
 
     /**
      * Replays a flow that failed for good: a new execution of the trigger with the event and
-     * inputs of the failed one ({@code <id>~r1}, {@code ~r2}, ...), or under {@code none} a new
-     * run of the flow.
+     * inputs of the failed one ({@code <id>~r1}), or under {@code none} a new run of the flow.
+     * A dead letter is replayed once; a replay that fails is a dead letter of its own.
      *
      * @return the ID of the execution started
      * @throws IllegalArgumentException when the flow is no longer triggered
+     * @throws DeadLetters.AlreadyReplayed when it was replayed already
      */
     String replay(DeadLetters.Entry entry) {
         if (draining.get()) {
@@ -411,6 +412,7 @@ final class TriggeredExecutions {
         Map<String, Object> inputs = entry.inputs() == null ? Map.of()
                 : MAPPER.convertValue(entry.inputs(), Map.class);
         if (runner == null) {
+            deadLetters.retire(entry.id());
             ExecutionId id = new ExecutionId("direct:" + java.util.UUID.randomUUID());
             FutureTask<Void> task = new FutureTask<>(() -> {
                 try {
@@ -427,16 +429,13 @@ final class TriggeredExecutions {
         ObjectNode input = MAPPER.createObjectNode();
         input.set(EVENT, event.toJson());
         input.set(INPUTS, MAPPER.valueToTree(inputs));
-        for (int replay = 1; replay <= MAX_GENERATIONS; replay++) {
-            ExecutionId id = new ExecutionId(entry.id() + "~r" + replay);
-            if (runner.start(ExecutionRequest.of(id, input), ENTRY_PREFIX + trigger.ref(),
-                    Map.of(TRIGGER, trigger.ref()))) {
-                submit(id, trigger);
-                return id.value();
-            }
+        ExecutionId id = DeadLetters.replayOf(entry.id());
+        if (!runner.start(ExecutionRequest.of(id, input), ENTRY_PREFIX + trigger.ref(),
+                Map.of(TRIGGER, trigger.ref()))) {
+            throw new DeadLetters.AlreadyReplayed(entry.id());
         }
-        throw new IllegalStateException("Dead letter " + entry.id() + " was replayed "
-                + MAX_GENERATIONS + " times");
+        submit(id, trigger);
+        return id.value();
     }
 
     /**

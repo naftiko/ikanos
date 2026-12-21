@@ -115,6 +115,11 @@ final class PollSource extends CheckSource {
                 offer(document, roots);
             }
         }
+        if (skip && next == null && items != null && items.isArray() && !items.isEmpty()) {
+            // Items skipped without a cursor to read on from: the next answer is the first
+            // again, so it is skipped too, until the upstream gives a cursor
+            return interval;
+        }
         checkpoints.write(name(), next);
         // A cursor that moved over a full answer may have more behind it
         boolean moved = next != null && !next.equals(cursor) && !skip
