@@ -104,7 +104,13 @@ public final class InferredToolCallResolver {
         return namespaces;
     }
 
-    private static boolean declares(ClientSpec client, String name) {
+    /** Whether the document lists the operations of the adapter: HTTP and MCP adapters do. */
+    static boolean listsOperations(ClientSpec client) {
+        return client instanceof HttpClientSpec || client instanceof McpClientSpec;
+    }
+
+    /** Whether an HTTP adapter has an operation, or an MCP adapter a tool, of this name. */
+    static boolean declares(ClientSpec client, String name) {
         if (client instanceof HttpClientSpec http) {
             // Same lookup as HttpClientAdapter.getOperationSpec: by operation name, any resource.
             for (HttpClientResourceSpec resource : http.getResources().values()) {

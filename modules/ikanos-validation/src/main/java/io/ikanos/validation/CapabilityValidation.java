@@ -243,7 +243,11 @@ public final class CapabilityValidation {
         // Step guards (onlyIf) that do not parse as CEL, which the engine refuses at load
         List<String> guardErrors =
                 spec != null ? StepGuardValidator.findErrors(spec) : List.of();
+        // MCP Events declarations (#1465): references, typed expressions, reserved names
+        EventsValidator.Findings events = spec != null ? EventsValidator.check(spec)
+                : new EventsValidator.Findings(List.of(), List.of());
         List<String> warnings = new ArrayList<>(definitions.warnings());
+        warnings.addAll(events.warnings());
         warnings.addAll(oas.warnings());
         // A body $onlyIf that matches more than one input of its caller (#1132)
         List<String> bodyConditionErrors = new ArrayList<>();
@@ -303,6 +307,7 @@ public final class CapabilityValidation {
         add(problems, "Invalid authorization: ", authorizationErrors);
         add(problems, "Invalid input example: ", exampleErrors);
         add(problems, "Invalid body $onlyIf: ", bodyConditionErrors);
+        add(problems, "Invalid event: ", events.errors());
         return new Report(problems, warnings);
     }
 

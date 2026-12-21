@@ -1,0 +1,151 @@
+ikanos: "1.0.0-beta12"
+info:
+  title: "Shipyard events"
+  description: "Every MCP Events construct: sources, webhooks, contracts, triggers, emit and await steps, exposed events"
+capability:
+  binds:
+    - namespace: hooks
+      keys:
+        REGISTRY_HOOK_URL: REGISTRY_HOOK_URL
+        REGISTRY_WEBHOOK_SECRET: REGISTRY_WEBHOOK_SECRET
+  consumes:
+    - type: http
+      namespace: registry
+      baseUri: "https://registry.shipyard.example/api"
+      resources:
+        ships:
+          path: /ships/{{imo_number}}
+          operations:
+            get-ship:
+              method: GET
+        webhooks:
+          path: /webhooks
+          operations:
+            list-webhooks:
+              method: GET
+            create-webhook:
+              method: POST
+            list-changes:
+              method: GET
+      webhooks:
+        port: 8443
+        path: /registry
+        publicUrl: "{{REGISTRY_HOOK_URL}}"
+        verification:
+          preset: custom
+          header: X-Registry-Signature
+          algorithm: hmac-sha256
+          signedContent: "headers['x-registry-timestamp'] + '.' + body"
+          timestamp: "int(headers['x-registry-timestamp'])"
+          toleranceMs: 300000
+          secrets: ["{{REGISTRY_WEBHOOK_SECRET}}"]
+        register:
+          exists:
+            call: registry.list-webhooks
+            match: "result.items.exists(w, w.url == publicUrl)"
+          call: registry.create-webhook
+      events:
+        ship-status-changed:
+          description: A ship's operational status changed
+          delivery:
+            type: webhook
+            match: "headers['x-registry-event'] == 'ship.status-changed'"
+          eventId: "$.body.delivery_id"
+          timestamp: "$.body.changed_at"
+          outputParameters:
+            imo: { type: string, mapping: "$.body.imo_number" }
+            newStatus: { type: string, mapping: "$.body.operational_status" }
+        ship-registered:
+          description: A ship was registered
+          delivery:
+            type: poll
+            call: registry.list-changes
+            items: "$.changes"
+            cursor: "$.next"
+            intervalMs: 60000
+          eventId: "body.imo + ':' + body.version"
+          outputParameters:
+            imo: { type: string, mapping: "$.item.imo" }
+  aggregates:
+    - title: Voyages
+      namespace: voyages
+      events:
+        ship-departed:
+          description: A ship left its berth
+          kind: translated
+          outputParameters:
+            imo: { type: string, required: true }
+            name: { type: string }
+        departure-cleared:
+          description: A departed ship was cleared and given a berth
+          kind: derived
+          outputParameters:
+            imo: { type: string, required: true }
+            berth: { type: string }
+      flows:
+        record-departure:
+          description: Records a departure reported by the registry
+          on:
+            event: registry.ship-status-changed
+            when: "data.newStatus == 'departed'"
+            with: { imo: "$.data.imo" }
+            keyTtlMs: 86400000
+          inputParameters:
+            imo: { type: string, description: The ship's IMO number, required: true }
+          steps:
+            - name: get-ship
+              type: call
+              what: registry.get-ship
+              with: { imo_number: "{{imo}}" }
+            - name: publish
+              type: emit
+              event: voyages.ship-departed
+              with:
+                imo: "{{imo}}"
+                name: "$.get-ship.vessel_name"
+        clear-departure:
+          description: Clears a departure once a berth is assigned
+          on:
+            event: voyages.ship-departed
+            with: { imo: "$.data.imo" }
+          inputParameters:
+            imo: { type: string, description: The ship's IMO number, required: true }
+          steps:
+            - name: wait-berth
+              type: await
+              event: voyages.ship-departed
+              match: "event.data.imo == imo"
+              lookbackMs: 600000
+              timeoutMs: 7200000
+            - name: publish
+              type: emit
+              onlyIf: "!wait_berth.timedOut"
+              event: voyages.departure-cleared
+              with: { imo: "{{imo}}", berth: "$.wait-berth.event.data.name" }
+  exposes:
+    - type: mcp
+      namespace: shipyard-events
+      address: localhost
+      port: 3001
+      events:
+        ship-departed:
+          ref: voyages.ship-departed
+          inputParameters:
+            imo: { type: string, description: Only this ship }
+          filter: "!has(args.imo) || data.imo == args.imo"
+        status-changed:
+          description: A ship's status changed, as the registry reports it
+          source: registry.ship-status-changed
+          when: "data.newStatus != ''"
+          steps:
+            - name: ship
+              type: call
+              what: registry.get-ship
+              with: { imo_number: "{{data.imo}}" }
+          mappings:
+            - { target: vessel, value: "$.data.imo" }
+            - { target: status, value: "$.data.newStatus" }
+          outputParameters:
+            vessel: { type: string }
+            status: { type: string }
+          scopes: [ships:read]
