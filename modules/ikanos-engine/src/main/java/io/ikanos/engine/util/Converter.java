@@ -778,88 +778,59 @@ public class Converter {
      */
     record FunctionArguments(int pathArguments, boolean perElement) {
 
-        private static final java.util.regex.Pattern FUNCTION =
-                java.util.regex.Pattern.compile("\\.[A-Za-z_][A-Za-z0-9_]*\\(");
-
-        /** Reads the functions of {@code mapping}, its quoted strings left out. */
+        /**
+         * Reads the functions of {@code mapping} from its compiled path, whatever its spelling
+         * (a dot or none before the function, a slice, a union, quotes in a regex literal): a
+         * function is evaluated once per element when a token before it is not definite.
+         * Functions in the arguments of a function are read too.
+         */
         static FunctionArguments of(String mapping) {
-            String text = withoutQuotedText(mapping);
-            java.util.regex.Matcher calls = FUNCTION.matcher(text);
-            int pathArguments = 0;
-            boolean perElement = false;
-            while (calls.find()) {
-                int open = calls.end() - 1;
-                int paths = pathArgumentsAt(text, open);
-                if (paths == 0) {
-                    continue;
-                }
-                String before = text.substring(0, calls.start());
-                if (before.contains("*") || before.contains("..") || before.contains("[?")) {
-                    perElement = true;
-                }
-                pathArguments += paths;
+            com.jayway.jsonpath.internal.Path path;
+            try {
+                path = com.jayway.jsonpath.internal.path.PathCompiler.compile(mapping);
+            } catch (RuntimeException e) {
+                // The read fails the same way, and reads nothing
+                return new FunctionArguments(0, false);
             }
-            return new FunctionArguments(pathArguments, perElement);
+            int[] pathArguments = {0};
+            boolean[] perElement = {false};
+            walk(path, pathArguments, perElement, 0);
+            // A deep scan does not always show in the tokens ($..id.concat(...) compiles to the
+            // root and the function), and an indefinite path may apply the function per element:
+            // both are refused when a function takes a path argument
+            if (pathArguments[0] > 0 && (!path.isDefinite() || mapping.contains(".."))) {
+                perElement[0] = true;
+            }
+            return new FunctionArguments(pathArguments[0], perElement[0]);
         }
 
-        /** The arguments of the call whose parenthesis opens at {@code open} that are paths. */
-        private static int pathArgumentsAt(String text, int open) {
-            int depth = 0;
-            int paths = 0;
-            boolean argumentStart = true;
-            for (int i = open; i < text.length(); i++) {
-                char c = text.charAt(i);
-                if (c == '(' || c == '[') {
-                    depth++;
-                    if (depth == 1) {
-                        argumentStart = true;
-                        continue;
-                    }
-                } else if (c == ')' || c == ']') {
-                    depth--;
-                    if (depth == 0) {
-                        break;
-                    }
-                } else if (c == ',' && depth == 1) {
-                    argumentStart = true;
-                    continue;
-                }
-                if (argumentStart && !Character.isWhitespace(c)) {
-                    if (depth >= 1 && (c == '$' || c == '@')) {
-                        paths++;
-                    }
-                    argumentStart = false;
-                }
+        private static void walk(com.jayway.jsonpath.internal.Path path, int[] pathArguments,
+                boolean[] perElement, int depth) {
+            if (!(path instanceof com.jayway.jsonpath.internal.path.CompiledPath compiled)
+                    || depth > 32) {
+                return;
             }
-            return paths;
-        }
-
-        /** {@code mapping} with the content of each quoted string blanked. */
-        static String withoutQuotedText(String mapping) {
-            StringBuilder out = new StringBuilder(mapping.length());
-            char quote = 0;
-            for (int i = 0; i < mapping.length(); i++) {
-                char c = mapping.charAt(i);
-                if (quote != 0) {
-                    if (c == '\\' && i + 1 < mapping.length()) {
-                        out.append("  ");
-                        i++;
-                        continue;
+            boolean definite = true;
+            for (com.jayway.jsonpath.internal.path.PathToken token = compiled.getRoot();
+                    token != null; token = token.getNext()) {
+                if (token instanceof com.jayway.jsonpath.internal.path.FunctionPathToken f
+                        && f.getParameters() != null) {
+                    int paths = 0;
+                    for (com.jayway.jsonpath.internal.function.Parameter parameter
+                            : f.getParameters()) {
+                        if (parameter.getType()
+                                == com.jayway.jsonpath.internal.function.ParamType.PATH) {
+                            paths++;
+                            walk(parameter.getPath(), pathArguments, perElement, depth + 1);
+                        }
                     }
-                    if (c == quote) {
-                        quote = 0;
-                        out.append(c);
-                    } else {
-                        out.append(' ');
+                    if (paths > 0 && !definite) {
+                        perElement[0] = true;
                     }
-                } else {
-                    if (c == '\'' || c == '"') {
-                        quote = c;
-                    }
-                    out.append(c);
+                    pathArguments[0] += paths;
                 }
+                definite &= token.isTokenDefinite();
             }
-            return out.toString();
         }
     }
 

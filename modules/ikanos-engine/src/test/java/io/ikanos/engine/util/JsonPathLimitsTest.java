@@ -19,6 +19,8 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.node.ArrayNode;
 import tools.jackson.databind.node.JsonNodeFactory;
@@ -43,7 +45,7 @@ class JsonPathLimitsTest {
     }
 
     @Test
-    void jsonPathFindShouldStopADeepScanPastTheNodeLimit() {
+    void jsonPathFindShouldFailWhenADeepScanReadsPastTheNodeLimit() {
         JsonNode root = document(2_000);
         JsonPathLimitException error = assertThrows(JsonPathLimitException.class,
                 () -> Converter.jsonPathFind(root, "$..id", true, null,
@@ -52,7 +54,7 @@ class JsonPathLimitsTest {
     }
 
     @Test
-    void jsonPathFindShouldStopAFilterPastTheNodeLimit() {
+    void jsonPathFindShouldFailWhenAFilterReadsPastTheNodeLimit() {
         JsonNode root = document(2_000);
         assertThrows(JsonPathLimitException.class,
                 () -> Converter.jsonPathFind(root, "$.items[?(@.id > 1500)].id", true, null,
@@ -60,7 +62,7 @@ class JsonPathLimitsTest {
     }
 
     @Test
-    void jsonPathFindShouldStopPastTheResultLimit() {
+    void jsonPathFindShouldFailWhenItReturnsPastTheResultLimit() {
         JsonNode root = document(200);
         assertThrows(JsonPathLimitException.class,
                 () -> Converter.jsonPathFind(root, "$.items[*].id", true, null,
@@ -68,28 +70,28 @@ class JsonPathLimitsTest {
     }
 
     @Test
-    void jsonPathFindShouldReadADeepScanWithinTheLimits() {
+    void jsonPathFindShouldReadADeepScanWhenItStaysWithinTheLimits() {
         JsonNode found = Converter.jsonPathFind(document(2_000), "$..id", true, null,
                 JsonPathLimits.DEFAULT);
         assertEquals(2_000, found.size());
     }
 
     @Test
-    void jsonPathFindShouldApplyTheDefaultLimitsToAnUnboundedScan() {
+    void jsonPathFindShouldFailWhenAnUnboundedScanPassesTheDefaultLimits() {
         // About 1.2 million nodes: past the default node limit
         JsonNode root = document(300_000);
         assertThrows(JsonPathLimitException.class, () -> Converter.jsonPathFind(root, "$..*"));
     }
 
     @Test
-    void jsonPathFindShouldReadADefinitePathOfALargeDocument() {
+    void jsonPathFindShouldReadADefinitePathWhenTheDocumentIsLarge() {
         JsonNode found = Converter.jsonPathFind(document(300_000), "$.items[299999].id");
         assertFalse(found.isMissingNode());
         assertEquals(299_999, found.asInt());
     }
 
     @Test
-    void jsonPathFindShouldNotCountTheElementsAFilterVisitsAsValues() {
+    void jsonPathFindShouldNotCountAsValuesWhenAFilterOnlyVisitsElements() {
         // 2,000 items visited, one returned: within a limit of 100 values
         JsonNode found = Converter.jsonPathFind(document(2_000), "$.items[?(@.id == 1999)].id",
                 true, null, new JsonPathLimits(1_000_000, 100));
@@ -98,7 +100,7 @@ class JsonPathLimitsTest {
     }
 
     @Test
-    void jsonPathFindShouldChargeTheValuesAFilterConvertsToTheNodeLimit() {
+    void jsonPathFindShouldFailWhenTheValuesAFilterConvertsPassTheNodeLimit() {
         // $.b is converted once per element of $.a: 2,000 x 2,000 nodes, far past the limit
         ObjectNode root = JsonNodeFactory.instance.objectNode();
         ArrayNode a = root.putArray("a");
@@ -113,7 +115,7 @@ class JsonPathLimitsTest {
     }
 
     @Test
-    void jsonPathFindShouldReturnALargeSubtreeItReadsInOneStep() {
+    void jsonPathFindShouldReturnALargeSubtreeWhenItReadsItInOneStep() {
         // Two nodes read; the value returned has some 8,000: not charged to the node limit
         JsonNode found = Converter.jsonPathFind(document(2_000), "$.items", true, null,
                 new JsonPathLimits(100, 100_000));
@@ -121,14 +123,14 @@ class JsonPathLimitsTest {
     }
 
     @Test
-    void jsonPathFindShouldNotEvaluateAFunctionWithAPathArgumentAfterAWildcard() {
+    void jsonPathFindShouldNotEvaluateAFunctionWithAPathArgumentWhenItFollowsAWildcard() {
         JsonNode found = Converter.jsonPathFind(document(2_000),
                 "$.items[*].id.concat($.items[0].id)", true, null, JsonPathLimits.DEFAULT);
         assertTrue(found.isMissingNode());
     }
 
     @Test
-    void jsonPathFindShouldChargeTheDocumentForEachPathArgumentOfAFunction() {
+    void jsonPathFindShouldFailWhenThePathArgumentsOfAFunctionPassTheNodeLimit() {
         // About 8,000 nodes per path argument: three of them pass a limit of 20,000
         JsonNode root = document(2_000);
         assertThrows(JsonPathLimitException.class,
@@ -138,17 +140,29 @@ class JsonPathLimitsTest {
     }
 
     @Test
-    void jsonPathFindShouldEvaluateAFunctionWithAPathArgumentWithinTheLimits() {
+    void jsonPathFindShouldEvaluateAFunctionWithAPathArgumentWhenItStaysWithinTheLimits() {
         JsonNode found = Converter.jsonPathFind(document(3),
                 "$.items[0].id.concat($.items[1].id)", true, null, JsonPathLimits.DEFAULT);
         assertFalse(found.isMissingNode(), found.toString());
     }
 
+    @ParameterizedTest
+    @ValueSource(strings = {"$.items[0:60].id.concat($.items[0].id)",
+        "$.items[*]concat($.items[0].id)", "$.items[?(@.id =~ /x'?/)].id.concat($.items[0].id)",
+        "$.items[0,1,2].id.concat($.items[0].id)", "$.items[ ?(@.id > 1)].id.concat($.items[0].id)",
+        "$.items[-60:].id.concat($.items[0].id)", "$..id.concat($.items[0].id)"})
+    void jsonPathFindShouldNotEvaluateAFunctionWithAPathArgumentWhenAnyTokenBeforeIsIndefinite(
+            String mapping) {
+        assertTrue(Converter.FunctionArguments.of(mapping).perElement(), mapping);
+        assertTrue(Converter.jsonPathFind(document(100), mapping, true, null,
+                JsonPathLimits.DEFAULT).isMissingNode(), mapping);
+    }
+
     @Test
-    void functionArgumentsShouldIgnorePathsInQuotedStrings() {
-        assertEquals(0, Converter.FunctionArguments.of("$.a.concat('$.b', \"@.c\")")
-                .pathArguments());
+    void functionArgumentsShouldCountThePathArgumentsWhenThePathIsDefinite() {
         assertEquals(1, Converter.FunctionArguments.of("$.a.concat('x', $.b)")
+                .pathArguments());
+        assertEquals(2, Converter.FunctionArguments.of("$.a.concat($.b, $.c)")
                 .pathArguments());
         assertFalse(Converter.FunctionArguments.of("$.a[*].length()").perElement());
     }
