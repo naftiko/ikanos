@@ -21,14 +21,24 @@ import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import io.ikanos.durable.ExecutionId;
 import io.ikanos.durable.store.ConcurrentAppendException;
+import io.ikanos.durable.store.EventRecord;
 import io.ikanos.durable.store.JournalEntry;
 import io.ikanos.durable.store.JournalStore;
 import io.ikanos.durable.store.StoreFeature;
 
-/** Journal in process memory, with conditional appends and fencing. */
+/**
+ * Journal in process memory, with conditional appends and fencing. An append that publishes
+ * events appends them to the {@link MemoryEventLog} under the journal's lock, once its checks
+ * passed, so the events are logged only with the entries.
+ */
 final class MemoryJournalStore implements JournalStore {
 
     private final Map<ExecutionId, Journal> journals = new ConcurrentHashMap<>();
+    private final MemoryEventLog events;
+
+    MemoryJournalStore(MemoryEventLog events) {
+        this.events = events;
+    }
 
     private static final class Journal {
         final List<JournalEntry> entries = new ArrayList<>();
@@ -43,6 +53,14 @@ final class MemoryJournalStore implements JournalStore {
     @Override
     public void append(ExecutionId executionId, long expectedSequence, long fencingToken,
             List<JournalEntry> entries) throws ConcurrentAppendException {
+        append(executionId, expectedSequence, fencingToken, entries, List.of());
+    }
+
+    @Override
+    public void append(ExecutionId executionId, long expectedSequence, long fencingToken,
+            List<JournalEntry> entries, List<EventRecord> published)
+            throws ConcurrentAppendException {
+        List<EventRecord> toPublish = published == null ? List.of() : List.copyOf(published);
         Journal journal = journals.computeIfAbsent(executionId, id -> new Journal());
         synchronized (journal) {
             if (fencingToken < journal.fencingToken) {
@@ -59,6 +77,9 @@ final class MemoryJournalStore implements JournalStore {
                     throw new IllegalArgumentException(
                             "Entries must continue the journal without gaps: " + entry);
                 }
+            }
+            if (!toPublish.isEmpty()) {
+                events.append(toPublish);
             }
             journal.fencingToken = fencingToken;
             journal.entries.addAll(entries);
