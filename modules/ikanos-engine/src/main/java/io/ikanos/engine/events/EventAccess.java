@@ -20,6 +20,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.BiConsumer;
 
 import org.restlet.Request;
@@ -56,8 +57,9 @@ public final class EventAccess implements McpEventAuthorizer {
     private final Map<String, List<String>> scopes = new LinkedHashMap<>();
     private final Map<String, Instant> grants = new ConcurrentHashMap<>();
     private final Clock clock;
-    private volatile BiConsumer<String, String> reloader = (principal, name) -> {
-    };
+    private final AtomicReference<BiConsumer<String, String>> reloader =
+            new AtomicReference<>((principal, name) -> {
+            });
 
     public EventAccess(List<ServedEvent> served, Clock clock) {
         served.forEach(event -> scopes.put(event.name(), event.scopes()));
@@ -92,7 +94,7 @@ public final class EventAccess implements McpEventAuthorizer {
                 return true;
             }
             // A refresh another replica served may have stored a later grant
-            reloader.accept(principal, name);
+            reloader.get().accept(principal, name);
             return granted(principal, name, now);
         }
         if (http == null || !AccessControl.allows(new AuthorizationSpec(required, Map.of()),
@@ -126,7 +128,7 @@ public final class EventAccess implements McpEventAuthorizer {
      * is refused for want of one.
      */
     void setReloader(BiConsumer<String, String> value) {
-        reloader = value;
+        reloader.set(value);
     }
 
     /** Forgets the grants that expired, so the map holds only those still in force. */
