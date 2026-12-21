@@ -42,6 +42,9 @@ public final class EventPayloads {
     private static final ObjectMapper MAPPER = IkanosMappers.json();
     private static final JsonNodeFactory NODES = JsonNodeFactory.instance;
 
+    /** The most digits, and the most decimal places, an integer given as text may have. */
+    static final int MAX_INTEGER_DIGITS = 1000;
+
     private EventPayloads() {
     }
 
@@ -163,6 +166,11 @@ public final class EventPayloads {
                 if (value.isNumber() || value.isString()) {
                     try {
                         BigDecimal number = new BigDecimal(value.asString().strip());
+                        // A short exponent such as 1e10000000 would expand to millions of digits
+                        if (number.scale() > MAX_INTEGER_DIGITS
+                                || number.precision() - number.scale() > MAX_INTEGER_DIGITS) {
+                            throw mismatch(what, path, type);
+                        }
                         return NODES.numberNode(number.toBigIntegerExact());
                     } catch (ArithmeticException | NumberFormatException e) {
                         throw mismatch(what, path, type);

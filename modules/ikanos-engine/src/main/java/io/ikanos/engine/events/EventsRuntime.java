@@ -89,6 +89,7 @@ public final class EventsRuntime {
 
     private final JournaledRunner runner;
     private final EventLog log;
+    private final long followFrom;
     private final Stores ownStores;
     private final Clock clock;
     private final EventEmitter emitter;
@@ -108,6 +109,8 @@ public final class EventsRuntime {
             Map<String, List<DirectRoute>> routes) {
         this.runner = runner;
         this.log = log;
+        // Taken now, before any adapter can deliver: what is appended later is followed
+        this.followFrom = runner == null ? log.head() : 0L;
         this.ownStores = ownStores;
         this.clock = clock;
         this.triggers = triggers;
@@ -403,13 +406,13 @@ public final class EventsRuntime {
     }
 
     /**
-     * Reads the log from its start, or from its head under {@code none}, whose log is new, and
-     * starts the flows on each contract event whose key is still kept. An event an emit step
-     * appended in this process wakes it at once; one committed through the journal's outbox
-     * is read at the next poll.
+     * Reads the log from its start, or under {@code none}, whose log is new, from its head when
+     * this runtime was built (before any adapter could deliver), and starts the flows on each
+     * contract event whose key is still kept. An event an emit step appended in this process
+     * wakes it at once; one committed through the journal's outbox is read at the next poll.
      */
     private void follow(Set<String> names) {
-        long cursor = runner == null ? log.head() : 0L;
+        long cursor = followFrom;
         while (!stopping) {
             try {
                 EventLog.Page page = log.read(names, cursor, FOLLOW_PAGE);
