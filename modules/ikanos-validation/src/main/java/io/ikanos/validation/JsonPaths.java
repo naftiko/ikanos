@@ -69,7 +69,9 @@ public final class JsonPaths {
      * accepted (#1462). On top of compiling as written (with no retry in bracket notation), it
      * may not use a regular expression filter ({@code =~}, which runs on a backtracking engine),
      * more than {@link #MAX_SUBMITTED_DEEP_SCANS} deep scan, or a {@code {{...}}} placeholder.
-     * Quoted text is not read for these features.
+     * These are looked for in the whole text, quoted text included: Jayway does not read a quote
+     * in a dot-notation name as one, so skipping quoted text would let them through. A literal
+     * that holds one of them belongs in the flow's {@code inputs}.
      *
      * @param mapping the JSONPath, as submitted
      * @return the reason it is refused, or {@code null}
@@ -78,15 +80,14 @@ public final class JsonPaths {
         if (mapping == null || mapping.isBlank()) {
             return "the JSONPath is empty";
         }
-        String unquoted = withoutQuotedText(mapping);
-        if (unquoted.contains("=~")) {
+        if (mapping.contains("=~")) {
             return "regular expression filters (=~) are not accepted in a submitted flow";
         }
-        if (unquoted.contains("{{")) {
+        if (mapping.contains("{{")) {
             return "placeholders ({{...}}) are not accepted in a submitted flow's JSONPath";
         }
         int scans = 0;
-        for (int i = unquoted.indexOf(".."); i >= 0; i = unquoted.indexOf("..", i + 2)) {
+        for (int i = mapping.indexOf(".."); i >= 0; i = mapping.indexOf("..", i + 2)) {
             scans++;
         }
         if (scans > MAX_SUBMITTED_DEEP_SCANS) {
@@ -94,29 +95,6 @@ public final class JsonPaths {
                     + " submitted flow's JSONPath";
         }
         return findCompileError(mapping, false);
-    }
-
-    /** The mapping with the content of each quoted string removed, quotes kept. */
-    static String withoutQuotedText(String mapping) {
-        StringBuilder out = new StringBuilder(mapping.length());
-        char quote = 0;
-        for (int i = 0; i < mapping.length(); i++) {
-            char c = mapping.charAt(i);
-            if (quote != 0) {
-                if (c == '\\') {
-                    i++;
-                } else if (c == quote) {
-                    quote = 0;
-                    out.append(c);
-                }
-            } else {
-                if (c == '\'' || c == '"') {
-                    quote = c;
-                }
-                out.append(c);
-            }
-        }
-        return out.toString();
     }
 
     /**

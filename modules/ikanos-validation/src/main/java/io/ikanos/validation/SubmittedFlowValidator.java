@@ -116,9 +116,22 @@ public final class SubmittedFlowValidator {
     public static final Set<String> REFUSED_STEP_TYPES =
             Set.of("script", "elicit", "sample", "roots");
 
-    /** An unescaped Mustache tag, a partial, or a delimiter change. */
+    /**
+     * A Mustache tag other than an escaped variable: an unescaped tag, a section, an inverted
+     * section, a block, a parent, a partial, a comment or a delimiter change. A variable starts
+     * with a letter or {@code _}; nothing else is accepted in a submitted flow, so each name a
+     * template reads is a root the validator checks against the flow's own names.
+     */
     private static final Pattern REFUSED_TAG =
-            Pattern.compile("\\{\\{\\s*[{&>=]");
+            Pattern.compile("\\{\\{\\s*[^\\sA-Za-z_]");
+
+    /**
+     * Names the engine gives a run itself: the caller's identity ({@code auth}, which carries
+     * the token's claims) and the outcomes guards read ({@code outcome}). A submitted flow may
+     * not declare them, as an input, a step or a loop item, so they never become names its
+     * templates and guards may read.
+     */
+    static final Set<String> RESERVED_NAMES = Set.of("auth", "outcome");
 
     private static final Schema SCHEMA = loadSchema();
 
@@ -339,7 +352,10 @@ public final class SubmittedFlowValidator {
      */
     static List<Problem> allowlist(JsonNode tree) {
         List<Problem> problems = new ArrayList<>();
-        refusedStepTypes(tree, "", problems);
+        JsonNode steps = tree.path("steps");
+        for (int i = 0; i < steps.size(); i++) {
+            refusedStepTypes(steps.get(i), "steps[" + i + "]", problems);
+        }
         if (!problems.isEmpty()) {
             return problems;
         }
@@ -356,23 +372,22 @@ public final class SubmittedFlowValidator {
         return problems;
     }
 
-    private static void refusedStepTypes(JsonNode node, String path, List<Problem> problems) {
-        if (node instanceof ObjectNode object) {
-            JsonNode type = object.get("type");
-            if (type != null && type.isString() && REFUSED_STEP_TYPES.contains(type.asString())) {
-                problems.add(new Problem(path.isEmpty() ? "flow" : path, NOT_ALLOWED,
-                        "a submitted flow cannot use a " + type.asString() + " step: "
-                                + refusal(type.asString())));
-            }
-            for (String key : object.propertyNames()) {
-                refusedStepTypes(object.get(key), path.isEmpty() ? key : path + "." + key,
-                        problems);
-            }
-        } else if (node instanceof ArrayNode array) {
-            for (int i = 0; i < array.size(); i++) {
-                refusedStepTypes(array.get(i), path + "[" + i + "]", problems);
-            }
+    /**
+     * Refuses a step whose type is refused, at each step position only (steps, tracks,
+     * {@code then}, {@code else}, {@code do}): a tool argument named {@code type} is data.
+     */
+    private static void refusedStepTypes(JsonNode step, String path, List<Problem> problems) {
+        if (!(step instanceof ObjectNode object)) {
+            return;
         }
+        JsonNode type = object.get("type");
+        if (type != null && type.isString() && REFUSED_STEP_TYPES.contains(type.asString())) {
+            problems.add(new Problem(path, NOT_ALLOWED,
+                    "a submitted flow cannot use a " + type.asString() + " step: "
+                            + refusal(type.asString())));
+        }
+        Walk.children(object, path, (child, childPath) ->
+                refusedStepTypes(child, childPath, problems));
     }
 
     private static String refusal(String type) {
@@ -414,6 +429,8 @@ public final class SubmittedFlowValidator {
         private final List<Problem> problems = new ArrayList<>();
         private final Set<String> inputs = new LinkedHashSet<>();
         private final Set<String> stepNames = new LinkedHashSet<>();
+        /** The item name of each forEach, by where it is declared. */
+        private final Map<String, String> loopItems = new LinkedHashMap<>();
         private final Map<String, Tool> called = new LinkedHashMap<>();
         private final List<CallSite> callSites = new ArrayList<>();
         private int stepCount;
@@ -435,12 +452,26 @@ public final class SubmittedFlowValidator {
             JsonNode declared = tree.path("inputParameters");
             for (int i = 0; i < declared.size(); i++) {
                 String name = declared.get(i).path("name").asString();
-                if (!inputNames.add(name)) {
+                if (RESERVED_NAMES.contains(name)) {
+                    problems.add(new Problem("inputParameters[" + i + "].name", DUPLICATE_NAME,
+                            "'" + name + "' is a name the engine reserves; name the input"
+                                    + " otherwise"));
+                } else if (!inputNames.add(name)) {
                     problems.add(new Problem("inputParameters[" + i + "].name", DUPLICATE_NAME,
                             "input '" + name + "' is declared twice"));
                 }
             }
             names(tree.path("steps"), "steps");
+            // Checked once every step name is known, so the order of the steps does not matter.
+            // Two loops may share an item name: each item lives in its own loop only
+            loopItems.forEach((at, item) -> {
+                if (inputs.contains(item) || stepNames.contains(item)) {
+                    problems.add(new Problem(at, DUPLICATE_NAME, "the loop item '" + item
+                            + "' has the name of an input or a step; give it a name of its own"
+                            + " with 'as'"));
+                }
+            });
+            stepNames.addAll(loopItems.values());
             JsonNode steps = tree.path("steps");
             for (int i = 0; i < steps.size(); i++) {
                 callsOf(steps.get(i), "steps[" + i + "]", false, false);
@@ -457,7 +488,10 @@ public final class SubmittedFlowValidator {
             JsonNode name = step.get("name");
             if (name != null) {
                 String n = name.asString();
-                if (inputs.contains(n)) {
+                if (RESERVED_NAMES.contains(n)) {
+                    problems.add(new Problem(path + ".name", DUPLICATE_NAME, "'" + n
+                            + "' is a name the engine reserves; name the step otherwise"));
+                } else if (inputs.contains(n)) {
                     problems.add(new Problem(path + ".name", DUPLICATE_NAME, "step '" + n
                             + "' has the name of an input"));
                 } else if (!stepNames.add(n)) {
@@ -467,9 +501,18 @@ public final class SubmittedFlowValidator {
                 }
             }
             if ("forEach".equals(step.path("type").asString())) {
-                // The item's name, read in the loop's steps like a step output
-                stepNames.add(step.has("as") ? step.get("as").asString()
-                        : OperationStepForEachSpec.DEFAULT_ITEM);
+                // The item's name, read in the loop's steps like a step output: it may not hide
+                // an input, a step or another loop's item, whatever their order
+                String item = step.has("as") ? step.get("as").asString()
+                        : OperationStepForEachSpec.DEFAULT_ITEM;
+                String at = step.has("as") ? path + ".as" : path;
+                if (RESERVED_NAMES.contains(item)) {
+                    problems.add(new Problem(at, DUPLICATE_NAME, "'" + item
+                            + "' is a name the engine reserves; give the loop item another"
+                            + " name with 'as'"));
+                } else {
+                    loopItems.put(at, item);
+                }
             }
             children(step, path, this::namesOf);
         }
@@ -568,7 +611,10 @@ public final class SubmittedFlowValidator {
                 }
             }
             if (step.has("lookupValue")) {
-                jsonPath(step.get("lookupValue").asString(), path + ".lookupValue");
+                // The engine reads it as a template, then as a JSONPath: both checks apply
+                String lookupValue = step.get("lookupValue").asString();
+                template(lookupValue, path + ".lookupValue", known);
+                jsonPath(lookupValue, path + ".lookupValue");
             }
             children(step, path, (child, childPath) ->
                     expressionsOf(child, childPath, known, guardNames));
@@ -602,28 +648,21 @@ public final class SubmittedFlowValidator {
                 return;
             }
             if (REFUSED_TAG.matcher(text).find()) {
-                problems.add(new Problem(path, INVALID_TEMPLATE, "only escaped tags such as"
-                        + " {{name}} are accepted: no {{{...}}}, {{&...}}, partial or delimiter"
-                        + " change"));
+                problems.add(new Problem(path, INVALID_TEMPLATE, "only escaped variables such as"
+                        + " {{name}} or {{step.field}} are accepted: no {{{...}}}, {{&...}},"
+                        + " section, block, partial, comment or delimiter change"));
                 return;
             }
             List<String> roots = new ArrayList<>();
             try {
                 Templates.compileTemplate(text).visit(new Mustache.Visitor() {
-                    private int sections;
-
                     @Override
                     public void visitText(String text) {
                     }
 
                     @Override
                     public void visitVariable(String name) {
-                        // Inside a section, a name may read the section's own value (an item
-                        // of a list): it is checked against the flow's names only outside, and
-                        // the run's context, which holds nothing else, bounds what it reads
-                        if (sections == 0) {
-                            roots.add(name);
-                        }
+                        roots.add(name);
                     }
 
                     @Override
@@ -634,9 +673,9 @@ public final class SubmittedFlowValidator {
 
                     @Override
                     public boolean visitSection(String name) {
-                        roots.add(name);
-                        sections++;
-                        return true;
+                        // Refused by REFUSED_TAG before: recorded as unknown if one gets here
+                        roots.add("#" + name);
+                        return false;
                     }
 
                     @Override
