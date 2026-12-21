@@ -560,7 +560,23 @@ public class Converter {
         }
 
         String named = authored != null ? authored : m;
+        FunctionArguments functions = FunctionArguments.of(m);
+        if (functions.perElement()) {
+            // Jayway serializes the document for each path argument of each element: never run
+            warnOnce(named, new IllegalArgumentException("a function with a path argument after"
+                    + " a wildcard, a filter or a scan is not evaluated"));
+            return MissingNode.getInstance();
+        }
         try {
+            if (functions.pathArguments() > 0) {
+                // Each path argument of a function serializes the whole document: charged first
+                long cap = limits.maxNodes() + 1L;
+                long nodes = BoundedMappingProvider.nodesOf(root, cap);
+                if (nodes * functions.pathArguments() > limits.maxNodes()) {
+                    throw new JsonPathLimitException("JSONPath mapping '" + named
+                            + "' reads more than " + limits.maxNodes() + " nodes");
+                }
+            }
             return checkResults(bounded(limits, named).parse(root).read(m, JsonNode.class),
                     limits, named);
         } catch (PathNotFoundException pnfe) {
@@ -710,7 +726,12 @@ public class Converter {
 
         @Override
         public <T> T map(Object source, Class<T> targetType, Configuration configuration) {
-            counter.count(nodesOf(source, counter.remaining() + 1));
+            // Only a filter's conversion of an operand to a list or a map copies it; the final
+            // conversion of the result to a tree reads nothing more
+            if (java.util.Collection.class.isAssignableFrom(targetType)
+                    || java.util.Map.class.isAssignableFrom(targetType)) {
+                counter.count(nodesOf(source, counter.remaining() + 1));
+            }
             return delegate.map(source, targetType, configuration);
         }
 
@@ -742,6 +763,103 @@ public class Converter {
                 }
             }
             return nodes;
+        }
+    }
+
+    /**
+     * The functions of a mapping that take a path argument, such as
+     * {@code $.a.concat($.b)}: Jayway evaluates such an argument over a serialized copy of the
+     * whole document, outside the counters of the JSON provider, once per argument, and once
+     * per element when a wildcard, a filter or a scan comes before the function (#1462).
+     *
+     * @param pathArguments the path arguments of the functions the mapping calls once
+     * @param perElement whether a function with a path argument comes after a wildcard, a
+     *        filter or a scan
+     */
+    record FunctionArguments(int pathArguments, boolean perElement) {
+
+        private static final java.util.regex.Pattern FUNCTION =
+                java.util.regex.Pattern.compile("\\.[A-Za-z_][A-Za-z0-9_]*\\(");
+
+        /** Reads the functions of {@code mapping}, its quoted strings left out. */
+        static FunctionArguments of(String mapping) {
+            String text = withoutQuotedText(mapping);
+            java.util.regex.Matcher calls = FUNCTION.matcher(text);
+            int pathArguments = 0;
+            boolean perElement = false;
+            while (calls.find()) {
+                int open = calls.end() - 1;
+                int paths = pathArgumentsAt(text, open);
+                if (paths == 0) {
+                    continue;
+                }
+                String before = text.substring(0, calls.start());
+                if (before.contains("*") || before.contains("..") || before.contains("[?")) {
+                    perElement = true;
+                }
+                pathArguments += paths;
+            }
+            return new FunctionArguments(pathArguments, perElement);
+        }
+
+        /** The arguments of the call whose parenthesis opens at {@code open} that are paths. */
+        private static int pathArgumentsAt(String text, int open) {
+            int depth = 0;
+            int paths = 0;
+            boolean argumentStart = true;
+            for (int i = open; i < text.length(); i++) {
+                char c = text.charAt(i);
+                if (c == '(' || c == '[') {
+                    depth++;
+                    if (depth == 1) {
+                        argumentStart = true;
+                        continue;
+                    }
+                } else if (c == ')' || c == ']') {
+                    depth--;
+                    if (depth == 0) {
+                        break;
+                    }
+                } else if (c == ',' && depth == 1) {
+                    argumentStart = true;
+                    continue;
+                }
+                if (argumentStart && !Character.isWhitespace(c)) {
+                    if (depth >= 1 && (c == '$' || c == '@')) {
+                        paths++;
+                    }
+                    argumentStart = false;
+                }
+            }
+            return paths;
+        }
+
+        /** {@code mapping} with the content of each quoted string blanked. */
+        static String withoutQuotedText(String mapping) {
+            StringBuilder out = new StringBuilder(mapping.length());
+            char quote = 0;
+            for (int i = 0; i < mapping.length(); i++) {
+                char c = mapping.charAt(i);
+                if (quote != 0) {
+                    if (c == '\\' && i + 1 < mapping.length()) {
+                        out.append("  ");
+                        i++;
+                        continue;
+                    }
+                    if (c == quote) {
+                        quote = 0;
+                        out.append(c);
+                    } else {
+                        out.append(' ');
+                    }
+                } else {
+                    if (c == '\'' || c == '"') {
+                        quote = c;
+                    }
+                    out.append(c);
+                }
+            }
+            return out.toString();
         }
     }
 
