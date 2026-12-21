@@ -37,6 +37,7 @@ import io.ikanos.engine.execution.McpOnlyStepValidator;
 import io.ikanos.engine.execution.RequestKeyValidator;
 import io.ikanos.validation.OutputMappingValidator;
 import io.ikanos.validation.DefinitionsExpander;
+import io.ikanos.spec.asyncapi.AsyncClientExpander;
 import io.ikanos.spec.openapi.OasClientExpander;
 import io.ikanos.engine.step.StepHandler;
 import io.ikanos.engine.step.StepHandlerRegistry;
@@ -218,6 +219,11 @@ public class Capability {
         // (#1417): after imports, which may bring one, and before every check that reads the
         // consumed HTTP operations.
         for (String warning : OasClientExpander.expand(spec, this.capabilityDir.get())) {
+            Context.getCurrentLogger().log(Level.WARNING, warning);
+        }
+        // A consumed AsyncAPI adapter becomes the adapter of its server's protocol, with the
+        // event sources its document describes (#1481)
+        for (String warning : AsyncClientExpander.expand(spec, this.capabilityDir.get())) {
             Context.getCurrentLogger().log(Level.WARNING, warning);
         }
 

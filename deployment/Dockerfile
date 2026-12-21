@@ -28,6 +28,8 @@ COPY modules/ikanos-script-groovy ./modules/ikanos-script-groovy
 COPY modules/ikanos-script-graalvm ./modules/ikanos-script-graalvm
 COPY modules/ikanos-script-js ./modules/ikanos-script-js
 COPY modules/ikanos-script-python ./modules/ikanos-script-python
+# The Kafka connector (#1481): not in ikanos.jar, built here for the kafka target below
+COPY modules/ikanos-client-kafka ./modules/ikanos-client-kafka
 
 # Build the jar
 RUN mvn clean package -DskipTests
@@ -66,6 +68,11 @@ FROM runtime AS scripting
 COPY --from=build /app/modules/ikanos-script-groovy/target/lib/ /app/lib/
 COPY --from=build /app/modules/ikanos-script-js/target/lib/ /app/lib/
 COPY --from=build /app/modules/ikanos-script-python/target/lib/ /app/lib/
+
+# Optional target: the runtime image with the Kafka connector in /app/lib, for capabilities that
+# consume Kafka topics (#1481): docker build --target kafka -f deployment/Dockerfile .
+FROM runtime AS kafka
+COPY --from=build /app/modules/ikanos-client-kafka/target/lib/ /app/lib/
 
 # The default target, built when no --target is given: the runtime image, without script runtimes.
 # It must stay the last stage.

@@ -40,6 +40,7 @@ public class EventSourceSpec {
     private volatile String key;
     private volatile Map<String, EventPayloadParameterSpec> outputParameters;
     private volatile OnFailureSpec onFailure;
+    private volatile String from;
 
     public EventSourceSpec() {}
 
@@ -82,6 +83,13 @@ public class EventSourceSpec {
     /** @return the retry and dead-letter policy of the source's events, or {@code null} */
     public OnFailureSpec getOnFailure() { return onFailure; }
     public void setOnFailure(OnFailureSpec onFailure) { this.onFailure = onFailure; }
+
+    /**
+     * @return on a {@code type: async} adapter, the {@code operationId} of the AsyncAPI
+     *         operation this entry overrides the generated source of, or {@code null}
+     */
+    public String getFrom() { return from; }
+    public void setFrom(String from) { this.from = from; }
 
     /** @return whether a {@code eventId} is a JSONPath rather than a CEL expression */
     public static boolean isJsonPath(String eventId) {

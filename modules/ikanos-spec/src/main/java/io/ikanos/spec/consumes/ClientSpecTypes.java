@@ -22,6 +22,8 @@ import io.ikanos.spec.consumes.http.HttpClientSpec;
 import io.ikanos.spec.consumes.mcp.McpClientSpec;
 import io.ikanos.spec.consumes.graphql.GraphqlClientSpec;
 import io.ikanos.spec.consumes.grpc.GrpcClientSpec;
+import io.ikanos.spec.consumes.async.AsyncClientSpec;
+import io.ikanos.spec.consumes.kafka.KafkaClientSpec;
 import io.ikanos.spec.consumes.oas.OasClientSpec;
 import io.ikanos.spec.consumes.smithy.SmithyClientSpec;
 import io.ikanos.spec.consumes.sql.SqlClientSpec;
@@ -60,8 +62,17 @@ public final class ClientSpecTypes {
      */
     public static final String OAS = OasClientSpec.TYPE;
 
+    /** The built-in consumed Kafka type; its runtime is the optional ikanos-client-kafka. */
+    public static final String KAFKA = KafkaClientSpec.TYPE;
+
+    /**
+     * The built-in consumed AsyncAPI type; expanded into the adapter of its server's protocol
+     * when the capability loads, so it has no runtime of its own.
+     */
+    public static final String ASYNC = AsyncClientSpec.TYPE;
+
     /** The types expanded into another adapter type at load, which no client adapter runs. */
-    public static final Set<String> EXPANDED_AT_LOAD = Set.of(OAS);
+    public static final Set<String> EXPANDED_AT_LOAD = Set.of(OAS, ASYNC);
 
     private static volatile Map<String, Class<? extends ClientSpec>> registry;
 
@@ -112,6 +123,8 @@ public final class ClientSpecTypes {
         map.put(GRAPHQL, GraphqlClientSpec.class);
         map.put(SMITHY, SmithyClientSpec.class);
         map.put(OAS, OasClientSpec.class);
+        map.put(KAFKA, KafkaClientSpec.class);
+        map.put(ASYNC, AsyncClientSpec.class);
         for (ClientSpecType provider : providers) {
             String type = provider.type();
             if (type == null || type.isBlank()) {
