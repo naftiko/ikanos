@@ -17,7 +17,6 @@ import java.time.Clock;
 import java.time.Instant;
 import java.util.ArrayDeque;
 import java.util.ArrayList;
-import java.util.Comparator;
 import java.util.Deque;
 import java.util.List;
 import java.util.Map;
@@ -46,7 +45,8 @@ import tools.jackson.databind.node.ObjectNode;
  *
  * <p>In a durable mode they are executions of the journal, so they stay as long as
  * {@code durability.retention} keeps a finished execution: a failed flow is its own failed
- * execution (label {@value TriggeredExecutions#TRIGGER}), and a delivery that does not fit is
+ * execution (labels {@value TriggeredExecutions#TRIGGER} and {@value #LABEL}, the latter given
+ * when it starts, so the store lists dead letters alone), and a delivery that does not fit is
  * recorded as a failed execution of its own (label {@value #LABEL}), with the delivery as its
  * input, under an ID derived from the source and the delivery, so a delivery read again is
  * recorded once. Under {@code none} they are kept in memory, at most {@value #MAX_IN_MEMORY},
@@ -59,7 +59,10 @@ import tools.jackson.databind.node.ObjectNode;
  */
 final class DeadLetters {
 
-    /** Label naming the source, on the execution that records a delivery that does not fit. */
+    /**
+     * Label naming the source, on the execution that records a delivery that does not fit, and
+     * on each execution of a flow started by a source that keeps dead letters.
+     */
     static final String LABEL = "dead-letter";
 
     /** A flow an event started, failed after its last attempt. */
@@ -200,10 +203,12 @@ final class DeadLetters {
     }
 
     /**
-     * At most {@code limit} dead letters, the oldest first. In a durable mode the listing reads
-     * at most {@value #SCAN_FACTOR} records per dead letter asked, so a long run of replayed
-     * ones, or of failed flows that keep none, can leave it short: replaying the oldest makes
-     * room for the next.
+     * At most {@code limit} dead letters, the oldest first. In a durable mode the store selects
+     * the failed executions labelled {@value #LABEL}: the deliveries that did not fit, and the
+     * flows of the sources that keep dead letters (labelled when they start). The ones replayed
+     * already are left out after that, reading at most {@value #SCAN_FACTOR} records per dead
+     * letter asked, so a run of replayed ones, until {@code durability.retention} drops them, can
+     * leave a page short.
      */
     List<Entry> list(int limit) {
         List<Entry> entries = new ArrayList<>();
@@ -214,12 +219,8 @@ final class DeadLetters {
             return entries;
         }
         int scan = (int) Math.min((long) limit * SCAN_FACTOR, Integer.MAX_VALUE);
-        List<ExecutionRecord> records = new ArrayList<>();
-        records.addAll(runner.listLabelled(ExecutionStatus.FAILED, TriggeredExecutions.TRIGGER,
-                null, null, scan));
-        records.addAll(runner.listLabelled(ExecutionStatus.FAILED, LABEL, null, null, scan));
-        records.sort(Comparator.comparing(ExecutionRecord::createdAt));
-        for (ExecutionRecord record : records) {
+        for (ExecutionRecord record : runner.listLabelled(ExecutionStatus.FAILED, LABEL, null,
+                null, scan)) {
             if (entries.size() >= limit) {
                 break;
             }
@@ -288,8 +289,7 @@ final class DeadLetters {
         return runner.record(new ExecutionId(id))
                 .filter(record -> record.status() == ExecutionStatus.FAILED)
                 .filter(record -> runner.record(replayOf(id)).isEmpty())
-                .filter(record -> record.labels().containsKey(TriggeredExecutions.TRIGGER)
-                        || record.labels().containsKey(LABEL))
+                .filter(record -> record.labels().containsKey(LABEL))
                 .flatMap(this::read);
     }
 

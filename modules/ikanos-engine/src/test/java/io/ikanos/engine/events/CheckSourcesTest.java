@@ -33,12 +33,17 @@ import org.junit.jupiter.api.Test;
 
 import io.ikanos.durable.ActionOutcome;
 import io.ikanos.durable.Command;
+import io.ikanos.durable.ExecutionId;
+import io.ikanos.durable.ExecutionRequest;
 import io.ikanos.durable.ExecutionView;
 import io.ikanos.durable.Failure;
 import io.ikanos.durable.NodePath;
 import io.ikanos.durable.RetryPolicy;
+import io.ikanos.durable.core.JournaledRunner;
 import io.ikanos.durable.store.StoreProvider;
 import io.ikanos.durable.store.Stores;
+import io.ikanos.durable.store.memory.MemoryStoreProvider;
+import io.ikanos.engine.execution.JsonPayloadCodec;
 import io.ikanos.spec.events.EventSourceSpec;
 import io.ikanos.spec.events.OnFailureSpec;
 import io.ikanos.spec.util.IkanosMappers;
@@ -326,8 +331,8 @@ class CheckSourcesTest {
     private static ExecutionView failedAttempts(int failed) {
         return new ExecutionView() {
             @Override
-            public io.ikanos.durable.ExecutionId executionId() {
-                return new io.ikanos.durable.ExecutionId("on:x:y");
+            public ExecutionId executionId() {
+                return new ExecutionId("on:x:y");
             }
 
             @Override
@@ -445,6 +450,33 @@ class CheckSourcesTest {
     }
 
     @Test
+    void durableDeadLettersShouldListPastFailuresThatAreNotDeadLetters() {
+        JournaledRunner runner = new JournaledRunner(
+                MemoryStoreProvider.openStores(Clock.systemUTC()),
+                new JsonPayloadCodec(), Clock.systemUTC(), "test");
+        DeadLetters letters = new DeadLetters(runner, Clock.systemUTC(),
+                Set.of("registry.ship-changed"));
+        // More older failures of flows that keep no dead letters than a listing reads
+        for (int i = 0; i < DeadLetters.SCAN_FACTOR * 2 + 1; i++) {
+            ExecutionId id = new ExecutionId("on:other:" + i);
+            runner.start(ExecutionRequest.of(id, null), "event:other",
+                    Map.of(TriggeredExecutions.TRIGGER, "voyages.other"));
+            runner.fail(id, new Failure("x", "failed"));
+        }
+        ObjectNode delivery = JSON.createObjectNode();
+        delivery.putObject("item").put("n", 1);
+        letters.payload("registry.ship-changed", delivery, "no event ID");
+
+        List<DeadLetters.Entry> listed = letters.list(1);
+
+        assertEquals(1, listed.size());
+        assertEquals("registry.ship-changed", listed.get(0).where());
+        letters.markReplayed(listed.get(0).id());
+        assertTrue(letters.list(1).isEmpty());
+        assertTrue(letters.get(listed.get(0).id()).isEmpty());
+    }
+
+    @Test
     void deadLettersShouldKeepOnlyTheSourcesThatAskForThem() {
         DeadLetters letters = new DeadLetters(null, Clock.systemUTC(),
                 Set.of("registry.ship-changed"));
@@ -471,7 +503,7 @@ class CheckSourcesTest {
     }
 
     @Test
-    void offerShouldDeadLetterADeliveryWhoseEnrichmentFails() {
+    void offerShouldDeadLetterADeliveryWhoseEnrichmentKeepsFailing() {
         SourceCheckpoints checkpoints = new SourceCheckpoints(null, Clock.systemUTC(), "a");
         Recorder sink = new Recorder();
         sink.failure = new DirectRoute.EnrichmentFailed("ship lookup failed", null);
@@ -480,9 +512,35 @@ class CheckSourcesTest {
         ObjectNode delivery = JSON.createObjectNode();
         ObjectNode item = delivery.putObject("item").put("id", "c1").put("imo", "IMO1");
 
+        for (int read = 1; read < CheckSource.MAX_ENRICHMENT_READS; read++) {
+            // Read again, as a webhook is redelivered: maybe a passing failure
+            assertThrows(DirectRoute.EnrichmentFailed.class,
+                    () -> source.offer(delivery, Map.of(PollSource.ITEM, item)));
+            assertTrue(sink.dead.isEmpty());
+        }
         source.offer(delivery, Map.of(PollSource.ITEM, item));
 
-        assertEquals(List.of("registry.ship-changed: ship lookup failed"), sink.dead);
+        assertEquals(List.of("registry.ship-changed: After "
+                + CheckSource.MAX_ENRICHMENT_READS + " reads: ship lookup failed"), sink.dead);
+    }
+
+    @Test
+    void offerShouldDeliverAnEventWhoseEnrichmentFailedOnceAfterwards() {
+        SourceCheckpoints checkpoints = new SourceCheckpoints(null, Clock.systemUTC(), "a");
+        Recorder sink = new Recorder();
+        sink.failure = new DirectRoute.EnrichmentFailed("upstream 503", null);
+        PollSource source = poll(POLLED + ON_FAILURE, checkpoints, sink,
+                (step, call, params) -> null);
+        ObjectNode delivery = JSON.createObjectNode();
+        ObjectNode item = delivery.putObject("item").put("id", "c1").put("imo", "IMO1");
+
+        assertThrows(DirectRoute.EnrichmentFailed.class,
+                () -> source.offer(delivery, Map.of(PollSource.ITEM, item)));
+        sink.failure = null;
+        source.offer(delivery, Map.of(PollSource.ITEM, item));
+
+        assertEquals(1, sink.delivered.size());
+        assertTrue(sink.dead.isEmpty());
     }
 
     @Test
