@@ -575,6 +575,56 @@ class McpCodeModeIntegrationTest {
     }
 
     @Test
+    void runFlowShouldUseUpAnApprovalWhoseRetryTheChecksRefuse() throws Exception {
+        // The sink needs a scope the caller holds at the round and lacks at the retry
+        Capability capability = capability(yaml("code\n        maxRunsPerHour: 3", CONTROL, "")
+                .replace("""
+                      authentication:
+                        type: bearer
+                        token: "mcp-token"
+                """, """
+                      authentication:
+                        type: oauth2
+                        authorizationServerUri: "https://auth.example.com"
+                        resource: "https://fleet.example.com/mcp"
+                        scopes: ["notify"]
+                """).replace("""
+                          codeMode: { dataFlow: sink }
+                """, """
+                          codeMode: { dataFlow: sink }
+                          authorization: { scopes: ["notify"] }
+                """));
+        Map<String, Object> granted = CallerClaims.of(Map.of("sub", "alice", "scope", "notify"));
+        Map<String, Object> narrowed = CallerClaims.of(Map.of("sub", "alice", "scope", "read"));
+        ObjectNode first = JSON.createObjectNode();
+        first.put("name", "run-flow");
+        first.set("arguments", run(NOTIFY_FLOW));
+        String state = CallerClaims.runAs(granted, false,
+                () -> request(capability, "tools/call", first, true)).path("result")
+                .path("requestState").asString();
+        List<JsonNode> answers = new ArrayList<>();
+        for (int i = 0; i < 2; i++) {
+            ObjectNode retry = JSON.createObjectNode();
+            retry.put("name", "run-flow");
+            retry.set("arguments", run(NOTIFY_FLOW));
+            retry.put("requestState", state);
+            retry.putObject("inputResponses").putObject("approve-flow").put("action", "accept")
+                    .putObject("content").put("approve", true);
+            answers.add(CallerClaims.runAs(narrowed, false,
+                    () -> request(capability, "tools/call", retry, true)));
+        }
+
+        assertTrue(answers.get(0).toString().contains("unknown-tool"), answers.get(0)::toString);
+        assertTrue(answers.get(1).toString().contains("requestState was already used"),
+                answers.get(1)::toString);
+        JsonNode limited = CallerClaims.runAs(granted, false,
+                () -> call(capability, "run-flow", run(CREW_FLOW)));
+        assertEquals("too-many-runs", limited.path("structuredContent").path("code").asString(),
+                limited::toString);
+        assertEquals(0, notifications.get());
+    }
+
+    @Test
     void runFlowShouldCountARequestStateThatDoesNotOpenAgainstTheHourlyLimit()
             throws Exception {
         Capability capability = capability(yaml("code\n        maxRunsPerHour: 1", CONTROL, ""));

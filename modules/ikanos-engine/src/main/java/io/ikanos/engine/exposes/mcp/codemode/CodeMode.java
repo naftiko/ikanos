@@ -608,6 +608,7 @@ public final class CodeMode {
                 });
         if (!validation.accepted()) {
             chargeRetry(retry, principal);
+            useUp(content);
             refused(stageOf(validation.problems()));
             return new Answer(problems("The flow was refused; fix it and submit it again.",
                     validation.problems()));
@@ -617,6 +618,7 @@ public final class CodeMode {
         List<SubmittedFlowValidator.Problem> inputProblems = flow.checkInputs(inputs);
         if (!inputProblems.isEmpty()) {
             chargeRetry(retry, principal);
+            useUp(content);
             refused("inputs");
             return new Answer(problems("The inputs do not match the flow's inputParameters.",
                     inputProblems));
@@ -679,6 +681,18 @@ public final class CodeMode {
             return new Answer(tooManyRuns());
         }
         return new Answer(runAccepted(flow, inputs, principal));
+    }
+
+    /**
+     * Uses up the approval of a retry the flow's checks refuse, so that its replay is refused
+     * before validation spends anything again.
+     */
+    private void useUp(StateContent content) {
+        String nonce = content != null && content.bound() != null
+                ? content.bound().path("n").asString(null) : null;
+        if (nonce != null) {
+            approvals.claim(nonce, content.expiresAt());
+        }
     }
 
     /**
