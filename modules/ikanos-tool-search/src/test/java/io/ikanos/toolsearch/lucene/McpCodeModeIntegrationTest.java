@@ -21,6 +21,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 import java.net.ServerSocket;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Map;
 import java.util.concurrent.atomic.AtomicInteger;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
@@ -41,6 +42,7 @@ import io.ikanos.Capability;
 import io.ikanos.engine.exposes.control.CodeModeResource;
 import io.ikanos.engine.exposes.mcp.McpServerAdapter;
 import io.ikanos.engine.exposes.mcp.ProtocolDispatcher;
+import io.ikanos.engine.exposes.mcp.codemode.CodeMode;
 import io.ikanos.spec.IkanosSpec;
 import io.ikanos.spec.util.IkanosMappers;
 import io.ikanos.spec.util.VersionHelper;
@@ -503,6 +505,41 @@ class McpCodeModeIntegrationTest {
     }
 
     @Test
+    void runFlowShouldCountAnAcceptRefusedForTooManyRunsAgainstTheHourlyLimit()
+            throws Exception {
+        Capability capability = capability(
+                yaml("code\n        maxRunsPerHour: 3\n        maxRunsInProgress: 1", CONTROL, ""));
+        ObjectNode first = JSON.createObjectNode();
+        first.put("name", "run-flow");
+        first.set("arguments", run(NOTIFY_FLOW));
+        String state = request(capability, "tools/call", first, true).path("result")
+                .path("requestState").asString();
+        CodeMode codeMode = mcp(capability).getCodeMode();
+        String principal = CodeModeAccess.<Map<String, long[]>>field(codeMode, "hourly")
+                .keySet().iterator().next();
+        Map<String, Integer> inProgress = CodeModeAccess.field(codeMode, "inProgress");
+        // The caller's one slot is taken: an accept is refused, and counted
+        inProgress.put(principal, 1);
+        for (int i = 0; i < 2; i++) {
+            ObjectNode retry = JSON.createObjectNode();
+            retry.put("name", "run-flow");
+            retry.set("arguments", run(NOTIFY_FLOW));
+            retry.put("requestState", state);
+            retry.putObject("inputResponses").putObject("approve-flow").put("action", "accept")
+                    .putObject("content").put("approve", true);
+            JsonNode refused = request(capability, "tools/call", retry, true).path("result");
+            assertEquals("too-many-runs",
+                    refused.path("structuredContent").path("code").asString(), refused::toString);
+        }
+        inProgress.remove(principal);
+
+        JsonNode result = call(capability, "run-flow", run(CREW_FLOW));
+        assertTrue(result.path("structuredContent").path("message").asString()
+                .contains("in the last hour"), result::toString);
+        assertEquals(0, notifications.get());
+    }
+
+    @Test
     void runFlowShouldCountARequestStateThatDoesNotOpenAgainstTheHourlyLimit()
             throws Exception {
         Capability capability = capability(yaml("code\n        maxRunsPerHour: 1", CONTROL, ""));
@@ -633,5 +670,16 @@ class McpCodeModeIntegrationTest {
     void capabilityShouldFailToLoadCodeModeWithAnonymousAccess() {
         String yaml = yaml("code", CONTROL, "        authorization: { access: anonymous }");
         assertThrows(IllegalArgumentException.class, () -> capability(yaml));
+    }
+
+    /** Reads a private field of {@link CodeMode}, to hold a caller's run slot. */
+    private static final class CodeModeAccess {
+
+        @SuppressWarnings("unchecked")
+        static <T> T field(CodeMode codeMode, String name) throws ReflectiveOperationException {
+            java.lang.reflect.Field field = CodeMode.class.getDeclaredField(name);
+            field.setAccessible(true);
+            return (T) field.get(codeMode);
+        }
     }
 }
