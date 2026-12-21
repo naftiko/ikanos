@@ -143,7 +143,8 @@ public record SubmittedFlow(JsonNode tree, String hash, McpServerToolSpec unit,
         }
         for (JsonNode mapping : copy.path("mappings")) {
             if (mapping instanceof ObjectNode object && object.get("value") != null) {
-                object.put("value", withoutQuoted(object.get("value").asString()));
+                object.put("value",
+                        JsonPaths.withoutQuoted(object.get("value").asString(), VALUE));
             }
         }
         parameterize(copy);
@@ -163,7 +164,7 @@ public record SubmittedFlow(JsonNode tree, String hash, McpServerToolSpec unit,
                 // A path keeps its logic; a literal or a template is a value, as in with
                 String lookupValue = object.get("lookupValue").asString();
                 object.put("lookupValue", lookupValue.startsWith("$")
-                        ? withoutQuoted(lookupValue)
+                        ? JsonPaths.withoutQuoted(lookupValue, VALUE)
                         : lookupValue.contains("{{") ? onlyTags(lookupValue) : VALUE);
             }
             for (String key : List.of("onlyIf", "if", "items")) {
@@ -205,7 +206,10 @@ public record SubmittedFlow(JsonNode tree, String hash, McpServerToolSpec unit,
         return out.toString();
     }
 
-    /** An expression with each quoted literal replaced by a quoted {@link #VALUE}. */
+    /**
+     * A CEL expression with each quoted literal replaced by a quoted {@link #VALUE}: JSONPaths
+     * go through {@link JsonPaths#withoutQuoted(String, String)}, which reads quotes as they do.
+     */
     static String withoutQuoted(String expression) {
         return QUOTED.matcher(expression).replaceAll("'" + VALUE + "'");
     }

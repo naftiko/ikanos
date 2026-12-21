@@ -150,6 +150,8 @@ public final class JsonPaths {
                     return "a quoted string is not closed";
                 }
                 i = end + 1;
+            } else if (c == '(' && calledAfterNoName(mapping, i)) {
+                return "a function is called after its name: " + unexpected(mapping, i);
             } else if (c == ' ' || c == '$' || c == '@' || "[]()?:,*".indexOf(c) >= 0) {
                 i++;
             } else if (c == '.') {
@@ -201,6 +203,39 @@ public final class JsonPaths {
     private static String unexpected(String mapping, int at) {
         return "unexpected text at position " + at + ": a submitted flow's JSONPath holds"
                 + " names after dots, quoted strings, numbers, operators and function calls";
+    }
+
+    /** Whether the ( at {@code at} follows a wildcard, a bracket or a call, not a name. */
+    private static boolean calledAfterNoName(String mapping, int at) {
+        int k = at - 1;
+        while (k >= 0 && mapping.charAt(k) == ' ') {
+            k--;
+        }
+        return k >= 0 && "*])".indexOf(mapping.charAt(k)) >= 0;
+    }
+
+    /**
+     * {@code path} with each quoted string replaced by {@code replacement} quoted, read the way
+     * {@link #findForeignText} and Jayway read quotes (JSONPath has no triple-quoted string).
+     */
+    static String withoutQuoted(String path, String replacement) {
+        StringBuilder out = new StringBuilder(path.length());
+        int i = 0;
+        while (i < path.length()) {
+            char c = path.charAt(i);
+            if (c == '\'' || c == '"') {
+                int end = closingQuote(path, i);
+                out.append('\'').append(replacement).append('\'');
+                if (end < 0) {
+                    break;
+                }
+                i = end + 1;
+            } else {
+                out.append(c);
+                i++;
+            }
+        }
+        return out.toString();
     }
 
     /** The index of the quote closing the one at {@code start}, escapes skipped, or -1. */
