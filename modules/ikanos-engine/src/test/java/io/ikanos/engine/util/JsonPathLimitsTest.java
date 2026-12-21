@@ -111,4 +111,45 @@ class JsonPathLimitsTest {
                 () -> Converter.jsonPathFind(root, "$.a[?(@.id in $.b)]", true, null,
                         new JsonPathLimits(100_000, 100_000)));
     }
+
+    @Test
+    void jsonPathFindShouldReturnALargeSubtreeItReadsInOneStep() {
+        // Two nodes read; the value returned has some 8,000: not charged to the node limit
+        JsonNode found = Converter.jsonPathFind(document(2_000), "$.items", true, null,
+                new JsonPathLimits(100, 100_000));
+        assertEquals(2_000, found.size());
+    }
+
+    @Test
+    void jsonPathFindShouldNotEvaluateAFunctionWithAPathArgumentAfterAWildcard() {
+        JsonNode found = Converter.jsonPathFind(document(2_000),
+                "$.items[*].id.concat($.items[0].id)", true, null, JsonPathLimits.DEFAULT);
+        assertTrue(found.isMissingNode());
+    }
+
+    @Test
+    void jsonPathFindShouldChargeTheDocumentForEachPathArgumentOfAFunction() {
+        // About 8,000 nodes per path argument: three of them pass a limit of 20,000
+        JsonNode root = document(2_000);
+        assertThrows(JsonPathLimitException.class,
+                () -> Converter.jsonPathFind(root,
+                        "$.items[0].id.concat($.items[1].id, $.items[2].id, $.items[3].id)",
+                        true, null, new JsonPathLimits(20_000, 100_000)));
+    }
+
+    @Test
+    void jsonPathFindShouldEvaluateAFunctionWithAPathArgumentWithinTheLimits() {
+        JsonNode found = Converter.jsonPathFind(document(3),
+                "$.items[0].id.concat($.items[1].id)", true, null, JsonPathLimits.DEFAULT);
+        assertFalse(found.isMissingNode(), found.toString());
+    }
+
+    @Test
+    void functionArgumentsShouldIgnorePathsInQuotedStrings() {
+        assertEquals(0, Converter.FunctionArguments.of("$.a.concat('$.b', \"@.c\")")
+                .pathArguments());
+        assertEquals(1, Converter.FunctionArguments.of("$.a.concat('x', $.b)")
+                .pathArguments());
+        assertFalse(Converter.FunctionArguments.of("$.a[*].length()").perElement());
+    }
 }

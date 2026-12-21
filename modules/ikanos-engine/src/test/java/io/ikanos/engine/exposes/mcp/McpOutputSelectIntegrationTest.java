@@ -231,6 +231,16 @@ public class McpOutputSelectIntegrationTest {
     }
 
     @Test
+    void handleToolCallShouldAnswerAnErrorResultWhenTheOperationMappingReturnsTooManyValues() {
+        // Without its own outputParameters the tool returns the operation's: same limit (#1462)
+        JsonNode result = callTool("operation-numbers", "MANY");
+
+        assertTrue(result.path("isError").asBoolean(), result::toString);
+        assertTrue(result.path("content").get(0).path("text").asString()
+                .contains("returns more than"), result::toString);
+    }
+
+    @Test
     void capabilityShouldRefuseAPlaceholderOutsideAFilter() {
         String yaml = capabilityYaml(1).replace("$.invoices[?(@.number == {{invoice_number}})]",
                 "$.invoices.{{invoice_number}}");
@@ -279,6 +289,11 @@ public class McpOutputSelectIntegrationTest {
                             list-invoices:
                               method: GET
                               queryParameters: [search_term]
+                            list-numbers:
+                              method: GET
+                              queryParameters: [search_term]
+                              outputParameters:
+                                numbers: { type: array, value: "$.invoices[*].number" }
                   aggregates:
                     - namespace: billing
                       flows:
@@ -328,6 +343,13 @@ public class McpOutputSelectIntegrationTest {
                           outputParameters:
                             - type: object
                               mapping: "$.invoices[*].number"
+                        operation-numbers:
+                          description: "Return the numbers, as the operation maps them."
+                          inputParameters:
+                            invoice_number: { type: string, required: true, description: "Invoice number." }
+                          call: lago.list-numbers
+                          with:
+                            search_term: "{{invoice_number}}"
                         find-invoice-flow:
                           description: "Find an invoice by its number, through the billing flow."
                           ref: billing.find-invoice
