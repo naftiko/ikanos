@@ -649,8 +649,10 @@ public final class CodeMode {
                 return new Answer(error("declined", "The caller did not approve the flow; it"
                         + " did not run."));
             }
-            // A slot first, so that a refusal for too many runs keeps the approval usable
+            // A slot first, so that a refusal for too many runs keeps the approval usable; the
+            // refusal is counted, as validation already ran
             if (!acquireSlot(principal)) {
+                withinHourlyLimit(principal);
                 return new Answer(tooManyRuns());
             }
             boolean claimed;
