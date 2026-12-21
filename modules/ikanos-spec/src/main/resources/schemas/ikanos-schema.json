@@ -5249,7 +5249,7 @@
             "cursor": {
               "type": "string",
               "pattern": "^[$]",
-              "description": "JSONPath to the cursor in the operation's answer, checkpointed and passed to the next call as the parameter `cursor` (`with: { since: \"{{cursor}}\" }`). An answer without one keeps the previous cursor. Without it, each poll reads the whole list again and repeats are dropped by their event ID."
+              "description": "JSONPath to the cursor in the operation's answer, checkpointed and passed to the next call as the parameter `cursor` (`with: { since: \"{{cursor}}\" }`). An answer without one keeps the previous cursor. Without it, each poll reads the whole list again and repeats are dropped by their event ID, for as long as the triggered flows keep their keys (`on.keyTtlMs`, 24 hours by default): an item still listed after that starts its flows again, so declare a cursor, or a `keyTtlMs` longer than an item stays listed."
             },
             "intervalMs": {
               "type": "integer",
@@ -5262,7 +5262,7 @@
                 "latest",
                 "earliest"
               ],
-              "description": "What a source with no checkpoint delivers first: `latest` (the default) skips the items the first poll returns and delivers what comes after them, `earliest` delivers them too. The checkpoint is kept in the durability store under `memory`, `local` and `distributed` (lost on restart under `memory`), and in memory under `none`, so a restart under `none` starts from here again."
+              "description": "What a source with no checkpoint delivers first, when it declares a `cursor`: `latest` (the default) skips the items the first poll returns and delivers what comes after them (an answer with items but no cursor is skipped too, until one comes), `earliest` delivers them too. A source without `cursor` delivers every item it reads. The checkpoint is kept in the durability store under `memory`, `local` and `distributed` (lost on restart under `memory`), and in memory under `none`, so a restart under `none` starts from here again."
             }
           },
           "required": [

@@ -67,6 +67,9 @@ final class UpstreamMcpSource extends CheckSource {
     /** How long the upstream's event types are kept before they are listed again. */
     static final Duration TYPES_TTL = Duration.ofMinutes(5);
 
+    /** The pause before a stream that ended is opened again. */
+    static final Duration STREAM_PAUSE = Duration.ofSeconds(1);
+
     /** The roots of a CEL {@code eventId} over an upstream envelope. */
     static final Map<String, CelType> TYPES = Map.of(EventExpressions.EVENT_ID, SimpleType.STRING,
             EventExpressions.NAME, SimpleType.STRING, EventExpressions.TIMESTAMP,
@@ -112,7 +115,8 @@ final class UpstreamMcpSource extends CheckSource {
         String cursor = checkpoint.flatMap(c -> c).orElse(null);
         if (listed.offers(McpEventMode.PUSH)) {
             stream(events, cursor);
-            return Duration.ZERO;
+            // Ended with events read: open it again after a short pause
+            return STREAM_PAUSE;
         }
         McpEventPage page = events.poll(event, arguments, cursor, null).block(REQUEST_TIMEOUT);
         if (page == null) {
@@ -159,15 +163,20 @@ final class UpstreamMcpSource extends CheckSource {
     /**
      * Reads the upstream's stream until it ends, the source stops, or another replica takes the
      * lease over, checkpointing each event's and each heartbeat's cursor.
+     *
+     * @throws IllegalStateException when the upstream ends the stream ({@code terminated}), or
+     *         closes it before any notice: read again after the source's backoff, not at once
      */
     private void stream(McpEventsClient events, String cursor) {
         boolean[] started = {cursor != null};
         String[] last = {cursor};
+        int received = 0;
         try (Stream<McpEventNotice> notices = events.stream(event, arguments, cursor, reconnect,
                 null).takeUntilOther(stopped.asMono()).toStream()) {
             Iterator<McpEventNotice> iterator = notices.iterator();
             while (iterator.hasNext() && !isStopping()) {
                 McpEventNotice notice = iterator.next();
+                received++;
                 if (!checkpoints.claim(name(), LEASE)) {
                     LOGGER.log(Level.INFO, () -> "Event source '" + name() + "' is read by"
                             + " another replica now");
@@ -189,15 +198,16 @@ final class UpstreamMcpSource extends CheckSource {
                     case McpEventNotice.Failure failure -> LOGGER.log(Level.WARNING,
                             () -> "The upstream stream of event source '" + name()
                                     + "' reports: " + failure.error().getMessage());
-                    case McpEventNotice.Terminated terminated -> {
-                        LOGGER.log(Level.INFO, () -> "The upstream ended the stream of event"
-                                + " source '" + name() + "'"
-                                + (terminated.error() == null ? ""
-                                        : ": " + terminated.error().getMessage()));
-                        return;
-                    }
+                    case McpEventNotice.Terminated terminated -> throw new IllegalStateException(
+                            "The upstream ended the stream of event source '" + name() + "'"
+                                    + (terminated.error() == null ? ""
+                                            : ": " + terminated.error().getMessage()));
                 }
             }
+        }
+        if (received == 0 && !isStopping()) {
+            throw new IllegalStateException("The upstream closed the stream of event source '"
+                    + name() + "' at once");
         }
     }
 

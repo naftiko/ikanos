@@ -111,16 +111,34 @@ abstract class CheckSource {
 
     /** Stops reading, and waits at most {@code timeout} for the read in progress. */
     void stop(Duration timeout) {
+        requestStop();
+        awaitStopped(timeout);
+    }
+
+    /** Asks the reader to stop, without waiting: the read in progress ends at its next step. */
+    void requestStop() {
         stopping = true;
         interrupt();
         Thread reader = thread.get();
         if (reader != null) {
             reader.interrupt();
-            try {
-                stopped.await(timeout.toMillis(), TimeUnit.MILLISECONDS);
-            } catch (InterruptedException e) {
-                Thread.currentThread().interrupt();
-            }
+        }
+    }
+
+    /**
+     * Waits at most {@code timeout} for the reader to stop.
+     *
+     * @return whether it stopped, or never started
+     */
+    boolean awaitStopped(Duration timeout) {
+        if (thread.get() == null) {
+            return true;
+        }
+        try {
+            return stopped.await(Math.max(0, timeout.toMillis()), TimeUnit.MILLISECONDS);
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            return false;
         }
     }
 
@@ -190,12 +208,16 @@ abstract class CheckSource {
 
     /**
      * Hands a delivery over: maps it to its envelope and starts the flows on it. One that does
-     * not fit, or that no flow can start on, goes to the dead letters, or is skipped.
+     * not fit (its event ID or time cannot be read, or its payload does not match), that no flow
+     * can start on, or whose direct routes' enrichment steps fail, goes to the dead letters, or
+     * is skipped: reading it again would fail the same way, and hold the source up for good.
+     * The flows a delivery started before its enrichment failed stay started, so a replay starts
+     * them no second time.
      *
      * @param delivery the delivery document the source's JSONPaths read
      * @param roots its top-level fields, as CEL reads them
-     * @throws IllegalStateException when it cannot be recorded now: the read stops before its
-     *         checkpoint, so it is read again
+     * @throws IllegalStateException when it cannot be recorded now, as when the store is down:
+     *         the read stops before its checkpoint, so it is read again
      */
     void offer(ObjectNode delivery, Map<String, Object> roots) {
         EventEnvelope event;
@@ -204,10 +226,16 @@ abstract class CheckSource {
         } catch (SourceMapping.Invalid e) {
             reject(delivery, e.getMessage());
             return;
+        } catch (IllegalStateException e) {
+            throw e;
+        } catch (RuntimeException e) {
+            // A CEL eventId that fails on this delivery, a time that does not parse, ...
+            reject(delivery, e.getMessage());
+            return;
         }
         try {
             sink.deliver(event);
-        } catch (IllegalArgumentException e) {
+        } catch (IllegalArgumentException | DirectRoute.EnrichmentFailed e) {
             reject(delivery, e.getMessage());
         }
     }

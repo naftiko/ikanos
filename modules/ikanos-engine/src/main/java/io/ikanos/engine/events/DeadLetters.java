@@ -22,6 +22,7 @@ import java.util.Deque;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.Set;
 import java.util.UUID;
 import java.util.logging.Level;
 import java.util.logging.Logger;
@@ -49,7 +50,12 @@ import tools.jackson.databind.node.ObjectNode;
  * recorded as a failed execution of its own (label {@value #LABEL}), with the delivery as its
  * input, under an ID derived from the source and the delivery, so a delivery read again is
  * recorded once. Under {@code none} they are kept in memory, at most {@value #MAX_IN_MEMORY},
- * the oldest dropped first.</p>
+ * the oldest dropped first, a delivery under the same derived ID.</p>
+ *
+ * <p>Only the sources whose {@code onFailure} declares {@code deadLetter: store} keep dead
+ * letters: a failed flow of another source, or of a contract, is not one. A dead letter is
+ * replayed once: its replay (an execution {@code <id>~r1}, or under {@code none} its removal)
+ * retires it, and a replay that fails in turn is a dead letter of its own.</p>
  */
 final class DeadLetters {
 
@@ -109,14 +115,42 @@ final class DeadLetters {
         }
     }
 
+    /** Thrown when a dead letter was replayed already. */
+    static final class AlreadyReplayed extends IllegalArgumentException {
+
+        private static final long serialVersionUID = 1L;
+
+        AlreadyReplayed(String id) {
+            super("Dead letter '" + id + "' was replayed already");
+        }
+    }
+
+    /** How many records a listing reads per dead letter asked, to pass over the replayed ones. */
+    static final int SCAN_FACTOR = 4;
+
     private final JournaledRunner runner;
     private final Clock clock;
+    private final Set<String> kept;
     private final Deque<Entry> memory = new ArrayDeque<>();
 
-    /** @param runner the durable runner, or {@code null} under {@code none} */
-    DeadLetters(JournaledRunner runner, Clock clock) {
+    /**
+     * @param runner the durable runner, or {@code null} under {@code none}
+     * @param kept the sources ({@code namespace.source}) that keep dead letters
+     */
+    DeadLetters(JournaledRunner runner, Clock clock, Set<String> kept) {
         this.runner = runner;
         this.clock = clock;
+        this.kept = Set.copyOf(kept);
+    }
+
+    /** Whether the events of {@code source} that fail for good are kept. */
+    boolean keeps(String source) {
+        return kept.contains(source);
+    }
+
+    /** The ID of the execution that replays, or retires, dead letter {@code id}. */
+    static ExecutionId replayOf(String id) {
+        return new ExecutionId(id + "~r1");
     }
 
     /**
@@ -126,16 +160,22 @@ final class DeadLetters {
      */
     void payload(String source, JsonNode delivery, String message) {
         Failure failure = new Failure(INVALID_PAYLOAD, message == null ? "" : message);
+        ExecutionId id = new ExecutionId("dead-letter:" + TriggeredExecutions.digest(source)
+                + ":" + TriggeredExecutions.digest(MAPPER.writeValueAsString(delivery)));
         if (runner == null) {
-            remember(new Entry(UUID.randomUUID().toString(), PAYLOAD, source, null, null,
-                    delivery, failure, clock.instant()));
+            synchronized (memory) {
+                if (memory.stream().anyMatch(entry -> entry.id().equals(id.value()))) {
+                    // Read again: kept once
+                    return;
+                }
+            }
+            remember(new Entry(id.value(), PAYLOAD, source, null, null, delivery, failure,
+                    clock.instant()));
             return;
         }
         ObjectNode input = MAPPER.createObjectNode();
         input.put(SOURCE, source);
         input.set(DELIVERY, delivery);
-        ExecutionId id = new ExecutionId("dead-letter:" + TriggeredExecutions.digest(source)
-                + ":" + TriggeredExecutions.digest(MAPPER.writeValueAsString(delivery)));
         if (runner.start(ExecutionRequest.of(id, input), LABEL + ":" + source,
                 Map.of(LABEL, source))) {
             runner.fail(id, failure);
@@ -159,7 +199,12 @@ final class DeadLetters {
                 + ": " + entry.failure().errorClass() + ": " + entry.failure().message());
     }
 
-    /** At most {@code limit} dead letters, the oldest first. */
+    /**
+     * At most {@code limit} dead letters, the oldest first. In a durable mode the listing reads
+     * at most {@value #SCAN_FACTOR} records per dead letter asked, so a long run of replayed
+     * ones, or of failed flows that keep none, can leave it short: replaying the oldest makes
+     * room for the next.
+     */
     List<Entry> list(int limit) {
         List<Entry> entries = new ArrayList<>();
         if (runner == null) {
@@ -168,10 +213,11 @@ final class DeadLetters {
             }
             return entries;
         }
+        int scan = (int) Math.min((long) limit * SCAN_FACTOR, Integer.MAX_VALUE);
         List<ExecutionRecord> records = new ArrayList<>();
         records.addAll(runner.listLabelled(ExecutionStatus.FAILED, TriggeredExecutions.TRIGGER,
-                null, null, limit));
-        records.addAll(runner.listLabelled(ExecutionStatus.FAILED, LABEL, null, null, limit));
+                null, null, scan));
+        records.addAll(runner.listLabelled(ExecutionStatus.FAILED, LABEL, null, null, scan));
         records.sort(Comparator.comparing(ExecutionRecord::createdAt));
         for (ExecutionRecord record : records) {
             if (entries.size() >= limit) {
@@ -180,6 +226,56 @@ final class DeadLetters {
             read(record).ifPresent(entries::add);
         }
         return entries;
+    }
+
+    /**
+     * Retires a dead letter kept in memory, under {@code none}, before its replay. In a durable
+     * mode the replay execution, started under {@link #replayOf}, retires it.
+     *
+     * @throws AlreadyReplayed when it was replayed already
+     */
+    void retire(String id) {
+        synchronized (memory) {
+            if (!memory.removeIf(entry -> entry.id().equals(id))) {
+                throw new AlreadyReplayed(id);
+            }
+        }
+    }
+
+    /**
+     * Checks that dead letter {@code id} was not replayed yet.
+     *
+     * @throws AlreadyReplayed when it was
+     */
+    void checkNotReplayed(String id) {
+        if (runner == null) {
+            synchronized (memory) {
+                if (memory.stream().noneMatch(entry -> entry.id().equals(id))) {
+                    throw new AlreadyReplayed(id);
+                }
+            }
+        } else if (runner.record(replayOf(id)).isPresent()) {
+            throw new AlreadyReplayed(id);
+        }
+    }
+
+    /**
+     * Records the replay of a delivery that did not fit, which retires the dead letter: under
+     * {@code none} its removal, in a durable mode an execution {@code <id>~r1} without labels,
+     * cancelled at once.
+     *
+     * @throws AlreadyReplayed when another replay recorded it first
+     */
+    void markReplayed(String id) {
+        if (runner == null) {
+            retire(id);
+            return;
+        }
+        ExecutionId marker = replayOf(id);
+        if (!runner.start(ExecutionRequest.of(marker, null), LABEL + ":replayed", Map.of())) {
+            throw new AlreadyReplayed(id);
+        }
+        runner.cancel(marker);
     }
 
     /** The dead letter {@code id}, or empty when there is none. */
@@ -191,6 +287,7 @@ final class DeadLetters {
         }
         return runner.record(new ExecutionId(id))
                 .filter(record -> record.status() == ExecutionStatus.FAILED)
+                .filter(record -> runner.record(replayOf(id)).isEmpty())
                 .filter(record -> record.labels().containsKey(TriggeredExecutions.TRIGGER)
                         || record.labels().containsKey(LABEL))
                 .flatMap(this::read);
@@ -198,6 +295,9 @@ final class DeadLetters {
 
     private Optional<Entry> read(ExecutionRecord record) {
         ExecutionId id = record.executionId();
+        if (runner.record(replayOf(id.value())).isPresent()) {
+            return Optional.empty();
+        }
         Failure failure = runner.result(id)
                 .filter(ExecutionResult.Failed.class::isInstance)
                 .map(result -> ((ExecutionResult.Failed) result).failure())
@@ -205,6 +305,11 @@ final class DeadLetters {
         JsonNode input = runner.input(id).map(JsonNode.class::cast).orElse(null);
         String flow = record.labels().get(TriggeredExecutions.TRIGGER);
         if (flow != null) {
+            JsonNode event = input == null ? null : input.get(TriggeredExecutions.EVENT);
+            if (event == null || !keeps(event.path("name").asString())) {
+                // A failed flow of a source that keeps no dead letters, or of a contract
+                return Optional.empty();
+            }
             return Optional.of(new Entry(id.value(), FLOW, flow,
                     input == null ? null : input.get(TriggeredExecutions.EVENT),
                     input == null ? null : input.get(TriggeredExecutions.INPUTS), null, failure,

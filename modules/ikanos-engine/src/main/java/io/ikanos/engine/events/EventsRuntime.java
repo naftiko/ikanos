@@ -173,7 +173,8 @@ public final class EventsRuntime {
 
     private EventsRuntime(JournaledRunner runner, EventLog log, Stores ownStores, Clock clock,
             Map<String, EventContractSpec> contractSpecs, Map<String, List<FlowTrigger>> triggers,
-            Map<String, List<DirectRoute>> routes, Map<String, RetryPolicy> retries) {
+            Map<String, List<DirectRoute>> routes, Map<String, RetryPolicy> retries,
+            Set<String> deadLettered) {
         this.runner = runner;
         this.log = log;
         // Taken now, before any adapter can deliver: what is appended later is followed
@@ -186,7 +187,7 @@ public final class EventsRuntime {
         this.emitter = new EventEmitter(log, contractSpecs, clock, this::signal);
         Map<String, FlowTrigger> byFlow = new LinkedHashMap<>();
         triggers.values().forEach(list -> list.forEach(t -> byFlow.put(t.ref(), t)));
-        this.deadLetters = new DeadLetters(runner, clock);
+        this.deadLetters = new DeadLetters(runner, clock, deadLettered);
         this.executions = new TriggeredExecutions(runner, clock, byFlow, retries, deadLetters);
     }
 
@@ -236,6 +237,7 @@ public final class EventsRuntime {
         List<ClientSpec> withWebhooks = spec.getCapability().getConsumes().stream()
                 .filter(client -> client.getWebhooks() != null).toList();
         Map<String, RetryPolicy> retries = new LinkedHashMap<>();
+        Set<String> deadLettered = new java.util.HashSet<>();
         Map<String, ClientSpec> checked = new LinkedHashMap<>();
         for (ClientSpec client : spec.getCapability().getConsumes()) {
             for (Map.Entry<String, EventSourceSpec> source : client.getEvents().entrySet()) {
@@ -246,6 +248,10 @@ public final class EventsRuntime {
                 RetryPolicy retry = retryPolicy(source.getValue().getOnFailure());
                 if (retry.maxAttempts() > 1) {
                     retries.put(name, retry);
+                }
+                OnFailureSpec onFailure = source.getValue().getOnFailure();
+                if (onFailure != null && OnFailureSpec.STORE.equals(onFailure.getDeadLetter())) {
+                    deadLettered.add(name);
                 }
                 EventDeliverySpec delivery = source.getValue().getDelivery();
                 String type = delivery == null ? null : delivery.getType();
@@ -271,7 +277,7 @@ public final class EventsRuntime {
             log = ownStores.events();
         }
         EventsRuntime runtime = new EventsRuntime(durability.runner(), log, ownStores,
-                Clock.systemUTC(), contractSpecs, triggers, routes, retries);
+                Clock.systemUTC(), contractSpecs, triggers, routes, retries, deadLettered);
         try {
             runtime.buildWebhooks(capability, withWebhooks, exposed, exposeAddress, limit);
             runtime.buildCheckSources(capability, durability, checked, limit);
@@ -619,7 +625,14 @@ public final class EventsRuntime {
         } catch (SourceMapping.Invalid e) {
             throw new IllegalArgumentException(e.getMessage(), e);
         }
+        // Replayed once: a second replay is refused, though a repeat would start nothing new
+        deadLetters.checkNotReplayed(id);
         Delivery delivered = deliver(List.of(event), true);
+        try {
+            deadLetters.markReplayed(id);
+        } catch (DeadLetters.AlreadyReplayed e) {
+            // Another replay of it ran meanwhile, which started the same flows
+        }
         answer.put("started", delivered.started());
         answer.put("repeated", delivered.repeated());
         return answer;
@@ -774,8 +787,11 @@ public final class EventsRuntime {
             webhook.stop();
         }
         // A source stops before its next delivery; one cut short is read again from its cursor
+        // All asked at once, then waited for together, within one FOLLOW_RETRY in all
+        checkSources.values().forEach(CheckSource::requestStop);
+        long sourcesDeadline = System.nanoTime() + FOLLOW_RETRY.toNanos();
         for (CheckSource source : checkSources.values()) {
-            source.stop(FOLLOW_RETRY);
+            source.awaitStopped(Duration.ofNanos(sourcesDeadline - System.nanoTime()));
         }
         // The follower, the registrar and the watcher end before the flows drain and the stores close
         for (Thread thread : new Thread[] {follower, registering, watcher.get()}) {
