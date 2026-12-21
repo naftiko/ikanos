@@ -13,10 +13,7 @@
  */
 package io.ikanos.engine.events;
 
-import java.nio.ByteBuffer;
 import java.nio.charset.StandardCharsets;
-import java.security.GeneralSecurityException;
-import java.security.SecureRandom;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
@@ -27,15 +24,14 @@ import java.util.Optional;
 import java.util.logging.Level;
 import java.util.logging.Logger;
 
-import javax.crypto.Cipher;
 import javax.crypto.SecretKey;
-import javax.crypto.spec.GCMParameterSpec;
 
 import org.restlet.ext.mcp.McpEventSubscription;
 import org.restlet.ext.mcp.McpEventSubscriptionStore;
 
 import io.ikanos.durable.store.StoredSubscription;
 import io.ikanos.durable.store.SubscriptionStore;
+import io.ikanos.engine.util.Sealing;
 import io.ikanos.spec.util.IkanosMappers;
 import reactor.core.publisher.Flux;
 import reactor.core.publisher.Mono;
@@ -52,7 +48,9 @@ import tools.jackson.databind.node.ObjectNode;
  * <p>Each subscription is stored sealed with AES-GCM under the capability's sealing key, bound
  * to its identifier: it holds the subscriber's signing secrets. A store written under another
  * key, as after a restart without {@code durability.sealingKey}, reads as no subscription, and
- * its client subscribes again on its next refresh.</p>
+ * its client subscribes again on its next refresh. Without a declared key this store does not
+ * call itself durable, so Restlet grants no subscription without expiry: every client
+ * refreshes, and finds out.</p>
  *
  * <p>One replica at a time delivers a subscription. Restlet's events extension picks up the
  * stored subscriptions no pump of its delivers ({@link #list}); this store lists only those
@@ -67,31 +65,46 @@ public final class StoredSubscriptions implements McpEventSubscriptionStore {
 
     private static final Logger LOGGER = Logger.getLogger(StoredSubscriptions.class.getName());
     private static final ObjectMapper JSON = IkanosMappers.json();
-    private static final int IV_BYTES = 12;
-    private static final int TAG_BITS = 128;
-    private static final SecureRandom RANDOM = new SecureRandom();
 
     private final SubscriptionStore store;
     private final SecretKey key;
     private final String owner;
     private final EventAccess access;
+    private final boolean keyed;
 
     /**
      * @param key the capability's sealing key
+     * @param keyed whether that key is declared ({@code durability.sealingKey}), so the next
+     *        process opens what this one seals
      * @param owner this replica, the owner of the delivery leases it takes
-     * @param access the grants a subscription keeps, restored when it is read
+     * @param access the grants a subscription keeps, restored when it is read; this store
+     *        reloads them for it ({@link EventAccess#setReloader})
      */
-    public StoredSubscriptions(SubscriptionStore store, SecretKey key, String owner,
-            EventAccess access) {
+    public StoredSubscriptions(SubscriptionStore store, SecretKey key, boolean keyed,
+            String owner, EventAccess access) {
         this.store = store;
         this.key = key;
+        this.keyed = keyed;
         this.owner = owner;
         this.access = access;
+        access.setReloader(this::reloadGrants);
     }
 
+    /** Whether a subscription outlives the process: only under a declared sealing key. */
     @Override
     public boolean isDurable() {
-        return true;
+        return keyed;
+    }
+
+    /**
+     * Restores the grants kept with the stored subscriptions of {@code principal} to event
+     * {@code name}: a refresh another replica served stored a later one than this replica
+     * holds.
+     */
+    void reloadGrants(String principal, String name) {
+        for (StoredSubscription stored : store.list(name)) {
+            open(stored);
+        }
     }
 
     @Override
@@ -143,17 +156,7 @@ public final class StoredSubscriptions implements McpEventSubscriptionStore {
         fields.put("cursor", subscription.cursor());
         putInstant(fields, "grantUntil",
                 access.grantOf(subscription.principal(), subscription.name()));
-        try {
-            byte[] iv = new byte[IV_BYTES];
-            RANDOM.nextBytes(iv);
-            Cipher cipher = Cipher.getInstance("AES/GCM/NoPadding");
-            cipher.init(Cipher.ENCRYPT_MODE, key, new GCMParameterSpec(TAG_BITS, iv));
-            cipher.updateAAD(aad(subscription.id()));
-            byte[] sealed = cipher.doFinal(JSON.writeValueAsBytes(fields));
-            return ByteBuffer.allocate(iv.length + sealed.length).put(iv).put(sealed).array();
-        } catch (GeneralSecurityException e) {
-            throw new IllegalStateException("Cannot seal an event subscription", e);
-        }
+        return Sealing.seal(key, aad(subscription.id()), JSON.writeValueAsBytes(fields));
     }
 
     /** The subscription a stored record holds, or empty when it cannot be opened. */
@@ -161,16 +164,12 @@ public final class StoredSubscriptions implements McpEventSubscriptionStore {
     Optional<McpEventSubscription> open(StoredSubscription stored) {
         JsonNode fields;
         try {
-            byte[] bytes = stored.value();
-            if (bytes.length <= IV_BYTES) {
-                throw new GeneralSecurityException("Too short");
-            }
-            Cipher cipher = Cipher.getInstance("AES/GCM/NoPadding");
-            cipher.init(Cipher.DECRYPT_MODE, key, new GCMParameterSpec(TAG_BITS, bytes, 0,
-                    IV_BYTES));
-            cipher.updateAAD(aad(stored.id()));
-            fields = JSON.readTree(cipher.doFinal(bytes, IV_BYTES, bytes.length - IV_BYTES));
-        } catch (GeneralSecurityException | RuntimeException e) {
+            fields = Sealing.open(key, aad(stored.id()), stored.value()).map(JSON::readTree)
+                    .orElse(null);
+        } catch (RuntimeException e) {
+            fields = null;
+        }
+        if (fields == null) {
             // Never the value: it holds a secret
             LOGGER.log(Level.WARNING, () -> "Event subscription '" + stored.id() + "' cannot be"
                     + " opened with this capability's sealing key; it is not delivered");

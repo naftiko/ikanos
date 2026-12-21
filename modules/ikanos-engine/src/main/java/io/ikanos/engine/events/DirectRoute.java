@@ -107,8 +107,23 @@ public final class DirectRoute {
     }
 
     /**
+     * The enrichment steps of a route failed: the event is not published, and the delivery that
+     * brought it is answered as not recorded, so the upstream sends it again.
+     */
+    static final class EnrichmentFailed extends IllegalStateException {
+
+        private static final long serialVersionUID = 1L;
+
+        EnrichmentFailed(String message, Throwable cause) {
+            super(message, cause);
+        }
+    }
+
+    /**
      * The event to publish for {@code event} of the source, or empty when {@code when} drops
      * it, or when {@code event} is of another source.
+     *
+     * @throws IllegalStateException when the enrichment steps fail
      */
     public Optional<EventRecord> route(EventEnvelope event) {
         if (!source.equals(event.name())) {
@@ -118,7 +133,16 @@ public final class DirectRoute {
                 event.guardParameters(), evaluationLimit)) {
             return Optional.empty();
         }
-        ObjectNode enrichment = steps.isEmpty() ? null : enricher.run(steps, roots(event));
+        ObjectNode enrichment = null;
+        if (!steps.isEmpty()) {
+            try {
+                enrichment = enricher.run(steps, roots(event));
+            } catch (RuntimeException e) {
+                // A failure to enrich, whatever its kind, is not the delivery's fault: retried
+                throw new EnrichmentFailed("The steps of event '" + name + "' failed on event '"
+                        + event.eventId() + "'", e);
+            }
+        }
         return Optional.of(new EventEnvelope(event.eventId(), name, event.timestamp(),
                 event.data(), event.trace(), enrichment).toRecord());
     }

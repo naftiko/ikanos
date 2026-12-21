@@ -20,6 +20,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.function.BiConsumer;
 
 import org.restlet.Request;
 import org.restlet.ext.mcp.McpEventAuthorizer;
@@ -55,6 +56,8 @@ public final class EventAccess implements McpEventAuthorizer {
     private final Map<String, List<String>> scopes = new LinkedHashMap<>();
     private final Map<String, Instant> grants = new ConcurrentHashMap<>();
     private final Clock clock;
+    private volatile BiConsumer<String, String> reloader = (principal, name) -> {
+    };
 
     public EventAccess(List<ServedEvent> served, Clock clock) {
         served.forEach(event -> scopes.put(event.name(), event.scopes()));
@@ -82,8 +85,15 @@ public final class EventAccess implements McpEventAuthorizer {
         }
         Instant now = clock.instant();
         if (!asked) {
-            Instant until = principal == null ? null : grants.get(key(principal, name));
-            return until != null && until.isAfter(now);
+            if (principal == null) {
+                return false;
+            }
+            if (granted(principal, name, now)) {
+                return true;
+            }
+            // A refresh another replica served may have stored a later grant
+            reloader.accept(principal, name);
+            return granted(principal, name, now);
         }
         if (http == null || !AccessControl.allows(new AuthorizationSpec(required, Map.of()),
                 http)) {
@@ -104,6 +114,25 @@ public final class EventAccess implements McpEventAuthorizer {
             grants.put(key(principal, name), until);
         }
         return true;
+    }
+
+    private boolean granted(String principal, String name, Instant now) {
+        Instant until = grants.get(key(principal, name));
+        return until != null && until.isAfter(now);
+    }
+
+    /**
+     * Sets what reloads the stored grants of a principal on an event, called before a delivery
+     * is refused for want of one.
+     */
+    void setReloader(BiConsumer<String, String> value) {
+        reloader = value;
+    }
+
+    /** Forgets the grants that expired, so the map holds only those still in force. */
+    void evictExpired() {
+        Instant now = clock.instant();
+        grants.values().removeIf(until -> !until.isAfter(now));
     }
 
     /** The grant recorded for {@code principal} on event {@code name}, or {@code null}. */
