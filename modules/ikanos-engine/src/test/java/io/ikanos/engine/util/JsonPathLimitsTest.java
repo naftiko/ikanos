@@ -183,6 +183,47 @@ class JsonPathLimitsTest {
         assertFalse(found.isMissingNode(), found.toString());
     }
 
+    @Test
+    void jsonPathFindShouldReadEachCallersPathArgumentWhenCallsRunConcurrently()
+            throws Exception {
+        // Jayway keeps the value of a path argument on its compiled path: shared, it leaks
+        int threads = 8;
+        java.util.concurrent.ExecutorService pool =
+                java.util.concurrent.Executors.newFixedThreadPool(threads);
+        try {
+            java.util.List<java.util.concurrent.Future<Integer>> leaks = new java.util.ArrayList<>();
+            for (int t = 0; t < threads; t++) {
+                String own = "S" + t;
+                ObjectNode root = JsonNodeFactory.instance.objectNode().put("a", "x").put("b", own);
+                leaks.add(pool.submit(() -> {
+                    int leaked = 0;
+                    for (int i = 0; i < 5_000; i++) {
+                        JsonNode found = Converter.jsonPathFind(root, "$.a.concat($.b)", true,
+                                null, JsonPathLimits.DEFAULT);
+                        if (!found.asString().endsWith(own)) {
+                            leaked++;
+                        }
+                    }
+                    return leaked;
+                }));
+            }
+            int leaked = 0;
+            for (java.util.concurrent.Future<Integer> leak : leaks) {
+                leaked += leak.get();
+            }
+            assertEquals(0, leaked);
+        } finally {
+            pool.shutdownNow();
+        }
+    }
+
+    @Test
+    void jsonPathFindShouldFailWhenAFunctionResultNestsWithoutEnd() {
+        assertThrows(JsonPathLimitException.class,
+                () -> Converter.jsonPathFind(document(3), "$.items[0].tags.append($.items)",
+                        true, null, JsonPathLimits.DEFAULT));
+    }
+
     private static JsonNode spaced(int count) {
         ObjectNode root = JsonNodeFactory.instance.objectNode();
         ArrayNode items = root.putArray("items");
