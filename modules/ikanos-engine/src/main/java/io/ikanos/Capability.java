@@ -124,6 +124,9 @@ public class Capability {
     private final AtomicReference<Durability> durability =
             new AtomicReference<>(Durability.none());
     private final AtomicReference<StepHandlerRegistry> stepHandlerRegistry = new AtomicReference<>();
+    /** The code mode flag, from the control port's {@code management.codeMode}. */
+    private final AtomicReference<io.ikanos.engine.exposes.mcp.codemode.CodeModeFlag> codeModeFlag =
+            new AtomicReference<>();
 
     public Capability(IkanosSpec spec) throws Exception {
         this(spec, null);
@@ -262,6 +265,10 @@ public class Capability {
             }
         }
         this.scriptingSpec.set(resolvedScriptingSpec);
+        // Read before the MCP adapters, which check their codeMode against it
+        this.codeModeFlag.set(io.ikanos.engine.exposes.mcp.codemode.CodeModeFlag.of(
+                spec.getCapability().getExposes(),
+                environment != null ? environment : System::getenv));
 
         // Durability is declared once per capability, on the control port.
         DurabilitySpec durabilitySpec = null;
@@ -558,6 +565,14 @@ public class Capability {
      */
     public long getGuardEvaluationLimit() {
         return guardEvaluationLimit.get();
+    }
+
+    /**
+     * @return the code mode flag of the capability: off and undeclared unless the control port
+     *         declares {@code management.codeMode}
+     */
+    public io.ikanos.engine.exposes.mcp.codemode.CodeModeFlag getCodeModeFlag() {
+        return codeModeFlag.get();
     }
 
     public StepHandlerRegistry getStepHandlerRegistry() {

@@ -336,9 +336,10 @@ public class OperationStepExecutor {
 
     /**
      * The runner of the steps of a unit, and of the tracks of its parallel steps: each guard is
-     * bounded by the capability's {@code management.guards.evaluationLimit}.
+     * bounded by the capability's {@code management.guards.evaluationLimit}. A subclass may wrap
+     * it, as the runner of submitted flows does to check its budget before each step.
      */
-    NodeRunner nodeRunner(String namespace, StepHandlerRegistry registry) {
+    protected NodeRunner nodeRunner(String namespace, StepHandlerRegistry registry) {
         long guardLimit = capability != null ? capability.getGuardEvaluationLimit()
                 : GuardManagementSpec.DEFAULT_EVALUATION_LIMIT;
         return new NodeRunner() {
@@ -877,9 +878,13 @@ public class OperationStepExecutor {
     }
 
     /**
-     * Execute a single call step.
+     * Prepare the invocation of a single call step: its {@code with} values resolved, then the
+     * consumed operation or aggregate flow it names. A subclass may prepare another kind of
+     * invocation, as the runner of submitted flows does for an exposed tool.
+     *
+     * @return the invocation, or {@code null} when the step names nothing this executor can call
      */
-    private ConsumedInvocation executeCallStep(OperationStepCallSpec callStep,
+    protected ConsumedInvocation executeCallStep(OperationStepCallSpec callStep,
             Map<String, Object> baseParameters, String namespace) {
         // Merge step-level 'with' parameters with base parameters
         Map<String, Object> stepParams = new HashMap<>(baseParameters);

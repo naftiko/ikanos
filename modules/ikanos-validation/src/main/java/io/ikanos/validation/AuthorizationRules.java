@@ -70,6 +70,9 @@ public class AuthorizationRules {
                 put(declared, "resource '" + resourceName + "'", resource.getAuthorization()));
         adapter.getPrompts().forEach((promptName, prompt) ->
                 put(declared, "prompt '" + promptName + "'", prompt.getAuthorization()));
+        if (adapter.getCodeMode() != null) {
+            put(declared, "codeMode", adapter.getCodeMode().getAuthorization());
+        }
         return declared;
     }
 
