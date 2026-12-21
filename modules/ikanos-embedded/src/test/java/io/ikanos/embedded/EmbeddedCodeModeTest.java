@@ -213,6 +213,23 @@ class EmbeddedCodeModeTest {
         assertEquals(NOTIFY, asked.get(0).flow());
         assertEquals(List.of("list-ships", "notify"), asked.get(0).tools());
         assertFalse(asked.get(0).reasons().isEmpty());
+        assertEquals(Map.of(), asked.get(0).inputs());
+    }
+
+    @Test
+    void runFlowShouldShowTheHarnessTheInputsOfTheFlowItApproves() throws IOException {
+        List<CodeMode.ApprovalRequest> asked = new ArrayList<>();
+        EmbeddedCodeMode codeMode = EmbeddedCodeMode.builder().catalog(catalog())
+                .approvals(request -> {
+                    asked.add(request);
+                    return false;
+                }).build();
+        String flow = "inputParameters: [{name: channel, type: string, required: true}]\n"
+                + NOTIFY;
+        tool(codeMode, "run-flow").call(Map.of("flow", flow, "inputs",
+                Map.of("channel", "ops")));
+        assertEquals(1, asked.size());
+        assertEquals(Map.of("channel", "ops"), asked.get(0).inputs());
     }
 
     @Test
@@ -365,10 +382,6 @@ class EmbeddedCodeModeTest {
         assertEquals("Code mode is closed.", structured(outcome).path("message").asString());
     }
 
-    private static ToolOutcome runFlow(List<EmbeddedTool> tools, String flow) {
-        return tools.stream().filter(t -> t.exposedName().equals("run-flow")).findFirst()
-                .orElseThrow().call(Map.of("flow", flow));
-    }
     @Test
     void runFlowShouldFreeTheRunSlotWhenTheApprovalCallbackThrowsAnError() throws IOException {
         AtomicInteger asked = new AtomicInteger();
@@ -458,5 +471,10 @@ class EmbeddedCodeModeTest {
                 """.formatted(IKANOS, name, secrets.toUri(), upstream.getAddress().getPort());
         return EmbeddedCapabilities.load(
                 new ByteArrayInputStream(yaml.getBytes(StandardCharsets.UTF_8)), false);
+    }
+
+    private static ToolOutcome runFlow(List<EmbeddedTool> tools, String flow) {
+        return tools.stream().filter(t -> t.exposedName().equals("run-flow")).findFirst()
+                .orElseThrow().call(Map.of("flow", flow));
     }
 }

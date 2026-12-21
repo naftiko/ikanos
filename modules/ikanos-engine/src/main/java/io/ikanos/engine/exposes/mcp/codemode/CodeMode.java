@@ -18,6 +18,7 @@ import java.time.Clock;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.Collection;
+import java.util.Collections;
 import java.util.HexFormat;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
@@ -54,6 +55,7 @@ import io.ikanos.validation.SubmittedFlowValidator;
 import io.modelcontextprotocol.spec.McpSchema;
 import io.opentelemetry.api.trace.Span;
 import io.opentelemetry.context.Scope;
+import tools.jackson.core.type.TypeReference;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
 import tools.jackson.databind.node.ArrayNode;
@@ -199,13 +201,14 @@ public final class CodeMode {
      * A flow that needs approval, as the harness shows it to its user.
      *
      * @param flow the flow as the agent wrote it
+     * @param inputs the inputs the agent gave it, which fill its templates: empty when none
      * @param flowHash the SHA-256 of its canonical form
      * @param reasons why it needs approval: tools that need it, and source-to-sink paths
      * @param tools the tools it may call
      * @param worstCaseToolCalls the most tool calls it may make
      */
-    public record ApprovalRequest(String flow, String flowHash, List<String> reasons,
-            List<String> tools, int worstCaseToolCalls) {
+    public record ApprovalRequest(String flow, Map<String, Object> inputs, String flowHash,
+            List<String> reasons, List<String> tools, int worstCaseToolCalls) {
     }
 
     private CodeMode(Endpoint endpoint, CodeModeFlag flag, Clock clock, boolean embedded,
@@ -487,8 +490,8 @@ public final class CodeMode {
 
     /**
      * Whether a caller who is not anonymous meets a requirement, by the rule of
-     * {@link AccessControl#enforce}: {@code access} alone is met by any credential (anonymous
-     * callers are refused at the gate), and only scopes or claims are checked against the token's
+     * {@link AccessControl#enforce}: {@code access} alone is met by any caller the gate lets
+     * in, and only scopes or claims are checked against the token's
      * validated claims, which a bearer or API key credential does not have.
      */
     static boolean allows(AuthorizationSpec requirement, Map<String, Object> validated) {
@@ -796,7 +799,8 @@ public final class CodeMode {
         try {
             boolean approved;
             try {
-                approved = approver.approve(new ApprovalRequest(text, flow.hash(),
+                approved = approver.approve(new ApprovalRequest(text, inputsOf(inputs),
+                        flow.hash(),
                         List.copyOf(flow.approvals()), List.copyOf(flow.tools().keySet()),
                         flow.worstCaseToolCalls()));
             } catch (RuntimeException e) {
@@ -839,6 +843,16 @@ public final class CodeMode {
         refused("limit");
         return error("too-many-runs", "This caller already runs "
                 + spec.maxRunsInProgressOrDefault() + " flows; wait for one to end.");
+    }
+
+    /** The inputs of a run as the approver reads them: empty when none. */
+    private static Map<String, Object> inputsOf(JsonNode inputs) {
+        if (inputs == null || !inputs.isObject()) {
+            return Map.of();
+        }
+        return Collections.unmodifiableMap(JSON.convertValue(inputs,
+                new TypeReference<LinkedHashMap<String, Object>>() {
+                }));
     }
 
     /** The {@code input_required} round that shows the caller what the flow will do. */
