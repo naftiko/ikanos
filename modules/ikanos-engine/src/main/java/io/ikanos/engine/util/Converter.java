@@ -611,11 +611,12 @@ public class Converter {
                     + " a wildcard, a filter or a scan is not evaluated"));
             return MissingNode.getInstance();
         }
-        if (functions.pathArguments() > 0) {
-            // Each path argument of a function serializes the whole document: charged first
+        if (functions.pathArguments() > 0 || functions.appends()) {
+            // Each path argument of a function serializes the whole document, and append reads
+            // a copy of it: charged first, once at least
             long cap = limits.maxNodes() + 1L;
             long nodes = BoundedMappingProvider.nodesOf(root, cap);
-            if (nodes * functions.pathArguments() > limits.maxNodes()) {
+            if (nodes * Math.max(1, functions.pathArguments()) > limits.maxNodes()) {
                 throw new JsonPathLimitException("JSONPath mapping '" + named
                         + "' reads more than " + limits.maxNodes() + " nodes");
             }
