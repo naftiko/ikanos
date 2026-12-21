@@ -480,6 +480,29 @@ class McpCodeModeIntegrationTest {
     }
 
     @Test
+    void runFlowShouldCountTheReplayOfAUsedApprovalAgainstTheHourlyLimit() throws Exception {
+        Capability capability = capability(yaml("code\n        maxRunsPerHour: 2", CONTROL, ""));
+        ObjectNode first = JSON.createObjectNode();
+        first.put("name", "run-flow");
+        first.set("arguments", run(NOTIFY_FLOW));
+        String state = request(capability, "tools/call", first, true).path("result")
+                .path("requestState").asString();
+        for (int i = 0; i < 2; i++) {
+            // A decline uses the state; its replay is refused, and counted
+            ObjectNode retry = JSON.createObjectNode();
+            retry.put("name", "run-flow");
+            retry.set("arguments", run(NOTIFY_FLOW));
+            retry.put("requestState", state);
+            retry.putObject("inputResponses").putObject("approve-flow").put("action", "decline");
+            request(capability, "tools/call", retry, true);
+        }
+
+        JsonNode result = call(capability, "run-flow", run(CREW_FLOW));
+        assertEquals("too-many-runs", result.path("structuredContent").path("code").asString(),
+                result::toString);
+    }
+
+    @Test
     void runFlowShouldCountARequestStateThatDoesNotOpenAgainstTheHourlyLimit()
             throws Exception {
         Capability capability = capability(yaml("code\n        maxRunsPerHour: 1", CONTROL, ""));

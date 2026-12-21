@@ -199,10 +199,20 @@ final class SubmittedFlowRunner extends OperationStepExecutor {
             }
             if (e instanceof IllegalArgumentException) {
                 return new RunFailedException(null, null, "The flow could not run: "
-                        + e.getMessage());
+                        + String.valueOf(e.getMessage()).replace(GUARD_LIMIT_SETTING,
+                                GUARD_LIMIT_OF_CODE_MODE));
             }
-            return new RunFailedException(null, null, "The flow failed: " + rootMessage(e));
+            return new RunFailedException(null, null, "The flow failed: "
+                    + rootMessage(e).replace(GUARD_LIMIT_SETTING, GUARD_LIMIT_OF_CODE_MODE));
         }
+
+        /** How a guard's limit is named outside code mode, where an author can raise it. */
+        static final String GUARD_LIMIT_SETTING =
+                "the limit set by management.guards.evaluationLimit on the control port";
+
+        /** The same limit, as an agent reads it: one it cannot change. */
+        static final String GUARD_LIMIT_OF_CODE_MODE = "the limit of code mode ("
+                + GUARD_EVALUATION_LIMIT + ")";
 
         private static OperationStepExecutor.StepFailedException find(Throwable e) {
             for (Throwable t = e; t != null; t = t.getCause()) {
