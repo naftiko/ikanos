@@ -26,16 +26,16 @@ import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicReference;
-import java.util.function.Supplier;
 import java.util.concurrent.locks.Condition;
 import java.util.concurrent.locks.ReentrantLock;
+import java.util.function.Supplier;
 import java.util.logging.Level;
 import java.util.logging.Logger;
 
 import org.restlet.ext.mcp.McpEventMode;
-import org.restlet.ext.websocket.WebSocketClient;
 import org.restlet.ext.mcp.McpEventType;
 import org.restlet.ext.mcp.McpEvents;
+import org.restlet.ext.websocket.WebSocketClient;
 import org.restlet.util.ReconnectPolicy;
 
 import io.ikanos.Capability;
@@ -604,7 +604,8 @@ public final class EventsRuntime {
     private static HttpClientAdapter httpAdapterOf(Capability capability, String namespace) {
         List<ClientAdapter> adapters = capability.getClientAdapters();
         for (ClientAdapter adapter : adapters == null ? List.<ClientAdapter>of() : adapters) {
-            if (adapter instanceof HttpClientAdapter http && namespace.equals(http.getNamespace())) {
+            if (adapter instanceof HttpClientAdapter http
+                    && namespace.equals(http.getNamespace())) {
                 return http;
             }
         }

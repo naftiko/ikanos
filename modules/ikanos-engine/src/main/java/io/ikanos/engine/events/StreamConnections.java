@@ -252,7 +252,10 @@ final class StreamConnections {
         }
     }
 
-    /** The WebSocket URI of an HTTP URL: {@code ws} for {@code http}, {@code wss} for {@code https}. */
+    /**
+     * The WebSocket URI of an HTTP URL: {@code ws} for {@code http}, {@code wss} for
+     * {@code https}.
+     */
     static URI webSocketUri(String url) {
         URI uri = URI.create(url);
         String scheme = uri.getScheme() == null ? "" : uri.getScheme().toLowerCase(Locale.ROOT);

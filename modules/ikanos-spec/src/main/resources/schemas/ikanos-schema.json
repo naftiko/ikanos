@@ -5214,7 +5214,7 @@
       "additionalProperties": false
     },
     "ConsumedEventDelivery": {
-      "description": "How the deliveries of an event source arrive, by `type`: `webhook` (the upstream sends them to the adapter's `webhooks` endpoint), `poll` (Ikanos calls an operation of the adapter on a schedule and reads new items from a cursor) `mcp` (an event of an upstream MCP server, on a consumed `mcp` adapter) or `stream` (a Server-Sent Events or WebSocket stream the upstream keeps open, on an `http` or `oas` adapter). One replica at a time reads a `poll`, `mcp` or `stream` source, under a lease kept in the durability store.",
+      "description": "How the deliveries of an event source arrive, by `type`: `webhook` (the upstream sends them to the adapter's `webhooks` endpoint), `poll` (Ikanos calls an operation of the adapter on a schedule and reads new items from a cursor), `mcp` (an event of an upstream MCP server, on a consumed `mcp` adapter) or `stream` (a Server-Sent Events or WebSocket stream the upstream keeps open, on an `http` or `oas` adapter). One replica at a time reads a `poll`, `mcp` or `stream` source, under a lease kept in the durability store.",
       "oneOf": [
         {
           "type": "object",

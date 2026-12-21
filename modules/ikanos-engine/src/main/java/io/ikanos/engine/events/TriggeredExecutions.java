@@ -521,8 +521,8 @@ final class TriggeredExecutions {
      * Of the unowned executions of a shared store, oldest first, those this replica may run: an
      * unordered one, or one of a lane that no replica runs, which is when every unfinished
      * execution of the lane is unowned (of a longer lane, the oldest {@value #LANE_SCAN} and one
-     * more looked at: those a replica runs first). A lane one of whose executions another replica runs is left to
-     * it, with the executions waiting there.
+     * more looked at: those a replica runs first). A lane one of whose executions another
+     * replica runs is left to it, with the executions waiting there.
      */
     private List<ExecutionRecord> freeLanes(List<ExecutionRecord> unowned) {
         Map<String, Boolean> free = new java.util.HashMap<>();
