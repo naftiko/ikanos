@@ -33,6 +33,7 @@ import org.junit.jupiter.api.io.TempDir;
 import picocli.CommandLine;
 import io.ikanos.Cli;
 import io.ikanos.spec.util.IkanosMappers;
+import io.ikanos.validation.SubmittedFlowValidator;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.node.ObjectNode;
 
@@ -48,6 +49,18 @@ class ExportFlowsCommandTest {
                        "with":{"status":"<value>"}},
                       {"name":"send","type":"call","what":"notify",
                        "with":{"text":"<value>{{fleet.count}}"}}]}""";
+
+    /** {@link #FLOW} as a log line writes it, and its hash. */
+    private static final String LOGGED = FLOW.replace("\n", "");
+    private static final String LOGGED_HASH = hashOf(LOGGED);
+    /** Another logged flow, and its hash. */
+    private static final String OTHER =
+            "{\"steps\":[{\"name\":\"fleet\",\"type\":\"call\",\"what\":\"list-ships\"}]}";
+    private static final String OTHER_HASH = hashOf(OTHER);
+
+    private static String hashOf(String flow) {
+        return SubmittedFlowValidator.hash(IkanosMappers.json().readTree(flow));
+    }
 
     private static final String LIST = """
             {"flows":[
@@ -176,18 +189,17 @@ class ExportFlowsCommandTest {
 
     @Test
     void exportFlowsShouldReadTheFlowsOfALogFile() throws Exception {
-        String flow = FLOW.replace("\n", "");
         Path log = dir.resolve("engine.log");
         Files.write(log, List.of(
                 "2026-12-21 10:00:00.000 INFO  CodeMode - Code mode run on 'fleet': flow "
-                        + HASH_B + " by alice, success (12 ms); flow: " + flow,
+                        + OTHER_HASH + " by alice, success (12 ms); flow: " + OTHER,
                 "2026-12-21 10:00:01.000 INFO  Other - unrelated line",
                 "2026-12-21 10:00:02.000 INFO  CodeMode - Code mode run on 'fleet': flow "
-                        + HASH_A + " by alice, success (9 ms); flow: " + flow,
+                        + LOGGED_HASH + " by alice, success (9 ms); flow: " + LOGGED,
                 "2026-12-21 10:00:03.000 INFO  CodeMode - Code mode run on 'fleet': flow "
-                        + HASH_A + " by bob, error (9 ms); flow: " + flow,
+                        + LOGGED_HASH + " by bob, error (9 ms); flow: " + LOGGED,
                 "2026-12-21 10:00:04.000 INFO  CodeMode - Code mode run on 'cargo': flow "
-                        + HASH_A + " by bob, success (9 ms); flow: " + flow));
+                        + LOGGED_HASH + " by bob, success (9 ms); flow: " + LOGGED));
         server.start();
 
         assertEquals(0, run("--from", log.toString(), "--namespace", "fleet"));
@@ -195,7 +207,7 @@ class ExportFlowsCommandTest {
         String output = out.toString(StandardCharsets.UTF_8);
         String[] lines = output.split("\\R");
         assertEquals(3, lines.length, output);
-        assertTrue(lines[1].startsWith(HASH_A.substring(0, 12)), output);
+        assertTrue(lines[1].startsWith(LOGGED_HASH.substring(0, 12)), output);
         assertTrue(lines[1].contains("2026-12-21 10:00:03"), output);
         assertTrue(lines[1].contains("list-ships, notify"), output);
     }
@@ -234,38 +246,53 @@ class ExportFlowsCommandTest {
 
     @Test
     void exportFlowsShouldReadALogFileWithBytesThatAreNotUtf8() throws Exception {
-        String flow = FLOW.replace("\n", "");
         Path log = dir.resolve("engine.log");
         ByteArrayOutputStream bytes = new ByteArrayOutputStream();
         bytes.write("Caf".getBytes(StandardCharsets.US_ASCII));
         bytes.write(0xE9);
         bytes.write('\n');
-        bytes.write(("Code mode run on 'fleet': flow " + HASH_A + " by a, success (1 ms); flow: "
-                + flow + "\n").getBytes(StandardCharsets.UTF_8));
+        bytes.write(("Code mode run on 'fleet': flow " + LOGGED_HASH
+                + " by a, success (1 ms); flow: " + LOGGED + "\n")
+                .getBytes(StandardCharsets.UTF_8));
         Files.write(log, bytes.toByteArray());
         server.start();
 
         assertEquals(0, run("--from", log.toString()), err.toString());
 
-        assertTrue(out.toString(StandardCharsets.UTF_8).contains(HASH_A.substring(0, 12)));
+        assertTrue(out.toString(StandardCharsets.UTF_8).contains(LOGGED_HASH.substring(0, 12)));
+    }
+
+    @Test
+    void exportFlowsShouldSkipALogLineWhoseFlowIsNotTheOneItNames() throws Exception {
+        // A caller named like the line's own wording: the flow read would be {}
+        Path log = dir.resolve("engine.log");
+        Files.write(log, List.of(
+                "Code mode run on 'fleet': flow " + LOGGED_HASH + " by a, error (1 ms); flow: {},"
+                        + " success (1 ms); flow: " + LOGGED,
+                "Code mode run on 'fleet': flow " + LOGGED_HASH + " by b, success (1 ms); flow: "
+                        + LOGGED));
+        server.start();
+
+        assertEquals(0, run("--from", log.toString(), LOGGED_HASH.substring(0, 6)),
+                err.toString());
+        assertTrue(out.toString(StandardCharsets.UTF_8).contains("notify"), out.toString());
     }
 
     @Test
     void exportFlowsShouldAskForANamespaceWhenTwoEndpointsRanTheFlow() throws Exception {
-        String flow = FLOW.replace("\n", "");
         Path log = dir.resolve("engine.log");
         Files.write(log, List.of(
-                "Code mode run on 'fleet': flow " + HASH_A + " by a, success (1 ms); flow: "
-                        + flow,
-                "Code mode run on 'cargo': flow " + HASH_A + " by a, success (1 ms); flow: "
-                        + flow));
+                "Code mode run on 'fleet': flow " + LOGGED_HASH + " by a, success (1 ms); flow: "
+                        + LOGGED,
+                "Code mode run on 'cargo': flow " + LOGGED_HASH + " by a, success (1 ms); flow: "
+                        + LOGGED));
         server.start();
 
-        assertEquals(1, run("--from", log.toString(), HASH_A.substring(0, 6)));
+        assertEquals(1, run("--from", log.toString(), LOGGED_HASH.substring(0, 6)));
         assertTrue(err.toString(StandardCharsets.UTF_8).contains("--namespace"), err.toString());
 
         assertEquals(0, run("--from", log.toString(), "--namespace", "cargo",
-                HASH_A.substring(0, 6)));
+                LOGGED_HASH.substring(0, 6)));
         assertTrue(out.toString(StandardCharsets.UTF_8).contains("# Agent-written flow"));
     }
 
