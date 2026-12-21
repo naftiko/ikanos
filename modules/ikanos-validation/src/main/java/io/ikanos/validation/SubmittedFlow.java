@@ -152,7 +152,14 @@ public record SubmittedFlow(JsonNode tree, String hash, McpServerToolSpec unit,
                             ? onlyTags(value.asString()) : VALUE);
                 }
             }
-            for (String key : List.of("onlyIf", "if", "items", "lookupValue")) {
+            if (object.get("lookupValue") != null && object.get("lookupValue").isString()) {
+                // A path keeps its logic; a literal or a template is a value, as in with
+                String lookupValue = object.get("lookupValue").asString();
+                object.put("lookupValue", lookupValue.startsWith("$")
+                        ? withoutQuoted(lookupValue)
+                        : lookupValue.contains("{{") ? onlyTags(lookupValue) : VALUE);
+            }
+            for (String key : List.of("onlyIf", "if", "items")) {
                 if (object.get(key) != null && object.get(key).isString()) {
                     object.put(key, withoutQuoted(object.get(key).asString()));
                 }
