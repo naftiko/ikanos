@@ -276,6 +276,8 @@ class ExportFlowsCommandTest {
         assertEquals(0, run("--from", log.toString(), LOGGED_HASH.substring(0, 6)),
                 err.toString());
         assertTrue(out.toString(StandardCharsets.UTF_8).contains("notify"), out.toString());
+        assertTrue(err.toString(StandardCharsets.UTF_8).contains("Skipped 1 code mode log line"),
+                err.toString());
     }
 
     @Test
