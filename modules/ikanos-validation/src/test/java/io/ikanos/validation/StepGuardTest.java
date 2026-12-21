@@ -553,4 +553,17 @@ public class StepGuardTest {
         assertNotNull(error);
         assertTrue(error.endsWith("if 'list-merged' is a name, write it 'list_merged'"), error);
     }
+
+    @Test
+    void valueShouldConvertAMapStringWhenTheMapIsTyped() {
+        Map<String, Object> roots = Map.of("headers", Map.of("x-time", "1766300000"));
+
+        assertEquals(1766300000L, StepGuard.value("t", "int(headers['x-time'])", roots, 10_000,
+                Map.of("headers", EventExpressions.STRING_MAP)));
+        assertTrue(StepGuard.holdsAs("m", "int(headers['x-time']) > 0", roots, 10_000,
+                Map.of("headers", EventExpressions.STRING_MAP)));
+        // Declared dyn, the index is taken for an integer: the reason for the typed overloads
+        assertThrows(IllegalArgumentException.class,
+                () -> StepGuard.value("t", "int(headers['x-time'])", roots, 10_000));
+    }
 }

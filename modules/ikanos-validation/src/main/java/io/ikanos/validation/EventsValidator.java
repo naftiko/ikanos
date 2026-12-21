@@ -46,7 +46,10 @@ import io.ikanos.spec.scripting.OperationStepScriptSpec;
 import io.ikanos.spec.util.NestedSteps;
 import io.ikanos.spec.util.OperationStepAwaitSpec;
 import io.ikanos.spec.util.OperationStepCallSpec;
+import io.ikanos.spec.util.OperationStepElicitSpec;
 import io.ikanos.spec.util.OperationStepEmitSpec;
+import io.ikanos.spec.util.OperationStepRootsSpec;
+import io.ikanos.spec.util.OperationStepSampleSpec;
 import io.ikanos.spec.util.OperationStepSpec;
 import io.ikanos.validation.EventExpressions.Result;
 import io.ikanos.validation.EventExpressions.Scope;
@@ -294,6 +297,61 @@ public final class EventsValidator {
     }
 
     /**
+     * The places of a capability that declare what the engine does not run yet: sources
+     * delivered by {@code poll} or by an upstream MCP server, {@code await} steps, ordered starts
+     * ({@code on.ordered}), and exposed MCP {@code events}. The engine runs the rest of phase 1:
+     * aggregate contracts and {@code emit} steps, webhook sources, and flow triggers.
+     *
+     * @return each place, such as {@code "step 'wait' (await) of flow 'voyages.clear'"}; empty
+     *         when none
+     */
+    public static List<String> notRunYet(IkanosSpec spec) {
+        List<String> places = new ArrayList<>();
+        if (spec == null || spec.getCapability() == null) {
+            return places;
+        }
+        if (spec.getCapability().getConsumes() != null) {
+            for (ClientSpec client : spec.getCapability().getConsumes()) {
+                for (Map.Entry<String, EventSourceSpec> source : client.getEvents().entrySet()) {
+                    EventDeliverySpec delivery = source.getValue().getDelivery();
+                    String type = delivery == null ? null : delivery.getType();
+                    if (EventDeliverySpec.POLL.equals(type) || EventDeliverySpec.MCP.equals(type)) {
+                        places.add("event source '" + client.getNamespace() + "."
+                                + source.getKey() + "' (" + type + " delivery)");
+                    }
+                }
+            }
+        }
+        if (spec.getCapability().getAggregates() != null) {
+            for (AggregateSpec aggregate : spec.getCapability().getAggregates().values()) {
+                if (aggregate.getFlows() == null) {
+                    continue;
+                }
+                for (AggregateFlowSpec flow : aggregate.getFlows().values()) {
+                    String where = "flow '" + aggregate.getNamespace() + "." + flow.getName() + "'";
+                    if (flow.getOn() != null && flow.getOn().getOrdered() != null) {
+                        places.add("the ordered start (on.ordered) of " + where);
+                    }
+                    for (OperationStepSpec step : NestedSteps.all(flow.getSteps())) {
+                        if (step instanceof OperationStepAwaitSpec) {
+                            places.add("step '" + step.getName() + "' (" + step.getType()
+                                    + ") of " + where);
+                        }
+                    }
+                }
+            }
+        }
+        if (spec.getCapability().getExposes() != null) {
+            for (ServerSpec server : spec.getCapability().getExposes()) {
+                if (server instanceof McpServerSpec mcp && !mcp.getEvents().isEmpty()) {
+                    places.add("the events of MCP adapter '" + mcp.getNamespace() + "'");
+                }
+            }
+        }
+        return places;
+    }
+
+    /**
      * The variables of the webhook endpoint ({@code publicUrl}) and secrets that no binding gives:
      * they render from the bindings alone, once, when the capability loads, never from an event.
      *
@@ -521,6 +579,17 @@ public final class EventsValidator {
             triggerInputs(findings, where, flow, on);
         }
         List<OperationStepSpec> steps = NestedSteps.all(flow.getSteps());
+        if (on != null) {
+            for (OperationStepSpec step : steps) {
+                if (step instanceof OperationStepElicitSpec || step instanceof OperationStepSampleSpec
+                        || step instanceof OperationStepRootsSpec) {
+                    findings.errors().add("Step '" + step.getName() + "' of " + where + " is an "
+                            + step.getType() + " step, which asks the caller, but the flow starts"
+                            + " on events (on), which have no caller: ask in a flow an exposed"
+                            + " tool calls.");
+                }
+            }
+        }
         Set<String> visible = visibleNames(flow, steps);
         boolean awaits = false;
         for (OperationStepSpec step : steps) {

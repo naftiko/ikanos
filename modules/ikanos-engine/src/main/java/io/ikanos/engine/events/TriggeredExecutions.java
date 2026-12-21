@@ -1,0 +1,454 @@
+/**
+ * Copyright 2025-2026 Naftiko
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License"); you may not use this file except
+ * in compliance with the License. You may obtain a copy of the License at
+ *
+ * http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software distributed under the License
+ * is distributed on an "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express
+ * or implied. See the License for the specific language governing permissions and limitations under
+ * the License.
+ */
+package io.ikanos.engine.events;
+
+import java.nio.charset.StandardCharsets;
+import java.security.MessageDigest;
+import java.security.NoSuchAlgorithmException;
+import java.time.Clock;
+import java.time.Duration;
+import java.time.Instant;
+import java.util.ArrayList;
+import java.util.HexFormat;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.Optional;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.ExecutionException;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
+import java.util.concurrent.FutureTask;
+import java.util.concurrent.ScheduledExecutorService;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.TimeoutException;
+import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.logging.Level;
+import java.util.logging.Logger;
+
+import io.ikanos.durable.ActionFailedException;
+import io.ikanos.durable.ActionOutcome;
+import io.ikanos.durable.Command;
+import io.ikanos.durable.ExecutionId;
+import io.ikanos.durable.ExecutionRequest;
+import io.ikanos.durable.Failure;
+import io.ikanos.durable.Interpreter;
+import io.ikanos.durable.NodePath;
+import io.ikanos.durable.core.ExecutionBusyException;
+import io.ikanos.durable.core.JournaledRunner;
+import io.ikanos.durable.store.ExecutionRecord;
+import io.ikanos.durable.store.ExecutionStatus;
+import io.ikanos.engine.aggregates.FlowResult;
+import io.ikanos.engine.execution.DurableScope;
+import io.ikanos.engine.observability.TelemetryBootstrap;
+import io.ikanos.spec.util.IkanosMappers;
+import io.opentelemetry.api.common.AttributeKey;
+import io.opentelemetry.api.trace.Span;
+import io.opentelemetry.api.trace.SpanKind;
+import io.opentelemetry.context.Scope;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.ObjectNode;
+
+/**
+ * The executions that events start (plan item 11): one per flow and event that passes its
+ * trigger's {@code when}, started idempotently by key.
+ *
+ * <p>In a durable mode ({@code memory}, {@code local}, {@code distributed}), the start is an
+ * execution of the {@link JournaledRunner} whose ID derives from the flow and the key, recorded
+ * with the envelope and the flow's inputs before {@link #start} returns: a second start with the
+ * same key finds it and is dropped while the key is kept ({@code keyTtlMs}, counted from the
+ * first start); past it, the key starts a new execution, numbered after the first. The flow runs
+ * as the execution's one action, on a virtual thread, its steps journaled under it, so a restart
+ * ({@link #resume}), or another replica once the lease expired ({@link #takeOverPeriodically}),
+ * resumes it from its last journaled step. An execution started by another version of the
+ * capability fails with {@code spec-changed} instead, as an MCP task does.</p>
+ *
+ * <p>Under {@code none}, nothing is recorded: the keys seen are kept in memory, at most
+ * {@value #MAX_KEYS_IN_MEMORY}, and the flow runs at once, unjournaled, so an event is lost when
+ * the process stops.</p>
+ */
+final class TriggeredExecutions {
+
+    /** Label naming the flow an execution runs, on each triggered execution. */
+    static final String TRIGGER = "trigger";
+
+    /** The entry recorded with an execution: {@code event:<namespace>.<flow>}. */
+    static final String ENTRY_PREFIX = "event:";
+
+    /** Failure class of an execution started by another version of the capability. */
+    static final String SPEC_CHANGED = "spec-changed";
+
+    /** Failure class of an execution whose envelope was never recorded. */
+    static final String INCOMPLETE = "incomplete-creation";
+
+    /** Path of the action that runs the flow. */
+    static final NodePath FLOW = NodePath.of("flow");
+
+    /** Most keys a start without a journal remembers; the oldest is forgotten first. */
+    static final int MAX_KEYS_IN_MEMORY = 100_000;
+
+    /** Most later executions of one key, past which a start is dropped. */
+    static final int MAX_GENERATIONS = 1_000;
+
+    /** Most unfinished executions resumed at once. */
+    static final int RESUME_LIMIT = 10_000;
+
+    static final String EVENT = "event";
+    static final String INPUTS = "inputs";
+
+    private static final Logger LOGGER = Logger.getLogger(TriggeredExecutions.class.getName());
+    private static final ObjectMapper MAPPER = IkanosMappers.json();
+    private static final AttributeKey<String> ATTR_EVENT_NAME =
+            AttributeKey.stringKey("ikanos.event.name");
+    private static final AttributeKey<String> ATTR_EVENT_ID =
+            AttributeKey.stringKey("ikanos.event.id");
+
+    private static final Interpreter INTERPRETER = view -> {
+        Optional<ActionOutcome> outcome = view.outcome(FLOW);
+        if (outcome.isEmpty()) {
+            return List.of(new Command.ScheduleAction(FLOW, FLOW.value(), null));
+        }
+        if (outcome.get() instanceof ActionOutcome.Failed failed) {
+            return List.of(new Command.Fail(failed.failure()));
+        }
+        return List.of(new Command.Complete(((ActionOutcome.Succeeded) outcome.get()).value()));
+    };
+
+    private final JournaledRunner runner;
+    private final Clock clock;
+    private final Map<String, FlowTrigger> triggers;
+    private final ExecutorService workers;
+    private final Map<ExecutionId, Future<?>> running = new ConcurrentHashMap<>();
+    private final AtomicBoolean draining = new AtomicBoolean();
+    private final Map<String, Instant> seen = new LinkedHashMap<>(16, 0.75f, false) {
+        private static final long serialVersionUID = 1L;
+
+        @Override
+        protected boolean removeEldestEntry(Map.Entry<String, Instant> eldest) {
+            return size() > MAX_KEYS_IN_MEMORY;
+        }
+    };
+    private volatile ScheduledExecutorService takeovers;
+    private volatile boolean sweepFailing;
+
+    /**
+     * @param runner the durable runner, or {@code null} under {@code none}
+     * @param triggers the triggers, by flow
+     */
+    TriggeredExecutions(JournaledRunner runner, Clock clock, Map<String, FlowTrigger> triggers) {
+        this(runner, clock, triggers, Executors.newVirtualThreadPerTaskExecutor());
+    }
+
+    TriggeredExecutions(JournaledRunner runner, Clock clock, Map<String, FlowTrigger> triggers,
+            ExecutorService workers) {
+        this.runner = runner;
+        this.clock = clock;
+        this.triggers = Map.copyOf(triggers);
+        this.workers = workers;
+    }
+
+    /** Whether starts are recorded before they are acknowledged. */
+    boolean isDurable() {
+        return runner != null;
+    }
+
+    /**
+     * Starts the trigger's flow for an event, unless its key started one within the key's
+     * lifetime. In a durable mode the start is recorded when this returns.
+     *
+     * @param fromLog whether the event was read from the event log rather than pushed
+     * @return whether an execution was started
+     */
+    boolean start(FlowTrigger trigger, EventEnvelope event, boolean fromLog) {
+        if (draining.get()) {
+            throw new IllegalStateException("The capability is stopping: no execution starts");
+        }
+        String key = trigger.key(event);
+        Duration ttl = trigger.keyTtl(fromLog);
+        Map<String, Object> inputs = trigger.inputs(event);
+        if (runner == null) {
+            return startDirect(trigger, key, ttl, event, inputs);
+        }
+        ObjectNode input = MAPPER.createObjectNode();
+        input.set(EVENT, event.toJson());
+        input.set(INPUTS, MAPPER.valueToTree(inputs));
+        String base = baseId(trigger.ref(), key);
+        for (int generation = 1; generation <= MAX_GENERATIONS; generation++) {
+            ExecutionId id = new ExecutionId(generation == 1 ? base : base + "~" + generation);
+            if (runner.start(ExecutionRequest.of(id, input), ENTRY_PREFIX + trigger.ref(),
+                    Map.of(TRIGGER, trigger.ref()))) {
+                submit(id, trigger);
+                return true;
+            }
+            Optional<ExecutionRecord> record = runner.record(id);
+            if (record.isEmpty()) {
+                // Removed since, by retention: its key is no longer kept, and the next
+                // generation starts
+                continue;
+            }
+            Instant created = record.get().createdAt();
+            Instant now = clock.instant();
+            if (runner.input(id).isEmpty()) {
+                // A start cut short before its envelope was recorded, which was never
+                // acknowledged: the redelivery starts the next one, unless that start may still
+                // be in progress on another replica.
+                if (created.plus(runner.leaseFor()).isAfter(now)) {
+                    return false;
+                }
+                continue;
+            }
+            if (created.plus(ttl).isAfter(now)) {
+                return false;
+            }
+        }
+        LOGGER.log(Level.WARNING, () -> "Flow '" + trigger.ref() + "' was started "
+                + MAX_GENERATIONS + " times for one key; event '" + event.eventId()
+                + "' starts it no more");
+        return false;
+    }
+
+    /** The ID of the first execution of a key: the flow and a digest of the key. */
+    static String baseId(String ref, String key) {
+        String flow = ref.length() <= 150 ? ref : digest(ref);
+        return "on:" + flow + ":" + digest(key);
+    }
+
+    private boolean startDirect(FlowTrigger trigger, String key, Duration ttl,
+            EventEnvelope event, Map<String, Object> inputs) {
+        String remembered = trigger.ref() + "\n" + key;
+        Instant now = clock.instant();
+        synchronized (seen) {
+            Instant expires = seen.get(remembered);
+            if (expires != null && expires.isAfter(now)) {
+                return false;
+            }
+            seen.put(remembered, now.plus(ttl));
+        }
+        workers.execute(() -> {
+            try {
+                runFlow(trigger, event, inputs);
+            } catch (Exception e) {
+                LOGGER.log(Level.WARNING, "Flow '" + trigger.ref() + "' failed for event '"
+                        + event.eventId() + "' of '" + event.name() + "'", e);
+            }
+        });
+        return true;
+    }
+
+    /**
+     * Starts again the unfinished executions this process can run: on a store of one process,
+     * every one; on a shared store, those whose lease expired.
+     *
+     * @return the number started again
+     */
+    int resume() {
+        if (runner == null || draining.get()) {
+            return 0;
+        }
+        List<ExecutionRecord> unfinished = runner.isShared()
+                ? runner.listUnowned(ExecutionStatus.RUNNING, TRIGGER, RESUME_LIMIT)
+                : runner.listLabelled(ExecutionStatus.RUNNING, TRIGGER, null, null,
+                        RESUME_LIMIT);
+        int resumed = 0;
+        for (ExecutionRecord record : unfinished) {
+            try {
+                if (restart(record)) {
+                    resumed++;
+                }
+            } catch (ExecutionBusyException e) {
+                // Another replica runs it
+            }
+        }
+        return resumed;
+    }
+
+    /**
+     * Every lease period, on a shared store, starts again the executions of replicas that
+     * stopped. Does nothing on a store of one process.
+     */
+    void takeOverPeriodically() {
+        if (runner == null || !runner.isShared() || draining.get()) {
+            return;
+        }
+        synchronized (this) {
+            if (takeovers != null) {
+                return;
+            }
+            takeovers = Executors.newSingleThreadScheduledExecutor(task -> {
+                Thread thread = new Thread(task, "ikanos-trigger-takeover");
+                thread.setDaemon(true);
+                return thread;
+            });
+        }
+        long period = runner.leaseFor().toMillis();
+        takeovers.scheduleWithFixedDelay(() -> {
+            try {
+                resume();
+                sweepFailing = false;
+            } catch (RuntimeException e) {
+                if (!sweepFailing) {
+                    sweepFailing = true;
+                    LOGGER.log(Level.WARNING, "The takeover sweep of triggered executions failed: "
+                            + e + ". Retrying every " + period + " ms", e);
+                }
+            }
+        }, period, period, TimeUnit.MILLISECONDS);
+    }
+
+    private boolean restart(ExecutionRecord record) {
+        ExecutionId id = record.executionId();
+        if (isRunning(id)) {
+            return false;
+        }
+        FlowTrigger trigger = triggers.get(record.labels().get(TRIGGER));
+        if (runner.input(id).isEmpty()) {
+            runner.fail(id, new Failure(INCOMPLETE,
+                    "The execution was not fully recorded before the process stopped"));
+            return false;
+        }
+        if (trigger == null || !record.specDigest().equals(runner.specDigest())) {
+            runner.fail(id, new Failure(SPEC_CHANGED,
+                    "The capability changed since this execution started"));
+            return false;
+        }
+        submit(id, trigger);
+        return true;
+    }
+
+    private boolean isRunning(ExecutionId id) {
+        Future<?> future = running.get(id);
+        return future != null && !future.isDone();
+    }
+
+    private void submit(ExecutionId id, FlowTrigger trigger) {
+        FutureTask<Void> task = new FutureTask<>(() -> {
+            try {
+                runner.run(ExecutionRequest.of(id, null), INTERPRETER,
+                        request -> execute(id, trigger));
+            } catch (ExecutionBusyException | DurableScope.Superseded e) {
+                // Another replica runs it, or took it over
+            } finally {
+                running.remove(id);
+            }
+            return null;
+        });
+        running.put(id, task);
+        try {
+            workers.execute(task);
+        } catch (RuntimeException e) {
+            running.remove(id, task);
+            throw e;
+        }
+    }
+
+    private Object execute(ExecutionId id, FlowTrigger trigger) throws Exception {
+        JsonNode input = runner.input(id).map(JsonNode.class::cast).orElseThrow(
+                () -> new IllegalStateException("Execution " + id + " has no recorded input"));
+        EventEnvelope event = EventEnvelope.fromJson(input.get(EVENT));
+        @SuppressWarnings("unchecked")
+        Map<String, Object> inputs = input.hasNonNull(INPUTS)
+                ? MAPPER.convertValue(input.get(INPUTS), Map.class) : Map.of();
+        try {
+            return DurableScope.with(runner, id, draining::get,
+                    () -> runFlow(trigger, event, inputs));
+        } catch (Exception e) {
+            throw new ActionFailedException(new Failure(e.getClass().getSimpleName(),
+                    e.getMessage() == null ? "" : e.getMessage()), e);
+        }
+    }
+
+    /**
+     * Runs the flow with its inputs, in a span that continues the event's trace, and returns
+     * its mapped output, or {@code null} when it has none.
+     */
+    JsonNode runFlow(FlowTrigger trigger, EventEnvelope event, Map<String, Object> inputs)
+            throws Exception {
+        TelemetryBootstrap telemetry = TelemetryBootstrap.get();
+        Span span = telemetry.isEnabled()
+                ? telemetry.getTracer().spanBuilder("event.trigger")
+                        .setParent(EventTrace.extract(event.trace()))
+                        .setSpanKind(SpanKind.CONSUMER)
+                        .setAttribute(TelemetryBootstrap.ATTR_AGGREGATE_REF, trigger.ref())
+                        .setAttribute(ATTR_EVENT_NAME, event.name())
+                        .setAttribute(ATTR_EVENT_ID, event.eventId())
+                        .startSpan()
+                : Span.getInvalid();
+        try (Scope scope = span.makeCurrent()) {
+            FlowResult result = trigger.flow().execute(new LinkedHashMap<>(inputs));
+            if (result == null) {
+                return null;
+            }
+            if (result.mockOutput != null) {
+                return result.mockOutput;
+            }
+            if (result.mappedOutput != null) {
+                return MAPPER.readTree(result.mappedOutput);
+            }
+            if (result.lastResult != null) {
+                result.lastResult.release();
+            }
+            return null;
+        } catch (Exception e) {
+            TelemetryBootstrap.recordError(span, e);
+            throw e;
+        } finally {
+            TelemetryBootstrap.endSpan(span);
+        }
+    }
+
+    /**
+     * Stops starting executions and waits at most {@code timeout} for those running: each
+     * finishes the step in flight, journals it and stops, to be resumed by the next process.
+     *
+     * @return the number still running when the timeout passed
+     */
+    int drain(Duration timeout) {
+        draining.set(true);
+        ScheduledExecutorService sweeping = takeovers;
+        if (sweeping != null) {
+            sweeping.shutdownNow();
+        }
+        long deadline = System.nanoTime() + timeout.toNanos();
+        for (Future<?> task : new ArrayList<>(running.values())) {
+            try {
+                task.get(Math.max(deadline - System.nanoTime(), 0), TimeUnit.NANOSECONDS);
+            } catch (TimeoutException e) {
+                break;
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+                break;
+            } catch (ExecutionException | java.util.concurrent.CancellationException e) {
+                // Ended either way
+            }
+        }
+        workers.shutdown();
+        return (int) running.values().stream().filter(task -> !task.isDone()).count();
+    }
+
+    /** The number of executions running in this process, for the tests. */
+    int runningCount() {
+        return (int) running.values().stream().filter(task -> !task.isDone()).count();
+    }
+
+    static String digest(String value) {
+        try {
+            return HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256")
+                    .digest(value.getBytes(StandardCharsets.UTF_8)), 0, 16);
+        } catch (NoSuchAlgorithmException e) {
+            throw new IllegalStateException("SHA-256 is required of every Java platform", e);
+        }
+    }
+}

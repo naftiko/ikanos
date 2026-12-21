@@ -16,7 +16,9 @@ package io.ikanos.engine.execution;
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
+import java.util.ArrayList;
 import java.util.HexFormat;
+import java.util.List;
 import java.util.Objects;
 import java.util.concurrent.Callable;
 import java.util.function.BooleanSupplier;
@@ -24,6 +26,7 @@ import java.util.function.BooleanSupplier;
 import io.ikanos.durable.ExecutionId;
 import io.ikanos.durable.NodePath;
 import io.ikanos.durable.core.JournaledRunner;
+import io.ikanos.durable.store.EventRecord;
 
 /**
  * Where the step runs of the current work are journaled, step by step.
@@ -82,6 +85,8 @@ public final class DurableScope {
     private final ExecutionId next;
     private final BooleanSupplier stopping;
     private int uses;
+    /** The events the action of this scope publishes, journaled with its outcome. */
+    private final List<EventRecord> published = new ArrayList<>();
 
     private DurableScope(JournaledRunner runner, ExecutionId root, ExecutionId next,
             BooleanSupplier stopping) {
@@ -174,6 +179,51 @@ public final class DurableScope {
     /** Whether the action in progress runs inside a journaled run. */
     public static boolean isJournaled() {
         return current() != null;
+    }
+
+    /**
+     * Publishes {@code event} with the outcome of the action in progress: it is appended to the
+     * event log in the transaction that journals the outcome (the outbox), and not at all when
+     * the action fails.
+     *
+     * @return {@code false}, publishing nothing, when no journal is kept: the caller appends
+     *         the event itself
+     */
+    public static boolean publish(EventRecord event) {
+        DurableScope scope = current();
+        if (scope == null) {
+            return false;
+        }
+        synchronized (scope.published) {
+            scope.published.add(event);
+        }
+        return true;
+    }
+
+    /** The events published by the action of this scope, emptied. */
+    List<EventRecord> drainPublished() {
+        synchronized (published) {
+            List<EventRecord> events = List.copyOf(published);
+            published.clear();
+            return events;
+        }
+    }
+
+    /**
+     * The key of the action in progress, stable across every run of its execution: the
+     * execution and the action's path, the same after a restart, and distinct for each item of
+     * a {@code forEach} and each track of a {@code parallel} step. Empty when no journal is kept.
+     */
+    public static java.util.Optional<String> actionKey() {
+        DurableScope scope = current();
+        return scope == null ? java.util.Optional.empty()
+                : java.util.Optional.of(scope.next.value());
+    }
+
+    /** The execution the steps of the current thread belong to, or empty without a journal. */
+    public static java.util.Optional<ExecutionId> rootExecution() {
+        DurableScope scope = current();
+        return scope == null ? java.util.Optional.empty() : java.util.Optional.of(scope.root);
     }
 
     JournaledRunner runner() {
