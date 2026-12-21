@@ -296,10 +296,10 @@ public final class EventsValidator {
     }
 
     /**
-     * The places of a capability that declare what the engine does not run yet: sources
-     * delivered by {@code poll} or by an upstream MCP server, {@code await} steps, and ordered
-     * starts ({@code on.ordered}). The engine runs the rest of phase 1: aggregate contracts and
-     * {@code emit} steps, webhook sources, flow triggers, and exposed MCP {@code events}.
+     * The places of a capability that declare what the engine does not run yet: {@code await}
+     * steps and ordered starts ({@code on.ordered}). The engine runs the rest: aggregate
+     * contracts and {@code emit} steps, webhook, poll and upstream MCP sources, flow triggers,
+     * and exposed MCP {@code events}.
      *
      * @return each place, such as {@code "step 'wait' (await) of flow 'voyages.clear'"}; empty
      *         when none
@@ -308,18 +308,6 @@ public final class EventsValidator {
         List<String> places = new ArrayList<>();
         if (spec == null || spec.getCapability() == null) {
             return places;
-        }
-        if (spec.getCapability().getConsumes() != null) {
-            for (ClientSpec client : spec.getCapability().getConsumes()) {
-                for (Map.Entry<String, EventSourceSpec> source : client.getEvents().entrySet()) {
-                    EventDeliverySpec delivery = source.getValue().getDelivery();
-                    String type = delivery == null ? null : delivery.getType();
-                    if (EventDeliverySpec.POLL.equals(type) || EventDeliverySpec.MCP.equals(type)) {
-                        places.add("event source '" + client.getNamespace() + "."
-                                + source.getKey() + "' (" + type + " delivery)");
-                    }
-                }
-            }
         }
         if (spec.getCapability().getAggregates() != null) {
             for (AggregateSpec aggregate : spec.getCapability().getAggregates().values()) {
@@ -476,9 +464,18 @@ public final class EventsValidator {
             }
             String eventId = source.getEventId();
             if (eventId != null && !EventSourceSpec.isJsonPath(eventId)) {
-                Scope scope = new Scope().root(EventExpressions.BODY, SimpleType.DYN);
-                if (EventDeliverySpec.WEBHOOK.equals(delivery.getType())) {
-                    scope.root(EventExpressions.HEADERS, EventExpressions.STRING_MAP);
+                // The names are the top-level fields of the delivery document
+                Scope scope = new Scope();
+                switch (delivery.getType()) {
+                    case EventDeliverySpec.WEBHOOK -> scope
+                            .root(EventExpressions.HEADERS, EventExpressions.STRING_MAP)
+                            .root(EventExpressions.BODY, SimpleType.DYN);
+                    case EventDeliverySpec.POLL -> scope.root(EventExpressions.ITEM,
+                            SimpleType.DYN);
+                    default -> scope.root(EventExpressions.EVENT_ID, SimpleType.STRING)
+                            .root(EventExpressions.NAME, SimpleType.STRING)
+                            .root(EventExpressions.TIMESTAMP, SimpleType.STRING)
+                            .root(EventExpressions.DATA, SimpleType.DYN);
                 }
                 expression(findings, "The eventId of " + where, eventId, Result.KEY, scope);
             }

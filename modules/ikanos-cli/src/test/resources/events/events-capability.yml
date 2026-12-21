@@ -63,9 +63,13 @@ capability:
             items: "$.changes"
             cursor: "$.next"
             intervalMs: 60000
-          eventId: "body.imo + ':' + body.version"
+            startFrom: earliest
+          eventId: "item.imo + ':' + item.version"
           outputParameters:
             imo: { type: string, mapping: "$.item.imo" }
+          onFailure:
+            retry: { maxAttempts: 3, initialDelayMs: 1000, maxDelayMs: 60000, multiplier: 2 }
+            deadLetter: store
   aggregates:
     - title: Voyages
       namespace: voyages

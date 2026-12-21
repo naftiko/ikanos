@@ -5140,7 +5140,7 @@
     },
     "ConsumedEventSource": {
       "type": "object",
-      "description": "An event source: a fact an upstream reports, how its deliveries arrive (`delivery`), and how each one maps to the envelope `{eventId, name, timestamp, data}` of SEP-3415. This engine runs the sources delivered by `webhook`, and refuses to load one delivered by `poll` or `mcp` for now (`ikanos validate` accepts it).\n\n**Example**:\n```yaml\nevents:\n  ship-status-changed:\n    delivery:\n      type: webhook\n      match: \"headers['x-registry-event'] == 'ship.status-changed'\"\n    eventId: \"$.body.delivery_id\"\n    timestamp: \"$.body.changed_at\"\n    outputParameters:\n      imo: { type: string, mapping: \"$.body.imo_number\" }\n```",
+      "description": "An event source: a fact an upstream reports, how its deliveries arrive (`delivery`), and how each one maps to the envelope `{eventId, name, timestamp, data}` of SEP-3415. This engine runs the sources delivered by `webhook`, `poll` and `mcp`. With `onFailure`, a flow an event starts is tried again when it fails, and an event that still fails, or whose payload does not fit the source, is kept as a dead letter.\n\n**Example**:\n```yaml\nevents:\n  ship-status-changed:\n    delivery:\n      type: webhook\n      match: \"headers['x-registry-event'] == 'ship.status-changed'\"\n    eventId: \"$.body.delivery_id\"\n    timestamp: \"$.body.changed_at\"\n    outputParameters:\n      imo: { type: string, mapping: \"$.body.imo_number\" }\n```",
       "properties": {
         "description": {
           "type": "string",
@@ -5152,12 +5152,12 @@
         "eventId": {
           "type": "string",
           "minLength": 1,
-          "description": "The event's unique ID, used to deduplicate deliveries. A value starting with `$` is a JSONPath over the delivery (`$.body.delivery_id`); anything else is a CEL expression that composes one from several fields (`body.repo + ':' + headers['x-delivery']`), whose names are `headers` (a map of strings) and `body` (the parsed JSON body) for a webhook delivery, and `body` (the polled item, or the upstream envelope) otherwise. Required for a `webhook` or `poll` delivery: there is no fallback to a hash of the payload. An `mcp` delivery defaults to the upstream `eventId`."
+          "description": "The event's unique ID, used to deduplicate deliveries. A value starting with `$` is a JSONPath over the delivery (`$.body.delivery_id`); anything else is a CEL expression that composes one from several fields (`body.repo + ':' + headers['x-delivery']`), whose names are the top-level fields of the delivery that a JSONPath reads: `headers` (a map of strings) and `body` (the parsed JSON body) for a webhook delivery, `item` (the polled item) for a poll delivery, and `eventId`, `name`, `timestamp` and `data` (the upstream envelope) for an `mcp` delivery. Required for a `webhook` or `poll` delivery: there is no fallback to a hash of the payload. An `mcp` delivery defaults to the upstream `eventId`."
         },
         "timestamp": {
           "type": "string",
           "pattern": "^[$]",
-          "description": "JSONPath over the delivery to the time of the event as the upstream reports it; the receipt time when absent."
+          "description": "JSONPath over the delivery to the time of the event as the upstream reports it (ISO 8601, or epoch seconds or milliseconds); the upstream envelope's `timestamp` for an `mcp` delivery, and the receipt time otherwise, when absent."
         },
         "outputParameters": {
           "type": "object",
@@ -5167,7 +5167,10 @@
           "additionalProperties": {
             "$ref": "#/$defs/EventSourceParameter"
           },
-          "description": "The typed payload of the event (`data`), keyed by field name, each read from the delivery by its `mapping`."
+          "description": "The typed payload of the event (`data`), keyed by field name, each read from the delivery by its `mapping`. Without it, the payload is the webhook body, the polled item, or the upstream envelope's `data`."
+        },
+        "onFailure": {
+          "$ref": "#/$defs/EventSourceOnFailure"
         }
       },
       "required": [
@@ -5205,7 +5208,7 @@
       "additionalProperties": false
     },
     "ConsumedEventDelivery": {
-      "description": "How the deliveries of an event source arrive, by `type`: `webhook` (the upstream sends them to the adapter's `webhooks` endpoint), `poll` (Ikanos calls an operation of the adapter on a schedule and reads new items from a cursor) or `mcp` (an event of an upstream MCP server, on a consumed `mcp` adapter).",
+      "description": "How the deliveries of an event source arrive, by `type`: `webhook` (the upstream sends them to the adapter's `webhooks` endpoint), `poll` (Ikanos calls an operation of the adapter on a schedule and reads new items from a cursor) or `mcp` (an event of an upstream MCP server, on a consumed `mcp` adapter). One replica at a time polls a `poll` or `mcp` source, under a lease kept in the durability store.",
       "oneOf": [
         {
           "type": "object",
@@ -5241,17 +5244,25 @@
             "items": {
               "type": "string",
               "pattern": "^[$]",
-              "description": "JSONPath to the list of new items in the operation's answer; each item is one delivery."
+              "description": "JSONPath to the list of new items in the operation's answer; each item is one delivery, read as `$.item` by the source's JSONPaths. The answer itself is the list when absent."
             },
             "cursor": {
               "type": "string",
               "pattern": "^[$]",
-              "description": "JSONPath to the cursor in the operation's answer, passed to the next call and checkpointed."
+              "description": "JSONPath to the cursor in the operation's answer, checkpointed and passed to the next call as the parameter `cursor` (`with: { since: \"{{cursor}}\" }`). An answer without one keeps the previous cursor. Without it, each poll reads the whole list again and repeats are dropped by their event ID."
             },
             "intervalMs": {
               "type": "integer",
               "minimum": 1000,
-              "description": "How long to wait between two polls, in milliseconds (at least 1,000)."
+              "description": "How long to wait between two polls, in milliseconds (at least 1,000; 60,000 by default)."
+            },
+            "startFrom": {
+              "type": "string",
+              "enum": [
+                "latest",
+                "earliest"
+              ],
+              "description": "What a source with no checkpoint delivers first: `latest` (the default) skips the items the first poll returns and delivers what comes after them, `earliest` delivers them too. The checkpoint is kept in the durability store under `memory`, `local` and `distributed` (lost on restart under `memory`), and in memory under `none`, so a restart under `none` starts from here again."
             }
           },
           "required": [
@@ -5276,6 +5287,7 @@
               "description": "The subscription arguments sent upstream."
             }
           },
+          "description": "An event of the upstream MCP server of this `mcp` adapter, read as a SEP-3415 client from the checkpointed upstream cursor: over `events/stream` when the upstream offers push, else with `events/poll` at the pace it asks (`nextPollMs`). A source with no checkpoint starts from now. A gap the upstream reports (`truncated`) is logged.",
           "required": [
             "type",
             "event"
@@ -5283,6 +5295,55 @@
           "additionalProperties": false
         }
       ]
+    },
+    "EventSourceOnFailure": {
+      "type": "object",
+      "description": "What happens to an event of the source that cannot be processed. A flow the event starts and that fails is run again, as a whole, up to `retry.maxAttempts` times in all, after a delay that grows from `initialDelayMs` by `multiplier` up to `maxDelayMs`; its `emit` steps keep their event IDs across attempts. An event still failing after the last attempt, and one whose payload does not fit the source (polled and upstream MCP events; a webhook delivery is refused with 422 instead), go to the dead-letter target: `store` keeps it in the durability store (in memory under `none`), where the control port lists it (`GET /events/dead-letters`) and replays it (`POST /events/dead-letters/{id}`). The delay between attempts is not durable: after a restart, the next attempt runs at once.\n\n**Example**:\n```yaml\nonFailure:\n  retry: { maxAttempts: 5, initialDelayMs: 1000, maxDelayMs: 60000 }\n  deadLetter: store\n```",
+      "properties": {
+        "retry": {
+          "type": "object",
+          "properties": {
+            "maxAttempts": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 20,
+              "description": "The attempts of a flow in all, the first one included (at most 20)."
+            },
+            "initialDelayMs": {
+              "type": "integer",
+              "minimum": 0,
+              "description": "The delay before the second attempt, in milliseconds (1,000 by default)."
+            },
+            "maxDelayMs": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 3600000,
+              "description": "The longest delay between two attempts, in milliseconds (60,000 by default, at most one hour)."
+            },
+            "multiplier": {
+              "type": "number",
+              "minimum": 1,
+              "maximum": 10,
+              "description": "How much the delay grows from one attempt to the next (2 by default)."
+            }
+          },
+          "required": [
+            "maxAttempts"
+          ],
+          "additionalProperties": false
+        },
+        "deadLetter": {
+          "type": "string",
+          "enum": [
+            "store"
+          ],
+          "description": "Where an event that cannot be processed goes: `store`, the store-backed dead letters."
+        }
+      },
+      "required": [
+        "deadLetter"
+      ],
+      "additionalProperties": false
     },
     "ConsumedWebhooks": {
       "type": "object",

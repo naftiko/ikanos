@@ -73,7 +73,7 @@ public class DurableScopeTest {
     }
 
     /** A node runner recording each step's output as the real one does, and counting calls. */
-    private static final class CountingRunner implements NodeRunner {
+    private static class CountingRunner implements NodeRunner {
         final List<String> invoked = new ArrayList<>();
         final Set<String> crashOn = new HashSet<>();
         final Set<String> failOn = new HashSet<>();
@@ -214,6 +214,36 @@ public class DurableScopeTest {
         assertEquals("declare", replayed.stepContext().getStepOutput("declare").path("step")
                 .asString());
         assertEquals(Map.of("step", "book-slot"), replayed.runtimeParameters().get("book-slot"));
+    }
+
+    @Test
+    void aLaterAttemptShouldRunTheStepsAgainUnderTheSameActionKeys() throws Exception {
+        List<String> keys = new ArrayList<>();
+        CountingRunner first = new CountingRunner() {
+            @Override
+            public Object run(StepNode node, StepRun run) {
+                keys.add(DurableScope.actionKey().orElseThrow());
+                return super.run(node, run);
+            }
+        };
+        first.failOn.add("declare");
+        assertThrows(Exception.class, () -> DurableScope.with(runner, ROOT, 1, () -> false,
+                () -> Executions.runSteps(tree("book-slot", "declare"), new StepRun(null),
+                        first)));
+        first.failOn.clear();
+        List<String> firstKeys = List.copyOf(keys);
+        keys.clear();
+
+        DurableScope.with(runner, ROOT, 2, () -> false, () -> Executions.runSteps(
+                tree("book-slot", "declare"), new StepRun(null), first));
+
+        assertEquals(List.of("book-slot", "declare", "book-slot", "declare"), first.invoked,
+                "A later attempt runs every step again");
+        assertEquals(firstKeys, keys, "Each step keeps its key across attempts");
+        assertEquals(ExecutionStatus.COMPLETED,
+                runner.status(new ExecutionId("task-1/steps@2")).orElseThrow());
+        assertThrows(IllegalArgumentException.class, () -> DurableScope.with(runner, ROOT, 0,
+                () -> false, () -> null));
     }
 
     @Test

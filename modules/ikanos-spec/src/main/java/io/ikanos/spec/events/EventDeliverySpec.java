@@ -23,7 +23,8 @@ import com.fasterxml.jackson.annotation.JsonInclude;
  * <li>{@code webhook}: the upstream sends them to the adapter's {@code webhooks} endpoint, and
  * {@code match} picks the deliveries of this source;</li>
  * <li>{@code poll}: Ikanos calls an operation of the adapter ({@code call}, {@code with}) every
- * {@code intervalMs} and reads the new {@code items} from a {@code cursor};</li>
+ * {@code intervalMs} and reads the new {@code items} from a {@code cursor}, starting from the
+ * first answer or after it ({@code startFrom});</li>
  * <li>{@code mcp}: an event type of an upstream MCP server ({@code event}, with the subscription
  * arguments in {@code with}).</li>
  * </ul>
@@ -36,6 +37,12 @@ public class EventDeliverySpec {
     public static final String POLL = "poll";
     public static final String MCP = "mcp";
 
+    /** Where a check source with no checkpoint starts: after what is there now (the default). */
+    public static final String LATEST = "latest";
+
+    /** Where a check source with no checkpoint starts: with what is there now. */
+    public static final String EARLIEST = "earliest";
+
     private volatile String type;
     private volatile String match;
     private volatile String call;
@@ -44,6 +51,7 @@ public class EventDeliverySpec {
     private volatile String cursor;
     private volatile Integer intervalMs;
     private volatile String event;
+    private volatile String startFrom;
 
     public EventDeliverySpec() {}
 
@@ -76,6 +84,13 @@ public class EventDeliverySpec {
 
     public Integer getIntervalMs() { return intervalMs; }
     public void setIntervalMs(Integer intervalMs) { this.intervalMs = intervalMs; }
+
+    /**
+     * @return {@value #LATEST} or {@value #EARLIEST}: what a check source with no checkpoint
+     *         delivers first, or {@code null} for {@value #LATEST}
+     */
+    public String getStartFrom() { return startFrom; }
+    public void setStartFrom(String startFrom) { this.startFrom = startFrom; }
 
     /** @return the upstream MCP event type */
     public String getEvent() { return event; }

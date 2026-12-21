@@ -95,7 +95,7 @@ class EventsValidatorTest {
                             type: poll
                             call: registry.list-changes
                             intervalMs: 60000
-                          eventId: "body.imo + ':' + string(body.version)"
+                          eventId: "item.imo + ':' + string(item.version)"
                           outputParameters:
                             imo: { type: string, mapping: "$.item.imo" }
                   aggregates:
@@ -423,9 +423,22 @@ class EventsValidatorTest {
 
     @Test
     void checkShouldRefuseAnMcpDeliveryOnAnHttpAdapter() {
-        assertOneError(errorsWith("type: poll\n            call: registry.list-changes\n"
-                + "            intervalMs: 60000",
-                "type: mcp\n            event: ship.registered"), "not an mcp adapter");
+        String yaml = document();
+        String poll = "type: poll\n            call: registry.list-changes\n"
+                + "            intervalMs: 60000";
+        String eventId = "item.imo + ':' + string(item.version)";
+        assertTrue(yaml.contains(poll) && yaml.contains(eventId));
+        // An upstream MCP event names no item: its eventId reads the upstream envelope
+        assertOneError(errors(yaml.replace(poll, "type: mcp\n            event: ship.registered")
+                .replace(eventId, "eventId + ':' + name")), "not an mcp adapter");
+    }
+
+    @Test
+    void checkShouldReadTheEventIdOfAnMcpSourceOverTheUpstreamEnvelope() {
+        String yaml = document().replace("type: poll\n            call: registry.list-changes\n"
+                + "            intervalMs: 60000", "type: mcp\n            event: ship.registered");
+        assertTrue(errors(yaml).stream().anyMatch(e -> e.contains("eventId")
+                && e.contains("item")), errors(yaml).toString());
     }
 
     @Test
@@ -454,7 +467,7 @@ class EventsValidatorTest {
 
     @Test
     void checkShouldRefuseAnEventIdThatIsNotAKey() {
-        assertOneError(errorsWith("body.imo + ':' + string(body.version)", "body.imo == 'x'"),
+        assertOneError(errorsWith("item.imo + ':' + string(item.version)", "item.imo == 'x'"),
                 "eventId");
     }
 
@@ -481,7 +494,6 @@ class EventsValidatorTest {
     void notRunYetShouldNameOnlyWhatTheEngineDoesNotRun() {
         List<String> places = EventsValidator.notRunYet(spec(document()));
         assertEquals(List.of(
-                "event source 'registry.ship-registered' (poll delivery)",
                 "step 'wait-berth' (await) of flow 'voyages.clear-departure'"), places);
     }
 

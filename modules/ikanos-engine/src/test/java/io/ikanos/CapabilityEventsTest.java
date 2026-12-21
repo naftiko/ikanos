@@ -65,13 +65,12 @@ class CapabilityEventsTest {
 
         assertTrue(message.startsWith(Capability.EVENTS_NOT_RUN), message);
         for (String place : new String[] {
-                "event source 'registry.ship-registered' (poll delivery)",
                 "step 'wait-berth' (await) of flow 'voyages.clear-departure'"}) {
             assertTrue(message.contains(place), place + " in " + message);
         }
-        // Phase 1 runs: webhooks, contracts, triggers, emit steps and exposed events
-        for (String place : new String[] {"webhooks", "aggregate 'voyages'", "(on)", "(emit)",
-                "MCP adapter"}) {
+        // What runs: webhook and poll sources, contracts, triggers, emit steps, exposed events
+        for (String place : new String[] {"webhooks", "event source", "aggregate 'voyages'",
+                "(on)", "(emit)", "MCP adapter"}) {
             assertFalse(message.contains(place), place + " in " + message);
         }
         assertTrue(message.contains("`ikanos validate` accepts them"), message);
