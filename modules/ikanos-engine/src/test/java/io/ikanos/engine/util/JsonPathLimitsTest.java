@@ -87,4 +87,28 @@ class JsonPathLimitsTest {
         assertFalse(found.isMissingNode());
         assertEquals(299_999, found.asInt());
     }
+
+    @Test
+    void jsonPathFindShouldNotCountTheElementsAFilterVisitsAsValues() {
+        // 2,000 items visited, one returned: within a limit of 100 values
+        JsonNode found = Converter.jsonPathFind(document(2_000), "$.items[?(@.id == 1999)].id",
+                true, null, new JsonPathLimits(1_000_000, 100));
+        assertEquals(1, found.size());
+        assertEquals(1_999, found.get(0).asInt());
+    }
+
+    @Test
+    void jsonPathFindShouldChargeTheValuesAFilterConvertsToTheNodeLimit() {
+        // $.b is converted once per element of $.a: 2,000 x 2,000 nodes, far past the limit
+        ObjectNode root = JsonNodeFactory.instance.objectNode();
+        ArrayNode a = root.putArray("a");
+        ArrayNode b = root.putArray("b");
+        for (int i = 0; i < 2_000; i++) {
+            a.addObject().put("id", i);
+            b.add(-i - 1);
+        }
+        assertThrows(JsonPathLimitException.class,
+                () -> Converter.jsonPathFind(root, "$.a[?(@.id in $.b)]", true, null,
+                        new JsonPathLimits(100_000, 100_000)));
+    }
 }

@@ -922,6 +922,10 @@ public class ToolHandler {
                             : null;
         } catch (OutputSelectionException e) {
             return textResult(e.getMessage(), true);
+        } catch (io.ikanos.engine.util.JsonPathLimitException e) {
+            // A mapping that reads or returns too much (#1462): an error result, as a flow
+            // tool answers it, never a protocol error. The message names the mapping as authored
+            return textResult(e.getMessage(), true);
         } catch (CallerClaimMissingException e) {
             // A placeholder read a claim the caller's token does not carry (#998)
             return errorResult("A claim is missing", "Tool '" + toolSpec.getName()
@@ -933,9 +937,14 @@ public class ToolHandler {
         }
 
         // Otherwise a direct call gets the consumed operation's outputParameters (#1321)
-        String operationOutput = !ownOutput && directCall
-                ? stepExecutor.mapOperationOutput(found)
-                : null;
+        String operationOutput;
+        try {
+            operationOutput = !ownOutput && directCall
+                    ? stepExecutor.mapOperationOutput(found)
+                    : null;
+        } catch (io.ikanos.engine.util.JsonPathLimitException e) {
+            return textResult(e.getMessage(), true);
+        }
         if (operationOutput != null) {
             return mappedResult(toolSpec.getName(), operationOutput, false,
                     McpToolOutputSchema.Source.CALL);
