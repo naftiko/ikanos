@@ -27,6 +27,13 @@
 
         <!-- Test -->
         <dependency>
+            <!-- Embedded code mode needs a tool search provider, found with ServiceLoader -->
+            <groupId>io.ikanos</groupId>
+            <artifactId>ikanos-tool-search</artifactId>
+            <version>${project.version}</version>
+            <scope>test</scope>
+        </dependency>
+        <dependency>
             <groupId>org.junit.jupiter</groupId>
             <artifactId>junit-jupiter</artifactId>
             <scope>test</scope>

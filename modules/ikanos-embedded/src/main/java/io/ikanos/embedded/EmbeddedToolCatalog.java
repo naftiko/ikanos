@@ -43,10 +43,21 @@ public final class EmbeddedToolCatalog {
 
     private final List<EmbeddedTool> tools;
     private final Map<String, EmbeddedTool> byName;
+    private final Map<String, McpServerAdapter> adapters;
 
-    private EmbeddedToolCatalog(Map<String, EmbeddedTool> byName) {
+    private EmbeddedToolCatalog(Map<String, EmbeddedTool> byName,
+            Map<String, McpServerAdapter> adapters) {
         this.byName = Map.copyOf(byName);
         this.tools = List.copyOf(byName.values());
+        this.adapters = Map.copyOf(adapters);
+    }
+
+    /**
+     * @param exposedName a name shown to the model
+     * @return the MCP adapter that declares the tool, which embedded code mode reads
+     */
+    McpServerAdapter adapterOf(String exposedName) {
+        return adapters.get(exposedName);
     }
 
     /** @return the tools, in capability and declaration order */
@@ -156,6 +167,7 @@ public final class EmbeddedToolCatalog {
          */
         public EmbeddedToolCatalog build() {
             Map<String, EmbeddedTool> byName = new LinkedHashMap<>();
+            Map<String, McpServerAdapter> adapters = new LinkedHashMap<>();
             Set<String> matched = new LinkedHashSet<>();
             for (Capability capability : capabilities) {
                 for (ServerAdapter adapter : capability.getServerAdapters()) {
@@ -174,9 +186,10 @@ public final class EmbeddedToolCatalog {
                             // leaves out "model", and no app runs in the JVM to call it.
                             continue;
                         }
-                        add(byName, new EmbeddedTool(namespace, tool,
-                                exposedName(namespace, tool), invoker,
+                        String exposedName = exposedName(namespace, tool);
+                        add(byName, new EmbeddedTool(namespace, tool, exposedName, invoker,
                                 mcp.requirementFor(tool.name())));
+                        adapters.put(exposedName, mcp);
                     }
                 }
             }
@@ -186,7 +199,7 @@ public final class EmbeddedToolCatalog {
                 throw new IllegalArgumentException(
                         "No MCP expose found for namespace(s) " + unknown);
             }
-            return new EmbeddedToolCatalog(byName);
+            return new EmbeddedToolCatalog(byName, adapters);
         }
 
         String exposedName(String namespace, McpSchema.Tool tool) {
