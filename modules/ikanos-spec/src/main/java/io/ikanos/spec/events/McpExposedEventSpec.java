@@ -37,8 +37,9 @@ import io.ikanos.spec.util.StepOutputMappingSpec;
  * {@code source} it serves a consumed event source directly, with its own
  * {@code outputParameters}, an optional guard ({@code when}) and enrichment {@code steps}.
  *
- * <p>Declared and validated only: the engine refuses to load a capability that uses one until
- * it runs MCP Events.</p>
+ * <p>The engine serves it through {@code events/list}, {@code events/poll} and
+ * {@code events/stream} in every durability mode, and through webhook subscriptions
+ * ({@code events/subscribe}) on a durable store ({@code local} and {@code distributed}).</p>
  */
 @JsonInclude(JsonInclude.Include.NON_NULL)
 public class McpExposedEventSpec {

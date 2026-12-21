@@ -68,7 +68,7 @@ public final class FaultInjectingStores {
     public static Stores wrap(Stores stores, Boundary boundary, int occurrence) {
         return new Stores(new CrashingJournal(stores.journal(), boundary, occurrence),
                 stores.index(), stores.queue(), stores.inbox(), stores.blobs(), stores.events(),
-                stores::close);
+                stores.subscriptions(), stores::close);
     }
 
     private static final class CrashingJournal implements JournalStore {

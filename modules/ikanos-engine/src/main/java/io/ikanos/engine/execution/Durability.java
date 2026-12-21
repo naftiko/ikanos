@@ -22,6 +22,7 @@ import io.ikanos.durable.core.JournaledRunner;
 import io.ikanos.durable.store.EventLog;
 import io.ikanos.durable.store.StoreProvider;
 import io.ikanos.durable.store.Stores;
+import io.ikanos.durable.store.SubscriptionStore;
 import io.ikanos.engine.util.Resolver;
 import io.ikanos.spec.exposes.control.DurabilitySpec;
 import io.ikanos.spec.exposes.control.DurabilityStoreSpec;
@@ -432,5 +433,13 @@ public final class Durability implements AutoCloseable {
     /** The event log of the durable modes' store, or {@code null} under {@code none}. */
     public EventLog events() {
         return stores == null ? null : stores.events();
+    }
+
+    /**
+     * The webhook subscriptions of the durable modes' store, or {@code null} under
+     * {@code none}.
+     */
+    public SubscriptionStore subscriptions() {
+        return stores == null ? null : stores.subscriptions();
     }
 }

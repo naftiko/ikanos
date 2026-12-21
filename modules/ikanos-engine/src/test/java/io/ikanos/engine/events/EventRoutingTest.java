@@ -134,6 +134,54 @@ class EventRoutingTest {
         assertFalse(e.getMessage().contains("secret-B7"), e.getMessage());
     }
 
+    private static McpExposedEventSpec enriched() {
+        McpExposedEventSpec spec = new McpExposedEventSpec();
+        spec.setSource("port.berth-assigned");
+        spec.getSteps().put("ship", new io.ikanos.spec.util.OperationStepCallSpec("ship",
+                "registry.get-ship", Map.of()));
+        spec.setMappings(List.of(new StepOutputMappingSpec("vessel", "$.ship.vessel_name"),
+                new StepOutputMappingSpec("berth", "$.data.berth")));
+        return spec;
+    }
+
+    @Test
+    void routeShouldRunItsStepsOverTheEnvelopeAndKeepTheirOutputsForTheMappings() {
+        McpExposedEventSpec spec = enriched();
+        Map<String, Object> seen = new java.util.HashMap<>();
+        DirectRoute route = new DirectRoute("shipyard-events.berth-assigned", spec,
+                (steps, parameters) -> {
+                    seen.putAll(parameters);
+                    ObjectNode outputs = JSON.createObjectNode();
+                    outputs.putObject("ship").put("vessel_name", "Ever Given");
+                    return outputs;
+                }, LIMIT);
+
+        EventRecord published = route.route(event("{\"imo\":\"IMO1\",\"berth\":\"B7\"}"))
+                .orElseThrow();
+
+        assertEquals(Map.of("imo", "IMO1", "berth", "B7"), seen.get("data"));
+        EventEnvelope stored = EventEnvelope.of(new io.ikanos.durable.store.LoggedEvent(1,
+                Instant.now(), published));
+        ObjectNode data = new SubscriberView("berth-assigned", spec,
+                fields("vessel", "string", "berth", "string"), LIMIT)
+                .data(stored, Map.of()).orElseThrow();
+        assertEquals("{\"vessel\":\"Ever Given\",\"berth\":\"B7\"}", data.toString());
+    }
+
+    @Test
+    void routeShouldPublishNothingWhenAStepFailsAndNeedAnEnricherForSteps() {
+        McpExposedEventSpec spec = enriched();
+        DirectRoute route = new DirectRoute("shipyard-events.berth-assigned", spec,
+                (steps, parameters) -> {
+                    throw new IllegalArgumentException("upstream down");
+                }, LIMIT);
+
+        assertThrows(IllegalArgumentException.class,
+                () -> route.route(event("{\"imo\":\"IMO1\",\"berth\":\"B7\"}")));
+        assertThrows(IllegalArgumentException.class,
+                () -> new DirectRoute("shipyard-events.berth-assigned", spec, LIMIT));
+    }
+
     @Test
     void encodeShouldRoundTripTheDataAndTheTrace() {
         JsonNode data = JSON.readTree("{\"imo\":\"IMO1\"}");

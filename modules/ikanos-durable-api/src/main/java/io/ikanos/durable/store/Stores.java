@@ -28,14 +28,19 @@ import java.util.Objects;
  * @param blobs large payloads
  * @param events the events the capability publishes; a set opened without one carries
  *        {@link EventLog#unsupported}
+ * @param subscriptions the webhook subscriptions of the events the capability serves; a set
+ *        opened without them carries {@link SubscriptionStore#unsupported}
  * @param onClose what {@link #close()} runs; it must tolerate being run twice
  */
 public record Stores(JournalStore journal, ExecutionIndex index, WorkQueue queue,
-        SignalInbox inbox, BlobStore blobs, EventLog events, Runnable onClose)
-        implements AutoCloseable {
+        SignalInbox inbox, BlobStore blobs, EventLog events, SubscriptionStore subscriptions,
+        Runnable onClose) implements AutoCloseable {
 
     /** Why a store set opened without an event log refuses events. */
     static final String NO_EVENT_LOG = "These stores keep no event log";
+
+    /** Why a store set opened without a subscription store refuses subscriptions. */
+    static final String NO_SUBSCRIPTIONS = "These stores keep no event subscriptions";
 
     public Stores {
         Objects.requireNonNull(journal, "journal");
@@ -44,7 +49,15 @@ public record Stores(JournalStore journal, ExecutionIndex index, WorkQueue queue
         Objects.requireNonNull(inbox, "inbox");
         Objects.requireNonNull(blobs, "blobs");
         events = events == null ? EventLog.unsupported(NO_EVENT_LOG) : events;
+        subscriptions = subscriptions == null
+                ? SubscriptionStore.unsupported(NO_SUBSCRIPTIONS) : subscriptions;
         onClose = onClose == null ? () -> { } : onClose;
+    }
+
+    /** Stores without a subscription store. */
+    public Stores(JournalStore journal, ExecutionIndex index, WorkQueue queue, SignalInbox inbox,
+            BlobStore blobs, EventLog events, Runnable onClose) {
+        this(journal, index, queue, inbox, blobs, events, null, onClose);
     }
 
     /** Stores without an event log. */
@@ -56,7 +69,7 @@ public record Stores(JournalStore journal, ExecutionIndex index, WorkQueue queue
     /** Stores without an event log, with nothing to release on close. */
     public Stores(JournalStore journal, ExecutionIndex index, WorkQueue queue, SignalInbox inbox,
             BlobStore blobs) {
-        this(journal, index, queue, inbox, blobs, null, null);
+        this(journal, index, queue, inbox, blobs, null, null, null);
     }
 
     /** Releases what the provider opened; the stores must not be used afterwards. */
