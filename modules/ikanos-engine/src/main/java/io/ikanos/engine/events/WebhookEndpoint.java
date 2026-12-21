@@ -13,20 +13,13 @@
  */
 package io.ikanos.engine.events;
 
-import java.math.BigDecimal;
 import java.nio.charset.StandardCharsets;
 import java.time.Clock;
-import java.time.Instant;
-import java.time.OffsetDateTime;
-import java.time.format.DateTimeParseException;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 
-import io.ikanos.durable.store.EventRecord;
-import io.ikanos.engine.util.Converter;
-import io.ikanos.spec.events.EventPayloadParameterSpec;
 import io.ikanos.spec.events.EventSourceSpec;
 import io.ikanos.spec.util.IkanosMappers;
 import io.ikanos.validation.EventExpressions;
@@ -77,16 +70,19 @@ final class WebhookEndpoint {
 
     private final String namespace;
     private final WebhookVerifier verifier;
-    private final List<EventSourceSpec> sources;
-    private final Clock clock;
+    private final List<SourceMapping> sources;
     private final long evaluationLimit;
 
     WebhookEndpoint(String namespace, WebhookVerifier verifier, List<EventSourceSpec> sources,
             Clock clock, long evaluationLimit) {
         this.namespace = namespace;
         this.verifier = verifier;
-        this.sources = List.copyOf(sources);
-        this.clock = clock;
+        List<SourceMapping> mappings = new ArrayList<>();
+        for (EventSourceSpec source : sources) {
+            mappings.add(new SourceMapping(namespace + "." + source.getName(), source, clock,
+                    evaluationLimit, DELIVERY_TYPES, BODY, null, null));
+        }
+        this.sources = List.copyOf(mappings);
         this.evaluationLimit = evaluationLimit;
     }
 
@@ -126,126 +122,19 @@ final class WebhookEndpoint {
         roots.put(BODY, parsed);
 
         List<EventEnvelope> envelopes = new ArrayList<>();
-        for (EventSourceSpec source : sources) {
-            String match = source.getDelivery() == null ? null : source.getDelivery().getMatch();
+        for (SourceMapping source : sources) {
+            String match = source.source().getDelivery() == null ? null
+                    : source.source().getDelivery().getMatch();
             if (match != null && !StepGuard.holdsAs("The match of event source '"
-                    + name(source) + "'", match, roots, evaluationLimit, DELIVERY_TYPES)) {
+                    + source.name() + "'", match, roots, evaluationLimit, DELIVERY_TYPES)) {
                 continue;
             }
-            envelopes.add(envelope(source, delivery, roots, trace));
+            try {
+                envelopes.add(source.envelope(delivery, roots, trace));
+            } catch (SourceMapping.Invalid e) {
+                throw new Rejected(e.status(), e.getMessage());
+            }
         }
         return envelopes;
-    }
-
-    private EventEnvelope envelope(EventSourceSpec source, ObjectNode delivery,
-            Map<String, Object> roots, Map<String, String> trace) throws Rejected {
-        String name = name(source);
-        String eventId = eventId(source, delivery, roots);
-        if (eventId == null || eventId.isBlank()) {
-            throw new Rejected(400, "The delivery has no event ID for event source '" + name
-                    + "'");
-        }
-        if (eventId.length() > EventRecord.MAX_KEY_LENGTH) {
-            throw new Rejected(400, "The event ID of the delivery for event source '" + name
-                    + "' is longer than " + EventRecord.MAX_KEY_LENGTH + " characters");
-        }
-        Instant timestamp = timestamp(source, delivery, name);
-        JsonNode data;
-        try {
-            data = data(source, delivery);
-        } catch (IllegalArgumentException e) {
-            throw new Rejected(422, e.getMessage());
-        }
-        return new EventEnvelope(eventId, name, timestamp, data, trace);
-    }
-
-    private String name(EventSourceSpec source) {
-        return namespace + "." + source.getName();
-    }
-
-    private String eventId(EventSourceSpec source, ObjectNode delivery,
-            Map<String, Object> roots) {
-        String expression = source.getEventId();
-        if (expression == null) {
-            return null;
-        }
-        if (EventSourceSpec.isJsonPath(expression)) {
-            JsonNode found = Converter.jsonPathFind(delivery, expression.strip());
-            return found == null || !found.isValueNode() || found.isNull() ? null
-                    : found.asString();
-        }
-        Object value = StepGuard.value("The eventId of event source '" + name(source) + "'",
-                expression, roots, evaluationLimit, DELIVERY_TYPES);
-        if (value == null) {
-            return null;
-        }
-        // A whole number gives its digits, not 42.0
-        return value instanceof Double number && number == Math.rint(number)
-                ? BigDecimal.valueOf(number).toBigInteger().toString() : String.valueOf(value);
-    }
-
-    private Instant timestamp(EventSourceSpec source, ObjectNode delivery, String name)
-            throws Rejected {
-        if (source.getTimestamp() == null) {
-            return clock.instant();
-        }
-        JsonNode found = Converter.jsonPathFind(delivery, source.getTimestamp().strip());
-        if (found == null || found.isMissingNode() || found.isNull()) {
-            return clock.instant();
-        }
-        Instant parsed = parseTime(found);
-        if (parsed == null) {
-            throw new Rejected(400, "The time of the delivery for event source '" + name
-                    + "' is neither ISO 8601 nor epoch seconds or milliseconds");
-        }
-        return parsed;
-    }
-
-    /**
-     * An event time: ISO 8601 text, with an offset or in UTC, or a number of epoch seconds, or
-     * milliseconds when it is past the year 33658 in seconds.
-     */
-    static Instant parseTime(JsonNode value) {
-        if (value.isNumber() || (value.isString() && value.asString().strip().matches("\\d+"))) {
-            long number = value.isNumber() ? value.asLong()
-                    : Long.parseLong(value.asString().strip());
-            return number >= 1_000_000_000_000L ? Instant.ofEpochMilli(number)
-                    : Instant.ofEpochSecond(number);
-        }
-        if (!value.isString()) {
-            return null;
-        }
-        String text = value.asString().strip();
-        try {
-            return Instant.parse(text);
-        } catch (DateTimeParseException e) {
-            try {
-                return OffsetDateTime.parse(text).toInstant();
-            } catch (DateTimeParseException again) {
-                return null;
-            }
-        }
-    }
-
-    private JsonNode data(EventSourceSpec source, ObjectNode delivery) {
-        Map<String, EventPayloadParameterSpec> fields = source.getOutputParameters();
-        String what = "event source '" + name(source) + "'";
-        if (fields.isEmpty()) {
-            JsonNode body = delivery.get(BODY);
-            return EventPayloads.check(what, fields, body.isObject() ? body
-                    : JsonNodeFactory.instance.objectNode().set("value", body));
-        }
-        ObjectNode values = JsonNodeFactory.instance.objectNode();
-        for (Map.Entry<String, EventPayloadParameterSpec> field : fields.entrySet()) {
-            String mapping = field.getValue().getMapping();
-            if (mapping == null) {
-                continue;
-            }
-            JsonNode found = Converter.jsonPathFind(delivery, mapping.strip());
-            if (found != null && !found.isMissingNode()) {
-                values.set(field.getKey(), found);
-            }
-        }
-        return EventPayloads.check(what, fields, values);
     }
 }

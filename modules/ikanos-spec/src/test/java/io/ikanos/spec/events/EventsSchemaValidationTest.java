@@ -105,6 +105,12 @@ class EventsSchemaValidationTest {
         assertEquals("webhook", source.getDelivery().getType());
         assertEquals("$.body.imo_number", source.getOutputParameters().get("imo").getMapping());
 
+        EventSourceSpec polled = registry.getEvents().get("ship-registered");
+        assertEquals("earliest", polled.getDelivery().getStartFrom());
+        assertEquals(3, polled.getOnFailure().getRetry().getMaxAttempts());
+        assertEquals(60_000L, polled.getOnFailure().getRetry().getMaxDelayMs());
+        assertEquals("store", polled.getOnFailure().getDeadLetter());
+
         AggregateSpec voyages = spec.getCapability().getAggregates().get("voyages");
         assertEquals("derived", voyages.getEvents().get("departure-cleared").getKind());
         AggregateFlowSpec record = voyages.getFlows().get("record-departure");
@@ -133,6 +139,26 @@ class EventsSchemaValidationTest {
             field.put("mapping", "$.body.status");
         });
         assertFalse(errors.isEmpty());
+    }
+
+    @Test
+    void schemaShouldRefuseAnOnFailureOutOfBounds() throws Exception {
+        assertFalse(errorsAfter(capability -> at(capability, "consumes", "0", "events",
+                "ship-registered", "onFailure", "retry").put("maxAttempts", 0)).isEmpty());
+        assertFalse(errorsAfter(capability -> at(capability, "consumes", "0", "events",
+                "ship-registered", "onFailure", "retry").put("maxAttempts", 21)).isEmpty());
+        assertFalse(errorsAfter(capability -> at(capability, "consumes", "0", "events",
+                "ship-registered", "onFailure", "retry").put("multiplier", 0.5)).isEmpty());
+        assertFalse(errorsAfter(capability -> at(capability, "consumes", "0", "events",
+                "ship-registered", "onFailure").put("deadLetter", "queue")).isEmpty());
+        assertFalse(errorsAfter(capability -> at(capability, "consumes", "0", "events",
+                "ship-registered", "onFailure").remove("deadLetter")).isEmpty());
+    }
+
+    @Test
+    void schemaShouldRefuseAnUnknownStartFrom() throws Exception {
+        assertFalse(errorsAfter(capability -> at(capability, "consumes", "0", "events",
+                "ship-registered", "delivery").put("startFrom", "middle")).isEmpty());
     }
 
     @Test

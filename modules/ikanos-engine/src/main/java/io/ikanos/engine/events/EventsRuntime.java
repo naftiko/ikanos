@@ -17,6 +17,7 @@ import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
@@ -33,8 +34,10 @@ import java.util.logging.Logger;
 import org.restlet.ext.mcp.McpEventMode;
 import org.restlet.ext.mcp.McpEventType;
 import org.restlet.ext.mcp.McpEvents;
+import org.restlet.util.ReconnectPolicy;
 
 import io.ikanos.Capability;
+import io.ikanos.durable.RetryPolicy;
 import io.ikanos.durable.core.JournaledRunner;
 import io.ikanos.durable.store.EventLog;
 import io.ikanos.durable.store.EventRecord;
@@ -44,6 +47,8 @@ import io.ikanos.durable.store.StoreFeature;
 import io.ikanos.durable.store.Stores;
 import io.ikanos.durable.store.SubscriptionStore;
 import io.ikanos.engine.aggregates.AggregateFlow;
+import io.ikanos.engine.consumes.ClientAdapter;
+import io.ikanos.engine.consumes.mcp.McpClientAdapter;
 import io.ikanos.engine.exposes.ServerAdapter;
 import io.ikanos.engine.exposes.mcp.McpServerAdapter;
 import io.ikanos.engine.execution.Durability;
@@ -59,10 +64,13 @@ import io.ikanos.spec.events.EventDeliverySpec;
 import io.ikanos.spec.events.EventPayloadParameterSpec;
 import io.ikanos.spec.events.EventSourceSpec;
 import io.ikanos.spec.events.McpExposedEventSpec;
+import io.ikanos.spec.events.OnFailureSpec;
 import io.ikanos.spec.events.WebhooksSpec;
 import io.ikanos.spec.exposes.ServerSpec;
 import io.ikanos.spec.exposes.ServerTlsSpec;
 import io.ikanos.spec.exposes.mcp.McpServerSpec;
+import io.ikanos.spec.util.OperationStepSpec;
+import io.ikanos.validation.EventExpressions;
 import tools.jackson.databind.node.ObjectNode;
 
 /**
@@ -77,11 +85,15 @@ import tools.jackson.databind.node.ObjectNode;
  * endpoint is registered once it can be reached; stopped before them, so the flows in progress
  * finish their step and stop while their upstreams and store are still open.</p>
  *
- * <p>An event reaches a flow in one of two ways. A webhook delivery starts the flows on its
- * source before it is answered ({@link #deliver}). An event of an aggregate contract, which an
- * {@code emit} step appended to the log, is read back by a follower of the log in each process,
- * which starts the flows on it; every replica follows the whole log, and the idempotent start
- * makes one execution of each event per flow.</p>
+ * <p>An event reaches a flow in one of three ways. A webhook delivery starts the flows on its
+ * source before it is answered ({@link #deliver}). A polled or upstream MCP source
+ * ({@link CheckSource}) starts them before it checkpoints its cursor. An event of an aggregate
+ * contract, which an {@code emit} step appended to the log, is read back by a follower of the log
+ * in each process, which starts the flows on it; every replica follows the whole log, and the
+ * idempotent start makes one execution of each event per flow.</p>
+ *
+ * <p>The events that cannot be processed are kept as {@link DeadLetters}, which the control port
+ * lists and replays ({@link #deadLetters}, {@link #replay}).</p>
  */
 public final class EventsRuntime {
 
@@ -142,6 +154,8 @@ public final class EventsRuntime {
     private final List<Served> served = new ArrayList<>();
     private final List<WebhookServerAdapter> webhooks = new ArrayList<>();
     private final List<WebhookRegistrar> registrars = new ArrayList<>();
+    private final Map<String, CheckSource> checkSources = new LinkedHashMap<>();
+    private final DeadLetters deadLetters;
     private final ReentrantLock appendLock = new ReentrantLock();
     private final Condition appended = appendLock.newCondition();
     private volatile boolean stopping;
@@ -159,7 +173,7 @@ public final class EventsRuntime {
 
     private EventsRuntime(JournaledRunner runner, EventLog log, Stores ownStores, Clock clock,
             Map<String, EventContractSpec> contractSpecs, Map<String, List<FlowTrigger>> triggers,
-            Map<String, List<DirectRoute>> routes) {
+            Map<String, List<DirectRoute>> routes, Map<String, RetryPolicy> retries) {
         this.runner = runner;
         this.log = log;
         // Taken now, before any adapter can deliver: what is appended later is followed
@@ -172,7 +186,8 @@ public final class EventsRuntime {
         this.emitter = new EventEmitter(log, contractSpecs, clock, this::signal);
         Map<String, FlowTrigger> byFlow = new LinkedHashMap<>();
         triggers.values().forEach(list -> list.forEach(t -> byFlow.put(t.ref(), t)));
-        this.executions = new TriggeredExecutions(runner, clock, byFlow);
+        this.deadLetters = new DeadLetters(runner, clock);
+        this.executions = new TriggeredExecutions(runner, clock, byFlow, retries, deadLetters);
     }
 
     /**
@@ -220,8 +235,27 @@ public final class EventsRuntime {
         }
         List<ClientSpec> withWebhooks = spec.getCapability().getConsumes().stream()
                 .filter(client -> client.getWebhooks() != null).toList();
+        Map<String, RetryPolicy> retries = new LinkedHashMap<>();
+        Map<String, ClientSpec> checked = new LinkedHashMap<>();
+        for (ClientSpec client : spec.getCapability().getConsumes()) {
+            for (Map.Entry<String, EventSourceSpec> source : client.getEvents().entrySet()) {
+                if (source.getValue().getName() == null) {
+                    source.getValue().setName(source.getKey());
+                }
+                String name = client.getNamespace() + "." + source.getKey();
+                RetryPolicy retry = retryPolicy(source.getValue().getOnFailure());
+                if (retry.maxAttempts() > 1) {
+                    retries.put(name, retry);
+                }
+                EventDeliverySpec delivery = source.getValue().getDelivery();
+                String type = delivery == null ? null : delivery.getType();
+                if (EventDeliverySpec.POLL.equals(type) || EventDeliverySpec.MCP.equals(type)) {
+                    checked.put(name, client);
+                }
+            }
+        }
         if (contractSpecs.isEmpty() && triggers.isEmpty() && routes.isEmpty()
-                && withWebhooks.isEmpty() && served.isEmpty()) {
+                && withWebhooks.isEmpty() && served.isEmpty() && checked.isEmpty()) {
             return null;
         }
 
@@ -237,9 +271,10 @@ public final class EventsRuntime {
             log = ownStores.events();
         }
         EventsRuntime runtime = new EventsRuntime(durability.runner(), log, ownStores,
-                Clock.systemUTC(), contractSpecs, triggers, routes);
+                Clock.systemUTC(), contractSpecs, triggers, routes, retries);
         try {
             runtime.buildWebhooks(capability, withWebhooks, exposed, exposeAddress, limit);
+            runtime.buildCheckSources(capability, durability, checked, limit);
             runtime.serve(capability, durability, served,
                     callbackOrigins(System::getenv, System::getProperty));
         } catch (RuntimeException e) {
@@ -432,6 +467,164 @@ public final class EventsRuntime {
         }
     }
 
+    /** The durable retry policy of {@code onFailure.retry}, or a single attempt without one. */
+    static RetryPolicy retryPolicy(OnFailureSpec onFailure) {
+        if (onFailure == null || onFailure.getRetry() == null
+                || onFailure.getRetry().getMaxAttempts() == null) {
+            return RetryPolicy.NONE;
+        }
+        OnFailureSpec.Retry retry = onFailure.getRetry();
+        long initial = retry.getInitialDelayMs() != null ? retry.getInitialDelayMs()
+                : OnFailureSpec.Retry.DEFAULT_INITIAL_DELAY_MS;
+        long max = retry.getMaxDelayMs() != null ? retry.getMaxDelayMs()
+                : OnFailureSpec.Retry.DEFAULT_MAX_DELAY_MS;
+        double multiplier = retry.getMultiplier() != null ? retry.getMultiplier()
+                : OnFailureSpec.Retry.DEFAULT_MULTIPLIER;
+        return new RetryPolicy(retry.getMaxAttempts(), Duration.ofMillis(initial), multiplier,
+                Duration.ofMillis(Math.max(max, initial)));
+    }
+
+    /**
+     * The polled and upstream MCP sources, each read by one replica at a time from the cursor
+     * checkpointed in the store's subscriptions (in memory under {@code none}, or when the store
+     * keeps none). A source that starts no flow and feeds no direct route is not read.
+     */
+    private void buildCheckSources(Capability capability, Durability durability,
+            Map<String, ClientSpec> checked, long limit) {
+        if (checked.isEmpty()) {
+            return;
+        }
+        SubscriptionStore store = durability.subscriptions();
+        if (store != null && store.features().isEmpty()) {
+            LOGGER.log(Level.WARNING, "The durability store keeps no subscriptions: the cursors"
+                    + " of polled and upstream MCP event sources are kept in memory, and read"
+                    + " from their startFrom again after a restart");
+            store = null;
+        }
+        SourceCheckpoints checkpoints = new SourceCheckpoints(store, clock,
+                UUID.randomUUID().toString());
+        OperationStepExecutor executor = new OperationStepExecutor(capability);
+        Map<String, Object> bindings = capability.getBindings();
+        CheckSource.Sink sink = new CheckSource.Sink() {
+            @Override
+            public void deliver(EventEnvelope event) {
+                EventsRuntime.this.deliver(List.of(event), true);
+            }
+
+            @Override
+            public void deadLetter(String source, ObjectNode delivery, String message) {
+                deadLetters.payload(source, delivery, message);
+            }
+        };
+        for (Map.Entry<String, ClientSpec> entry : checked.entrySet()) {
+            String name = entry.getKey();
+            ClientSpec client = entry.getValue();
+            EventSourceSpec source = client.getEvents().get(name.substring(
+                    client.getNamespace().length() + 1));
+            if (!triggers.containsKey(name) && !routes.containsKey(name)) {
+                LOGGER.log(Level.INFO, () -> "Event source '" + name + "' starts no flow and"
+                        + " feeds no MCP event: it is not read");
+                continue;
+            }
+            EventDeliverySpec delivery = source.getDelivery();
+            CheckSource checkSource;
+            if (EventDeliverySpec.POLL.equals(delivery.getType())) {
+                checkSource = new PollSource(new SourceMapping(name, source, clock, limit,
+                        PollSource.TYPES, PollSource.ITEM, null, null), checkpoints, sink,
+                        (step, call, parameters) -> {
+                            Map<String, OperationStepSpec> steps = new LinkedHashMap<>();
+                            steps.put(step, call);
+                            OperationStepExecutor.StepExecutionResult result = executor
+                                    .executeSteps(steps, new HashMap<>(parameters),
+                                            client.getNamespace());
+                            return result.stepContext.getStepOutput(step);
+                        });
+            } else {
+                Map<String, Object> arguments = new LinkedHashMap<>();
+                if (delivery.getWith() != null) {
+                    delivery.getWith().forEach((key, value) -> arguments.put(key,
+                            value instanceof String text ? Secrets.resolve(text, bindings)
+                                    : value));
+                }
+                String namespace = client.getNamespace();
+                // The client adapters are built after the events runtime: look it up on use
+                checkSource = new UpstreamMcpSource(new SourceMapping(name, source, clock, limit,
+                        UpstreamMcpSource.TYPES, EventExpressions.DATA, "$.eventId",
+                        "$.timestamp"), checkpoints, sink, delivery.getEvent(), arguments,
+                        () -> mcpAdapterOf(capability, namespace).getEventsClient(), clock,
+                        ReconnectPolicy.DEFAULT);
+            }
+            checkSources.put(name, checkSource);
+        }
+    }
+
+    private static McpClientAdapter mcpAdapterOf(Capability capability, String namespace) {
+        List<ClientAdapter> adapters = capability.getClientAdapters();
+        for (ClientAdapter adapter : adapters == null ? List.<ClientAdapter>of() : adapters) {
+            if (adapter instanceof McpClientAdapter mcp && namespace.equals(mcp.getNamespace())) {
+                return mcp;
+            }
+        }
+        throw new IllegalStateException("No mcp adapter consumes namespace '" + namespace + "'");
+    }
+
+    /** The events that could not be processed. */
+    DeadLetters deadLetters() {
+        return deadLetters;
+    }
+
+    /**
+     * At most {@code limit} dead letters, the oldest first, as the control port lists them.
+     */
+    public List<ObjectNode> listDeadLetters(int limit) {
+        return deadLetters.list(limit).stream().map(DeadLetters.Entry::toJson).toList();
+    }
+
+    /** The dead letter {@code id}, as the control port gives it. */
+    public java.util.Optional<ObjectNode> getDeadLetter(String id) {
+        return deadLetters.get(id).map(DeadLetters.Entry::toJson);
+    }
+
+    /**
+     * Replays a dead letter: a failed flow runs again as a new execution with the same event and
+     * inputs; a delivery that did not fit its source is mapped again, with the source as it is
+     * declared now, and starts its flows idempotently.
+     *
+     * @return what the replay started: {@code {"execution": id}} for a flow,
+     *         {@code {"started": n, "repeated": m}} for a delivery
+     * @throws java.util.NoSuchElementException when there is no such dead letter
+     * @throws IllegalArgumentException when it cannot be replayed, such as a delivery that still
+     *         does not fit, or a flow no longer triggered
+     */
+    public ObjectNode replay(String id) {
+        DeadLetters.Entry entry = deadLetters.get(id).orElseThrow(
+                () -> new java.util.NoSuchElementException("No dead letter '" + id + "'"));
+        ObjectNode answer = IkanosMappers.json().createObjectNode();
+        if (DeadLetters.FLOW.equals(entry.kind())) {
+            answer.put("execution", executions.replay(entry));
+            return answer;
+        }
+        CheckSource source = checkSources.get(entry.where());
+        if (source == null || entry.delivery() == null || !entry.delivery().isObject()) {
+            throw new IllegalArgumentException("Event source '" + entry.where()
+                    + "' is not read any more");
+        }
+        Map<String, Object> roots = new HashMap<>();
+        entry.delivery().properties().forEach(field -> roots.put(field.getKey(),
+                field.getValue().isValueNode() ? IkanosMappers.json().convertValue(
+                        field.getValue(), Object.class) : field.getValue()));
+        EventEnvelope event;
+        try {
+            event = source.mapping().envelope((ObjectNode) entry.delivery(), roots, Map.of());
+        } catch (SourceMapping.Invalid e) {
+            throw new IllegalArgumentException(e.getMessage(), e);
+        }
+        Delivery delivered = deliver(List.of(event), true);
+        answer.put("started", delivered.started());
+        answer.put("repeated", delivered.repeated());
+        return answer;
+    }
+
     /** The publisher of {@code emit} steps. */
     public EventEmitter emitter() {
         return emitter;
@@ -462,13 +655,14 @@ public final class EventsRuntime {
      * committed when this returns. A route whose enrichment steps fail throws once the flows
      * are started, so the delivery is answered 500 and sent again.
      *
-     * @param fromLog whether the events were read from the log
+     * @param checked whether the events come from a source a cursor re-reads (the log, a polled
+     *        or an upstream MCP source) rather than a webhook
      * @return the executions started, and the starts dropped as repeats
      * @throws IllegalArgumentException when the events fit no trigger they name, such as a
      *         key that gives no value: a trigger they do not fit is skipped, and logged, when
      *         another starts or finds its flow
      */
-    Delivery deliver(List<EventEnvelope> events, boolean fromLog) {
+    Delivery deliver(List<EventEnvelope> events, boolean checked) {
         int started = 0;
         int repeated = 0;
         IllegalArgumentException refused = null;
@@ -478,7 +672,7 @@ public final class EventsRuntime {
                     if (!trigger.admits(event)) {
                         continue;
                     }
-                    if (executions.start(trigger, event, fromLog)) {
+                    if (executions.start(trigger, event, checked)) {
                         started++;
                     } else {
                         repeated++;
@@ -538,6 +732,9 @@ public final class EventsRuntime {
             LOGGER.log(Level.INFO, () -> "Resumed " + resumed + " flow(s) started by events");
         }
         executions.takeOverPeriodically();
+        for (CheckSource source : checkSources.values()) {
+            source.start();
+        }
         Set<String> followed = new LinkedHashSet<>(contracts);
         followed.retainAll(triggers.keySet());
         if (!followed.isEmpty()) {
@@ -575,6 +772,10 @@ public final class EventsRuntime {
         stopping = true;
         for (WebhookServerAdapter webhook : webhooks) {
             webhook.stop();
+        }
+        // A source stops before its next delivery; one cut short is read again from its cursor
+        for (CheckSource source : checkSources.values()) {
+            source.stop(FOLLOW_RETRY);
         }
         // The follower, the registrar and the watcher end before the flows drain and the stores close
         for (Thread thread : new Thread[] {follower, registering, watcher.get()}) {

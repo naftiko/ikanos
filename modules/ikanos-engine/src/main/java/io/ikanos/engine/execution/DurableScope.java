@@ -46,6 +46,12 @@ import io.ikanos.durable.store.EventRecord;
  * it is replaced by {@code <root>/~<SHA-256 of the full ID>}: as stable as the full ID, so a
  * replay finds the same run, and short enough for a store column of 255 characters together
  * with the {@code #n} suffix of {@link #nextExecutionId()}.</p>
+ *
+ * <p>A flow run again as a whole, as an event's flow is after a failed attempt, runs its steps in
+ * a scope of its own ({@code <root>/steps@<attempt>}), since the steps of the failed attempt keep
+ * their outcomes. Each scope also carries the IDs of the first attempt, which
+ * {@link #actionKey()} gives, so a step keeps its key across attempts, and an event it emits
+ * keeps its ID.</p>
  */
 public final class DurableScope {
 
@@ -61,7 +67,7 @@ public final class DurableScope {
     public static final class Stopped extends Error {
         private static final long serialVersionUID = 1L;
 
-        Stopped() {
+        public Stopped() {
             super("Stopped before the next action: the process is shutting down");
         }
     }
@@ -83,16 +89,21 @@ public final class DurableScope {
     private final JournaledRunner runner;
     private final ExecutionId root;
     private final ExecutionId next;
+    /** What {@link #next} is in the first attempt of the work: the action key it gives. */
+    private final String key;
     private final BooleanSupplier stopping;
     private int uses;
+    /** The keys of the step runs this scope numbered, by their execution ID. */
+    private final java.util.Map<String, String> keys = new java.util.HashMap<>();
     /** The events the action of this scope publishes, journaled with its outcome. */
     private final List<EventRecord> published = new ArrayList<>();
 
-    private DurableScope(JournaledRunner runner, ExecutionId root, ExecutionId next,
+    private DurableScope(JournaledRunner runner, ExecutionId root, ExecutionId next, String key,
             BooleanSupplier stopping) {
         this.runner = Objects.requireNonNull(runner, "runner");
         this.root = Objects.requireNonNull(root, "root");
         this.next = Objects.requireNonNull(next, "next");
+        this.key = Objects.requireNonNull(key, "key");
         this.stopping = Objects.requireNonNull(stopping, "stopping");
     }
 
@@ -112,8 +123,26 @@ public final class DurableScope {
      */
     public static <T> T with(JournaledRunner runner, ExecutionId root, BooleanSupplier stopping,
             Callable<T> work) throws Exception {
-        return within(new DurableScope(runner, root, bounded(root, root.value() + "/steps"),
-                stopping), work);
+        return with(runner, root, 1, stopping, work);
+    }
+
+    /**
+     * Runs {@code work} as {@link #with(JournaledRunner, ExecutionId, BooleanSupplier, Callable)}
+     * does, as attempt {@code attempt} of it: from the second attempt on, its step runs get IDs
+     * of their own, so the steps run again, while their {@link #actionKey()} stays that of the
+     * first attempt.
+     *
+     * @param attempt the attempt, 1 for the first
+     */
+    public static <T> T with(JournaledRunner runner, ExecutionId root, int attempt,
+            BooleanSupplier stopping, Callable<T> work) throws Exception {
+        if (attempt < 1) {
+            throw new IllegalArgumentException("An attempt starts at 1: " + attempt);
+        }
+        String steps = root.value() + "/steps";
+        return within(new DurableScope(runner, root,
+                bounded(root, attempt == 1 ? steps : steps + "@" + attempt), steps, stopping),
+                work);
     }
 
     /** Throws {@link Stopped} when the scope is stopping, before an action starts. */
@@ -217,7 +246,7 @@ public final class DurableScope {
     public static java.util.Optional<String> actionKey() {
         DurableScope scope = current();
         return scope == null ? java.util.Optional.empty()
-                : java.util.Optional.of(scope.next.value());
+                : java.util.Optional.of(bounded(scope.root, scope.key).value());
     }
 
     /** The execution the steps of the current thread belong to, or empty without a journal. */
@@ -241,7 +270,14 @@ public final class DurableScope {
      */
     synchronized ExecutionId nextExecutionId() {
         uses++;
-        return uses == 1 ? next : new ExecutionId(next.value() + "#" + uses);
+        ExecutionId id = uses == 1 ? next : new ExecutionId(next.value() + "#" + uses);
+        keys.put(id.value(), uses == 1 ? key : key + "#" + uses);
+        return id;
+    }
+
+    /** The key of a step run this scope numbered, or its ID for one it did not. */
+    private synchronized String keyOf(ExecutionId execution) {
+        return keys.getOrDefault(execution.value(), execution.value());
     }
 
     /**
@@ -251,13 +287,14 @@ public final class DurableScope {
      */
     DurableScope track(String name) {
         return new DurableScope(runner, root, bounded(root, next.value() + "/" + name),
-                stopping);
+                key + "/" + name, stopping);
     }
 
     /** The scope of the step runs started by the action at {@code path} of {@code execution}. */
     DurableScope child(ExecutionId execution, NodePath path) {
         return new DurableScope(runner, root,
-                bounded(root, execution.value() + "/" + path.value()), stopping);
+                bounded(root, execution.value() + "/" + path.value()),
+                keyOf(execution) + "/" + path.value(), stopping);
     }
 
     /**

@@ -79,6 +79,12 @@ public class ControlServerAdapter extends ServerAdapter {
             router.attach("/scripting", ScriptingResource.class);
         }
 
+        // The dead letters of MCP Events, when the capability consumes event sources
+        if (consumesEvents(capability)) {
+            router.attach("/events/dead-letters", DeadLettersResource.class);
+            router.attach("/events/dead-letters/{id}", DeadLettersResource.class);
+        }
+
         // Observability endpoints — metrics and traces live under observability
         if (isMetricsEnabled(observability)) {
             router.attach("/metrics", MetricsResource.class);
@@ -127,6 +133,14 @@ public class ControlServerAdapter extends ServerAdapter {
                 return AccessControl.enforce(required, request, response) ? CONTINUE : STOP;
             }
         };
+    }
+
+    /** Whether a consumed adapter of the capability declares event sources. */
+    static boolean consumesEvents(Capability capability) {
+        return capability.getSpec() != null && capability.getSpec().getCapability() != null
+                && capability.getSpec().getCapability().getConsumes() != null
+                && capability.getSpec().getCapability().getConsumes().stream()
+                        .anyMatch(client -> !client.getEvents().isEmpty());
     }
 
     boolean isMetricsEnabled(ObservabilitySpec observability) {
