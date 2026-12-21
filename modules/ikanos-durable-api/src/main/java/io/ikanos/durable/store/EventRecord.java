@@ -39,9 +39,13 @@ public record EventRecord(String eventId, String name, Instant timestamp, byte[]
         if (eventId.isBlank() || name.isBlank()) {
             throw new IllegalArgumentException("An event needs an ID and a name");
         }
-        if (eventId.length() > MAX_KEY_LENGTH || name.length() > MAX_KEY_LENGTH) {
-            throw new IllegalArgumentException("An event ID or name is longer than "
-                    + MAX_KEY_LENGTH + " characters: " + name);
+        if (eventId.length() > MAX_KEY_LENGTH) {
+            throw new IllegalArgumentException("The ID of event '" + abbreviated(name)
+                    + "' is longer than " + MAX_KEY_LENGTH + " characters");
+        }
+        if (name.length() > MAX_KEY_LENGTH) {
+            throw new IllegalArgumentException("An event name is longer than " + MAX_KEY_LENGTH
+                    + " characters: " + abbreviated(name));
         }
         data = data == null ? new byte[0] : data.clone();
     }
@@ -61,6 +65,11 @@ public record EventRecord(String eventId, String name, Instant timestamp, byte[]
     @Override
     public int hashCode() {
         return Objects.hash(eventId, name, timestamp, Arrays.hashCode(data));
+    }
+
+    /** A value cut to its first characters, so an error message stays short. */
+    static String abbreviated(String value) {
+        return value.length() <= 64 ? value : value.substring(0, 64) + "...";
     }
 
     @Override

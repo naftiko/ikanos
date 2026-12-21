@@ -596,6 +596,13 @@ public abstract class StoreConformanceTest {
      * The exit test of phase 0: writers append concurrently, alone and through the journal,
      * while a reader polls from its cursor. Read incrementally, the reader sees every committed
      * event exactly once, in strictly increasing sequences.
+     *
+     * <p>What it proves depends on the store. The memory store appends and reads under one
+     * monitor, and H2 runs every transaction on one connection, so there a reader never overlaps
+     * an append: on those stores it is a regression test of the cursor, paging and ordering under
+     * concurrent writers, not of the append lock. On PostgreSQL the overlap is real but brief, so
+     * the run could pass by chance even without the lock; the PostgreSQL tests hold an append open
+     * on purpose to prove the lock itself.</p>
      */
     @Test
     void eventLogShouldNeverLetAPollingReaderMissAConcurrentAppend() throws Exception {
