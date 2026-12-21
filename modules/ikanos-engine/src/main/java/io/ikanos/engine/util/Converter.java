@@ -620,8 +620,18 @@ public class Converter {
                         + "' reads more than " + limits.maxNodes() + " nodes");
             }
         }
-        return checkResults(bounded(limits, named).parse(root).read(text, JsonNode.class),
-                limits, named);
+        try {
+            com.jayway.jsonpath.DocumentContext context = bounded(limits, named).parse(root);
+            // Jayway keeps the value of each path argument on the compiled path, and its cache
+            // shares one compiled path between threads: a fresh one per read keeps callers apart
+            JsonNode found = functions.pathArguments() > 0
+                    ? context.read(JsonPath.compile(text), JsonNode.class)
+                    : context.read(text, JsonNode.class);
+            return checkResults(found, limits, named);
+        } catch (StackOverflowError e) {
+            // A function result that holds itself, such as $.a.append($), converts without end
+            throw new JsonPathLimitException("JSONPath mapping '" + named + "' nests too deeply");
+        }
     }
 
     /**
