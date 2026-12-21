@@ -94,9 +94,9 @@ import tools.jackson.databind.node.ObjectNode;
  * ({@value #LANE}), so that on a shared store another replica takes a lane over only once no
  * replica runs it: when the oldest unfinished execution of the lane is one whose lease expired.
  * A new execution whose lane has an older unfinished one that this process does not run is left
- * for that takeover, behind it. Two races remain, each needing a replica that stalls past its
- * lease: it can still run while another took its lane over, and of two sweeps taking a lane at
- * once, the one that loses an execution to the other goes on with the next one.</p>
+ * for that takeover, behind it, and a replica that finds an execution of its lane taken over
+ * gives up the rest of the lane queued behind it. One race remains, needing a replica that
+ * stalls past its lease: it can still run while another took its lane over.</p>
  */
 final class TriggeredExecutions {
 
@@ -105,6 +105,9 @@ final class TriggeredExecutions {
 
     /** Label naming, by a digest, the lane an execution of an ordered trigger runs in. */
     static final String LANE = "lane";
+
+    /** The older executions of its lane a new ordered execution looks at, at most. */
+    static final int LANE_SCAN = 64;
 
     /** The entry recorded with an execution: {@code event:<namespace>.<flow>}. */
     static final String ENTRY_PREFIX = "event:";
@@ -607,14 +610,40 @@ final class TriggeredExecutions {
      * it after the older ones ({@link #freeLanes}).
      */
     private void submitInLane(ExecutionId id, FlowTrigger trigger, String lane) {
-        if (lane != null && runner.isShared()) {
-            Optional<ExecutionRecord> oldest = oldestOfLane(digest(lane));
-            if (oldest.isPresent() && !oldest.get().executionId().equals(id)
-                    && !running.containsKey(oldest.get().executionId())) {
-                return;
-            }
+        if (lane != null && runner.isShared() && olderElsewhere(id, digest(lane))) {
+            return;
         }
         submit(id, trigger, lane);
+    }
+
+    /**
+     * Whether the lane has an unfinished execution older than {@code id} that this process does
+     * not run or queue. Past {@value #LANE_SCAN} older ones, all its own, it counts as having
+     * one, so the execution waits for the takeover rather than risk running out of order.
+     */
+    private boolean olderElsewhere(ExecutionId id, String laneLabel) {
+        Optional<ExecutionRecord> self = runner.record(id);
+        if (self.isEmpty()) {
+            return false;
+        }
+        List<ExecutionRecord> older = runner.listLabelled(ExecutionStatus.RUNNING, LANE,
+                laneLabel, self.get().createdAt(), LANE_SCAN);
+        return older.size() >= LANE_SCAN || older.stream()
+                .anyMatch(record -> !running.containsKey(record.executionId()));
+    }
+
+    /**
+     * Gives the rest of a lane up to the replica that took one of its executions over: the
+     * executions queued here behind it stay unowned, for that replica's takeover, rather than
+     * run beside it.
+     */
+    private void yieldLane(String lane) {
+        for (Runnable task : lanes.drop(lane)) {
+            if (task instanceof FutureTask<?> future) {
+                future.cancel(false);
+                running.values().removeIf(each -> each == future);
+            }
+        }
     }
 
     /** The oldest unfinished execution of a lane, by the digest it is labelled with. */
@@ -632,7 +661,10 @@ final class TriggeredExecutions {
                 runner.run(ExecutionRequest.of(id, null), interpreter(policy.maxAttempts()),
                         request -> execute(id, trigger, policy, attemptOf(request.path())));
             } catch (ExecutionBusyException | DurableScope.Superseded e) {
-                // Another replica runs it, or took it over
+                // Another replica runs it, or took it over: the rest of its lane goes there too
+                if (lane != null) {
+                    yieldLane(lane);
+                }
             } finally {
                 running.remove(id);
             }
