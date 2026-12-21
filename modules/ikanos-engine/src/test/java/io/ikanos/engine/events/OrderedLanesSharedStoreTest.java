@@ -89,6 +89,74 @@ class OrderedLanesSharedStoreTest {
     }
 
     @Test
+    void twoReplicasStartingALaneAtOnceShouldNotBothRunIt() throws InterruptedException {
+        Stores stores = sharedStores();
+        Capturing workersA = new Capturing();
+        Capturing workersB = new Capturing();
+        FlowTrigger trigger = orderedTrigger();
+        TriggeredExecutions replicaA = replica(stores, "a", trigger, workersA);
+        TriggeredExecutions replicaB = replica(stores, "b", trigger, workersB);
+        // Replica b recorded an execution of the lane, which it has not dispatched yet
+        JournaledRunner runnerB = new JournaledRunner(stores, new JsonPayloadCodec(),
+                Clock.systemUTC(), "test", "b", Duration.ofSeconds(30));
+        tick();
+        assertTrue(runnerB.start(io.ikanos.durable.ExecutionRequest.of(
+                new ExecutionId("on:voyages.track:other"),
+                JsonNodeFactory.instance.objectNode()), "flow:voyages.track",
+                Map.of(TriggeredExecutions.LANE, TriggeredExecutions.digest(
+                        "voyages.track\nkey\nIMO1"))));
+
+        assertTrue(replicaA.start(trigger, event("e1", "IMO1"), false));
+        assertEquals(0, workersA.tasks.size());
+        assertEquals(0, workersB.tasks.size());
+    }
+
+    @Test
+    void aReplicaShouldGiveALaneUpWhenAnotherRunsItsExecution() throws Exception {
+        Stores stores = sharedStores();
+        Capturing workersA = new Capturing();
+        FlowTrigger trigger = orderedTrigger();
+        TriggeredExecutions replicaA = replica(stores, "a", trigger, workersA);
+        assertTrue(replicaA.start(trigger, event("e1", "IMO1"), false));
+        assertTrue(replicaA.start(trigger, event("e2", "IMO1"), false));
+        assertEquals(1, workersA.tasks.size(), "the second waits in the lane");
+
+        // Replica b runs the first execution, and holds its lease while it does
+        JournaledRunner runnerB = new JournaledRunner(stores, new JsonPayloadCodec(),
+                Clock.systemUTC(), "test", "b", Duration.ofSeconds(30));
+        java.util.concurrent.CountDownLatch held = new java.util.concurrent.CountDownLatch(1);
+        java.util.concurrent.CountDownLatch release = new java.util.concurrent.CountDownLatch(1);
+        Thread other = Thread.ofVirtual().start(() -> {
+            try {
+                runnerB.run(io.ikanos.durable.ExecutionRequest.of(new ExecutionId(
+                        TriggeredExecutions.baseId("voyages.track", "e1")), null), view -> {
+                            held.countDown();
+                            try {
+                                release.await();
+                            } catch (InterruptedException e) {
+                                Thread.currentThread().interrupt();
+                            }
+                            throw new IllegalStateException("done");
+                        }, request -> null);
+            } catch (RuntimeException e) {
+                // Ends the run
+            }
+        });
+        try {
+            assertTrue(held.await(10, TimeUnit.SECONDS));
+            workersA.tasks.get(0).run();
+            assertEquals(1, workersA.tasks.size(),
+                    "the second is left to replica b, not run beside it");
+            // The lane is free here again, and replica a now defers to the store
+            assertTrue(replicaA.start(trigger, event("e3", "IMO1"), false));
+            assertEquals(1, workersA.tasks.size());
+        } finally {
+            release.countDown();
+            other.join();
+        }
+    }
+
+    @Test
     void droppedTasksShouldNeverRunAndFreeTheLaneOnceTheRunningOneEnds() {
         Capturing workers = new Capturing();
         OrderedLanes lanes = new OrderedLanes(workers);
