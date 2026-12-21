@@ -73,7 +73,7 @@ public final class SubscriberView {
         }
         JsonNode values = event.data();
         if (!mappings.isEmpty()) {
-            JsonNode envelope = event.toJson();
+            JsonNode envelope = event.mappingRoot();
             ObjectNode mapped = JsonNodeFactory.instance.objectNode();
             for (StepOutputMappingSpec mapping : mappings) {
                 JsonNode found = Converter.jsonPathFind(envelope, mapping.getValue().strip());

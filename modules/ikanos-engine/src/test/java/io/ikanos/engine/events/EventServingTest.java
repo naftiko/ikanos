@@ -1,0 +1,364 @@
+/**
+ * Copyright 2025-2026 Naftiko
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License"); you may not use this file except
+ * in compliance with the License. You may obtain a copy of the License at
+ *
+ * http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software distributed under the License
+ * is distributed on an "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express
+ * or implied. See the License for the specific language governing permissions and limitations under
+ * the License.
+ */
+package io.ikanos.engine.events;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+
+import java.time.Clock;
+import java.time.Duration;
+import java.time.Instant;
+import java.time.ZoneOffset;
+import java.util.Date;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.Set;
+
+import javax.crypto.KeyGenerator;
+import javax.crypto.SecretKey;
+
+import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.Test;
+import org.restlet.Request;
+import org.restlet.ext.mcp.McpEventPage;
+import org.restlet.ext.mcp.McpEventSubscription;
+
+import com.nimbusds.jwt.JWTClaimsSet;
+
+import io.ikanos.durable.store.EventLog;
+import io.ikanos.durable.store.EventRecord;
+import io.ikanos.durable.store.StoreProvider;
+import io.ikanos.durable.store.StoredSubscription;
+import io.ikanos.durable.store.Stores;
+import io.ikanos.engine.exposes.OAuth2AuthenticationRestlet;
+import io.ikanos.spec.InputParameterSpec;
+import io.ikanos.spec.events.EventPayloadParameterSpec;
+import io.ikanos.spec.events.McpExposedEventSpec;
+import io.ikanos.spec.util.IkanosMappers;
+import io.modelcontextprotocol.modern.McpException;
+
+/**
+ * Serving exposed events (plan items 7, 8, 35, 37): the event log as an MCP event source, the
+ * payload schemas, the scopes of an event, and the webhook subscriptions kept in the store.
+ */
+class EventServingTest {
+
+    private static final long LIMIT = 10_000;
+    private static final String NAME = "shipyard.departures";
+    private static final String CONTRACT = "voyages.ship-departed";
+
+    private final Stores stores = StoreProvider.find("memory").orElseThrow().open(Map.of());
+
+    @AfterEach
+    void close() {
+        stores.close();
+    }
+
+    private static ServedEvent served(List<String> scopes) {
+        McpExposedEventSpec spec = new McpExposedEventSpec();
+        spec.setRef(CONTRACT);
+        spec.setFilter("!has(args.imo) || data.imo == args.imo");
+        Map<String, InputParameterSpec> inputs = new LinkedHashMap<>();
+        InputParameterSpec imo = new InputParameterSpec();
+        imo.setType("string");
+        inputs.put("imo", imo);
+        Map<String, EventPayloadParameterSpec> payload = Map.of("imo",
+                new EventPayloadParameterSpec("string"));
+        return new ServedEvent(NAME, CONTRACT, null, ServedEvent.named(inputs), payload,
+                new SubscriberView(NAME, spec, payload, LIMIT), scopes);
+    }
+
+    private void append(String id, String imo) {
+        stores.events().append(List.of(new EventRecord(id, CONTRACT, Instant.now(),
+                EventPayloads.encode(IkanosMappers.json().createObjectNode().put("imo", imo),
+                        Map.of()))));
+    }
+
+    // Source
+
+    @Test
+    void sourceShouldStartANewReaderAtTheHeadThenReadWhatFollows() {
+        append("e-1", "IMO1");
+        EventLogSource source = new EventLogSource(stores.events(), false,
+                List.of(served(List.of())));
+
+        McpEventPage now = source.read(NAME, Map.of(), null, 10, null);
+        assertTrue(now.events().isEmpty());
+        append("e-2", "IMO2");
+        append("e-3", "IMO3");
+        McpEventPage page = source.read(NAME, Map.of(), now.cursor(), 10, null);
+
+        assertEquals(List.of("e-2", "e-3"), page.events().stream().map(e -> e.eventId())
+                .toList());
+        assertEquals("IMO2", page.events().get(0).data().get("imo"));
+        assertFalse(page.truncated());
+        assertEquals(source.format(3), page.cursor());
+        assertTrue(source.read(NAME, Map.of(), page.cursor(), 10, null).events().isEmpty());
+    }
+
+    @Test
+    void sourceShouldApplyEachSubscribersFilterAndStillMoveItsCursor() {
+        EventLogSource source = new EventLogSource(stores.events(), true,
+                List.of(served(List.of())));
+        String start = source.read(NAME, Map.of(), null, 10, null).cursor();
+        append("e-1", "IMO1");
+        append("e-2", "IMO2");
+
+        McpEventPage page = source.read(NAME, Map.of("imo", "IMO2"), start, 10, null);
+
+        assertEquals(1, page.events().size());
+        assertEquals("e-2", page.events().get(0).eventId());
+        assertEquals("d.2", page.cursor());
+    }
+
+    @Test
+    void sourceShouldReadAForeignOrFutureCursorAsAGapFromTheStart() {
+        append("e-1", "IMO1");
+        EventLogSource source = new EventLogSource(stores.events(), false,
+                List.of(served(List.of())));
+        EventLogSource earlier = new EventLogSource(stores.events(), false,
+                List.of(served(List.of())));
+
+        for (String cursor : new String[] {earlier.format(1), source.format(99), "nonsense",
+                "d.1"}) {
+            McpEventPage page = source.read(NAME, Map.of(), cursor, 10, null);
+            assertTrue(page.truncated(), cursor);
+            assertEquals(1, page.events().size(), cursor);
+        }
+    }
+
+    @Test
+    void sourceShouldSkipEventsOlderThanTheClientsFloorAndRefuseAnUnknownName() {
+        EventLogSource source = new EventLogSource(stores.events(), true,
+                List.of(served(List.of())));
+        String start = source.read(NAME, Map.of(), null, 10, null).cursor();
+        append("e-1", "IMO1");
+
+        assertTrue(source.read(NAME, Map.of(), start, 10, Instant.now().plusSeconds(60))
+                .events().isEmpty());
+        assertThrows(McpException.class, () -> source.read("other", Map.of(), null, 10, null));
+    }
+
+    @Test
+    void sourceShouldSayThereIsMoreWhenAPageIsFull() {
+        EventLogSource source = new EventLogSource(stores.events(), true,
+                List.of(served(List.of())));
+        String start = source.read(NAME, Map.of(), null, 10, null).cursor();
+        append("e-1", "IMO1");
+        append("e-2", "IMO2");
+
+        McpEventPage page = source.read(NAME, Map.of(), start, 1, null);
+
+        assertEquals(1, page.events().size());
+        assertTrue(page.hasMore());
+    }
+
+    // Schemas
+
+    @Test
+    void payloadSchemaShouldDescribeFieldsRequiredOnesAndNestedShapes() {
+        EventPayloadParameterSpec imo = new EventPayloadParameterSpec("string");
+        imo.setRequired(true);
+        imo.setDescription("The ship");
+        EventPayloadParameterSpec crew = new EventPayloadParameterSpec("array");
+        EventPayloadParameterSpec member = new EventPayloadParameterSpec("object");
+        member.setProperties(Map.of("name", new EventPayloadParameterSpec("string")));
+        crew.setItems(member);
+        Map<String, EventPayloadParameterSpec> fields = new LinkedHashMap<>();
+        fields.put("imo", imo);
+        fields.put("crew", crew);
+
+        Map<String, Object> schema = EventSchemas.payloadSchema(fields);
+
+        assertEquals("object", schema.get("type"));
+        assertEquals(List.of("imo"), schema.get("required"));
+        Map<?, ?> properties = (Map<?, ?>) schema.get("properties");
+        assertEquals(Map.of("type", "string", "description", "The ship"), properties.get("imo"));
+        Map<?, ?> items = (Map<?, ?>) ((Map<?, ?>) properties.get("crew")).get("items");
+        assertEquals("object", items.get("type"));
+        assertEquals(Map.of("type", "object"), EventSchemas.payloadSchema(Map.of()));
+    }
+
+    // Access
+
+    private static Request withToken(String scope, Instant expiry) {
+        Request request = new Request();
+        JWTClaimsSet.Builder claims = new JWTClaimsSet.Builder().subject("agent")
+                .claim("scope", scope);
+        if (expiry != null) {
+            claims.expirationTime(Date.from(expiry));
+        }
+        request.getAttributes().put(OAuth2AuthenticationRestlet.VALIDATED_CLAIMS_ATTRIBUTE,
+                claims.build());
+        return request;
+    }
+
+    @Test
+    void accessShouldServeAnEventWithoutScopesToEveryone() {
+        EventAccess access = new EventAccess(List.of(served(List.of())), Clock.systemUTC());
+
+        assertTrue(access.allows(NAME, null, null, true));
+        assertTrue(access.allows(NAME, null, null, false));
+    }
+
+    @Test
+    void accessShouldNeedEveryScopeAndAnUnexpiredToken() {
+        Instant now = Instant.parse("2026-12-21T08:00:00Z");
+        EventAccess access = new EventAccess(List.of(served(List.of("ships:read"))),
+                Clock.fixed(now, ZoneOffset.UTC));
+
+        assertFalse(access.allows(NAME, "p", null, true));
+        assertFalse(access.allows(NAME, "p", withToken("other", null), true));
+        assertFalse(access.allows(NAME, "p", withToken("ships:read", now.minusSeconds(1)), true));
+        // No grant yet: a delivery is refused
+        assertFalse(access.allows(NAME, "p", null, false));
+
+        assertTrue(access.allows(NAME, "p", withToken("ships:read", now.plusSeconds(60)), true));
+        assertTrue(access.allows(NAME, "p", null, false));
+        assertFalse(access.allows(NAME, "q", null, false));
+    }
+
+    @Test
+    void accessShouldRefuseADeliveryOnceTheGrantingTokenExpired() {
+        Instant now = Instant.parse("2026-12-21T08:00:00Z");
+        MutableClock clock = new MutableClock(now);
+        EventAccess access = new EventAccess(List.of(served(List.of("ships:read"))), clock);
+        assertTrue(access.allows(NAME, "p", withToken("ships:read", now.plusSeconds(60)), true));
+
+        clock.now = now.plusSeconds(61);
+
+        assertFalse(access.allows(NAME, "p", null, false));
+    }
+
+    @Test
+    void accessShouldKeepTheLaterOfARestoredAndAKnownGrant() {
+        EventAccess access = new EventAccess(List.of(served(List.of("ships:read"))),
+                Clock.systemUTC());
+        Instant later = Instant.now().plus(Duration.ofHours(2));
+
+        access.restore("p", NAME, later);
+        access.restore("p", NAME, Instant.now());
+        access.restore("p", NAME, null);
+
+        assertEquals(later, access.grantOf("p", NAME));
+    }
+
+    // Subscriptions
+
+    private static SecretKey key() throws Exception {
+        KeyGenerator generator = KeyGenerator.getInstance("AES");
+        generator.init(128);
+        return generator.generateKey();
+    }
+
+    private static McpEventSubscription subscription(String id) {
+        return new McpEventSubscription(id, "principal", NAME, Map.of("imo", "IMO1"),
+                "https://hooks.example/a", "whsec_c2VjcmV0LXZhbHVlLXRoYXQtaXMtbG9uZw==", null,
+                null, Instant.parse("2026-12-22T08:00:00Z"),
+                Instant.parse("2026-12-21T08:00:00Z"), "d.4");
+    }
+
+    @Test
+    void subscriptionsShouldKeepEachFieldSealedAndItsGrant() throws Exception {
+        EventAccess access = new EventAccess(List.of(served(List.of("ships:read"))),
+                Clock.systemUTC());
+        Instant grant = Instant.now().plus(Duration.ofHours(1));
+        access.restore("principal", NAME, grant);
+        SecretKey key = key();
+        StoredSubscriptions store = new StoredSubscriptions(stores.subscriptions(), key,
+                "replica-a", access);
+        McpEventSubscription subscription = subscription("s-1");
+
+        store.put(subscription).block();
+
+        assertEquals(subscription, store.get("s-1").block());
+        StoredSubscription stored = stores.subscriptions().get("s-1").orElseThrow();
+        String raw = new String(stored.value(), java.nio.charset.StandardCharsets.ISO_8859_1);
+        assertFalse(raw.contains("whsec_"), "the secret is sealed");
+        assertFalse(raw.contains("hooks.example"), "the URL is sealed");
+        EventAccess restarted = new EventAccess(List.of(served(List.of("ships:read"))),
+                Clock.systemUTC());
+        new StoredSubscriptions(stores.subscriptions(), key, "replica-a", restarted)
+                .get("s-1").block();
+        assertEquals(grant, restarted.grantOf("principal", NAME));
+        assertTrue(store.isDurable());
+        assertTrue(store.delete("s-1").block());
+        assertEquals(null, store.get("s-1").block());
+    }
+
+    @Test
+    void subscriptionsShouldReadAsNoneUnderAnotherKey() throws Exception {
+        EventAccess access = new EventAccess(List.of(served(List.of())), Clock.systemUTC());
+        new StoredSubscriptions(stores.subscriptions(), key(), "a", access)
+                .put(subscription("s-1")).block();
+
+        StoredSubscriptions other = new StoredSubscriptions(stores.subscriptions(), key(), "a",
+                access);
+
+        assertEquals(null, other.get("s-1").block());
+        assertTrue(other.list(NAME).collectList().block().isEmpty());
+    }
+
+    @Test
+    void subscriptionsShouldBeListedOnlyByTheReplicaHoldingTheirLease() throws Exception {
+        EventAccess access = new EventAccess(List.of(served(List.of())), Clock.systemUTC());
+        SecretKey key = key();
+        StoredSubscriptions a = new StoredSubscriptions(stores.subscriptions(), key, "a", access);
+        StoredSubscriptions b = new StoredSubscriptions(stores.subscriptions(), key, "b", access);
+        a.put(subscription("s-1")).block();
+
+        assertEquals(1, a.list(NAME).collectList().block().size());
+        assertTrue(b.list(NAME).collectList().block().isEmpty());
+        // Another replica still reads it, as a refresh it serves does
+        assertEquals(subscription("s-1"), b.get("s-1").block());
+    }
+
+    // Callback origins
+
+    @Test
+    void callbackOriginsShouldBeReadFromTheEnvironmentThenTheProperty() {
+        assertEquals(Set.of("http://127.0.0.1:9000", "https://hooks.local"),
+                EventsRuntime.callbackOrigins(
+                        name -> " http://127.0.0.1:9000/ , https://hooks.local ,", name -> null));
+        assertEquals(Set.of("http://localhost:1"), EventsRuntime.callbackOrigins(name -> null,
+                name -> "http://localhost:1"));
+        assertTrue(EventsRuntime.callbackOrigins(name -> null, name -> null).isEmpty());
+    }
+
+    private static final class MutableClock extends Clock {
+        Instant now;
+
+        MutableClock(Instant now) {
+            this.now = now;
+        }
+
+        @Override
+        public ZoneOffset getZone() {
+            return ZoneOffset.UTC;
+        }
+
+        @Override
+        public Clock withZone(java.time.ZoneId zone) {
+            return this;
+        }
+
+        @Override
+        public Instant instant() {
+            return now;
+        }
+    }
+}

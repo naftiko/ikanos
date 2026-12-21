@@ -46,6 +46,6 @@ public final class MemoryStoreProvider implements StoreProvider {
         MemoryEventLog events = new MemoryEventLog(clock);
         return new Stores(new MemoryJournalStore(events), new MemoryExecutionIndex(),
                 new MemoryWorkQueue(clock), new MemorySignalInbox(), new MemoryBlobStore(),
-                events, null);
+                events, new MemorySubscriptionStore(clock), null);
     }
 }

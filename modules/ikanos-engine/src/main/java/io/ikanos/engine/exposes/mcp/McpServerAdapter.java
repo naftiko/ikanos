@@ -99,6 +99,9 @@ public class McpServerAdapter extends ServerAdapter {
     private final AtomicReference<org.restlet.ext.mcp.McpServerAdapter> restletServer =
             new AtomicReference<>();
 
+    /** The dispatcher of the transport, for the principal of an MCP Events request. */
+    private final AtomicReference<ProtocolDispatcher> dispatcher = new AtomicReference<>();
+
     /** The Restlet server of the stdio connector. */
     private final AtomicReference<org.restlet.Server> stdioServer = new AtomicReference<>();
 
@@ -309,6 +312,7 @@ public class McpServerAdapter extends ServerAdapter {
         org.restlet.ext.mcp.McpServerAdapter mcp =
                 RestletMcpServer.create(this, dispatcher, context);
         this.restletServer.set(mcp);
+        this.dispatcher.set(dispatcher);
         // DnsRebindingFilter, outermost, has already checked Origin against the adapter's
         // allowed origins (#1209); Restlet's own check admits no Origin by default, so a
         // browser client the filter lets through would be refused again: drop the header here.
@@ -485,6 +489,7 @@ public class McpServerAdapter extends ServerAdapter {
         // limit bounds the calls Restlet's connector runs at once
         server.setMaxConcurrentCalls(maxRequestsInProgress());
         this.restletServer.set(server);
+        this.dispatcher.set(dispatcher);
     }
 
     /**
@@ -952,6 +957,40 @@ public class McpServerAdapter extends ServerAdapter {
 
     public Map<String, String> getToolLabels() {
         return toolLabels;
+    }
+
+    /**
+     * The MCP Events extension of Restlet's adapter (#1477): configured by the capability's
+     * events runtime before this adapter starts.
+     */
+    public org.restlet.ext.mcp.McpEvents getEvents() {
+        return restletServer.get().getEvents();
+    }
+
+    /**
+     * The principal of an MCP Events request, which webhook subscriptions are keyed by and
+     * require: the caller {@link AgentIdentityResolver#ownerOf} names, or {@code null} when it
+     * names nobody in particular, as on stdio, without authentication, under a shared bearer or
+     * API key, or for a request let through without a credential.
+     */
+    public String eventPrincipal(org.restlet.ext.mcp.McpRequestContext context) {
+        Request http = context.transportRequest().orElse(null);
+        ProtocolDispatcher current = dispatcher.get();
+        if (http == null || current == null || getMcpServerSpec().isStdio()) {
+            return null;
+        }
+        String namespace = getMcpServerSpec().getNamespace();
+        String owner = current.ownerOf(http);
+        return owner.equals(AgentIdentityResolver.guestOwner(namespace))
+                || owner.equals(AgentIdentityResolver.anonymousOwner(namespace)) ? null : owner;
+    }
+
+    /**
+     * The JSON Schema of declared input parameters, as a tool's {@code inputSchema} is built:
+     * an exposed event's subscription arguments are advertised the same way.
+     */
+    public static Map<String, Object> inputSchemaOf(List<InputParameterSpec> parameters) {
+        return McpToolInputSchema.forParameters(parameters);
     }
 
     /** @return whether Restlet's MCP server is started */
