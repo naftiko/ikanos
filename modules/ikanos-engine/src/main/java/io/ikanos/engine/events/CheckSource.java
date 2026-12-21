@@ -48,6 +48,12 @@ abstract class CheckSource {
     /** The delay before reading again after a first failure. */
     static final Duration FIRST_BACKOFF = Duration.ofSeconds(1);
 
+    /**
+     * The reads in a row a delivery's enrichment steps may fail, through the backoff, before it
+     * goes to the dead letters or is skipped.
+     */
+    static final int MAX_ENRICHMENT_READS = 5;
+
     private static final Logger LOGGER = Logger.getLogger(CheckSource.class.getName());
 
     /** What a check source hands its deliveries to: the events runtime. */
@@ -71,6 +77,8 @@ abstract class CheckSource {
     private volatile boolean stopping;
     private final AtomicReference<Thread> thread = new AtomicReference<>();
     private final CountDownLatch stopped = new CountDownLatch(1);
+    private final AtomicReference<EnrichmentFailures> enrichmentFailures =
+            new AtomicReference<>();
 
     CheckSource(SourceMapping mapping, SourceCheckpoints checkpoints, Sink sink) {
         this.mapping = mapping;
@@ -208,11 +216,12 @@ abstract class CheckSource {
 
     /**
      * Hands a delivery over: maps it to its envelope and starts the flows on it. One that does
-     * not fit (its event ID or time cannot be read, or its payload does not match), that no flow
-     * can start on, or whose direct routes' enrichment steps fail, goes to the dead letters, or
-     * is skipped: reading it again would fail the same way, and hold the source up for good.
-     * The flows a delivery started before its enrichment failed stay started, so a replay starts
-     * them no second time.
+     * not fit (its event ID or time cannot be read, or its payload does not match), or that no
+     * flow can start on, goes to the dead letters, or is skipped: reading it again would fail
+     * the same way, and hold the source up for good. One whose direct routes' enrichment steps
+     * fail is read again, through the source's backoff, and goes there once it failed
+     * {@value #MAX_ENRICHMENT_READS} reads in a row. The flows a delivery started before its
+     * enrichment failed stay started, so a new read or a replay starts them no second time.
      *
      * @param delivery the delivery document the source's JSONPaths read
      * @param roots its top-level fields, as CEL reads them
@@ -235,9 +244,26 @@ abstract class CheckSource {
         }
         try {
             sink.deliver(event);
-        } catch (IllegalArgumentException | DirectRoute.EnrichmentFailed e) {
+            enrichmentFailures.set(null);
+        } catch (IllegalArgumentException e) {
             reject(delivery, e.getMessage());
+        } catch (DirectRoute.EnrichmentFailed e) {
+            // Maybe a passing failure of the steps' upstream: read again, as a webhook would
+            // be redelivered, until the same event failed MAX_ENRICHMENT_READS reads in a row
+            EnrichmentFailures last = enrichmentFailures.get();
+            int count = last != null && last.eventId().equals(event.eventId())
+                    ? last.count() + 1 : 1;
+            if (count < MAX_ENRICHMENT_READS) {
+                enrichmentFailures.set(new EnrichmentFailures(event.eventId(), count));
+                throw e;
+            }
+            enrichmentFailures.set(null);
+            reject(delivery, "After " + count + " reads: " + e.getMessage());
         }
+    }
+
+    /** The reads in a row whose enrichment failed on the same event. */
+    private record EnrichmentFailures(String eventId, int count) {
     }
 
     private void reject(ObjectNode delivery, String message) {

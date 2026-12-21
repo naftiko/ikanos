@@ -261,7 +261,7 @@ final class TriggeredExecutions {
             boolean busy = false;
             try {
                 started = runner.start(ExecutionRequest.of(id, input),
-                        ENTRY_PREFIX + trigger.ref(), Map.of(TRIGGER, trigger.ref()));
+                        ENTRY_PREFIX + trigger.ref(), labels(trigger, event));
             } catch (ExecutionBusyException e) {
                 // Another replica holds it: decided below from what it recorded
                 started = false;
@@ -372,6 +372,16 @@ final class TriggeredExecutions {
     }
 
     /**
+     * The labels of an execution of {@code trigger}: the flow, and the event's source when it
+     * keeps dead letters, so that the store lists the failed ones that are dead letters alone.
+     */
+    private Map<String, String> labels(FlowTrigger trigger, EventEnvelope event) {
+        return deadLetters.keeps(event.name())
+                ? Map.of(TRIGGER, trigger.ref(), DeadLetters.LABEL, event.name())
+                : Map.of(TRIGGER, trigger.ref());
+    }
+
+    /**
      * Waits the delay before attempt {@code attempt}, in slices, so a stop is not held up.
      *
      * @return {@code false} when the capability started stopping meanwhile
@@ -431,7 +441,7 @@ final class TriggeredExecutions {
         input.set(INPUTS, MAPPER.valueToTree(inputs));
         ExecutionId id = DeadLetters.replayOf(entry.id());
         if (!runner.start(ExecutionRequest.of(id, input), ENTRY_PREFIX + trigger.ref(),
-                Map.of(TRIGGER, trigger.ref()))) {
+                labels(trigger, event))) {
             throw new DeadLetters.AlreadyReplayed(entry.id());
         }
         submit(id, trigger);
