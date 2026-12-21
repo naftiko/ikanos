@@ -126,6 +126,49 @@ class PostgresStoresTest extends StoreConformanceTest {
         }
     }
 
+    /**
+     * The failure mode the append lock prevents: a transaction that took sequence 1 and has not
+     * committed must hold back every later append, so sequence 2 can never be read before 1.
+     */
+    @Test
+    void eventLogShouldHoldBackLaterAppendsUntilAnEarlierOneCommits() throws Exception {
+        ExecutorService pool = Executors.newSingleThreadExecutor();
+        try (Connection slow = java.sql.DriverManager.getConnection(url)) {
+            slow.setAutoCommit(false);
+            try (Statement s = slow.createStatement()) {
+                s.executeUpdate("UPDATE event_log_head SET last_sequence = last_sequence + 1"
+                        + " WHERE id = 1");
+                s.executeUpdate("INSERT INTO event_log (sequence, event_id, name, occurred_at,"
+                        + " data, recorded_at) VALUES (1, 'slow', 'a', now(), '\\x00'::bytea,"
+                        + " now())");
+            }
+            Future<List<Long>> later = pool.submit(
+                    () -> replica().events().append(List.of(event("later", "a"))));
+
+            Thread.sleep(500);
+            assertTrue(!later.isDone(), "A later append waits for the earlier transaction");
+            assertTrue(stores.events().read(java.util.Set.of(), 0, 10).events().isEmpty(),
+                    "An uncommitted append is not read, and nothing after it is");
+
+            slow.commit();
+            assertEquals(List.of(2L), later.get(10, java.util.concurrent.TimeUnit.SECONDS));
+            assertEquals(List.of("slow", "later"),
+                    ids(stores.events().read(java.util.Set.of(), 0, 10)));
+        } finally {
+            pool.shutdownNow();
+        }
+    }
+
+    @Test
+    void eventLogShouldGiveReplicasAppendingTogetherDistinctSequences() throws Exception {
+        AtomicInteger next = new AtomicInteger();
+        List<List<Long>> sequences = race(() -> replica().events().append(List.of(
+                event("r" + next.incrementAndGet(), "a"))));
+
+        assertEquals(RACERS, sequences.stream().flatMap(List::stream).distinct().count());
+        assertEquals(RACERS, stores.events().read(java.util.Set.of(), 0, 100).events().size());
+    }
+
     @Test
     void journalShouldDeclareTheStoreShared() {
         assertTrue(stores.journal().features().contains(StoreFeature.SHARED));

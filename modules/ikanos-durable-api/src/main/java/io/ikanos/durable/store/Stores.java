@@ -26,10 +26,16 @@ import java.util.Objects;
  * @param queue runnable executions and due timers
  * @param inbox signals and updates
  * @param blobs large payloads
+ * @param events the events the capability publishes; a set opened without one carries
+ *        {@link EventLog#unsupported}
  * @param onClose what {@link #close()} runs; it must tolerate being run twice
  */
 public record Stores(JournalStore journal, ExecutionIndex index, WorkQueue queue,
-        SignalInbox inbox, BlobStore blobs, Runnable onClose) implements AutoCloseable {
+        SignalInbox inbox, BlobStore blobs, EventLog events, Runnable onClose)
+        implements AutoCloseable {
+
+    /** Why a store set opened without an event log refuses events. */
+    static final String NO_EVENT_LOG = "These stores keep no event log";
 
     public Stores {
         Objects.requireNonNull(journal, "journal");
@@ -37,13 +43,20 @@ public record Stores(JournalStore journal, ExecutionIndex index, WorkQueue queue
         Objects.requireNonNull(queue, "queue");
         Objects.requireNonNull(inbox, "inbox");
         Objects.requireNonNull(blobs, "blobs");
+        events = events == null ? EventLog.unsupported(NO_EVENT_LOG) : events;
         onClose = onClose == null ? () -> { } : onClose;
     }
 
-    /** Stores with nothing to release on close. */
+    /** Stores without an event log. */
+    public Stores(JournalStore journal, ExecutionIndex index, WorkQueue queue, SignalInbox inbox,
+            BlobStore blobs, Runnable onClose) {
+        this(journal, index, queue, inbox, blobs, null, onClose);
+    }
+
+    /** Stores without an event log, with nothing to release on close. */
     public Stores(JournalStore journal, ExecutionIndex index, WorkQueue queue, SignalInbox inbox,
             BlobStore blobs) {
-        this(journal, index, queue, inbox, blobs, null);
+        this(journal, index, queue, inbox, blobs, null, null);
     }
 
     /** Releases what the provider opened; the stores must not be used afterwards. */

@@ -30,6 +30,28 @@ public interface JournalStore {
     void append(ExecutionId executionId, long expectedSequence, long fencingToken,
             List<JournalEntry> entries) throws ConcurrentAppendException;
 
+    /**
+     * Appends {@code entries} as {@link #append(ExecutionId, long, long, List)} does, and
+     * {@code events} to the store's {@link EventLog} in the same transaction (the outbox): both
+     * commit, or neither does. The events are appended last, so a shared store takes the log's
+     * sequence lock at the end of the transaction.
+     *
+     * <p>The default appends without events and refuses any: a store that keeps an event log
+     * overrides it.</p>
+     *
+     * @throws UnsupportedOperationException when {@code events} is not empty and this store
+     *         cannot append them with the entries
+     */
+    default void append(ExecutionId executionId, long expectedSequence, long fencingToken,
+            List<JournalEntry> entries, List<EventRecord> events)
+            throws ConcurrentAppendException {
+        if (events != null && !events.isEmpty()) {
+            throw new UnsupportedOperationException("This journal store cannot append events"
+                    + " with its entries");
+        }
+        append(executionId, expectedSequence, fencingToken, entries);
+    }
+
     /** Reads the journal of an execution, in sequence order. */
     List<JournalEntry> read(ExecutionId executionId);
 
