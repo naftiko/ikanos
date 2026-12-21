@@ -150,8 +150,9 @@ public final class JsonPaths {
                     return "a quoted string is not closed";
                 }
                 i = end + 1;
-            } else if (c == '(' && calledAfterNoName(mapping, i)) {
-                return "a function is called after its name: " + unexpected(mapping, i);
+            } else if (c == '(' && !opensAGroup(mapping, i)) {
+                return "a ( follows a function name, an operator, a comma or another (: "
+                        + unexpected(mapping, i);
             } else if (c == ' ' || c == '$' || c == '@' || "[]()?:,*".indexOf(c) >= 0) {
                 i++;
             } else if (c == '.') {
@@ -165,10 +166,14 @@ public final class JsonPaths {
                     return "a name after a dot is letters, digits, _, - or $: write any other"
                             + " name in brackets, quoted";
                 }
-                if (name.end() < n && mapping.charAt(name.end()) == '('
-                        && !FUNCTIONS.contains(name.group())) {
-                    return "'" + name.group() + "' is not a JSONPath function: use one of "
-                            + new java.util.TreeSet<>(FUNCTIONS);
+                if (name.end() < n && mapping.charAt(name.end()) == '(') {
+                    if (!FUNCTIONS.contains(name.group())) {
+                        return "'" + name.group() + "' is not a JSONPath function: use one of "
+                                + new java.util.TreeSet<>(FUNCTIONS);
+                    }
+                    // The call's own parenthesis
+                    i = name.end() + 1;
+                    continue;
                 }
                 i = name.end();
             } else if ((c >= '0' && c <= '9') || c == '-') {
@@ -205,13 +210,16 @@ public final class JsonPaths {
                 + " names after dots, quoted strings, numbers, operators and function calls";
     }
 
-    /** Whether the ( at {@code at} follows a wildcard, a bracket or a call, not a name. */
-    private static boolean calledAfterNoName(String mapping, int at) {
+    /**
+     * Whether the ( at {@code at}, which no function name comes right before, opens a group: it
+     * follows a filter's {@code ?}, another (, a comma, or an operator.
+     */
+    private static boolean opensAGroup(String mapping, int at) {
         int k = at - 1;
         while (k >= 0 && mapping.charAt(k) == ' ') {
             k--;
         }
-        return k >= 0 && "*])".indexOf(mapping.charAt(k)) >= 0;
+        return k >= 0 && "?(,!=<>&|".indexOf(mapping.charAt(k)) >= 0;
     }
 
     /**
