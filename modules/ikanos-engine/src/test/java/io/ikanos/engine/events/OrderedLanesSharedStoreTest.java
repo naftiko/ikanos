@@ -26,7 +26,9 @@ import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.AbstractExecutorService;
 import java.util.concurrent.TimeUnit;
+import java.nio.file.Path;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
 import org.mockito.Mockito;
 import io.ikanos.durable.ExecutionId;
 import io.ikanos.durable.core.JournaledRunner;
@@ -34,6 +36,7 @@ import io.ikanos.durable.store.JournalEntry;
 import io.ikanos.durable.store.JournalStore;
 import io.ikanos.durable.store.StoreFeature;
 import io.ikanos.durable.store.Stores;
+import io.ikanos.durable.store.jdbc.H2StoreProvider;
 import io.ikanos.durable.store.memory.MemoryStoreProvider;
 import io.ikanos.engine.execution.JsonPayloadCodec;
 import tools.jackson.databind.node.JsonNodeFactory;
@@ -157,6 +160,55 @@ class OrderedLanesSharedStoreTest {
     }
 
     @Test
+    void aTakeoverShouldLeaveALaneOneOfWhoseExecutionsAnotherReplicaRuns(@TempDir Path dir)
+            throws Exception {
+        // A store whose index sees the leases, as a shared one does
+        Stores stores = shared(H2StoreProvider.openStores(dir.resolve("durable"),
+                Clock.systemUTC()));
+        FlowTrigger trigger = orderedTrigger();
+        JournaledRunner runnerB = new JournaledRunner(stores, new JsonPayloadCodec(),
+                Clock.systemUTC(), "test", "b", Duration.ofSeconds(30));
+        TriggeredExecutions replicaB = new TriggeredExecutions(runnerB, Clock.systemUTC(),
+                Map.of(trigger.ref(), trigger), Map.of(),
+                new DeadLetters(runnerB, Clock.systemUTC(), Set.of()), new Capturing());
+        Capturing workersA = new Capturing();
+        TriggeredExecutions replicaA = replica(stores, "a", trigger, workersA);
+        // An older execution waits unowned while replica b runs a newer one of the same ship
+        assertTrue(replicaB.start(trigger, event("d", "IMO1"), false));
+        tick();
+        assertTrue(replicaB.start(trigger, event("e", "IMO1"), false));
+        java.util.concurrent.CountDownLatch held = new java.util.concurrent.CountDownLatch(1);
+        java.util.concurrent.CountDownLatch release = new java.util.concurrent.CountDownLatch(1);
+        Thread other = Thread.ofVirtual().start(() -> {
+            try {
+                runnerB.run(io.ikanos.durable.ExecutionRequest.of(new ExecutionId(
+                        TriggeredExecutions.baseId("voyages.track", "e")), null), view -> {
+                            held.countDown();
+                            try {
+                                release.await();
+                            } catch (InterruptedException e) {
+                                Thread.currentThread().interrupt();
+                            }
+                            throw new IllegalStateException("done");
+                        }, request -> null);
+            } catch (RuntimeException e) {
+                // Ends the run, its lease released
+            }
+        });
+        try {
+            assertTrue(held.await(10, TimeUnit.SECONDS));
+            assertEquals(0, replicaA.resume(), "the lane is replica b's while it runs one");
+            assertEquals(0, workersA.tasks.size());
+        } finally {
+            release.countDown();
+            other.join();
+        }
+        // Nobody runs the lane now: replica a takes it over whole, in order
+        assertEquals(2, replicaA.resume());
+        assertEquals(1, workersA.tasks.size(), "the newer one waits behind the older");
+    }
+
+    @Test
     void droppedTasksShouldNeverRunAndFreeTheLaneOnceTheRunningOneEnds() {
         Capturing workers = new Capturing();
         OrderedLanes lanes = new OrderedLanes(workers);
@@ -192,6 +244,7 @@ class OrderedLanesSharedStoreTest {
     private static FlowTrigger orderedTrigger() {
         FlowTrigger trigger = Mockito.mock(FlowTrigger.class);
         Mockito.when(trigger.ref()).thenReturn("voyages.track");
+        Mockito.when(trigger.isOrdered()).thenReturn(true);
         Mockito.when(trigger.keyTtl(Mockito.anyBoolean())).thenReturn(Duration.ofHours(1));
         Mockito.when(trigger.inputs(Mockito.any())).thenReturn(Map.of());
         Mockito.when(trigger.key(Mockito.any()))
@@ -243,7 +296,11 @@ class OrderedLanesSharedStoreTest {
 
     /** Memory stores whose journal declares that several replicas share them. */
     private static Stores sharedStores() {
-        Stores memory = MemoryStoreProvider.openStores(Clock.systemUTC());
+        return shared(MemoryStoreProvider.openStores(Clock.systemUTC()));
+    }
+
+    /** The stores, with a journal that declares that several replicas share them. */
+    private static Stores shared(Stores memory) {
         JournalStore journal = memory.journal();
         JournalStore shared = new JournalStore() {
             @Override
@@ -261,6 +318,14 @@ class OrderedLanesSharedStoreTest {
             }
 
             @Override
+            public void append(ExecutionId id, long expected, long token,
+                    List<JournalEntry> entries,
+                    List<io.ikanos.durable.store.EventRecord> events)
+                    throws io.ikanos.durable.store.ConcurrentAppendException {
+                journal.append(id, expected, token, entries, events);
+            }
+
+            @Override
             public List<JournalEntry> read(ExecutionId id) {
                 return journal.read(id);
             }
@@ -270,6 +335,7 @@ class OrderedLanesSharedStoreTest {
                 journal.truncate(id);
             }
         };
-        return new Stores(shared, memory.index(), memory.queue(), memory.inbox(), memory.blobs());
+        return new Stores(shared, memory.index(), memory.queue(), memory.inbox(), memory.blobs(),
+                memory.events(), memory.subscriptions(), memory.onClose());
     }
 }
