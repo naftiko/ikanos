@@ -41,7 +41,7 @@ import tools.jackson.databind.node.ObjectNode;
 /**
  * The inbound webhook endpoint of one consumed adapter, without its transport: verifies a
  * delivery, checks it, and turns it into the envelope of each event source it matches (plan
- * items 12 and 28). {@link WebhookRestlet} serves it over HTTP.
+ * items 12 and 28). {@link WebhookServerAdapter} serves it over HTTP.
  *
  * <p>A delivery's body must be JSON. A source's {@code match}, and an {@code eventId} written in
  * CEL, read {@code headers} (names lower-cased) and {@code body} (the parsed JSON); its

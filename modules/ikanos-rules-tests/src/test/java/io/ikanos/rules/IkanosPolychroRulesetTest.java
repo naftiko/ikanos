@@ -3355,7 +3355,7 @@ public class IkanosPolychroRulesetTest {
     private static final String CONTRACTS = "$.capability.aggregates[0].events.";
 
     @Test
-    public void durableIngressRuleShouldWarnOnEachWebhookSourceUnderNone() {
+    public void durableIngressRuleShouldWarnOnEachWebhookSourceUnderMemory() {
         assertFiresOn(EVENT_FLOWS_VIOLATIONS, "ikanos-event-durable-ingress", List.of(
             GITHUB + "events.push-received", GITHUB + "events.issue-opened"));
     }
@@ -3368,10 +3368,10 @@ public class IkanosPolychroRulesetTest {
     }
 
     @Test
-    public void webhooksPathRuleShouldFireOnAPathHoldingAnExposedAdapterOnItsPort() {
+    public void webhooksPathRuleShouldFireOnAPathHoldingAnExposedAdapterAndOnTheControlPort() {
         assertRuleFires(EVENT_FLOWS_VIOLATIONS, "ikanos-webhooks-path-unique");
         assertFiresOn(EVENT_FLOWS_VIOLATIONS, "ikanos-webhooks-path-unique", List.of(
-            GITHUB + "webhooks.path"));
+            GITHUB + "webhooks.path", GITHUB + "webhooks.port"));
     }
 
     @Test
@@ -3402,7 +3402,7 @@ public class IkanosPolychroRulesetTest {
     }
 
     @Test
-    public void kindTriggerRuleShouldWarnOnAProjectionNoWindowEmits() {
+    public void kindTriggerRuleShouldWarnOnADerivedEventNoAwaitingFlowEmits() {
         assertFiresOn(EVENT_FLOWS_VIOLATIONS, "ikanos-event-kind-trigger", List.of(
             CONTRACTS + "builds-summarized.kind"));
     }
