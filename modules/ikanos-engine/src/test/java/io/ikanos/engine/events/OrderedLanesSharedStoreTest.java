@@ -45,7 +45,8 @@ import tools.jackson.databind.node.JsonNodeFactory;
 class OrderedLanesSharedStoreTest {
 
     @Test
-    void aNewExecutionShouldWaitWhileAnotherReplicaHoldsAnOlderOneOfItsLane() {
+    void aNewExecutionShouldWaitWhileAnotherReplicaHoldsAnOlderOneOfItsLane()
+            throws InterruptedException {
         Stores stores = sharedStores();
         Capturing workersA = new Capturing();
         Capturing workersB = new Capturing();
@@ -57,18 +58,58 @@ class OrderedLanesSharedStoreTest {
         assertEquals(1, workersA.tasks.size(), "replica a runs the first of the lane");
 
         // Replica b gets the next event of the same ship: replica a still holds the lane
+        tick();
         assertTrue(replicaB.start(trigger, event("e2", "IMO1"), false));
         assertEquals(0, workersB.tasks.size(), "the second waits for the lane's takeover");
 
         // Another ship is another lane, which nobody holds
+        tick();
         assertTrue(replicaB.start(trigger, event("e3", "IMO2"), false));
         assertEquals(1, workersB.tasks.size());
 
-        // Replica a holds the oldest, so it queues the next one in its lane, behind the first
+        // Replica a holds the oldest, but the second, older than this one, waits elsewhere: this
+        // one waits too, behind it
+        tick();
         assertTrue(replicaA.start(trigger, event("e4", "IMO1"), false));
         assertEquals(1, workersA.tasks.size());
-        workersA.tasks.get(0).run();
-        assertEquals(2, workersA.tasks.size(), "the next one runs once the first ended");
+    }
+
+    @Test
+    void aReplicaShouldQueueTheNextOfALaneItRunsWhole() {
+        Stores stores = sharedStores();
+        Capturing workers = new Capturing();
+        FlowTrigger trigger = orderedTrigger();
+        TriggeredExecutions replica = replica(stores, "a", trigger, workers);
+
+        assertTrue(replica.start(trigger, event("e1", "IMO1"), false));
+        assertTrue(replica.start(trigger, event("e2", "IMO1"), false));
+        assertEquals(1, workers.tasks.size(), "the second waits in the lane");
+        workers.tasks.get(0).run();
+        assertEquals(2, workers.tasks.size(), "the next one runs once the first ended");
+    }
+
+    @Test
+    void droppedTasksShouldNeverRunAndFreeTheLaneOnceTheRunningOneEnds() {
+        Capturing workers = new Capturing();
+        OrderedLanes lanes = new OrderedLanes(workers);
+        List<String> ran = new ArrayList<>();
+        lanes.execute("k", () -> ran.add("first"));
+        lanes.execute("k", () -> ran.add("second"));
+        lanes.execute("k", () -> ran.add("third"));
+
+        assertEquals(2, lanes.drop("k").size());
+        workers.tasks.get(0).run();
+        assertEquals(List.of("first"), ran);
+        assertEquals(1, workers.tasks.size());
+        assertEquals(0, lanes.waitingCount());
+        // The lane is free again: the next task runs at once
+        lanes.execute("k", () -> ran.add("fourth"));
+        assertEquals(2, workers.tasks.size());
+    }
+
+    /** So that each execution is created after the one before, even on a coarse clock. */
+    private static void tick() throws InterruptedException {
+        Thread.sleep(5);
     }
 
     private static TriggeredExecutions replica(Stores stores, String owner, FlowTrigger trigger,

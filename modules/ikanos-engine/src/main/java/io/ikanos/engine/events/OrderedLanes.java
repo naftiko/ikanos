@@ -14,7 +14,9 @@
 package io.ikanos.engine.events;
 
 import java.util.ArrayDeque;
+import java.util.ArrayList;
 import java.util.HashMap;
+import java.util.List;
 import java.util.Map;
 import java.util.concurrent.Executor;
 import java.util.concurrent.Future;
@@ -55,6 +57,24 @@ final class OrderedLanes {
         } catch (RejectedExecutionException e) {
             abandon(lane);
             throw e;
+        }
+    }
+
+    /**
+     * Takes out the tasks waiting in a lane, which never run here then; the one that runs keeps
+     * the lane until it ends.
+     *
+     * @return the tasks taken out, in their order
+     */
+    List<Runnable> drop(String lane) {
+        synchronized (waiting) {
+            ArrayDeque<Runnable> queue = waiting.get(lane);
+            if (queue == null) {
+                return List.of();
+            }
+            List<Runnable> dropped = new ArrayList<>(queue);
+            queue.clear();
+            return dropped;
         }
     }
 
