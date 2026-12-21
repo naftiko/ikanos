@@ -186,6 +186,45 @@ class EventsSchemaValidationTest {
     }
 
     @Test
+    void schemaShouldRefuseACustomVerificationWithoutSignedContent() throws Exception {
+        List<Error> errors = errorsAfter(capability -> at(capability, "consumes", "0", "webhooks",
+                "verification").remove("signedContent"));
+        assertFalse(errors.isEmpty());
+    }
+
+    @Test
+    void schemaShouldRefuseACustomVerificationWithoutHeader() throws Exception {
+        List<Error> errors = errorsAfter(capability -> at(capability, "consumes", "0", "webhooks",
+                "verification").remove("header"));
+        assertFalse(errors.isEmpty());
+    }
+
+    @Test
+    void schemaShouldRefuseCustomFieldsOnAKnownPreset() throws Exception {
+        List<Error> errors = errorsAfter(capability -> at(capability, "consumes", "0", "webhooks",
+                "verification").put("preset", "github"));
+        assertFalse(errors.isEmpty());
+    }
+
+    @Test
+    void schemaShouldAcceptAKnownPresetWithSecretsOnly() throws Exception {
+        List<Error> errors = errorsAfter(capability -> {
+            ObjectNode verification = at(capability, "consumes", "0", "webhooks", "verification");
+            verification.remove(List.of("header", "algorithm", "signedContent", "timestamp"));
+            verification.put("preset", "stripe");
+        });
+        assertTrue(errors.isEmpty(), errors.toString());
+    }
+
+    @Test
+    void schemaShouldAcceptTheDefaultPresetWithSecretsOnly() throws Exception {
+        List<Error> errors = errorsAfter(capability -> at(capability, "consumes", "0", "webhooks",
+                "verification").remove(List.of("preset", "header", "algorithm", "signedContent",
+                        "timestamp")));
+        assertTrue(errors.isEmpty(), errors.toString());
+    }
+
+    @Test
     void schemaShouldRefuseAnEmitStepWithoutEvent() throws Exception {
         List<Error> errors = errorsAfter(capability -> ((ObjectNode) at(capability, "aggregates",
                 "0", "flows", "record-departure").withArray("steps").get(1)).remove("event"));

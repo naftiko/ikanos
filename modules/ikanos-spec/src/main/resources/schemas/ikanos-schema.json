@@ -5151,7 +5151,7 @@
         },
         "timestamp": {
           "type": "string",
-          "pattern": "^\\$",
+          "pattern": "^[$]",
           "description": "JSONPath over the delivery to the time of the event as the upstream reports it; the receipt time when absent."
         },
         "outputParameters": {
@@ -5235,12 +5235,12 @@
             },
             "items": {
               "type": "string",
-              "pattern": "^\\$",
+              "pattern": "^[$]",
               "description": "JSONPath to the list of new items in the operation's answer; each item is one delivery."
             },
             "cursor": {
               "type": "string",
-              "pattern": "^\\$",
+              "pattern": "^[$]",
               "description": "JSONPath to the cursor in the operation's answer, passed to the next call and checkpointed."
             },
             "intervalMs": {
@@ -5319,7 +5319,7 @@
     },
     "WebhookVerification": {
       "type": "object",
-      "description": "How a webhook delivery is verified: a signature over its content with one of `secrets`, and a signed timestamp within `toleranceMs`. `preset` names a known scheme (`standard-webhooks`, the default, `stripe`, `github`); `custom` declares the scheme with `header`, `algorithm`, `signedContent` and `timestamp`. A scheme with no signed timestamp, such as GitHub's, rests on deduplication by `eventId` alone.",
+      "description": "How a webhook delivery is verified: a signature over its content with one of `secrets`, and a signed timestamp within `toleranceMs`. `preset` names a known scheme (`standard-webhooks`, the default, `stripe`, `github`); `custom` declares the scheme with `header` and `signedContent` (both required), and optionally `algorithm` and `timestamp`; the other presets refuse these four fields, which they fix themselves. A scheme with no signed timestamp, such as GitHub's, rests on deduplication by `eventId` alone.",
       "properties": {
         "preset": {
           "type": "string",
@@ -5375,6 +5375,48 @@
       "required": [
         "secrets"
       ],
+      "if": {
+        "properties": {
+          "preset": {
+            "const": "custom"
+          }
+        },
+        "required": [
+          "preset"
+        ]
+      },
+      "then": {
+        "required": [
+          "header",
+          "signedContent"
+        ]
+      },
+      "else": {
+        "not": {
+          "anyOf": [
+            {
+              "required": [
+                "header"
+              ]
+            },
+            {
+              "required": [
+                "algorithm"
+              ]
+            },
+            {
+              "required": [
+                "signedContent"
+              ]
+            },
+            {
+              "required": [
+                "timestamp"
+              ]
+            }
+          ]
+        }
+      },
       "additionalProperties": false
     },
     "WebhookCall": {
@@ -5500,7 +5542,7 @@
           "type": "object",
           "additionalProperties": {
             "type": "string",
-            "pattern": "^\\$"
+            "pattern": "^[$]"
           },
           "description": "Binds the flow's inputs to JSONPaths over the envelope, such as `imo: \"$.data.imo\"`."
         },
