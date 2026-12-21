@@ -604,11 +604,14 @@ function checkKindTrigger(document, results) {
   });
 }
 
-/** The consumed sources, by `namespace.key`. */
+/**
+ * The consumed sources, by `namespace.key`. Those of an `async` adapter are left out: they are
+ * generated from its AsyncAPI document when the capability loads, which the linter does not read.
+ */
 function sourcesByName(document) {
   const sources = {};
   consumed(document, (adapter, path) => entries(adapter.events).forEach(({ key, value }) => {
-    if (isObject(value) && typeof adapter.namespace === "string") {
+    if (isObject(value) && typeof adapter.namespace === "string" && adapter.type !== "async") {
       sources[adapter.namespace + "." + key] = value;
     }
   }));

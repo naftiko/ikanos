@@ -40,12 +40,18 @@
             "$ref": "#/$defs/ConsumesOas"
           },
           {
+            "$ref": "#/$defs/ConsumesKafka"
+          },
+          {
+            "$ref": "#/$defs/ConsumesAsync"
+          },
+          {
             "$ref": "#/$defs/ImportEntry"
           }
         ]
       },
       "minItems": 1,
-      "description": "Root section of a standalone consumes file. Each entry is an inline `ConsumesHttp` (`type: http`), an inline `ConsumesMcp` (`type: mcp`), an inline `ConsumesSql` (`type: sql`), `ConsumesGrpc` (`type: grpc`), `ConsumesGraphql` (`type: graphql`), `ConsumesSmithy` (`type: smithy`), `ConsumesOas` (`type: oas`), or an `ImportEntry` (with a `from` URI). Not allowed in a capability document: use `capability.consumes`."
+      "description": "Root section of a standalone consumes file. Each entry is an inline `ConsumesHttp` (`type: http`), an inline `ConsumesMcp` (`type: mcp`), an inline `ConsumesSql` (`type: sql`), `ConsumesGrpc` (`type: grpc`), `ConsumesGraphql` (`type: graphql`), `ConsumesSmithy` (`type: smithy`), `ConsumesOas` (`type: oas`), `ConsumesKafka` (`type: kafka`), `ConsumesAsync` (`type: async`), or an `ImportEntry` (with a `from` URI). Not allowed in a capability document: use `capability.consumes`."
     },
     "exposes": {
       "type": "array",
@@ -1289,7 +1295,7 @@
         },
         "consumes": {
           "type": "array",
-          "description": "Consumed client adapters. Inline `ConsumesHttp`, `ConsumesMcp`, `ConsumesSql`, `ConsumesGrpc`, `ConsumesGraphql`, `ConsumesSmithy` or `ConsumesOas` entries, or `ImportEntry` references to a shared consumes file.",
+          "description": "Consumed client adapters. Inline `ConsumesHttp`, `ConsumesMcp`, `ConsumesSql`, `ConsumesGrpc`, `ConsumesGraphql`, `ConsumesSmithy`, `ConsumesOas`, `ConsumesKafka` or `ConsumesAsync` entries, or `ImportEntry` references to a shared consumes file.",
           "items": {
             "oneOf": [
               {
@@ -1312,6 +1318,12 @@
               },
               {
                 "$ref": "#/$defs/ConsumesOas"
+              },
+              {
+                "$ref": "#/$defs/ConsumesKafka"
+              },
+              {
+                "$ref": "#/$defs/ConsumesAsync"
               },
               {
                 "$ref": "#/$defs/ImportEntry"
@@ -4059,7 +4071,7 @@
             "$ref": "#/$defs/ConsumedEventSource"
           },
           "minProperties": 1,
-          "description": "Event sources of this upstream, keyed by source name: the facts it reports, how each arrives (`delivery`) and how a delivery maps to an event envelope `{eventId, name, timestamp, data}`. Flows start on a source with `on: {event: namespace.source}`, and an exposed MCP event can serve one directly with `source:`. This engine runs the sources delivered by `webhook`, and refuses to load one delivered by `poll` or `mcp` for now (`ikanos validate` accepts it)."
+          "description": "Event sources of this upstream, keyed by source name: the facts it reports, how each arrives (`delivery`) and how a delivery maps to an event envelope `{eventId, name, timestamp, data}`. Flows start on a source with `on: {event: namespace.source}`, and an exposed MCP event can serve one directly with `source:`. This engine runs every delivery type but Kafka share groups."
         }
       },
       "required": [
@@ -4327,7 +4339,7 @@
             "$ref": "#/$defs/ConsumedEventSource"
           },
           "minProperties": 1,
-          "description": "Event sources of this upstream, keyed by source name: the facts it reports, how each arrives (`delivery`) and how a delivery maps to an event envelope `{eventId, name, timestamp, data}`. Flows start on a source with `on: {event: namespace.source}`, and an exposed MCP event can serve one directly with `source:`. This engine runs the sources delivered by `webhook`, and refuses to load one delivered by `poll` or `mcp` for now (`ikanos validate` accepts it)."
+          "description": "Event sources of this upstream, keyed by source name: the facts it reports, how each arrives (`delivery`) and how a delivery maps to an event envelope `{eventId, name, timestamp, data}`. Flows start on a source with `on: {event: namespace.source}`, and an exposed MCP event can serve one directly with `source:`. This engine runs every delivery type but Kafka share groups."
         }
       },
       "required": [
@@ -4457,7 +4469,7 @@
             "$ref": "#/$defs/ConsumedEventSource"
           },
           "minProperties": 1,
-          "description": "Event sources of this upstream, keyed by source name: the facts it reports, how each arrives (`delivery`) and how a delivery maps to an event envelope `{eventId, name, timestamp, data}`. Flows start on a source with `on: {event: namespace.source}`, and an exposed MCP event can serve one directly with `source:`. This engine runs the sources delivered by `webhook`, and refuses to load one delivered by `poll` or `mcp` for now (`ikanos validate` accepts it)."
+          "description": "Event sources of this upstream, keyed by source name: the facts it reports, how each arrives (`delivery`) and how a delivery maps to an event envelope `{eventId, name, timestamp, data}`. Flows start on a source with `on: {event: namespace.source}`, and an exposed MCP event can serve one directly with `source:`. This engine runs every delivery type but Kafka share groups."
         }
       },
       "required": [
@@ -5140,7 +5152,7 @@
     },
     "ConsumedEventSource": {
       "type": "object",
-      "description": "An event source: a fact an upstream reports, how its deliveries arrive (`delivery`), and how each one maps to the envelope `{eventId, name, timestamp, data}` of SEP-3415. This engine runs the sources delivered by `webhook`, `poll`, `mcp` and `stream`. `key` gives each event an ordering key, on which a trigger with `on.ordered: key` runs one execution at a time. With `onFailure`, a flow an event starts is tried again when it fails, and an event that still fails, or whose payload does not fit the source, is kept as a dead letter.\n\n**Example**:\n```yaml\nevents:\n  ship-status-changed:\n    delivery:\n      type: webhook\n      match: \"headers['x-registry-event'] == 'ship.status-changed'\"\n    eventId: \"$.body.delivery_id\"\n    timestamp: \"$.body.changed_at\"\n    outputParameters:\n      imo: { type: string, mapping: \"$.body.imo_number\" }\n```",
+      "description": "An event source: a fact an upstream reports, how its deliveries arrive (`delivery`), and how each one maps to the envelope `{eventId, name, timestamp, data}` of SEP-3415. This engine runs the sources delivered by `webhook`, `poll`, `mcp`, `stream` and `kafka`. `key` gives each event an ordering key, on which a trigger with `on.ordered: key` runs one execution at a time. With `onFailure`, a flow an event starts is tried again when it fails, and an event that still fails, or whose payload does not fit the source, is kept as a dead letter.\n\n**Example**:\n```yaml\nevents:\n  ship-status-changed:\n    delivery:\n      type: webhook\n      match: \"headers['x-registry-event'] == 'ship.status-changed'\"\n    eventId: \"$.body.delivery_id\"\n    timestamp: \"$.body.changed_at\"\n    outputParameters:\n      imo: { type: string, mapping: \"$.body.imo_number\" }\n```",
       "properties": {
         "description": {
           "type": "string",
@@ -5214,7 +5226,7 @@
       "additionalProperties": false
     },
     "ConsumedEventDelivery": {
-      "description": "How the deliveries of an event source arrive, by `type`: `webhook` (the upstream sends them to the adapter's `webhooks` endpoint), `poll` (Ikanos calls an operation of the adapter on a schedule and reads new items from a cursor), `mcp` (an event of an upstream MCP server, on a consumed `mcp` adapter) or `stream` (a Server-Sent Events or WebSocket stream the upstream keeps open, on an `http` or `oas` adapter). One replica at a time reads a `poll`, `mcp` or `stream` source, under a lease kept in the durability store.",
+      "description": "How the deliveries of an event source arrive, by `type`: `webhook` (the upstream sends them to the adapter's `webhooks` endpoint), `poll` (Ikanos calls an operation of the adapter on a schedule and reads new items from a cursor), `mcp` (an event of an upstream MCP server, on a consumed `mcp` adapter) `stream` (a Server-Sent Events or WebSocket stream the upstream keeps open, on an `http` or `oas` adapter) or `kafka` (the records of a topic, on a `kafka` adapter). One replica at a time reads a `poll`, `mcp` or `stream` source, under a lease kept in the durability store; a Kafka consumer group shares a topic's partitions out among the replicas itself.",
       "oneOf": [
         {
           "type": "object",
@@ -5344,6 +5356,67 @@
             "type",
             "protocol",
             "call"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "type": {
+              "const": "kafka"
+            },
+            "topic": {
+              "type": "string",
+              "minLength": 1,
+              "description": "The topic whose records are the deliveries."
+            },
+            "group": {
+              "type": "string",
+              "enum": [
+                "consumer",
+                "share"
+              ],
+              "description": "`consumer` (the default): a consumer group, which shares the topic's partitions out among the replicas and keeps their order and offsets. `share`, a share group (a queue with per-record acknowledgement), is not run by this engine yet (`ikanos validate` accepts it)."
+            },
+            "groupId": {
+              "type": "string",
+              "minLength": 1,
+              "description": "The group's ID, `ikanos.<namespace>.<source>` by default. Two capabilities that read the same topic each need their own."
+            },
+            "startFrom": {
+              "type": "string",
+              "enum": [
+                "latest",
+                "earliest"
+              ],
+              "description": "Where the group starts on a partition it has no committed offset for: after the records there now (`latest`, the default), or with them (`earliest`). Otherwise it reads on from its committed offsets."
+            },
+            "valueFormat": {
+              "type": "string",
+              "enum": [
+                "json",
+                "string"
+              ],
+              "description": "How a record's value is read as `data`: JSON (the default; a value that is not JSON goes to the dead letters, or is skipped), or UTF-8 text."
+            },
+            "tombstones": {
+              "type": "string",
+              "enum": [
+                "skip",
+                "emit"
+              ],
+              "description": "What a record with no value (a tombstone, a deleted key on a compacted topic) does: nothing (`skip`, the default), or start flows as a delivery with `deleted: true` and `data: null`."
+            },
+            "match": {
+              "type": "string",
+              "minLength": 1,
+              "description": "A condition read like `onlyIf` over the record's `topic`, `partition`, `offset`, `key`, `headers`, `timestamp`, `deleted` and `data`, such as `headers['type'] == 'position'`: the records it does not hold for are skipped. Every record is a delivery when absent."
+            }
+          },
+          "description": "The records of a Kafka topic, on a consumed `kafka` adapter, read in a consumer group with `read_committed` isolation: the group shares the partitions out among the replicas, and its committed offsets are the cursor. A record's offset is committed once the flows it starts are recorded, so a record is delivered at least once, and the flows' keys drop a repeat. Each record is the delivery `{topic, partition, offset, key, headers, timestamp, data}`; its event ID is `topic-partition-offset` by default, its ordering key the record's key, its time the record's, and its `traceparent` and `tracestate` headers its trace context.",
+          "required": [
+            "type",
+            "topic"
           ],
           "additionalProperties": false
         }
@@ -7636,7 +7709,7 @@
             "$ref": "#/$defs/ConsumedEventSource"
           },
           "minProperties": 1,
-          "description": "Event sources of this upstream, keyed by source name: the facts it reports, how each arrives (`delivery`) and how a delivery maps to an event envelope `{eventId, name, timestamp, data}`. Flows start on a source with `on: {event: namespace.source}`, and an exposed MCP event can serve one directly with `source:`. This engine runs the sources delivered by `webhook`, and refuses to load one delivered by `poll` or `mcp` for now (`ikanos validate` accepts it)."
+          "description": "Event sources of this upstream, keyed by source name: the facts it reports, how each arrives (`delivery`) and how a delivery maps to an event envelope `{eventId, name, timestamp, data}`. Flows start on a source with `on: {event: namespace.source}`, and an exposed MCP event can serve one directly with `source:`. This engine runs every delivery type but Kafka share groups."
         }
       },
       "required": [
@@ -7769,7 +7842,7 @@
             "$ref": "#/$defs/ConsumedEventSource"
           },
           "minProperties": 1,
-          "description": "Event sources of this upstream, keyed by source name: the facts it reports, how each arrives (`delivery`) and how a delivery maps to an event envelope `{eventId, name, timestamp, data}`. Flows start on a source with `on: {event: namespace.source}`, and an exposed MCP event can serve one directly with `source:`. This engine runs the sources delivered by `webhook`, and refuses to load one delivered by `poll` or `mcp` for now (`ikanos validate` accepts it)."
+          "description": "Event sources of this upstream, keyed by source name: the facts it reports, how each arrives (`delivery`) and how a delivery maps to an event envelope `{eventId, name, timestamp, data}`. Flows start on a source with `on: {event: namespace.source}`, and an exposed MCP event can serve one directly with `source:`. This engine runs every delivery type but Kafka share groups."
         }
       },
       "required": [
@@ -8032,7 +8105,7 @@
             "$ref": "#/$defs/ConsumedEventSource"
           },
           "minProperties": 1,
-          "description": "Event sources of this upstream, keyed by source name: the facts it reports, how each arrives (`delivery`) and how a delivery maps to an event envelope `{eventId, name, timestamp, data}`. Flows start on a source with `on: {event: namespace.source}`, and an exposed MCP event can serve one directly with `source:`. This engine runs the sources delivered by `webhook`, and refuses to load one delivered by `poll` or `mcp` for now (`ikanos validate` accepts it)."
+          "description": "Event sources of this upstream, keyed by source name: the facts it reports, how each arrives (`delivery`) and how a delivery maps to an event envelope `{eventId, name, timestamp, data}`. Flows start on a source with `on: {event: namespace.source}`, and an exposed MCP event can serve one directly with `source:`. This engine runs every delivery type but Kafka share groups."
         }
       },
       "required": [
@@ -8195,7 +8268,7 @@
             "$ref": "#/$defs/ConsumedEventSource"
           },
           "minProperties": 1,
-          "description": "Event sources of this upstream, keyed by source name: the facts it reports, how each arrives (`delivery`) and how a delivery maps to an event envelope `{eventId, name, timestamp, data}`. Flows start on a source with `on: {event: namespace.source}`, and an exposed MCP event can serve one directly with `source:`. This engine runs the sources delivered by `webhook`, and refuses to load one delivered by `poll` or `mcp` for now (`ikanos validate` accepts it)."
+          "description": "Event sources of this upstream, keyed by source name: the facts it reports, how each arrives (`delivery`) and how a delivery maps to an event envelope `{eventId, name, timestamp, data}`. Flows start on a source with `on: {event: namespace.source}`, and an exposed MCP event can serve one directly with `source:`. This engine runs every delivery type but Kafka share groups."
         }
       },
       "required": [
@@ -8203,6 +8276,265 @@
         "type",
         "spec",
         "operations"
+      ],
+      "additionalProperties": false
+    },
+    "ConsumesKafka": {
+      "type": "object",
+      "description": "Kafka cluster adapter: the topics a capability reads as event sources (`events`, `delivery.type: kafka`). It has no operations, so a flow cannot call it; publishing to Kafka is not supported yet. Requires the `ikanos-client-kafka` module at runtime.\n\n**Example**:\n```yaml\n- type: kafka\n  namespace: ais\n  bootstrapServers: \"{{KAFKA_BROKERS}}\"\n  tls: true\n  authentication:\n    mechanism: SCRAM-SHA-512\n    username: \"{{KAFKA_USER}}\"\n    password: \"{{KAFKA_PASSWORD}}\"\n  events:\n    position-reported:\n      delivery:\n        type: kafka\n        topic: vessel.positions\n      outputParameters:\n        imo: { type: string, mapping: \"$.data.imo\" }\n```",
+      "properties": {
+        "namespace": {
+          "$ref": "#/$defs/IdentifierKebab",
+          "description": "Unique adapter identifier (kebab-case)."
+        },
+        "type": {
+          "type": "string",
+          "const": "kafka"
+        },
+        "description": {
+          "type": "string",
+          "description": "Description of this cluster."
+        },
+        "bootstrapServers": {
+          "type": "string",
+          "minLength": 1,
+          "description": "The brokers to connect to first, `host:port` separated by commas. Placeholders are resolved once at load time from `binds`."
+        },
+        "tls": {
+          "type": "boolean",
+          "description": "Whether connections use TLS, with the JVM's trust settings unless `properties` set others. No by default."
+        },
+        "authentication": {
+          "$ref": "#/$defs/KafkaAuthentication"
+        },
+        "properties": {
+          "$ref": "#/$defs/KafkaProperties"
+        },
+        "events": {
+          "type": "object",
+          "propertyNames": {
+            "$ref": "#/$defs/IdentifierKebab"
+          },
+          "additionalProperties": {
+            "$ref": "#/$defs/ConsumedEventSource"
+          },
+          "minProperties": 1,
+          "description": "Event sources of this cluster, keyed by source name, each delivered by `kafka` from one topic."
+        }
+      },
+      "required": [
+        "namespace",
+        "type",
+        "bootstrapServers",
+        "events"
+      ],
+      "additionalProperties": false
+    },
+    "KafkaAuthentication": {
+      "type": "object",
+      "description": "SASL authentication of a Kafka adapter. The values are usually templates of bindings (`{{KAFKA_PASSWORD}}`), resolved once at load.",
+      "properties": {
+        "mechanism": {
+          "type": "string",
+          "enum": [
+            "PLAIN",
+            "SCRAM-SHA-256",
+            "SCRAM-SHA-512"
+          ],
+          "description": "The SASL mechanism. `PLAIN` sends the password itself, so it needs `tls: true`."
+        },
+        "username": {
+          "type": "string",
+          "minLength": 1
+        },
+        "password": {
+          "type": "string",
+          "minLength": 1
+        }
+      },
+      "required": [
+        "mechanism",
+        "username",
+        "password"
+      ],
+      "additionalProperties": false
+    },
+    "KafkaProperties": {
+      "type": "object",
+      "additionalProperties": {
+        "type": "string"
+      },
+      "description": "Further Kafka consumer properties, by name, such as `client.id` or `ssl.truststore.location`; values may be templates of bindings. The ones the engine sets itself (`bootstrap.servers`, `security.protocol`, `sasl.mechanism`, `sasl.jaas.config`, `group.id`, `group.protocol`, `enable.auto.commit`, `auto.offset.reset`, `isolation.level`, `key.deserializer`, `value.deserializer`) are refused."
+    },
+    "ConsumesAsync": {
+      "type": "object",
+      "description": "AsyncAPI adapter: the event sources an upstream's AsyncAPI 3.x document describes, generated when the capability loads, as the `oas` adapter does for HTTP operations. It picks one server of the document, by `server` or as its only one, and becomes the adapter of that server's protocol: `kafka` and `kafka-secure` (TLS) a `kafka` adapter, one source per operation, the channel's address its topic; `ws` and `wss` an `http` adapter, one WebSocket `stream` source per operation, the channel's address its path. Another protocol fails the load. Each operation the upstream sends (`perspective: provider`, the default; `receive` with `perspective: consumer`) becomes a source named after its `operationId` in kebab-case, its payload fields from the message's JSON Schema payload (the top-level properties, required ones required). Only local `$ref`s of the document are read, and payloads in Avro or Protobuf fail the load.\n\n**Example**:\n```yaml\n- type: async\n  namespace: ais\n  spec: contracts/ais-asyncapi.yaml\n  server: production\n  authentication:\n    mechanism: SCRAM-SHA-512\n    username: \"{{KAFKA_USER}}\"\n    password: \"{{KAFKA_PASSWORD}}\"\n  operations:\n    include: [publishPositionReported]\n  events:\n    position-reported:\n      from: publishPositionReported\n      eventId: \"$.headers.event-id\"\n```",
+      "properties": {
+        "namespace": {
+          "$ref": "#/$defs/IdentifierKebab",
+          "description": "Unique adapter identifier (kebab-case)."
+        },
+        "type": {
+          "type": "string",
+          "const": "async"
+        },
+        "description": {
+          "type": "string",
+          "description": "Description of this upstream."
+        },
+        "spec": {
+          "type": "string",
+          "minLength": 1,
+          "description": "The local AsyncAPI 3.x document (YAML or JSON): a relative path inside the directory of the capability file, read once at load time, never fetched. An absolute path, a `..` that leaves the directory and a symbolic link pointing outside it are refused."
+        },
+        "server": {
+          "type": "string",
+          "minLength": 1,
+          "description": "The key of the document's server to read; may be left out when the document has one server."
+        },
+        "perspective": {
+          "type": "string",
+          "enum": [
+            "provider",
+            "consumer"
+          ],
+          "description": "Whose document it is: the upstream's (`provider`, the default), so the operations it `send`s are the sources, or one written for Ikanos (`consumer`), so the operations it `receive`s are."
+        },
+        "operations": {
+          "type": "object",
+          "properties": {
+            "include": {
+              "type": "array",
+              "items": {
+                "type": "string",
+                "minLength": 1
+              },
+              "minItems": 1,
+              "description": "The `operationId`s to import; all the operations of the right action by default."
+            }
+          },
+          "additionalProperties": false
+        },
+        "authentication": {
+          "$ref": "#/$defs/KafkaAuthentication",
+          "description": "For a Kafka server: its SASL authentication."
+        },
+        "properties": {
+          "$ref": "#/$defs/KafkaProperties",
+          "description": "For a Kafka server: further consumer properties."
+        },
+        "events": {
+          "type": "object",
+          "propertyNames": {
+            "$ref": "#/$defs/IdentifierKebab"
+          },
+          "additionalProperties": {
+            "$ref": "#/$defs/AsyncEventSource"
+          },
+          "description": "Overrides of generated sources, each naming its operation with `from`; the key is the source's name."
+        }
+      },
+      "required": [
+        "namespace",
+        "type",
+        "spec"
+      ],
+      "additionalProperties": false
+    },
+    "AsyncEventSource": {
+      "type": "object",
+      "description": "Overrides of the event source generated from one operation of the AsyncAPI document (`from`), under the name of its key. AsyncAPI has no event ID: a WebSocket source needs its `eventId` here.",
+      "properties": {
+        "from": {
+          "type": "string",
+          "minLength": 1,
+          "description": "The `operationId` (the key under `operations`) of the operation the source is generated from."
+        },
+        "description": {
+          "type": "string"
+        },
+        "delivery": {
+          "type": "object",
+          "description": "Fields of the generated delivery to set: for Kafka, `group`, `groupId`, `startFrom`, `valueFormat`, `tombstones` and `match`; for WebSocket, `match`, `cursor`, `with` and `subscribe`.",
+          "properties": {
+            "group": {
+              "type": "string",
+              "enum": [
+                "consumer",
+                "share"
+              ]
+            },
+            "groupId": {
+              "type": "string",
+              "minLength": 1
+            },
+            "startFrom": {
+              "type": "string",
+              "enum": [
+                "latest",
+                "earliest"
+              ]
+            },
+            "valueFormat": {
+              "type": "string",
+              "enum": [
+                "json",
+                "string"
+              ]
+            },
+            "tombstones": {
+              "type": "string",
+              "enum": [
+                "skip",
+                "emit"
+              ]
+            },
+            "match": {
+              "type": "string",
+              "minLength": 1
+            },
+            "cursor": {
+              "type": "string",
+              "pattern": "^[$]"
+            },
+            "with": {
+              "$ref": "#/$defs/WithInjector"
+            },
+            "subscribe": {
+              "type": "string",
+              "minLength": 1
+            }
+          },
+          "additionalProperties": false
+        },
+        "eventId": {
+          "type": "string",
+          "minLength": 1
+        },
+        "timestamp": {
+          "type": "string",
+          "pattern": "^[$]"
+        },
+        "key": {
+          "type": "string",
+          "minLength": 1
+        },
+        "outputParameters": {
+          "type": "object",
+          "propertyNames": {
+            "$ref": "#/$defs/EventFieldName"
+          },
+          "additionalProperties": {
+            "$ref": "#/$defs/EventSourceParameter"
+          },
+          "description": "Replaces the payload fields generated from the message's payload schema."
+        },
+        "onFailure": {
+          "$ref": "#/$defs/EventSourceOnFailure"
+        }
+      },
+      "required": [
+        "from"
       ],
       "additionalProperties": false
     },
