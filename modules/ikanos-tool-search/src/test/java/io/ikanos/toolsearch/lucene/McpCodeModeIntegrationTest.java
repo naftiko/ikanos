@@ -541,6 +541,28 @@ class McpCodeModeIntegrationTest {
     }
 
     @Test
+    void codeModeShouldLetABearerCallerMeetAnAuthorizationOfAccessAlone() throws Exception {
+        // A bearer token carries no validated claims: 'access' alone is met by the credential
+        Capability capability = capability(yaml("code", CONTROL,
+                "        authorization: { access: authenticated }").replace("""
+                          hints: { readOnly: true }
+                          codeMode: { dataFlow: source }
+                """, """
+                          hints: { readOnly: true }
+                          authorization: { access: authenticated }
+                          codeMode: { dataFlow: source }
+                """));
+        ObjectNode schema = JSON.createObjectNode();
+        schema.putArray("tools").add("list-ships");
+
+        JsonNode described = call(capability, "get-schema", schema);
+        JsonNode result = call(capability, "run-flow", run(CREW_FLOW));
+
+        assertTrue(described.toString().contains("List the ships"), described::toString);
+        assertFalse(result.path("isError").asBoolean(), result::toString);
+    }
+
+    @Test
     void codeModeShouldMeetAScopedAuthorizationWithTheCallersValidatedClaims()
             throws Exception {
         // Scopes need a token whose claims the adapter validates: oauth2

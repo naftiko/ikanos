@@ -396,8 +396,8 @@ public final class CodeMode {
                     "Code mode is turned off on this server."));
         }
         // Access checks read the token's claims as validated, not the templates' view of them
-        if (CallerClaims.isAnonymous() || AccessControl.check(requirement,
-                CallerClaims.currentValidatedClaims()) != null) {
+        if (CallerClaims.isAnonymous()
+                || !allows(requirement, CallerClaims.currentValidatedClaims())) {
             refused("gate");
             return new Answer(error(RunStoppedException.FORBIDDEN,
                     "This caller may not use code mode."));
@@ -430,12 +430,23 @@ public final class CodeMode {
     // ---------------------------------------------------------------------------------------
     // search-tools and get-schema
 
+    /**
+     * Whether a caller who is not anonymous meets a requirement, by the rule of
+     * {@link AccessControl#enforce}: {@code access} alone is met by any credential (anonymous
+     * callers are refused at the gate), and only scopes or claims are checked against the token's
+     * validated claims, which a bearer or API key credential does not have.
+     */
+    static boolean allows(AuthorizationSpec requirement, Map<String, Object> validated) {
+        return requirement == null || !requirement.requiresClaims()
+                || AccessControl.check(requirement, validated) == null;
+    }
+
     /** The callable tools of this caller, by name: those whose authorization it meets. */
     Map<String, Candidate> callableByCaller() {
         Map<String, Object> claims = CallerClaims.currentValidatedClaims();
         Map<String, Candidate> allowed = new LinkedHashMap<>();
         candidates.forEach((name, candidate) -> {
-            if (AccessControl.check(toolRequirement.apply(name), claims) == null) {
+            if (allows(toolRequirement.apply(name), claims)) {
                 allowed.put(name, candidate);
             }
         });
@@ -832,8 +843,8 @@ public final class CodeMode {
         boolean anonymous = CallerClaims.isAnonymous();
         SubmittedFlowToolInvoker asCaller = (toolName, arguments) -> {
             // Still allowed now: the same rule as at validation, with the caller's claims
-            if (!candidates.containsKey(toolName) || AccessControl.check(
-                    toolRequirement.apply(toolName), validated) != null) {
+            if (!candidates.containsKey(toolName)
+                    || !allows(toolRequirement.apply(toolName), validated)) {
                 throw new RunStoppedException(RunStoppedException.FORBIDDEN,
                         "The caller may no longer call tool '" + toolName + "'.");
             }
