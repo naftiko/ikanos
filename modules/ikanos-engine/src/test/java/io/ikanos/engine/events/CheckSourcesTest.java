@@ -101,7 +101,7 @@ class CheckSourcesTest {
             """;
 
     /** What a poll source hands over and keeps as dead letters. */
-    private static final class Recorder implements CheckSource.Sink {
+    private static class Recorder implements CheckSource.Sink {
         final List<EventEnvelope> delivered = new ArrayList<>();
         final List<String> dead = new ArrayList<>();
         RuntimeException failure;
@@ -522,6 +522,39 @@ class CheckSourcesTest {
 
         assertEquals(List.of("registry.ship-changed: After "
                 + CheckSource.MAX_ENRICHMENT_READS + " reads: ship lookup failed"), sink.dead);
+    }
+
+    @Test
+    void offerShouldDeadLetterAnEnrichmentThatKeepsFailingAfterAnotherDeliveryOfItsPage() {
+        SourceCheckpoints checkpoints = new SourceCheckpoints(null, Clock.systemUTC(), "a");
+        DirectRoute.EnrichmentFailed failed = new DirectRoute.EnrichmentFailed("lookup failed",
+                null);
+        Recorder sink = new Recorder() {
+            @Override
+            public void deliver(EventEnvelope event) {
+                if (event.eventId().equals("c2")) {
+                    throw failed;
+                }
+                super.deliver(event);
+            }
+        };
+        PollSource source = poll(POLLED + ON_FAILURE, checkpoints, sink,
+                (step, call, params) -> null);
+        ObjectNode first = JSON.createObjectNode();
+        ObjectNode a = first.putObject("item").put("id", "c1").put("imo", "IMO1");
+        ObjectNode second = JSON.createObjectNode();
+        ObjectNode b = second.putObject("item").put("id", "c2").put("imo", "IMO2");
+
+        for (int read = 1; read < CheckSource.MAX_ENRICHMENT_READS; read++) {
+            // Each read of the page delivers c1 again, then fails on c2
+            source.offer(first, Map.of(PollSource.ITEM, a));
+            assertThrows(DirectRoute.EnrichmentFailed.class,
+                    () -> source.offer(second, Map.of(PollSource.ITEM, b)));
+        }
+        source.offer(first, Map.of(PollSource.ITEM, a));
+        source.offer(second, Map.of(PollSource.ITEM, b));
+
+        assertEquals(1, sink.dead.size(), sink.dead.toString());
     }
 
     @Test
