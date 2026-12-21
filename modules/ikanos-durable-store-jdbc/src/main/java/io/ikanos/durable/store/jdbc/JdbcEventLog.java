@@ -222,8 +222,17 @@ final class JdbcEventLog implements EventLog {
         });
     }
 
+    /**
+     * {@inheritDoc}
+     *
+     * <p>Without a clock of its own, this store records events at the database's time, so it
+     * measures ages to the database's time too and ignores {@code now}: a replica whose clock runs
+     * ahead of the database would otherwise drop events still inside their floor.</p>
+     */
     @Override
     public long prune(Instant now, Function<String, Retention> retention) {
+        Instant measuredTo = clock != null ? now
+                : database.call(c -> JdbcDatabase.timeOf(c, null));
         List<String> names = database.call(c -> {
             List<String> found = new ArrayList<>();
             try (PreparedStatement s = c.prepareStatement("SELECT DISTINCT name FROM event_log");
@@ -238,7 +247,7 @@ final class JdbcEventLog implements EventLog {
         for (String name : names) {
             Retention kept = retention.apply(name);
             if (kept != null) {
-                dropped += database.call(c -> prune(c, name, now, kept));
+                dropped += database.call(c -> prune(c, name, measuredTo, kept));
             }
         }
         return dropped;
@@ -258,8 +267,14 @@ final class JdbcEventLog implements EventLog {
         Instant ageCutoff = kept.ageCutoff(now);
         if (ageCutoff != null) {
             String older = " FROM event_log WHERE name = ? AND recorded_at < ?";
-            through = Math.max(through, highest(c, older, name, ageCutoff, null));
-            dropped += delete(c, older, name, ageCutoff, null);
+            long oldest = highest(c, older, name, ageCutoff, null);
+            if (oldest > 0) {
+                // Bounded by the sequence just read: an event that commits between the two
+                // statements is left for the next prune rather than dropped uncounted
+                String upTo = older + " AND sequence <= ?";
+                through = Math.max(through, oldest);
+                dropped += delete(c, upTo, name, ageCutoff, oldest);
+            }
         }
         if (kept.maxEvents() > 0) {
             // The newest event past the count to keep: it and the older-numbered events below the
