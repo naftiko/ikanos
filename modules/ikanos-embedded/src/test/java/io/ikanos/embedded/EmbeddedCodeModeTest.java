@@ -59,6 +59,8 @@ class EmbeddedCodeModeTest {
               - {name: send, type: call, what: notify, with: {text: "{{fleet.ships.0.name}}"}}
             """;
 
+    private static final String SCOPED = "{ scopes: [\"fleet:read\"] }";
+
     private HttpServer upstream;
     private final AtomicInteger notifications = new AtomicInteger();
     private EmbeddedCapabilities capabilities;
@@ -94,15 +96,15 @@ class EmbeddedCodeModeTest {
     }
 
     private EmbeddedToolCatalog catalog() throws IOException {
-        return catalog(false, "");
+        return catalog(null, "");
     }
 
     /**
-     * @param scoped whether {@code list-ships} requires scope {@code fleet:read}, which needs an
-     *        adapter that validates tokens: {@code oauth2}
+     * @param authorization the {@code authorization} of {@code list-ships}, or {@code null} for
+     *        none; it needs an adapter that validates tokens: {@code oauth2}
      * @param prefix the prefix of the names the catalog shows
      */
-    private EmbeddedToolCatalog catalog(boolean scoped, String prefix) throws IOException {
+    private EmbeddedToolCatalog catalog(String authorization, String prefix) throws IOException {
         String yaml = """
                 ikanos: "%s"
                 info:
@@ -148,13 +150,13 @@ class EmbeddedCodeModeTest {
                         call: registry.notify
                         with:
                           text: "{{text}}"
-                """.formatted(IKANOS, upstream.getAddress().getPort(), scoped ? """
+                """.formatted(IKANOS, upstream.getAddress().getPort(), authorization != null ? """
                     authentication:
                       type: oauth2
                       authorizationServerUri: "https://auth.example.com"
                       resource: "https://fleet.example.com/mcp"
                       scopes: ["fleet:read"]
-                """ : "", scoped ? "        authorization: { scopes: [\"fleet:read\"] }" : "");
+                """ : "", authorization != null ? "        authorization: " + authorization : "");
         Capability capability = EmbeddedCapabilities.load(
                 new ByteArrayInputStream(yaml.getBytes(StandardCharsets.UTF_8)), false);
         capabilities = EmbeddedCapabilities.of(capability).start();
@@ -347,7 +349,7 @@ class EmbeddedCodeModeTest {
 
     @Test
     void runFlowShouldCallAScopedToolOnlyForACallerWithItsScope() throws IOException {
-        EmbeddedCodeMode codeMode = EmbeddedCodeMode.builder().catalog(catalog(true, ""))
+        EmbeddedCodeMode codeMode = EmbeddedCodeMode.builder().catalog(catalog(SCOPED, ""))
                 .build();
 
         ToolOutcome granted = runFlow(
@@ -361,8 +363,22 @@ class EmbeddedCodeModeTest {
     }
 
     @Test
+    void runFlowShouldRefuseAnAuthenticatedToolToACallerWithoutClaims() throws IOException {
+        // As a bridge's AccessControl.check refuses a direct call: no claims, no caller
+        EmbeddedCodeMode codeMode = EmbeddedCodeMode.builder()
+                .catalog(catalog("{ access: authenticated }", "")).build();
+
+        ToolOutcome refused = runFlow(codeMode.tools(), SHIP_NAMES);
+        ToolOutcome granted = runFlow(codeMode.tools(Map.of("sub", "alice")), SHIP_NAMES);
+
+        assertTrue(structured(refused).toString().contains("unknown-tool"),
+                structured(refused)::toString);
+        assertInstanceOf(ToolOutcome.Success.class, granted, granted::toString);
+    }
+
+    @Test
     void runFlowShouldCallToolsByTheNamesTheCatalogShows() throws IOException {
-        EmbeddedCodeMode codeMode = EmbeddedCodeMode.builder().catalog(catalog(false, "fleet_"))
+        EmbeddedCodeMode codeMode = EmbeddedCodeMode.builder().catalog(catalog(null, "fleet_"))
                 .build();
 
         ToolOutcome shown = runFlow(codeMode.tools(), SHIP_NAMES.replace("what: list-ships",

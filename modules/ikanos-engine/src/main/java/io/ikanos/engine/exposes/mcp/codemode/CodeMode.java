@@ -489,13 +489,18 @@ public final class CodeMode {
     // search-tools and get-schema
 
     /**
-     * Whether a caller who is not anonymous meets a requirement, by the rule of
-     * {@link AccessControl#enforce}: {@code access} alone is met by any caller the gate lets
-     * in, and only scopes or claims are checked against the token's
-     * validated claims, which a bearer or API key credential does not have.
+     * Whether a caller who is not anonymous meets a requirement. On a server, by the rule of
+     * {@link AccessControl#enforce}: {@code access} alone is met by any caller the gate lets in,
+     * and only scopes or claims are checked against the token's validated claims, which a bearer
+     * or API key credential does not have. Embedded, the harness has no credential but its claims,
+     * so every requirement is checked against them, as a bridge checks a direct tool call: a
+     * caller without claims meets none.
      */
-    static boolean allows(AuthorizationSpec requirement, Map<String, Object> validated) {
-        return requirement == null || !requirement.requiresClaims()
+    boolean allows(AuthorizationSpec requirement, Map<String, Object> validated) {
+        if (requirement == null) {
+            return true;
+        }
+        return (!embedded && !requirement.requiresClaims())
                 || AccessControl.check(requirement, validated) == null;
     }
 
