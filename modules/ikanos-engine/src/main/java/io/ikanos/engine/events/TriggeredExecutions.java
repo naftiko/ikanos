@@ -92,7 +92,7 @@ import tools.jackson.databind.node.ObjectNode;
  * per lane, the flow and the event's ordering key ({@link OrderedLanes}), in the order they were
  * started, and a restart resumes them in that order. Each is labelled with its lane
  * ({@value #LANE}), so that on a shared store another replica takes a lane over only once no
- * replica runs it: when the oldest unfinished execution of the lane is one whose lease expired.
+ * replica runs it: when no unfinished execution of the lane is leased.
  * A new execution whose lane has another unfinished one that this process does not run is left
  * for that takeover, and a replica that finds an execution of its lane taken over
  * gives up the rest of the lane queued behind it. One race remains, needing a replica that
@@ -108,6 +108,9 @@ final class TriggeredExecutions {
 
     /** The older executions of its lane a new ordered execution looks at, at most. */
     static final int LANE_SCAN = 64;
+
+    /** The locks that lanes share, by the hash of their digest. */
+    private static final int LANE_GUARDS = 64;
 
     /** The entry recorded with an execution: {@code event:<namespace>.<flow>}. */
     static final String ENTRY_PREFIX = "event:";
@@ -150,8 +153,8 @@ final class TriggeredExecutions {
     private final DeadLetters deadLetters;
     private final ExecutorService workers;
     private final OrderedLanes lanes;
-    /** Makes a lane's check and dispatch one step with giving the lane up. */
-    private final Object laneGuard = new Object();
+    /** Make a lane's check and dispatch one step with giving the lane up. */
+    private final Object[] laneGuards = new Object[LANE_GUARDS];
     private final Map<ExecutionId, Future<?>> running = new ConcurrentHashMap<>();
     private final AtomicBoolean draining = new AtomicBoolean();
     private final Map<String, Instant> seen = new LinkedHashMap<>(16, 0.75f, false) {
@@ -193,6 +196,7 @@ final class TriggeredExecutions {
         this.deadLetters = deadLetters;
         this.workers = workers;
         this.lanes = new OrderedLanes(workers);
+        java.util.Arrays.setAll(laneGuards, i -> new Object());
     }
 
     /** The attempts of the flows the events of {@code name} start. */
@@ -515,9 +519,10 @@ final class TriggeredExecutions {
 
     /**
      * Of the unowned executions of a shared store, oldest first, those this replica may run: an
-     * unordered one, or one of a lane that no replica runs, which is when the oldest unfinished
-     * execution of the lane is unowned too. A lane whose oldest one another replica runs is left
-     * to it, with the executions waiting behind it there.
+     * unordered one, or one of a lane that no replica runs, which is when every unfinished
+     * execution of the lane is unowned (the first {@value #LANE_SCAN} looked at; a longer lane
+     * waits until it shortens). A lane one of whose executions another replica runs is left to
+     * it, with the executions waiting there.
      */
     private List<ExecutionRecord> freeLanes(List<ExecutionRecord> unowned) {
         Map<String, Boolean> free = new java.util.HashMap<>();
@@ -526,8 +531,12 @@ final class TriggeredExecutions {
         List<ExecutionRecord> runnable = new ArrayList<>();
         for (ExecutionRecord record : unowned) {
             String lane = record.labels().get(LANE);
-            if (lane == null || free.computeIfAbsent(lane, l -> oldestOfLane(l)
-                    .map(oldest -> ids.contains(oldest.executionId())).orElse(true))) {
+            if (lane == null || free.computeIfAbsent(lane, l -> {
+                List<ExecutionRecord> all = runner.listLabelled(ExecutionStatus.RUNNING, LANE, l,
+                        null, LANE_SCAN + 1);
+                return all.size() <= LANE_SCAN
+                        && all.stream().allMatch(each -> ids.contains(each.executionId()));
+            })) {
                 runnable.add(record);
             }
         }
@@ -618,7 +627,7 @@ final class TriggeredExecutions {
             return;
         }
         // With yieldLane: a lane given up is never queued to again in between
-        synchronized (laneGuard) {
+        synchronized (laneGuard(lane)) {
             if (!othersElsewhere(id, digest(lane))) {
                 submit(id, trigger, lane);
             }
@@ -645,7 +654,7 @@ final class TriggeredExecutions {
      * unowned for that replica's takeover rather than run beside it.
      */
     private void yieldLane(ExecutionId id, String lane) {
-        synchronized (laneGuard) {
+        synchronized (laneGuard(lane)) {
             running.remove(id);
             for (Runnable task : lanes.drop(lane)) {
                 if (task instanceof FutureTask<?> future) {
@@ -656,10 +665,9 @@ final class TriggeredExecutions {
         }
     }
 
-    /** The oldest unfinished execution of a lane, by the digest it is labelled with. */
-    private Optional<ExecutionRecord> oldestOfLane(String laneLabel) {
-        return runner.listLabelled(ExecutionStatus.RUNNING, LANE, laneLabel, null, 1).stream()
-                .findFirst();
+    /** The lock of a lane: only a start and a yield of the same lane exclude each other. */
+    private Object laneGuard(String lane) {
+        return laneGuards[Math.floorMod(lane.hashCode(), LANE_GUARDS)];
     }
 
     private void submit(ExecutionId id, FlowTrigger trigger, String lane) {
