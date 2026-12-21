@@ -494,7 +494,7 @@ public final class CodeMode {
      * and only scopes or claims are checked against the token's validated claims, which a bearer
      * or API key credential does not have. Embedded, the harness has no credential but its claims,
      * so every requirement is checked against them, as a bridge checks a direct tool call: a
-     * caller without claims meets none.
+     * caller without claims meets only {@code access: anonymous}.
      */
     boolean allows(AuthorizationSpec requirement, Map<String, Object> validated) {
         if (requirement == null) {
