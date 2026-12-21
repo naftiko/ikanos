@@ -24,6 +24,7 @@ import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicReference;
 import java.util.concurrent.locks.Condition;
 import java.util.concurrent.locks.ReentrantLock;
 import java.util.logging.Level;
@@ -147,8 +148,8 @@ public final class EventsRuntime {
     private volatile Thread follower;
     private volatile Thread registering;
     private final AtomicBoolean storesClosed = new AtomicBoolean();
-    private volatile Thread watcher;
-    private volatile SubscriptionStore subscriptions;
+    private final AtomicReference<Thread> watcher = new AtomicReference<>();
+    private final AtomicReference<SubscriptionStore> subscriptions = new AtomicReference<>();
 
     /** The events an MCP adapter serves. */
     private record Served(McpServerAdapter adapter, List<ServedEvent> events) {
@@ -330,7 +331,7 @@ public final class EventsRuntime {
             events.getAllowedCallbackOrigins().addAll(origins);
             served.add(adapter);
         }
-        subscriptions = store;
+        subscriptions.set(store);
     }
 
     /**
@@ -547,7 +548,7 @@ public final class EventsRuntime {
         }
         Thread watching = Thread.ofVirtual().name("ikanos-events-watcher")
                 .unstarted(this::watch);
-        watcher = watching;
+        watcher.set(watching);
         watching.start();
         // A shared listener is started by the server host; an endpoint's own one here
         for (WebhookServerAdapter webhook : webhooks) {
@@ -576,7 +577,7 @@ public final class EventsRuntime {
             webhook.stop();
         }
         // The follower, the registrar and the watcher end before the flows drain and the stores close
-        for (Thread thread : new Thread[] {follower, registering, watcher}) {
+        for (Thread thread : new Thread[] {follower, registering, watcher.get()}) {
             if (thread == null) {
                 continue;
             }
@@ -664,7 +665,7 @@ public final class EventsRuntime {
         if (dropped > 0) {
             LOGGER.log(Level.FINE, () -> "Dropped " + dropped + " event(s) past retention");
         }
-        SubscriptionStore store = subscriptions;
+        SubscriptionStore store = subscriptions.get();
         if (store != null) {
             store.purgeExpired(now);
         }
