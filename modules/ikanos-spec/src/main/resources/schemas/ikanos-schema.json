@@ -5060,6 +5060,11 @@
         }
       ]
     },
+    "EventFieldName": {
+      "type": "string",
+      "pattern": "^[A-Za-z_][A-Za-z0-9_]*$",
+      "description": "The name of an event payload field or of a subscription argument: a CEL identifier (letters, digits and `_`, not starting with a digit), so guards and filters read it as `data.<name>` or `args.<name>`. A dash would read as minus in CEL. To keep an upstream field whose name has a dash, give it another name here and read it with `mapping` (`newStatus: { type: string, mapping: \"$.body.new-status\" }`)."
+    },
     "EventPayloadParameterBase": {
       "type": "object",
       "description": "A field of an event payload (`data`): its type, and for an object or an array the shape of what it holds. CEL guards over the event are type-checked against these fields when the capability loads, so a misspelled field or a string compared with a number fails the load.",
@@ -5088,7 +5093,7 @@
         "properties": {
           "type": "object",
           "propertyNames": {
-            "pattern": "^[a-zA-Z0-9-_]+$"
+            "$ref": "#/$defs/EventFieldName"
           },
           "additionalProperties": {
             "$ref": "#/$defs/EventPayloadParameter"
@@ -5157,7 +5162,7 @@
         "outputParameters": {
           "type": "object",
           "propertyNames": {
-            "pattern": "^[a-zA-Z0-9-_]+$"
+            "$ref": "#/$defs/EventFieldName"
           },
           "additionalProperties": {
             "$ref": "#/$defs/EventSourceParameter"
@@ -5501,7 +5506,7 @@
         "outputParameters": {
           "type": "object",
           "propertyNames": {
-            "pattern": "^[a-zA-Z0-9-_]+$"
+            "$ref": "#/$defs/EventFieldName"
           },
           "additionalProperties": {
             "$ref": "#/$defs/EventPayloadParameter"
@@ -5687,7 +5692,7 @@
             "inputParameters": {
               "type": "object",
               "propertyNames": {
-                "pattern": "^[a-zA-Z0-9-_]+$"
+                "$ref": "#/$defs/EventFieldName"
               },
               "additionalProperties": {
                 "$ref": "#/$defs/McpToolInputParameter"
@@ -5736,7 +5741,7 @@
             "inputParameters": {
               "type": "object",
               "propertyNames": {
-                "pattern": "^[a-zA-Z0-9-_]+$"
+                "$ref": "#/$defs/EventFieldName"
               },
               "additionalProperties": {
                 "$ref": "#/$defs/McpToolInputParameter"
@@ -5767,7 +5772,7 @@
             "outputParameters": {
               "type": "object",
               "propertyNames": {
-                "pattern": "^[a-zA-Z0-9-_]+$"
+                "$ref": "#/$defs/EventFieldName"
               },
               "additionalProperties": {
                 "$ref": "#/$defs/EventPayloadParameter"

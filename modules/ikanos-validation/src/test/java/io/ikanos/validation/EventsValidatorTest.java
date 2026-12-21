@@ -223,6 +223,25 @@ class EventsValidatorTest {
     }
 
     @Test
+    void checkShouldRefuseAnEmitThatSetsAFieldTheContractDoesNotHave() {
+        assertOneError(errorsWith("with: { imo: \"{{imo}}\" }",
+                "with: { imo: \"{{imo}}\", flag: \"{{imo}}\" }"),
+                "sets 'flag', which is not a field of contract 'voyages.ship-departed'");
+    }
+
+    @Test
+    void checkShouldRefuseAnEmitThatLeavesOutARequiredField() {
+        assertOneError(errorsWith("name: { type: string }",
+                "name: { type: string, required: true }"),
+                "does not set 'name', a required field of contract 'voyages.ship-departed'");
+    }
+
+    @Test
+    void checkShouldAcceptAnEmitThatLeavesOutAnOptionalField() {
+        assertTrue(errors(document()).isEmpty());
+    }
+
+    @Test
     void checkShouldRefuseAnAwaitOnAnUnknownEvent() {
         assertOneError(errorsWith("event: voyages.ship-departed\n              match",
                 "event: voyages.ship-sailed\n              match"), "voyages.ship-sailed");
