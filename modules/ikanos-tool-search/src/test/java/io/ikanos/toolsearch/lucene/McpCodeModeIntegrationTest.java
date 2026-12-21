@@ -396,6 +396,7 @@ class McpCodeModeIntegrationTest {
         JsonNode structured = result.path("structuredContent");
         assertEquals("step-failed", structured.path("code").asString(), result::toString);
         assertEquals("oops", structured.path("step").asString(), result::toString);
+        assertFalse(result.toString().contains("upstream detail"), result::toString);
     }
 
     @Test
@@ -452,6 +453,45 @@ class McpCodeModeIntegrationTest {
         assertEquals("declined", result.path("structuredContent").path("code").asString(),
                 result::toString);
         assertEquals(0, notifications.get());
+    }
+
+    @Test
+    void runFlowShouldRefuseAnAcceptWhenTheSameApprovalWasDeclined() throws Exception {
+        Capability capability = capabilityIn("code");
+        ObjectNode first = JSON.createObjectNode();
+        first.put("name", "run-flow");
+        first.set("arguments", run(NOTIFY_FLOW));
+        String state = request(capability, "tools/call", first, true).path("result")
+                .path("requestState").asString();
+        for (String action : List.of("decline", "accept")) {
+            ObjectNode retry = JSON.createObjectNode();
+            retry.put("name", "run-flow");
+            retry.set("arguments", run(NOTIFY_FLOW));
+            retry.put("requestState", state);
+            ObjectNode response = retry.putObject("inputResponses").putObject("approve-flow");
+            response.put("action", action);
+            response.putObject("content").put("approve", true);
+            JsonNode answer = request(capability, "tools/call", retry, true);
+            if (action.equals("accept")) {
+                assertFalse(answer.path("error").isMissingNode(), answer::toString);
+            }
+        }
+        assertEquals(0, notifications.get());
+    }
+
+    @Test
+    void runFlowShouldCountARequestStateThatDoesNotOpenAgainstTheHourlyLimit()
+            throws Exception {
+        Capability capability = capability(yaml("code\n        maxRunsPerHour: 1", CONTROL, ""));
+        ObjectNode bogus = JSON.createObjectNode();
+        bogus.put("name", "run-flow");
+        bogus.set("arguments", run(CREW_FLOW));
+        bogus.put("requestState", "bogus");
+        assertFalse(request(capability, "tools/call", bogus, true).path("error").isMissingNode());
+
+        JsonNode result = call(capability, "run-flow", run(CREW_FLOW));
+        assertEquals("too-many-runs", result.path("structuredContent").path("code").asString(),
+                result::toString);
     }
 
     @Test
