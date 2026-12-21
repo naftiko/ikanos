@@ -39,6 +39,7 @@ import org.restlet.data.Status;
 import org.restlet.representation.StringRepresentation;
 import org.restlet.resource.Finder;
 import io.ikanos.Capability;
+import io.ikanos.engine.exposes.CallerClaims;
 import io.ikanos.engine.exposes.control.CodeModeResource;
 import io.ikanos.engine.exposes.mcp.McpServerAdapter;
 import io.ikanos.engine.exposes.mcp.ProtocolDispatcher;
@@ -537,6 +538,40 @@ class McpCodeModeIntegrationTest {
         assertTrue(result.path("structuredContent").path("message").asString()
                 .contains("in the last hour"), result::toString);
         assertEquals(0, notifications.get());
+    }
+
+    @Test
+    void codeModeShouldMeetAScopedAuthorizationWithTheCallersValidatedClaims()
+            throws Exception {
+        // Scopes need a token whose claims the adapter validates: oauth2
+        Capability capability = capability(yaml("code", CONTROL,
+                "        authorization: { scopes: [\"fleet:read\"] }").replace("""
+                      authentication:
+                        type: bearer
+                        token: "mcp-token"
+                """, """
+                      authentication:
+                        type: oauth2
+                        authorizationServerUri: "https://auth.example.com"
+                        resource: "https://fleet.example.com/mcp"
+                        scopes: ["fleet:read"]
+                """));
+        ObjectNode schema = JSON.createObjectNode();
+        schema.putArray("tools").add("list-ships");
+
+        JsonNode granted = CallerClaims.runAs(
+                CallerClaims.of(Map.of("sub", "alice", "scope", "fleet:read")), false,
+                () -> call(capability, "get-schema", schema.deepCopy()));
+        JsonNode refused = CallerClaims.runAs(
+                CallerClaims.of(Map.of("sub", "bob", "scope", "fleet:write")), false,
+                () -> call(capability, "get-schema", schema.deepCopy()));
+        JsonNode result = CallerClaims.runAs(
+                CallerClaims.of(Map.of("sub", "alice", "scope", "fleet:read")), false,
+                () -> call(capability, "run-flow", run(CREW_FLOW)));
+
+        assertTrue(granted.toString().contains("List the ships"), granted::toString);
+        assertFalse(refused.toString().contains("List the ships"), refused::toString);
+        assertFalse(result.path("isError").asBoolean(), result::toString);
     }
 
     @Test

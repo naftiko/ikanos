@@ -395,8 +395,9 @@ public final class CodeMode {
             return new Answer(error(RunStoppedException.DISABLED,
                     "Code mode is turned off on this server."));
         }
+        // Access checks read the token's claims as validated, not the templates' view of them
         if (CallerClaims.isAnonymous() || AccessControl.check(requirement,
-                CallerClaims.current()) != null) {
+                CallerClaims.currentValidatedClaims()) != null) {
             refused("gate");
             return new Answer(error(RunStoppedException.FORBIDDEN,
                     "This caller may not use code mode."));
@@ -431,7 +432,7 @@ public final class CodeMode {
 
     /** The callable tools of this caller, by name: those whose authorization it meets. */
     Map<String, Candidate> callableByCaller() {
-        Map<String, Object> claims = CallerClaims.current();
+        Map<String, Object> claims = CallerClaims.currentValidatedClaims();
         Map<String, Candidate> allowed = new LinkedHashMap<>();
         candidates.forEach((name, candidate) -> {
             if (AccessControl.check(toolRequirement.apply(name), claims) == null) {
@@ -606,6 +607,7 @@ public final class CodeMode {
                                     candidate.sink(), candidate.needsApproval());
                 });
         if (!validation.accepted()) {
+            chargeRetry(retry, principal);
             refused(stageOf(validation.problems()));
             return new Answer(problems("The flow was refused; fix it and submit it again.",
                     validation.problems()));
@@ -614,6 +616,7 @@ public final class CodeMode {
         JsonNode inputs = arguments.get("inputs");
         List<SubmittedFlowValidator.Problem> inputProblems = flow.checkInputs(inputs);
         if (!inputProblems.isEmpty()) {
+            chargeRetry(retry, principal);
             refused("inputs");
             return new Answer(problems("The inputs do not match the flow's inputParameters.",
                     inputProblems));
@@ -635,6 +638,7 @@ public final class CodeMode {
                     : null;
             if (nonce == null
                     || !flow.hash().equals(content.bound().path("h").asString(null))) {
+                chargeRetry(retry, principal);
                 throw new IllegalArgumentException("requestState does not match this flow");
             }
             JsonNode response = params.path("inputResponses").path(APPROVAL_KEY);
@@ -643,6 +647,7 @@ public final class CodeMode {
             if (!approved) {
                 // A decline uses the approval up: the same state cannot be accepted later
                 if (!approvals.claim(nonce, content.expiresAt())) {
+                    chargeRetry(retry, principal);
                     throw new IllegalArgumentException("requestState was already used");
                 }
                 TelemetryBootstrap.get().getMetrics().recordCodeModeRun(namespace, "declined", 0);
@@ -664,14 +669,26 @@ public final class CodeMode {
             }
             if (!claimed) {
                 releaseSlot(principal);
+                chargeRetry(retry, principal);
                 throw new IllegalArgumentException("requestState was already used");
             }
         } else if (retry) {
+            chargeRetry(retry, principal);
             throw new IllegalArgumentException("requestState does not match this flow");
         } else if (!acquireSlot(principal)) {
             return new Answer(tooManyRuns());
         }
         return new Answer(runAccepted(flow, inputs, principal));
+    }
+
+    /**
+     * Counts a retry of an approval round that neither runs nor declines its flow against the
+     * hourly limit, as a new submission: its validation was not free.
+     */
+    private void chargeRetry(boolean retry, String principal) {
+        if (retry) {
+            withinHourlyLimit(principal);
+        }
     }
 
     /** Takes one of {@code principal}'s run slots; false when all are taken. */
@@ -797,11 +814,12 @@ public final class CodeMode {
     private ObjectNode execute(SubmittedFlow flow, JsonNode inputs) {
         // Every tool runs as this caller, on whatever thread a parallel track takes
         Map<String, Object> caller = CallerClaims.current();
+        Map<String, Object> validated = CallerClaims.currentValidatedClaims();
         boolean anonymous = CallerClaims.isAnonymous();
         SubmittedFlowToolInvoker asCaller = (toolName, arguments) -> {
             // Still allowed now: the same rule as at validation, with the caller's claims
             if (!candidates.containsKey(toolName) || AccessControl.check(
-                    toolRequirement.apply(toolName), caller) != null) {
+                    toolRequirement.apply(toolName), validated) != null) {
                 throw new RunStoppedException(RunStoppedException.FORBIDDEN,
                         "The caller may no longer call tool '" + toolName + "'.");
             }
