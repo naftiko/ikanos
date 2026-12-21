@@ -82,6 +82,8 @@ public class ControlServerAdapter extends ServerAdapter {
         // Code mode flag: only where it is declared, behind the port's authentication
         if (management.getCodeMode() != null) {
             router.attach("/code-mode", CodeModeResource.class);
+            router.attach("/code-mode/flows", CodeModeFlowsResource.class);
+            router.attach("/code-mode/flows/{hash}", CodeModeFlowsResource.class);
         }
 
         // Observability endpoints — metrics and traces live under observability
