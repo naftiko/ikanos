@@ -621,7 +621,9 @@ public class Converter {
             }
         }
         try {
-            com.jayway.jsonpath.DocumentContext context = bounded(limits, named).parse(root);
+            // append changes the array it reads: a copy keeps the caller's document as it was
+            com.jayway.jsonpath.DocumentContext context = bounded(limits, named)
+                    .parse(functions.appends() && root != null ? root.deepCopy() : root);
             // Jayway keeps the value of each path argument on the compiled path, and its cache
             // shares one compiled path between threads: a fresh one per read keeps callers apart
             JsonNode found = functions.pathArguments() > 0
@@ -795,7 +797,11 @@ public class Converter {
      * @param perElement whether a function with a path argument comes after a wildcard, a
      *        filter or a scan
      */
-    record FunctionArguments(int pathArguments, boolean perElement) {
+    record FunctionArguments(int pathArguments, boolean perElement, boolean appends) {
+
+        FunctionArguments(int pathArguments, boolean perElement) {
+            this(pathArguments, perElement, false);
+        }
 
         /**
          * Reads the functions of {@code mapping} from its compiled path, whatever its spelling
@@ -821,7 +827,9 @@ public class Converter {
             if (pathArguments[0] > 0 && (!path.isDefinite() || mapping.contains(".."))) {
                 perElement[0] = true;
             }
-            return new FunctionArguments(pathArguments[0], perElement[0]);
+            // append adds to the array it is called on, in the document read
+            return new FunctionArguments(pathArguments[0], perElement[0],
+                    path.toString().contains(".append("));
         }
 
         private static void walk(com.jayway.jsonpath.internal.Path path, int[] pathArguments,

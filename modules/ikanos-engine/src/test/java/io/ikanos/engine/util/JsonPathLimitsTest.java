@@ -224,6 +224,14 @@ class JsonPathLimitsTest {
                         true, null, JsonPathLimits.DEFAULT));
     }
 
+    @Test
+    void jsonPathFindShouldLeaveTheDocumentAsItWasWhenAMappingAppends() {
+        JsonNode root = document(1);
+        Converter.jsonPathFind(root, "$.items[0].tags.append('z')", true, null,
+                JsonPathLimits.DEFAULT);
+        assertEquals(2, root.path("items").path(0).path("tags").size(), root.toString());
+    }
+
     private static JsonNode spaced(int count) {
         ObjectNode root = JsonNodeFactory.instance.objectNode();
         ArrayNode items = root.putArray("items");
