@@ -520,8 +520,8 @@ final class TriggeredExecutions {
     /**
      * Of the unowned executions of a shared store, oldest first, those this replica may run: an
      * unordered one, or one of a lane that no replica runs, which is when every unfinished
-     * execution of the lane is unowned (the first {@value #LANE_SCAN} looked at; a longer lane
-     * waits until it shortens). A lane one of whose executions another replica runs is left to
+     * execution of the lane is unowned (of a longer lane, the oldest {@value #LANE_SCAN} and one
+     * more looked at: those a replica runs first). A lane one of whose executions another replica runs is left to
      * it, with the executions waiting there.
      */
     private List<ExecutionRecord> freeLanes(List<ExecutionRecord> unowned) {
@@ -534,8 +534,7 @@ final class TriggeredExecutions {
             if (lane == null || free.computeIfAbsent(lane, l -> {
                 List<ExecutionRecord> all = runner.listLabelled(ExecutionStatus.RUNNING, LANE, l,
                         null, LANE_SCAN + 1);
-                return all.size() <= LANE_SCAN
-                        && all.stream().allMatch(each -> ids.contains(each.executionId()));
+                return all.stream().allMatch(each -> ids.contains(each.executionId()));
             })) {
                 runnable.add(record);
             }

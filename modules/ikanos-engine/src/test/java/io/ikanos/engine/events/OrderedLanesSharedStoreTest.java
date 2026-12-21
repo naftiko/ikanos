@@ -209,6 +209,22 @@ class OrderedLanesSharedStoreTest {
     }
 
     @Test
+    void aLaneLongerThanTheScanShouldBeTakenOverWhole() {
+        Stores stores = sharedStores();
+        FlowTrigger trigger = orderedTrigger();
+        TriggeredExecutions replicaB = replica(stores, "b", trigger, new Capturing());
+        int count = TriggeredExecutions.LANE_SCAN * 2 + 3;
+        for (int i = 0; i < count; i++) {
+            assertTrue(replicaB.start(trigger, event("e" + i, "IMO1"), false));
+        }
+        // Replica b stopped with all of them unowned: replica a takes the lane over whole
+        Capturing workersA = new Capturing();
+        TriggeredExecutions replicaA = replica(stores, "a", trigger, workersA);
+        assertEquals(count, replicaA.resume());
+        assertEquals(1, workersA.tasks.size(), "one at a time, in their lane");
+    }
+
+    @Test
     void droppedTasksShouldNeverRunAndFreeTheLaneOnceTheRunningOneEnds() {
         Capturing workers = new Capturing();
         OrderedLanes lanes = new OrderedLanes(workers);
