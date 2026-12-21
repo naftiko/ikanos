@@ -25,8 +25,8 @@ import com.fasterxml.jackson.annotation.JsonInclude;
  * reports, how its deliveries arrive, and how each one maps to the envelope
  * {@code {eventId, name, timestamp, data}}.
  *
- * <p>Declared and validated only: the engine refuses to load a capability that uses one until
- * it runs MCP Events.</p>
+ * <p>The engine runs the sources delivered by {@code webhook}, and refuses to load one delivered
+ * by {@code poll} or {@code mcp} for now.</p>
  */
 @JsonInclude(JsonInclude.Include.NON_NULL)
 public class EventSourceSpec {

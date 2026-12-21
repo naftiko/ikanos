@@ -27,8 +27,7 @@ import com.fasterxml.jackson.annotation.JsonInclude;
  * evaluated before an execution exists ({@code when}), how the envelope binds to the flow's
  * inputs ({@code with}) and how duplicates are dropped ({@code key}, {@code keyTtlMs}).
  *
- * <p>Declared and validated only: the engine refuses to load a capability that uses one until
- * it runs MCP Events.</p>
+ * <p>The engine refuses to load a trigger with {@code ordered} for now.</p>
  */
 @JsonInclude(JsonInclude.Include.NON_NULL)
 public class FlowTriggerSpec {

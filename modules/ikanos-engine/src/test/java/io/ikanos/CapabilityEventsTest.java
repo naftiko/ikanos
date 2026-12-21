@@ -30,8 +30,8 @@ import io.ikanos.spec.IkanosSpec;
 import io.ikanos.spec.util.IkanosMappers;
 
 /**
- * The engine declares MCP Events but does not run them yet (#1465): it checks them, then refuses
- * to load a capability that uses them, naming each place.
+ * The engine checks MCP Events (#1465), runs phase 1 of them (#1474), and refuses to load a
+ * capability that uses the rest, naming each place.
  */
 class CapabilityEventsTest {
 
@@ -60,19 +60,19 @@ class CapabilityEventsTest {
     }
 
     @Test
-    void capabilityShouldRefuseToLoadEventsNamingEachPlace() throws IOException {
+    void capabilityShouldRefuseToLoadEventsItDoesNotRunNamingEachPlace() throws IOException {
         String message = refusal(document()).getMessage();
 
         assertTrue(message.startsWith(Capability.EVENTS_NOT_RUN), message);
         for (String place : new String[] {
-                "the webhooks of consumed adapter 'registry'",
-                "the events of consumed adapter 'registry'",
-                "the events of aggregate 'voyages'",
-                "the trigger (on) of flow 'voyages.record-departure'",
-                "step 'publish' (emit) of flow 'voyages.record-departure'",
+                "event source 'registry.ship-registered' (poll delivery)",
                 "step 'wait-berth' (await) of flow 'voyages.clear-departure'",
                 "the events of MCP adapter 'shipyard-events'"}) {
             assertTrue(message.contains(place), place + " in " + message);
+        }
+        // Phase 1 runs: webhooks, contracts, triggers and emit steps
+        for (String place : new String[] {"webhooks", "aggregate 'voyages'", "(on)", "(emit)"}) {
+            assertFalse(message.contains(place), place + " in " + message);
         }
         assertTrue(message.contains("`ikanos validate` accepts them"), message);
     }

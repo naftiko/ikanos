@@ -51,13 +51,18 @@ public record StepNode(NodePath path, Kind kind, OperationStepSpec step, int ind
         SAMPLE,
         /** A {@code roots} step: a pause on the caller's roots, resumed like an elicit step. */
         ROOTS,
+        /**
+         * An {@code emit} step: publishes an event, as an action, so a durable mode appends the
+         * event with the step's outcome and a replay never publishes it twice.
+         */
+        EMIT,
         /** A step type the engine does not run; ignored, as before. */
         SKIP;
 
         /** Whether the node is an action, whose outcome a durable mode records. */
         public boolean isAction() {
             return this == CALL || this == SCRIPT || this == HANDLER || this == PARALLEL
-                    || this == FOREACH || this == CHOICE;
+                    || this == FOREACH || this == CHOICE || this == EMIT;
         }
 
         /**

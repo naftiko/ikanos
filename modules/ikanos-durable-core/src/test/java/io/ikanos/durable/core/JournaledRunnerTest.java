@@ -27,6 +27,7 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.Set;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
@@ -41,6 +42,8 @@ import io.ikanos.durable.ExecutionResult;
 import io.ikanos.durable.Failure;
 import io.ikanos.durable.Interpreter;
 import io.ikanos.durable.NodePath;
+import io.ikanos.durable.Publication;
+import io.ikanos.durable.store.EventRecord;
 import io.ikanos.durable.store.ExecutionIndex;
 import io.ikanos.durable.store.ExecutionRecord;
 import io.ikanos.durable.store.ExecutionStatus;
@@ -100,6 +103,50 @@ public class JournaledRunnerTest {
         return List.of(new Command.Complete(
                 ((ActionOutcome.Succeeded) view.outcome(BOOK).get()).value()));
     };
+
+    /** One action, whose value is the execution's result. */
+    private static final Interpreter ONE_ACTION = view -> view.outcome(SCREEN)
+            .<List<Command>>map(outcome -> outcome instanceof ActionOutcome.Failed failed
+                    ? List.of(new Command.Fail(failed.failure()))
+                    : List.of(new Command.Complete(((ActionOutcome.Succeeded) outcome).value())))
+            .orElseGet(() -> List.of(new Command.ScheduleAction(SCREEN, "screen", null)));
+
+    private static EventRecord event(String id) {
+        return new EventRecord(id, "voyages.ship-departed", CLOCK.instant(),
+                "{}".getBytes(StandardCharsets.UTF_8));
+    }
+
+    @Test
+    void runShouldAppendThePublishedEventsWithTheActionOutcome() {
+        ExecutionResult result = runner.run(ExecutionRequest.of(ID, null), ONE_ACTION,
+                request -> new Publication("screened", List.of(event("evt_1"), event("evt_2"))));
+
+        assertEquals(new ExecutionResult.Completed("screened"), result);
+        List<String> ids = stores.events().read(Set.of(), 0, 10).events().stream()
+                .map(logged -> logged.event().eventId()).toList();
+        assertEquals(List.of("evt_1", "evt_2"), ids);
+    }
+
+    @Test
+    void runShouldPublishNothingWhenTheActionFails() {
+        runner.run(ExecutionRequest.of(ID, null), ONE_ACTION, request -> {
+            throw new ActionFailedException(new Failure("refused", "No berth"));
+        });
+
+        assertEquals(0, stores.events().read(Set.of(), 0, 10).events().size());
+    }
+
+    @Test
+    void runShouldNotPublishAgainWhenItReplaysAJournaledAction() {
+        runner.run(ExecutionRequest.of(ID, null), ONE_ACTION,
+                request -> new Publication("screened", List.of(event("evt_1"))));
+
+        ExecutionResult again = runner.run(ExecutionRequest.of(ID, null), ONE_ACTION,
+                request -> new Publication("screened", List.of(event("evt_1"))));
+
+        assertEquals(new ExecutionResult.Completed("screened"), again);
+        assertEquals(1, stores.events().read(Set.of(), 0, 10).events().size());
+    }
 
     @Test
     void runShouldSuspendAndMarkTheExecutionSuspended() {

@@ -44,8 +44,10 @@ import io.ikanos.durable.ExecutionView;
 import io.ikanos.durable.Failure;
 import io.ikanos.durable.Interpreter;
 import io.ikanos.durable.NodePath;
+import io.ikanos.durable.Publication;
 import io.ikanos.durable.Runner;
 import io.ikanos.durable.store.ConcurrentAppendException;
+import io.ikanos.durable.store.EventRecord;
 import io.ikanos.durable.store.ExecutionRecord;
 import io.ikanos.durable.store.ExecutionStatus;
 import io.ikanos.durable.store.JournalEntry;
@@ -721,6 +723,13 @@ public final class JournaledRunner implements Runner {
                 if (outcome instanceof ActionOutcome.Failed failed) {
                     append(JournalEntry.Kind.ACTION_FAILED, action.path(),
                             encodeFailure(failed.failure()));
+                } else if (((ActionOutcome.Succeeded) outcome).value()
+                        instanceof Publication publication) {
+                    // The outbox: the events commit with the outcome, or neither does, and a
+                    // replay restores the value alone.
+                    append(JournalEntry.Kind.ACTION_SUCCEEDED, action.path(),
+                            encodeValue(publication.value()), publication.events());
+                    outcome = new ActionOutcome.Succeeded(publication.value());
                 } else {
                     append(JournalEntry.Kind.ACTION_SUCCEEDED, action.path(),
                             encodeValue(((ActionOutcome.Succeeded) outcome).value()));
@@ -747,13 +756,24 @@ public final class JournaledRunner implements Runner {
 
         void append(JournalEntry.Kind kind, NodePath path, byte[] payload)
                 throws ConcurrentAppendException {
+            append(kind, path, payload, List.of());
+        }
+
+        /** Appends one entry, and {@code events} to the event log in the same transaction. */
+        void append(JournalEntry.Kind kind, NodePath path, byte[] payload,
+                List<EventRecord> events) throws ConcurrentAppendException {
             if (owned.lost()) {
                 throw new ConcurrentAppendException("The lease on " + request.executionId()
                         + " expired before it was renewed");
             }
             JournalEntry entry = new JournalEntry(sequence + 1, kind, path, payload);
-            stores.journal().append(request.executionId(), sequence, owned.token(),
-                    List.of(entry));
+            if (events.isEmpty()) {
+                stores.journal().append(request.executionId(), sequence, owned.token(),
+                        List.of(entry));
+            } else {
+                stores.journal().append(request.executionId(), sequence, owned.token(),
+                        List.of(entry), events);
+            }
             sequence++;
         }
 

@@ -22,6 +22,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.TreeMap;
 import java.util.TreeSet;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.regex.Matcher;
@@ -31,6 +32,7 @@ import dev.cel.common.CelOptions;
 import dev.cel.common.CelValidationException;
 import dev.cel.common.CelValidationResult;
 import dev.cel.common.ast.CelExpr;
+import dev.cel.common.types.CelType;
 import dev.cel.common.types.SimpleType;
 import dev.cel.compiler.CelCompiler;
 import dev.cel.compiler.CelCompilerBuilder;
@@ -188,7 +190,18 @@ public final class StepGuard {
      */
     public static boolean holdsAs(String label, String condition,
             Map<String, Object> parameters, long evaluationLimit) {
-        return evaluate(label, condition, parameters, evaluationLimit);
+        return evaluate(label, condition, parameters, evaluationLimit, Map.of());
+    }
+
+    /**
+     * Whether a condition holds, as {@link #holdsAs(String, String, Map, long)}, with the names
+     * of {@code types} declared with their type rather than {@code dyn}, so an overload is
+     * chosen by the value's type: {@code int(headers['x-time'])} on a map of strings converts
+     * the string, where on a {@code dyn} map the checker would expect an integer.
+     */
+    public static boolean holdsAs(String label, String condition,
+            Map<String, Object> parameters, long evaluationLimit, Map<String, CelType> types) {
+        return evaluate(label, condition, parameters, evaluationLimit, types);
     }
 
     /**
@@ -276,10 +289,15 @@ public final class StepGuard {
 
     private static boolean evaluate(String label, String onlyIf, Map<String, Object> parameters,
             long evaluationLimit) {
+        return evaluate(label, onlyIf, parameters, evaluationLimit, Map.of());
+    }
+
+    private static boolean evaluate(String label, String onlyIf, Map<String, Object> parameters,
+            long evaluationLimit, Map<String, CelType> types) {
         if (onlyIf == null || onlyIf.isBlank()) {
             return true;
         }
-        Object value = evaluateValue(label, onlyIf, parameters, evaluationLimit);
+        Object value = evaluateValue(label, onlyIf, parameters, evaluationLimit, types);
         if (isBareName(onlyIf)) {
             return isPresent(value);
         }
@@ -316,18 +334,28 @@ public final class StepGuard {
      */
     public static Object value(String label, String expression, Map<String, Object> parameters,
             long evaluationLimit) {
+        return value(label, expression, parameters, evaluationLimit, Map.of());
+    }
+
+    /**
+     * The value an expression gives, as {@link #value(String, String, Map, long)}, with the
+     * names of {@code types} declared with their type, as
+     * {@link #holdsAs(String, String, Map, long, Map)} declares them.
+     */
+    public static Object value(String label, String expression, Map<String, Object> parameters,
+            long evaluationLimit, Map<String, CelType> types) {
         return expression == null || expression.isBlank() ? null
-                : evaluateValue(label, expression, parameters, evaluationLimit);
+                : evaluateValue(label, expression, parameters, evaluationLimit, types);
     }
 
     private static Object evaluateValue(String label, String expression,
-            Map<String, Object> parameters, long evaluationLimit) {
+            Map<String, Object> parameters, long evaluationLimit, Map<String, CelType> types) {
         if (isBareName(expression)) {
             String name = expression.strip();
             requireCallerRoot(label, Set.of(firstSegment(name)), parameters);
             return read(visible(parameters), name);
         }
-        Compiled compiled = compile(label, expression);
+        Compiled compiled = compile(label, expression, types);
         requireCallerRoot(label, compiled.names(), parameters);
         Map<String, Object> variables = new LinkedHashMap<>();
         for (String name : compiled.names()) {
@@ -753,7 +781,13 @@ public final class StepGuard {
      * that never holds.
      */
     private static Compiled compile(String label, String onlyIf) {
-        Compiled cached = CACHE.get(onlyIf);
+        return compile(label, onlyIf, Map.of());
+    }
+
+    private static Compiled compile(String label, String onlyIf, Map<String, CelType> types) {
+        // The types are part of the key: the same text checks to other overloads under them
+        String key = types.isEmpty() ? onlyIf : new TreeMap<>(types) + "\u0000" + onlyIf;
+        Compiled cached = CACHE.get(key);
         if (cached != null) {
             return cached;
         }
@@ -773,7 +807,7 @@ public final class StepGuard {
                 .setOptions(OPTIONS)
                 .setStandardMacros(CelStandardMacro.STANDARD_MACROS);
         for (String name : names) {
-            builder.addVar(name, SimpleType.DYN);
+            builder.addVar(name, types.getOrDefault(name, SimpleType.DYN));
         }
         CelValidationResult checked = builder.build().compile(onlyIf);
         if (checked.hasError()) {
@@ -791,7 +825,7 @@ public final class StepGuard {
         if (CACHE.size() >= CACHE_LIMIT) {
             CACHE.clear();
         }
-        CACHE.put(onlyIf, compiled);
+        CACHE.put(key, compiled);
         return compiled;
     }
 

@@ -40,6 +40,7 @@ import io.ikanos.engine.consumes.ConsumedInvocation;
 import io.ikanos.engine.consumes.ConsumedOperationView;
 import io.ikanos.engine.consumes.ConsumedResult;
 import io.ikanos.engine.consumes.http.StandardRequestHeaders;
+import io.ikanos.engine.events.EventsRuntime;
 import io.ikanos.engine.execution.ClientRequests;
 import io.ikanos.engine.execution.Elicitation;
 import io.ikanos.engine.execution.ExecutionTree;
@@ -71,6 +72,7 @@ import io.ikanos.spec.util.OperationStepChoiceSpec;
 import io.ikanos.spec.util.OperationStepForEachSpec;
 import io.ikanos.spec.util.OperationStepParallelSpec;
 import io.ikanos.spec.util.OperationStepElicitSpec;
+import io.ikanos.spec.util.OperationStepEmitSpec;
 import io.ikanos.spec.util.OperationStepRootsSpec;
 import io.ikanos.spec.util.OperationStepSampleSpec;
 import io.ikanos.spec.util.OperationStepLookupSpec;
@@ -641,11 +643,47 @@ public class OperationStepExecutor {
                 return storeOutput(rootsStep.getName(),
                         ClientRequests.rootsOutput(rootsStep, run.answer(node.path())), run);
             }
+            case OperationStepEmitSpec emitStep -> {
+                return storeOutput(emitStep.getName(), emit(emitStep, run), run);
+            }
             default -> {
                 // Ignore unsupported step types
                 return null;
             }
         }
+    }
+
+    /**
+     * Publishes the event of an {@code emit} step: each {@code with} value is a step output
+     * ({@code $.step.field}), a Mustache template over the step parameters, or a literal.
+     *
+     * @return the step output: the event's {@code eventId} and {@code name}
+     */
+    private JsonNode emit(OperationStepEmitSpec step, StepRun run) {
+        EventsRuntime events = capability.getEvents();
+        if (events == null) {
+            throw new IllegalStateException("Step '" + step.getName()
+                    + "' emits an event, but the capability publishes none");
+        }
+        ObjectNode payload = mapper.createObjectNode();
+        if (step.getWith() != null) {
+            for (Map.Entry<String, Object> entry : step.getWith().entrySet()) {
+                Object raw = entry.getValue();
+                JsonNode value;
+                if (raw instanceof String text && text.startsWith("$.")) {
+                    value = resolveJsonPathFromStepContext(text, run.stepContext());
+                } else if (raw instanceof String text) {
+                    Object resolved = Resolver.resolveValue(text, run.runtimeParameters());
+                    value = resolved == null ? null : mapper.valueToTree(resolved);
+                } else {
+                    value = raw == null ? null : mapper.valueToTree(raw);
+                }
+                if (value != null && !value.isNull()) {
+                    payload.set(entry.getKey(), value);
+                }
+            }
+        }
+        return events.emitter().emit(step.getEvent(), payload);
     }
 
     /**

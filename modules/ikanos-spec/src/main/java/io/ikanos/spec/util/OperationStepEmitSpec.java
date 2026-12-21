@@ -21,9 +21,6 @@ import com.fasterxml.jackson.annotation.JsonInclude;
  * An {@code emit} step: publishes an event of an aggregate contract ({@code event}, as
  * {@code namespace.contract}) with its payload ({@code with}). The event is appended to the event
  * log in the same transaction as the step's journal transition.
- *
- * <p>Declared and validated only: the engine refuses to load a capability that uses one until
- * it runs MCP Events.</p>
  */
 public class OperationStepEmitSpec extends OperationStepSpec {
 

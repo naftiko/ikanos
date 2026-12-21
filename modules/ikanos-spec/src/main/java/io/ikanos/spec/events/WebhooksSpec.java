@@ -23,9 +23,6 @@ import com.fasterxml.jackson.annotation.JsonInclude;
  * path the upstream sends to, how each delivery is verified, and how the endpoint is registered
  * upstream. Its {@code publicUrl} and {@code verification.secrets} render from the bindings
  * alone.
- *
- * <p>Declared and validated only: the engine refuses to load a capability that uses one until
- * it runs MCP Events.</p>
  */
 @JsonInclude(JsonInclude.Include.NON_NULL)
 public class WebhooksSpec {

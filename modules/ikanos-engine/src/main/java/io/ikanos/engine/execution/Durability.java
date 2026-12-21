@@ -19,6 +19,7 @@ import java.util.Map;
 import java.util.Set;
 import java.util.function.Function;
 import io.ikanos.durable.core.JournaledRunner;
+import io.ikanos.durable.store.EventLog;
 import io.ikanos.durable.store.StoreProvider;
 import io.ikanos.durable.store.Stores;
 import io.ikanos.engine.util.Resolver;
@@ -426,5 +427,10 @@ public final class Durability implements AutoCloseable {
     /** The runner of the durable modes, or {@code null} under {@code none}. */
     public JournaledRunner runner() {
         return runner;
+    }
+
+    /** The event log of the durable modes' store, or {@code null} under {@code none}. */
+    public EventLog events() {
+        return stores == null ? null : stores.events();
     }
 }
