@@ -109,12 +109,17 @@ public final class JsonPaths {
     private static final java.util.regex.Pattern NUMBER =
             java.util.regex.Pattern.compile("-?\\d+(?:\\.\\d+)?(?:[eE][+-]?\\d+)?");
 
-    /** A word of a filter: an operator, a literal, or a function name when a ( follows. */
+    /** A word of a filter: a keyword operator or a literal. */
     private static final java.util.regex.Pattern WORD =
             java.util.regex.Pattern.compile("[A-Za-z_][A-Za-z0-9_]*");
 
     private static final java.util.Set<String> FILTER_WORDS = java.util.Set.of("in", "nin",
             "subsetof", "anyof", "noneof", "size", "empty", "contains", "true", "false", "null");
+
+    /** The functions Jayway evaluates, called after a dot: {@code $.crew.length()}. */
+    private static final java.util.Set<String> FUNCTIONS = java.util.Set.of("min", "max", "avg",
+            "stddev", "sum", "length", "size", "concat", "append", "keys", "first", "last",
+            "index");
 
     private static final java.util.List<String> OPERATORS =
             java.util.List.of("==", "!=", "<=", ">=", "&&", "||", "<", ">", "!");
@@ -122,12 +127,20 @@ public final class JsonPaths {
     /**
      * Why {@code mapping} holds text a submitted flow's JSONPath does not need, or {@code null}:
      * the mapping is read as a sequence of allowed tokens (quoted strings, {@code $} and
-     * {@code @}, a dot or two followed by a field name or {@code *}, numbers, brackets,
-     * parentheses, {@code ? : , *}, comparison and logical operators, filter words and function
-     * names, spaces), so that free text never reaches a log through the parameterized flow.
+     * {@code @}, a dot or two followed by a field name, a function of Jayway or {@code *},
+     * numbers, brackets, parentheses, {@code ? : , *}, comparison and logical operators, filter
+     * words, spaces), so that free text never reaches a log through the parameterized flow. A
+     * control or line separator character is refused anywhere, quoted strings included.
      */
     static String findForeignText(String mapping) {
         int n = mapping.length();
+        for (int k = 0; k < n; k++) {
+            char c = mapping.charAt(k);
+            if (Character.isISOControl(c) || c == '\u2028' || c == '\u2029') {
+                return "control and line separator characters are not accepted in a submitted"
+                        + " flow's JSONPath";
+            }
+        }
         int i = 0;
         while (i < n) {
             char c = mapping.charAt(i);
@@ -150,22 +163,21 @@ public final class JsonPaths {
                     return "a name after a dot is letters, digits, _, - or $: write any other"
                             + " name in brackets, quoted";
                 }
+                if (name.end() < n && mapping.charAt(name.end()) == '('
+                        && !FUNCTIONS.contains(name.group())) {
+                    return "'" + name.group() + "' is not a JSONPath function: use one of "
+                            + new java.util.TreeSet<>(FUNCTIONS);
+                }
                 i = name.end();
-            } else if (Character.isDigit(c) || c == '-') {
+            } else if ((c >= '0' && c <= '9') || c == '-') {
                 java.util.regex.Matcher number = NUMBER.matcher(mapping).region(i, n);
                 if (!number.lookingAt()) {
                     return unexpected(mapping, i);
                 }
                 i = number.end();
-            } else if (Character.isLetter(c) || c == '_') {
+            } else if ((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || c == '_') {
                 java.util.regex.Matcher word = WORD.matcher(mapping).region(i, n);
-                word.lookingAt();
-                int next = word.end();
-                while (next < n && mapping.charAt(next) == ' ') {
-                    next++;
-                }
-                if (!FILTER_WORDS.contains(word.group())
-                        && (next >= n || mapping.charAt(next) != '(')) {
+                if (!word.lookingAt() || !FILTER_WORDS.contains(word.group())) {
                     return unexpected(mapping, i);
                 }
                 i = word.end();
