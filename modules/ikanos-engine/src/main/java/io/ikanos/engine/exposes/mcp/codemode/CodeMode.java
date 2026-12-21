@@ -791,21 +791,29 @@ public final class CodeMode {
         if (!acquireSlot(principal)) {
             return new Answer(tooManyRuns());
         }
-        boolean approved;
+        // The slot goes back unless the run takes it, whatever the approver throws
+        boolean running = false;
         try {
-            approved = approver.approve(new ApprovalRequest(text, flow.hash(),
-                    List.copyOf(flow.approvals()), List.copyOf(flow.tools().keySet()),
-                    flow.worstCaseToolCalls()));
-        } catch (RuntimeException e) {
-            LOGGER.warn("The approval callback failed for flow {}: not run", flow.hash(), e);
-            approved = false;
+            boolean approved;
+            try {
+                approved = approver.approve(new ApprovalRequest(text, flow.hash(),
+                        List.copyOf(flow.approvals()), List.copyOf(flow.tools().keySet()),
+                        flow.worstCaseToolCalls()));
+            } catch (RuntimeException e) {
+                LOGGER.warn("The approval callback failed for flow {}: not run", flow.hash(), e);
+                approved = false;
+            }
+            if (!approved) {
+                TelemetryBootstrap.get().getMetrics().recordCodeModeRun(namespace, "declined", 0);
+                return new Answer(error("declined", "The flow was not approved; it did not run."));
+            }
+            running = true;
+            return new Answer(runAccepted(flow, inputs, principal));
+        } finally {
+            if (!running) {
+                releaseSlot(principal);
+            }
         }
-        if (!approved) {
-            releaseSlot(principal);
-            TelemetryBootstrap.get().getMetrics().recordCodeModeRun(namespace, "declined", 0);
-            return new Answer(error("declined", "The flow was not approved; it did not run."));
-        }
-        return new Answer(runAccepted(flow, inputs, principal));
     }
 
     /** Takes one of {@code principal}'s run slots; false when all are taken. */
