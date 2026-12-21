@@ -27,48 +27,48 @@ import org.junit.jupiter.api.Test;
 class TemplatesLookupTest {
 
     @Test
-    void resolveMustacheTemplateShouldNotReadMethodsOfAString() {
+    void resolveMustacheTemplateShouldRenderNothingWhenATagNamesAMethodOfAString() {
         assertEquals("[]", Templates.resolveMustacheTemplate("[{{param.length}}]",
                 Map.of("param", "value")));
     }
 
     @Test
-    void resolveMustacheTemplateShouldNotReadMethodsOfAList() {
+    void resolveMustacheTemplateShouldRenderNothingWhenATagNamesAMethodOfAList() {
         assertEquals("[]", Templates.resolveMustacheTemplate("[{{step.items.size}}]",
                 Map.of("step", Map.of("items", List.of("a", "b")))));
     }
 
     @Test
-    void resolveJsonTemplateShouldNotReadMethodsOfANumber() {
+    void resolveJsonTemplateShouldRenderNothingWhenATagNamesAMethodOfANumber() {
         assertEquals("{\"x\":\"\"}", Templates.resolveJsonTemplate(
                 "{\"x\":\"{{n.longValue}}\"}",
                 Map.of("n", 42)));
     }
 
     @Test
-    void lookupVariableShouldNotReadMethodsOfAString() {
+    void lookupVariableShouldFindNothingWhenANameIsAMethodOfAString() {
         assertNull(Templates.lookupVariable("param.bytes", Map.of("param", "value")));
     }
 
     @Test
-    void resolveValueShouldNotReadMethodsOfAString() {
+    void resolveValueShouldFindNothingWhenANameIsAMethodOfAString() {
         assertNull(Templates.resolveValue("{{param.length}}", Map.of("param", "value")));
     }
 
     @Test
-    void resolveMustacheTemplateShouldStillReadNestedMaps() {
+    void resolveMustacheTemplateShouldReadNestedMapsWhenATagNamesAField() {
         assertEquals("CREW-1", Templates.resolveMustacheTemplate("{{step.id}}",
                 Map.of("step", Map.of("id", "CREW-1"))));
     }
 
     @Test
-    void resolveMustacheTemplateShouldStillReadListIndexes() {
+    void resolveMustacheTemplateShouldReadListIndexesWhenATagNamesAnIndex() {
         assertEquals("b", Templates.resolveMustacheTemplate("{{step.items.1}}",
                 Map.of("step", Map.of("items", List.of("a", "b")))));
     }
 
     @Test
-    void resolveMustacheTemplateShouldStillIterateSections() {
+    void resolveMustacheTemplateShouldIterateWhenASectionNamesAList() {
         assertEquals("a,b,", Templates.resolveMustacheTemplate(
                 "{{#step.items}}{{.}},{{/step.items}}",
                 Map.of("step", Map.of("items", List.of("a", "b")))));
