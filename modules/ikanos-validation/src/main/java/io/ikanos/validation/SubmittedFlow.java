@@ -107,13 +107,20 @@ public record SubmittedFlow(JsonNode tree, String hash, McpServerToolSpec unit,
         };
     }
 
-    /** A whole Mustache tag, kept in a parameterized template. */
+    /**
+     * A whole Mustache tag, kept in a parameterized template: without a brace inside, so text
+     * that opens a tag JMustache reads as text is never kept with the tag after it.
+     */
     private static final java.util.regex.Pattern TAG =
-            java.util.regex.Pattern.compile("\\{\\{[^}]*}}");
+            java.util.regex.Pattern.compile("\\{\\{[^{}]*}}");
 
-    /** A quoted literal of a guard or a JSONPath, with its escapes. */
-    private static final java.util.regex.Pattern QUOTED =
-            java.util.regex.Pattern.compile("'(?:[^'\\\\]|\\\\.)*'|\"(?:[^\"\\\\]|\\\\.)*\"");
+    /**
+     * A quoted literal of a guard or a JSONPath, with its escapes: a CEL triple-quoted string
+     * first, which may hold a quote.
+     */
+    private static final java.util.regex.Pattern QUOTED = java.util.regex.Pattern.compile(
+            "'''[\\s\\S]*?'''|\"\"\"[\\s\\S]*?\"\"\""
+                    + "|'(?:[^'\\\\]|\\\\.)*'|\"(?:[^\"\\\\]|\\\\.)*\"");
 
     /** What a parameterized flow keeps in place of a literal. */
     static final String VALUE = "<value>";

@@ -698,6 +698,12 @@ public final class SubmittedFlowValidator {
                             + "' reads the whole context: name an input or a step field"));
                     continue;
                 }
+                if (!FIELD_PATH.matcher(name.trim()).matches()) {
+                    // Only names: free text in a tag would reach logs and exports as written
+                    problems.add(new Problem(path, INVALID_TEMPLATE, "a placeholder names an"
+                            + " input or a step, then fields, each of letters, digits, _, - or $"));
+                    continue;
+                }
                 if (!known.contains(root)) {
                     problems.add(new Problem(path, UNKNOWN_VARIABLE, "'" + root
                             + "' is neither an input nor a step of the flow"));
@@ -709,6 +715,9 @@ public final class SubmittedFlowValidator {
          * Whether a variable has a segment Mustache reads as the context itself rather than a
          * field of it: {@code this}, or an empty one, as in {@code a..b}.
          */
+        static final Pattern FIELD_PATH =
+                Pattern.compile("[A-Za-z0-9_$-]+(?:\\.[A-Za-z0-9_$-]+)*");
+
         static boolean hasContextSegment(String name) {
             for (String segment : name.split("\\.", -1)) {
                 if (segment.isEmpty() || "this".equals(segment.trim())) {
