@@ -392,7 +392,7 @@ class SubmittedFlowValidatorTest {
         "$.ship[0] alice text", "$.ship['alice", "$.ship.crew[?(@.age > 4 , alice text)]",
         "$.ship.crew[?(@.age == 1 ~ alice)]", "$.ship.id\\talice", "$.ship.id / alice",
         "$.ship[?(@.a == é)]", "$.ship.alice(1)", "$.ship.crew[?(@.a in [true, alice()])]",
-        "$.ship.length(alice (bob))"})
+        "$.ship.length(alice (bob))", "$.ship.*(1)", "$.ship[*](1)", "$.ship.length()(1)"})
     void validateShouldRefuseAMappingWhenADotNameHoldsFreeText(String mapping) {
         Result result = validate("""
                 steps:
@@ -409,6 +409,26 @@ class SubmittedFlowValidatorTest {
     void findSubmittedErrorShouldRefuseAPathWhenItHoldsAControlOrLineSeparatorCharacter(
             String mapping) {
         assertNotNull(JsonPaths.findSubmittedError(mapping), mapping);
+    }
+
+    /** A string as a JSON literal, which YAML reads as a double-quoted scalar. */
+    private static final java.util.function.Function<String, String> JSON_STRING =
+            text -> IkanosMappers.json().writeValueAsString(text);
+
+    @ParameterizedTest
+    @ValueSource(strings = {
+        "$.ship.crew[?(@.name in ['''' '''alice@example.com'])]",
+        "$.ship.concat(\"\"\"\", \"\"\"alice@example.com\")"})
+    void parameterizedShouldRedactAMappingWhenItsQuotesComeThreeInARow(String mapping) {
+        Result result = validate("""
+                steps:
+                  - {name: ship, type: call, what: get-ship}
+                mappings:
+                  - {target: x, value: %s}
+                """.formatted(JSON_STRING.apply(mapping)));
+        assertTrue(result.accepted(), () -> result.problems().toString());
+        String parameterized = result.flow().parameterized().toString();
+        assertFalse(parameterized.contains("alice@example.com"), parameterized);
     }
 
     @Test
