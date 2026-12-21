@@ -1,0 +1,83 @@
+/**
+ * Copyright 2025-2026 Naftiko
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License"); you may not use this file except
+ * in compliance with the License. You may obtain a copy of the License at
+ *
+ * http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software distributed under the License
+ * is distributed on an "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express
+ * or implied. See the License for the specific language governing permissions and limitations under
+ * the License.
+ */
+package io.ikanos.spec.events;
+
+import java.util.Map;
+
+import com.fasterxml.jackson.annotation.JsonInclude;
+
+/**
+ * How the deliveries of an event source arrive, by {@code type}:
+ * <ul>
+ * <li>{@code webhook}: the upstream sends them to the adapter's {@code webhooks} endpoint, and
+ * {@code match} picks the deliveries of this source;</li>
+ * <li>{@code poll}: Ikanos calls an operation of the adapter ({@code call}, {@code with}) every
+ * {@code intervalMs} and reads the new {@code items} from a {@code cursor};</li>
+ * <li>{@code mcp}: an event type of an upstream MCP server ({@code event}, with the subscription
+ * arguments in {@code with}).</li>
+ * </ul>
+ */
+@JsonInclude(JsonInclude.Include.NON_NULL)
+public class EventDeliverySpec {
+
+    /** The delivery types. */
+    public static final String WEBHOOK = "webhook";
+    public static final String POLL = "poll";
+    public static final String MCP = "mcp";
+
+    private volatile String type;
+    private volatile String match;
+    private volatile String call;
+    private volatile Map<String, Object> with;
+    private volatile String items;
+    private volatile String cursor;
+    private volatile Integer intervalMs;
+    private volatile String event;
+
+    public EventDeliverySpec() {}
+
+    public EventDeliverySpec(String type) {
+        this.type = type;
+    }
+
+    public String getType() { return type; }
+    public void setType(String type) { this.type = type; }
+
+    /** @return the guard that picks the webhook deliveries of the source, or {@code null} */
+    public String getMatch() { return match; }
+    public void setMatch(String match) { this.match = match; }
+
+    /** @return the polled operation, as {@code namespace.operation} */
+    public String getCall() { return call; }
+    public void setCall(String call) { this.call = call; }
+
+    /** @return the inputs of the polled operation, or the upstream subscription arguments */
+    public Map<String, Object> getWith() { return with; }
+    public void setWith(Map<String, Object> with) {
+        this.with = with != null ? Map.copyOf(with) : null;
+    }
+
+    public String getItems() { return items; }
+    public void setItems(String items) { this.items = items; }
+
+    public String getCursor() { return cursor; }
+    public void setCursor(String cursor) { this.cursor = cursor; }
+
+    public Integer getIntervalMs() { return intervalMs; }
+    public void setIntervalMs(Integer intervalMs) { this.intervalMs = intervalMs; }
+
+    /** @return the upstream MCP event type */
+    public String getEvent() { return event; }
+    public void setEvent(String event) { this.event = event; }
+}

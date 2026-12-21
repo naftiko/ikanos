@@ -13,8 +13,16 @@
  */
 package io.ikanos.spec.consumes;
 
+import java.util.Collections;
+import java.util.LinkedHashMap;
+import java.util.Map;
+
 import com.fasterxml.jackson.annotation.JsonInclude;
 import tools.jackson.databind.annotation.JsonDeserialize;
+
+import io.ikanos.spec.events.EventSourceMapDeserializer;
+import io.ikanos.spec.events.EventSourceSpec;
+import io.ikanos.spec.events.WebhooksSpec;
 
 /**
  * Base Consumed Adapter Specification Element
@@ -26,6 +34,15 @@ public abstract class ClientSpec {
 
     @JsonInclude(JsonInclude.Include.NON_NULL)
     private volatile String namespace;
+
+    /** The event sources of this upstream, keyed by name (MCP Events, not run yet). */
+    @JsonInclude(JsonInclude.Include.NON_EMPTY)
+    @JsonDeserialize(using = EventSourceMapDeserializer.class)
+    private volatile Map<String, EventSourceSpec> events = Map.of();
+
+    /** The inbound webhook endpoint of this upstream (MCP Events, not run yet). */
+    @JsonInclude(JsonInclude.Include.NON_NULL)
+    private volatile WebhooksSpec webhooks;
 
     public ClientSpec() {
         this(null, null);
@@ -49,6 +66,28 @@ public abstract class ClientSpec {
 
     public void setNamespace(String namespace) {
         this.namespace = namespace;
+    }
+
+    /** @return the event sources of this upstream, in declaration order; empty when none */
+    public Map<String, EventSourceSpec> getEvents() {
+        return events;
+    }
+
+    public void setEvents(Map<String, EventSourceSpec> events) {
+        this.events = events == null ? Map.of()
+                : Collections.unmodifiableMap(new LinkedHashMap<>(events));
+    }
+
+    /**
+     * @return the inbound webhook endpoint, or {@code null}. Only the {@code http}, {@code oas}
+     *         and {@code mcp} adapters declare one.
+     */
+    public WebhooksSpec getWebhooks() {
+        return webhooks;
+    }
+
+    public void setWebhooks(WebhooksSpec webhooks) {
+        this.webhooks = webhooks;
     }
 
     /** Value of an {@code off} switch such as {@code discovery: off}. */

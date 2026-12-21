@@ -1,0 +1,89 @@
+ikanos: "1.0.0-beta12"
+info:
+  title: "Events violations"
+  description: "Breaks each MCP Events rule: reserved root names, unbound and literal webhook secrets"
+capability:
+  binds:
+    - namespace: hooks
+      keys:
+        REGISTRY_WEBHOOK_SECRET: REGISTRY_WEBHOOK_SECRET
+  consumes:
+    - type: http
+      namespace: registry
+      baseUri: "https://registry.shipyard.example/api"
+      resources:
+        ships:
+          path: /ships
+          operations:
+            get-ship:
+              method: GET
+      webhooks:
+        port: 8443
+        path: /registry
+        # ikanos-webhook-binds-reference: no binding gives HOOK_URL
+        publicUrl: "{{HOOK_URL}}"
+        verification:
+          secrets:
+            # ikanos-webhook-binds-reference: namespace vault is not bound
+            - "{{vault.REGISTRY_WEBHOOK_SECRET}}"
+            # ikanos-webhook-secret-must-bind: written into the capability
+            - "whsec_not_a_real_secret"
+            # Compliant: a bound key
+            - "{{hooks.REGISTRY_WEBHOOK_SECRET}}"
+      events:
+        ship-status-changed:
+          delivery:
+            type: webhook
+          eventId: "$.body.delivery_id"
+          outputParameters:
+            imo: { type: string, mapping: "$.body.imo_number" }
+  aggregates:
+    - title: Voyages
+      namespace: voyages
+      events:
+        ship-departed:
+          description: A ship left its berth
+          outputParameters:
+            imo: { type: string }
+      flows:
+        wait-departure:
+          description: Waits for a departure
+          inputParameters:
+            # ikanos-event-root-name-reserved: the flow awaits
+            event: { type: string, description: The event to wait for }
+          steps:
+            - name: lookup
+              type: choice
+              if: "event != ''"
+              # ikanos-event-root-name-reserved: nested in a choice path
+              then:
+                name: event
+                type: call
+                what: registry.get-ship
+            - name: wait
+              type: await
+              event: voyages.ship-departed
+              match: "event.data.imo != ''"
+              timeoutMs: 60000
+        no-await:
+          description: Names a step event without awaiting
+          steps:
+            # Compliant: the flow has no await step
+            - name: event
+              type: call
+              what: registry.get-ship
+  exposes:
+    - type: mcp
+      namespace: shipyard-events
+      address: localhost
+      port: 3001
+      events:
+        status-changed:
+          source: registry.ship-status-changed
+          steps:
+            # ikanos-event-root-name-reserved: a direct route's root
+            - name: timestamp
+              type: call
+              what: registry.get-ship
+          outputParameters:
+            imo: { type: string }
