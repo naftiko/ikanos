@@ -261,7 +261,9 @@ public final class EmbeddedCodeMode implements AutoCloseable {
         /**
          * @param claims the identity flows run as: each tool's {@code authorization} is checked
          *        against these claims, and {@code sub} keys the per-caller limits; without them,
-         *        flows run without a caller, and tools that require one are refused. The caller
+         *        flows run without a caller, and every tool with an
+         *        {@code authorization}, {@code access: authenticated} included, is refused, as
+         *        {@link io.ikanos.engine.exposes.AccessControl#check} refuses it. The caller
          *        of {@link EmbeddedCodeMode#tools()}; {@link EmbeddedCodeMode#tools(Map)} gives
          *        the meta-tools of another caller. Claims must carry a {@code sub}: a build
          *        without one fails with {@link IllegalArgumentException}
