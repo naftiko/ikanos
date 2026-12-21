@@ -221,6 +221,16 @@ public class McpOutputSelectIntegrationTest {
     }
 
     @Test
+    void handleToolCallShouldAnswerAnErrorResultWhenAMappingReturnsTooManyValues() {
+        // The upstream answers 100,001 invoices: one more value than a mapping may return (#1462)
+        JsonNode result = callTool("all-numbers", "MANY");
+
+        assertTrue(result.path("isError").asBoolean(), result::toString);
+        assertTrue(result.path("content").get(0).path("text").asString()
+                .contains("returns more than"), result::toString);
+    }
+
+    @Test
     void capabilityShouldRefuseAPlaceholderOutsideAFilter() {
         String yaml = capabilityYaml(1).replace("$.invoices[?(@.number == {{invoice_number}})]",
                 "$.invoices.{{invoice_number}}");
@@ -308,6 +318,16 @@ public class McpOutputSelectIntegrationTest {
                             - type: object
                               mapping: "$.invoices[?(@.number == {{invoice_number}})]"
                               select: first
+                        all-numbers:
+                          description: "Return the number of every invoice found."
+                          inputParameters:
+                            invoice_number: { type: string, required: true, description: "Invoice number." }
+                          call: lago.list-invoices
+                          with:
+                            search_term: "{{invoice_number}}"
+                          outputParameters:
+                            - type: object
+                              mapping: "$.invoices[*].number"
                         find-invoice-flow:
                           description: "Find an invoice by its number, through the billing flow."
                           ref: billing.find-invoice
@@ -350,12 +370,24 @@ public class McpOutputSelectIntegrationTest {
                             return;
                         }
                         response.setStatus(Status.SUCCESS_OK);
-                        response.setEntity(INVOICES, MediaType.APPLICATION_JSON);
+                        response.setEntity("MANY".equals(request.getResourceRef()
+                                .getQueryAsForm().getFirstValue("search_term"))
+                                        ? manyInvoices(100_001) : INVOICES,
+                                MediaType.APPLICATION_JSON);
                     }
                 };
             }
         });
         return component;
+    }
+
+    private static String manyInvoices(int count) {
+        StringBuilder json = new StringBuilder("{\"invoices\": [");
+        for (int i = 0; i < count; i++) {
+            json.append(i == 0 ? "" : ",").append("{\"number\": \"RAF-").append(i)
+                    .append("\"}");
+        }
+        return json.append("]}").toString();
     }
 
     private static int findFreePort() throws Exception {

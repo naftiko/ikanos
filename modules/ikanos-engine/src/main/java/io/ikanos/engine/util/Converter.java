@@ -561,7 +561,8 @@ public class Converter {
 
         String named = authored != null ? authored : m;
         try {
-            return bounded(limits, named).parse(root).read(m, JsonNode.class);
+            return checkResults(bounded(limits, named).parse(root).read(m, JsonNode.class),
+                    limits, named);
         } catch (PathNotFoundException pnfe) {
             return MissingNode.getInstance();
         } catch (JsonPathLimitException e) {
@@ -575,8 +576,8 @@ public class Converter {
 
                 if (!fixedMapping.equals(m)) {
                     try {
-                        return bounded(limits, named).parse(root).read(fixedMapping,
-                                JsonNode.class);
+                        return checkResults(bounded(limits, named).parse(root)
+                                .read(fixedMapping, JsonNode.class), limits, named);
                     } catch (PathNotFoundException pnfe) {
                         return MissingNode.getInstance();
                     } catch (JsonPathLimitException e2) {
@@ -600,25 +601,37 @@ public class Converter {
 
     /**
      * A JSONPath context for one evaluation within {@code limits}: a provider that counts the
-     * nodes the evaluation reads, and a listener that counts the values it returns. Both throw a
-     * {@link JsonPathLimitException} naming {@code mapping} once a limit is passed, so the
-     * evaluation stops there instead of walking the rest of the document.
+     * nodes the evaluation reads, and a mapping provider that charges the same count with the
+     * nodes of each value a filter converts to compare it (#1462). Both throw a
+     * {@link JsonPathLimitException} naming {@code mapping} once the limit is passed, so the
+     * evaluation stops there instead of walking the rest of the document. The values returned
+     * are counted once the evaluation ends ({@link #checkResults}): a filter reads its operands
+     * through the same configuration, so counting them as they are found would count every
+     * element a filter visits, not only those it returns.
      *
      * @param limits the limits of this evaluation
      * @param mapping the mapping as authored, for the error: never a text bound to inputs
      */
     static com.jayway.jsonpath.ParseContext bounded(JsonPathLimits limits, String mapping) {
-        int[] results = new int[1];
-        Configuration configuration = JSON_PATH
-                .jsonProvider(new BoundedJsonProvider(limits.maxNodes(), mapping))
-                .addEvaluationListeners(found -> {
-                    if (++results[0] > limits.maxResults()) {
-                        throw new JsonPathLimitException("JSONPath mapping '" + mapping
-                                + "' returns more than " + limits.maxResults() + " values");
-                    }
-                    return com.jayway.jsonpath.EvaluationListener.EvaluationContinuation.CONTINUE;
-                });
+        BoundedJsonProvider provider = new BoundedJsonProvider(limits.maxNodes(), mapping);
+        Configuration configuration = JSON_PATH.jsonProvider(provider)
+                .mappingProvider(new BoundedMappingProvider(
+                        JSON_PATH.mappingProvider(), provider));
         return JsonPath.using(configuration);
+    }
+
+    /**
+     * Fails an evaluation that returned more than {@code limits.maxResults()} values.
+     *
+     * @return {@code result}
+     * @throws JsonPathLimitException naming {@code mapping} when it returned too many
+     */
+    static JsonNode checkResults(JsonNode result, JsonPathLimits limits, String mapping) {
+        if (result != null && result.isArray() && result.size() > limits.maxResults()) {
+            throw new JsonPathLimitException("JSONPath mapping '" + mapping
+                    + "' returns more than " + limits.maxResults() + " values");
+        }
+        return result;
     }
 
     /**
@@ -638,12 +651,17 @@ public class Converter {
             this.mapping = mapping;
         }
 
-        private void count(int nodes) {
+        void count(long nodes) {
             read += nodes;
             if (read > maxNodes) {
                 throw new JsonPathLimitException("JSONPath mapping '" + mapping
                         + "' reads more than " + maxNodes + " nodes");
             }
+        }
+
+        /** @return the nodes still allowed before the limit */
+        long remaining() {
+            return maxNodes - read;
         }
 
         @Override
@@ -669,6 +687,61 @@ public class Converter {
         public Iterable<?> toIterable(Object obj) {
             count(length(obj));
             return super.toIterable(obj);
+        }
+    }
+
+    /**
+     * The mapping provider of one evaluation: a filter converts an operand that is an array or an
+     * object with it, once per element it visits, outside the JSON provider. Each conversion is
+     * charged to the evaluation's node count with the nodes of the converted value, so a filter
+     * such as {@code $.a[?(@.id in $.b)]} stops at the limit instead of doing quadratic work.
+     */
+    static final class BoundedMappingProvider
+            implements com.jayway.jsonpath.spi.mapper.MappingProvider {
+
+        private final com.jayway.jsonpath.spi.mapper.MappingProvider delegate;
+        private final BoundedJsonProvider counter;
+
+        BoundedMappingProvider(com.jayway.jsonpath.spi.mapper.MappingProvider delegate,
+                BoundedJsonProvider counter) {
+            this.delegate = delegate;
+            this.counter = counter;
+        }
+
+        @Override
+        public <T> T map(Object source, Class<T> targetType, Configuration configuration) {
+            counter.count(nodesOf(source, counter.remaining() + 1));
+            return delegate.map(source, targetType, configuration);
+        }
+
+        @Override
+        public <T> T map(Object source, com.jayway.jsonpath.TypeRef<T> targetType,
+                Configuration configuration) {
+            counter.count(nodesOf(source, counter.remaining() + 1));
+            return delegate.map(source, targetType, configuration);
+        }
+
+        /**
+         * The nodes of {@code source}, itself included, counted up to {@code cap}: the count
+         * stops there, so charging a large value costs no more than the limit it passes.
+         */
+        static long nodesOf(Object source, long cap) {
+            if (!(source instanceof JsonNode root)) {
+                return 1;
+            }
+            long nodes = 0;
+            java.util.ArrayDeque<JsonNode> pending = new java.util.ArrayDeque<>();
+            pending.push(root);
+            while (!pending.isEmpty() && nodes < cap) {
+                JsonNode node = pending.pop();
+                nodes++;
+                if (node.isContainer()) {
+                    for (JsonNode child : node) {
+                        pending.push(child);
+                    }
+                }
+            }
+            return nodes;
         }
     }
 
