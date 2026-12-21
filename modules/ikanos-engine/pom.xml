@@ -78,6 +78,11 @@
             <groupId>org.restlet</groupId>
             <artifactId>org.restlet.ext.mcp</artifactId>
         </dependency>
+        <!-- WebSocket client of stream event sources (#1481) -->
+        <dependency>
+            <groupId>org.restlet</groupId>
+            <artifactId>org.restlet.ext.websocket</artifactId>
+        </dependency>
         <dependency>
             <groupId>io.modelcontextprotocol.sdk</groupId>
             <artifactId>mcp-core</artifactId>

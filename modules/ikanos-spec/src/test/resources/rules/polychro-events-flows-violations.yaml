@@ -113,6 +113,19 @@ capability:
               type: emit
               event: builds.build-started
               with: { ref: "{{ref}}" }
+        # ikanos-event-ordered-source: github.issue-opened declares no key
+        track-issue:
+          description: Records the issues one at a time
+          on:
+            event: github.issue-opened
+            ordered: key
+            with: { title: "$.data.title" }
+          inputParameters:
+            title: { type: string, description: The issue's title, required: true }
+          steps:
+            - name: repos
+              type: call
+              what: github.list-repos
         # Not a cycle: the guard (on.when) stops the retries
         retry-build:
           description: Retries a build, three times at most
