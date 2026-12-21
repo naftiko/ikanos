@@ -244,7 +244,12 @@ abstract class CheckSource {
         }
         try {
             sink.deliver(event);
-            enrichmentFailures.set(null);
+            // Only the failing event's own success ends its count: the deliveries before it on
+            // the same page, read again with it, succeed every time
+            EnrichmentFailures tracked = enrichmentFailures.get();
+            if (tracked != null && tracked.eventId().equals(event.eventId())) {
+                enrichmentFailures.set(null);
+            }
         } catch (IllegalArgumentException e) {
             reject(delivery, e.getMessage());
         } catch (DirectRoute.EnrichmentFailed e) {
