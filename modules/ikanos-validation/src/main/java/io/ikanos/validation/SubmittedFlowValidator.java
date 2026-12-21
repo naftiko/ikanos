@@ -129,9 +129,10 @@ public final class SubmittedFlowValidator {
      * Names the engine gives a run itself: the caller's identity ({@code auth}, which carries
      * the token's claims) and the outcomes guards read ({@code outcome}). A submitted flow may
      * not declare them, as an input, a step or a loop item, so they never become names its
-     * templates and guards may read.
+     * templates and guards may read. {@code this} is reserved too: Mustache reads it as the
+     * whole context, the caller's identity included.
      */
-    static final Set<String> RESERVED_NAMES = Set.of("auth", "outcome");
+    static final Set<String> RESERVED_NAMES = Set.of("auth", "outcome", "this");
 
     private static final Schema SCHEMA = loadSchema();
 
@@ -611,10 +612,13 @@ public final class SubmittedFlowValidator {
                 }
             }
             if (step.has("lookupValue")) {
-                // The engine reads it as a template, then as a JSONPath: both checks apply
+                // The engine reads it as a template, then as a JSONPath when it starts with $:
+                // a literal or a placeholder is a value, not a path
                 String lookupValue = step.get("lookupValue").asString();
                 template(lookupValue, path + ".lookupValue", known);
-                jsonPath(lookupValue, path + ".lookupValue");
+                if (lookupValue.startsWith("$")) {
+                    jsonPath(lookupValue, path + ".lookupValue");
+                }
             }
             children(step, path, (child, childPath) ->
                     expressionsOf(child, childPath, known, guardNames));
@@ -689,11 +693,29 @@ public final class SubmittedFlowValidator {
             }
             for (String name : roots) {
                 String root = name.split("\\.", 2)[0];
+                if (hasContextSegment(name)) {
+                    problems.add(new Problem(path, INVALID_TEMPLATE, "'" + name
+                            + "' reads the whole context: name an input or a step field"));
+                    continue;
+                }
                 if (!known.contains(root)) {
                     problems.add(new Problem(path, UNKNOWN_VARIABLE, "'" + root
                             + "' is neither an input nor a step of the flow"));
                 }
             }
+        }
+
+        /**
+         * Whether a variable has a segment Mustache reads as the context itself rather than a
+         * field of it: {@code this}, or an empty one, as in {@code a..b}.
+         */
+        static boolean hasContextSegment(String name) {
+            for (String segment : name.split("\\.", -1)) {
+                if (segment.isEmpty() || "this".equals(segment.trim())) {
+                    return true;
+                }
+            }
+            return false;
         }
 
         private void jsonPath(String mapping, String path) {
@@ -860,8 +882,9 @@ public final class SubmittedFlowValidator {
     private static void capLoop(OperationStepSpec step, int maxLoopItems) {
         if (step instanceof OperationStepForEachSpec forEach) {
             Object limit = forEach.getLimit();
-            int declared = limit instanceof Number n ? n.intValue() : maxLoopItems;
-            forEach.setLimit(Math.min(declared, maxLoopItems));
+            // Clamped as a long: an int conversion of a large limit wraps to a small one
+            long declared = limit instanceof Number n ? n.longValue() : maxLoopItems;
+            forEach.setLimit((int) Math.max(0, Math.min(declared, maxLoopItems)));
         }
         if (step instanceof io.ikanos.spec.util.NestedSteps nested) {
             for (OperationStepSpec child : nested.nestedSteps().values()) {

@@ -253,7 +253,11 @@ class SubmittedFlowValidatorTest {
         "steps:\n  - {name: auth, type: call, what: list-ships}\n",
         "steps:\n  - {name: loop, type: forEach, items: \"[1]\", as: auth,"
                 + " do: {name: s, type: call, what: get-ship}}\n",
-        "steps:\n  - {name: outcome, type: call, what: list-ships}\n"})
+        "steps:\n  - {name: outcome, type: call, what: list-ships}\n",
+        "inputParameters: [{name: this, type: string}]\nsteps:\n  - {name: s, type: call, what: notify}\n",
+        "steps:\n  - {name: this, type: call, what: list-ships}\n",
+        "steps:\n  - {name: loop, type: forEach, items: \"[1]\", as: this,"
+                + " do: {name: s, type: call, what: get-ship}}\n"})
     void validateShouldRefuseAReservedName(String flow) {
         assertEquals(SubmittedFlowValidator.DUPLICATE_NAME, onlyProblem(validate(flow)).code());
     }
@@ -297,6 +301,64 @@ class SubmittedFlowValidatorTest {
                   - {name: find, type: lookup, index: fleet, match: id,
                      lookupValue: "$['{{auth.claims.sub}}']", outputParameters: [name]}
                 """).accepted());
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"{{ship.this.auth.claims.sub}}", "{{ship..name}}", "{{this}}",
+        "{{ship. this}}"})
+    void validateShouldRefuseATemplateReadingTheWholeContext(String template) {
+        Result result = validate("""
+                steps:
+                  - {name: ship, type: call, what: get-ship}
+                  - {name: send, type: call, what: notify, with: {text: "%s"}}
+                """.formatted(template));
+        assertFalse(result.accepted(), template);
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"\"{{id}}\"", "\"a literal with spaces\""})
+    void validateShouldAcceptALookupValueThatIsAPlaceholderOrALiteral(String lookupValue) {
+        Result result = validate("""
+                inputParameters: [{name: id, type: string}]
+                steps:
+                  - {name: fleet, type: call, what: list-ships}
+                  - {name: find, type: lookup, index: fleet, match: id,
+                     lookupValue: %s, outputParameters: [name]}
+                """.formatted(lookupValue));
+        assertTrue(result.accepted(), () -> result.problems().toString());
+    }
+
+    @Test
+    void parameterizedShouldReplaceALiteralLookupValue() {
+        Result result = validate("""
+                inputParameters: [{name: id, type: string}]
+                steps:
+                  - {name: fleet, type: call, what: list-ships}
+                  - {name: a, type: lookup, index: fleet, match: id,
+                     lookupValue: "alice@example.com", outputParameters: [name]}
+                  - {name: b, type: lookup, index: fleet, match: id,
+                     lookupValue: "x-{{id}}", outputParameters: [name]}
+                """);
+        assertTrue(result.accepted(), () -> result.problems().toString());
+        String parameterized = result.flow().parameterized().toString();
+        assertFalse(parameterized.contains("alice@example.com"), parameterized);
+        assertFalse(parameterized.contains("x-"), parameterized);
+        assertTrue(parameterized.contains("<value>{{id}}"), parameterized);
+    }
+
+    @ParameterizedTest
+    @ValueSource(longs = {3_000_000_000L, 4_294_967_296L, 4_294_967_297L})
+    void validateShouldCapAForEachLimitBeyondTheIntRangeAtMaxLoopItems(long limit) {
+        Result result = validate("""
+                steps:
+                  - {name: all, type: call, what: list-ships}
+                  - {name: each, type: forEach, items: all.ships, limit: %d,
+                     do: {name: one, type: lookup, index: all, match: id, lookupValue: $.x,
+                          outputParameters: [id]}}
+                """.formatted(limit));
+        assertTrue(result.accepted(), () -> result.problems().toString());
+        assertEquals(100, ((OperationStepForEachSpec) result.flow().unit().getSteps()
+                .get("each")).getLimit());
     }
 
     @Test
