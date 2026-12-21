@@ -811,7 +811,9 @@ public final class CodeMode {
                         List.copyOf(flow.approvals()), List.copyOf(flow.tools().keySet()),
                         flow.worstCaseToolCalls()));
             } catch (RuntimeException e) {
-                LOGGER.warn("The approval callback failed for flow {}: not run", flow.hash(), e);
+                // Named as the run line names it: no hash over a literal reaches the log
+                LOGGER.warn("The approval callback failed for flow {}: not run",
+                        SubmittedFlowValidator.hash(flow.parameterized()), e);
                 approved = false;
             }
             if (!approved) {

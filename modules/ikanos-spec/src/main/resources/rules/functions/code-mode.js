@@ -174,7 +174,9 @@ function checkHints(model) {
 
 /**
  * Whether code mode leaves the tool out, as far as this document shows: app-only, task mode, or
- * a flow that asks its caller for input. Tools that take files are not detected.
+ * steps of its own or of its `ref` flow that ask its caller for input. Not detected, so still
+ * reported: tools that take files, and tools that ask only through what they call (a singleton
+ * `call`, a `call` step into another flow, or a consumed MCP tool with `mayElicit: true`).
  */
 function neverOffered(tool, flow) {
   const ui = isObject(tool.ui) ? tool.ui : {};
