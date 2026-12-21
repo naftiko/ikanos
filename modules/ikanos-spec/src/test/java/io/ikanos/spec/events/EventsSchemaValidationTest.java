@@ -125,6 +125,53 @@ class EventsSchemaValidationTest {
     }
 
     @Test
+    void schemaShouldRefuseADashedFieldOfAConsumedEventSource() throws Exception {
+        List<Error> errors = errorsAfter(capability -> {
+            ObjectNode field = at(capability, "consumes", "0", "events", "ship-status-changed",
+                    "outputParameters").putObject("new-status");
+            field.put("type", "string");
+            field.put("mapping", "$.body.status");
+        });
+        assertFalse(errors.isEmpty());
+    }
+
+    @Test
+    void schemaShouldRefuseADashedFieldOfAnEventContract() throws Exception {
+        List<Error> errors = errorsAfter(capability -> at(capability, "aggregates", "0", "events",
+                "ship-departed", "outputParameters").putObject("home-port").put("type", "string"));
+        assertFalse(errors.isEmpty());
+    }
+
+    @Test
+    void schemaShouldRefuseADashedNestedFieldOfAnEventContract() throws Exception {
+        List<Error> errors = errorsAfter(capability -> {
+            ObjectNode berth = at(capability, "aggregates", "0", "events", "ship-departed",
+                    "outputParameters").putObject("berth");
+            berth.put("type", "object");
+            berth.putObject("properties").putObject("quay-id").put("type", "string");
+        });
+        assertFalse(errors.isEmpty());
+    }
+
+    @Test
+    void schemaShouldRefuseADashedArgumentOfAnExposedEvent() throws Exception {
+        List<Error> errors = errorsAfter(capability -> {
+            ObjectNode argument = at(capability, "exposes", "0", "events", "ship-departed",
+                    "inputParameters").putObject("flag-state");
+            argument.put("type", "string");
+            argument.put("description", "Only ships under this flag");
+        });
+        assertFalse(errors.isEmpty());
+    }
+
+    @Test
+    void schemaShouldAcceptASnakeCaseFieldOfAnEventContract() throws Exception {
+        List<Error> errors = errorsAfter(capability -> at(capability, "aggregates", "0", "events",
+                "ship-departed", "outputParameters").putObject("home_port").put("type", "string"));
+        assertTrue(errors.isEmpty(), errors.toString());
+    }
+
+    @Test
     void schemaShouldRefuseAnAwaitStepWithoutTimeout() throws Exception {
         List<Error> errors = errorsAfter(capability -> ((ObjectNode) at(capability, "aggregates",
                 "0", "flows", "clear-departure").withArray("steps").get(0)).remove("timeoutMs"));

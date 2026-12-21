@@ -474,11 +474,15 @@ public final class EventsValidator {
         boolean awaits = false;
         for (OperationStepSpec step : steps) {
             String stepWhere = "step '" + step.getName() + "' of " + where;
-            if (step instanceof OperationStepEmitSpec emit && emit.getEvent() != null
-                    && !index.contracts().containsKey(emit.getEvent())) {
-                findings.errors().add("The emit " + stepWhere + " names '" + emit.getEvent()
-                        + "', which is not an event contract of an aggregate: only contracts"
-                        + " are emitted.");
+            if (step instanceof OperationStepEmitSpec emit && emit.getEvent() != null) {
+                EventContractSpec contract = index.contracts().get(emit.getEvent());
+                if (contract == null) {
+                    findings.errors().add("The emit " + stepWhere + " names '" + emit.getEvent()
+                            + "', which is not an event contract of an aggregate: only contracts"
+                            + " are emitted.");
+                } else {
+                    emitFields(findings, stepWhere, emit, contract);
+                }
             } else if (step instanceof OperationStepAwaitSpec await) {
                 awaits = true;
                 List<String> events = await.getEventNames();
@@ -507,6 +511,35 @@ public final class EventsValidator {
         if (awaits) {
             reserved(findings, where, AWAIT_ROOTS, inputNames(flow), steps,
                     "its await steps read the arriving event under that name");
+        }
+    }
+
+    /**
+     * Checks an {@code emit} step's {@code with} against its contract's {@code outputParameters}:
+     * each key names a field of the contract, and each field the contract marks
+     * {@code required} is set, since the event would otherwise break its own payload schema.
+     */
+    static void emitFields(Findings findings, String stepWhere, OperationStepEmitSpec emit,
+            EventContractSpec contract) {
+        Map<String, EventPayloadParameterSpec> fields = contract.getOutputParameters() == null
+                ? Map.of() : contract.getOutputParameters();
+        Map<String, Object> with = emit.getWith() == null ? Map.of() : emit.getWith();
+        for (String key : with.keySet()) {
+            if (!fields.containsKey(key)) {
+                findings.errors().add("The with of the emit " + stepWhere + " sets '" + key
+                        + "', which is not a field of contract '" + emit.getEvent()
+                        + "'. Its fields are " + (fields.isEmpty() ? "none"
+                                : "'" + String.join("', '", fields.keySet()) + "'")
+                        + ".");
+            }
+        }
+        for (Map.Entry<String, EventPayloadParameterSpec> field : fields.entrySet()) {
+            if (Boolean.TRUE.equals(field.getValue().getRequired())
+                    && !with.containsKey(field.getKey())) {
+                findings.errors().add("The emit " + stepWhere + " does not set '"
+                        + field.getKey() + "', a required field of contract '" + emit.getEvent()
+                        + "'. Set it in the step's with.");
+            }
         }
     }
 
