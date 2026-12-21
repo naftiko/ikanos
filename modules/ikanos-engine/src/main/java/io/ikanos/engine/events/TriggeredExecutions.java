@@ -93,8 +93,8 @@ import tools.jackson.databind.node.ObjectNode;
  * started, and a restart resumes them in that order. Each is labelled with its lane
  * ({@value #LANE}), so that on a shared store another replica takes a lane over only once no
  * replica runs it: when the oldest unfinished execution of the lane is one whose lease expired.
- * A new execution whose lane has an older unfinished one that this process does not run is left
- * for that takeover, behind it, and a replica that finds an execution of its lane taken over
+ * A new execution whose lane has another unfinished one that this process does not run is left
+ * for that takeover, and a replica that finds an execution of its lane taken over
  * gives up the rest of the lane queued behind it. One race remains, needing a replica that
  * stalls past its lease: it can still run while another took its lane over.</p>
  */
@@ -150,6 +150,8 @@ final class TriggeredExecutions {
     private final DeadLetters deadLetters;
     private final ExecutorService workers;
     private final OrderedLanes lanes;
+    /** Makes a lane's check and dispatch one step with giving the lane up. */
+    private final Object laneGuard = new Object();
     private final Map<ExecutionId, Future<?>> running = new ConcurrentHashMap<>();
     private final AtomicBoolean draining = new AtomicBoolean();
     private final Map<String, Instant> seen = new LinkedHashMap<>(16, 0.75f, false) {
@@ -604,44 +606,52 @@ final class TriggeredExecutions {
     }
 
     /**
-     * Runs a new execution, unless, on a shared store, its lane has an older unfinished execution
+     * Runs a new execution, unless, on a shared store, its lane has another unfinished execution
      * that this process does not run: another replica runs the lane, or it is waiting to be
      * taken over. The execution then stays unowned, and the replica that takes the lane over runs
-     * it after the older ones ({@link #freeLanes}).
+     * it in order ({@link #freeLanes}). Each replica records its execution before it looks, so
+     * of two replicas starting the same lane at once, at least one sees the other's and waits.
      */
     private void submitInLane(ExecutionId id, FlowTrigger trigger, String lane) {
-        if (lane != null && runner.isShared() && olderElsewhere(id, digest(lane))) {
+        if (lane == null || !runner.isShared()) {
+            submit(id, trigger, lane);
             return;
         }
-        submit(id, trigger, lane);
-    }
-
-    /**
-     * Whether the lane has an unfinished execution older than {@code id} that this process does
-     * not run or queue. Past {@value #LANE_SCAN} older ones, all its own, it counts as having
-     * one, so the execution waits for the takeover rather than risk running out of order.
-     */
-    private boolean olderElsewhere(ExecutionId id, String laneLabel) {
-        Optional<ExecutionRecord> self = runner.record(id);
-        if (self.isEmpty()) {
-            return false;
+        // With yieldLane: a lane given up is never queued to again in between
+        synchronized (laneGuard) {
+            if (!othersElsewhere(id, digest(lane))) {
+                submit(id, trigger, lane);
+            }
         }
-        List<ExecutionRecord> older = runner.listLabelled(ExecutionStatus.RUNNING, LANE,
-                laneLabel, self.get().createdAt(), LANE_SCAN);
-        return older.size() >= LANE_SCAN || older.stream()
-                .anyMatch(record -> !running.containsKey(record.executionId()));
     }
 
     /**
-     * Gives the rest of a lane up to the replica that took one of its executions over: the
-     * executions queued here behind it stay unowned, for that replica's takeover, rather than
-     * run beside it.
+     * Whether the lane has an unfinished execution other than {@code id}, older or newer, that
+     * this process does not run or queue. Past {@value #LANE_SCAN} of them, all its own, it
+     * counts as having one, so the execution waits for the takeover rather than risk running
+     * out of order.
      */
-    private void yieldLane(String lane) {
-        for (Runnable task : lanes.drop(lane)) {
-            if (task instanceof FutureTask<?> future) {
-                future.cancel(false);
-                running.values().removeIf(each -> each == future);
+    private boolean othersElsewhere(ExecutionId id, String laneLabel) {
+        List<ExecutionRecord> lane = runner.listLabelled(ExecutionStatus.RUNNING, LANE,
+                laneLabel, null, LANE_SCAN + 1);
+        return lane.size() > LANE_SCAN || lane.stream()
+                .anyMatch(record -> !record.executionId().equals(id)
+                        && !running.containsKey(record.executionId()));
+    }
+
+    /**
+     * Gives a lane up to the replica that runs or took over its execution {@code id}: that one,
+     * and the executions queued here behind it, are no longer this process's, so they stay
+     * unowned for that replica's takeover rather than run beside it.
+     */
+    private void yieldLane(ExecutionId id, String lane) {
+        synchronized (laneGuard) {
+            running.remove(id);
+            for (Runnable task : lanes.drop(lane)) {
+                if (task instanceof FutureTask<?> future) {
+                    future.cancel(false);
+                    running.values().removeIf(each -> each == future);
+                }
             }
         }
     }
@@ -663,7 +673,7 @@ final class TriggeredExecutions {
             } catch (ExecutionBusyException | DurableScope.Superseded e) {
                 // Another replica runs it, or took it over: the rest of its lane goes there too
                 if (lane != null) {
-                    yieldLane(lane);
+                    yieldLane(id, lane);
                 }
             } finally {
                 running.remove(id);
