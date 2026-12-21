@@ -37,17 +37,17 @@ public final class CodeModeLimits {
     private CodeModeLimits(int maxFlowSize, int maxSteps, int maxDepth, int maxParallelTracks,
             int maxLoopItems, int maxToolCalls, int timeoutMs, int maxToolResultSize,
             int maxResultSize, int maxRunsInProgress, int maxRunsPerHour) {
-        this.maxFlowSize = positive("maxFlowSize", maxFlowSize);
-        this.maxSteps = positive("maxSteps", maxSteps);
-        this.maxDepth = positive("maxDepth", maxDepth);
-        this.maxParallelTracks = positive("maxParallelTracks", maxParallelTracks);
-        this.maxLoopItems = positive("maxLoopItems", maxLoopItems);
-        this.maxToolCalls = positive("maxToolCalls", maxToolCalls);
-        this.timeoutMs = positive("timeoutMs", timeoutMs);
-        this.maxToolResultSize = positive("maxToolResultSize", maxToolResultSize);
-        this.maxResultSize = positive("maxResultSize", maxResultSize);
-        this.maxRunsInProgress = positive("maxRunsInProgress", maxRunsInProgress);
-        this.maxRunsPerHour = positive("maxRunsPerHour", maxRunsPerHour);
+        this.maxFlowSize = within("maxFlowSize", maxFlowSize, 256, 65536);
+        this.maxSteps = within("maxSteps", maxSteps, 1, 200);
+        this.maxDepth = within("maxDepth", maxDepth, 1, 10);
+        this.maxParallelTracks = within("maxParallelTracks", maxParallelTracks, 2, 16);
+        this.maxLoopItems = within("maxLoopItems", maxLoopItems, 1, 1000);
+        this.maxToolCalls = within("maxToolCalls", maxToolCalls, 1, 1000);
+        this.timeoutMs = within("timeoutMs", timeoutMs, 1000, 600000);
+        this.maxToolResultSize = within("maxToolResultSize", maxToolResultSize, 1024, 10485760);
+        this.maxResultSize = within("maxResultSize", maxResultSize, 1024, 10485760);
+        this.maxRunsInProgress = within("maxRunsInProgress", maxRunsInProgress, 1, 64);
+        this.maxRunsPerHour = within("maxRunsPerHour", maxRunsPerHour, 1, 100000);
     }
 
     /** @return the defaults of {@code codeMode} on an MCP adapter */
@@ -65,7 +65,7 @@ public final class CodeModeLimits {
     /**
      * @param value the longest flow an agent may submit, in characters
      * @return a copy with this limit
-     * @throws IllegalArgumentException when {@code value} is not positive
+     * @throws IllegalArgumentException when {@code value} is outside the range of the spec
      */
     public CodeModeLimits withMaxFlowSize(int value) {
         return new CodeModeLimits(value, maxSteps, maxDepth, maxParallelTracks, maxLoopItems,
@@ -81,7 +81,7 @@ public final class CodeModeLimits {
     /**
      * @param value the most steps a flow may declare
      * @return a copy with this limit
-     * @throws IllegalArgumentException when {@code value} is not positive
+     * @throws IllegalArgumentException when {@code value} is outside the range of the spec
      */
     public CodeModeLimits withMaxSteps(int value) {
         return new CodeModeLimits(maxFlowSize, value, maxDepth, maxParallelTracks, maxLoopItems,
@@ -97,7 +97,7 @@ public final class CodeModeLimits {
     /**
      * @param value the deepest a flow may nest steps
      * @return a copy with this limit
-     * @throws IllegalArgumentException when {@code value} is not positive
+     * @throws IllegalArgumentException when {@code value} is outside the range of the spec
      */
     public CodeModeLimits withMaxDepth(int value) {
         return new CodeModeLimits(maxFlowSize, maxSteps, value, maxParallelTracks, maxLoopItems,
@@ -113,7 +113,7 @@ public final class CodeModeLimits {
     /**
      * @param value the most tracks of one parallel step
      * @return a copy with this limit
-     * @throws IllegalArgumentException when {@code value} is not positive
+     * @throws IllegalArgumentException when {@code value} is outside the range of the spec
      */
     public CodeModeLimits withMaxParallelTracks(int value) {
         return new CodeModeLimits(maxFlowSize, maxSteps, maxDepth, value, maxLoopItems,
@@ -129,7 +129,7 @@ public final class CodeModeLimits {
     /**
      * @param value the most items one forEach step runs
      * @return a copy with this limit
-     * @throws IllegalArgumentException when {@code value} is not positive
+     * @throws IllegalArgumentException when {@code value} is outside the range of the spec
      */
     public CodeModeLimits withMaxLoopItems(int value) {
         return new CodeModeLimits(maxFlowSize, maxSteps, maxDepth, maxParallelTracks, value,
@@ -145,7 +145,7 @@ public final class CodeModeLimits {
     /**
      * @param value the most tool calls one run makes
      * @return a copy with this limit
-     * @throws IllegalArgumentException when {@code value} is not positive
+     * @throws IllegalArgumentException when {@code value} is outside the range of the spec
      */
     public CodeModeLimits withMaxToolCalls(int value) {
         return new CodeModeLimits(maxFlowSize, maxSteps, maxDepth, maxParallelTracks, maxLoopItems,
@@ -161,7 +161,7 @@ public final class CodeModeLimits {
     /**
      * @param value how long one run may take, in milliseconds
      * @return a copy with this limit
-     * @throws IllegalArgumentException when {@code value} is not positive
+     * @throws IllegalArgumentException when {@code value} is outside the range of the spec
      */
     public CodeModeLimits withTimeoutMs(int value) {
         return new CodeModeLimits(maxFlowSize, maxSteps, maxDepth, maxParallelTracks, maxLoopItems,
@@ -177,7 +177,7 @@ public final class CodeModeLimits {
     /**
      * @param value the largest result of one tool call, in bytes
      * @return a copy with this limit
-     * @throws IllegalArgumentException when {@code value} is not positive
+     * @throws IllegalArgumentException when {@code value} is outside the range of the spec
      */
     public CodeModeLimits withMaxToolResultSize(int value) {
         return new CodeModeLimits(maxFlowSize, maxSteps, maxDepth, maxParallelTracks, maxLoopItems,
@@ -192,7 +192,7 @@ public final class CodeModeLimits {
     /**
      * @param value the largest result of a run, in bytes
      * @return a copy with this limit
-     * @throws IllegalArgumentException when {@code value} is not positive
+     * @throws IllegalArgumentException when {@code value} is outside the range of the spec
      */
     public CodeModeLimits withMaxResultSize(int value) {
         return new CodeModeLimits(maxFlowSize, maxSteps, maxDepth, maxParallelTracks, maxLoopItems,
@@ -208,7 +208,7 @@ public final class CodeModeLimits {
     /**
      * @param value the most runs in progress at once
      * @return a copy with this limit
-     * @throws IllegalArgumentException when {@code value} is not positive
+     * @throws IllegalArgumentException when {@code value} is outside the range of the spec
      */
     public CodeModeLimits withMaxRunsInProgress(int value) {
         return new CodeModeLimits(maxFlowSize, maxSteps, maxDepth, maxParallelTracks, maxLoopItems,
@@ -223,7 +223,7 @@ public final class CodeModeLimits {
     /**
      * @param value the most flows submitted in one hour
      * @return a copy with this limit
-     * @throws IllegalArgumentException when {@code value} is not positive
+     * @throws IllegalArgumentException when {@code value} is outside the range of the spec
      */
     public CodeModeLimits withMaxRunsPerHour(int value) {
         return new CodeModeLimits(maxFlowSize, maxSteps, maxDepth, maxParallelTracks, maxLoopItems,
@@ -254,9 +254,11 @@ public final class CodeModeLimits {
         return spec;
     }
 
-    private static int positive(String name, int value) {
-        if (value < 1) {
-            throw new IllegalArgumentException(name + " must be positive, not " + value);
+    /** A limit within the range the {@code codeMode} schema allows it. */
+    private static int within(String name, int value, int min, int max) {
+        if (value < min || value > max) {
+            throw new IllegalArgumentException(name + " must be between " + min + " and " + max
+                    + ", not " + value);
         }
         return value;
     }

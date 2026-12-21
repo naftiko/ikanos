@@ -446,7 +446,8 @@ public final class CodeMode {
         if (!flag.isEnabled()) {
             refused("gate");
             return new Answer(error(RunStoppedException.DISABLED,
-                    "Code mode is turned off on this server."));
+                    embedded ? "Code mode is closed."
+                            : "Code mode is turned off on this server."));
         }
         // On a server, a flow runs as an authenticated caller; embedded, as the harness's claims.
         // Access checks read the token's claims as validated, not the templates' view of them
@@ -786,6 +787,10 @@ public final class CodeMode {
                     + String.join("; ", flow.approvals()) + "), and the harness takes none:"
                     + " use tools that need no approval, or keep source and sink tools apart."));
         }
+        // A slot first, so that the harness's user never approves a flow that cannot run
+        if (!acquireSlot(principal)) {
+            return new Answer(tooManyRuns());
+        }
         boolean approved;
         try {
             approved = approver.approve(new ApprovalRequest(text, flow.hash(),
@@ -796,11 +801,9 @@ public final class CodeMode {
             approved = false;
         }
         if (!approved) {
+            releaseSlot(principal);
             TelemetryBootstrap.get().getMetrics().recordCodeModeRun(namespace, "declined", 0);
             return new Answer(error("declined", "The flow was not approved; it did not run."));
-        }
-        if (!acquireSlot(principal)) {
-            return new Answer(tooManyRuns());
         }
         return new Answer(runAccepted(flow, inputs, principal));
     }
