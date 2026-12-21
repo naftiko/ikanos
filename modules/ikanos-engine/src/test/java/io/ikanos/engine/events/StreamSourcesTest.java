@@ -262,13 +262,18 @@ class StreamSourcesTest {
         bearer.setRawValue("t0ken");
         request.setChallengeResponse(bearer);
         request.getHeaders().add("X-Tenant", "shipyard");
+        // No proxy is on the way of the WebSocket client: its credentials stay home
+        request.setProxyChallengeResponse(
+                new ChallengeResponse(ChallengeScheme.HTTP_BASIC, "proxy", "s3cret"));
 
         Map<String, String> headers = StreamConnections.handshakeHeaders(request);
 
         assertEquals("Bearer t0ken", headers.get("Authorization"));
         assertEquals("shipyard", headers.get("X-Tenant"));
         assertTrue(headers.keySet().stream().noneMatch(name -> name.equalsIgnoreCase("Host")
-                || name.equalsIgnoreCase("Accept")), headers.toString());
+                || name.equalsIgnoreCase("Accept")
+                || name.toLowerCase(java.util.Locale.ROOT).startsWith("proxy-")),
+                headers.toString());
     }
 
     @Test

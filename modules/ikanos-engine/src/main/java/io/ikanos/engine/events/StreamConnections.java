@@ -39,6 +39,7 @@ import org.restlet.util.ReconnectListener;
 import org.restlet.util.ReconnectPolicy;
 import org.restlet.util.Series;
 
+import io.ikanos.engine.consumes.http.ConsumedAuthentication;
 import io.ikanos.engine.consumes.http.HttpClientAdapter;
 import io.ikanos.engine.consumes.http.HttpInvocation;
 import io.ikanos.engine.util.OperationStepExecutor;
@@ -66,7 +67,8 @@ import tools.jackson.databind.node.ObjectNode;
  * <li>{@code websocket}: the request's URL, with {@code ws} for {@code http} and {@code wss} for
  * {@code https}, is opened with Restlet's {@link WebSocketClient}, with the request's headers
  * (its authentication included) on the handshake. The {@code subscribe} text, rendered with the
- * checkpoint, is sent first. A session that ends is not opened again here: the source opens a
+ * checkpoint ({@code cursor}), the {@code with} inputs and the capability bindings, is sent
+ * first. A session that ends is not opened again here: the source opens a
  * new one, with the latest checkpoint in its URL.</li>
  * </ul>
  */
@@ -84,7 +86,7 @@ final class StreamConnections {
     /** The handshake headers a WebSocket client sets itself, or that describe no handshake. */
     private static final Set<String> NOT_ON_HANDSHAKE = Set.of("host", "connection", "upgrade",
             "content-length", "content-type", "transfer-encoding", "accept-encoding", "accept",
-            "te", "trailer", "keep-alive", "proxy-connection", "expect");
+            "te", "trailer", "keep-alive", "expect");
 
     private static final Logger LOGGER = Logger.getLogger(StreamConnections.class.getName());
     private static final ObjectMapper MAPPER = IkanosMappers.json();
@@ -108,23 +110,34 @@ final class StreamConnections {
         if (EventDeliverySpec.WEBSOCKET.equals(delivery.getProtocol())) {
             return cursor -> {
                 String from = cursor.get();
-                return websocket(name, delivery, request(adapter.get(), operation, namespace,
-                        delivery, from), webSockets.get(), from);
+                HttpClientAdapter http = adapter.get();
+                Map<String, Object> parameters = parameters(namespace, delivery, from);
+                return websocket(name, delivery, request(http, operation, parameters),
+                        webSockets.get(), ConsumedAuthentication.withBindings(parameters,
+                                http.getCapability() != null
+                                        ? http.getCapability().getBindings() : null));
             };
         }
         // The checkpoint is the last event ID when no other cursor is declared
         boolean eventIdCursor = delivery.getCursor() == null;
         return cursor -> sse(name, adapter.get(),
-                () -> request(adapter.get(), operation, namespace, delivery, cursor.get()),
+                () -> request(adapter.get(), operation,
+                        parameters(namespace, delivery, cursor.get())),
                 eventIdCursor ? cursor.get() : null);
     }
 
-    /** The request of one connection, the checkpoint given as {@code {{cursor}}}. */
-    static Request request(HttpClientAdapter adapter, String operation, String namespace,
-            EventDeliverySpec delivery, String cursor) {
+    /** The parameters of one connection: the checkpoint as {@code cursor}, and {@code with}. */
+    static Map<String, Object> parameters(String namespace, EventDeliverySpec delivery,
+            String cursor) {
         Map<String, Object> parameters = new HashMap<>();
         parameters.put(PollSource.CURSOR, cursor == null ? "" : cursor);
         OperationStepExecutor.mergeWithParameters(delivery.getWith(), parameters, namespace);
+        return parameters;
+    }
+
+    /** The request of one connection. */
+    static Request request(HttpClientAdapter adapter, String operation,
+            Map<String, Object> parameters) {
         HttpInvocation invocation = adapter.prepare(operation, parameters);
         if (invocation == null) {
             throw new IllegalArgumentException("Consumed adapter '" + adapter.getNamespace()
@@ -191,13 +204,12 @@ final class StreamConnections {
     // ---------------------------------------------------------------------------------------
 
     private static StreamSource.Messages websocket(String name, EventDeliverySpec delivery,
-            Request request, WebSocketClient client, String cursor) throws IOException {
+            Request request, WebSocketClient client, Map<String, Object> values)
+            throws IOException {
         URI uri = webSocketUri(request.getResourceRef().toString());
         WebSocketSession session = client.connect(uri, List.of(), handshakeHeaders(request));
         try {
             if (delivery.getSubscribe() != null) {
-                Map<String, Object> values = new HashMap<>();
-                values.put(PollSource.CURSOR, cursor == null ? "" : cursor);
                 session.sendText(Resolver.resolveMustacheTemplate(delivery.getSubscribe(),
                         values));
             }
@@ -265,7 +277,9 @@ final class StreamConnections {
         Map<String, String> handshake = new LinkedHashMap<>();
         for (Header header : headers) {
             String lower = header.getName().toLowerCase(Locale.ROOT);
-            if (!NOT_ON_HANDSHAKE.contains(lower) && !lower.startsWith("sec-websocket-")) {
+            if (!NOT_ON_HANDSHAKE.contains(lower) && !lower.startsWith("sec-websocket-")
+                    // No proxy is on the way: its credentials would reach the upstream
+                    && !lower.startsWith("proxy-")) {
                 handshake.merge(header.getName(), header.getValue(), (a, b) -> a + ", " + b);
             }
         }

@@ -14,6 +14,7 @@
 package io.ikanos.validation;
 
 import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
@@ -333,6 +334,8 @@ public final class EventsValidator {
     /**
      * The variables of the webhook endpoint ({@code publicUrl}) and secrets that no binding gives:
      * they render from the bindings alone, once, when the capability loads, never from an event.
+     * Also those of a stream's {@code subscribe} that neither {@code cursor}, its {@code with}
+     * nor a binding gives.
      *
      * @param bindings the capability bindings, each key by name and under its namespace
      * @return one error per field that uses such a variable; empty when every one is bound
@@ -345,6 +348,26 @@ public final class EventsValidator {
             return errors;
         }
         for (ClientSpec client : spec.getCapability().getConsumes()) {
+            for (Map.Entry<String, EventSourceSpec> source : client.getEvents().entrySet()) {
+                EventDeliverySpec delivery = source.getValue().getDelivery();
+                if (delivery != null && delivery.getSubscribe() != null) {
+                    // Rendered with the checkpoint, the with inputs and the bindings
+                    Map<String, Object> scope = new HashMap<>(
+                            bindings != null ? bindings : Map.of());
+                    scope.put("cursor", "");
+                    if (delivery.getWith() != null) {
+                        delivery.getWith().keySet().forEach(key -> scope.putIfAbsent(key, ""));
+                    }
+                    List<String> missing = Templates.unresolvedVariables(
+                            delivery.getSubscribe(), scope);
+                    if (!missing.isEmpty()) {
+                        errors.add("The subscribe of event source '" + client.getNamespace()
+                                + "." + source.getKey() + "' uses " + String.join(", ", missing)
+                                + ", which neither cursor, its with, nor a key of"
+                                + " capability.binds gives.");
+                    }
+                }
+            }
             WebhooksSpec webhooks = client.getWebhooks();
             if (webhooks == null) {
                 continue;

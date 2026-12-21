@@ -207,6 +207,8 @@ class StreamSourcesIntegrationTest {
                           operations:
                             watch:
                               method: GET
+                              inputParameters:
+                                channel: { in: query }
                         record:
                           path: /record
                           operations:
@@ -355,13 +357,15 @@ class StreamSourcesIntegrationTest {
                             type: stream
                             protocol: websocket
                             call: registry.watch
+                            with: { channel: positions }
                             cursor: "$.data.seq"
-                            subscribe: '{"after": "{{cursor}}"}'
+                            subscribe: '{"channel": "{{channel}}", "after": "{{cursor}}"}'
                 """, "");
 
         await(() -> tracked().size() == 2, "two positions tracked");
         // Two ships, two lanes: in any order
         assertEquals(Set.of("w1", "w2"), Set.copyOf(tracked()));
-        assertEquals("{\"after\": \"\"}", subscriptions.get(0));
+        assertEquals("{\"channel\": \"positions\", \"after\": \"\"}",
+                subscriptions.get(0));
     }
 }

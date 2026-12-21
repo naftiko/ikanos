@@ -5331,15 +5331,15 @@
             "cursor": {
               "type": "string",
               "pattern": "^[$]",
-              "description": "JSONPath over the delivery to the resume point, checkpointed after each delivery and passed to the next connection as `{{cursor}}`. For `sse`, the event ID (`$.id`) by default, which a reconnection also sends as `Last-Event-ID`. A stream without one starts from now after a restart, and the events sent meanwhile are lost to the flows."
+              "description": "JSONPath over the delivery to the resume point, checkpointed at most once a second and when the stream ends, never past a delivery whose flows are not recorded, and passed to the next connection as `{{cursor}}`. For `sse`, the event ID (`$.id`) by default, which a reconnection also sends as `Last-Event-ID`. A stream without one starts from now after a restart, and the events sent meanwhile are lost to the flows."
             },
             "subscribe": {
               "type": "string",
               "minLength": 1,
-              "description": "For `websocket`: the text sent on each new session before reading, such as a subscription message, a Mustache template whose `{{cursor}}` is the checkpoint."
+              "description": "For `websocket`: the text sent on each new session before reading, such as a subscription message, a Mustache template whose `{{cursor}}` is the checkpoint, which may also use the keys of `with` and the capability's bindings."
             }
           },
-          "description": "A stream the upstream keeps open, read by one replica at a time from the checkpointed cursor. A stream that drops is opened again at once, then after a delay that doubles from 1 s; after three failed attempts in a row, the source waits as a failed read does, from 1 s doubling up to 5 minutes. Each message (an SSE event, a WebSocket text message) that `match` holds for is one delivery.",
+          "description": "A stream the upstream keeps open, read by one replica at a time from the checkpointed cursor. A stream that ends after some messages is opened again a second later; one that fails or ends before any message counts as a failed read, read again after 1 s doubling up to 5 minutes. An `sse` stream that drops is first opened again by the reader itself, after 1 s doubling, up to three times in a row. Each message (an SSE event, a WebSocket text message) that `match` holds for is one delivery.",
           "required": [
             "type",
             "protocol",
