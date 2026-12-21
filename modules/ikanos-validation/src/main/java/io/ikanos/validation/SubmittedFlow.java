@@ -118,7 +118,7 @@ public record SubmittedFlow(JsonNode tree, String hash, McpServerToolSpec unit,
      * A quoted literal of a guard or a JSONPath, with its escapes: a CEL triple-quoted string
      * first, which may hold a quote.
      */
-    private static final java.util.regex.Pattern QUOTED = java.util.regex.Pattern.compile(
+    static final java.util.regex.Pattern QUOTED = java.util.regex.Pattern.compile(
             "'''(?:[^\\\\]|\\\\[\\s\\S])*?'''|\"\"\"(?:[^\\\\]|\\\\[\\s\\S])*?\"\"\""
                     + "|'(?:[^'\\\\]|\\\\.)*'|\"(?:[^\"\\\\]|\\\\.)*\"");
 

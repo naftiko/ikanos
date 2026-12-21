@@ -94,46 +94,115 @@ public final class JsonPaths {
             return "at most " + MAX_SUBMITTED_DEEP_SCANS + " deep scan (..) is accepted in a"
                     + " submitted flow's JSONPath";
         }
-        java.util.regex.Matcher names = DOT_NAME.matcher(withoutQuoted(mapping));
-        while (names.find()) {
-            if (!FIELD_NAME.matcher(names.group(1)).matches()) {
-                return "a name after a dot is letters, digits, _, - or $: write any other name"
-                        + " in brackets, quoted";
-            }
+        String foreign = findForeignText(mapping);
+        if (foreign != null) {
+            return foreign;
         }
         return findCompileError(mapping, false);
     }
-
-    /** A name written after a dot, or two, up to the next delimiter. */
-    private static final java.util.regex.Pattern DOT_NAME =
-            java.util.regex.Pattern.compile("\\.\\.?([^.\\[\\]()\\s=<>!&|,~+*/'\"]+)");
 
     /** A field name as a submitted flow writes it after a dot. */
     private static final java.util.regex.Pattern FIELD_NAME =
             java.util.regex.Pattern.compile("[A-Za-z0-9_$-]+");
 
-    /** {@code text} with the content of each quoted string blanked, escapes included. */
-    static String withoutQuoted(String text) {
-        StringBuilder out = new StringBuilder(text.length());
-        char quote = 0;
-        for (int i = 0; i < text.length(); i++) {
-            char c = text.charAt(i);
-            if (quote == 0) {
-                if (c == '\'' || c == '"') {
-                    quote = c;
+    /** A number of a slice, an index or a filter. */
+    private static final java.util.regex.Pattern NUMBER =
+            java.util.regex.Pattern.compile("-?\\d+(?:\\.\\d+)?(?:[eE][+-]?\\d+)?");
+
+    /** A word of a filter: an operator, a literal, or a function name when a ( follows. */
+    private static final java.util.regex.Pattern WORD =
+            java.util.regex.Pattern.compile("[A-Za-z_][A-Za-z0-9_]*");
+
+    private static final java.util.Set<String> FILTER_WORDS = java.util.Set.of("in", "nin",
+            "subsetof", "anyof", "noneof", "size", "empty", "contains", "true", "false", "null");
+
+    private static final java.util.List<String> OPERATORS =
+            java.util.List.of("==", "!=", "<=", ">=", "&&", "||", "<", ">", "!");
+
+    /**
+     * Why {@code mapping} holds text a submitted flow's JSONPath does not need, or {@code null}:
+     * the mapping is read as a sequence of allowed tokens (quoted strings, {@code $} and
+     * {@code @}, a dot or two followed by a field name or {@code *}, numbers, brackets,
+     * parentheses, {@code ? : , *}, comparison and logical operators, filter words and function
+     * names, spaces), so that free text never reaches a log through the parameterized flow.
+     */
+    static String findForeignText(String mapping) {
+        int n = mapping.length();
+        int i = 0;
+        while (i < n) {
+            char c = mapping.charAt(i);
+            if (c == '\'' || c == '"') {
+                int end = closingQuote(mapping, i);
+                if (end < 0) {
+                    return "a quoted string is not closed";
                 }
-                out.append(c);
-            } else if (c == '\\' && i + 1 < text.length()) {
-                out.append("  ");
+                i = end + 1;
+            } else if (c == ' ' || c == '$' || c == '@' || "[]()?:,*".indexOf(c) >= 0) {
                 i++;
-            } else if (c == quote) {
-                quote = 0;
-                out.append(c);
+            } else if (c == '.') {
+                int j = i + 1 < n && mapping.charAt(i + 1) == '.' ? i + 2 : i + 1;
+                if (j < n && (mapping.charAt(j) == '*' || mapping.charAt(j) == '[')) {
+                    i = j;
+                    continue;
+                }
+                java.util.regex.Matcher name = FIELD_NAME.matcher(mapping).region(j, n);
+                if (!name.lookingAt()) {
+                    return "a name after a dot is letters, digits, _, - or $: write any other"
+                            + " name in brackets, quoted";
+                }
+                i = name.end();
+            } else if (Character.isDigit(c) || c == '-') {
+                java.util.regex.Matcher number = NUMBER.matcher(mapping).region(i, n);
+                if (!number.lookingAt()) {
+                    return unexpected(mapping, i);
+                }
+                i = number.end();
+            } else if (Character.isLetter(c) || c == '_') {
+                java.util.regex.Matcher word = WORD.matcher(mapping).region(i, n);
+                word.lookingAt();
+                int next = word.end();
+                while (next < n && mapping.charAt(next) == ' ') {
+                    next++;
+                }
+                if (!FILTER_WORDS.contains(word.group())
+                        && (next >= n || mapping.charAt(next) != '(')) {
+                    return unexpected(mapping, i);
+                }
+                i = word.end();
             } else {
-                out.append(' ');
+                String operator = null;
+                for (String candidate : OPERATORS) {
+                    if (mapping.startsWith(candidate, i)) {
+                        operator = candidate;
+                        break;
+                    }
+                }
+                if (operator == null) {
+                    return unexpected(mapping, i);
+                }
+                i += operator.length();
             }
         }
-        return out.toString();
+        return null;
+    }
+
+    private static String unexpected(String mapping, int at) {
+        return "unexpected text at position " + at + ": a submitted flow's JSONPath holds"
+                + " names after dots, quoted strings, numbers, operators and function calls";
+    }
+
+    /** The index of the quote closing the one at {@code start}, escapes skipped, or -1. */
+    private static int closingQuote(String text, int start) {
+        char quote = text.charAt(start);
+        for (int i = start + 1; i < text.length(); i++) {
+            char c = text.charAt(i);
+            if (c == '\\') {
+                i++;
+            } else if (c == quote) {
+                return i;
+            }
+        }
+        return -1;
     }
 
     /**

@@ -634,6 +634,12 @@ public final class SubmittedFlowValidator {
                         + MAX_EXPRESSION_LENGTH + " characters"));
                 return;
             }
+            if (SubmittedFlow.QUOTED.matcher(expression).replaceAll("''").contains("//")) {
+                // A comment is free text that the parameterized flow would keep in logs
+                problems.add(new Problem(path, INVALID_GUARD,
+                        "comments (//) are not accepted in a submitted flow's guard"));
+                return;
+            }
             String error = StepGuard.parseError(expression);
             if (error != null) {
                 problems.add(new Problem(path, INVALID_GUARD, error));
