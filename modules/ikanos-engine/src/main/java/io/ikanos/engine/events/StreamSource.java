@@ -158,7 +158,7 @@ final class StreamSource extends CheckSource {
                 if (next != null) {
                     cursor = next;
                 }
-                if (cursor != null && !cursor.equals(recorded)
+                if (cursor != null && !cursor.equals(recorded) && !lost.get()
                         && System.nanoTime() - lastWrite >= CHECKPOINT_EVERY.toNanos()) {
                     checkpoints.write(name(), cursor);
                     recorded = cursor;
@@ -168,7 +168,9 @@ final class StreamSource extends CheckSource {
         } finally {
             current.set(null);
             keeper.interrupt();
-            if (cursor != null && !cursor.equals(recorded)) {
+            // Once the lease is lost, the checkpoint is the new reader's: writing it would move
+            // it back, and that reader would read again what it already delivered
+            if (cursor != null && !cursor.equals(recorded) && !lost.get()) {
                 // What the flows recorded so far, even when a later message failed: the cursor
                 // only moves past a message once its flows are recorded
                 try {

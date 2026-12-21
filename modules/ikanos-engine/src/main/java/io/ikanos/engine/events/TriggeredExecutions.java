@@ -93,7 +93,10 @@ import tools.jackson.databind.node.ObjectNode;
  * started, and a restart resumes them in that order. Each is labelled with its lane
  * ({@value #LANE}), so that on a shared store another replica takes a lane over only once no
  * replica runs it: when the oldest unfinished execution of the lane is one whose lease expired.
- * </p>
+ * A new execution whose lane has an older unfinished one that this process does not run is left
+ * for that takeover, behind it. Two races remain, each needing a replica that stalls past its
+ * lease: it can still run while another took its lane over, and of two sweeps taking a lane at
+ * once, the one that loses an execution to the other goes on with the next one.</p>
  */
 final class TriggeredExecutions {
 
@@ -281,7 +284,7 @@ final class TriggeredExecutions {
                 busy = true;
             }
             if (started) {
-                submit(id, trigger, lane);
+                submitInLane(id, trigger, lane);
                 return true;
             }
             Optional<ExecutionRecord> record = runner.record(id);
@@ -474,7 +477,7 @@ final class TriggeredExecutions {
                 labels(trigger, event, lane))) {
             throw new DeadLetters.AlreadyReplayed(entry.id());
         }
-        submit(id, trigger, lane);
+        submitInLane(id, trigger, lane);
         return id.value();
     }
 
@@ -518,10 +521,8 @@ final class TriggeredExecutions {
         List<ExecutionRecord> runnable = new ArrayList<>();
         for (ExecutionRecord record : unowned) {
             String lane = record.labels().get(LANE);
-            if (lane == null || free.computeIfAbsent(lane, l -> runner.findByLabel(LANE, l)
-                    .stream().filter(each -> each.status() == ExecutionStatus.RUNNING)
-                    .findFirst().map(oldest -> ids.contains(oldest.executionId()))
-                    .orElse(true))) {
+            if (lane == null || free.computeIfAbsent(lane, l -> oldestOfLane(l)
+                    .map(oldest -> ids.contains(oldest.executionId())).orElse(true))) {
                 runnable.add(record);
             }
         }
@@ -597,6 +598,29 @@ final class TriggeredExecutions {
     private boolean isRunning(ExecutionId id) {
         Future<?> future = running.get(id);
         return future != null && !future.isDone();
+    }
+
+    /**
+     * Runs a new execution, unless, on a shared store, its lane has an older unfinished execution
+     * that this process does not run: another replica runs the lane, or it is waiting to be
+     * taken over. The execution then stays unowned, and the replica that takes the lane over runs
+     * it after the older ones ({@link #freeLanes}).
+     */
+    private void submitInLane(ExecutionId id, FlowTrigger trigger, String lane) {
+        if (lane != null && runner.isShared()) {
+            Optional<ExecutionRecord> oldest = oldestOfLane(digest(lane));
+            if (oldest.isPresent() && !oldest.get().executionId().equals(id)
+                    && !running.containsKey(oldest.get().executionId())) {
+                return;
+            }
+        }
+        submit(id, trigger, lane);
+    }
+
+    /** The oldest unfinished execution of a lane, by the digest it is labelled with. */
+    private Optional<ExecutionRecord> oldestOfLane(String laneLabel) {
+        return runner.listLabelled(ExecutionStatus.RUNNING, LANE, laneLabel, null, 1).stream()
+                .findFirst();
     }
 
     private void submit(ExecutionId id, FlowTrigger trigger, String lane) {

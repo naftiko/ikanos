@@ -111,7 +111,8 @@ public class EventDeliverySpec {
 
     /**
      * @return the text a {@code websocket} stream sends on each new session, a Mustache template
-     *         whose {@code cursor} is the checkpoint, or {@code null}
+     *         whose {@code cursor} is the checkpoint, which may also use the keys of {@code with}
+     *         and the capability's bindings, or {@code null}
      */
     public String getSubscribe() { return subscribe; }
     public void setSubscribe(String subscribe) { this.subscribe = subscribe; }

@@ -538,6 +538,23 @@ class EventsValidatorTest {
     }
 
     @Test
+    void findUnboundVariablesShouldRefuseASubscribeVariableNothingGives() {
+        String yaml = withStream(STREAM.replace("protocol: sse", "protocol: websocket")
+                .replace("""
+                            match: "event == 'ship.moved'"
+                """, """
+                            with: { channel: positions }
+                            subscribe: '{"channel": "{{channel}}", "after": "{{cursor}}",
+                              "token": "{{REGISTRY_TOKEN}}", "tenant": "{{TENANT}}"}'
+                """));
+        Map<String, Object> bindings = Map.of("REGISTRY_HOOK_URL", "https://hooks.example/r",
+                "hooks", Map.of("REGISTRY_WEBHOOK_SECRET", "whsec_x"),
+                "REGISTRY_TOKEN", "t0ken");
+        List<String> errors = EventsValidator.findUnboundVariables(spec(yaml), bindings);
+        assertOneError(errors, "The subscribe of event source 'registry.ship-moved' uses TENANT,");
+    }
+
+    @Test
     void checkShouldRefuseAStreamOfAnotherAdaptersOperation() {
         assertOneError(errors(withStream(STREAM.replace("call: registry.list-changes",
                 "call: other.list-changes"))), "The stream call of event source");

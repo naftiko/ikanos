@@ -1,0 +1,166 @@
+/**
+ * Copyright 2025-2026 Naftiko
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License"); you may not use this file except
+ * in compliance with the License. You may obtain a copy of the License at
+ *
+ * http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software distributed under the License
+ * is distributed on an "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express
+ * or implied. See the License for the specific language governing permissions and limitations under
+ * the License.
+ */
+package io.ikanos.engine.events;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+
+import java.time.Clock;
+import java.time.Duration;
+import java.time.Instant;
+import java.util.ArrayList;
+import java.util.HashSet;
+import java.util.List;
+import java.util.Map;
+import java.util.Set;
+import java.util.concurrent.AbstractExecutorService;
+import java.util.concurrent.TimeUnit;
+import org.junit.jupiter.api.Test;
+import org.mockito.Mockito;
+import io.ikanos.durable.ExecutionId;
+import io.ikanos.durable.core.JournaledRunner;
+import io.ikanos.durable.store.JournalEntry;
+import io.ikanos.durable.store.JournalStore;
+import io.ikanos.durable.store.StoreFeature;
+import io.ikanos.durable.store.Stores;
+import io.ikanos.durable.store.memory.MemoryStoreProvider;
+import io.ikanos.engine.execution.JsonPayloadCodec;
+import tools.jackson.databind.node.JsonNodeFactory;
+
+/**
+ * Ordered starts on a store that replicas share: a replica runs a new execution of a lane only
+ * when no older unfinished execution of the lane runs elsewhere.
+ */
+class OrderedLanesSharedStoreTest {
+
+    @Test
+    void aNewExecutionShouldWaitWhileAnotherReplicaHoldsAnOlderOneOfItsLane() {
+        Stores stores = sharedStores();
+        Capturing workersA = new Capturing();
+        Capturing workersB = new Capturing();
+        FlowTrigger trigger = orderedTrigger();
+        TriggeredExecutions replicaA = replica(stores, "a", trigger, workersA);
+        TriggeredExecutions replicaB = replica(stores, "b", trigger, workersB);
+
+        assertTrue(replicaA.start(trigger, event("e1", "IMO1"), false));
+        assertEquals(1, workersA.tasks.size(), "replica a runs the first of the lane");
+
+        // Replica b gets the next event of the same ship: replica a still holds the lane
+        assertTrue(replicaB.start(trigger, event("e2", "IMO1"), false));
+        assertEquals(0, workersB.tasks.size(), "the second waits for the lane's takeover");
+
+        // Another ship is another lane, which nobody holds
+        assertTrue(replicaB.start(trigger, event("e3", "IMO2"), false));
+        assertEquals(1, workersB.tasks.size());
+
+        // Replica a holds the oldest, so it queues the next one in its lane, behind the first
+        assertTrue(replicaA.start(trigger, event("e4", "IMO1"), false));
+        assertEquals(1, workersA.tasks.size());
+        workersA.tasks.get(0).run();
+        assertEquals(2, workersA.tasks.size(), "the next one runs once the first ended");
+    }
+
+    private static TriggeredExecutions replica(Stores stores, String owner, FlowTrigger trigger,
+            Capturing workers) {
+        JournaledRunner runner = new JournaledRunner(stores, new JsonPayloadCodec(),
+                Clock.systemUTC(), "test", owner, Duration.ofSeconds(30));
+        return new TriggeredExecutions(runner, Clock.systemUTC(),
+                Map.of(trigger.ref(), trigger), Map.of(),
+                new DeadLetters(runner, Clock.systemUTC(), Set.of()), workers);
+    }
+
+    private static FlowTrigger orderedTrigger() {
+        FlowTrigger trigger = Mockito.mock(FlowTrigger.class);
+        Mockito.when(trigger.ref()).thenReturn("voyages.track");
+        Mockito.when(trigger.keyTtl(Mockito.anyBoolean())).thenReturn(Duration.ofHours(1));
+        Mockito.when(trigger.inputs(Mockito.any())).thenReturn(Map.of());
+        Mockito.when(trigger.key(Mockito.any()))
+                .thenAnswer(call -> ((EventEnvelope) call.getArgument(0)).eventId());
+        Mockito.when(trigger.lane(Mockito.any())).thenAnswer(
+                call -> "voyages.track\nkey\n" + ((EventEnvelope) call.getArgument(0)).key());
+        return trigger;
+    }
+
+    private static EventEnvelope event(String id, String key) {
+        return new EventEnvelope(id, "registry.ship-moved", Instant.now(),
+                JsonNodeFactory.instance.objectNode(), Map.of(), null, key);
+    }
+
+    /** An executor that keeps what it is given, and runs nothing. */
+    private static final class Capturing extends AbstractExecutorService {
+        final List<Runnable> tasks = new ArrayList<>();
+
+        @Override
+        public void execute(Runnable task) {
+            tasks.add(task);
+        }
+
+        @Override
+        public void shutdown() {
+            // Nothing runs
+        }
+
+        @Override
+        public List<Runnable> shutdownNow() {
+            return List.of();
+        }
+
+        @Override
+        public boolean isShutdown() {
+            return false;
+        }
+
+        @Override
+        public boolean isTerminated() {
+            return false;
+        }
+
+        @Override
+        public boolean awaitTermination(long timeout, TimeUnit unit) {
+            return true;
+        }
+    }
+
+    /** Memory stores whose journal declares that several replicas share them. */
+    private static Stores sharedStores() {
+        Stores memory = MemoryStoreProvider.openStores(Clock.systemUTC());
+        JournalStore journal = memory.journal();
+        JournalStore shared = new JournalStore() {
+            @Override
+            public Set<StoreFeature> features() {
+                Set<StoreFeature> features = new HashSet<>(journal.features());
+                features.add(StoreFeature.SHARED);
+                return features;
+            }
+
+            @Override
+            public void append(ExecutionId id, long expected, long token,
+                    List<JournalEntry> entries)
+                    throws io.ikanos.durable.store.ConcurrentAppendException {
+                journal.append(id, expected, token, entries);
+            }
+
+            @Override
+            public List<JournalEntry> read(ExecutionId id) {
+                return journal.read(id);
+            }
+
+            @Override
+            public void truncate(ExecutionId id) {
+                journal.truncate(id);
+            }
+        };
+        return new Stores(shared, memory.index(), memory.queue(), memory.inbox(), memory.blobs());
+    }
+}
