@@ -208,6 +208,30 @@ class SubmittedFlowValidatorTest {
     }
 
     @Test
+    void validateShouldRefuseAGuardWhenItHoldsAComment() {
+        assertEquals(SubmittedFlowValidator.INVALID_GUARD, onlyProblem(validate(
+                "steps:\n  - {name: s, type: call, what: notify, onlyIf: \"true // alice\"}\n"))
+                .code());
+    }
+
+    @Test
+    void validateShouldAcceptAGuardWhenAQuotedLiteralHoldsTwoSlashes() {
+        Result result = validate(
+                "steps:\n  - {name: s, type: call, what: notify, onlyIf: \"'a//b' != ''\"}\n");
+        assertTrue(result.accepted(), () -> result.problems().toString());
+    }
+
+    @Test
+    void validateShouldRefuseALookupMatchWhenItHoldsFreeText() {
+        assertEquals(SubmittedFlowValidator.NOT_ALLOWED, onlyProblem(validate("""
+                steps:
+                  - {name: fleet, type: call, what: list-ships}
+                  - {name: find, type: lookup, index: fleet, match: "alice@example.com",
+                     lookupValue: $.x, outputParameters: [name]}
+                """)).code());
+    }
+
+    @Test
     void validateShouldRefuseAGuardLongerThanTheLimit() {
         String guard = "s".repeat(SubmittedFlowValidator.MAX_EXPRESSION_LENGTH + 1);
         assertEquals(SubmittedFlowValidator.INVALID_GUARD, onlyProblem(validate(
@@ -364,7 +388,9 @@ class SubmittedFlowValidatorTest {
     }
 
     @ParameterizedTest
-    @ValueSource(strings = {"$.ship.alice@example.com", "$.ship.a%b"})
+    @ValueSource(strings = {"$.ship.alice@example.com", "$.ship.a%b", "$.ship.id+alice text",
+        "$.ship[0] alice text", "$.ship['alice", "$.ship.crew[?(@.age > 4 , alice text)]",
+        "$.ship.crew[?(@.age == 1 ~ alice)]", "$.ship.id\\talice", "$.ship.id / alice"})
     void validateShouldRefuseAMappingWhenADotNameHoldsFreeText(String mapping) {
         Result result = validate("""
                 steps:
@@ -384,6 +410,12 @@ class SubmittedFlowValidatorTest {
                 mappings:
                   - {target: x, value: "$.ship['first name']"}
                   - {target: y, value: "$.ship.crew[?(@.age > 4.5)].name"}
+                  - {target: z, value: "$.ship.crew[?(@.role in ['a', 'b'] && @.age >= 18)].name"}
+                  - {target: n, value: "$.ship.crew.length()"}
+                  - {target: d, value: "$..name"}
+                  - {target: l, value: "$.ship.crew[-1:]"}
+                  - {target: w, value: "$.ship.crew[*].name"}
+                  - {target: e, value: "$.ship.crew[?(@.tags empty false || !(@.age < 1e2))]"}
                 """);
         assertTrue(result.accepted(), () -> result.problems().toString());
     }

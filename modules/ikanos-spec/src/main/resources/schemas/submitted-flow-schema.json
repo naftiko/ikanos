@@ -210,7 +210,9 @@
           "$ref": "#/$defs/Name"
         },
         "match": {
-          "$ref": "#/$defs/Name"
+          "type": "string",
+          "pattern": "^[A-Za-z0-9_$-]+$",
+          "maxLength": 128
         },
         "lookupValue": {
           "type": "string",
