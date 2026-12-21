@@ -584,6 +584,13 @@ public final class CodeMode {
                 withinHourlyLimit(principal);
                 throw e;
             }
+            String presented = content.bound() != null
+                    ? content.bound().path("n").asString(null) : null;
+            if (presented != null && approvals.isClaimed(presented)) {
+                // A used state is refused before validation spends anything, and counted
+                withinHourlyLimit(principal);
+                throw new IllegalArgumentException("requestState was already used");
+            }
         } else if (!withinHourlyLimit(principal)) {
             refused("limit");
             return new Answer(error("too-many-runs", "This caller submitted "
@@ -646,7 +653,14 @@ public final class CodeMode {
             if (!acquireSlot(principal)) {
                 return new Answer(tooManyRuns());
             }
-            if (!approvals.claim(nonce, content.expiresAt())) {
+            boolean claimed;
+            try {
+                claimed = approvals.claim(nonce, content.expiresAt());
+            } catch (RuntimeException e) {
+                releaseSlot(principal);
+                throw e;
+            }
+            if (!claimed) {
                 releaseSlot(principal);
                 throw new IllegalArgumentException("requestState was already used");
             }
