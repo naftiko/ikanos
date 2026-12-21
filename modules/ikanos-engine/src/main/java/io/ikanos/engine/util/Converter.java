@@ -560,25 +560,8 @@ public class Converter {
         }
 
         String named = authored != null ? authored : m;
-        FunctionArguments functions = FunctionArguments.of(m);
-        if (functions.perElement()) {
-            // Jayway serializes the document for each path argument of each element: never run
-            warnOnce(named, new IllegalArgumentException("a function with a path argument after"
-                    + " a wildcard, a filter or a scan is not evaluated"));
-            return MissingNode.getInstance();
-        }
         try {
-            if (functions.pathArguments() > 0) {
-                // Each path argument of a function serializes the whole document: charged first
-                long cap = limits.maxNodes() + 1L;
-                long nodes = BoundedMappingProvider.nodesOf(root, cap);
-                if (nodes * functions.pathArguments() > limits.maxNodes()) {
-                    throw new JsonPathLimitException("JSONPath mapping '" + named
-                            + "' reads more than " + limits.maxNodes() + " nodes");
-                }
-            }
-            return checkResults(bounded(limits, named).parse(root).read(m, JsonNode.class),
-                    limits, named);
+            return readWithin(root, m, named, limits);
         } catch (PathNotFoundException pnfe) {
             return MissingNode.getInstance();
         } catch (JsonPathLimitException e) {
@@ -592,8 +575,7 @@ public class Converter {
 
                 if (!fixedMapping.equals(m)) {
                     try {
-                        return checkResults(bounded(limits, named).parse(root)
-                                .read(fixedMapping, JsonNode.class), limits, named);
+                        return readWithin(root, fixedMapping, named, limits);
                     } catch (PathNotFoundException pnfe) {
                         return MissingNode.getInstance();
                     } catch (JsonPathLimitException e2) {
@@ -613,6 +595,33 @@ public class Converter {
             }
             return MissingNode.getInstance();
         }
+    }
+
+    /**
+     * Reads {@code text} within {@code limits}: the functions of the text that is actually read
+     * are checked, and their path arguments charged, before Jayway evaluates it, whether that
+     * text is the mapping as written or its bracket-notation retry (#1462).
+     */
+    private static JsonNode readWithin(JsonNode root, String text, String named,
+            JsonPathLimits limits) {
+        FunctionArguments functions = FunctionArguments.of(text);
+        if (functions.perElement()) {
+            // Jayway serializes the document for each path argument of each element: never run
+            warnOnce(named, new IllegalArgumentException("a function with a path argument after"
+                    + " a wildcard, a filter or a scan is not evaluated"));
+            return MissingNode.getInstance();
+        }
+        if (functions.pathArguments() > 0) {
+            // Each path argument of a function serializes the whole document: charged first
+            long cap = limits.maxNodes() + 1L;
+            long nodes = BoundedMappingProvider.nodesOf(root, cap);
+            if (nodes * functions.pathArguments() > limits.maxNodes()) {
+                throw new JsonPathLimitException("JSONPath mapping '" + named
+                        + "' reads more than " + limits.maxNodes() + " nodes");
+            }
+        }
+        return checkResults(bounded(limits, named).parse(root).read(text, JsonNode.class),
+                limits, named);
     }
 
     /**
@@ -797,7 +806,8 @@ public class Converter {
             walk(path, pathArguments, perElement, 0);
             // A deep scan does not always show in the tokens ($..id.concat(...) compiles to the
             // root and the function), and an indefinite path may apply the function per element:
-            // both are refused when a function takes a path argument
+            // both are refused when a function takes a path argument. The text test also matches
+            // ".." inside a quoted literal, which refuses a definite mapping: the safe side
             if (pathArguments[0] > 0 && (!path.isDefinite() || mapping.contains(".."))) {
                 perElement[0] = true;
             }
