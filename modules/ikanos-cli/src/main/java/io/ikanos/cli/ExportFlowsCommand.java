@@ -275,6 +275,7 @@ public class ExportFlowsCommand implements Callable<Integer> {
     /** Reads the distinct flows of the lines {@code CodeMode} logged. */
     static List<Flow> fromLog(Path log) throws IOException {
         Map<String, Tally> tallies = new LinkedHashMap<>();
+        int[] skipped = {0};
         // A byte that is not UTF-8, from another tool writing the log, spoils its line only
         CharsetDecoder decoder = StandardCharsets.UTF_8.newDecoder()
                 .onMalformedInput(CodingErrorAction.REPLACE)
@@ -292,11 +293,13 @@ public class ExportFlowsCommand implements Callable<Integer> {
                     tree = JSON.readTree(matcher.group("flow"));
                 } catch (RuntimeException e) {
                     // A line cut or mangled by the log layout
+                    skipped[0]++;
                     return;
                 }
                 if (!SubmittedFlowValidator.hash(tree).equals(matcher.group("hash"))) {
                     // Not the flow the line names: a caller name that reads like the line's
-                    // own wording split it in the wrong place
+                    // own wording split it in the wrong place, or text the log's charset changed
+                    skipped[0]++;
                     return;
                 }
                 String key = matcher.group("namespace") + '\n' + matcher.group("hash");
@@ -309,6 +312,11 @@ public class ExportFlowsCommand implements Callable<Integer> {
                     tally.lastRun = time.group(1);
                 }
             });
+        }
+        if (skipped[0] > 0) {
+            System.err.println("Skipped " + skipped[0] + " code mode log line"
+                    + (skipped[0] == 1 ? "" : "s") + " whose flow did not read back as logged"
+                    + " (a cut line, or a log not written as UTF-8).");
         }
         List<Flow> flows = new ArrayList<>();
         for (Tally tally : tallies.values()) {
