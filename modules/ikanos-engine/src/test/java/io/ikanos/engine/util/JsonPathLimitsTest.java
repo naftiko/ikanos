@@ -226,9 +226,11 @@ class JsonPathLimitsTest {
 
     @Test
     void jsonPathFindShouldLeaveTheDocumentAsItWasWhenAMappingAppends() {
+        // A double-quoted literal: Jayway reads a single-quoted one as no argument
         JsonNode root = document(1);
-        Converter.jsonPathFind(root, "$.items[0].tags.append('z')", true, null,
-                JsonPathLimits.DEFAULT);
+        JsonNode found = Converter.jsonPathFind(root, "$.items[0].tags.append(\"z\")", true,
+                null, JsonPathLimits.DEFAULT);
+        assertTrue(found.toString().contains("\"z\""), found.toString());
         assertEquals(2, root.path("items").path(0).path("tags").size(), root.toString());
     }
 
