@@ -924,12 +924,17 @@ public final class CodeMode {
         String outcome = "error";
         flag.runStarted();
         try (Scope scope = span.makeCurrent()) {
-            span.setAttribute("ikanos.code_mode.flow_hash", flow.hash());
-            span.setAttribute("ikanos.code_mode.subject", principal);
-            span.setAttribute("ikanos.code_mode.plan", JSON.writeValueAsString(plan(flow)));
             JsonNode parameterizedTree = flow.parameterized();
             String parameterized = JSON.writeValueAsString(parameterizedTree);
-            flag.flows().record(namespace, flow.hash(), parameterizedTree,
+            // Logs, traces and the registry name a flow by its parameterized form: flows apart
+            // only in a literal are one, and no hash of a literal sits next to the text hiding it
+            String parameterizedHash = SubmittedFlowValidator.hash(parameterizedTree);
+            ObjectNode plan = plan(flow);
+            plan.remove("hash");
+            span.setAttribute("ikanos.code_mode.flow_hash", parameterizedHash);
+            span.setAttribute("ikanos.code_mode.subject", principal);
+            span.setAttribute("ikanos.code_mode.plan", JSON.writeValueAsString(plan));
+            flag.flows().record(namespace, parameterizedHash, parameterized,
                     List.copyOf(flow.tools().keySet()), principal);
             span.setAttribute("ikanos.code_mode.flow", parameterized.length() > MAX_SPAN_FLOW
                     ? parameterized.substring(0, MAX_SPAN_FLOW) : parameterized);
@@ -945,7 +950,7 @@ public final class CodeMode {
             }
             span.setAttribute("ikanos.code_mode.outcome", outcome);
             LOGGER.info("Code mode run on '{}': flow {} by {}, {} ({} ms); flow: {}", namespace,
-                    flow.hash(), principal, outcome, (System.nanoTime() - start) / 1_000_000,
+                    parameterizedHash, principal, outcome, (System.nanoTime() - start) / 1_000_000,
                     parameterized);
             return result;
         } catch (RuntimeException e) {

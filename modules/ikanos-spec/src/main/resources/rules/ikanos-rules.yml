@@ -2970,7 +2970,9 @@ rules:
       adapter's) say neither `readOnly: true` nor `destructive`. A tool that says
       nothing therefore asks for approval in every flow that calls it. Declare its
       hints, or decide with `codeMode.approval: always` or `never`. Tools with
-      `codeMode.callable: false` are skipped.
+      `codeMode.callable: false` are skipped, as are tools code mode never offers:
+      app-only tools, task-mode tools and tools whose steps ask for input (`elicit`,
+      `sample`, `roots`). Tools that take files are not detected and may be reported.
     severity: warn
     recommended: true
     given: "$"
@@ -2985,8 +2987,8 @@ rules:
       Code mode is turned on and off by the flag of the control port
       (`management.codeMode`, `PUT /code-mode`). The engine refuses to load an MCP
       adapter in `code` or `hybrid` mode unless the capability's control port
-      requires `authentication`. This rule reports the same problem in the editor,
-      including a capability without a control port. A shared section document,
+      declares that flag and requires `authentication`. This rule reports the same
+      problems in the editor, including a capability without a control port. A shared section document,
       whose control port is in the capability that imports it, is skipped.
     severity: error
     recommended: true

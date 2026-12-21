@@ -23,13 +23,10 @@ import java.time.Instant;
 import java.time.ZoneOffset;
 import java.util.List;
 import org.junit.jupiter.api.Test;
-import io.ikanos.spec.util.IkanosMappers;
-import tools.jackson.databind.JsonNode;
-import tools.jackson.databind.node.ObjectNode;
 
 class CodeModeFlowsTest {
 
-    private static final JsonNode FLOW = IkanosMappers.json().createObjectNode().put("a", 1);
+    private static final String FLOW = "{\"a\":1}";
 
     /** A clock that moves one second each time it is read. */
     private static Clock ticking() {
@@ -114,12 +111,14 @@ class CodeModeFlowsTest {
     }
 
     @Test
-    void listShouldAnswerACopyOfEachFlow() {
+    void recordShouldDropTheFlowsRunLeastRecentlyPastTheCharacterBudget() {
         CodeModeFlows flows = new CodeModeFlows(ticking());
-        flows.record("fleet", hash(1), FLOW.deepCopy(), List.of(), "alice");
+        String big = "x".repeat(CodeModeFlows.MAX_CHARS / 2);
+        flows.record("fleet", hash(1), big, List.of(), "alice");
+        flows.record("fleet", hash(2), big, List.of(), "alice");
+        flows.record("fleet", hash(3), FLOW, List.of(), "alice");
 
-        ((ObjectNode) flows.list().get(0).flow()).put("a", 2);
-
-        assertEquals(1, flows.list().get(0).flow().path("a").asInt());
+        List<String> hashes = flows.list().stream().map(CodeModeFlows.Flow::hash).toList();
+        assertEquals(List.of(hash(2), hash(3)), hashes.stream().sorted().toList());
     }
 }

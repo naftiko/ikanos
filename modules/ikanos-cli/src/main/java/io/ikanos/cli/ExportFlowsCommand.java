@@ -13,7 +13,11 @@
  */
 package io.ikanos.cli;
 
+import java.io.BufferedReader;
 import java.io.IOException;
+import java.io.InputStreamReader;
+import java.nio.charset.CharsetDecoder;
+import java.nio.charset.CodingErrorAction;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -59,6 +63,15 @@ public class ExportFlowsCommand implements Callable<Integer> {
     private static final Logger logger = LoggerFactory.getLogger(ExportFlowsCommand.class);
 
     /** The line {@code CodeMode} logs for each run. */
+    /**
+     * The limits an exported flow validates again under: the largest the schema allows, as the
+     * endpoint that ran it may have raised its own, with no size limit, as {@code "<value>"} may
+     * be longer than the literal it replaces, and one item per loop, as a loop's worst case is
+     * the endpoint's to bound.
+     */
+    static final SubmittedFlowValidator.Limits EXPORT_LIMITS = new SubmittedFlowValidator.Limits(
+            Integer.MAX_VALUE, 200, 10, 16, 1, Integer.MAX_VALUE);
+
     static final Pattern LOG_LINE = Pattern.compile("Code mode run on '(?<namespace>[^']*)': flow"
             + " (?<hash>[0-9a-f]{64}) by (?<caller>.*?), (?<outcome>success|stopped|error)"
             + " \\(\\d+ ms\\); flow: (?<flow>\\{.*})\\s*$");
@@ -164,12 +177,13 @@ public class ExportFlowsCommand implements Callable<Integer> {
      * as a submitted flow: whatever tool it names, since the tools are the endpoint's.
      */
     static String yaml(String hash, JsonNode tree) throws CommandException {
+        // The endpoint's own limits accepted the flow; these check its form only
         String body = IkanosMappers.yaml().writeValueAsString(tree);
         if (body.startsWith("---\n")) {
             body = body.substring(4);
         }
         SubmittedFlowValidator.Result validation = SubmittedFlowValidator.validate(body,
-                SubmittedFlowValidator.Limits.of(null),
+                EXPORT_LIMITS,
                 name -> new SubmittedFlowValidator.Tool(name, false, false, false));
         if (!validation.accepted()) {
             StringBuilder message = new StringBuilder("Flow " + hash.substring(0, 12)
@@ -208,7 +222,8 @@ public class ExportFlowsCommand implements Callable<Integer> {
         if (response.statusCode() == 401 || response.statusCode() == 403) {
             throw new CommandException("The control port refused the request (HTTP "
                     + response.statusCode() + "): set " + ControlPortClient.TOKEN_VARIABLE
-                    + " to a token it accepts");
+                    + " to a token it accepts, sent as a bearer token; a control port with"
+                    + " basic or API key authentication cannot be read this way");
         }
         if (response.statusCode() == 404) {
             throw new CommandException("The control port does not serve " + path
@@ -223,7 +238,13 @@ public class ExportFlowsCommand implements Callable<Integer> {
     /** Reads the distinct flows of the lines {@code CodeMode} logged. */
     static List<Flow> fromLog(Path log) throws IOException {
         Map<String, Tally> tallies = new LinkedHashMap<>();
-        try (Stream<String> lines = Files.lines(log, StandardCharsets.UTF_8)) {
+        // A byte that is not UTF-8, from another tool writing the log, spoils its line only
+        CharsetDecoder decoder = StandardCharsets.UTF_8.newDecoder()
+                .onMalformedInput(CodingErrorAction.REPLACE)
+                .onUnmappableCharacter(CodingErrorAction.REPLACE);
+        try (BufferedReader reader = new BufferedReader(
+                new InputStreamReader(Files.newInputStream(log), decoder));
+                Stream<String> lines = reader.lines()) {
             lines.forEach(line -> {
                 Matcher matcher = LOG_LINE.matcher(line);
                 if (!matcher.find()) {

@@ -46,7 +46,7 @@ public class CodeModeFlowsResource extends ServerResource {
             for (CodeModeFlows.Flow flow : flows) {
                 if (flow.hash().equals(hash)) {
                     ObjectNode node = summary(flow);
-                    node.set("flow", flow.flow());
+                    node.set("flow", MAPPER.readTree(flow.flow()));
                     return json(node);
                 }
             }
