@@ -41,7 +41,9 @@ final class Grammar {
             Values in with are text with {{name}} or {{step.field}} placeholders; a value that is
             one placeholder keeps its type. Only plain {{...}} tags: no sections or partials.
             Guards are CEL over the inputs and step outputs: find.total > 0, size(items) < 10.
-            A step's outcome is $outcome in its successCriteria: 'success', 'failure', ...
+            A call step's outcome is outcome.<step> in guards and successCriteria, such as
+            outcome.find == 'not-found': 'success', 'not-found', 'throttled', 'unreachable',
+            'failure'.
             Not allowed: script, elicit, sample, roots, references to other flows,
             namespace.operation calls, regular expressions in JSONPath, and auth or
             environment values. Each run is bounded in steps, tool calls, time and result size.

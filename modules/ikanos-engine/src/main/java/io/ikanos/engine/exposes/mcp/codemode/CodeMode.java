@@ -25,7 +25,6 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
-import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.Function;
 import java.util.function.Predicate;
 import org.slf4j.Logger;
@@ -105,7 +104,7 @@ public final class CodeMode {
     private final List<McpSchema.Tool> metaTools;
     private final Clock clock;
     private final UploadClaims approvals;
-    private final Map<String, AtomicInteger> inProgress = new ConcurrentHashMap<>();
+    private final Map<String, Integer> inProgress = new ConcurrentHashMap<>();
     private final Map<String, long[]> hourly = new ConcurrentHashMap<>();
 
     /**
@@ -574,11 +573,20 @@ public final class CodeMode {
 
         String token = params.path("requestState").asString(null);
         boolean retry = token != null && !token.isEmpty();
-        // Per-caller limits, before validation spends anything on the flow; an approval retry
-        // is the same run, already counted
-        if (!dryRun && !retry && !withinHourlyLimit(principal)) {
+        // Per-caller limits, before validation spends anything on the flow: every submission
+        // counts, dry runs included, except the retry of an approval round, already counted
+        StateContent content = null;
+        if (retry) {
+            try {
+                content = state.apply(token);
+            } catch (IllegalArgumentException e) {
+                // A state that does not open is a new submission
+                withinHourlyLimit(principal);
+                throw e;
+            }
+        } else if (!withinHourlyLimit(principal)) {
             refused("limit");
-            return new Answer(error("too-many-runs", "This caller ran "
+            return new Answer(error("too-many-runs", "This caller submitted "
                     + spec.maxRunsPerHourOrDefault() + " flows in the last hour; try later."));
         }
 
@@ -616,7 +624,6 @@ public final class CodeMode {
                 }
                 return new Answer(approvalRound(flow, seal));
             }
-            StateContent content = state.apply(token);
             String nonce = content.bound() != null ? content.bound().path("n").asString(null)
                     : null;
             if (nonce == null
@@ -627,17 +634,53 @@ public final class CodeMode {
             boolean approved = "accept".equals(response.path("action").asString(null))
                     && response.path("content").path("approve").asBoolean(false);
             if (!approved) {
+                // A decline uses the approval up: the same state cannot be accepted later
+                if (!approvals.claim(nonce, content.expiresAt())) {
+                    throw new IllegalArgumentException("requestState was already used");
+                }
                 TelemetryBootstrap.get().getMetrics().recordCodeModeRun(namespace, "declined", 0);
                 return new Answer(error("declined", "The caller did not approve the flow; it"
                         + " did not run."));
             }
+            // A slot first, so that a refusal for too many runs keeps the approval usable
+            if (!acquireSlot(principal)) {
+                return new Answer(tooManyRuns());
+            }
             if (!approvals.claim(nonce, content.expiresAt())) {
+                releaseSlot(principal);
                 throw new IllegalArgumentException("requestState was already used");
             }
         } else if (retry) {
             throw new IllegalArgumentException("requestState does not match this flow");
+        } else if (!acquireSlot(principal)) {
+            return new Answer(tooManyRuns());
         }
         return new Answer(runAccepted(flow, inputs, principal));
+    }
+
+    /** Takes one of {@code principal}'s run slots; false when all are taken. */
+    private boolean acquireSlot(String principal) {
+        boolean[] taken = {false};
+        inProgress.compute(principal, (p, running) -> {
+            int count = running == null ? 0 : running;
+            if (count >= spec.maxRunsInProgressOrDefault()) {
+                return running;
+            }
+            taken[0] = true;
+            return count + 1;
+        });
+        return taken[0];
+    }
+
+    /** Gives back a run slot, and forgets a caller with none in use. */
+    private void releaseSlot(String principal) {
+        inProgress.computeIfPresent(principal, (p, running) -> running <= 1 ? null : running - 1);
+    }
+
+    private ObjectNode tooManyRuns() {
+        refused("limit");
+        return error("too-many-runs", "This caller already runs "
+                + spec.maxRunsInProgressOrDefault() + " flows; wait for one to end.");
     }
 
     /** The {@code input_required} round that shows the caller what the flow will do. */
@@ -693,15 +736,10 @@ public final class CodeMode {
         return plan;
     }
 
-    /** Runs an accepted, approved flow, within the run limits, and answers its result. */
+    /**
+     * Runs an accepted, approved flow in the run slot taken for it, and answers its result.
+     */
     private ObjectNode runAccepted(SubmittedFlow flow, JsonNode inputs, String principal) {
-        AtomicInteger running = inProgress.computeIfAbsent(principal, p -> new AtomicInteger());
-        if (running.incrementAndGet() > spec.maxRunsInProgressOrDefault()) {
-            running.decrementAndGet();
-            refused("limit");
-            return error("too-many-runs", "This caller already runs "
-                    + spec.maxRunsInProgressOrDefault() + " flows; wait for one to end.");
-        }
         Span span = TelemetryBootstrap.get().startCodeModeRunSpan(namespace);
         long start = System.nanoTime();
         String outcome = "error";
@@ -732,7 +770,7 @@ public final class CodeMode {
             TelemetryBootstrap.recordError(span, e);
             throw e;
         } finally {
-            running.decrementAndGet();
+            releaseSlot(principal);
             flag.runEnded();
             TelemetryBootstrap.endSpan(span);
             TelemetryBootstrap.get().getMetrics().recordCodeModeRun(namespace, outcome,
@@ -798,17 +836,19 @@ public final class CodeMode {
     /** Counts one run of {@code principal} in the current hour; false past the limit. */
     private boolean withinHourlyLimit(String principal) {
         long now = clock.millis();
-        long[] window = hourly.compute(principal, (p, current) -> {
-            if (current == null || now - current[0] >= HOUR_MS) {
-                return new long[] {now, 1};
-            }
-            current[1]++;
-            return current;
+        long[] count = {0};
+        hourly.compute(principal, (p, current) -> {
+            long[] window = current == null || now - current[0] >= HOUR_MS
+                    ? new long[] {now, 0} : current;
+            window[1]++;
+            // Read inside the update: a concurrent submission cannot change it after
+            count[0] = window[1];
+            return window;
         });
         if (hourly.size() > 100_000) {
             hourly.entrySet().removeIf(e -> now - e.getValue()[0] >= HOUR_MS);
         }
-        return window[1] <= spec.maxRunsPerHourOrDefault();
+        return count[0] <= spec.maxRunsPerHourOrDefault();
     }
 
     private void refused(String stage) {

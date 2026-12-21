@@ -151,6 +151,12 @@ final class SubmittedFlowRunner extends OperationStepExecutor {
         };
     }
 
+    /** Guards and success criteria alike: at most {@value #GUARD_EVALUATION_LIMIT}. */
+    @Override
+    protected long guardEvaluationLimit() {
+        return Math.min(super.guardEvaluationLimit(), GUARD_EVALUATION_LIMIT);
+    }
+
     /** A step of a submitted flow failed: the run answers which, and why. */
     static final class RunFailedException extends RuntimeException {
 
@@ -174,9 +180,9 @@ final class SubmittedFlowRunner extends OperationStepExecutor {
         }
 
         /**
-         * The failure of a step, named: the step, and for a tool that answered an error, its
-         * text. Nothing else of the cause chain reaches the agent: upstream details stay in the
-         * logs and traces.
+         * The failure of a step, named: the step, and whether its tool answered an error. Neither
+         * that error's text, which for a tool that calls an API is the upstream's answer, nor
+         * anything else of the cause chain reaches the agent.
          */
         static RunFailedException of(RuntimeException e, Map<String, String> toolErrors) {
             OperationStepExecutor.StepFailedException failed = find(e);
@@ -185,7 +191,7 @@ final class SubmittedFlowRunner extends OperationStepExecutor {
                 String toolError = step != null ? toolErrors.get(step) : null;
                 String message = "Step '" + step + "' failed"
                         + (toolError != null && !toolError.isBlank()
-                                ? ": the tool answered an error: " + toolError
+                                ? ": its tool answered an error"
                                 : failed.getStatusCode() > 0
                                         ? " with status " + failed.getStatusCode()
                                         : "");
