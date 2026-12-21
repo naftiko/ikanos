@@ -217,11 +217,13 @@ class EmbeddedCodeModeTest {
 
     @Test
     void runFlowShouldRunAFlowOnceWhenTheHarnessApprovesIt() throws IOException {
+        AtomicInteger asked = new AtomicInteger();
         EmbeddedCodeMode codeMode = EmbeddedCodeMode.builder().catalog(catalog())
-                .approvals(request -> true).build();
+                .approvals(request -> asked.incrementAndGet() > 0).build();
         ToolOutcome outcome = tool(codeMode, "run-flow").call(Map.of("flow", NOTIFY));
         assertInstanceOf(ToolOutcome.Success.class, outcome, outcome::toString);
         assertEquals(1, notifications.get());
+        assertEquals(1, asked.get());
     }
 
     @Test
@@ -249,6 +251,8 @@ class EmbeddedCodeModeTest {
                 .approvals(request -> true).build();
         ToolOutcome outcome = tool(codeMode, "run-flow").call(Map.of("flow", NOTIFY));
         assertTrue(outcome instanceof ToolOutcome.VisibleError, outcome::toString);
+        assertTrue(structured(outcome).toString().contains("too-costly"),
+                structured(outcome)::toString);
         assertEquals(0, notifications.get());
     }
 
@@ -272,6 +276,7 @@ class EmbeddedCodeModeTest {
     void buildShouldFailWithoutACatalog() {
         assertThrows(IllegalStateException.class, () -> EmbeddedCodeMode.builder().build());
     }
+
     @Test
     void runFlowShouldNotRunAFlowWhenTheApprovalCallbackFails() throws IOException {
         EmbeddedCodeMode codeMode = EmbeddedCodeMode.builder().catalog(catalog())
@@ -363,5 +368,95 @@ class EmbeddedCodeModeTest {
     private static ToolOutcome runFlow(List<EmbeddedTool> tools, String flow) {
         return tools.stream().filter(t -> t.exposedName().equals("run-flow")).findFirst()
                 .orElseThrow().call(Map.of("flow", flow));
+    }
+    @Test
+    void runFlowShouldFreeTheRunSlotWhenTheApprovalCallbackThrowsAnError() throws IOException {
+        AtomicInteger asked = new AtomicInteger();
+        EmbeddedCodeMode codeMode = EmbeddedCodeMode.builder().catalog(catalog())
+                .limits(CodeModeLimits.defaults().withMaxRunsInProgress(1))
+                .approvals(request -> {
+                    if (asked.incrementAndGet() == 1) {
+                        throw new AssertionError("the approval dialog crashed");
+                    }
+                    return true;
+                }).build();
+
+        assertThrows(AssertionError.class,
+                () -> tool(codeMode, "run-flow").call(Map.of("flow", NOTIFY)));
+        ToolOutcome outcome = tool(codeMode, "run-flow").call(Map.of("flow", NOTIFY));
+
+        assertInstanceOf(ToolOutcome.Success.class, outcome, outcome::toString);
+        assertEquals(2, asked.get());
+        assertEquals(1, notifications.get());
+    }
+
+    @Test
+    void toolsShouldRefuseClaimsWithoutASubject() throws IOException {
+        EmbeddedCodeMode codeMode = EmbeddedCodeMode.builder().catalog(catalog()).build();
+        assertThrows(IllegalArgumentException.class,
+                () -> codeMode.tools(Map.of("email", "alice@example.com")));
+        assertThrows(IllegalArgumentException.class, () -> EmbeddedCodeMode.builder()
+                .catalog(catalog()).caller(Map.of("email", "alice@example.com")).build());
+    }
+
+    @Test
+    void endpointShouldKeepTheBindingsOfEveryCapabilityUnderOneName() throws IOException {
+        EmbeddedCapabilities both = EmbeddedCapabilities.of(boundCapability("alpha", "a-secret"),
+                boundCapability("beta", "b-secret")).start();
+        try {
+            EmbeddedToolCatalog catalog =
+                    EmbeddedToolCatalog.builder().capabilities(both).build();
+
+            CodeMode.Endpoint endpoint =
+                    EmbeddedCodeMode.endpoint(catalog, CodeModeLimits.defaults());
+
+            assertTrue(endpoint.bindings().values().containsAll(List.of("a-secret", "b-secret")),
+                    endpoint.bindings()::toString);
+        } finally {
+            both.close();
+        }
+    }
+
+    /** A capability with one tool, {@code ping-<name>}, that binds {@code TOKEN} to a secret. */
+    private Capability boundCapability(String name, String secret) throws IOException {
+        java.nio.file.Path secrets = java.nio.file.Files.createTempFile("secrets-", ".yaml");
+        secrets.toFile().deleteOnExit();
+        java.nio.file.Files.writeString(secrets, "token: \"" + secret + "\"\n");
+        String yaml = """
+                ikanos: "%s"
+                info:
+                  title: Bound %2$s
+                  description: A capability that binds a token
+                capability:
+                  binds:
+                  - namespace: %2$s-secrets
+                    description: The token
+                    location: "%3$s"
+                    keys:
+                      TOKEN: token
+                  consumes:
+                  - namespace: %2$s-api
+                    type: http
+                    baseUri: "http://localhost:%4$d"
+                    resources:
+                      ships:
+                        path: /ships
+                        operations:
+                          list:
+                            method: GET
+                  exposes:
+                  - type: mcp
+                    address: localhost
+                    port: 0
+                    namespace: %2$s
+                    description: Tools of %2$s
+                    tools:
+                      ping-%2$s:
+                        description: Ping %2$s
+                        hints: { readOnly: true }
+                        call: %2$s-api.list
+                """.formatted(IKANOS, name, secrets.toUri(), upstream.getAddress().getPort());
+        return EmbeddedCapabilities.load(
+                new ByteArrayInputStream(yaml.getBytes(StandardCharsets.UTF_8)), false);
     }
 }

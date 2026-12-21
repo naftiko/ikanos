@@ -99,6 +99,7 @@ public final class EmbeddedCodeMode implements AutoCloseable {
      *
      * @param claims the identity flows run as, as {@link Builder#caller} takes it
      * @return the meta-tools, {@code search-tools}, {@code get-schema} and {@code run-flow}
+     * @throws IllegalArgumentException when the claims carry no {@code sub}
      */
     public List<EmbeddedTool> tools(Map<String, Object> claims) {
         return toolsAs(claims != null ? Map.copyOf(claims) : null);
@@ -107,6 +108,10 @@ public final class EmbeddedCodeMode implements AutoCloseable {
     private List<EmbeddedTool> toolsAs(Map<String, Object> claims) {
         Map<String, Object> caller = claims != null ? CallerClaims.of(claims) : null;
         Object subject = claims != null ? claims.get("sub") : null;
+        if (claims != null && (subject == null || subject.toString().isBlank())) {
+            // Callers without a subject would share one bucket of limits
+            throw new IllegalArgumentException("The caller's claims must carry a 'sub'");
+        }
         String principal = subject != null ? subject.toString() : "embedded";
         List<EmbeddedTool> metaTools = new ArrayList<>();
         for (McpSchema.Tool tool : codeMode.metaTools()) {
@@ -256,7 +261,8 @@ public final class EmbeddedCodeMode implements AutoCloseable {
          *        against these claims, and {@code sub} keys the per-caller limits; without them,
          *        flows run without a caller, and tools that require one are refused. The caller
          *        of {@link EmbeddedCodeMode#tools()}; {@link EmbeddedCodeMode#tools(Map)} gives
-         *        the meta-tools of another caller
+         *        the meta-tools of another caller. Claims must carry a {@code sub}: a build
+         *        without one fails with {@link IllegalArgumentException}
          * @return this builder
          */
         public Builder caller(Map<String, Object> claims) {
@@ -267,8 +273,9 @@ public final class EmbeddedCodeMode implements AutoCloseable {
         /**
          * @return code mode, on
          * @throws IllegalStateException when no catalog is set
-         * @throws IllegalArgumentException when no tool search provider is installed, or a
-         *         meta-tool takes the name of a tool of the catalog
+         * @throws IllegalArgumentException when no tool search provider is installed, the
+         *         caller's claims carry no {@code sub}, or a meta-tool takes the name of a tool
+         *         of the catalog
          */
         public EmbeddedCodeMode build() {
             if (catalog == null) {
