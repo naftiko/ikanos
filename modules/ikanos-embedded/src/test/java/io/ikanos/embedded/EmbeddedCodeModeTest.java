@@ -94,6 +94,15 @@ class EmbeddedCodeModeTest {
     }
 
     private EmbeddedToolCatalog catalog() throws IOException {
+        return catalog(false, "");
+    }
+
+    /**
+     * @param scoped whether {@code list-ships} requires scope {@code fleet:read}, which needs an
+     *        adapter that validates tokens: {@code oauth2}
+     * @param prefix the prefix of the names the catalog shows
+     */
+    private EmbeddedToolCatalog catalog(boolean scoped, String prefix) throws IOException {
         String yaml = """
                 ikanos: "%s"
                 info:
@@ -122,11 +131,13 @@ class EmbeddedCodeModeTest {
                     port: 0
                     namespace: fleet
                     description: Fleet tools
+                %s
                     tools:
                       list-ships:
                         description: List the ships of the fleet
                         hints: { readOnly: true }
                         codeMode: { dataFlow: source }
+                %s
                         call: registry.list-ships
                       notify:
                         description: Send a notification to the operations channel
@@ -137,11 +148,18 @@ class EmbeddedCodeModeTest {
                         call: registry.notify
                         with:
                           text: "{{text}}"
-                """.formatted(IKANOS, upstream.getAddress().getPort());
+                """.formatted(IKANOS, upstream.getAddress().getPort(), scoped ? """
+                    authentication:
+                      type: oauth2
+                      authorizationServerUri: "https://auth.example.com"
+                      resource: "https://fleet.example.com/mcp"
+                      scopes: ["fleet:read"]
+                """ : "", scoped ? "        authorization: { scopes: [\"fleet:read\"] }" : "");
         Capability capability = EmbeddedCapabilities.load(
                 new ByteArrayInputStream(yaml.getBytes(StandardCharsets.UTF_8)), false);
         capabilities = EmbeddedCapabilities.of(capability).start();
-        return EmbeddedToolCatalog.builder().capabilities(capabilities).build();
+        return EmbeddedToolCatalog.builder().capabilities(capabilities).toolNamePrefix(prefix)
+                .build();
     }
 
     private static EmbeddedTool tool(EmbeddedCodeMode codeMode, String name) {
@@ -225,7 +243,7 @@ class EmbeddedCodeModeTest {
     }
 
     @Test
-    void runFlowShouldStopAtTheToolCallLimitOfItsLimits() throws IOException {
+    void runFlowShouldRefuseAFlowOverTheToolCallLimitOfItsLimits() throws IOException {
         EmbeddedCodeMode codeMode = EmbeddedCodeMode.builder().catalog(catalog())
                 .limits(CodeModeLimits.defaults().withMaxToolCalls(1))
                 .approvals(request -> true).build();
@@ -243,13 +261,107 @@ class EmbeddedCodeModeTest {
     }
 
     @Test
-    void codeModeLimitsShouldRefuseALimitThatIsNotPositive() {
+    void codeModeLimitsShouldRefuseALimitOutsideTheRangeOfTheSpec() {
         assertThrows(IllegalArgumentException.class,
                 () -> CodeModeLimits.defaults().withMaxToolCalls(0));
+        assertThrows(IllegalArgumentException.class,
+                () -> CodeModeLimits.defaults().withMaxParallelTracks(17));
     }
 
     @Test
     void buildShouldFailWithoutACatalog() {
         assertThrows(IllegalStateException.class, () -> EmbeddedCodeMode.builder().build());
+    }
+    @Test
+    void runFlowShouldNotRunAFlowWhenTheApprovalCallbackFails() throws IOException {
+        EmbeddedCodeMode codeMode = EmbeddedCodeMode.builder().catalog(catalog())
+                .approvals(request -> {
+                    throw new IllegalStateException("the user interface is gone");
+                }).build();
+        ToolOutcome outcome = tool(codeMode, "run-flow").call(Map.of("flow", NOTIFY));
+        assertEquals("declined", structured(outcome).path("code").asString());
+        assertEquals(0, notifications.get());
+    }
+
+    @Test
+    void runFlowShouldNotAskForApprovalWhenNoRunSlotIsFree() throws IOException {
+        List<String> inner = new ArrayList<>();
+        AtomicInteger asked = new AtomicInteger();
+        EmbeddedCodeMode[] holder = new EmbeddedCodeMode[1];
+        holder[0] = EmbeddedCodeMode.builder().catalog(catalog())
+                .limits(CodeModeLimits.defaults().withMaxRunsInProgress(1))
+                .approvals(request -> {
+                    if (asked.incrementAndGet() == 1) {
+                        // While this flow holds the one slot, the same caller submits another
+                        ToolOutcome again =
+                                tool(holder[0], "run-flow").call(Map.of("flow", NOTIFY));
+                        inner.add(structured(again).path("code").asString());
+                    }
+                    return true;
+                }).build();
+
+        ToolOutcome outcome = tool(holder[0], "run-flow").call(Map.of("flow", NOTIFY));
+
+        assertInstanceOf(ToolOutcome.Success.class, outcome, outcome::toString);
+        assertEquals(List.of("too-many-runs"), inner);
+        assertEquals(1, asked.get());
+        assertEquals(1, notifications.get());
+    }
+
+    @Test
+    void toolsShouldShareTheLimitsOfOneCallerAcrossItsToolLists() throws IOException {
+        EmbeddedCodeMode codeMode = EmbeddedCodeMode.builder().catalog(catalog())
+                .limits(CodeModeLimits.defaults().withMaxRunsPerHour(1)).build();
+        Map<String, Object> alice = Map.of("sub", "alice");
+
+        ToolOutcome first = runFlow(codeMode.tools(alice), SHIP_NAMES);
+        ToolOutcome second = runFlow(codeMode.tools(alice), SHIP_NAMES);
+        ToolOutcome bob = runFlow(codeMode.tools(Map.of("sub", "bob")), SHIP_NAMES);
+
+        assertInstanceOf(ToolOutcome.Success.class, first, first::toString);
+        assertEquals("too-many-runs", structured(second).path("code").asString());
+        assertInstanceOf(ToolOutcome.Success.class, bob, bob::toString);
+    }
+
+    @Test
+    void runFlowShouldCallAScopedToolOnlyForACallerWithItsScope() throws IOException {
+        EmbeddedCodeMode codeMode = EmbeddedCodeMode.builder().catalog(catalog(true, ""))
+                .build();
+
+        ToolOutcome granted = runFlow(
+                codeMode.tools(Map.of("sub", "alice", "scope", "fleet:read")), SHIP_NAMES);
+        ToolOutcome refused = runFlow(
+                codeMode.tools(Map.of("sub", "bob", "scope", "fleet:write")), SHIP_NAMES);
+
+        assertInstanceOf(ToolOutcome.Success.class, granted, granted::toString);
+        assertTrue(structured(refused).toString().contains("unknown-tool"),
+                structured(refused)::toString);
+    }
+
+    @Test
+    void runFlowShouldCallToolsByTheNamesTheCatalogShows() throws IOException {
+        EmbeddedCodeMode codeMode = EmbeddedCodeMode.builder().catalog(catalog(false, "fleet_"))
+                .build();
+
+        ToolOutcome shown = runFlow(codeMode.tools(), SHIP_NAMES.replace("what: list-ships",
+                "what: fleet_list-ships"));
+        ToolOutcome declared = runFlow(codeMode.tools(), SHIP_NAMES);
+
+        assertInstanceOf(ToolOutcome.Success.class, shown, shown::toString);
+        assertTrue(structured(declared).toString().contains("unknown-tool"),
+                structured(declared)::toString);
+    }
+
+    @Test
+    void closeShouldSayCodeModeIsClosed() throws IOException {
+        EmbeddedCodeMode codeMode = EmbeddedCodeMode.builder().catalog(catalog()).build();
+        codeMode.close();
+        ToolOutcome outcome = tool(codeMode, "run-flow").call(Map.of("flow", SHIP_NAMES));
+        assertEquals("Code mode is closed.", structured(outcome).path("message").asString());
+    }
+
+    private static ToolOutcome runFlow(List<EmbeddedTool> tools, String flow) {
+        return tools.stream().filter(t -> t.exposedName().equals("run-flow")).findFirst()
+                .orElseThrow().call(Map.of("flow", flow));
     }
 }

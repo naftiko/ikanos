@@ -70,22 +70,13 @@ public final class EmbeddedCodeMode implements AutoCloseable {
 
     private final CodeMode codeMode;
     private final CodeModeFlag flag;
-    private final Map<String, Object> caller;
-    private final String principal;
     private final List<EmbeddedTool> tools;
 
     private EmbeddedCodeMode(Builder builder) {
         this.flag = CodeModeFlag.on();
-        this.caller = builder.claims != null ? CallerClaims.of(builder.claims) : null;
-        Object subject = builder.claims != null ? builder.claims.get("sub") : null;
-        this.principal = subject != null ? subject.toString() : "embedded";
         this.codeMode = CodeMode.embedded(endpoint(builder.catalog, builder.limits), flag,
                 builder.approver);
-        List<EmbeddedTool> metaTools = new ArrayList<>();
-        for (McpSchema.Tool tool : codeMode.metaTools()) {
-            metaTools.add(new EmbeddedTool(NAMESPACE, tool, tool.name(), this::call));
-        }
-        this.tools = List.copyOf(metaTools);
+        this.tools = toolsAs(builder.claims);
     }
 
     /** @return a builder */
@@ -99,6 +90,30 @@ public final class EmbeddedCodeMode implements AutoCloseable {
      */
     public List<EmbeddedTool> tools() {
         return tools;
+    }
+
+    /**
+     * The meta-tools for one caller of an application that serves several, over the same
+     * code mode: its limits per caller ({@code maxRunsInProgress}, {@code maxRunsPerHour}) key on
+     * each caller's {@code sub}, and {@link #close()} stops them all.
+     *
+     * @param claims the identity flows run as, as {@link Builder#caller} takes it
+     * @return the meta-tools, {@code search-tools}, {@code get-schema} and {@code run-flow}
+     */
+    public List<EmbeddedTool> tools(Map<String, Object> claims) {
+        return toolsAs(claims != null ? Map.copyOf(claims) : null);
+    }
+
+    private List<EmbeddedTool> toolsAs(Map<String, Object> claims) {
+        Map<String, Object> caller = claims != null ? CallerClaims.of(claims) : null;
+        Object subject = claims != null ? claims.get("sub") : null;
+        String principal = subject != null ? subject.toString() : "embedded";
+        List<EmbeddedTool> metaTools = new ArrayList<>();
+        for (McpSchema.Tool tool : codeMode.metaTools()) {
+            metaTools.add(new EmbeddedTool(NAMESPACE, tool, tool.name(),
+                    (name, arguments) -> call(caller, principal, name, arguments)));
+        }
+        return List.copyOf(metaTools);
     }
 
     /** @return whether code mode still accepts calls: until {@link #close()} */
@@ -116,7 +131,8 @@ public final class EmbeddedCodeMode implements AutoCloseable {
     }
 
     /** Calls a meta-tool, as the caller. */
-    private McpSchema.CallToolResult call(String toolName, Map<String, Object> arguments) {
+    private McpSchema.CallToolResult call(Map<String, Object> caller, String principal,
+            String toolName, Map<String, Object> arguments) {
         ObjectNode params = JSON.createObjectNode();
         params.set("arguments", JSON.valueToTree(arguments));
         CodeMode.Answer answer = CallerClaims.runAs(caller, caller == null,
@@ -171,7 +187,16 @@ public final class EmbeddedCodeMode implements AutoCloseable {
             SubmittedFlowToolInvoker invoker = source.invoker();
             invokers.put(tool.exposedName(), (exposed, arguments) -> invoker.call(name,
                     arguments));
-            bindings.putAll(source.bindings());
+        }
+        // Every capability's values, even under one name: the scrubber removes values
+        int index = 0;
+        for (CodeMode.Endpoint source : sources.values()) {
+            if (source.bindings() != null) {
+                for (Map.Entry<String, Object> binding : source.bindings().entrySet()) {
+                    bindings.put(index + "/" + binding.getKey(), binding.getValue());
+                }
+            }
+            index++;
         }
         return new CodeMode.Endpoint(NAMESPACE, server, List.copyOf(tools), specs::get,
                 hints::get, name -> !Boolean.FALSE.equals(excluded.get(name)),
@@ -229,7 +254,9 @@ public final class EmbeddedCodeMode implements AutoCloseable {
         /**
          * @param claims the identity flows run as: each tool's {@code authorization} is checked
          *        against these claims, and {@code sub} keys the per-caller limits; without them,
-         *        flows run without a caller, and tools that require one are refused
+         *        flows run without a caller, and tools that require one are refused. The caller
+         *        of {@link EmbeddedCodeMode#tools()}; {@link EmbeddedCodeMode#tools(Map)} gives
+         *        the meta-tools of another caller
          * @return this builder
          */
         public Builder caller(Map<String, Object> claims) {
