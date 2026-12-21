@@ -176,7 +176,8 @@ class EventRoutingTest {
                     throw new IllegalArgumentException("upstream down");
                 }, LIMIT);
 
-        assertThrows(IllegalArgumentException.class,
+        // Not the delivery's fault, whatever the step threw: answered 500, sent again
+        assertThrows(DirectRoute.EnrichmentFailed.class,
                 () -> route.route(event("{\"imo\":\"IMO1\",\"berth\":\"B7\"}")));
         assertThrows(IllegalArgumentException.class,
                 () -> new DirectRoute("shipyard-events.berth-assigned", spec, LIMIT));

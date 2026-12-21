@@ -279,7 +279,7 @@ class EventServingTest {
         Instant grant = Instant.now().plus(Duration.ofHours(1));
         access.restore("principal", NAME, grant);
         SecretKey key = key();
-        StoredSubscriptions store = new StoredSubscriptions(stores.subscriptions(), key,
+        StoredSubscriptions store = new StoredSubscriptions(stores.subscriptions(), key, true,
                 "replica-a", access);
         McpEventSubscription subscription = subscription("s-1");
 
@@ -292,7 +292,7 @@ class EventServingTest {
         assertFalse(raw.contains("hooks.example"), "the URL is sealed");
         EventAccess restarted = new EventAccess(List.of(served(List.of("ships:read"))),
                 Clock.systemUTC());
-        new StoredSubscriptions(stores.subscriptions(), key, "replica-a", restarted)
+        new StoredSubscriptions(stores.subscriptions(), key, true, "replica-a", restarted)
                 .get("s-1").block();
         assertEquals(grant, restarted.grantOf("principal", NAME));
         assertTrue(store.isDurable());
@@ -303,10 +303,10 @@ class EventServingTest {
     @Test
     void subscriptionsShouldReadAsNoneUnderAnotherKey() throws Exception {
         EventAccess access = new EventAccess(List.of(served(List.of())), Clock.systemUTC());
-        new StoredSubscriptions(stores.subscriptions(), key(), "a", access)
+        new StoredSubscriptions(stores.subscriptions(), key(), true, "a", access)
                 .put(subscription("s-1")).block();
 
-        StoredSubscriptions other = new StoredSubscriptions(stores.subscriptions(), key(), "a",
+        StoredSubscriptions other = new StoredSubscriptions(stores.subscriptions(), key(), true, "a",
                 access);
 
         assertEquals(null, other.get("s-1").block());
@@ -317,14 +317,97 @@ class EventServingTest {
     void subscriptionsShouldBeListedOnlyByTheReplicaHoldingTheirLease() throws Exception {
         EventAccess access = new EventAccess(List.of(served(List.of())), Clock.systemUTC());
         SecretKey key = key();
-        StoredSubscriptions a = new StoredSubscriptions(stores.subscriptions(), key, "a", access);
-        StoredSubscriptions b = new StoredSubscriptions(stores.subscriptions(), key, "b", access);
+        StoredSubscriptions a = new StoredSubscriptions(stores.subscriptions(), key, true, "a", access);
+        StoredSubscriptions b = new StoredSubscriptions(stores.subscriptions(), key, true, "b", access);
         a.put(subscription("s-1")).block();
 
         assertEquals(1, a.list(NAME).collectList().block().size());
         assertTrue(b.list(NAME).collectList().block().isEmpty());
         // Another replica still reads it, as a refresh it serves does
         assertEquals(subscription("s-1"), b.get("s-1").block());
+    }
+
+    @Test
+    void subscriptionsShouldNotCallThemselvesDurableWithoutADeclaredKey() throws Exception {
+        EventAccess access = new EventAccess(List.of(served(List.of())), Clock.systemUTC());
+
+        assertFalse(new StoredSubscriptions(stores.subscriptions(), key(), false, "a", access)
+                .isDurable());
+    }
+
+    @Test
+    void accessShouldReloadALaterGrantAnotherReplicaStoredBeforeRefusingADelivery()
+            throws Exception {
+        Instant now = Instant.parse("2026-12-21T08:00:00Z");
+        MutableClock clock = new MutableClock(now);
+        SecretKey key = key();
+        List<ServedEvent> served = List.of(served(List.of("ships:read")));
+        // Replica a delivers, with the grant of the token that subscribed
+        EventAccess a = new EventAccess(served, clock);
+        StoredSubscriptions storeA = new StoredSubscriptions(stores.subscriptions(), key, true,
+                "a", a);
+        assertTrue(a.allows(NAME, "principal", withToken("ships:read", now.plusSeconds(60)),
+                true));
+        storeA.put(subscription("s-1")).block();
+        // Replica b serves the refresh, with a later token, and stores its grant
+        EventAccess b = new EventAccess(served, clock);
+        StoredSubscriptions storeB = new StoredSubscriptions(stores.subscriptions(), key, true,
+                "b", b);
+        assertTrue(b.allows(NAME, "principal", withToken("ships:read", now.plusSeconds(3600)),
+                true));
+        storeB.put(subscription("s-1")).block();
+
+        clock.now = now.plusSeconds(61);
+
+        assertTrue(a.allows(NAME, "principal", null, false));
+        clock.now = now.plusSeconds(3601);
+        assertFalse(a.allows(NAME, "principal", null, false));
+    }
+
+    @Test
+    void accessShouldForgetExpiredGrants() {
+        Instant now = Instant.parse("2026-12-21T08:00:00Z");
+        MutableClock clock = new MutableClock(now);
+        EventAccess access = new EventAccess(List.of(served(List.of("ships:read"))), clock);
+        access.restore("p", NAME, now.plusSeconds(10));
+        access.restore("q", NAME, now.plusSeconds(100));
+
+        clock.now = now.plusSeconds(11);
+        access.evictExpired();
+
+        assertEquals(null, access.grantOf("p", NAME));
+        assertEquals(now.plusSeconds(100), access.grantOf("q", NAME));
+    }
+
+    // Retention
+
+    @Test
+    void retentionShouldKeepAWeekOnADurableLogAndADayOrTenThousandEventsInMemory() {
+        EventLog.Retention durable = EventsRuntime.retention(true);
+        EventLog.Retention memory = EventsRuntime.retention(false);
+
+        assertEquals(Duration.ofDays(7), durable.window());
+        assertEquals(0, durable.maxEvents());
+        assertEquals(Duration.ofDays(1), memory.window());
+        assertEquals(10_000, memory.maxEvents());
+        assertEquals(Duration.ofHours(1), durable.floor());
+        assertEquals(Duration.ofHours(1), memory.floor());
+    }
+
+    @Test
+    void sourceShouldReadACursorRetentionPassedAsAGap() {
+        EventLogSource source = new EventLogSource(stores.events(), false,
+                List.of(served(List.of())));
+        String start = source.read(NAME, Map.of(), null, 10, null).cursor();
+        append("e-1", "IMO1");
+        append("e-2", "IMO2");
+        String afterFirst = source.read(NAME, Map.of(), start, 1, null).cursor();
+        append("e-3", "IMO3");
+
+        stores.events().prune(Instant.now().plus(Duration.ofDays(2)),
+                name -> EventsRuntime.retention(false));
+
+        assertTrue(source.read(NAME, Map.of(), afterFirst, 10, null).truncated());
     }
 
     // Callback origins

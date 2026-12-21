@@ -35,6 +35,7 @@ import java.util.Base64;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.concurrent.atomic.AtomicBoolean;
 
 import javax.crypto.Mac;
 import javax.crypto.spec.SecretKeySpec;
@@ -46,6 +47,8 @@ import org.junit.jupiter.api.io.TempDir;
 import com.sun.net.httpserver.HttpServer;
 
 import io.ikanos.Capability;
+import io.ikanos.durable.store.StoredSubscription;
+import io.ikanos.durable.store.SubscriptionStore;
 import io.ikanos.engine.exposes.mcp.ProtocolDispatcher;
 import io.ikanos.spec.IkanosSpec;
 import io.ikanos.spec.util.IkanosMappers;
@@ -73,6 +76,7 @@ class EventsServingIntegrationTest {
 
     private final HttpClient client = HttpClient.newHttpClient();
     private final List<HttpServer> servers = new ArrayList<>();
+    private final AtomicBoolean upstreamDown = new AtomicBoolean();
     private Capability capability;
     private String mcpUrl;
     private int nextId = 1;
@@ -96,6 +100,11 @@ class EventsServingIntegrationTest {
     private int upstream() throws IOException {
         HttpServer server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
         server.createContext("/", exchange -> {
+            if (upstreamDown.get()) {
+                exchange.sendResponseHeaders(503, -1);
+                exchange.close();
+                return;
+            }
             byte[] body = "{\"vessel_name\":\"Ever Given\"}".getBytes(StandardCharsets.UTF_8);
             exchange.getResponseHeaders().add("Content-Type", "application/json");
             exchange.sendResponseHeaders(200, body.length);
@@ -427,5 +436,42 @@ class EventsServingIntegrationTest {
         JsonNode delivered = received.get(0);
         assertEquals("IMO2", delivered.path("data").path("imo").asString(),
                 delivered.toString());
+    }
+
+    @Test
+    void deliveryShouldStartItsFlowsThenAnswer500WhenAnEnrichmentStepFails() throws Exception {
+        start(local(folder.resolve("store")));
+        String departures = "shipyard.departures";
+        String changes = "shipyard.status-changes";
+        String cursor = poll(departures, null, Map.of()).path("cursor").asString();
+        String changesCursor = poll(changes, null, Map.of()).path("cursor").asString();
+        upstreamDown.set(true);
+
+        assertEquals(500, deliver("d-3", "IMO3", "departed").statusCode());
+
+        // The flow started: its contract event is served
+        assertEquals(1, awaitPoll(departures, cursor, Map.of(), 1).path("events").size());
+        assertEquals(0, poll(changes, changesCursor, Map.of()).path("events").size());
+        // The redelivery publishes the enriched event, and starts no second flow
+        upstreamDown.set(false);
+        assertEquals(204, deliver("d-3", "IMO3", "departed").statusCode());
+        assertEquals(1, awaitPoll(changes, changesCursor, Map.of(), 1).path("events").size());
+        Thread.sleep(700);
+        assertEquals(1, poll(departures, cursor, Map.of()).path("events").size());
+    }
+
+    @Test
+    void pruneShouldDropExpiredWebhookSubscriptions() throws Exception {
+        start(local(folder.resolve("store")));
+        SubscriptionStore store = capability.getDurability().subscriptions();
+        store.put(new StoredSubscription("gone", "shipyard.departures", new byte[] {1},
+                Instant.now().minusSeconds(1), Instant.now().minusSeconds(60)));
+        store.put(new StoredSubscription("kept", "shipyard.departures", new byte[] {1},
+                Instant.now().plusSeconds(600), Instant.now()));
+
+        capability.getEvents().prune();
+
+        assertTrue(store.get("gone").isEmpty());
+        assertTrue(store.get("kept").isPresent());
     }
 }

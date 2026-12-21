@@ -154,6 +154,8 @@ public final class EventsRuntime {
     private record Served(McpServerAdapter adapter, List<ServedEvent> events) {
     }
 
+    private final List<EventAccess> accesses = new ArrayList<>();
+
     private EventsRuntime(JournaledRunner runner, EventLog log, Stores ownStores, Clock clock,
             Map<String, EventContractSpec> contractSpecs, Map<String, List<FlowTrigger>> triggers,
             Map<String, List<DirectRoute>> routes) {
@@ -307,6 +309,7 @@ public final class EventsRuntime {
         Set<McpEventMode> modes = durable ? Set.of(McpEventMode.values())
                 : Set.of(McpEventMode.POLL, McpEventMode.PUSH);
         SubscriptionStore store = durable ? durability.subscriptions() : null;
+        boolean keyed = capability.hasDeclaredSealingKey();
         String owner = UUID.randomUUID().toString();
         for (Served adapter : adapters) {
             McpEvents events = adapter.adapter().getEvents();
@@ -316,12 +319,13 @@ public final class EventsRuntime {
                         EventSchemas.payloadSchema(event.payload()), modes));
             }
             EventAccess access = new EventAccess(adapter.events(), clock);
+            accesses.add(access);
             events.setSource(new EventLogSource(log, durable, adapter.events()));
             events.setAuthorizer(access);
             events.setPrincipalResolver(adapter.adapter()::eventPrincipal);
             if (store != null) {
                 events.setSubscriptions(new StoredSubscriptions(store,
-                        capability.getSealingKey(), owner, access));
+                        capability.getSealingKey(), keyed, owner, access));
             }
             events.getAllowedCallbackOrigins().addAll(origins);
             served.add(adapter);
@@ -362,8 +366,12 @@ public final class EventsRuntime {
 
     /** How long the events of a name are kept: by age, and by count too in memory. */
     EventLog.Retention retentionOf(String name) {
-        return isDurableLog()
-                ? new EventLog.Retention(DURABLE_WINDOW, 0, RETENTION_FLOOR)
+        return retention(isDurableLog());
+    }
+
+    /** The retention of every name of a durable log, or of an in-memory one. */
+    static EventLog.Retention retention(boolean durable) {
+        return durable ? new EventLog.Retention(DURABLE_WINDOW, 0, RETENTION_FLOOR)
                 : new EventLog.Retention(MEMORY_WINDOW, MEMORY_MAX_EVENTS, RETENTION_FLOOR);
     }
 
@@ -448,9 +456,10 @@ public final class EventsRuntime {
     }
 
     /**
-     * Hands events of consumed sources over: appends what their direct routes publish, then
-     * starts the flows that pass their trigger's {@code when}. In a durable mode, both are
-     * committed when this returns.
+     * Hands events of consumed sources over: starts the flows that pass their trigger's
+     * {@code when}, then appends what their direct routes publish. In a durable mode, both are
+     * committed when this returns. A route whose enrichment steps fail throws once the flows
+     * are started, so the delivery is answered 500 and sent again.
      *
      * @param fromLog whether the events were read from the log
      * @return the executions started, and the starts dropped as repeats
@@ -459,16 +468,6 @@ public final class EventsRuntime {
      *         another starts or finds its flow
      */
     Delivery deliver(List<EventEnvelope> events, boolean fromLog) {
-        List<EventRecord> published = new ArrayList<>();
-        for (EventEnvelope event : events) {
-            for (DirectRoute route : routes.getOrDefault(event.name(), List.of())) {
-                route.route(event).ifPresent(published::add);
-            }
-        }
-        if (!published.isEmpty()) {
-            log.append(published);
-            signal();
-        }
         int started = 0;
         int repeated = 0;
         IllegalArgumentException refused = null;
@@ -492,6 +491,19 @@ public final class EventsRuntime {
                     refused = refused == null ? e : refused;
                 }
             }
+        }
+        // After the flows: a route whose steps fail answers the delivery 500, and its
+        // redelivery finds the flows started (a repeat) and publishes the routed events again,
+        // under the same event IDs
+        List<EventRecord> published = new ArrayList<>();
+        for (EventEnvelope event : events) {
+            for (DirectRoute route : routes.getOrDefault(event.name(), List.of())) {
+                route.route(event).ifPresent(published::add);
+            }
+        }
+        if (!published.isEmpty()) {
+            log.append(published);
+            signal();
         }
         if (refused != null && started == 0 && repeated == 0) {
             // No flow could start on the delivery: refused, so the upstream sees it
@@ -656,6 +668,7 @@ public final class EventsRuntime {
         if (store != null) {
             store.purgeExpired(now);
         }
+        accesses.forEach(EventAccess::evictExpired);
     }
 
     /**
