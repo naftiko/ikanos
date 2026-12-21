@@ -37,6 +37,9 @@ import io.ikanos.spec.events.McpExposedEventSpec;
 import io.ikanos.spec.events.WebhooksSpec;
 import io.ikanos.spec.exposes.ServerSpec;
 import io.ikanos.spec.exposes.mcp.McpServerSpec;
+import io.ikanos.spec.exposes.rest.RestServerOperationSpec;
+import io.ikanos.spec.exposes.rest.RestServerResourceSpec;
+import io.ikanos.spec.exposes.rest.RestServerSpec;
 import io.ikanos.spec.scripting.OperationStepScriptSpec;
 import io.ikanos.spec.util.NestedSteps;
 import io.ikanos.spec.util.OperationStepAwaitSpec;
@@ -157,9 +160,56 @@ public final class EventsValidator {
                         checkExposed(mcp.getNamespace(), event, index, findings);
                     }
                 }
+                outsideFlows(server, findings);
             }
         }
         return findings;
+    }
+
+    /**
+     * Refuses an {@code emit} or {@code await} step in the steps of an exposed unit (an MCP tool,
+     * resource or prompt, a REST operation), at any depth: an event is emitted and awaited by a
+     * flow of an aggregate, which an exposed unit reaches with {@code ref}.
+     */
+    private static void outsideFlows(ServerSpec server, Findings findings) {
+        if (server instanceof McpServerSpec mcp) {
+            if (mcp.getTools() != null) {
+                mcp.getTools().forEach((name, tool) -> outsideFlows(tool.getSteps(),
+                        "MCP tool '" + name + "'", findings));
+            }
+            if (mcp.getResources() != null) {
+                mcp.getResources().forEach((name, resource) -> outsideFlows(resource.getSteps(),
+                        "MCP resource '" + name + "'", findings));
+            }
+            if (mcp.getPrompts() != null) {
+                mcp.getPrompts().forEach((name, prompt) -> outsideFlows(prompt.getSteps(),
+                        "MCP prompt '" + name + "'", findings));
+            }
+        } else if (server instanceof RestServerSpec rest && rest.getResources() != null) {
+            for (RestServerResourceSpec resource : rest.getResources().values()) {
+                if (resource.getOperations() == null) {
+                    continue;
+                }
+                for (RestServerOperationSpec operation : resource.getOperations().values()) {
+                    outsideFlows(operation.getSteps(), "REST operation '" + operation.getMethod()
+                            + " " + resource.getPath() + "'", findings);
+                }
+            }
+        }
+    }
+
+    private static void outsideFlows(Map<String, OperationStepSpec> steps, String where,
+            Findings findings) {
+        if (steps == null) {
+            return;
+        }
+        for (OperationStepSpec step : NestedSteps.all(steps)) {
+            if (step instanceof OperationStepEmitSpec || step instanceof OperationStepAwaitSpec) {
+                findings.errors().add("Step '" + step.getName() + "' of " + where + " is an "
+                        + step.getType() + " step, which runs only in a flow of an aggregate:"
+                        + " move the steps to a flow and reach it with ref.");
+            }
+        }
     }
 
     /**
@@ -417,6 +467,7 @@ public final class EventsValidator {
             Scope key = new Scope();
             key.envelopeRoots(key.data(index.payload(events)));
             expression(findings, "The on.key of " + where, on.getKey(), Result.KEY, key);
+            triggerInputs(findings, where, flow, on);
         }
         List<OperationStepSpec> steps = NestedSteps.all(flow.getSteps());
         Set<String> visible = visibleNames(flow, steps);
@@ -456,6 +507,39 @@ public final class EventsValidator {
         if (awaits) {
             reserved(findings, where, AWAIT_ROOTS, inputNames(flow), steps,
                     "its await steps read the arriving event under that name");
+        }
+    }
+
+    /**
+     * Checks the trigger's {@code with} against the flow's inputs: each key names an input, and
+     * each required input without a {@code default} is bound, since an event gives a triggered
+     * execution no other value.
+     */
+    static void triggerInputs(Findings findings, String where, AggregateFlowSpec flow,
+            FlowTriggerSpec on) {
+        Map<String, InputParameterSpec> inputs = flow.getInputParameters() == null ? Map.of()
+                : flow.getInputParameters();
+        Set<String> declared = new LinkedHashSet<>();
+        for (InputParameterSpec input : inputs.values()) {
+            if (input.getName() != null) {
+                declared.add(input.getName());
+            }
+        }
+        Map<String, String> with = on.getWith() == null ? Map.of() : on.getWith();
+        for (String key : with.keySet()) {
+            if (!declared.contains(key)) {
+                findings.errors().add("The on.with of " + where + " binds '" + key
+                        + "', which is not an input of the flow. Declare it in inputParameters"
+                        + " or remove it.");
+            }
+        }
+        for (InputParameterSpec input : inputs.values()) {
+            if (input.getName() != null && input.isRequired() && input.getDefaultValue() == null
+                    && !with.containsKey(input.getName())) {
+                findings.errors().add("The required input '" + input.getName() + "' of " + where
+                        + " is not bound by on.with, so an event could never start the flow."
+                        + " Bind it from the event, give it a default, or make it optional.");
+            }
         }
     }
 
@@ -574,7 +658,8 @@ public final class EventsValidator {
                         "string".equals(type) || "boolean".equals(type) ? type : null));
             }
         }
-        return fields.isEmpty() ? EventExpressions.DYN_MAP : scope.struct(fields);
+        // No inputs, no arguments: an empty struct refuses any args.x a filter reads
+        return scope.struct(fields);
     }
 
     // ---------------------------------------------------------------------------------------

@@ -252,9 +252,13 @@ class EventsValidatorTest {
         String yaml = document().replace(
                 "imo: { type: string, description: IMO, required: true }\n"
                         + "          steps:\n            - name: wait-berth",
-                "event: { type: string, description: IMO, required: true }\n"
+                "event: { type: string, description: IMO }\n"
                         + "          steps:\n            - name: wait-berth");
-        assertOneError(errors(yaml), "is named 'event'");
+        // The trigger binds imo, no longer an input: two errors, the reserved name among them
+        List<String> errors = errors(yaml);
+        assertEquals(2, errors.size(), errors.toString());
+        assertTrue(errors.stream().anyMatch(error -> error.contains("is named 'event'")),
+                errors.toString());
     }
 
     @Test
@@ -277,6 +281,104 @@ class EventsValidatorTest {
     @Test
     void checkShouldRefuseAFilterOverAnUndeclaredArgument() {
         assertOneError(errorsWith("data.imo == args.imo", "data.imo == args.flag"), "flag");
+    }
+
+    @Test
+    void checkShouldRefuseAFilterOverAnArgumentWhenTheEventDeclaresNone() {
+        assertOneError(errorsWith("""
+                          inputParameters:
+                            imo: { type: string, description: Only this ship }
+                          filter: "!has(args.imo) || data.imo == args.imo"
+                """, """
+                          filter: "!has(args.imo) || data.imo == args.imo"
+                """), "imo");
+    }
+
+    @Test
+    void checkShouldRefuseAnEmitStepInTheStepsOfAnMcpTool() {
+        assertOneError(errorsWith("""
+                      events:
+                        ship-departed:
+                          ref: voyages.ship-departed
+                """, """
+                      tools:
+                        publish:
+                          description: Publishes a departure
+                          steps:
+                            - name: publish
+                              type: emit
+                              event: voyages.ship-departed
+                      events:
+                        ship-departed:
+                          ref: voyages.ship-departed
+                """), "Step 'publish' of MCP tool 'publish' is an emit step, which runs only in a"
+                        + " flow of an aggregate");
+    }
+
+    @Test
+    void checkShouldRefuseAnAwaitStepNestedInTheStepsOfAnMcpTool() {
+        assertOneError(errorsWith("""
+                      events:
+                        ship-departed:
+                          ref: voyages.ship-departed
+                """, """
+                      tools:
+                        wait-all:
+                          description: Waits for each ship
+                          steps:
+                            - name: each
+                              type: forEach
+                              items: "[1, 2]"
+                              do:
+                                name: wait-one
+                                type: await
+                                event: voyages.ship-departed
+                                match: "event.data.imo == 'x'"
+                                timeoutMs: 1000
+                      events:
+                        ship-departed:
+                          ref: voyages.ship-departed
+                """), "Step 'wait-one' of MCP tool 'wait-all' is an await step");
+    }
+
+    @Test
+    void checkShouldRefuseATriggerWithThatBindsNoInput() {
+        List<String> errors = errorsWith("""
+                            key: "data.imo + eventId"
+                            with: { imo: "$.data.imo" }
+                """, """
+                            key: "data.imo + eventId"
+                            with: { imo: "$.data.imo", imoo: "$.data.imo" }
+                """);
+        assertOneError(errors, "binds 'imoo', which is not an input of the flow");
+    }
+
+    @Test
+    void checkShouldRefuseARequiredInputTheTriggerDoesNotBind() {
+        List<String> errors = errorsWith("""
+                            key: "data.imo + eventId"
+                            with: { imo: "$.data.imo" }
+                """, """
+                            key: "data.imo + eventId"
+                """);
+        assertOneError(errors, "The required input 'imo' of flow 'voyages.record-departure' is not"
+                + " bound by on.with");
+    }
+
+    @Test
+    void checkShouldAcceptARequiredInputWithADefaultTheTriggerDoesNotBind() {
+        String yaml = document().replace("""
+                            key: "data.imo + eventId"
+                            with: { imo: "$.data.imo" }
+                          inputParameters:
+                            imo: { type: string, description: IMO, required: true }
+                """, """
+                            key: "data.imo + eventId"
+                          inputParameters:
+                            imo: { type: string, description: IMO, required: true, default: none }
+                """);
+        assertTrue(yaml.contains("default: none"));
+        assertEquals(List.of(), errors(yaml));
     }
 
     @Test
