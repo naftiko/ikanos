@@ -2972,7 +2972,8 @@ rules:
       hints, or decide with `codeMode.approval: always` or `never`. Tools with
       `codeMode.callable: false` are skipped, as are tools code mode never offers:
       app-only tools, task-mode tools and tools whose steps ask for input (`elicit`,
-      `sample`, `roots`). Tools that take files are not detected and may be reported.
+      `sample`, `roots`), in their own steps or their flow's. Tools that take files,
+      or that ask only through what they call, are not detected and may be reported.
     severity: warn
     recommended: true
     given: "$"

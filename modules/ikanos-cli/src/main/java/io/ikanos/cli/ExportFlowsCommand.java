@@ -43,6 +43,8 @@ import picocli.CommandLine.Option;
 import picocli.CommandLine.Parameters;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.ArrayNode;
+import tools.jackson.databind.node.ObjectNode;
 
 /**
  * CLI command that exports the flows agents ran through declarative code mode, so that a flow
@@ -62,7 +64,6 @@ public class ExportFlowsCommand implements Callable<Integer> {
     private static final ObjectMapper JSON = IkanosMappers.json();
     private static final Logger logger = LoggerFactory.getLogger(ExportFlowsCommand.class);
 
-    /** The line {@code CodeMode} logs for each run. */
     /**
      * The limits an exported flow validates again under: the largest the schema allows, as the
      * endpoint that ran it may have raised its own, with no size limit, as {@code "<value>"} may
@@ -72,6 +73,7 @@ public class ExportFlowsCommand implements Callable<Integer> {
     static final SubmittedFlowValidator.Limits EXPORT_LIMITS = new SubmittedFlowValidator.Limits(
             Integer.MAX_VALUE, 200, 10, 16, 1, Integer.MAX_VALUE);
 
+    /** The line {@code CodeMode} logs for each run. */
     static final Pattern LOG_LINE = Pattern.compile("Code mode run on '(?<namespace>[^']*)': flow"
             + " (?<hash>[0-9a-f]{64}) by (?<caller>.*?), (?<outcome>success|stopped|error)"
             + " \\(\\d+ ms\\); flow: (?<flow>\\{.*})\\s*$");
@@ -182,7 +184,10 @@ public class ExportFlowsCommand implements Callable<Integer> {
         if (body.startsWith("---\n")) {
             body = body.substring(4);
         }
-        SubmittedFlowValidator.Result validation = SubmittedFlowValidator.validate(body,
+        // Checked with each "<value>" as short as the literal it hides can be, so that no
+        // field's length cap refuses what the endpoint accepted
+        String checked = IkanosMappers.yaml().writeValueAsString(shortest(tree.deepCopy()));
+        SubmittedFlowValidator.Result validation = SubmittedFlowValidator.validate(checked,
                 EXPORT_LIMITS,
                 name -> new SubmittedFlowValidator.Tool(name, false, false, false));
         if (!validation.accepted()) {
@@ -197,6 +202,38 @@ public class ExportFlowsCommand implements Callable<Integer> {
         return "# Agent-written flow " + hash + ", exported by ikanos export flows.\n"
                 + "# Each literal the agent wrote reads \"<value>\": write the values before"
                 + " use.\n" + body;
+    }
+
+    /**
+     * The tree with each {@code "<value>"} as short as the literal it hides can be: an empty
+     * quoted string in an expression, and one character elsewhere, where it hides some text.
+     */
+    static JsonNode shortest(JsonNode node) {
+        if (node instanceof ObjectNode object) {
+            for (String key : new ArrayList<>(object.propertyNames())) {
+                JsonNode child = object.get(key);
+                if (child.isString()) {
+                    object.put(key, shortest(child.asString()));
+                } else {
+                    shortest(child);
+                }
+            }
+        } else if (node instanceof ArrayNode array) {
+            for (int i = 0; i < array.size(); i++) {
+                JsonNode child = array.get(i);
+                if (child.isString()) {
+                    array.set(i, JSON.getNodeFactory().stringNode(shortest(child.asString())));
+                } else {
+                    shortest(child);
+                }
+            }
+        }
+        return node;
+    }
+
+    private static String shortest(String value) {
+        return value.replace("'<value>'", "''").replace("\"<value>\"", "\"\"")
+                .replace("<value>", "v");
     }
 
     private List<Flow> fromControlPort() throws Exception {

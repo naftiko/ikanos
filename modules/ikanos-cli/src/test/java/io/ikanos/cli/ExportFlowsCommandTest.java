@@ -34,6 +34,7 @@ import picocli.CommandLine;
 import io.ikanos.Cli;
 import io.ikanos.spec.util.IkanosMappers;
 import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.node.ObjectNode;
 
 class ExportFlowsCommandTest {
 
@@ -212,6 +213,23 @@ class ExportFlowsCommandTest {
         String yaml = ExportFlowsCommand.yaml(HASH_A, tree);
 
         assertTrue(yaml.startsWith("# Agent-written flow"), yaml);
+    }
+
+    @Test
+    void yamlShouldAcceptAGuardThatItsPlaceholdersMakeLongerThanItsCap() throws Exception {
+        // 40 literals like 'CA' (960 characters), now '<value>': past a guard's 1,024
+        String guard = String.join(" || ",
+                java.util.Collections.nCopies(40, "fleet.status == '<value>'"));
+        ObjectNode tree = IkanosMappers.json().createObjectNode();
+        tree.putArray("steps").add(IkanosMappers.json().createObjectNode()
+                .put("name", "fleet").put("type", "call").put("what", "list-ships"))
+                .add(IkanosMappers.json().createObjectNode().put("name", "send")
+                        .put("type", "call").put("what", "notify").put("onlyIf", guard));
+        assertTrue(guard.length() > 1024);
+
+        String yaml = ExportFlowsCommand.yaml(HASH_A, tree);
+
+        assertTrue(yaml.contains("'<value>'"), yaml);
     }
 
     @Test
