@@ -151,7 +151,7 @@ public final class JsonPaths {
                 }
                 i = end + 1;
             } else if (c == '(' && !opensAGroup(mapping, i)) {
-                return "a ( follows a function name, an operator, a comma or another (: "
+                return "a ( follows a function name, a ?, an operator, a comma or another (: "
                         + unexpected(mapping, i);
             } else if (c == ' ' || c == '$' || c == '@' || "[]()?:,*".indexOf(c) >= 0) {
                 i++;
