@@ -41,6 +41,8 @@ capability:
         token: "{{secrets.MCP_TOKEN}}"
       codeMode:
         mode: hybrid
+        authorization:
+          access: authenticated
         maxToolCalls: 20
         maxLoopItems: 50
       tools:

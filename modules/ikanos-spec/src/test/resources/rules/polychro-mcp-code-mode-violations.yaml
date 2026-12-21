@@ -1,0 +1,115 @@
+# Polychro fixture — code mode rules MUST FIRE (#1467):
+#   - ikanos-code-mode-production on adapters ops and reports, which turn code mode on in a
+#     document tagged Production;
+#   - ikanos-code-mode-authorization on adapter ops, which declares neither
+#     codeMode.authorization nor an adapter authorization (reports declares one);
+#   - ikanos-code-mode-tool-hints on tools purge-cache (no hints), restart-service
+#     (readOnly: false without destructive) and rotate-keys (a ref to a flow whose semantics
+#     say safe: false, without destructive); not on read-status (readOnly: true), drop-table
+#     (destructive: true), the tools of reports (adapter hints readOnly: true), page-oncall
+#     (approval: always), probe (approval: never), nor hidden (callable: false);
+#   - ikanos-code-mode-control-authentication once, on the control port, which declares no
+#     authentication.
+ikanos: "1.0.0-beta12"
+info:
+  title: "Code mode violations"
+  description: "Capability whose code mode adapters break the code mode rules."
+  tags:
+    - "operations"
+    - "Production"
+capability:
+  binds:
+    - namespace: "secrets"
+      description: "Token of the MCP endpoints."
+      location: "file:///./shared/secrets.yaml"
+      keys:
+        MCP_TOKEN: "ops-mcp-token"
+  consumes:
+    - type: "http"
+      namespace: "ops-api"
+      description: "Operations API."
+      baseUri: "https://ops.internal.test"
+      resources:
+        ops:
+          path: "/v1/ops"
+          operations:
+            run:
+              method: "POST"
+  aggregates:
+    - title: "Keys"
+      namespace: "keys"
+      flows:
+        rotate:
+          description: "Rotate the signing keys."
+          semantics:
+            safe: false
+          call: "ops-api.run"
+  exposes:
+    - type: "mcp"
+      namespace: "ops"
+      port: 3001
+      description: "Operations tools."
+      authentication:
+        type: "bearer"
+        token: "{{secrets.MCP_TOKEN}}"
+      codeMode:
+        mode: "hybrid"
+      tools:
+        read-status:
+          description: "Read the status of the services."
+          hints:
+            readOnly: true
+          call: "ops-api.run"
+        purge-cache:
+          description: "Purge the cache of a service."
+          call: "ops-api.run"
+        restart-service:
+          description: "Restart a service."
+          hints:
+            readOnly: false
+          call: "ops-api.run"
+        rotate-keys:
+          description: "Rotate the signing keys of the platform."
+          ref: "keys.rotate"
+        drop-table:
+          description: "Drop a table of the operations database."
+          hints:
+            destructive: true
+          call: "ops-api.run"
+        page-oncall:
+          description: "Page the engineer on call."
+          codeMode:
+            approval: "always"
+          call: "ops-api.run"
+        probe:
+          description: "Probe a service for liveness."
+          codeMode:
+            approval: "never"
+          call: "ops-api.run"
+        hidden:
+          description: "Run a maintenance task, never from a submitted flow."
+          codeMode:
+            callable: false
+          call: "ops-api.run"
+    - type: "mcp"
+      namespace: "reports"
+      port: 3002
+      description: "Report tools."
+      authentication:
+        type: "bearer"
+        token: "{{secrets.MCP_TOKEN}}"
+      hints:
+        readOnly: true
+      codeMode:
+        mode: "code"
+        authorization:
+          access: "authenticated"
+      tools:
+        weekly-report:
+          description: "Build the weekly operations report."
+          call: "ops-api.run"
+    - type: "control"
+      port: 9090
+      management:
+        codeMode:
+          enabled: true

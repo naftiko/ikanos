@@ -1,0 +1,42 @@
+# Polychro fixture — ikanos-code-mode-control-authentication MUST FIRE on adapter ops (#1467):
+#   code mode is on, and the capability has no control port to carry its flag.
+ikanos: "1.0.0-beta12"
+info:
+  title: "Code mode without a control port"
+  description: "Capability that turns code mode on but declares no control port."
+capability:
+  binds:
+    - namespace: "secrets"
+      description: "Token of the MCP endpoint."
+      location: "file:///./shared/secrets.yaml"
+      keys:
+        MCP_TOKEN: "ops-mcp-token"
+  consumes:
+    - type: "http"
+      namespace: "ops-api"
+      description: "Operations API."
+      baseUri: "https://ops.internal.test"
+      resources:
+        ops:
+          path: "/v1/ops"
+          operations:
+            read:
+              method: "GET"
+  exposes:
+    - type: "mcp"
+      namespace: "ops"
+      port: 3001
+      description: "Operations tools."
+      authentication:
+        type: "bearer"
+        token: "{{secrets.MCP_TOKEN}}"
+      codeMode:
+        mode: "code"
+        authorization:
+          access: "authenticated"
+      tools:
+        read-status:
+          description: "Read the status of the services."
+          hints:
+            readOnly: true
+          call: "ops-api.read"
