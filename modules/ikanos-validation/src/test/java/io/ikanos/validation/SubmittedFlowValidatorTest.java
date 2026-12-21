@@ -390,7 +390,9 @@ class SubmittedFlowValidatorTest {
     @ParameterizedTest
     @ValueSource(strings = {"$.ship.alice@example.com", "$.ship.a%b", "$.ship.id+alice text",
         "$.ship[0] alice text", "$.ship['alice", "$.ship.crew[?(@.age > 4 , alice text)]",
-        "$.ship.crew[?(@.age == 1 ~ alice)]", "$.ship.id\\talice", "$.ship.id / alice"})
+        "$.ship.crew[?(@.age == 1 ~ alice)]", "$.ship.id\\talice", "$.ship.id / alice",
+        "$.ship[?(@.a == é)]", "$.ship.alice(1)", "$.ship.crew[?(@.a in [true, alice()])]",
+        "$.ship.length(alice (bob))"})
     void validateShouldRefuseAMappingWhenADotNameHoldsFreeText(String mapping) {
         Result result = validate("""
                 steps:
@@ -400,6 +402,13 @@ class SubmittedFlowValidatorTest {
                 """.formatted(mapping));
         assertEquals(SubmittedFlowValidator.INVALID_MAPPING, onlyProblem(result).code(),
                 mapping);
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"$.ship['a\\\nalice']", "$.ship['a\u2028alice']", "$.ship['a\ralice']"})
+    void findSubmittedErrorShouldRefuseAPathWhenItHoldsAControlOrLineSeparatorCharacter(
+            String mapping) {
+        assertNotNull(JsonPaths.findSubmittedError(mapping), mapping);
     }
 
     @Test

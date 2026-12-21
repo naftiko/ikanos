@@ -120,7 +120,7 @@ public record SubmittedFlow(JsonNode tree, String hash, McpServerToolSpec unit,
      */
     static final java.util.regex.Pattern QUOTED = java.util.regex.Pattern.compile(
             "'''(?:[^\\\\]|\\\\[\\s\\S])*?'''|\"\"\"(?:[^\\\\]|\\\\[\\s\\S])*?\"\"\""
-                    + "|'(?:[^'\\\\]|\\\\.)*'|\"(?:[^\"\\\\]|\\\\.)*\"");
+                    + "|'(?:[^'\\\\]|\\\\[\\s\\S])*'|\"(?:[^\"\\\\]|\\\\[\\s\\S])*\"");
 
     /** What a parameterized flow keeps in place of a literal. */
     static final String VALUE = "<value>";
