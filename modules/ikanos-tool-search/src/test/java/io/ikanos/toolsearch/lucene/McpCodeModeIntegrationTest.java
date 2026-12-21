@@ -783,8 +783,9 @@ class McpCodeModeIntegrationTest {
     @Test
     void codeModeFlowsResourceShouldListTheDistinctFlowsRunAndAnswerOne() throws Exception {
         Capability capability = capabilityIn("code");
-        call(capability, "run-flow", run(CREW_FLOW));
-        call(capability, "run-flow", run(CREW_FLOW));
+        // Apart only in a literal: one flow, named by the hash of its parameterized form
+        call(capability, "run-flow", run(CREW_FLOW.replace("{{ship.id}}", "a{{ship.id}}")));
+        call(capability, "run-flow", run(CREW_FLOW.replace("{{ship.id}}", "b{{ship.id}}")));
 
         Response list = flows(capability, null);
         assertEquals(Status.SUCCESS_OK, list.getStatus());

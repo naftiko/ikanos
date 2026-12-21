@@ -84,6 +84,12 @@ capability:
           codeMode:
             callable: false
           call: "ops-api.run"
+        list-roots:
+          description: "Read the client's roots: code mode never offers a tool that asks."
+          steps:
+            - name: "workspace"
+              type: "roots"
+              requestKey: "client_roots"
     - type: "mcp"
       namespace: "legacy"
       port: 3002

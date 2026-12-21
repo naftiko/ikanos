@@ -33,6 +33,7 @@ import org.junit.jupiter.api.io.TempDir;
 import picocli.CommandLine;
 import io.ikanos.Cli;
 import io.ikanos.spec.util.IkanosMappers;
+import tools.jackson.databind.JsonNode;
 
 class ExportFlowsCommandTest {
 
@@ -196,6 +197,39 @@ class ExportFlowsCommandTest {
         assertTrue(lines[1].startsWith(HASH_A.substring(0, 12)), output);
         assertTrue(lines[1].contains("2026-12-21 10:00:03"), output);
         assertTrue(lines[1].contains("list-ships, notify"), output);
+    }
+
+    @Test
+    void yamlShouldAcceptAFlowPastTheDefaultLimitsThatItsEndpointRaised() throws Exception {
+        // An endpoint may raise maxSteps to 200: its flows still export
+        StringBuilder steps = new StringBuilder();
+        for (int i = 0; i < 150; i++) {
+            steps.append(i == 0 ? "" : ",").append("{\"name\":\"s").append(i)
+                    .append("\",\"type\":\"call\",\"what\":\"list-ships\"}");
+        }
+        JsonNode tree = IkanosMappers.json().readTree("{\"steps\":[" + steps + "]}");
+
+        String yaml = ExportFlowsCommand.yaml(HASH_A, tree);
+
+        assertTrue(yaml.startsWith("# Agent-written flow"), yaml);
+    }
+
+    @Test
+    void exportFlowsShouldReadALogFileWithBytesThatAreNotUtf8() throws Exception {
+        String flow = FLOW.replace("\n", "");
+        Path log = dir.resolve("engine.log");
+        ByteArrayOutputStream bytes = new ByteArrayOutputStream();
+        bytes.write("Caf".getBytes(StandardCharsets.US_ASCII));
+        bytes.write(0xE9);
+        bytes.write('\n');
+        bytes.write(("Code mode run on 'fleet': flow " + HASH_A + " by a, success (1 ms); flow: "
+                + flow + "\n").getBytes(StandardCharsets.UTF_8));
+        Files.write(log, bytes.toByteArray());
+        server.start();
+
+        assertEquals(0, run("--from", log.toString()), err.toString());
+
+        assertTrue(out.toString(StandardCharsets.UTF_8).contains(HASH_A.substring(0, 12)));
     }
 
     @Test

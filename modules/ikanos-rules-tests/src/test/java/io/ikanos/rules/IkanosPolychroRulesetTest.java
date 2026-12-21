@@ -3391,6 +3391,16 @@ public class IkanosPolychroRulesetTest {
     }
 
     @Test
+    public void codeModeControlRuleShouldFailWhenTheControlPortDeclaresNoFlag() {
+        String fixture = "rules/polychro-mcp-code-mode-no-flag.yaml";
+        assertRuleFires(fixture, "ikanos-code-mode-control-authentication");
+        assertReportsAt(fixture, "ikanos-code-mode-control-authentication",
+            "$.capability.exposes[1]");
+        assertTrue(lintFixture(fixture).output().contains(
+            "The control port declares no management.codeMode"));
+    }
+
+    @Test
     public void codeModeRulesShouldNotFireOnTheCompliantFixture() {
         LintResult result = lintFixtureAtSeverity("rules/polychro-mcp-code-mode-compliant.yaml",
             "info");

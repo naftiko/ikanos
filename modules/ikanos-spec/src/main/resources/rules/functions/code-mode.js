@@ -13,12 +13,17 @@
  *                      `semantics`, else the adapter's) say neither `readOnly: true` nor
  *                      `destructive`, so every flow that calls it needs the caller's approval.
  *                      A tool with `codeMode.callable: false`, or with `codeMode.approval`
- *                      `always` or `never`, is skipped: the author decided. A tool whose `ref`
+ *                      `always` or `never`, is skipped: the author decided. So is a tool code
+ *                      mode never offers that this function can see: app-only (`ui.visibility`
+ *                      without `model`), task mode (its flow's `semantics.interaction.mode:
+ *                      task`), or one whose own steps or flow's steps ask for input (`elicit`,
+ *                      `sample`, `roots`). A tool whose `ref`
  *                      names a flow of another document is skipped when its own hints and the
  *                      adapter's do not decide;
- *   - "control-authentication": no control port, or a control port without `authentication`.
- *                      The engine reads the flag from the first control port and refuses to
- *                      load code mode unless that port requires authentication. A shared
+ *   - "control-authentication": no control port, a control port without `authentication`, or
+ *                      one without `management.codeMode`. The engine reads the flag from the
+ *                      first control port and refuses to load code mode unless that port
+ *                      declares it and requires authentication. A shared
  *                      section document without `capability` is skipped: its control port is
  *                      in the capability that imports it.
  *
@@ -142,6 +147,9 @@ function checkHints(model) {
         continue;
       }
       const flow = typeof tool.ref === "string" ? model.flows.get(tool.ref) : undefined;
+      if (neverOffered(tool, flow)) {
+        continue;
+      }
       const readOnly = resolvedHint(tool, flow, adapter, "readOnly");
       const destructive = resolvedHint(tool, flow, adapter, "destructive");
       if (readOnly === true || typeof destructive === "boolean") {
@@ -162,6 +170,38 @@ function checkHints(model) {
     }
   }
   return results;
+}
+
+/**
+ * Whether code mode leaves the tool out, as far as this document shows: app-only, task mode, or
+ * a flow that asks its caller for input. Tools that take files are not detected.
+ */
+function neverOffered(tool, flow) {
+  const ui = isObject(tool.ui) ? tool.ui : {};
+  if (Array.isArray(ui.visibility) && ui.visibility.length > 0
+    && !ui.visibility.includes("model")) {
+    return true;
+  }
+  const interaction = flow && isObject(flow.semantics) ? flow.semantics.interaction : undefined;
+  if (isObject(interaction) && interaction.mode === "task") {
+    return true;
+  }
+  return asksForInput(tool.steps) || (flow !== undefined && asksForInput(flow.steps));
+}
+
+const ASKING_STEPS = ["elicit", "sample", "roots"];
+
+function asksForInput(node) {
+  if (Array.isArray(node)) {
+    return node.some(asksForInput);
+  }
+  if (!isObject(node)) {
+    return false;
+  }
+  if (ASKING_STEPS.includes(node.type)) {
+    return true;
+  }
+  return Object.values(node).some(asksForInput);
 }
 
 /**
@@ -207,7 +247,18 @@ function checkControlAuthentication(doc, model) {
   }
   const auth = control.adapter.authentication;
   if (isObject(auth) && typeof auth.type === "string") {
-    return [];
+    const management = isObject(control.adapter.management) ? control.adapter.management : {};
+    if (isObject(management.codeMode)) {
+      return [];
+    }
+    return [{
+      message: "The control port declares no management.codeMode, but code mode is on for MCP"
+        + " adapter" + (model.adapters.length > 1 ? "s " : " ")
+        + model.adapters.map(({ name }) => "'" + name + "'").join(", ")
+        + ". The flag it declares turns code mode on and off: the engine refuses to load code"
+        + " mode without it. Declare management.codeMode on the control port.",
+      path: control.path,
+    }];
   }
   return [{
     message: "The control port has no authentication, but code mode is on for MCP adapter"
