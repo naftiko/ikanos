@@ -112,7 +112,8 @@ public final class EmbeddedCodeMode implements AutoCloseable {
             // Callers without a subject would share one bucket of limits
             throw new IllegalArgumentException("The caller's claims must carry a 'sub'");
         }
-        String principal = subject != null ? subject.toString() : "embedded";
+        // A prefix keeps a subject named like the claimless caller out of its limits
+        String principal = subject != null ? "sub:" + subject : "embedded";
         List<EmbeddedTool> metaTools = new ArrayList<>();
         for (McpSchema.Tool tool : codeMode.metaTools()) {
             metaTools.add(new EmbeddedTool(NAMESPACE, tool, tool.name(),
@@ -140,7 +141,8 @@ public final class EmbeddedCodeMode implements AutoCloseable {
             String toolName, Map<String, Object> arguments) {
         ObjectNode params = JSON.createObjectNode();
         params.set("arguments", JSON.valueToTree(arguments));
-        CodeMode.Answer answer = CallerClaims.runAs(caller, caller == null,
+        // Never anonymous: the harness is the caller, as when it calls a tool of the catalog
+        CodeMode.Answer answer = CallerClaims.runAs(caller, false,
                 () -> codeMode.call(toolName, params, principal, state -> {
                     throw new IllegalArgumentException("Embedded code mode takes no requestState");
                 }, (bound, expiresAt) -> {
