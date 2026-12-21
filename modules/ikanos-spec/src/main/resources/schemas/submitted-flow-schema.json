@@ -36,7 +36,7 @@
   "$defs": {
     "Name": {
       "type": "string",
-      "pattern": "^[a-zA-Z0-9-]+$",
+      "pattern": "^[a-zA-Z][a-zA-Z0-9-]*$",
       "maxLength": 64
     },
     "ToolName": {
@@ -221,6 +221,7 @@
           "type": "array",
           "items": {
             "type": "string",
+            "pattern": "^[A-Za-z0-9_$-]+$",
             "maxLength": 128
           },
           "minItems": 1,

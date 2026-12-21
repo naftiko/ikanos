@@ -342,6 +342,63 @@ class SubmittedFlowValidatorTest {
     }
 
     @Test
+    void parameterizedShouldReplaceATripleQuotedLiteralWhenItHoldsAnEscapedQuote() {
+        Result result = validate("""
+                steps:
+                  - {name: ship, type: call, what: get-ship}
+                  - name: send
+                    type: call
+                    what: notify
+                    onlyIf: "ship.name == \'\'\'a\\\\\'\'\'bob@example.com\'\'\'"
+                """);
+        assertTrue(result.accepted(), () -> result.problems().toString());
+        String parameterized = result.flow().parameterized().toString();
+        assertFalse(parameterized.contains("bob@example.com"), parameterized);
+    }
+
+    @Test
+    void validateShouldRefuseAStepNameStartingWithADigit() {
+        assertEquals(SubmittedFlowValidator.NOT_ALLOWED,
+                onlyProblem(validate("steps:\n  - {name: 2fa, type: call, what: get-ship}\n"))
+                        .code());
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"$.ship.alice@example.com", "$.ship.a%b"})
+    void validateShouldRefuseAMappingWhenADotNameHoldsFreeText(String mapping) {
+        Result result = validate("""
+                steps:
+                  - {name: ship, type: call, what: get-ship}
+                mappings:
+                  - {target: x, value: "%s"}
+                """.formatted(mapping));
+        assertEquals(SubmittedFlowValidator.INVALID_MAPPING, onlyProblem(result).code(),
+                mapping);
+    }
+
+    @Test
+    void validateShouldAcceptAMappingWhenAFreeTextNameIsQuotedInBrackets() {
+        Result result = validate("""
+                steps:
+                  - {name: ship, type: call, what: get-ship}
+                mappings:
+                  - {target: x, value: "$.ship['first name']"}
+                  - {target: y, value: "$.ship.crew[?(@.age > 4.5)].name"}
+                """);
+        assertTrue(result.accepted(), () -> result.problems().toString());
+    }
+
+    @Test
+    void validateShouldRefuseALookupOutputParameterWhenItHoldsFreeText() {
+        assertEquals(SubmittedFlowValidator.NOT_ALLOWED, onlyProblem(validate("""
+                steps:
+                  - {name: fleet, type: call, what: list-ships}
+                  - {name: find, type: lookup, index: fleet, match: id, lookupValue: $.x,
+                     outputParameters: ["alice@example.com"]}
+                """)).code());
+    }
+
+    @Test
     void parameterizedShouldReplaceATripleQuotedLiteralHoldingAQuote() {
         Result result = validate("""
                 steps:

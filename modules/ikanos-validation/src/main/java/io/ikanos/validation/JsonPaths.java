@@ -94,7 +94,46 @@ public final class JsonPaths {
             return "at most " + MAX_SUBMITTED_DEEP_SCANS + " deep scan (..) is accepted in a"
                     + " submitted flow's JSONPath";
         }
+        java.util.regex.Matcher names = DOT_NAME.matcher(withoutQuoted(mapping));
+        while (names.find()) {
+            if (!FIELD_NAME.matcher(names.group(1)).matches()) {
+                return "a name after a dot is letters, digits, _, - or $: write any other name"
+                        + " in brackets, quoted";
+            }
+        }
         return findCompileError(mapping, false);
+    }
+
+    /** A name written after a dot, or two, up to the next delimiter. */
+    private static final java.util.regex.Pattern DOT_NAME =
+            java.util.regex.Pattern.compile("\\.\\.?([^.\\[\\]()\\s=<>!&|,~+*/'\"]+)");
+
+    /** A field name as a submitted flow writes it after a dot. */
+    private static final java.util.regex.Pattern FIELD_NAME =
+            java.util.regex.Pattern.compile("[A-Za-z0-9_$-]+");
+
+    /** {@code text} with the content of each quoted string blanked, escapes included. */
+    static String withoutQuoted(String text) {
+        StringBuilder out = new StringBuilder(text.length());
+        char quote = 0;
+        for (int i = 0; i < text.length(); i++) {
+            char c = text.charAt(i);
+            if (quote == 0) {
+                if (c == '\'' || c == '"') {
+                    quote = c;
+                }
+                out.append(c);
+            } else if (c == '\\' && i + 1 < text.length()) {
+                out.append("  ");
+                i++;
+            } else if (c == quote) {
+                quote = 0;
+                out.append(c);
+            } else {
+                out.append(' ');
+            }
+        }
+        return out.toString();
     }
 
     /**

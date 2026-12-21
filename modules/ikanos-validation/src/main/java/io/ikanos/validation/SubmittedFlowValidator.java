@@ -711,13 +711,14 @@ public final class SubmittedFlowValidator {
             }
         }
 
+        /** A placeholder's path: a name, then fields, each of letters, digits, _, - or $. */
+        static final Pattern FIELD_PATH =
+                Pattern.compile("[A-Za-z0-9_$-]+(?:\\.[A-Za-z0-9_$-]+)*");
+
         /**
          * Whether a variable has a segment Mustache reads as the context itself rather than a
          * field of it: {@code this}, or an empty one, as in {@code a..b}.
          */
-        static final Pattern FIELD_PATH =
-                Pattern.compile("[A-Za-z0-9_$-]+(?:\\.[A-Za-z0-9_$-]+)*");
-
         static boolean hasContextSegment(String name) {
             for (String segment : name.split("\\.", -1)) {
                 if (segment.isEmpty() || "this".equals(segment.trim())) {
