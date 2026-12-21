@@ -312,7 +312,48 @@ class SubmittedFlowValidatorTest {
                   - {name: ship, type: call, what: get-ship}
                   - {name: send, type: call, what: notify, with: {text: "%s"}}
                 """.formatted(template));
-        assertFalse(result.accepted(), template);
+        assertEquals(SubmittedFlowValidator.INVALID_TEMPLATE, onlyProblem(result).code(),
+                template);
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"{{ship.alice@example.com}}", "{{ship.4111 1111 1111 1111}}"})
+    void validateShouldRefuseAPlaceholderWithFreeText(String template) {
+        Result result = validate("""
+                steps:
+                  - {name: ship, type: call, what: get-ship}
+                  - {name: send, type: call, what: notify, with: {text: "%s"}}
+                """.formatted(template));
+        assertEquals(SubmittedFlowValidator.INVALID_TEMPLATE, onlyProblem(result).code(),
+                template);
+    }
+
+    @Test
+    void parameterizedShouldReplaceTextThatOpensATagBeforeAPlaceholder() {
+        Result result = validate("""
+                steps:
+                  - {name: ship, type: call, what: get-ship}
+                  - {name: send, type: call, what: notify, with: {text: "{{ship.alice {{ship.x}}"}}
+                """);
+        assertTrue(result.accepted(), () -> result.problems().toString());
+        String parameterized = result.flow().parameterized().toString();
+        assertFalse(parameterized.contains("alice"), parameterized);
+        assertTrue(parameterized.contains("<value>{{ship.x}}"), parameterized);
+    }
+
+    @Test
+    void parameterizedShouldReplaceATripleQuotedLiteralHoldingAQuote() {
+        Result result = validate("""
+                steps:
+                  - {name: ship, type: call, what: get-ship}
+                  - name: send
+                    type: call
+                    what: notify
+                    onlyIf: "ship.name == \'\'\'it's alice@example.com\'\'\'"
+                """);
+        assertTrue(result.accepted(), () -> result.problems().toString());
+        String parameterized = result.flow().parameterized().toString();
+        assertFalse(parameterized.contains("alice@example.com"), parameterized);
     }
 
     @ParameterizedTest
