@@ -71,8 +71,23 @@ class EventTypesTest {
     void eventRecordShouldRefuseAnIdLongerThanTheStoresKeep() {
         String longId = "e".repeat(EventRecord.MAX_KEY_LENGTH + 1);
 
-        assertThrows(IllegalArgumentException.class,
+        IllegalArgumentException error = assertThrows(IllegalArgumentException.class,
                 () -> new EventRecord(longId, "a", NOW, null));
+
+        assertTrue(error.getMessage().startsWith("The ID of event 'a' is longer than"),
+                error.getMessage());
+    }
+
+    @Test
+    void eventRecordShouldNameTheNameWhenTheNameIsTooLong() {
+        String longName = "n".repeat(EventRecord.MAX_KEY_LENGTH + 1);
+
+        IllegalArgumentException error = assertThrows(IllegalArgumentException.class,
+                () -> new EventRecord("e1", longName, NOW, null));
+
+        assertTrue(error.getMessage().startsWith("An event name is longer than"),
+                error.getMessage());
+        assertTrue(error.getMessage().endsWith("n".repeat(64) + "..."), error.getMessage());
     }
 
     @Test

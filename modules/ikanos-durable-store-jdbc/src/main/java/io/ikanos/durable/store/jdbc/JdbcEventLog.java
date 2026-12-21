@@ -85,21 +85,10 @@ final class JdbcEventLog implements EventLog {
     List<Long> insert(Connection c, ExecutionId executionId, List<EventRecord> events)
             throws SQLException {
         int count = events.size();
-        long last;
-        try (PreparedStatement s = c.prepareStatement("UPDATE event_log_head SET last_sequence"
-                + " = last_sequence + ? WHERE id = 1")) {
-            s.setLong(1, count);
-            if (s.executeUpdate() != 1) {
-                throw new IllegalStateException("The event log has no head row");
-            }
-        }
-        try (PreparedStatement s = c.prepareStatement(
-                "SELECT last_sequence FROM event_log_head WHERE id = 1");
-                ResultSet rs = s.executeQuery()) {
-            rs.next();
-            last = rs.getLong(1);
-        }
+        // Read before the head row is locked: every statement made while it is held delays the
+        // other emitting transactions of every replica
         Instant now = JdbcDatabase.timeOf(c, clock);
+        long last = raiseHead(c, count);
         List<Long> sequences = new ArrayList<>(count);
         try (PreparedStatement s = c.prepareStatement("INSERT INTO event_log (sequence, event_id,"
                 + " name, occurred_at, data, execution_id, recorded_at)"
@@ -120,6 +109,41 @@ final class JdbcEventLog implements EventLog {
             s.executeBatch();
         }
         return List.copyOf(sequences);
+    }
+
+    /**
+     * Raises the head by {@code count}, locking its row until the transaction ends.
+     *
+     * @return the new head: the last of the {@code count} sequences taken
+     */
+    private long raiseHead(Connection c, int count) throws SQLException {
+        if (database.dialect().isShared()) {
+            // One round trip while the lock is held
+            try (PreparedStatement s = c.prepareStatement("UPDATE event_log_head SET"
+                    + " last_sequence = last_sequence + ? WHERE id = 1 RETURNING last_sequence")) {
+                s.setLong(1, count);
+                try (ResultSet rs = s.executeQuery()) {
+                    if (!rs.next()) {
+                        throw new IllegalStateException("The event log has no head row");
+                    }
+                    return rs.getLong(1);
+                }
+            }
+        }
+        // H2 runs every transaction on one connection: nothing waits on the row
+        try (PreparedStatement s = c.prepareStatement("UPDATE event_log_head SET last_sequence"
+                + " = last_sequence + ? WHERE id = 1")) {
+            s.setLong(1, count);
+            if (s.executeUpdate() != 1) {
+                throw new IllegalStateException("The event log has no head row");
+            }
+        }
+        try (PreparedStatement s = c.prepareStatement(
+                "SELECT last_sequence FROM event_log_head WHERE id = 1");
+                ResultSet rs = s.executeQuery()) {
+            rs.next();
+            return rs.getLong(1);
+        }
     }
 
     @Override
@@ -220,40 +244,51 @@ final class JdbcEventLog implements EventLog {
         return dropped;
     }
 
-    /** Drops the events of one name that {@code kept} no longer keeps, in one transaction. */
+    /**
+     * Drops the events of one name that {@code kept} no longer keeps, in one transaction.
+     *
+     * <p>Each event is judged by its own {@code recorded_at}, never by its sequence: on PostgreSQL
+     * an event is recorded at the start of its transaction and takes its sequence at the end, so a
+     * younger event can hold a lower sequence than an older one, and must outlive it.</p>
+     */
     private long prune(Connection c, String name, Instant now, Retention kept)
             throws SQLException {
-        // The highest sequence to drop: by age, then by count below the floor
+        long dropped = 0;
         long through = 0;
         Instant ageCutoff = kept.ageCutoff(now);
         if (ageCutoff != null) {
-            try (PreparedStatement s = c.prepareStatement("SELECT MAX(sequence) FROM event_log"
-                    + " WHERE name = ? AND recorded_at < ?")) {
-                s.setString(1, name);
-                JdbcDatabase.setInstant(s, 2, ageCutoff);
-                through = Math.max(through, single(s));
-            }
+            String older = " FROM event_log WHERE name = ? AND recorded_at < ?";
+            through = Math.max(through, highest(c, older, name, ageCutoff, null));
+            dropped += delete(c, older, name, ageCutoff, null);
         }
         if (kept.maxEvents() > 0) {
-            // The newest event past the count to keep, if it is older than the floor
+            // The newest event past the count to keep: it and the older-numbered events below the
+            // floor go, the younger ones stay whatever their sequence
+            Instant countCutoff = kept.countCutoff(now);
+            long past;
             try (PreparedStatement s = c.prepareStatement("SELECT sequence FROM event_log"
                     + " WHERE name = ? AND recorded_at < ? ORDER BY sequence DESC"
                     + " OFFSET ? ROWS FETCH FIRST 1 ROWS ONLY")) {
                 s.setString(1, name);
-                JdbcDatabase.setInstant(s, 2, kept.countCutoff(now));
-                s.setLong(3, countAbove(c, name, kept.countCutoff(now), kept.maxEvents()));
-                through = Math.max(through, single(s));
+                JdbcDatabase.setInstant(s, 2, countCutoff);
+                s.setLong(3, countAbove(c, name, countCutoff, kept.maxEvents()));
+                past = single(s);
+            }
+            if (past > 0) {
+                String over = " FROM event_log WHERE name = ? AND recorded_at < ?"
+                        + " AND sequence <= ?";
+                through = Math.max(through, highest(c, over, name, countCutoff, past));
+                dropped += delete(c, over, name, countCutoff, past);
             }
         }
         if (through == 0) {
-            return 0;
+            return dropped;
         }
-        long dropped;
-        try (PreparedStatement s = c.prepareStatement(
-                "DELETE FROM event_log WHERE name = ? AND sequence <= ?")) {
+        // The highest sequence dropped: a reader whose cursor is below it missed an event
+        try (PreparedStatement s = c.prepareStatement("SELECT through_sequence FROM"
+                + " event_log_pruned WHERE name = ?")) {
             s.setString(1, name);
-            s.setLong(2, through);
-            dropped = s.executeUpdate();
+            through = Math.max(through, single(s));
         }
         try (PreparedStatement s = c.prepareStatement(database.dialect().upsert(
                 "event_log_pruned", List.of("name"), "name", "through_sequence"))) {
@@ -262,6 +297,33 @@ final class JdbcEventLog implements EventLog {
             s.executeUpdate();
         }
         return dropped;
+    }
+
+    /** The highest sequence {@code from} (a FROM and WHERE clause) selects, or 0. */
+    private static long highest(Connection c, String from, String name, Instant cutoff,
+            Long sequence) throws SQLException {
+        try (PreparedStatement s = c.prepareStatement("SELECT MAX(sequence)" + from)) {
+            bind(s, name, cutoff, sequence);
+            return single(s);
+        }
+    }
+
+    /** Deletes what {@code from} (a FROM and WHERE clause) selects. */
+    private static long delete(Connection c, String from, String name, Instant cutoff,
+            Long sequence) throws SQLException {
+        try (PreparedStatement s = c.prepareStatement("DELETE" + from)) {
+            bind(s, name, cutoff, sequence);
+            return s.executeUpdate();
+        }
+    }
+
+    private static void bind(PreparedStatement s, String name, Instant cutoff, Long sequence)
+            throws SQLException {
+        s.setString(1, name);
+        JdbcDatabase.setInstant(s, 2, cutoff);
+        if (sequence != null) {
+            s.setLong(3, sequence);
+        }
     }
 
     /**

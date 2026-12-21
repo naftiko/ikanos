@@ -159,6 +159,89 @@ class PostgresStoresTest extends StoreConformanceTest {
         }
     }
 
+    /**
+     * The read side of the append lock, made deterministic: an append holds sequences 1 and 2 open
+     * while appends from other replicas queue behind it and a reader polls. The reader never gets
+     * an event nor moves its cursor while the first append is open, so it cannot pass it; once it
+     * commits, the reader gets every event exactly once, in commit order.
+     */
+    @Test
+    void eventLogShouldKeepAPollingReaderBehindAnOpenAppendWhileOthersQueue() throws Exception {
+        int queued = 4;
+        ExecutorService pool = Executors.newFixedThreadPool(queued);
+        try (Connection slow = java.sql.DriverManager.getConnection(url)) {
+            slow.setAutoCommit(false);
+            try (Statement s = slow.createStatement()) {
+                s.executeUpdate("UPDATE event_log_head SET last_sequence = last_sequence + 2"
+                        + " WHERE id = 1");
+                s.executeUpdate("INSERT INTO event_log (sequence, event_id, name, occurred_at,"
+                        + " data, recorded_at) VALUES (1, 'slow-1', 'a', now(), '\\x00'::bytea,"
+                        + " now()), (2, 'slow-2', 'b', now(), '\\x00'::bytea, now())");
+            }
+            List<Future<List<Long>>> later = new ArrayList<>();
+            for (int i = 0; i < queued; i++) {
+                String id = "later-" + i;
+                later.add(pool.submit(() -> replica().events().append(List.of(event(id, "a")))));
+            }
+
+            long cursor = 0;
+            for (int poll = 0; poll < 10; poll++) {
+                Thread.sleep(50);
+                io.ikanos.durable.store.EventLog.Page page =
+                        stores.events().read(java.util.Set.of(), cursor, 10);
+                assertTrue(page.events().isEmpty(),
+                        "No event is read while an earlier append is open: " + ids(page));
+                assertEquals(0, page.cursor(), "The cursor does not pass the open append");
+                cursor = page.cursor();
+            }
+            assertTrue(later.stream().noneMatch(Future::isDone),
+                    "The later appends wait for the open one");
+
+            slow.commit();
+            List<Long> taken = new ArrayList<>();
+            for (Future<List<Long>> append : later) {
+                taken.addAll(append.get(10, java.util.concurrent.TimeUnit.SECONDS));
+            }
+            assertTrue(taken.stream().allMatch(sequence -> sequence > 2),
+                    "The later appends take sequences after the open one: " + taken);
+            io.ikanos.durable.store.EventLog.Page page =
+                    stores.events().read(java.util.Set.of(), cursor, 100);
+            List<String> read = ids(page);
+            assertEquals(List.of("slow-1", "slow-2"), read.subList(0, 2));
+            assertEquals(queued + 2, read.size());
+            assertEquals(queued + 2, read.stream().distinct().count());
+            assertEquals(queued + 2L, page.cursor());
+        } finally {
+            pool.shutdownNow();
+        }
+    }
+
+    @Test
+    void eventLogPruneShouldKeepAYoungerEventThatHoldsALowerSequence() throws Exception {
+        // On PostgreSQL an event is recorded when its transaction starts and numbered when it
+        // ends: here sequence 1 was recorded after sequence 2
+        try (Connection c = java.sql.DriverManager.getConnection(url);
+                Statement s = c.createStatement()) {
+            s.executeUpdate("UPDATE event_log_head SET last_sequence = 2 WHERE id = 1");
+            s.executeUpdate("INSERT INTO event_log (sequence, event_id, name, occurred_at, data,"
+                    + " recorded_at) VALUES (1, 'young', 'a', now(), '\\x00'::bytea,"
+                    + " TIMESTAMPTZ '2026-01-01 00:10:00+00'), (2, 'old', 'a', now(),"
+                    + " '\\x00'::bytea, TIMESTAMPTZ '2026-01-01 00:00:00+00')");
+        }
+        java.time.Instant now = java.time.Instant.parse("2026-01-01T00:12:00Z");
+
+        long dropped = stores.events().prune(now, name -> new io.ikanos.durable.store.EventLog
+                .Retention(Duration.ofMinutes(5), 0, Duration.ZERO));
+
+        assertEquals(1, dropped);
+        io.ikanos.durable.store.EventLog.Page fromStart =
+                stores.events().read(java.util.Set.of("a"), 0, 10);
+        assertEquals(List.of("young"), ids(fromStart), "The younger event outlives the older one");
+        assertTrue(fromStart.truncated(), "A reader from 0 missed the dropped sequence 2");
+        assertTrue(!stores.events().read(java.util.Set.of("a"), 2, 10).truncated(),
+                "A reader past the dropped event missed nothing");
+    }
+
     @Test
     void eventLogShouldGiveReplicasAppendingTogetherDistinctSequences() throws Exception {
         AtomicInteger next = new AtomicInteger();
