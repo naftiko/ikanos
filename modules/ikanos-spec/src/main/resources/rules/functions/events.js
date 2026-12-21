@@ -400,14 +400,16 @@ function webhookSources(adapter) {
 }
 
 function checkDurableIngress(document, results) {
-  if (controlMode(document) !== "none") {
+  const mode = controlMode(document);
+  if (mode === "local" || mode === "distributed") {
     return;
   }
   consumed(document, (adapter, path) => webhookSources(adapter).forEach(({ key }) => {
     results.push({
       message: "Event source '" + adapter.namespace + "." + key + "' receives webhooks under "
-        + "durability mode 'none': a delivery is acknowledged before anything is stored, and "
-        + "its event is lost if the process stops first. Declare 'local' or 'distributed'.",
+        + "durability mode '" + mode + "': a delivery is acknowledged before anything is kept "
+        + "past a restart, and its event is lost if the process stops first. Declare 'local' "
+        + "or 'distributed'.",
       path: path.concat("events", key),
     });
   }));
@@ -441,11 +443,13 @@ function overlaps(a, b) {
 }
 
 function checkWebhooksPathUnique(document, results) {
-  const mounts = []; // { port, path, what, hookPath }
+  const mounts = []; // { port, path, what, hookPath, exclusive }
   const scanExposes = (exposes) => entries(exposes).forEach(({ value }) => {
     if (isObject(value) && Number.isInteger(value.port) && value.port > 0) {
       mounts.push({ port: value.port, path: mountPath(value.path),
-        what: "the " + value.type + " adapter" + (value.namespace ? " '" + value.namespace + "'" : "") });
+        what: "the " + value.type + " adapter" + (value.namespace ? " '" + value.namespace + "'" : ""),
+        // The control adapter shares its port with nothing, whatever the paths
+        exclusive: value.type === "control" });
     }
   });
   scanExposes(document.exposes);
@@ -456,13 +460,17 @@ function checkWebhooksPathUnique(document, results) {
     }
     const own = { port: hooks.port, path: mountPath(hooks.path), hookPath: path.concat("path"),
       what: "another webhooks block" };
-    mounts.filter((other) => other.port === own.port && overlaps(own.path, other.path))
+    mounts.filter((other) => other.port === own.port
+        && (other.exclusive || overlaps(own.path, other.path)))
       .forEach((other) => {
         results.push({
-          message: "The webhooks path '" + (hooks.path || "/") + "' on port " + own.port
-            + " overlaps " + other.what + " on that port, at '" + (other.path || "/") + "'. "
-            + "Give each a distinct path, neither inside the other.",
-          path: own.hookPath,
+          message: other.exclusive
+            ? "The webhooks on port " + own.port + " share it with " + other.what + ", which "
+              + "needs a port of its own. Move the webhooks to another port."
+            : "The webhooks path '" + (hooks.path || "/") + "' on port " + own.port
+              + " overlaps " + other.what + " on that port, at '" + (other.path || "/") + "'. "
+              + "Give each a distinct path, neither inside the other.",
+          path: other.exclusive ? path.concat("port") : own.hookPath,
         });
       });
     mounts.push(own);
@@ -504,6 +512,10 @@ function checkNoCycles(document, results) {
   const startedBy = new Map(); // event -> [flow]
   namedFlows(document, (name, flow, path) => {
     flows.set(name, { emits: emitted(flow, path), path });
+    // A guarded trigger (on.when) starts only on some events, so it can end the chain
+    if (isObject(flow.on) && typeof flow.on.when === "string") {
+      return;
+    }
     triggerEvents(flow.on).forEach((event) => {
       if (!startedBy.has(event)) {
         startedBy.set(event, []);
@@ -572,22 +584,15 @@ function checkKindTrigger(document, results) {
     }
     producers.get(event).push({ flow, path });
   }));
+  // Only what flows can declare today is checked: a projection waits for window triggers
+  // (on.window), and correlating triggers (on.correlate) will also satisfy a derived event.
   contracts(document, (name, contract, path) => {
     const flows = producers.get(name) || [];
-    if (contract.kind === "projection"
-        && !flows.some(({ flow }) => isObject(flow.on) && flow.on.window !== undefined)) {
-      results.push({
-        message: "Event contract '" + name + "' is a projection, but no flow with a window "
-          + "trigger (on.window) emits it: a projection summarizes a window of events.",
-        path: path.concat("kind"),
-      });
-    }
     if (contract.kind === "derived" && !flows.some(({ flow, path: flowPath }) =>
-        (isObject(flow.on) && flow.on.correlate !== undefined)
-        || allSteps(flow.steps, flowPath.concat("steps"), []).some(({ step }) => step.type === "await"))) {
+        allSteps(flow.steps, flowPath.concat("steps"), []).some(({ step }) => step.type === "await"))) {
       results.push({
-        message: "Event contract '" + name + "' is derived, but no flow that correlates events "
-          + "(on.correlate) or awaits one emits it: a derived event follows from several.",
+        message: "Event contract '" + name + "' is derived, but no flow that awaits another "
+          + "event (an await step) emits it: a derived event follows from several.",
         path: path.concat("kind"),
       });
     }

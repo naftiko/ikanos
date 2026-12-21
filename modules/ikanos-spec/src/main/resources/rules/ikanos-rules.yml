@@ -2985,8 +2985,8 @@ rules:
     message: "{{error}}"
     description: >
       A webhook source answers the upstream once the delivery is handed to its
-      flows. Under durability mode `none` nothing is stored first: an event
-      acknowledged and then lost with the process is never redelivered.
+      flows. Under durability mode `none` or `memory` nothing outlives the
+      process: an event acknowledged and then lost with it is never redelivered.
       Declare `local` or `distributed` on the control port to commit each
       delivery before it is acknowledged.
     severity: warn
@@ -3018,7 +3018,8 @@ rules:
       A `webhooks` endpoint listens on its `port` at its `path`. On a port that
       an exposed adapter or another `webhooks` block also uses, they share one
       listener, routed by path: the paths must differ, and neither may hold the
-      other. The engine refuses overlapping paths when the capability loads.
+      other. The control adapter needs a port of its own, whatever the paths.
+      The engine refuses both when the capability loads.
     severity: error
     recommended: true
     given: "$"
@@ -3061,7 +3062,8 @@ rules:
     description: >
       A flow that emits an event a flow starts on, which emits an event the first
       starts on, starts the chain again on every event, forever. Break the
-      cycle with an `on.when` guard that stops it, or with another contract.
+      cycle with an `on.when` guard that stops it, or with another contract. A
+      flow whose trigger has `on.when` does not count as a link of the chain.
     severity: error
     recommended: true
     given: "$"
@@ -3087,10 +3089,11 @@ rules:
   ikanos-event-kind-trigger:
     message: "{{error}}"
     description: >
-      A contract's `kind` tells subscribers how it is made. A `projection`
-      summarizes a window of events, so a flow with a window trigger emits it;
-      a `derived` event follows from several, so a flow that correlates events
-      or awaits one emits it. Otherwise declare `domain` or `translated`.
+      A contract's `kind` tells subscribers how it is made. A `derived` event
+      follows from several, so a flow that awaits another event (an `await`
+      step) emits it; otherwise declare `domain` or `translated`. A
+      `projection` will be checked against window triggers when flows can
+      declare them.
     severity: warn
     recommended: true
     given: "$"
