@@ -46,6 +46,7 @@ public final class CodeModeFlag {
     private final AtomicInteger running = new AtomicInteger();
     private final AtomicLong runs = new AtomicLong();
     private final AtomicLong refusals = new AtomicLong();
+    private final CodeModeFlows flows = new CodeModeFlows(java.time.Clock.systemUTC());
 
     CodeModeFlag(boolean declared, boolean controlAuthenticated, boolean startsEnabled) {
         this.declared = declared;
@@ -155,6 +156,11 @@ public final class CodeModeFlag {
     /** @return the runs started since the capability started */
     public long runs() {
         return runs.get();
+    }
+
+    /** @return the distinct flows run on every endpoint of the capability */
+    public CodeModeFlows flows() {
+        return flows;
     }
 
     /** @return the flows refused since the capability started, at any stage */

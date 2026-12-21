@@ -43,6 +43,7 @@ import org.restlet.representation.StringRepresentation;
 import org.restlet.resource.Finder;
 import io.ikanos.Capability;
 import io.ikanos.engine.exposes.CallerClaims;
+import io.ikanos.engine.exposes.control.CodeModeFlowsResource;
 import io.ikanos.engine.exposes.control.CodeModeResource;
 import io.ikanos.engine.exposes.mcp.McpServerAdapter;
 import io.ikanos.engine.exposes.mcp.ProtocolDispatcher;
@@ -777,6 +778,42 @@ class McpCodeModeIntegrationTest {
                     control(capability, Method.PUT, body).getStatus(), body);
         }
         assertTrue(capability.getCodeModeFlag().isEnabled());
+    }
+
+    @Test
+    void codeModeFlowsResourceShouldListTheDistinctFlowsRunAndAnswerOne() throws Exception {
+        Capability capability = capabilityIn("code");
+        call(capability, "run-flow", run(CREW_FLOW));
+        call(capability, "run-flow", run(CREW_FLOW));
+
+        Response list = flows(capability, null);
+        assertEquals(Status.SUCCESS_OK, list.getStatus());
+        JsonNode flows = JSON.readTree(list.getEntity().getText()).path("flows");
+        assertEquals(1, flows.size(), flows::toString);
+        JsonNode flow = flows.path(0);
+        assertEquals("fleet", flow.path("namespace").asString());
+        assertEquals(2, flow.path("runs").asInt(), flow::toString);
+        assertEquals(1, flow.path("callers").asInt(), flow::toString);
+        assertEquals("[\"list-ships\",\"get-ship\"]", flow.path("tools").toString());
+        assertTrue(flow.path("flow").isMissingNode(), "a list holds no flow");
+
+        Response one = flows(capability, flow.path("hash").asString());
+        JsonNode body = JSON.readTree(one.getEntity().getText());
+        assertEquals("crews", body.path("flow").path("steps").path(1).path("name").asString(),
+                body::toString);
+        assertEquals(Status.CLIENT_ERROR_NOT_FOUND, flows(capability, "0".repeat(64)).getStatus());
+    }
+
+    private static Response flows(Capability capability, String hash) {
+        Context context = new Context();
+        context.getAttributes().put("capability", capability);
+        Request request = new Request(Method.GET, "http://localhost/code-mode/flows");
+        if (hash != null) {
+            request.getAttributes().put("hash", hash);
+        }
+        Response response = new Response(request);
+        new Finder(context, CodeModeFlowsResource.class).handle(request, response);
+        return response;
     }
 
     private static Response control(Capability capability, Method method, String body) {

@@ -88,6 +88,16 @@ public class StatusCommand implements Callable<Integer> {
                 System.out.println("  OTel:      " + otelStatus);
             }
 
+            // Code mode, when the control port declares its flag
+            JsonNode codeMode = root.path("codeMode");
+            if (codeMode.isObject()) {
+                System.out.println("  Code mode: "
+                        + (codeMode.path("enabled").asBoolean() ? "on" : "off") + " ("
+                        + codeMode.path("running").asInt() + " running, "
+                        + codeMode.path("runs").asLong() + " runs, "
+                        + codeMode.path("refusals").asLong() + " refused)");
+            }
+
             // Adapters
             if (adapters.isArray() && !adapters.isEmpty()) {
                 System.out.println("  Adapters:");
