@@ -502,6 +502,22 @@ public class TelemetryBootstrap {
     }
 
     /**
+     * Start the INTERNAL span of one flow run through the {@code run-flow} meta-tool of code mode.
+     * Its attributes (the flow hash, the caller's subject, the outcome and the plan) are set by the
+     * caller; each tool the flow calls gets a child span.
+     */
+    public Span startCodeModeRunSpan(String namespace) {
+        if (!enabled) return Span.getInvalid();
+        SpanBuilder builder = tracer.spanBuilder("ikanos.code_mode.run")
+            .setSpanKind(SpanKind.INTERNAL);
+        setStringAttribute(builder, ATTR_ADAPTER_TYPE, "mcp");
+        if (namespace != null) {
+            setStringAttribute(builder, ATTR_NAMESPACE, namespace);
+        }
+        return builder.startSpan();
+    }
+
+    /**
      * Start a CLIENT span for an outbound HTTP call. {@code url.full} carries the target without
      * its query values or user information ({@link #redactUrl(String)}).
      */

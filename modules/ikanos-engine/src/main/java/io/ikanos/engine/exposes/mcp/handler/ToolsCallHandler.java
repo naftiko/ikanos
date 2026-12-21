@@ -13,6 +13,9 @@
  */
 package io.ikanos.engine.exposes.mcp.handler;
 
+import io.ikanos.engine.exposes.mcp.codemode.CodeMode;
+import io.ikanos.spec.util.OperationStepElicitSpec;
+
 import tools.jackson.core.JacksonException;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
@@ -103,6 +106,12 @@ public class ToolsCallHandler extends McpCallHandler {
         JsonNode argumentsNode = params.get("arguments");
         ToolSearchCatalog catalog = adapter.getToolSearchCatalog();
 
+        // Code mode: its meta-tools come before any tool search mode, which it replaces
+        CodeMode codeMode = adapter.getCodeMode();
+        if (codeMode != null && codeMode.isMetaTool(toolName)) {
+            return callCodeMode(codeMode, idNode, params, toolName, argumentsNode);
+        }
+
         if (context.mode() == ToolSearchMode.DEFERRED) {
             if (catalog.isSearchTool(toolName)) {
                 // Files extension (experimental): a tool that takes a file is found only by a
@@ -116,6 +125,42 @@ public class ToolsCallHandler extends McpCallHandler {
             }
         }
         return callDeclaredTool(idNode, params, toolName, argumentsNode);
+    }
+
+    /**
+     * Calls a meta-tool of code mode. The approval round of {@code run-flow} seals its
+     * {@code requestState} like any other round: bound to the principal and to this request
+     * (the tool, the flow and its inputs), and holding the flow's hash and a single-use nonce.
+     */
+    private HandlerResult callCodeMode(CodeMode codeMode, JsonNode idNode, JsonNode params,
+            String toolName, JsonNode argumentsNode) {
+        String principal = McpCallContext.principal();
+        String digest = McpRequestState.digest(METHOD_NAME, toolName, argumentsNode);
+        try {
+            CodeMode.Answer answer = codeMode.call(toolName, params, principal, token -> {
+                McpRequestState.Content state =
+                        adapter.getRequestState().open(token, principal, digest);
+                return new CodeMode.StateContent(state.bound(), state.expiresAt());
+            }, (bound, expiresAt) -> adapter.getRequestState().seal(principal, digest,
+                    MAPPER.createObjectNode(), List.of(CodeMode.APPROVAL_KEY), null, 0, bound,
+                    expiresAt), RequestClientCapabilities.from(params)
+                            .supportsElicitation(OperationStepElicitSpec.FORM));
+            if (answer.needsElicitation()) {
+                HandlerResult missing = missingElicitationModes(idNode, params,
+                        "Tool '" + toolName + "' asks the caller to approve the flow, and",
+                        Set.of(OperationStepElicitSpec.FORM));
+                if (missing != null) {
+                    return missing;
+                }
+            }
+            return new HandlerSuccessResult(answer.result());
+        } catch (IllegalArgumentException e) {
+            // A requestState that fails verification, or that names another flow
+            return new HandlerFailureResult(INVALID_PARAMS, buildJsonRpcError(idNode,
+                    INVALID_PARAMS.getCode(), "Invalid params: " + e.getMessage()));
+        } catch (RuntimeException e) {
+            return new HandlerSuccessResult(executionFailure(e));
+        }
     }
 
     /** Calls a declared tool by name, as a client does with a plain {@code tools/call}. */
