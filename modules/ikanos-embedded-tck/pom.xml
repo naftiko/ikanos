@@ -20,6 +20,12 @@
             <groupId>io.ikanos</groupId>
             <artifactId>ikanos-embedded</artifactId>
         </dependency>
+        <!-- The code mode cases search the fixture's tools: a provider found with ServiceLoader -->
+        <dependency>
+            <groupId>io.ikanos</groupId>
+            <artifactId>ikanos-tool-search</artifactId>
+            <version>${project.version}</version>
+        </dependency>
         <!-- Compile scope on purpose: the conformance cases are this module's main code -->
         <dependency>
             <groupId>org.junit.jupiter</groupId>

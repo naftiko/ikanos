@@ -18,6 +18,7 @@ import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertInstanceOf;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.junit.jupiter.api.Assumptions.assumeTrue;
 
 import java.io.IOException;
 import java.util.ArrayList;
@@ -32,7 +33,11 @@ import io.ikanos.approval.ToolApprovalPolicy;
 import io.ikanos.approval.ToolHints;
 import io.ikanos.Capability;
 import io.ikanos.embedded.EmbeddedCapabilities;
+import io.ikanos.embedded.EmbeddedCodeMode;
+import io.ikanos.embedded.EmbeddedTool;
+import io.ikanos.embedded.EmbeddedToolCatalog;
 import io.ikanos.embedded.tck.EmbeddedBridge.BridgeResult;
+import io.ikanos.spec.util.IkanosMappers;
 
 /**
  * The cases every framework bridge built on {@code ikanos-embedded} must pass, so an Ikanos tool
@@ -52,6 +57,9 @@ import io.ikanos.embedded.tck.EmbeddedBridge.BridgeResult;
  * {@code ikanos-embedded}); and the approval gate itself, whose framework wiring lands with each
  * bridge's approval module. The cases do check that a bridge carries the hints the gate classifies.
  * </p>
+ *
+ * <p>A bridge that offers code mode also implements {@link #codeModeBridge}; its cases are skipped
+ * otherwise.</p>
  */
 public abstract class EmbeddedBridgeConformanceTest {
 
@@ -73,6 +81,17 @@ public abstract class EmbeddedBridgeConformanceTest {
      */
     protected abstract EmbeddedBridge bridge(List<Capability> capabilities,
             Set<String> exposeNamespaces, String toolNamePrefix);
+
+    /**
+     * Builds the bridge under test over the meta-tools of {@link EmbeddedCodeMode}, for a bridge
+     * that offers code mode. The default returns {@code null}, which skips the code mode cases.
+     *
+     * @param tools the meta-tools, from {@link EmbeddedCodeMode#tools()}
+     * @return the bridge, or {@code null} when the bridge does not offer code mode
+     */
+    protected EmbeddedBridge codeModeBridge(List<EmbeddedTool> tools) {
+        return null;
+    }
 
     @BeforeEach
     void startFixture() throws IOException {
@@ -230,6 +249,78 @@ public abstract class EmbeddedBridgeConformanceTest {
                 () -> bridge(capabilities, Set.of("cargo"), ""));
 
         assertEquals("No MCP expose found for namespace(s) [cargo]", causeMessage(error));
+    }
+
+    /** A flow that calls a read-only tool and returns only the vessel names. */
+    private static final String SHIP_NAMES_FLOW = """
+            steps:
+              - {name: fleet, type: call, what: list-ships, with: {status: active}}
+            mappings:
+              - {target: names, value: "$.fleet.ships[*].vessel_name"}
+            """;
+
+    /** A flow that calls a tool without hints, which needs approval. */
+    private static final String RENAME_FLOW = """
+            steps:
+              - {name: rename, type: call, what: rename-ship}
+            """;
+
+    private EmbeddedBridge codeModeBridge(EmbeddedCodeMode.Builder builder) throws IOException {
+        EmbeddedToolCatalog catalog =
+                EmbeddedToolCatalog.builder().capabilities(startedFleet(FLEET)).build();
+        EmbeddedBridge bridge = codeModeBridge(builder.catalog(catalog).build().tools());
+        assumeTrue(bridge != null, "the bridge does not offer code mode");
+        return bridge;
+    }
+
+    private static String flowArguments(String flow) {
+        return "{\"flow\":" + IkanosMappers.json().writeValueAsString(flow)
+                + "}";
+    }
+
+    @Test
+    void codeModeShouldShowTheThreeMetaTools() throws IOException {
+        EmbeddedBridge bridge = codeModeBridge(EmbeddedCodeMode.builder());
+
+        assertEquals(List.of("search-tools", "get-schema", "run-flow"), bridge.toolNames());
+    }
+
+    @Test
+    void runFlowShouldReturnOnlyTheMappedResult() throws IOException {
+        EmbeddedBridge bridge = codeModeBridge(EmbeddedCodeMode.builder());
+
+        BridgeResult result = bridge.call("run-flow", flowArguments(SHIP_NAMES_FLOW));
+
+        BridgeResult.Text text = assertInstanceOf(BridgeResult.Text.class, result);
+        assertTrue(text.text().contains("Sea Eagle"), text.text());
+        assertFalse(text.text().contains("IMO-1"), text.text());
+        assertEquals(List.of("GET /ships?status=active"), fixture.requests);
+    }
+
+    @Test
+    void runFlowShouldRefuseAFlowThatNeedsApprovalWhenTheHarnessTakesNone() throws IOException {
+        EmbeddedBridge bridge = codeModeBridge(EmbeddedCodeMode.builder());
+
+        BridgeResult result = bridge.call("run-flow", flowArguments(RENAME_FLOW));
+
+        BridgeResult.VisibleError error = assertInstanceOf(BridgeResult.VisibleError.class, result);
+        assertTrue(error.text().contains("approval-required"), error.text());
+        assertTrue(fixture.requests.isEmpty(), "the upstream must not be called");
+    }
+
+    @Test
+    void runFlowShouldRunAFlowOnceWhenTheHarnessApprovesIt() throws IOException {
+        List<String> asked = new ArrayList<>();
+        EmbeddedBridge bridge = codeModeBridge(EmbeddedCodeMode.builder().approvals(request -> {
+            asked.addAll(request.tools());
+            return true;
+        }));
+
+        BridgeResult result = bridge.call("run-flow", flowArguments(RENAME_FLOW));
+
+        assertInstanceOf(BridgeResult.Text.class, result);
+        assertEquals(List.of(FleetFixture.RENAME_SHIP), asked);
+        assertEquals(List.of("PUT /renames"), fixture.requests);
     }
 
     /** The message of the first {@link IllegalArgumentException} in the cause chain. */

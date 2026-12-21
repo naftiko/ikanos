@@ -106,6 +106,8 @@ public final class CodeMode {
     private final List<McpSchema.Tool> metaTools;
     private final Clock clock;
     private final UploadClaims approvals;
+    private final boolean embedded;
+    private final Approver approver;
     private final Map<String, Integer> inProgress = new ConcurrentHashMap<>();
     private final Map<String, long[]> hourly = new ConcurrentHashMap<>();
 
@@ -179,8 +181,38 @@ public final class CodeMode {
             java.util.Optional<ToolSearchIndexFactory> searchProvider) {
     }
 
-    private CodeMode(Endpoint endpoint, CodeModeFlag flag, Clock clock) {
+    /**
+     * Approves a flow before any of its tools runs, in embedded use: the harness asks its user,
+     * where a server asks the caller in an {@code input_required} round.
+     */
+    @FunctionalInterface
+    public interface Approver {
+
+        /**
+         * @param request what the flow will do
+         * @return whether the flow may run, once
+         */
+        boolean approve(ApprovalRequest request);
+    }
+
+    /**
+     * A flow that needs approval, as the harness shows it to its user.
+     *
+     * @param flow the flow as the agent wrote it
+     * @param flowHash the SHA-256 of its canonical form
+     * @param reasons why it needs approval: tools that need it, and source-to-sink paths
+     * @param tools the tools it may call
+     * @param worstCaseToolCalls the most tool calls it may make
+     */
+    public record ApprovalRequest(String flow, String flowHash, List<String> reasons,
+            List<String> tools, int worstCaseToolCalls) {
+    }
+
+    private CodeMode(Endpoint endpoint, CodeModeFlag flag, Clock clock, boolean embedded,
+            Approver approver) {
         McpServerSpec server = endpoint.spec();
+        this.embedded = embedded;
+        this.approver = approver;
         this.namespace = endpoint.namespace();
         this.spec = server.getCodeMode();
         this.codeOnly = McpCodeModeSpec.MODE_CODE.equals(spec.modeOrDefault());
@@ -285,6 +317,46 @@ public final class CodeMode {
             throw new IllegalArgumentException(where + " replaces deferred tool search, which"
                     + " has its own search-tools: remove toolSearch.mode: deferred");
         }
+        checkMetaToolNames(endpoint, where);
+        CodeMode codeMode = new CodeMode(endpoint, flag, clock, false, null);
+        if (flag.isEnabled()) {
+            LOGGER.warn("Code mode is on for the mcp adapter '{}' ({}): authenticated callers"
+                    + " may run flows they write over {} of its tools", endpoint.namespace(),
+                    spec.modeOrDefault(), codeMode.candidates.size());
+        } else {
+            LOGGER.info("Code mode is declared on the mcp adapter '{}' but the flag is off:"
+                    + " run-flow refuses every flow until it is turned on",
+                    endpoint.namespace());
+        }
+        return codeMode;
+    }
+
+    /**
+     * Code mode in the harness's own process, over the tools of embedded capabilities: no
+     * transport, no control port and no flag but {@code flag}, which the harness turns off to
+     * stop it. Every call runs as the claims the harness sets ({@link CallerClaims#runAs}), and
+     * a flow that needs approval runs only once {@code approver} approves it; without one, such a
+     * flow is refused.
+     *
+     * @param endpoint the tools, named as the harness shows them, with what code mode reads of
+     *        each; its spec declares the limits and the meta-tool names
+     * @param flag turned off, every call is refused and running flows stop
+     * @param approver asks the harness's user; {@code null} to refuse every flow that needs it
+     * @throws IllegalArgumentException when no tool search provider is installed, or a meta-tool
+     *         takes the name of a tool
+     */
+    public static CodeMode embedded(Endpoint endpoint, CodeModeFlag flag, Approver approver) {
+        String where = "Embedded code mode";
+        if (endpoint.searchProvider().isEmpty()) {
+            throw new IllegalArgumentException(where + " needs a tool search provider: add the"
+                    + " ikanos-tool-search module to the classpath");
+        }
+        checkMetaToolNames(endpoint, where);
+        return new CodeMode(endpoint, flag, Clock.systemUTC(), true, approver);
+    }
+
+    private static void checkMetaToolNames(Endpoint endpoint, String where) {
+        McpCodeModeSpec spec = endpoint.spec().getCodeMode();
         List<String> names = List.of(spec.searchToolNameOrDefault(),
                 spec.schemaToolNameOrDefault(), spec.runToolNameOrDefault());
         if (new LinkedHashSet<>(names).size() != names.size()) {
@@ -298,17 +370,6 @@ public final class CodeMode {
                         + " runToolName.");
             }
         }
-        CodeMode codeMode = new CodeMode(endpoint, flag, clock);
-        if (flag.isEnabled()) {
-            LOGGER.warn("Code mode is on for the mcp adapter '{}' ({}): authenticated callers"
-                    + " may run flows they write over {} of its tools", endpoint.namespace(),
-                    spec.modeOrDefault(), codeMode.candidates.size());
-        } else {
-            LOGGER.info("Code mode is declared on the mcp adapter '{}' but the flag is off:"
-                    + " run-flow refuses every flow until it is turned on",
-                    endpoint.namespace());
-        }
-        return codeMode;
     }
 
     /** @return whether {@code tools/list} lists the meta-tools only */
@@ -387,8 +448,9 @@ public final class CodeMode {
             return new Answer(error(RunStoppedException.DISABLED,
                     "Code mode is turned off on this server."));
         }
+        // On a server, a flow runs as an authenticated caller; embedded, as the harness's claims.
         // Access checks read the token's claims as validated, not the templates' view of them
-        if (CallerClaims.isAnonymous()
+        if ((!embedded && CallerClaims.isAnonymous())
                 || !allows(requirement, CallerClaims.currentValidatedClaims())) {
             refused("gate");
             return new Answer(error(RunStoppedException.FORBIDDEN,
@@ -635,6 +697,9 @@ public final class CodeMode {
             return new Answer(structuredResult(plan(flow)));
         }
 
+        if (flow.needsApproval() && embedded) {
+            return approvedInProcess(flow, flowNode.asString(), inputs, principal);
+        }
         if (flow.needsApproval()) {
             if (!retry) {
                 if (!formElicitation) {
@@ -710,6 +775,34 @@ public final class CodeMode {
         if (retry) {
             withinHourlyLimit(principal);
         }
+    }
+
+    /** Asks the harness's approver, then runs the flow once if it approves. */
+    private Answer approvedInProcess(SubmittedFlow flow, String text, JsonNode inputs,
+            String principal) {
+        if (approver == null) {
+            refused("approval");
+            return new Answer(error("approval-required", "This flow needs approval ("
+                    + String.join("; ", flow.approvals()) + "), and the harness takes none:"
+                    + " use tools that need no approval, or keep source and sink tools apart."));
+        }
+        boolean approved;
+        try {
+            approved = approver.approve(new ApprovalRequest(text, flow.hash(),
+                    List.copyOf(flow.approvals()), List.copyOf(flow.tools().keySet()),
+                    flow.worstCaseToolCalls()));
+        } catch (RuntimeException e) {
+            LOGGER.warn("The approval callback failed for flow {}: not run", flow.hash(), e);
+            approved = false;
+        }
+        if (!approved) {
+            TelemetryBootstrap.get().getMetrics().recordCodeModeRun(namespace, "declined", 0);
+            return new Answer(error("declined", "The flow was not approved; it did not run."));
+        }
+        if (!acquireSlot(principal)) {
+            return new Answer(tooManyRuns());
+        }
+        return new Answer(runAccepted(flow, inputs, principal));
     }
 
     /** Takes one of {@code principal}'s run slots; false when all are taken. */

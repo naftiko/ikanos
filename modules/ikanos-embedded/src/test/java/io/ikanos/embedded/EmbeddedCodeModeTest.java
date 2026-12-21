@@ -1,0 +1,255 @@
+/**
+ * Copyright 2025-2026 Naftiko
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License"); you may not use this file except
+ * in compliance with the License. You may obtain a copy of the License at
+ *
+ * http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software distributed under the License
+ * is distributed on an "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express
+ * or implied. See the License for the specific language governing permissions and limitations under
+ * the License.
+ */
+package io.ikanos.embedded;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertInstanceOf;
+import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+import java.io.ByteArrayInputStream;
+import java.io.IOException;
+import java.net.InetSocketAddress;
+import java.nio.charset.StandardCharsets;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.Map;
+import java.util.concurrent.atomic.AtomicInteger;
+import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
+import com.sun.net.httpserver.HttpServer;
+import io.ikanos.Capability;
+import io.ikanos.engine.exposes.mcp.codemode.CodeMode;
+import io.ikanos.spec.exposes.mcp.McpCodeModeSpec;
+import io.ikanos.spec.util.IkanosMappers;
+import io.ikanos.spec.util.VersionHelper;
+import io.modelcontextprotocol.spec.McpSchema;
+import tools.jackson.databind.JsonNode;
+
+/**
+ * Code mode in the harness's process, over capabilities embedded with their upstream stubbed
+ * on a local port.
+ */
+class EmbeddedCodeModeTest {
+
+    private static final String IKANOS = VersionHelper.getSchemaVersion();
+
+    private static final String SHIP_NAMES = """
+            steps:
+              - {name: fleet, type: call, what: list-ships}
+            mappings:
+              - {target: names, value: "$.fleet.ships[*].name"}
+            """;
+
+    private static final String NOTIFY = """
+            steps:
+              - {name: fleet, type: call, what: list-ships}
+              - {name: send, type: call, what: notify, with: {text: "{{fleet.ships.0.name}}"}}
+            """;
+
+    private HttpServer upstream;
+    private final AtomicInteger notifications = new AtomicInteger();
+    private EmbeddedCapabilities capabilities;
+
+    @BeforeEach
+    void startUpstream() throws IOException {
+        upstream = HttpServer.create(new InetSocketAddress("localhost", 0), 0);
+        upstream.createContext("/ships", exchange -> {
+            byte[] body = "{\"ships\": [{\"name\": \"Aurora\"}, {\"name\": \"Borealis\"}]}"
+                    .getBytes(StandardCharsets.UTF_8);
+            exchange.getResponseHeaders().add("Content-Type", "application/json");
+            exchange.sendResponseHeaders(200, body.length);
+            exchange.getResponseBody().write(body);
+            exchange.close();
+        });
+        upstream.createContext("/notifications", exchange -> {
+            notifications.incrementAndGet();
+            byte[] body = "{\"sent\": true}".getBytes(StandardCharsets.UTF_8);
+            exchange.getResponseHeaders().add("Content-Type", "application/json");
+            exchange.sendResponseHeaders(200, body.length);
+            exchange.getResponseBody().write(body);
+            exchange.close();
+        });
+        upstream.start();
+    }
+
+    @AfterEach
+    void stop() {
+        if (capabilities != null) {
+            capabilities.close();
+        }
+        upstream.stop(0);
+    }
+
+    private EmbeddedToolCatalog catalog() throws IOException {
+        String yaml = """
+                ikanos: "%s"
+                info:
+                  title: Fleet
+                  description: Embedded code mode test capability
+                capability:
+                  consumes:
+                  - namespace: registry
+                    type: http
+                    baseUri: "http://localhost:%d"
+                    resources:
+                      ships:
+                        path: /ships
+                        operations:
+                          list-ships:
+                            method: GET
+                      notifications:
+                        path: /notifications
+                        operations:
+                          notify:
+                            method: POST
+                            body: { type: json, data: { text: "{{text}}" } }
+                  exposes:
+                  - type: mcp
+                    address: localhost
+                    port: 0
+                    namespace: fleet
+                    description: Fleet tools
+                    tools:
+                      list-ships:
+                        description: List the ships of the fleet
+                        hints: { readOnly: true }
+                        codeMode: { dataFlow: source }
+                        call: registry.list-ships
+                      notify:
+                        description: Send a notification to the operations channel
+                        hints: { readOnly: false, destructive: false }
+                        codeMode: { dataFlow: sink }
+                        inputParameters:
+                          text: { type: string, required: true, description: Text }
+                        call: registry.notify
+                        with:
+                          text: "{{text}}"
+                """.formatted(IKANOS, upstream.getAddress().getPort());
+        Capability capability = EmbeddedCapabilities.load(
+                new ByteArrayInputStream(yaml.getBytes(StandardCharsets.UTF_8)), false);
+        capabilities = EmbeddedCapabilities.of(capability).start();
+        return EmbeddedToolCatalog.builder().capabilities(capabilities).build();
+    }
+
+    private static EmbeddedTool tool(EmbeddedCodeMode codeMode, String name) {
+        return codeMode.tools().stream().filter(t -> t.exposedName().equals(name)).findFirst()
+                .orElseThrow();
+    }
+
+    private static JsonNode structured(ToolOutcome outcome) {
+        McpSchema.CallToolResult result = outcome instanceof ToolOutcome.Success success
+                ? success.result() : ((ToolOutcome.VisibleError) outcome).result();
+        return IkanosMappers.json().valueToTree(result.structuredContent());
+    }
+
+    @Test
+    void toolsShouldBeTheThreeMetaTools() throws IOException {
+        EmbeddedCodeMode codeMode = EmbeddedCodeMode.builder().catalog(catalog()).build();
+        assertEquals(List.of("search-tools", "get-schema", "run-flow"),
+                codeMode.tools().stream().map(EmbeddedTool::exposedName).toList());
+    }
+
+    @Test
+    void runFlowShouldReturnOnlyTheMappedResultWhenTheFlowNeedsNoApproval()
+            throws IOException {
+        EmbeddedCodeMode codeMode = EmbeddedCodeMode.builder().catalog(catalog()).build();
+        ToolOutcome outcome = tool(codeMode, "run-flow").call(Map.of("flow", SHIP_NAMES));
+        assertInstanceOf(ToolOutcome.Success.class, outcome, outcome::toString);
+        assertEquals("[\"Aurora\",\"Borealis\"]",
+                structured(outcome).path("result").path("names").toString());
+    }
+
+    @Test
+    void runFlowShouldRefuseAFlowThatNeedsApprovalWhenTheHarnessTakesNone() throws IOException {
+        EmbeddedCodeMode codeMode = EmbeddedCodeMode.builder().catalog(catalog()).build();
+        ToolOutcome outcome = tool(codeMode, "run-flow").call(Map.of("flow", NOTIFY));
+        assertEquals("approval-required", structured(outcome).path("code").asString());
+        assertEquals(0, notifications.get());
+    }
+
+    @Test
+    void runFlowShouldNotRunAFlowWhenTheHarnessDeclinesIt() throws IOException {
+        List<CodeMode.ApprovalRequest> asked = new ArrayList<>();
+        EmbeddedCodeMode codeMode = EmbeddedCodeMode.builder().catalog(catalog())
+                .approvals(request -> {
+                    asked.add(request);
+                    return false;
+                }).build();
+        ToolOutcome outcome = tool(codeMode, "run-flow").call(Map.of("flow", NOTIFY));
+        assertEquals("declined", structured(outcome).path("code").asString());
+        assertEquals(0, notifications.get());
+        assertEquals(1, asked.size());
+        assertEquals(NOTIFY, asked.get(0).flow());
+        assertEquals(List.of("list-ships", "notify"), asked.get(0).tools());
+        assertFalse(asked.get(0).reasons().isEmpty());
+    }
+
+    @Test
+    void runFlowShouldRunAFlowOnceWhenTheHarnessApprovesIt() throws IOException {
+        EmbeddedCodeMode codeMode = EmbeddedCodeMode.builder().catalog(catalog())
+                .approvals(request -> true).build();
+        ToolOutcome outcome = tool(codeMode, "run-flow").call(Map.of("flow", NOTIFY));
+        assertInstanceOf(ToolOutcome.Success.class, outcome, outcome::toString);
+        assertEquals(1, notifications.get());
+    }
+
+    @Test
+    void closeShouldRefuseEveryLaterCall() throws IOException {
+        EmbeddedCodeMode codeMode = EmbeddedCodeMode.builder().catalog(catalog()).build();
+        codeMode.close();
+        assertFalse(codeMode.isOpen());
+        ToolOutcome outcome = tool(codeMode, "run-flow").call(Map.of("flow", SHIP_NAMES));
+        assertEquals("code-mode-disabled", structured(outcome).path("code").asString());
+    }
+
+    @Test
+    void searchToolsShouldFindATool() throws IOException {
+        EmbeddedCodeMode codeMode = EmbeddedCodeMode.builder().catalog(catalog()).build();
+        ToolOutcome outcome = tool(codeMode, "search-tools")
+                .call(Map.of("query", "notification"));
+        assertTrue(structured(outcome).toString().contains("notify"),
+                structured(outcome)::toString);
+    }
+
+    @Test
+    void runFlowShouldStopAtTheToolCallLimitOfItsLimits() throws IOException {
+        EmbeddedCodeMode codeMode = EmbeddedCodeMode.builder().catalog(catalog())
+                .limits(CodeModeLimits.defaults().withMaxToolCalls(1))
+                .approvals(request -> true).build();
+        ToolOutcome outcome = tool(codeMode, "run-flow").call(Map.of("flow", NOTIFY));
+        assertTrue(outcome instanceof ToolOutcome.VisibleError, outcome::toString);
+        assertEquals(0, notifications.get());
+    }
+
+    @Test
+    void codeModeLimitsShouldKeepTheDefaultsOfTheSpec() {
+        CodeModeLimits limits = CodeModeLimits.defaults();
+        assertEquals(McpCodeModeSpec.DEFAULT_MAX_TOOL_CALLS, limits.maxToolCalls());
+        assertEquals(McpCodeModeSpec.DEFAULT_TIMEOUT_MS, limits.timeoutMs());
+        assertEquals(7, limits.withMaxSteps(7).maxSteps());
+    }
+
+    @Test
+    void codeModeLimitsShouldRefuseALimitThatIsNotPositive() {
+        assertThrows(IllegalArgumentException.class,
+                () -> CodeModeLimits.defaults().withMaxToolCalls(0));
+    }
+
+    @Test
+    void buildShouldFailWithoutACatalog() {
+        assertThrows(IllegalStateException.class, () -> EmbeddedCodeMode.builder().build());
+    }
+}
