@@ -294,6 +294,11 @@ public class ExportFlowsCommand implements Callable<Integer> {
                     // A line cut or mangled by the log layout
                     return;
                 }
+                if (!SubmittedFlowValidator.hash(tree).equals(matcher.group("hash"))) {
+                    // Not the flow the line names: a caller name that reads like the line's
+                    // own wording split it in the wrong place
+                    return;
+                }
                 String key = matcher.group("namespace") + '\n' + matcher.group("hash");
                 Tally tally = tallies.computeIfAbsent(key,
                         k -> new Tally(matcher.group("namespace"), matcher.group("hash"), tree));
