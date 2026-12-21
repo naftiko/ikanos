@@ -169,17 +169,16 @@ public final class EventsValidator {
             }
         }
         Map<String, AggregateSpec> aggregates = spec.getCapability().getAggregates();
+        Map<String, AggregateFlowSpec> flows = new LinkedHashMap<>();
         if (aggregates != null) {
             for (AggregateSpec aggregate : aggregates.values()) {
-                if (aggregate.getFlows() == null) {
-                    continue;
-                }
-                for (AggregateFlowSpec flow : aggregate.getFlows().values()) {
-                    checkFlow(aggregate.getNamespace() + "." + flow.getName(), flow, index,
-                            findings);
+                if (aggregate.getFlows() != null) {
+                    aggregate.getFlows().values().forEach(flow -> flows.put(
+                            aggregate.getNamespace() + "." + flow.getName(), flow));
                 }
             }
         }
+        flows.forEach((name, flow) -> checkFlow(name, flow, index, flows, findings));
         List<ServerSpec> exposes = spec.getCapability().getExposes();
         if (exposes != null) {
             for (ServerSpec server : exposes) {
@@ -558,7 +557,7 @@ public final class EventsValidator {
     // ---------------------------------------------------------------------------------------
 
     private static void checkFlow(String flowName, AggregateFlowSpec flow, Index index,
-            Findings findings) {
+            Map<String, AggregateFlowSpec> flows, Findings findings) {
         String where = "flow '" + flowName + "'";
         FlowTriggerSpec on = flow.getOn();
         if (on != null) {
@@ -580,14 +579,12 @@ public final class EventsValidator {
         }
         List<OperationStepSpec> steps = NestedSteps.all(flow.getSteps());
         if (on != null) {
-            for (OperationStepSpec step : steps) {
-                if (step instanceof OperationStepElicitSpec || step instanceof OperationStepSampleSpec
-                        || step instanceof OperationStepRootsSpec) {
-                    findings.errors().add("Step '" + step.getName() + "' of " + where + " is an "
-                            + step.getType() + " step, which asks the caller, but the flow starts"
-                            + " on events (on), which have no caller: ask in a flow an exposed"
-                            + " tool calls.");
-                }
+            String asking = asksCaller(flowName, flows, new LinkedHashSet<>());
+            if (asking != null) {
+                findings.errors().add(where.substring(0, 1).toUpperCase() + where.substring(1)
+                        + " starts on events (on), which have no caller, but reaches "
+                        + asking + ", which asks the caller: ask in a flow an exposed tool"
+                        + " calls.");
             }
         }
         Set<String> visible = visibleNames(flow, steps);
@@ -632,6 +629,39 @@ public final class EventsValidator {
             reserved(findings, where, AWAIT_ROOTS, inputNames(flow), steps,
                     "its await steps read the arriving event under that name");
         }
+    }
+
+    /**
+     * The first {@code elicit}, {@code sample} or {@code roots} step a flow reaches, in its own
+     * steps or in the flows it calls at any depth, as {@code <type> step '<name>' of flow
+     * '<flow>'}; {@code null} when none.
+     */
+    private static String asksCaller(String flowName, Map<String, AggregateFlowSpec> flows,
+            Set<String> visited) {
+        AggregateFlowSpec flow = flows.get(flowName);
+        if (flow == null || !visited.add(flowName)) {
+            return null;
+        }
+        if (flow.getCall() != null && flow.getCall().getOperation() != null) {
+            String found = asksCaller(flow.getCall().getOperation(), flows, visited);
+            if (found != null) {
+                return found;
+            }
+        }
+        for (OperationStepSpec step : NestedSteps.all(flow.getSteps())) {
+            if (step instanceof OperationStepElicitSpec || step instanceof OperationStepSampleSpec
+                    || step instanceof OperationStepRootsSpec) {
+                return step.getType() + " step '" + step.getName() + "' of flow '" + flowName
+                        + "'";
+            }
+            if (step instanceof OperationStepCallSpec call && call.getCall() != null) {
+                String found = asksCaller(call.getCall(), flows, visited);
+                if (found != null) {
+                    return found;
+                }
+            }
+        }
+        return null;
     }
 
     /**

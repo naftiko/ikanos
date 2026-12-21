@@ -497,12 +497,12 @@ public class Capability {
         return clientAdapters.get();
     }
 
-    /** The capability's durability mode, {@code none} unless the control port declares one. */
     /** The MCP Events the capability runs, or {@code null} when it declares none. */
     public EventsRuntime getEvents() {
         return events.get();
     }
 
+    /** The capability's durability mode, {@code none} unless the control port declares one. */
     public Durability getDurability() {
         return durability.get();
     }
