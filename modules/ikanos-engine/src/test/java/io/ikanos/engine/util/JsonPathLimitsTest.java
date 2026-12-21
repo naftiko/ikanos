@@ -159,6 +159,40 @@ class JsonPathLimitsTest {
     }
 
     @Test
+    void jsonPathFindShouldNotEvaluateAFunctionWithAPathArgumentWhenTheBracketRetryIsIndefinite() {
+        // "a b" does not compile as written: the retry reads ['a b'], and is checked the same way
+        JsonNode found = Converter.jsonPathFind(spaced(100),
+                "$.items[*].a b.concat($.items[0].id)", true, null, JsonPathLimits.DEFAULT);
+        assertTrue(found.isMissingNode(), found.toString());
+    }
+
+    @Test
+    void jsonPathFindShouldFailWhenThePathArgumentsOfTheBracketRetryPassTheNodeLimit() {
+        // About 6,000 nodes per path argument: three of them pass a limit of 15,000
+        JsonNode root = spaced(2_000);
+        assertThrows(JsonPathLimitException.class,
+                () -> Converter.jsonPathFind(root,
+                        "$.items[0].a b.concat($.items[1].id,$.items[2].id,$.items[3].id)",
+                        true, null, new JsonPathLimits(15_000, 100_000)));
+    }
+
+    @Test
+    void jsonPathFindShouldEvaluateAFunctionOfTheBracketRetryWhenItStaysWithinTheLimits() {
+        JsonNode found = Converter.jsonPathFind(spaced(3),
+                "$.items[0].a b.concat($.items[1].id)", true, null, JsonPathLimits.DEFAULT);
+        assertFalse(found.isMissingNode(), found.toString());
+    }
+
+    private static JsonNode spaced(int count) {
+        ObjectNode root = JsonNodeFactory.instance.objectNode();
+        ArrayNode items = root.putArray("items");
+        for (int i = 0; i < count; i++) {
+            items.addObject().put("id", i).put("a b", "x" + i);
+        }
+        return root;
+    }
+
+    @Test
     void functionArgumentsShouldCountThePathArgumentsWhenThePathIsDefinite() {
         assertEquals(1, Converter.FunctionArguments.of("$.a.concat('x', $.b)")
                 .pathArguments());
