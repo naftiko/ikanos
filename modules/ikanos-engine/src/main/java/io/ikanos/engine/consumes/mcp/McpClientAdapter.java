@@ -17,6 +17,7 @@ import static org.restlet.data.Protocol.HTTP;
 import static org.restlet.data.Protocol.HTTPS;
 
 import java.net.URI;
+import java.net.URISyntaxException;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.HashSet;
@@ -919,6 +920,10 @@ public class McpClientAdapter extends ClientAdapter {
             throw new McpClientException(failure + "a download target without a url: one under"
                     + " the upstream's own address (path) is not fetched by Ikanos");
         }
+        if (!isPassableUrl(target.path("url").asString())) {
+            throw new McpClientException(failure + "a download target whose url is not an"
+                    + " absolute https URL (or http on a loopback host)");
+        }
         String credentials = target.path("credentials").asString("");
         if ("include".equals(credentials)) {
             throw new McpClientException(failure + "a download target that needs the"
@@ -1061,6 +1066,26 @@ public class McpClientAdapter extends ClientAdapter {
             Context.getCurrentLogger().warning("consumes '" + getNamespace() + "': the upstream"
                     + " speaks a legacy revision, which reads no capability declared per"
                     + " request, so " + String.join(", ", declared) + " has no effect there");
+        }
+    }
+
+    /**
+     * Whether a download target's {@code url} may be handed on: an absolute {@code https} URL,
+     * or {@code http} on a loopback host, as upload targets allow; checked here, so a bad target
+     * fails the call however its result is exposed.
+     */
+    static boolean isPassableUrl(String url) {
+        try {
+            URI uri = new URI(url);
+            String host = uri.getHost();
+            if (host == null || uri.getRawUserInfo() != null) {
+                return false;
+            }
+            return "https".equalsIgnoreCase(uri.getScheme())
+                    || "http".equalsIgnoreCase(uri.getScheme()) && (host.equals("localhost")
+                            || host.equals("127.0.0.1") || host.equals("[::1]"));
+        } catch (URISyntaxException e) {
+            return false;
         }
     }
 

@@ -606,6 +606,35 @@ public class McpUpstreamRoundsIntegrationTest {
     }
 
     @Test
+    void anUpstreamSamplingRequestForOtherServersContextShouldFailTheCall() throws Exception {
+        optIns = "maySample: true";
+        refusesAnUpstreamRequest("", "{\"confirm\":{\"method\":\"sampling/createMessage\","
+                + "\"params\":{\"messages\":[],\"maxTokens\":10,"
+                + "\"includeContext\":\"allSystem\"}}}", "allSystem\"");
+    }
+
+    @Test
+    void anUpstreamSamplingRequestWithToolsShouldNeverReachTheCallerWithThem()
+            throws Exception {
+        optIns = "maySample: true";
+        fixedReply = "{\"resultType\":\"input_required\",\"requestState\":\"r1\","
+                + "\"inputRequests\":{\"confirm\":{\"method\":\"sampling/createMessage\","
+                + "\"params\":{\"messages\":[],\"maxTokens\":10,"
+                + "\"tools\":[{\"name\":\"t\",\"inputSchema\":{\"type\":\"object\"}}]}}}}";
+
+        for (String durability : List.of("", MEMORY)) {
+            McpServerAdapter adapter = start(durability);
+
+            JsonNode result = call(adapter, null, null);
+
+            // Refused, or (through the SDK's types, which have no tools) passed on without them
+            assertFalse(result.toString().contains("\"tools\""), result.toString());
+            consumer.stop();
+            consumer = null;
+        }
+    }
+
+    @Test
     void anUpstreamElicitationOfAToolThatMayOnlyListRootsShouldFailTheCall() throws Exception {
         optIns = "mayListRoots: true";
         refusesAnUpstreamRequest(MEMORY, "{\"confirm\":{\"method\":\"elicitation/create\","

@@ -66,6 +66,10 @@ public class McpClientSearchFilesIntegrationTest {
     private volatile boolean searchOnly;
     /** Whether the search answers as FastMCP's does, under {@code result}. */
     private volatile boolean fastMcp;
+    /** Whether a call of the lookup tool is refused with {@code HeaderMismatch}. */
+    private volatile boolean mismatch;
+    /** The calls of the lookup tool the upstream received. */
+    private final List<String> lookups = new CopyOnWriteArrayList<>();
     /** What the lookup tool returns as {@code structuredContent}. */
     private volatile String lookupResult = "{\"ok\":true}";
     /** The download targets of the export tool's result. */
@@ -91,8 +95,14 @@ public class McpClientSearchFilesIntegrationTest {
                     ObjectNode reply = json.createObjectNode();
                     reply.put("jsonrpc", "2.0");
                     reply.set("id", call.get("id"));
-                    reply.set("result", json.readTree(answer(call.path("method").asString(),
-                            call.path("params"))));
+                    if (mismatch && "lookup".equals(call.path("params").path("name").asString())) {
+                        lookups.add("refused");
+                        reply.set("error", json.readTree("{\"code\":-32020,"
+                                + "\"message\":\"Header mismatch\"}"));
+                    } else {
+                        reply.set("result", json.readTree(answer(
+                                call.path("method").asString(), call.path("params"))));
+                    }
                     response.setStatus(Status.SUCCESS_OK);
                     response.setEntity(reply.toString(), MediaType.APPLICATION_JSON);
                 } catch (Exception e) {
@@ -135,6 +145,9 @@ public class McpClientSearchFilesIntegrationTest {
                     + structured + ",\"resultType\":\"complete\"}";
         }
         declared.add(params.path("_meta").path("io.modelcontextprotocol/clientCapabilities"));
+        if (name.equals("lookup")) {
+            lookups.add("answered");
+        }
         if (name.equals("export")) {
             return "{\"content\":[{\"type\":\"text\",\"text\":\"The export is ready.\"}],"
                     + "\"structuredContent\":{\"rows\":42},\"_meta\":{\"" + FILES
@@ -257,6 +270,25 @@ public class McpClientSearchFilesIntegrationTest {
 
         assertEquals(List.of("lookup", "export", "pinned"), searches);
         assertFalse(lists.isEmpty(), "A listing, for the tool the search left out");
+    }
+
+    @Test
+    void searchDiscoveryShouldCallASearchedToolAgainAfterTheUpstreamRefusedOneCall()
+            throws Exception {
+        searchOnly = true;
+        McpServerAdapter adapter = start("search", "", TOOLS);
+        mismatch = true;
+
+        JsonNode refused = call(adapter, "lookup", "{\"id\":\"a1\"}", false);
+        mismatch = false;
+        JsonNode next = call(adapter, "lookup", "{\"id\":\"a1\"}", false);
+
+        assertTrue(refused.path("isError").asBoolean(false), refused.toString());
+        assertTrue(lookups.contains("refused"), lookups.toString());
+        // The SDK's own retry lists the tools again, which do not list it: the searched
+        // definition stays, and the next call goes through once the upstream takes it
+        assertFalse(next.path("isError").asBoolean(false), next.toString());
+        assertEquals("answered", lookups.getLast(), lookups.toString());
     }
 
     @Test

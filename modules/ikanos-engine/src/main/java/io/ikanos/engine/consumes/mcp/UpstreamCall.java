@@ -511,6 +511,7 @@ final class UpstreamCall {
             String method = request.path("method").asString("");
             if (ClientRequests.SAMPLING_METHOD.equals(method)) {
                 requireOptIn(asks.sample(), key, method, "maySample");
+                requirePlainSampling(key, request.path("params"));
                 continue;
             }
             if (ClientRequests.ROOTS_METHOD.equals(method)) {
@@ -537,6 +538,23 @@ final class UpstreamCall {
             throw new McpClientException(describe() + " asked '" + key + "' with '" + method
                     + "', which it may only do when the consumed tool declares " + field
                     + ": true");
+        }
+    }
+
+    /**
+     * Fails the call when a sampling request asks for more than the bare {@code sampling}
+     * capability Ikanos declares: tools ({@code tools}, {@code toolChoice}, which need
+     * {@code sampling.tools}) or the context of other servers ({@code includeContext} other than
+     * {@code none}, which needs {@code sampling.context}). Passed on, it would reach the caller as
+     * if granted, and could send the upstream context it was never given.
+     */
+    private void requirePlainSampling(String key, JsonNode params) {
+        String context = params.path("includeContext").asString("none");
+        if (params.has("tools") || params.has("toolChoice") || !"none".equals(context)) {
+            throw new McpClientException(describe() + " asked '" + key + "' for sampling with "
+                    + (params.has("tools") || params.has("toolChoice") ? "tools"
+                            : "includeContext '" + context + "'")
+                    + ", which Ikanos does not declare to an upstream");
         }
     }
 
