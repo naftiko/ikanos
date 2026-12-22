@@ -3076,7 +3076,7 @@
         },
         "completions": {
           "type": "object",
-          "description": "For resource templates: values that `completion/complete` suggests for the template's variables, keyed by variable name. Each key must be a `{variable}` of `uri`.",
+          "description": "For resource templates: values that `completion/complete` suggests for the template's variables, keyed by variable name. Each key must be a `{variable}` of `uri`. A template whose single `call` reads a consumed MCP resource of a URI template asks the upstream for the completions of a variable it declares none for (MCP `2026-07-28` only), under the variable's name in the consumed URI template.",
           "propertyNames": {
             "pattern": "^[a-zA-Z0-9_]+$"
           },
@@ -3299,7 +3299,7 @@
         },
         "call": {
           "type": "string",
-          "description": "Re-exposes a prompt of a consumed MCP server: `{namespace}.{prompt}`, a prompt the namespace declares under `prompts`. The messages are the upstream's, got with the caller's arguments that this prompt declares (or, when it declares none, that the consumed prompt declares). When it declares arguments, each argument the consumed prompt requires must be among them, required too, or the capability fails to load. Exclusive with `template`, `location` and `steps`.",
+          "description": "Re-exposes a prompt of a consumed MCP server: `{namespace}.{prompt}`, a prompt the namespace declares under `prompts`. The messages are the upstream's, got with the caller's arguments that this prompt declares (or, when it declares none, that the consumed prompt declares). `completion/complete` of an argument without `completions` of its own asks the upstream (MCP `2026-07-28` only). When it declares arguments, each argument the consumed prompt requires must be among them, required too, or the capability fails to load. Exclusive with `template`, `location` and `steps`.",
           "pattern": "^[a-zA-Z0-9-]+\\.[a-zA-Z0-9-_.]+$"
         },
         "location": {
@@ -3611,11 +3611,25 @@
           },
           "description": "Instruction files keyed by name, each a path relative to 'location'. Linked from a generated SKILL.md body.",
           "minProperties": 1
+        },
+        "call": {
+          "type": "string",
+          "description": "Re-exposes a skill of a consumed MCP server: `{namespace}.{skill}`, a skill the namespace declares under `skills`. Its SKILL.md is the upstream's body under this skill's own frontmatter (the upstream's frontmatter, description included, is never forwarded), read from the upstream on each read, so `skills/list` gives its `resources` as `dynamic` (SEP-2640). Only its SKILL.md is served: the upstream's other files are not. Exclusive with `location` and `instructions`.",
+          "pattern": "^[a-zA-Z0-9-]+\\.[a-zA-Z0-9-_.]+$"
         }
       },
       "required": [
         "description"
       ],
+      "not": {
+        "required": [
+          "call"
+        ],
+        "anyOf": [
+          { "required": ["location"] },
+          { "required": ["instructions"] }
+        ]
+      },
       "additionalProperties": false
     },
     "ExposedResource": {
@@ -4241,7 +4255,7 @@
     },
     "ConsumesMcp": {
       "type": "object",
-      "description": "Inline MCP server adapter. Declares a curated subset of an upstream MCP server's tools, resources and prompts, callable exactly like a consumed HTTP operation, from a unit's `call:` or a step's `what:` (`namespace.name`). A name is unique across `tools`, `resources` and `prompts`: a step's call reads a resource or gets a prompt as it calls a tool.\n\n**When to use** \u2014 Compose a right-sized upstream MCP capability (for example another Ikanos capability's `exposes: type: mcp` surface) without bypassing its tool contract, and re-expose its resources and prompts (`McpResource.call`, `McpPrompt.call`).\n**Execution model** \u2014 Streamable HTTP, in the revision `protocolVersion` names. With MCP `2026-07-28` (stateless): one JSON-RPC POST per invocation, no `initialize` handshake and no session. The client calls `server/discover` once, on the first call (at start-up with `discovery: verify`), so the upstream must implement it and list `2026-07-28`; with `protocolVersion: auto` (default), an upstream that does not falls back to the legacy revisions (`2025-11-25` and earlier), with an `initialize` handshake and the session the server opens, kept by this Ikanos instance. That probe belongs to no call: it carries the credential only when the bindings alone render it, so an upstream that requires on every request a credential rendered from a call's parameters fails discovery, and the call with it. A call that may run as a task also reads the tool's definition with `tools/list` first. Redirects are not followed, a message is capped at 10 MiB and a call at 30 s. The response document is `structuredContent` when present, otherwise the single text content (parsed as JSON when possible). Upstream tool descriptions and annotations are never forwarded to any exposed surface.\n**See also** \u2014 `ConsumesHttp`, `McpTool`.",
+      "description": "Inline MCP server adapter. Declares a curated subset of an upstream MCP server's tools, resources, prompts and skills, callable exactly like a consumed HTTP operation, from a unit's `call:` or a step's `what:` (`namespace.name`). A name is unique across `tools`, `resources`, `prompts` and `skills`: a step's call reads a resource, gets a prompt or fetches a skill as it calls a tool.\n\n**When to use** \u2014 Compose a right-sized upstream MCP capability (for example another Ikanos capability's `exposes: type: mcp` surface) without bypassing its tool contract, and re-expose its resources, prompts and skills (`McpResource.call`, `McpPrompt.call`, `McpSkill.call`).\n**Execution model** \u2014 Streamable HTTP, in the revision `protocolVersion` names. With MCP `2026-07-28` (stateless): one JSON-RPC POST per invocation, no `initialize` handshake and no session. The client calls `server/discover` once, on the first call (at start-up with `discovery: verify`), so the upstream must implement it and list `2026-07-28`; with `protocolVersion: auto` (default), an upstream that does not falls back to the legacy revisions (`2025-11-25` and earlier), with an `initialize` handshake and the session the server opens, kept by this Ikanos instance. That probe belongs to no call: it carries the credential only when the bindings alone render it, so an upstream that requires on every request a credential rendered from a call's parameters fails discovery, and the call with it. A call that may run as a task also reads the tool's definition with `tools/list` first. Redirects are not followed, a message is capped at 10 MiB and a call at 30 s. The response document is `structuredContent` when present, otherwise the single text content (parsed as JSON when possible). Upstream tool descriptions and annotations are never forwarded to any exposed surface.\n**See also** \u2014 `ConsumesHttp`, `McpTool`.",
       "properties": {
         "namespace": {
           "$ref": "#/$defs/IdentifierKebab",
@@ -4305,7 +4319,7 @@
             }
           ],
           "default": "verify",
-          "description": "`verify` (default): at start-up, list upstream tools and fail if a declared tool or a required upstream argument is missing, list the upstream resources (and resource templates, for a declared `uri` that is a template) and prompts and fail if a declared one is missing or a prompt does not declare a required upstream argument (a legacy upstream is checked for its tools only); cache the advertised `outputSchema` for output validation. Either way the MCP client reads the `x-mcp-header` annotations of each listed tool's `inputSchema` (SEP-2243) and mirrors the annotated arguments of every call into `Mcp-Param-*` headers; it leaves out a tool with an invalid annotation, with a warning naming the tool and the reason, so `verify` fails on a declared tool left out, while with `off` a call to it fails without being sent and the other tools stay usable. `off`: no start-up call (the first call discovers the upstream; a `card` is still read when the capability loads), no output validation. YAML 1.1 reads a bare `off` as boolean `false`, so `false` is accepted as an alias of `off`. An object gives the mode as `mode` and names the upstream's MCP Server Card (SEP-2127) as `card`: `discovery: { card: https://billing.example.com/mcp/server-card }`. The card is read when the capability loads: its first `streamable-http` remote gives `endpoint` when it is left out, and its `supportedProtocolVersions` the revision `protocolVersion: auto` speaks. A card gives no credential: a remote that asks for one needs `authentication`."
+          "description": "`verify` (default): at start-up, list upstream tools and fail if a declared tool or a required upstream argument is missing, list the upstream resources (and resource templates, for a declared `uri` that is a template) and prompts and fail if a declared one is missing or a prompt does not declare a required upstream argument (a legacy upstream is checked for its tools and skills only), fetch each declared skill and fail if it is missing or not of its `pin` version; cache the advertised `outputSchema` for output validation. Either way the MCP client reads the `x-mcp-header` annotations of each listed tool's `inputSchema` (SEP-2243) and mirrors the annotated arguments of every call into `Mcp-Param-*` headers; it leaves out a tool with an invalid annotation, with a warning naming the tool and the reason, so `verify` fails on a declared tool left out, while with `off` a call to it fails without being sent and the other tools stay usable. `off`: no start-up call (the first call discovers the upstream; a `card` is still read when the capability loads), no output validation. YAML 1.1 reads a bare `off` as boolean `false`, so `false` is accepted as an alias of `off`. An object gives the mode as `mode` and names the upstream's MCP Server Card (SEP-2127) as `card`: `discovery: { card: https://billing.example.com/mcp/server-card }`. The card is read when the capability loads: its first `streamable-http` remote gives `endpoint` when it is left out, and its `supportedProtocolVersions` the revision `protocolVersion: auto` speaks. A card gives no credential: a remote that asks for one needs `authentication`."
         },
         "tools": {
           "type": "object",
@@ -4340,6 +4354,17 @@
           "minProperties": 1,
           "description": "Upstream prompts, keyed by the upstream prompt name. A step's call gets one with `what: namespace.name`, and an `McpPrompt` re-exposes one with `call: namespace.name`."
         },
+        "skills": {
+          "type": "object",
+          "propertyNames": {
+            "pattern": "^[a-z0-9]+(-[a-z0-9]+)*$"
+          },
+          "additionalProperties": {
+            "$ref": "#/$defs/ConsumedMcpSkill"
+          },
+          "minProperties": 1,
+          "description": "Upstream Agent Skills (SEP-2640), keyed by the upstream skill name. A step's call fetches one with `what: namespace.name`, and an `McpSkill` re-exposes one with `call: namespace.name`."
+        },
         "protocolVersion": {
           "type": "string",
           "enum": [
@@ -4348,7 +4373,7 @@
             "auto"
           ],
           "default": "auto",
-          "description": "MCP revision spoken with the upstream. `modern`: `2026-07-28` only, stateless. `legacy`: `2025-11-25`, with no `server/discover` probe (reach an earlier revision with `auto`), with an `initialize` handshake and the session the server opens, kept by this Ikanos instance (another replica opens its own). `auto` (default): whichever the server speaks, `2024-11-05` to `2026-07-28`, found with a `server/discover` probe and remembered for the endpoint until the process ends. A legacy upstream serves tools, resources and prompts only: it runs no upstream task (a call waits for the tool's result), an upstream question (`mayElicit`) fails the call, and its progress is not passed on. Legacy calls of one adapter are sent one at a time, each with its own credential and trace context."
+          "description": "MCP revision spoken with the upstream. `modern`: `2026-07-28` only, stateless. `legacy`: `2025-11-25`, with no `server/discover` probe (reach an earlier revision with `auto`), with an `initialize` handshake and the session the server opens, kept by this Ikanos instance (another replica opens its own). `auto` (default): whichever the server speaks, `2024-11-05` to `2026-07-28`, found with a `server/discover` probe and remembered for the endpoint until the process ends. A legacy upstream serves tools, resources, prompts and skills only: it runs no upstream task (a call waits for the tool's result), an upstream question (`mayElicit`) fails the call, its progress is not passed on, it is not listened to (`subscribe`) and completes no argument (`completion/complete`). Legacy calls of one adapter are sent one at a time, each with its own credential and trace context."
         },
         "logging": {
           "$ref": "#/$defs/ConsumedMcpLogging"
@@ -4374,6 +4399,11 @@
             {
               "required": [
                 "prompts"
+              ]
+            },
+            {
+              "required": [
+                "skills"
               ]
             }
           ]
@@ -4416,6 +4446,11 @@
         "mimeType": {
           "type": "string",
           "description": "Media type the capability expects. Informative: the content keeps the upstream's `mimeType`."
+        },
+        "subscribe": {
+          "type": "boolean",
+          "default": false,
+          "description": "Listen for the upstream's updates of this resource, on its `subscriptions/listen` stream (MCP `2026-07-28` only: a legacy upstream fails start-up with `discovery: verify`, and is not listened to otherwise). Each update drops the reads kept of the resource and is relayed, as `notifications/resources/updated`, to the subscribers of each exposed `McpResource` of a fixed URI that `call`s it. Only for a fixed `uri`, not a URI template."
         },
         "outputParameters": {
           "type": "object",
@@ -4460,6 +4495,34 @@
       "required": [
         "description"
       ],
+      "additionalProperties": false
+    },
+    "ConsumedMcpSkill": {
+      "type": "object",
+      "description": "One consumed Agent Skill (SEP-2640). A fetch reads its `SKILL.md` with `resources/read`, sent once and journaled in a durable run as a resource read. The response document of a fetch is `{ name, version, markdown }`: the `name` and `metadata.version` of the skill's frontmatter (`version` is `null` when it has none), and the whole `SKILL.md`. With `discovery: verify`, the skill is fetched at start-up, and fails it when missing, when its frontmatter names another skill, or when it is not of the `pin` version.",
+      "properties": {
+        "description": {
+          "type": "string",
+          "description": "Local description of the skill. Never copied from the upstream."
+        },
+        "uri": {
+          "type": "string",
+          "minLength": 1,
+          "description": "URI of the skill's `SKILL.md` upstream. Defaults to `skill://<name>/SKILL.md`; give it for a skill under a prefix (`skill://acme/billing/refunds/SKILL.md`) or another scheme."
+        },
+        "pin": {
+          "type": "string",
+          "minLength": 1,
+          "description": "The version the upstream must serve: the `metadata.version` of the skill's frontmatter. A skill of another version, or of none, fails start-up with `discovery: verify`, and fails every fetch."
+        },
+        "outputParameters": {
+          "type": "object",
+          "additionalProperties": {
+            "$ref": "#/$defs/ConsumedOutputParameter"
+          },
+          "description": "Values extracted from the response document (`{ name, version, markdown }`) with JsonPath."
+        }
+      },
       "additionalProperties": false
     },
     "ConsumedMcpPromptArgument": {

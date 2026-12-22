@@ -23,17 +23,19 @@ import io.opentelemetry.api.trace.Span;
 import tools.jackson.databind.node.ObjectNode;
 
 /**
- * A prepared MCP {@code resources/read} or {@code prompts/get}: its params are built, nothing is
+ * A prepared MCP {@code resources/read} (of a resource or of a skill's {@code SKILL.md}) or
+ * {@code prompts/get}: its params are built, nothing is
  * sent until {@link #invoke()}.
  *
  * <p>The client span, its status, and failure recording come from {@link ConsumedInvocation}; this
- * class adds the consumed resource's or prompt's local name as a span attribute.</p>
+ * class adds the consumed resource's, prompt's or skill's local name as a span attribute.</p>
  */
 final class McpReadInvocation extends ConsumedInvocation {
 
     static final AttributeKey<String> ATTR_MCP_RESOURCE =
             AttributeKey.stringKey("mcp.resource.name");
     static final AttributeKey<String> ATTR_MCP_PROMPT = AttributeKey.stringKey("mcp.prompt.name");
+    static final AttributeKey<String> ATTR_MCP_SKILL = AttributeKey.stringKey("mcp.skill.name");
 
     private final McpClientAdapter adapter;
     private final String method;
@@ -79,10 +81,15 @@ final class McpReadInvocation extends ConsumedInvocation {
 
     @Override
     protected ConsumedResult doInvoke() {
-        boolean resource = UpstreamMethods.RESOURCES_READ.equals(method);
-        Span.current().setAttribute(OtelNullSafety.nonNullStringKey(
-                resource ? ATTR_MCP_RESOURCE : ATTR_MCP_PROMPT), name);
-        return resource ? adapter.readResource(name, params, operation, templates)
-                : adapter.getPrompt(name, params, operation, templates);
+        if (UpstreamMethods.PROMPTS_GET.equals(method)) {
+            Span.current().setAttribute(OtelNullSafety.nonNullStringKey(ATTR_MCP_PROMPT), name);
+            return adapter.getPrompt(name, params, operation, templates);
+        }
+        if (adapter.declaresSkill(name)) {
+            Span.current().setAttribute(OtelNullSafety.nonNullStringKey(ATTR_MCP_SKILL), name);
+            return adapter.fetchSkill(name, params, operation, templates);
+        }
+        Span.current().setAttribute(OtelNullSafety.nonNullStringKey(ATTR_MCP_RESOURCE), name);
+        return adapter.readResource(name, params, operation, templates);
     }
 }

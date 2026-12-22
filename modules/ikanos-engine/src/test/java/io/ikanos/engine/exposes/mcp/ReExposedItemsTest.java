@@ -1,0 +1,72 @@
+/**
+ * Copyright 2025-2026 Naftiko
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License"); you may not use this file except
+ * in compliance with the License. You may obtain a copy of the License at
+ *
+ * http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software distributed under the License
+ * is distributed on an "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express
+ * or implied. See the License for the specific language governing permissions and limitations under
+ * the License.
+ */
+package io.ikanos.engine.exposes.mcp;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertNull;
+
+import java.util.Map;
+import org.junit.jupiter.api.Test;
+import io.ikanos.spec.consumes.mcp.McpClientResourceSpec;
+import io.ikanos.spec.exposes.ServerCallSpec;
+import io.ikanos.spec.exposes.mcp.McpServerResourceSpec;
+
+/** Which variable of a consumed URI template a variable of an exposed resource fills. */
+class ReExposedItemsTest {
+
+    private static McpClientResourceSpec consumed() {
+        McpClientResourceSpec read = new McpClientResourceSpec();
+        read.setName("invoice");
+        read.setUri("invoices://{tenant}/{id}");
+        return read;
+    }
+
+    private static McpServerResourceSpec exposed(Map<String, Object> with,
+            Map<String, Object> callWith) {
+        McpServerResourceSpec resource = new McpServerResourceSpec();
+        resource.setUri("mine://{key}/{tenant}");
+        resource.setCall(new ServerCallSpec("billing.invoice", callWith));
+        resource.setWith(with);
+        return resource;
+    }
+
+    @Test
+    void consumedVariableShouldBeTheSameNameWhenNoWithGivesIt() {
+        assertEquals("tenant", ReExposedItems.consumedVariable(exposed(null, null), consumed(),
+                "tenant"));
+    }
+
+    @Test
+    void consumedVariableShouldFollowTheWithOfTheResource() {
+        assertEquals("id", ReExposedItems.consumedVariable(
+                exposed(Map.of("id", "{{key}}"), null), consumed(), "key"));
+    }
+
+    @Test
+    void consumedVariableShouldFollowTheWithOfTheCall() {
+        assertEquals("id", ReExposedItems.consumedVariable(
+                exposed(null, Map.of("id", " {{key}} ")), consumed(), "key"));
+    }
+
+    @Test
+    void consumedVariableShouldBeNullWhenTheWithGivesAnotherValue() {
+        assertNull(ReExposedItems.consumedVariable(
+                exposed(Map.of("tenant", "acme-{{tenant}}"), null), consumed(), "tenant"));
+    }
+
+    @Test
+    void consumedVariableShouldBeNullWhenNoConsumedVariableMatches() {
+        assertNull(ReExposedItems.consumedVariable(exposed(null, null), consumed(), "key"));
+    }
+}

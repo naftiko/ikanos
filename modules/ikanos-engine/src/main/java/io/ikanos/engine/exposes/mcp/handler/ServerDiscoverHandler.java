@@ -56,22 +56,36 @@ public class ServerDiscoverHandler extends McpCallHandler {
         List<SkillManifest> skills = adapter.getSkillHandler() != null
                 ? adapter.getSkillHandler().list() : List.of();
         ObjectNode capabilities = MAPPER.createObjectNode();
+        // listChanged and subscribe only for the changes of consumed MCP servers that the adapter
+        // relays: its own lists are fixed at start, and it publishes no update of its own
         if (!spec.getTools().isEmpty()) {
-            capabilities.putObject("tools");
+            ObjectNode tools = capabilities.putObject("tools");
+            if (adapter.relaysListChanges("tools")) {
+                tools.put("listChanged", true);
+            }
         }
         // Skills are resources, so the Skills Extension requires the resources capability.
         if (!spec.getResources().isEmpty() || !skills.isEmpty()) {
-            capabilities.putObject("resources");
+            ObjectNode resources = capabilities.putObject("resources");
+            if (adapter.relaysResourceUpdates()) {
+                resources.put("subscribe", true);
+            }
+            if (adapter.relaysListChanges("resources")) {
+                resources.put("listChanged", true);
+            }
         }
         if (!spec.getPrompts().isEmpty()) {
-            capabilities.putObject("prompts");
+            ObjectNode prompts = capabilities.putObject("prompts");
+            if (adapter.relaysListChanges("prompts")) {
+                prompts.put("listChanged", true);
+            }
         }
         // MCP logging (#73): any request may set io.modelcontextprotocol/logLevel in its _meta
         // and get the log messages of what it runs before its response
         capabilities.putObject("logging");
         // completion/complete is served only when some prompt argument or resource template
-        // declares completions
-        if (CompletionCompleteHandler.servesCompletions(spec)) {
+        // declares completions, or asks a consumed MCP server for them
+        if (adapter.servesCompletions()) {
             capabilities.putObject("completions");
         }
         // Each extension adds its own entry to the one "extensions" object.
