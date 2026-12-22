@@ -78,11 +78,13 @@ public class DurableScopeTest {
         final Set<String> crashOn = new HashSet<>();
         final Set<String> failOn = new HashSet<>();
         final Map<String, ExecutionTree> calls = new LinkedHashMap<>();
+        final Map<String, Boolean> resumed = new LinkedHashMap<>();
 
         @Override
         public Object run(StepNode node, StepRun run) {
             String name = node.step().getName();
             invoked.add(name);
+            resumed.put(name, DurableScope.isResumedAction());
             if (crashOn.remove(name)) {
                 throw new Crash();
             }
@@ -231,6 +233,62 @@ public class DurableScopeTest {
                 "The booking already recorded must not run again");
         assertEquals("book-slot", resumed.stepContext().getStepOutput("book-slot").path("step")
                 .asString());
+    }
+
+    @Test
+    void onlyTheStepCutShortShouldRunAgainAsResumed() throws Exception {
+        CountingRunner first = new CountingRunner();
+        first.crashOn.add("declare");
+        assertThrows(Crash.class, () -> runInScope(tree("book-slot", "declare", "clear"), first));
+
+        CountingRunner second = new CountingRunner();
+        runInScope(tree("book-slot", "declare", "clear"), second);
+
+        assertEquals(Map.of("book-slot", false, "declare", false), first.resumed);
+        assertEquals(Map.of("declare", true, "clear", false), second.resumed,
+                "The step cut short may have reached its target; the next one never started");
+        assertFalse(DurableScope.isResumedAction(), "The flag ends with the action");
+    }
+
+    @Test
+    void aFlowCalledByAResumedStepShouldNotInheritItsFlag() throws Exception {
+        CountingRunner first = new CountingRunner();
+        first.calls.put("clear", tree("inspect"));
+        first.crashOn.add("clear");
+        assertThrows(Crash.class, () -> runInScope(tree("clear"), first));
+
+        CountingRunner second = new CountingRunner();
+        second.calls.put("clear", tree("inspect"));
+        runInScope(tree("clear"), second);
+
+        assertEquals(Map.of("clear", true, "inspect", false), second.resumed,
+                "The called flow's step never started before");
+    }
+
+    @Test
+    void aStoppingScopeShouldStopBeforeTheNextStepIsJournaledAsStarted() throws Exception {
+        CountingRunner first = new CountingRunner();
+        java.util.concurrent.atomic.AtomicBoolean stopping =
+                new java.util.concurrent.atomic.AtomicBoolean();
+        assertThrows(DurableScope.Stopped.class, () -> DurableScope.with(runner, ROOT,
+                stopping::get, () -> Executions.runSteps(tree("book-slot", "declare"),
+                        new StepRun(null), new NodeRunner() {
+                            @Override
+                            public Object run(StepNode node, StepRun run) {
+                                Object output = first.run(node, run);
+                                // Shutting down while this step runs: it finishes, the next
+                                // one never starts
+                                stopping.set(true);
+                                return output;
+                            }
+                        })));
+
+        CountingRunner second = new CountingRunner();
+        runInScope(tree("book-slot", "declare"), second);
+
+        assertEquals(List.of("declare"), second.invoked);
+        assertEquals(Map.of("declare", false), second.resumed,
+                "A step stopped before it started is not taken for one cut off");
     }
 
     @Test

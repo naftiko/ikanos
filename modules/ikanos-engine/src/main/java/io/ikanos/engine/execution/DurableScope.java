@@ -48,6 +48,12 @@ public final class DurableScope {
 
     private static final ThreadLocal<DurableScope> CURRENT = new ThreadLocal<>();
 
+    /**
+     * Whether the action running on this thread was started by an earlier run that recorded no
+     * outcome for it ({@link io.ikanos.durable.ActionRequest#resumed()}).
+     */
+    private static final ThreadLocal<Boolean> RESUMED = new ThreadLocal<>();
+
     /** The longest execution ID a scope gives a run, before its {@code #n} suffix. */
     static final int MAX_ID_LENGTH = 200;
 
@@ -153,7 +159,7 @@ public final class DurableScope {
         return java.util.Optional.of(scope.runNested(
                 io.ikanos.durable.ExecutionRequest.of(id, null), interpreter, request -> {
                     scope.checkNotStopping();
-                    return executor.execute(request);
+                    return acting(request.resumed(), () -> executor.execute(request));
                 }));
     }
 
@@ -164,11 +170,60 @@ public final class DurableScope {
      */
     io.ikanos.durable.ExecutionResult runNested(io.ikanos.durable.ExecutionRequest request,
             io.ikanos.durable.Interpreter interpreter, io.ikanos.durable.ActionExecutor executor) {
+        // The nested run's own actions say whether they were resumed; what runs between them,
+        // such as its Interpreter, belongs to no resumed action.
+        Boolean previous = RESUMED.get();
+        RESUMED.set(Boolean.FALSE);
         try {
-            return runner.run(request, interpreter, executor);
+            // Stopping: stop before the runner journals the next actions as scheduled, so a
+            // restart finds them never started rather than cut off during their call.
+            return runner.run(request, view -> {
+                java.util.List<io.ikanos.durable.Command> commands = interpreter.next(view);
+                for (io.ikanos.durable.Command command : commands) {
+                    if (command instanceof io.ikanos.durable.Command.ScheduleAction) {
+                        checkNotStopping();
+                        break;
+                    }
+                }
+                return commands;
+            }, executor);
         } catch (io.ikanos.durable.core.ExecutionBusyException e) {
             throw new Superseded(e);
+        } finally {
+            restoreResumed(previous);
         }
+    }
+
+    /**
+     * Runs {@code work} as an action that {@code resumed} says an earlier run started without
+     * recording its outcome: a consumed call it sends itself is then sent again only when it is
+     * idempotent ({@link io.ikanos.engine.consumes.ConsumedInvocation#invoke()}).
+     */
+    public static <T> T acting(boolean resumed, Callable<T> work) throws Exception {
+        Boolean previous = RESUMED.get();
+        RESUMED.set(resumed);
+        try {
+            return work.call();
+        } finally {
+            restoreResumed(previous);
+        }
+    }
+
+    private static void restoreResumed(Boolean previous) {
+        if (previous == null) {
+            RESUMED.remove();
+        } else {
+            RESUMED.set(previous);
+        }
+    }
+
+    /**
+     * Whether the action running on this thread was started by an earlier run that recorded no
+     * outcome, as when the process stopped or another replica took the execution over during
+     * its call: the call it sends may have reached its target already.
+     */
+    public static boolean isResumedAction() {
+        return Boolean.TRUE.equals(RESUMED.get());
     }
 
     /** Whether the action in progress runs inside a journaled run. */

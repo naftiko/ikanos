@@ -32,6 +32,7 @@ import io.ikanos.durable.ExecutionRequest;
 import io.ikanos.durable.ExecutionResult;
 import io.ikanos.durable.Failure;
 import io.ikanos.durable.Interpreter;
+import io.ikanos.durable.NodePath;
 import io.ikanos.durable.Runner;
 
 /**
@@ -155,9 +156,19 @@ public final class DirectRunner implements Runner {
 
     static void runActions(ExecutionRequest request, List<Command.ScheduleAction> actions,
             DirectExecutionView view, ActionExecutor executor) {
+        runActions(request, actions, view, executor, Set.of());
+    }
+
+    /**
+     * Runs {@code actions}, those at a path of {@code resumed} marked as started by an earlier
+     * run that recorded no outcome ({@link ActionRequest#resumed()}).
+     */
+    static void runActions(ExecutionRequest request, List<Command.ScheduleAction> actions,
+            DirectExecutionView view, ActionExecutor executor, Set<NodePath> resumed) {
         if (actions.size() == 1) {
             Command.ScheduleAction action = actions.get(0);
-            view.recordOutcome(action.path(), attempt(request, action, executor));
+            view.recordOutcome(action.path(), attempt(request, action, executor,
+                    resumed.contains(action.path())));
             return;
         }
         if (actions.isEmpty()) {
@@ -167,7 +178,8 @@ public final class DirectRunner implements Runner {
         try (ExecutorService threads = Executors.newVirtualThreadPerTaskExecutor()) {
             List<Future<ActionOutcome>> futures = new ArrayList<>();
             for (Command.ScheduleAction action : actions) {
-                futures.add(threads.submit(() -> attempt(request, action, executor)));
+                futures.add(threads.submit(() -> attempt(request, action, executor,
+                        resumed.contains(action.path()))));
             }
             for (Future<ActionOutcome> future : futures) {
                 outcomes.add(await(future));
@@ -179,9 +191,9 @@ public final class DirectRunner implements Runner {
     }
 
     static ActionOutcome attempt(ExecutionRequest request, Command.ScheduleAction action,
-            ActionExecutor executor) {
-        ActionRequest attempt =
-                new ActionRequest(request.executionId(), action.path(), action.action(), 1);
+            ActionExecutor executor, boolean resumed) {
+        ActionRequest attempt = new ActionRequest(request.executionId(), action.path(),
+                action.action(), 1, resumed);
         try {
             return new ActionOutcome.Succeeded(executor.execute(attempt));
         } catch (ActionFailedException e) {

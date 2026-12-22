@@ -1081,6 +1081,41 @@ public class McpClientAdapter extends ClientAdapter {
         }
     }
 
+    /**
+     * Whether a call to {@code toolName} may be sent again after a restart or a failover cut it
+     * off: by the tool's local hints when they say ({@code readOnly: true} or
+     * {@code idempotent: true} yes, {@code idempotent: false} no), else by the upstream's
+     * annotations ({@code idempotentHint} or {@code readOnlyHint}), listed for this question
+     * only, since it is asked only on resume. An upstream that cannot be listed, or does not
+     * list the tool, says no.
+     */
+    boolean isIdempotent(String toolName) {
+        McpClientToolSpec tool = getMcpClientSpec().getTools().get(toolName);
+        if (tool != null && tool.getHints() != null) {
+            if (Boolean.TRUE.equals(tool.getHints().getReadOnly())
+                    || Boolean.TRUE.equals(tool.getHints().getIdempotent())) {
+                return true;
+            }
+            if (Boolean.FALSE.equals(tool.getHints().getIdempotent())) {
+                return false;
+            }
+        }
+        try {
+            for (JsonNode upstream : listTools()) {
+                if (toolName.equals(upstream.path("name").asString())) {
+                    JsonNode annotations = upstream.path("annotations");
+                    return annotations.path("idempotentHint").asBoolean(false)
+                            || annotations.path("readOnlyHint").asBoolean(false);
+                }
+            }
+        } catch (RuntimeException e) {
+            Context.getCurrentLogger().warning("consumes '" + getNamespace() + "': cannot list"
+                    + " the upstream tools to tell whether " + toolName + " is idempotent ("
+                    + e.getMessage() + "): it is not sent again");
+        }
+        return false;
+    }
+
     private void warnOnHintMismatch(McpClientToolSpec tool, JsonNode annotations) {
         if (tool.getHints() == null || annotations == null || annotations.isMissingNode()) {
             return;

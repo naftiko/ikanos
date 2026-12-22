@@ -26,6 +26,7 @@ import io.ikanos.durable.ExecutionView;
 import io.ikanos.durable.Failure;
 import io.ikanos.durable.Interpreter;
 import io.ikanos.durable.NodePath;
+import io.ikanos.engine.consumes.InterruptedCallException;
 import io.ikanos.engine.consumes.oauth2.TokenUnavailableException;
 import io.ikanos.engine.execution.DurableScope;
 import io.ikanos.engine.execution.ExecutionInputs;
@@ -73,6 +74,9 @@ final class UpstreamCall {
 
     /** Field of a send and its outcome: the caller's round whose answers it sent. */
     private static final String ANSWERED_IN = "answeredIn";
+
+    /** Field of a task reply: when the upstream task was created, in epoch milliseconds. */
+    static final String CREATED_AT = "createdAt";
     private static final ObjectMapper JSON = IkanosMappers.json();
 
     private final McpClientAdapter adapter;
@@ -111,6 +115,15 @@ final class UpstreamCall {
             String step = action.path().value();
             ObjectNode payload = (ObjectNode) action.action();
             try {
+                if ((step.equals("create") || step.startsWith("answer")) && action.resumed()
+                        && !adapter.isIdempotent(toolName)) {
+                    // Sent by a run before this one, which recorded no answer: the upstream may
+                    // have run the tool already
+                    throw new ActionFailedException(new Failure(
+                            InterruptedCallException.FAILURE_CLASS,
+                            InterruptedCallException.of(adapter.getNamespace() + "." + toolName)
+                                    .getMessage()));
+                }
                 if (step.equals("create")) {
                     return reply(call(null, null, true));
                 }
@@ -148,6 +161,9 @@ final class UpstreamCall {
             throw questions((JsonNode) suspended.awaiting().get(0).request(), Map.of());
         }
         Failure failure = ((ExecutionResult.Failed) result).failure();
+        if (InterruptedCallException.FAILURE_CLASS.equals(failure.errorClass())) {
+            throw new InterruptedCallException(failure.message());
+        }
         if (TokenUnavailableException.FAILURE_CLASS.equals(failure.errorClass())) {
             throw TokenUnavailableException.fromRecord(failure.message());
         }
@@ -238,6 +254,9 @@ final class UpstreamCall {
                                 }
                                 payload.set("pollIntervalMs", reply.get("pollIntervalMs"));
                                 payload.set("ttlMs", reply.get("ttlMs"));
+                                if (reply.has(CREATED_AT)) {
+                                    payload.set(CREATED_AT, reply.get(CREATED_AT));
+                                }
                             } else if (reply.has("requestState")) {
                                 payload.set("requestState", reply.get("requestState"));
                             }
@@ -340,6 +359,8 @@ final class UpstreamCall {
             }
             reply.set("pollIntervalMs", result.get("pollIntervalMs"));
             reply.set("ttlMs", result.get("ttlMs"));
+            // Journaled with the task: a wait resumed after a restart ends at the same time
+            reply.put(CREATED_AT, System.currentTimeMillis());
         } else if (McpResultType.INPUT_REQUIRED.wireValue().equals(type)) {
             requireDeclared(result.path("inputRequests"));
             reply.put("kind", "ask");
@@ -364,7 +385,11 @@ final class UpstreamCall {
         long interval = Math.clamp(task.path("pollIntervalMs").asLong(1000),
                 MIN_POLL.toMillis(), MAX_POLL.toMillis());
         long ttl = task.path("ttlMs").asLong(0);
-        long deadline = ttl > 0 ? System.currentTimeMillis() + ttl : Long.MAX_VALUE;
+        // Counted from the task's creation, as the upstream counts it, so a wait resumed after a
+        // restart or a failover does not outlive the task; a task journaled before the creation
+        // time was, from now
+        long createdAt = task.path(CREATED_AT).asLong(System.currentTimeMillis());
+        long deadline = ttl > 0 ? createdAt + ttl : Long.MAX_VALUE;
         try {
             while (true) {
                 ObjectNode params = JSON.createObjectNode();
