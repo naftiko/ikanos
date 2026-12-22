@@ -308,8 +308,10 @@ public class Capability {
         // missing store module fails the load here rather than running a durable contract
         // without a journal.
         if (durabilityPort != null) {
+            Durability.requireSealingKey(spec, durabilitySpec);
             this.durability.set(Durability.fromSpec(durabilitySpec, specDigest(spec),
-                    this.bindings.get()));
+                    this.bindings.get(), declaresSealingKey(durabilitySpec)
+                            ? this.sealingKey.get() : null));
         }
         this.specDigest.set(specDigest(spec));
 
@@ -493,16 +495,22 @@ public class Capability {
         }
     }
 
+    /** Whether the control port declares a {@code durability.sealingKey}. */
+    static boolean declaresSealingKey(DurabilitySpec durabilitySpec) {
+        return durabilitySpec != null && durabilitySpec.getSealingKey() != null
+                && !durabilitySpec.getSealingKey().isBlank();
+    }
+
     /**
      * Resolves the declared sealing key against the bindings.
      *
      * @throws IllegalArgumentException when a declared key does not resolve to an AES key
      */
     static SecretKey sealingKey(DurabilitySpec durabilitySpec, Map<String, Object> bindings) {
-        String declared = durabilitySpec != null ? durabilitySpec.getSealingKey() : null;
-        if (declared == null || declared.isBlank()) {
+        if (!declaresSealingKey(durabilitySpec)) {
             return McpRequestState.randomKey();
         }
+        String declared = durabilitySpec.getSealingKey();
         String resolved = Resolver.resolveMustacheTemplate(declared, bindings);
         if (resolved == null || resolved.isBlank() || resolved.contains("{{")) {
             throw new IllegalArgumentException(
