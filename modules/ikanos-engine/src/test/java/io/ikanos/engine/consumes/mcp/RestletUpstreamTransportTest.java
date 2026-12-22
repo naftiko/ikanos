@@ -419,6 +419,48 @@ class RestletUpstreamTransportTest {
         assertEquals(3, calls().size(), "the refused call was sent once more: " + seen);
     }
 
+    private JsonNode taskCall(RestletUpstreamTransport transport) {
+        tools.jackson.databind.node.ObjectNode params = IkanosMappers.json().createObjectNode();
+        params.put("name", "get-invoice");
+        params.putObject("arguments").put("invoice-id", "inv-7");
+        params.putObject("_meta").putObject(RestletUpstreamTransport.META_CLIENT_CAPABILITIES)
+                .putObject("extensions").putObject("io.modelcontextprotocol/tasks");
+        return transport.call("tools/call", "get-invoice", params, Map.of("token", "t"));
+    }
+
+    private long listings() {
+        return seen.stream().filter(line -> line.startsWith("tools/list")).count();
+    }
+
+    /** A listing whose {@code ttlMs} is {@code 0} is not kept: each task call lists again. */
+    @Test
+    void callShouldListAgainWhenTheListingTtlIsZero() {
+        callAnswer = "\"result\":{\"resultType\":\"task\"," + TASK + "}";
+        RestletUpstreamTransport transport = (RestletUpstreamTransport) adapter.transport();
+
+        taskCall(transport);
+        taskCall(transport);
+
+        assertEquals(2, listings(), seen.toString());
+        assertFalse(transport.methods().keeps("get-invoice"));
+    }
+
+    /** A listing with a {@code ttlMs} is kept that long: the next task call reads it. */
+    @Test
+    void callShouldReadTheKeptDefinitionWithinTheListingTtl() {
+        callAnswer = "\"result\":{\"resultType\":\"task\"," + TASK + "}";
+        listAnswer = """
+                "result":{"tools":[{"name":"get-invoice","inputSchema":{"type":"object"}}],\
+                "resultType":"complete","ttlMs":60000,"cacheScope":"private"}""";
+        RestletUpstreamTransport transport = (RestletUpstreamTransport) adapter.transport();
+
+        taskCall(transport);
+        taskCall(transport);
+
+        assertEquals(1, listings(), seen.toString());
+        assertTrue(transport.methods().keeps("get-invoice"));
+    }
+
     /** A journaled call still refused after the tools are listed again fails, with no loop. */
     @Test
     void callShouldFailWhenAJournaledCallGetsHeaderMismatchAgainAfterTheRetry() {

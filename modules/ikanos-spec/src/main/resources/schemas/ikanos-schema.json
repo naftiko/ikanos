@@ -4294,7 +4294,7 @@
                 },
                 "card": {
                   "type": "string",
-                  "description": "URL of the upstream's MCP Server Card. `https://` unless it targets localhost; a placeholder is resolved from `binds` at load time.",
+                  "description": "URL of the upstream's MCP Server Card. `https://` unless it targets localhost; a placeholder is resolved from `binds` at load time. When `endpoint` is left out, the card's first `streamable-http` remote gives it; with `authentication` declared, that remote must be of the card's own origin.",
                   "pattern": "^(https?://[^/]+(/.*)?|\\{\\{[A-Za-z0-9_.-]+\\}\\})$"
                 }
               },
@@ -4358,40 +4358,46 @@
         "namespace",
         "type"
       ],
-      "anyOf": [
+      "allOf": [
         {
-          "required": [
-            "tools"
+          "anyOf": [
+            {
+              "required": [
+                "tools"
+              ]
+            },
+            {
+              "required": [
+                "resources"
+              ]
+            },
+            {
+              "required": [
+                "prompts"
+              ]
+            }
           ]
         },
         {
-          "required": [
-            "resources"
-          ]
-        },
-        {
-          "required": [
-            "prompts"
+          "anyOf": [
+            {
+              "required": [
+                "endpoint"
+              ]
+            },
+            {
+              "required": [
+                "discovery"
+              ],
+              "properties": {
+                "discovery": {
+                  "type": "object"
+                }
+              }
+            }
           ]
         }
       ],
-      "if": {
-        "not": {
-          "required": [
-            "discovery"
-          ],
-          "properties": {
-            "discovery": {
-              "type": "object"
-            }
-          }
-        }
-      },
-      "then": {
-        "required": [
-          "endpoint"
-        ]
-      },
       "additionalProperties": false
     },
     "ConsumedMcpResource": {
@@ -4401,7 +4407,7 @@
         "uri": {
           "type": "string",
           "minLength": 1,
-          "description": "URI of the upstream resource, or a URI template (`invoice://{id}`) whose `{variable}`s are the inputs of a read, taken from the calling step's `with` or the exposed resource's URI variables. With `discovery: verify`, a fixed URI must be listed by `resources/list` and a template by `resources/templates/list`."
+          "description": "URI of the upstream resource, or a URI template (`invoice://{id}`) whose `{variable}`s are the inputs of a read, taken from the calling step's `with` or the exposed resource's URI variables. A value is percent-decoded once, then percent-encoded as a simple expansion does; a value that is or holds a dot segment (`.` or `..`) is refused. With `discovery: verify`, a fixed URI must be listed by `resources/list` and a template by `resources/templates/list`."
         },
         "description": {
           "type": "string",

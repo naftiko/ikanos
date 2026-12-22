@@ -14,6 +14,8 @@
 package io.ikanos.engine.consumes.mcp;
 
 import java.io.IOException;
+import java.io.InputStream;
+import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.List;
 import org.restlet.Client;
@@ -78,18 +80,44 @@ final class McpServerCards {
                 throw new IllegalArgumentException("consumes '" + namespace + "' cannot read its"
                         + " server card " + url + ": " + response.getStatus());
             }
-            text = response.getEntity().getText();
+            long size = response.getEntity().getSize();
+            if (size > MAX_CARD_BYTES) {
+                throw tooLarge(namespace, url);
+            }
+            text = bounded(response.getEntity().getStream(), namespace, url);
         } catch (IOException e) {
             throw new IllegalArgumentException("consumes '" + namespace + "' cannot read its"
                     + " server card " + url + ": " + e.getMessage(), e);
         } finally {
             response.release();
         }
-        if (text == null || text.length() > MAX_CARD_BYTES) {
+        if (text.isBlank()) {
             throw new IllegalArgumentException("consumes '" + namespace + "' server card " + url
-                    + " is empty or larger than " + MAX_CARD_BYTES + " bytes");
+                    + " is empty");
         }
         return parse(namespace, url, text);
+    }
+
+    /**
+     * The text of a card, read up to {@link #MAX_CARD_BYTES} bytes: a body that goes on is
+     * refused without being held whole, whatever its {@code Content-Length} said.
+     */
+    static String bounded(InputStream stream, String namespace, String url) throws IOException {
+        if (stream == null) {
+            return "";
+        }
+        try (InputStream in = stream) {
+            byte[] bytes = in.readNBytes(MAX_CARD_BYTES + 1);
+            if (bytes.length > MAX_CARD_BYTES) {
+                throw tooLarge(namespace, url);
+            }
+            return new String(bytes, StandardCharsets.UTF_8);
+        }
+    }
+
+    private static IllegalArgumentException tooLarge(String namespace, String url) {
+        return new IllegalArgumentException("consumes '" + namespace + "' server card " + url
+                + " is larger than " + MAX_CARD_BYTES + " bytes");
     }
 
     /** What {@link #read} takes from the text of a card. */

@@ -807,13 +807,6 @@ public class McpServerAdapter extends ServerAdapter {
     }
 
     /**
-     * Refuse to load a prompt, or a tool's declared {@code content} (#1214), that embeds, by a
-     * literal URI, a resource whose steps may ask for input: every {@code prompts/get} of the
-     * prompt would fail (#1307), and every call of the tool would return an error result. A URI
-     * with a placeholder is only known at render time, where {@link #readEmbeddedResource}
-     * refuses it.
-     */
-    /**
      * A prompt that calls a consumed MCP prompt and declares no argument takes that prompt's
      * arguments, so that {@code prompts/list} advertises them and {@code prompts/get} passes them
      * on. Done before the server lists its prompts; an unknown {@code call} is left to the load
@@ -842,6 +835,13 @@ public class McpServerAdapter extends ServerAdapter {
         }
     }
 
+    /**
+     * Refuse to load a prompt, or a tool's declared {@code content} (#1214), that embeds, by a
+     * literal URI, a resource whose steps may ask for input: every {@code prompts/get} of the
+     * prompt would fail (#1307), and every call of the tool would return an error result. A URI
+     * with a placeholder is only known at render time, where {@link #readEmbeddedResource}
+     * refuses it.
+     */
     void requireEmbeddedResourcesThatDoNotAsk(McpServerSpec serverSpec) {
         for (McpServerToolSpec tool : serverSpec.getTools().values()) {
             if (tool == null) {

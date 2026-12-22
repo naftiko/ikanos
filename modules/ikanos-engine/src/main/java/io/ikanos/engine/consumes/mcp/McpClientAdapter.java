@@ -173,17 +173,74 @@ public class McpClientAdapter extends ClientAdapter {
     McpClientAdapter(Capability capability, McpClientSpec spec, Client client) {
         super(capability, spec);
         requireDistinctNames(spec);
+        // Refuses an unknown protocolVersion before anything is started
+        protocol(spec, null);
         Map<String, Object> bindings = capability != null ? capability.getBindings() : null;
         this.client = client;
-        McpServerCards.Card card = spec.getDiscoveryCard() == null ? null
-                : readCard(spec, client, bindings);
+        String cardUrl = spec.getDiscoveryCard() == null ? null
+                : resolveUriFromBindings(spec.getNamespace(), "discovery.card",
+                        spec.getDiscoveryCard(), bindings);
+        McpServerCards.Card card = cardUrl == null ? null
+                : readCard(spec.getNamespace(), client, cardUrl);
+        try {
+            this.endpoint = endpointOf(spec, card, cardUrl, bindings);
+            this.transport = transport(capability, spec, card, bindings);
+        } catch (RuntimeException e) {
+            // The card was read through the client, started for it
+            if (card != null) {
+                stopQuietly(client, e);
+            }
+            throw e;
+        }
+    }
+
+    /**
+     * The declared endpoint, or the one the server card gives. A credential is sent only to the
+     * card's own origin: a card may name any server, and the operator's credential must not
+     * follow it there.
+     */
+    private static String endpointOf(McpClientSpec spec, McpServerCards.Card card,
+            String cardUrl, Map<String, Object> bindings) {
         String declared = spec.getEndpoint() != null && !spec.getEndpoint().isBlank()
-                ? spec.getEndpoint() : card != null ? card.endpoint() : null;
+                ? spec.getEndpoint() : null;
+        if (declared == null && card != null) {
+            if (spec.getAuthentication() != null && !sameOrigin(card.endpoint(), cardUrl)) {
+                throw new IllegalArgumentException("consumes '" + spec.getNamespace()
+                        + "': its server card names an endpoint of another origin than the card"
+                        + " (" + card.endpoint() + "), which would receive its credential:"
+                        + " declare endpoint");
+            }
+            declared = card.endpoint();
+        }
         if (declared == null) {
             throw new IllegalArgumentException("consumes type mcp '" + spec.getNamespace()
                     + "' requires an endpoint, or a discovery.card that gives one");
         }
-        this.endpoint = resolveEndpoint(spec.getNamespace(), declared, bindings);
+        return resolveEndpoint(spec.getNamespace(), declared, bindings);
+    }
+
+    /** Whether two URLs share their scheme, host and port. */
+    static boolean sameOrigin(String one, String other) {
+        try {
+            java.net.URI a = java.net.URI.create(one);
+            java.net.URI b = java.net.URI.create(other);
+            return a.getScheme() != null && a.getHost() != null
+                    && a.getScheme().equalsIgnoreCase(b.getScheme())
+                    && a.getHost().equalsIgnoreCase(b.getHost())
+                    && port(a) == port(b);
+        } catch (IllegalArgumentException e) {
+            return false;
+        }
+    }
+
+    private static int port(java.net.URI uri) {
+        return uri.getPort() >= 0 ? uri.getPort()
+                : "https".equalsIgnoreCase(uri.getScheme()) ? 443 : 80;
+    }
+
+    /** The transport to the upstream, with the token manager of an oauth2 credential. */
+    private RestletUpstreamTransport transport(Capability capability, McpClientSpec spec,
+            McpServerCards.Card card, Map<String, Object> bindings) {
         if (card != null && card.asksForCredential() && spec.getAuthentication() == null) {
             Context.getCurrentLogger().warning("consumes '" + spec.getNamespace() + "': its"
                     + " server card asks for a credential, and it declares no authentication");
@@ -210,7 +267,7 @@ public class McpClientAdapter extends ClientAdapter {
                     capability != null ? capability.getBindings() : null, resource, client,
                     discovery);
         }
-        this.transport = new RestletUpstreamTransport(client, spec.getNamespace(), endpoint,
+        return new RestletUpstreamTransport(client, spec.getNamespace(), endpoint,
                 spec.getAuthentication(), ConsumedAuthentication.withBindings(null, bindings),
                 tokens, RESTLET_REQUEST_TIMEOUT, protocol(spec, card));
     }
@@ -242,19 +299,16 @@ public class McpClientAdapter extends ClientAdapter {
      * this starts: the card gives what the adapter is built with. A card that cannot be read
      * fails the load.
      */
-    private static McpServerCards.Card readCard(McpClientSpec spec, Client client,
-            Map<String, Object> bindings) {
-        String url = resolveUriFromBindings(spec.getNamespace(), "discovery.card",
-                spec.getDiscoveryCard(), bindings);
+    private static McpServerCards.Card readCard(String namespace, Client client, String url) {
         try {
             client.start();
-            return McpServerCards.read(client, spec.getNamespace(), url);
+            return McpServerCards.read(client, namespace, url);
         } catch (RuntimeException e) {
             stopQuietly(client, e);
             throw e;
         } catch (Exception e) {
             stopQuietly(client, e);
-            throw new IllegalArgumentException("consumes '" + spec.getNamespace()
+            throw new IllegalArgumentException("consumes '" + namespace
                     + "' cannot read its server card: " + e.getMessage(), e);
         }
     }
@@ -466,32 +520,73 @@ public class McpClientAdapter extends ClientAdapter {
                         + variable.group(1) + "' for MCP resource " + getNamespace() + "."
                         + resource.getName());
             }
+            String text = decode(String.valueOf(value));
+            if (isDotSegment(text)) {
+                throw new IllegalArgumentException("Argument '" + variable.group(1)
+                        + "' of MCP resource " + getNamespace() + "." + resource.getName()
+                        + " is a dot segment ('.' or '..'), which would leave its URI");
+            }
             variable.appendReplacement(expanded,
-                    java.util.regex.Matcher.quoteReplacement(encode(String.valueOf(value))));
+                    java.util.regex.Matcher.quoteReplacement(encode(text)));
         }
         variable.appendTail(expanded);
         return expanded.toString();
     }
 
     /**
-     * {@code value} percent-encoded but for the unreserved characters of RFC 3986, a valid
-     * {@code %XX} escape kept as it is: a value taken from an exposed URI is already encoded.
+     * {@code value} percent-encoded but for the unreserved characters of RFC 3986, as a URI
+     * template's simple expansion does: a {@code %} is encoded too, so the value reaches the
+     * upstream as it was given, once {@link #decode decoded}.
      */
     static String encode(String value) {
         StringBuilder encoded = new StringBuilder();
-        byte[] bytes = value.getBytes(java.nio.charset.StandardCharsets.UTF_8);
-        for (int i = 0; i < bytes.length; i++) {
-            int b = bytes[i] & 0xFF;
+        for (byte raw : value.getBytes(java.nio.charset.StandardCharsets.UTF_8)) {
+            int b = raw & 0xFF;
             boolean unreserved = (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z')
                     || (b >= '0' && b <= '9') || b == '-' || b == '.' || b == '_' || b == '~';
-            if (unreserved || (b == '%' && i + 2 < bytes.length && isHex(bytes[i + 1])
-                    && isHex(bytes[i + 2]))) {
+            if (unreserved) {
                 encoded.append((char) b);
             } else {
                 encoded.append('%').append(String.format("%02X", b));
             }
         }
         return encoded.toString();
+    }
+
+    /**
+     * {@code value} with its valid {@code %XX} escapes decoded (UTF-8), others kept as they are: a
+     * value taken from an exposed URI comes encoded, and is encoded once more by {@link #encode}
+     * only after this, so it is never encoded twice.
+     */
+    static String decode(String value) {
+        if (value.indexOf('%') < 0) {
+            return value;
+        }
+        java.io.ByteArrayOutputStream bytes = new java.io.ByteArrayOutputStream();
+        byte[] raw = value.getBytes(java.nio.charset.StandardCharsets.UTF_8);
+        for (int i = 0; i < raw.length; i++) {
+            if (raw[i] == '%' && i + 2 < raw.length && isHex(raw[i + 1]) && isHex(raw[i + 2])) {
+                bytes.write(Integer.parseInt(new String(raw, i + 1, 2,
+                        java.nio.charset.StandardCharsets.US_ASCII), 16));
+                i += 2;
+            } else {
+                bytes.write(raw[i]);
+            }
+        }
+        return bytes.toString(java.nio.charset.StandardCharsets.UTF_8);
+    }
+
+    /**
+     * Whether a value is, or holds, a dot segment ({@code .} or {@code ..} between slashes): an
+     * upstream that resolves its URIs as paths would read it as leaving the declared one.
+     */
+    static boolean isDotSegment(String value) {
+        for (String segment : value.split("[/\\\\]", -1)) {
+            if (segment.equals(".") || segment.equals("..")) {
+                return true;
+            }
+        }
+        return false;
     }
 
     private static boolean isHex(byte b) {
@@ -540,13 +635,18 @@ public class McpClientAdapter extends ClientAdapter {
             Map<String, Object> templates) {
         String uri = params.path("uri").asString();
         long now = System.currentTimeMillis();
-        KeptRead kept = reads.get(uri);
+        // A journaled run reads through its journal, which restores what it read on a restart,
+        // maybe long ago: neither the reads kept nor the journal's content mix with the other
+        boolean journaled = io.ikanos.engine.execution.DurableScope.isJournaled();
+        KeptRead kept = journaled ? null : reads.get(uri);
         if (kept != null && kept.expiresAt() > now) {
             return McpReadResult.resource(view, kept.result(), kept.receivedAt());
         }
         JsonNode result = new UpstreamRead(this, transport, UpstreamMethods.RESOURCES_READ, name,
                 params, templates).run();
-        keep(uri, result, now);
+        if (!journaled) {
+            keep(uri, result, now);
+        }
         return McpReadResult.resource(view, result, now);
     }
 

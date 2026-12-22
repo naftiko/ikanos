@@ -18,6 +18,7 @@ import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
+import java.time.Clock;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.CopyOnWriteArrayList;
@@ -35,7 +36,12 @@ import org.restlet.data.Status;
 import org.restlet.representation.StringRepresentation;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
+import io.ikanos.durable.ExecutionId;
+import io.ikanos.durable.core.JournaledRunner;
+import io.ikanos.durable.store.memory.MemoryStoreProvider;
 import io.ikanos.engine.consumes.ConsumedResult;
+import io.ikanos.engine.execution.DurableScope;
+import io.ikanos.engine.execution.JsonPayloadCodec;
 import io.ikanos.engine.execution.StepOutcomes;
 import io.ikanos.spec.consumes.ClientSpec;
 import io.ikanos.spec.consumes.mcp.McpClientSpec;
@@ -253,5 +259,56 @@ class McpLegacyUpstreamIntegrationTest {
 
         assertTrue(error.getMessage().contains("2025-11-25"), error.getMessage());
         assertFalse(seen.stream().anyMatch(line -> line.startsWith("resources/list")));
+    }
+
+    private static JournaledRunner runner() {
+        return new JournaledRunner(MemoryStoreProvider.openStores(Clock.systemUTC()),
+                new JsonPayloadCodec(), Clock.systemUTC(), "test");
+    }
+
+    @Test
+    void readShouldBeRestoredFromTheJournalWhenARunReplays() throws Exception {
+        start("auto");
+        JournaledRunner runner = runner();
+        ExecutionId root = new ExecutionId("run-1");
+
+        ConsumedResult first = DurableScope.with(runner, root,
+                () -> adapter.prepare("invoice", Map.of("id", "1")).invoke());
+        ConsumedResult replayed = DurableScope.with(runner, root,
+                () -> adapter.prepare("invoice", Map.of("id", "1")).invoke());
+
+        assertEquals("1", first.document().path("id").asString());
+        assertEquals("1", replayed.document().path("id").asString());
+        assertEquals(1, requests("resources/read").size(), seen.toString());
+    }
+
+    @Test
+    void readShouldKeepTheNotFoundOutcomeThroughTheJournal() throws Exception {
+        start("auto");
+
+        McpClientException error = assertThrows(McpClientException.class,
+                () -> DurableScope.with(runner(), new ExecutionId("run-2"),
+                        () -> adapter.prepare("invoice", Map.of("id", "2")).invoke()));
+
+        assertEquals(StepOutcomes.NOT_FOUND, error.stepOutcome(), error.getMessage());
+    }
+
+    @Test
+    void readShouldNotBeKeptWhenTheUpstreamGivesNoTtl() throws Exception {
+        start("auto");
+
+        adapter.prepare("invoice", Map.of("id", "1")).invoke();
+        adapter.prepare("invoice", Map.of("id", "1")).invoke();
+
+        assertEquals(2, requests("resources/read").size(), seen.toString());
+    }
+
+    @Test
+    void prepareShouldRefuseAValueThatWouldLeaveTheDeclaredUri() throws Exception {
+        start("auto");
+
+        assertThrows(IllegalArgumentException.class,
+                () -> adapter.prepare("invoice", Map.of("id", "..%2Fsecrets")));
+        assertTrue(requests("resources/read").isEmpty(), seen.toString());
     }
 }
