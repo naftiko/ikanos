@@ -2684,7 +2684,7 @@ rules:
     message: "{{error}}"
     description: >
       `ttlFromUpstream` reads the TTL from the caching headers of a single HTTP
-      upstream answer, or the `ttlMs` of a consumed MCP resource. It has no effect on
+      upstream answer, or the `ttlMs` of a consumed MCP resource or skill. It has no effect on
       a static resource (`location`), a resource with `steps`, or a resource that
       calls a consumed MCP tool, which gives no caching hints. Set `ttlMs` instead.
     severity: warn
