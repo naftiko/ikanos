@@ -40,4 +40,11 @@ public interface WorkQueue {
 
     /** Releases a lease. */
     void release(Lease lease);
+
+    /**
+     * Forgets an execution that is swept: its queue entry and its lease, whoever holds it. The
+     * fencing tokens of later leases still grow.
+     */
+    default void forget(ExecutionId executionId) {
+    }
 }

@@ -14,8 +14,9 @@
 
 /**
  * Storage interfaces of the durable execution engine: journal, execution index, work queue,
- * signal inbox, blob store and payload codec. Store modules implement them; the {@code none} mode
- * uses none of them.
+ * signal inbox, blob store, payload codec, and the client state store that keeps what the engine
+ * holds for its consumed adapters (tokens, upstream definitions). Store modules implement them; the
+ * {@code none} mode uses none of them.
  *
  * <p><strong>Provisional.</strong> These signatures are a first cut for the E1 increment. The
  * engine's design doc and its store conformance suite will settle them before a store module

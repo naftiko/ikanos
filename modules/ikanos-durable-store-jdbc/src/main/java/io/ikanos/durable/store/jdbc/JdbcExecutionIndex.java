@@ -18,6 +18,7 @@ import java.sql.PreparedStatement;
 import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.time.Clock;
+import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.HashMap;
@@ -37,6 +38,9 @@ final class JdbcExecutionIndex implements ExecutionIndex {
             "execution_id, spec_digest, entry, status, created_at, deadline";
 
     private static final String INSERT_COLUMNS = COLUMNS + ", updated_at";
+
+    /** The terminal statuses, as the {@code status} column holds them. */
+    private static final String TERMINAL = "('COMPLETED', 'FAILED', 'CANCELLED')";
 
     private final JdbcDatabase database;
     /** The clock the leases are judged by, or {@code null} for the database's own time. */
@@ -128,14 +132,26 @@ final class JdbcExecutionIndex implements ExecutionIndex {
     public void updateStatus(ExecutionId executionId, ExecutionStatus status) {
         database.call(c -> {
             try (PreparedStatement s = c.prepareStatement(
-                    "UPDATE executions SET status = ?, updated_at = CURRENT_TIMESTAMP "
-                            + "WHERE execution_id = ?")) {
-                s.setString(1, status.name());
-                s.setString(2, executionId.value());
+                    "UPDATE executions SET status = ?, updated_at = " + now()
+                            + " WHERE execution_id = ?")) {
+                int i = 1;
+                s.setString(i++, status.name());
+                if (clock != null) {
+                    JdbcDatabase.setInstant(s, i++, clock.instant());
+                }
+                s.setString(i, executionId.value());
                 s.executeUpdate();
             }
             return null;
         });
+    }
+
+    /**
+     * The time a status change records: the clock's when one is given, so the retention sweep
+     * reads the same time it judges by, or the database's.
+     */
+    private String now() {
+        return clock == null ? "CURRENT_TIMESTAMP" : "?";
     }
 
     @Override
@@ -143,11 +159,15 @@ final class JdbcExecutionIndex implements ExecutionIndex {
             ExecutionStatus status) {
         return database.call(c -> {
             try (PreparedStatement s = c.prepareStatement(
-                    "UPDATE executions SET status = ?, updated_at = CURRENT_TIMESTAMP "
-                            + "WHERE execution_id = ? AND status = ?")) {
-                s.setString(1, status.name());
-                s.setString(2, executionId.value());
-                s.setString(3, expected.name());
+                    "UPDATE executions SET status = ?, updated_at = " + now()
+                            + " WHERE execution_id = ? AND status = ?")) {
+                int i = 1;
+                s.setString(i++, status.name());
+                if (clock != null) {
+                    JdbcDatabase.setInstant(s, i++, clock.instant());
+                }
+                s.setString(i++, executionId.value());
+                s.setString(i, expected.name());
                 return s.executeUpdate() == 1;
             }
         });
@@ -165,8 +185,7 @@ final class JdbcExecutionIndex implements ExecutionIndex {
     @Override
     public List<ExecutionRecord> listUnder(String prefix, ExecutionStatus status) {
         // The prefix is matched literally: its LIKE wildcards are escaped.
-        String pattern = prefix.replace("!", "!!").replace("%", "!%")
-                .replace("_", "!_") + "%";
+        String pattern = escapeLike(prefix) + "%";
         return database.call(c -> select(c, "SELECT " + COLUMNS + " FROM executions "
                 + "WHERE status = ? AND execution_id LIKE ? ESCAPE '!' "
                 + "ORDER BY created_at, execution_id", s -> {
@@ -244,6 +263,58 @@ final class JdbcExecutionIndex implements ExecutionIndex {
                     s.setString(1, key);
                     s.setString(2, value);
                 }));
+    }
+
+    @Override
+    public List<ExecutionId> listEnded(Duration retention, int limit) {
+        return database.call(c -> {
+            Instant cutoff = JdbcDatabase.timeOf(c, clock).minus(retention);
+            List<ExecutionId> ended = new ArrayList<>();
+            try (PreparedStatement s = c.prepareStatement("SELECT execution_id FROM executions "
+                    + "WHERE status IN " + TERMINAL + " AND updated_at < ? "
+                    + "AND execution_id NOT LIKE '%/%' ORDER BY updated_at, execution_id "
+                    + "LIMIT ?")) {
+                JdbcDatabase.setInstant(s, 1, cutoff);
+                s.setInt(2, limit);
+                try (ResultSet rs = s.executeQuery()) {
+                    while (rs.next()) {
+                        ended.add(new ExecutionId(rs.getString(1)));
+                    }
+                }
+            }
+            return ended;
+        });
+    }
+
+    @Override
+    public boolean deleteEnded(ExecutionId root, Duration retention) {
+        // The nested executions' IDs, matched literally: LIKE wildcards are escaped.
+        String nested = escapeLike(root.value() + "/") + "%";
+        return database.call(c -> {
+            Instant cutoff = JdbcDatabase.timeOf(c, clock).minus(retention);
+            // Conditional on status and end time: of two sweepers, one deletes the root.
+            try (PreparedStatement s = c.prepareStatement("DELETE FROM executions "
+                    + "WHERE execution_id = ? AND status IN " + TERMINAL + " AND updated_at < ?")) {
+                s.setString(1, root.value());
+                JdbcDatabase.setInstant(s, 2, cutoff);
+                if (s.executeUpdate() == 0) {
+                    return false;
+                }
+            }
+            for (String table : List.of("execution_labels", "executions")) {
+                try (PreparedStatement s = c.prepareStatement("DELETE FROM " + table
+                        + " WHERE execution_id = ? OR execution_id LIKE ? ESCAPE '!'")) {
+                    s.setString(1, root.value());
+                    s.setString(2, nested);
+                    s.executeUpdate();
+                }
+            }
+            return true;
+        });
+    }
+
+    private static String escapeLike(String value) {
+        return value.replace("!", "!!").replace("%", "!%").replace("_", "!_");
     }
 
     @FunctionalInterface

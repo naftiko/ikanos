@@ -377,7 +377,7 @@ public class JournaledRunnerTest {
         runner.deliver(ID, CONFIRM, true);
         StaleIndex index = new StaleIndex(stores.index());
         JournaledRunner racing = new JournaledRunner(new Stores(stores.journal(), index,
-                stores.queue(), stores.inbox(), stores.blobs()), STRINGS, CLOCK, "sha256:tree");
+                stores.queue(), stores.inbox(), stores.blobs(), stores.clients()), STRINGS, CLOCK, "sha256:tree");
         // The cancel reads SUSPENDED; the run completes before the cancel writes its status.
         index.afterNextFind = () -> racing.run(ExecutionRequest.of(ID, null), CLEARANCE,
                 recording);

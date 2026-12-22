@@ -27,9 +27,9 @@ import java.util.stream.Collectors;
  */
 enum JdbcDialect {
 
-    H2("V1__stores.sql", "V2__updated_at.sql"),
+    H2("V1__stores.sql", "V2__updated_at.sql", "V3__client_state.sql"),
 
-    POSTGRES("postgres/V1__stores.sql");
+    POSTGRES("postgres/V1__stores.sql", "postgres/V2__client_state.sql");
 
     private final List<String> migrations;
 

@@ -92,7 +92,7 @@ public class StoreTypesTest {
     @Test
     void storesShouldRequireEveryStore() {
         assertThrows(NullPointerException.class,
-                () -> new Stores(null, null, null, null, null));
+                () -> new Stores(null, null, null, null, null, null));
     }
 
     @Test

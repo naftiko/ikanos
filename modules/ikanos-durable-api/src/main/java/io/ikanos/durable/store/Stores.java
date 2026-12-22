@@ -26,10 +26,12 @@ import java.util.Objects;
  * @param queue runnable executions and due timers
  * @param inbox signals and updates
  * @param blobs large payloads
+ * @param clients the state the client side keeps, such as consumed adapters' tokens
  * @param onClose what {@link #close()} runs; it must tolerate being run twice
  */
 public record Stores(JournalStore journal, ExecutionIndex index, WorkQueue queue,
-        SignalInbox inbox, BlobStore blobs, Runnable onClose) implements AutoCloseable {
+        SignalInbox inbox, BlobStore blobs, ClientStateStore clients, Runnable onClose)
+        implements AutoCloseable {
 
     public Stores {
         Objects.requireNonNull(journal, "journal");
@@ -37,13 +39,14 @@ public record Stores(JournalStore journal, ExecutionIndex index, WorkQueue queue
         Objects.requireNonNull(queue, "queue");
         Objects.requireNonNull(inbox, "inbox");
         Objects.requireNonNull(blobs, "blobs");
+        Objects.requireNonNull(clients, "clients");
         onClose = onClose == null ? () -> { } : onClose;
     }
 
     /** Stores with nothing to release on close. */
     public Stores(JournalStore journal, ExecutionIndex index, WorkQueue queue, SignalInbox inbox,
-            BlobStore blobs) {
-        this(journal, index, queue, inbox, blobs, null);
+            BlobStore blobs, ClientStateStore clients) {
+        this(journal, index, queue, inbox, blobs, clients, null);
     }
 
     /** Releases what the provider opened; the stores must not be used afterwards. */

@@ -86,7 +86,7 @@ class JournaledRunnerLeaseTest {
     private final MutableClock clock = new MutableClock(Instant.parse("2026-11-27T10:00:00Z"));
     private final Stores memory = MemoryStoreProvider.openStores(clock);
     private final Stores stores = new Stores(shared(memory.journal()), memory.index(),
-            memory.queue(), memory.inbox(), memory.blobs());
+            memory.queue(), memory.inbox(), memory.blobs(), memory.clients());
     private final JournaledRunner podA = runner("pod-a", LEASE);
     private final JournaledRunner podB = runner("pod-b", LEASE);
     private final List<String> calls = new ArrayList<>();
