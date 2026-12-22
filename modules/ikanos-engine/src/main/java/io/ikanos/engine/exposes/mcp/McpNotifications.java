@@ -54,8 +54,19 @@ final class McpNotifications {
         JsonNode token = McpProgress.tokenOf(request);
         if (token != null) {
             Supplier<T> inner = notified;
-            notified = () -> Progress.reportingTo((progress, total, message) -> sink.accept(
-                    McpProgress.notification(mapper, token, progress, total, message)), inner);
+            Progress.Listener listener = new Progress.Listener() {
+                @Override
+                public void progress(long progress, long total, String message) {
+                    sink.accept(McpProgress.notification(mapper, token, progress, total, message));
+                }
+
+                @Override
+                public void relayed(double progress, Double total, String message) {
+                    // An upstream's progress, as it reported it, or scaled into a step's slice
+                    sink.accept(McpProgress.relayed(mapper, token, progress, total, message));
+                }
+            };
+            notified = () -> Progress.reportingTo(listener, inner);
         }
         ExecutionLog.Level level = McpLogging.requestedLevel(request);
         if (level != null) {

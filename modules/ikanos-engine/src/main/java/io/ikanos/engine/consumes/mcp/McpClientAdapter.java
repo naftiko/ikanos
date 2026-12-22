@@ -29,6 +29,7 @@ import java.util.concurrent.ConcurrentHashMap;
 import java.util.stream.Collectors;
 import org.restlet.Client;
 import org.restlet.Context;
+import org.restlet.ext.mcp.McpProtocol;
 import tools.jackson.databind.DeserializationFeature;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
@@ -55,8 +56,11 @@ import io.ikanos.validation.CallerRoot;
 import io.ikanos.engine.util.Resolver;
 import io.ikanos.spec.InputParameterSpec;
 import io.ikanos.spec.consumes.http.ConsumedOAuth2AuthenticationSpec;
+import io.ikanos.spec.consumes.mcp.McpClientPromptSpec;
+import io.ikanos.spec.consumes.mcp.McpClientResourceSpec;
 import io.ikanos.spec.consumes.mcp.McpClientSpec;
 import io.ikanos.spec.consumes.mcp.McpClientToolSpec;
+import io.ikanos.spec.exposes.mcp.McpPromptArgumentSpec;
 import io.opentelemetry.api.trace.Span;
 import io.ikanos.spec.util.IkanosMappers;
 import io.ikanos.engine.exposes.mcp.model.McpResultType;
@@ -66,7 +70,11 @@ import tools.jackson.core.JacksonException;
  * Consumed adapter for one upstream MCP server ({@code consumes: type: mcp}).
  *
  * <p>Reached from steps through {@link #prepare(String, Map)} like any consumed adapter. Only
- * declared tools are callable; upstream descriptions and annotations are never forwarded.</p>
+ * declared tools, resources and prompts are reachable, each by its name, unique across the three;
+ * upstream descriptions and annotations are never forwarded. A resource is read
+ * ({@code resources/read}, {@link UpstreamRead}) and a prompt got ({@code prompts/get}) as a tool is
+ * called, and their result is a {@link McpReadResult}. A resource read the upstream gives a
+ * {@code ttlMs} for, with {@code cacheScope: public}, is kept that long, keyed by its URI.</p>
  *
  * <ul>
  *   <li><b>Request</b> — {@code params.arguments} holds the tool's declared
@@ -78,7 +86,14 @@ import tools.jackson.core.JacksonException;
  *   <li><b>Discovery</b> — with {@code discovery: verify}, {@link #start()} lists upstream tools,
  *       fails on a missing tool, an undeclared upstream argument, or an unmet required argument,
  *       and caches each {@code outputSchema} for validation. Upstream schemas are untrusted: only
- *       references inside the schema itself resolve, never a remote {@code $ref}.</li>
+ *       references inside the schema itself resolve, never a remote {@code $ref}. It then lists
+ *       the upstream's resources, resource templates and prompts, when it declares any, and fails
+ *       on a missing one, or a prompt argument the upstream requires and the prompt does not
+ *       declare. A legacy upstream is checked for its tools only: Restlet's client lists neither
+ *       resources nor prompts in those revisions.</li>
+ *   <li><b>Server card</b> — {@code discovery.card} is read when the adapter is built
+ *       ({@link McpServerCards}): its first {@code streamable-http} remote gives the endpoint
+ *       when none is declared, and its revisions the one {@code protocolVersion: auto} speaks.</li>
  * </ul>
  */
 public class McpClientAdapter extends ClientAdapter {
@@ -104,12 +119,25 @@ public class McpClientAdapter extends ClientAdapter {
     /** Upper bound on {@code tools/list} pages, so a misbehaving upstream cannot stall start-up. */
     static final int MAX_LIST_PAGES = 100;
 
+    /** The most resource reads kept at once ({@link #reads}). */
+    static final int MAX_KEPT_READS = 256;
+
+    /** A resource read kept: its result, when it came and when it stops being fresh. */
+    private record KeptRead(tools.jackson.databind.JsonNode result, long receivedAt,
+            long expiresAt) {
+    }
+
     private final Client client;
     /** {@code endpoint} after binding resolution; never resolved from call parameters. */
     private final String endpoint;
     /** The transport to the upstream, on Restlet's MCP client: started and stopped with the adapter. */
     private final RestletUpstreamTransport transport;
     private final Map<String, Schema> outputSchemas = new ConcurrentHashMap<>();
+    /**
+     * The resource reads the upstream said are public and fresh for a while ({@code ttlMs}),
+     * keyed by URI: a later read of the same URI within that time is answered from here.
+     */
+    private final Map<String, KeptRead> reads = new ConcurrentHashMap<>();
 
     public McpClientAdapter(Capability capability, McpClientSpec spec) {
         this(capability, spec, newClient(spec));
@@ -144,13 +172,22 @@ public class McpClientAdapter extends ClientAdapter {
     /** Constructor with an injectable Restlet client, for tests. */
     McpClientAdapter(Capability capability, McpClientSpec spec, Client client) {
         super(capability, spec);
-        if (spec.getEndpoint() == null || spec.getEndpoint().isBlank()) {
-            throw new IllegalArgumentException(
-                    "consumes type mcp '" + spec.getNamespace() + "' requires an endpoint");
-        }
+        requireDistinctNames(spec);
+        Map<String, Object> bindings = capability != null ? capability.getBindings() : null;
         this.client = client;
-        this.endpoint = resolveEndpoint(spec.getNamespace(), spec.getEndpoint(),
-                capability != null ? capability.getBindings() : null);
+        McpServerCards.Card card = spec.getDiscoveryCard() == null ? null
+                : readCard(spec, client, bindings);
+        String declared = spec.getEndpoint() != null && !spec.getEndpoint().isBlank()
+                ? spec.getEndpoint() : card != null ? card.endpoint() : null;
+        if (declared == null) {
+            throw new IllegalArgumentException("consumes type mcp '" + spec.getNamespace()
+                    + "' requires an endpoint, or a discovery.card that gives one");
+        }
+        this.endpoint = resolveEndpoint(spec.getNamespace(), declared, bindings);
+        if (card != null && card.asksForCredential() && spec.getAuthentication() == null) {
+            Context.getCurrentLogger().warning("consumes '" + spec.getNamespace() + "': its"
+                    + " server card asks for a credential, and it declares no authentication");
+        }
         OAuth2TokenManager tokens = null;
         if (spec.getAuthentication() instanceof ConsumedOAuth2AuthenticationSpec oauth2) {
             String resource = oauth2.getResource() != null ? oauth2.getResource()
@@ -173,10 +210,90 @@ public class McpClientAdapter extends ClientAdapter {
                     capability != null ? capability.getBindings() : null, resource, client,
                     discovery);
         }
-        this.transport = new RestletUpstreamTransport(client, endpoint, spec.getAuthentication(),
-                ConsumedAuthentication.withBindings(null,
-                        capability != null ? capability.getBindings() : null),
-                tokens, RESTLET_REQUEST_TIMEOUT);
+        this.transport = new RestletUpstreamTransport(client, spec.getNamespace(), endpoint,
+                spec.getAuthentication(), ConsumedAuthentication.withBindings(null, bindings),
+                tokens, RESTLET_REQUEST_TIMEOUT, protocol(spec, card));
+    }
+
+    /**
+     * Fails when a name is declared twice across {@code tools}, {@code resources} and
+     * {@code prompts}: a step's {@code what: namespace.name} must reach one of them only.
+     */
+    static void requireDistinctNames(McpClientSpec spec) {
+        Map<String, String> kinds = new LinkedHashMap<>();
+        Map<String, java.util.Collection<String>> blocks = new LinkedHashMap<>();
+        blocks.put("tools", spec.getTools().keySet());
+        blocks.put("resources", spec.getResources().keySet());
+        blocks.put("prompts", spec.getPrompts().keySet());
+        blocks.forEach((kind, names) -> {
+            for (String name : names) {
+                String other = kinds.putIfAbsent(name, kind);
+                if (other != null) {
+                    throw new IllegalArgumentException("consumes '" + spec.getNamespace()
+                            + "' declares '" + name + "' under both " + other + " and " + kind
+                            + ": a name is unique across tools, resources and prompts");
+                }
+            }
+        });
+    }
+
+    /**
+     * The server card {@code discovery.card} names, read now through the adapter's client, which
+     * this starts: the card gives what the adapter is built with. A card that cannot be read
+     * fails the load.
+     */
+    private static McpServerCards.Card readCard(McpClientSpec spec, Client client,
+            Map<String, Object> bindings) {
+        String url = resolveUriFromBindings(spec.getNamespace(), "discovery.card",
+                spec.getDiscoveryCard(), bindings);
+        try {
+            client.start();
+            return McpServerCards.read(client, spec.getNamespace(), url);
+        } catch (RuntimeException e) {
+            stopQuietly(client, e);
+            throw e;
+        } catch (Exception e) {
+            stopQuietly(client, e);
+            throw new IllegalArgumentException("consumes '" + spec.getNamespace()
+                    + "' cannot read its server card: " + e.getMessage(), e);
+        }
+    }
+
+    private static void stopQuietly(Client client, Exception failure) {
+        try {
+            client.stop();
+        } catch (Exception stopFailure) {
+            failure.addSuppressed(stopFailure);
+        }
+    }
+
+    /**
+     * The revision Restlet is asked to speak: {@code protocolVersion}'s, or, for {@code auto}
+     * with a server card, the one the card says the server supports, which spares the probe.
+     */
+    static String protocol(McpClientSpec spec, McpServerCards.Card card) {
+        String declared = spec.protocol();
+        switch (declared) {
+            case McpClientSpec.PROTOCOL_MODERN:
+                return McpProtocol.MODERN_VERSION;
+            case McpClientSpec.PROTOCOL_LEGACY:
+                return McpProtocol.VERSION;
+            case McpClientSpec.PROTOCOL_AUTO:
+                break;
+            default:
+                throw new IllegalArgumentException("consumes '" + spec.getNamespace()
+                        + "' protocolVersion must be modern, legacy or auto, not '" + declared
+                        + "'");
+        }
+        if (card != null && !card.versions().isEmpty()) {
+            if (card.versions().contains(McpProtocol.MODERN_VERSION)) {
+                return McpProtocol.MODERN_VERSION;
+            }
+            if (card.versions().stream().anyMatch(McpProtocol.LEGACY_VERSIONS::contains)) {
+                return McpProtocol.VERSION;
+            }
+        }
+        return McpProtocol.AUTO;
     }
 
     /**
@@ -263,14 +380,32 @@ public class McpClientAdapter extends ClientAdapter {
      */
     @Override
     public boolean declaresOperation(String operationName) {
-        return getMcpClientSpec().getTools().containsKey(operationName);
+        McpClientSpec spec = getMcpClientSpec();
+        return spec.getTools().containsKey(operationName)
+                || spec.getResources().containsKey(operationName)
+                || spec.getPrompts().containsKey(operationName);
+    }
+
+    /** Whether this adapter declares a prompt named {@code name}. */
+    public boolean declaresPrompt(String name) {
+        return getMcpClientSpec().getPrompts().containsKey(name);
+    }
+
+    /** Whether this adapter declares a resource named {@code name}. */
+    public boolean declaresResource(String name) {
+        return getMcpClientSpec().getResources().containsKey(name);
     }
 
     @Override
     public ConsumedInvocation prepare(String operationName, Map<String, Object> parameters) {
         McpClientToolSpec tool = getMcpClientSpec().getTools().get(operationName);
         if (tool == null) {
-            return null;
+            McpClientResourceSpec resource = getMcpClientSpec().getResources().get(operationName);
+            if (resource != null) {
+                return prepareRead(resource, parameters);
+            }
+            McpClientPromptSpec prompt = getMcpClientSpec().getPrompts().get(operationName);
+            return prompt == null ? null : prepareGet(prompt, parameters);
         }
         // The declared defaults when the calling step leaves an argument out (#979), applied
         // before anything reads the parameters: the arguments and the credential templates see
@@ -298,6 +433,144 @@ public class McpClientAdapter extends ClientAdapter {
         Map<String, Object> templates = ConsumedAuthentication.withBindings(effective,
                 getCapability() != null ? getCapability().getBindings() : null);
         return new McpInvocation(this, operationName, arguments, view, templates);
+    }
+
+    /**
+     * A {@code resources/read} of a declared resource: each {@code {variable}} of its URI is filled
+     * from the parameter of the same name, percent-encoded as a URI template's simple expansion
+     * does (RFC 6570), an escape already in the value kept as it is.
+     *
+     * @throws IllegalArgumentException when a variable has no value
+     */
+    private ConsumedInvocation prepareRead(McpClientResourceSpec resource,
+            Map<String, Object> parameters) {
+        String uri = expand(resource, parameters);
+        ObjectNode params = JSON.createObjectNode();
+        params.put("uri", uri);
+        return new McpReadInvocation(this, UpstreamMethods.RESOURCES_READ, resource.getName(),
+                params, ConsumedOperationView.of(resource, null, null),
+                ConsumedAuthentication.withBindings(parameters,
+                        getCapability() != null ? getCapability().getBindings() : null));
+    }
+
+    /** The URI of a read of {@code resource}, its template's variables filled. */
+    String expand(McpClientResourceSpec resource, Map<String, Object> parameters) {
+        String uri = resource.getUri();
+        java.util.regex.Matcher variable =
+                McpClientResourceSpec.TEMPLATE_VARIABLE.matcher(uri);
+        StringBuilder expanded = new StringBuilder();
+        while (variable.find()) {
+            Object value = parameters != null ? parameters.get(variable.group(1)) : null;
+            if (value instanceof CallerRoot || value == null) {
+                throw new IllegalArgumentException("Missing required argument '"
+                        + variable.group(1) + "' for MCP resource " + getNamespace() + "."
+                        + resource.getName());
+            }
+            variable.appendReplacement(expanded,
+                    java.util.regex.Matcher.quoteReplacement(encode(String.valueOf(value))));
+        }
+        variable.appendTail(expanded);
+        return expanded.toString();
+    }
+
+    /**
+     * {@code value} percent-encoded but for the unreserved characters of RFC 3986, a valid
+     * {@code %XX} escape kept as it is: a value taken from an exposed URI is already encoded.
+     */
+    static String encode(String value) {
+        StringBuilder encoded = new StringBuilder();
+        byte[] bytes = value.getBytes(java.nio.charset.StandardCharsets.UTF_8);
+        for (int i = 0; i < bytes.length; i++) {
+            int b = bytes[i] & 0xFF;
+            boolean unreserved = (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z')
+                    || (b >= '0' && b <= '9') || b == '-' || b == '.' || b == '_' || b == '~';
+            if (unreserved || (b == '%' && i + 2 < bytes.length && isHex(bytes[i + 1])
+                    && isHex(bytes[i + 2]))) {
+                encoded.append((char) b);
+            } else {
+                encoded.append('%').append(String.format("%02X", b));
+            }
+        }
+        return encoded.toString();
+    }
+
+    private static boolean isHex(byte b) {
+        return (b >= '0' && b <= '9') || (b >= 'a' && b <= 'f') || (b >= 'A' && b <= 'F');
+    }
+
+    /**
+     * A {@code prompts/get} of a declared prompt, with its declared arguments only, each as a
+     * string (JSON for a value that is not one), as {@code prompts/get} takes them.
+     *
+     * @throws IllegalArgumentException when a required argument has no value
+     */
+    private ConsumedInvocation prepareGet(McpClientPromptSpec prompt,
+            Map<String, Object> parameters) {
+        ObjectNode params = JSON.createObjectNode();
+        params.put("name", prompt.getName());
+        ObjectNode arguments = params.putObject("arguments");
+        for (McpPromptArgumentSpec argument : prompt.getArguments().values()) {
+            Object value = parameters != null ? parameters.get(argument.getName()) : null;
+            if (value instanceof CallerRoot) {
+                // The caller root is no call parameter (#998)
+                value = null;
+            }
+            if (value == null) {
+                if (argument.isRequired()) {
+                    throw new IllegalArgumentException("Missing required argument '"
+                            + argument.getName() + "' for MCP prompt " + getNamespace() + "."
+                            + prompt.getName());
+                }
+                continue;
+            }
+            arguments.put(argument.getName(), value instanceof String text ? text
+                    : JSON.valueToTree(value).toString());
+        }
+        return new McpReadInvocation(this, UpstreamMethods.PROMPTS_GET, prompt.getName(), params,
+                ConsumedOperationView.of(prompt, null, null),
+                ConsumedAuthentication.withBindings(parameters,
+                        getCapability() != null ? getCapability().getBindings() : null));
+    }
+
+    /**
+     * Sends {@code resources/read}, or answers from a read kept, and returns its result. Called
+     * inside the client span.
+     */
+    ConsumedResult readResource(String name, ObjectNode params, ConsumedOperationView view,
+            Map<String, Object> templates) {
+        String uri = params.path("uri").asString();
+        long now = System.currentTimeMillis();
+        KeptRead kept = reads.get(uri);
+        if (kept != null && kept.expiresAt() > now) {
+            return McpReadResult.resource(view, kept.result(), kept.receivedAt());
+        }
+        JsonNode result = new UpstreamRead(this, transport, UpstreamMethods.RESOURCES_READ, name,
+                params, templates).run();
+        keep(uri, result, now);
+        return McpReadResult.resource(view, result, now);
+    }
+
+    /** Keeps a read the upstream says is public and fresh for a while, within the bound. */
+    private void keep(String uri, JsonNode result, long receivedAt) {
+        long ttlMs = result.path("ttlMs").asLong(0);
+        if (ttlMs <= 0 || !"public".equals(result.path("cacheScope").asString(null))) {
+            reads.remove(uri);
+            return;
+        }
+        if (reads.size() >= MAX_KEPT_READS) {
+            reads.values().removeIf(read -> read.expiresAt() <= receivedAt);
+            if (reads.size() >= MAX_KEPT_READS) {
+                return;
+            }
+        }
+        reads.put(uri, new KeptRead(result, receivedAt, receivedAt + ttlMs));
+    }
+
+    /** Sends {@code prompts/get} and returns its result. Called inside the client span. */
+    ConsumedResult getPrompt(String name, ObjectNode params, ConsumedOperationView view,
+            Map<String, Object> templates) {
+        return McpReadResult.prompt(view, new UpstreamRead(this, transport,
+                UpstreamMethods.PROMPTS_GET, name, params, templates).run());
     }
 
     /**
@@ -485,15 +758,119 @@ public class McpClientAdapter extends ClientAdapter {
         // Started by the first call, unless discovery verifies the tools now: with discovery
         // off, the upstream may be unreachable when the capability starts
         transport.open();
-        if (getMcpClientSpec().isDiscoveryVerify()) {
+        McpClientSpec spec = getMcpClientSpec();
+        if (!spec.isDiscoveryVerify()) {
+            return;
+        }
+        if (!spec.getTools().isEmpty() || (spec.getResources().isEmpty()
+                && spec.getPrompts().isEmpty())) {
             verify(listTools());
+        }
+        if (spec.getResources().isEmpty() && spec.getPrompts().isEmpty()) {
+            return;
+        }
+        if (transport.isLegacy()) {
+            Context.getCurrentLogger().info("consumes '" + getNamespace() + "': the upstream"
+                    + " speaks a legacy revision, whose resources and prompts Restlet's MCP client"
+                    + " cannot list: they are checked by their first read or get");
+            return;
+        }
+        List<String> problems = new ArrayList<>();
+        verifyResources(problems);
+        verifyPrompts(problems);
+        if (!problems.isEmpty()) {
+            throw new IllegalStateException("consumes type mcp '" + getNamespace() + "' ("
+                    + getEndpoint() + ") failed discovery: " + String.join("; ", problems));
         }
     }
 
     @Override
     public void stop() throws Exception {
         transport.stop();
+        reads.clear();
         client.stop();
+    }
+
+    /**
+     * Checks the declared resources against the upstream's listings: a fixed URI must be listed
+     * by {@code resources/list}, or match a template of {@code resources/templates/list}; a URI
+     * template must be listed by {@code resources/templates/list}.
+     */
+    void verifyResources(List<String> problems) {
+        Map<String, McpClientResourceSpec> declared = getMcpClientSpec().getResources();
+        if (declared.isEmpty()) {
+            return;
+        }
+        Set<String> uris = new HashSet<>();
+        listAll(UpstreamMethods.RESOURCES_LIST, "resources")
+                .forEach(resource -> uris.add(resource.path("uri").asString()));
+        Set<String> templates = new HashSet<>();
+        listAll(UpstreamMethods.RESOURCE_TEMPLATES_LIST, "resourceTemplates")
+                .forEach(template -> templates.add(template.path("uriTemplate").asString()));
+        for (McpClientResourceSpec resource : declared.values()) {
+            boolean found = resource.isTemplate() ? templates.contains(resource.getUri())
+                    : uris.contains(resource.getUri()) || templates.stream()
+                            .anyMatch(template -> matchesTemplate(template, resource.getUri()));
+            if (!found) {
+                problems.add("resource '" + resource.getName() + "' (" + resource.getUri()
+                        + ") not found upstream");
+            }
+        }
+    }
+
+    /** Whether a fixed URI is one of those a URI template's simple variables give. */
+    static boolean matchesTemplate(String template, String uri) {
+        java.util.regex.Matcher variable =
+                McpClientResourceSpec.TEMPLATE_VARIABLE.matcher(template);
+        StringBuilder regex = new StringBuilder();
+        int last = 0;
+        while (variable.find()) {
+            regex.append(java.util.regex.Pattern.quote(template.substring(last, variable.start())))
+                    .append("[^/]+");
+            last = variable.end();
+        }
+        if (last == 0) {
+            return false;
+        }
+        regex.append(java.util.regex.Pattern.quote(template.substring(last)));
+        return uri.matches(regex.toString());
+    }
+
+    /**
+     * Checks the declared prompts against {@code prompts/list}: each must be listed, declare only
+     * arguments the upstream knows, and declare every argument it requires.
+     */
+    void verifyPrompts(List<String> problems) {
+        Map<String, McpClientPromptSpec> declared = getMcpClientSpec().getPrompts();
+        if (declared.isEmpty()) {
+            return;
+        }
+        Map<String, JsonNode> byName = new LinkedHashMap<>();
+        listAll(UpstreamMethods.PROMPTS_LIST, "prompts")
+                .forEach(prompt -> byName.put(prompt.path("name").asString(), prompt));
+        for (McpClientPromptSpec prompt : declared.values()) {
+            JsonNode upstream = byName.get(prompt.getName());
+            if (upstream == null) {
+                problems.add("prompt '" + prompt.getName() + "' not found upstream");
+                continue;
+            }
+            Set<String> known = new HashSet<>();
+            for (JsonNode argument : upstream.path("arguments")) {
+                String name = argument.path("name").asString();
+                known.add(name);
+                if (argument.path("required").asBoolean(false)
+                        && !prompt.getArguments().containsKey(name)) {
+                    problems.add("prompt '" + prompt.getName() + "' does not declare required"
+                            + " upstream argument '" + name + "'");
+                }
+            }
+            for (String name : prompt.getArguments().keySet()) {
+                if (!known.contains(name)) {
+                    problems.add("prompt '" + prompt.getName() + "' declares argument '" + name
+                            + "' unknown upstream");
+                }
+            }
+        }
     }
 
     /**
@@ -501,7 +878,16 @@ public class McpClientAdapter extends ClientAdapter {
      * repeats or after {@link #MAX_LIST_PAGES} pages.
      */
     List<JsonNode> listTools() {
-        List<JsonNode> tools = new ArrayList<>();
+        return listAll(UpstreamMethods.TOOLS_LIST, "tools");
+    }
+
+    /**
+     * Lists all the items of a listing method ({@code tools/list}, {@code resources/list},
+     * {@code resources/templates/list}, {@code prompts/list}), following {@code nextCursor}.
+     * Stops with an error when a cursor repeats or after {@link #MAX_LIST_PAGES} pages.
+     */
+    List<JsonNode> listAll(String method, String field) {
+        List<JsonNode> items = new ArrayList<>();
         Set<String> seenCursors = new HashSet<>();
         String cursor = null;
         int pages = 0;
@@ -514,24 +900,23 @@ public class McpClientAdapter extends ClientAdapter {
         do {
             if (++pages > MAX_LIST_PAGES) {
                 throw new McpClientException("Upstream MCP server " + getEndpoint()
-                        + " returned more than " + MAX_LIST_PAGES + " tools/list pages");
+                        + " returned more than " + MAX_LIST_PAGES + " " + method + " pages");
             }
             ObjectNode params = JSON.createObjectNode();
             if (cursor != null) {
                 params.put("cursor", cursor);
             }
-            JsonNode result =
-                    transport.call("tools/list", null, params, templates, withCredential);
-            result.path("tools").forEach(tools::add);
+            JsonNode result = transport.call(method, null, params, templates, withCredential);
+            result.path(field).forEach(items::add);
             JsonNode next = result.get("nextCursor");
             cursor = next != null && !next.isNull() && !next.asString().isEmpty()
                     ? next.asString() : null;
             if (cursor != null && !seenCursors.add(cursor)) {
                 throw new McpClientException("Upstream MCP server " + getEndpoint()
-                        + " repeated tools/list cursor '" + cursor + "'");
+                        + " repeated " + method + " cursor '" + cursor + "'");
             }
         } while (cursor != null);
-        return tools;
+        return items;
     }
 
     /**

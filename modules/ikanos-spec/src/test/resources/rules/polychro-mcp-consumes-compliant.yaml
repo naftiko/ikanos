@@ -1,6 +1,7 @@
 # Polychro fixture — consumed MCP rules MUST NOT FIRE:
 #   HTTPS to a remote host, plain HTTP only to loopback (with and without a port),
-#   an endpoint taken whole from a binding, and every consumed tool declares hints.
+#   an endpoint taken whole from a binding, a server card over HTTPS, and every consumed tool
+#   declares hints.
 ikanos: "1.0.0-beta12"
 info:
   title: "Consumed MCP rules — compliant"
@@ -55,6 +56,25 @@ capability:
         get-invoice:
           description: Retrieve one invoice
           hints: { readOnly: true }
+    - type: mcp
+      namespace: card-billing
+      description: "Endpoint from a server card over HTTPS, resources and prompts only."
+      protocolVersion: auto
+      discovery:
+        mode: verify
+        card: https://billing.example.com/.well-known/mcp/server-card.json
+      resources:
+        invoice:
+          uri: invoices://{id}
+          description: One invoice
+          mimeType: application/json
+      prompts:
+        summarize-invoice:
+          description: Summarize one invoice
+          arguments:
+            id:
+              description: The invoice id
+              required: true
   exposes:
     - type: mcp
       namespace: billing-mcp

@@ -7,10 +7,13 @@ name in MCP_CONFORMANCE_SCENARIO and, for some scenarios, data in MCP_CONFORMANC
 Ikanos is no client SDK: its MCP client is the consumed adapter (``consumes: type: mcp``), which
 only runs inside a capability. So, for each scenario, this script:
 
-1. writes a capability that consumes the suite's server URL, declares the upstream tools the
-   scenario serves, and re-exposes each of them as a tool of its own MCP server, on a free port;
-2. starts ``ikanos serve`` with it (with ``discovery: verify``, start-up lists the upstream tools);
-3. calls those exposed tools, which makes the consumed adapter call the suite's server;
+1. writes a capability that consumes the suite's server URL, declares the upstream tools,
+   resources and prompts the scenario serves, and re-exposes each of them as a tool, resource or
+   prompt of its own MCP server, on a free port;
+2. starts ``ikanos serve`` with it (with ``discovery: verify``, start-up lists the upstream tools,
+   resources, resource templates and prompts);
+3. calls those exposed tools, reads those resources and gets those prompts, which makes the
+   consumed adapter call, read and get them from the suite's server;
 4. stops Ikanos, and exits 0 when every call succeeded.
 
 The suite judges what the consumed adapter sent. The exposed server is only the way in, the way
@@ -119,6 +122,19 @@ def plan(scenario, context):
     return {"test-tool": tool()}, "off", [("test-tool", {})]
 
 
+def items(scenario):
+    """The upstream resources ({name: uri}) and prompts ({name: arguments}) a scenario serves.
+
+    Each is declared under the consumed adapter, re-exposed, then read or got once. Only
+    http-standard-headers serves any: it checks the Mcp-Method and Mcp-Name headers of each.
+    """
+    if scenario == "http-standard-headers":
+        return ({"file-name": "file:///path/to/file%20name.txt",
+                 "example": "https://example.com/resource?id=123"},
+                {"test_prompt": {}})
+    return {}, {}
+
+
 def authentication(scenario, context, env, server_url=None):
     """The authentication an operator would declare with what the scenario gives, or None.
 
@@ -217,7 +233,7 @@ def schema_version():
     raise SystemExit(f"No ikanos version in {FIXTURE}")
 
 
-def capability(server_url, port, tools, discovery, auth):
+def capability(server_url, port, tools, discovery, auth, resources=None, prompts=None):
     def params(declared):
         return {name: {"type": kind, "required": required, "description": f"Argument {name}"}
                 for name, (kind, required) in declared.items()}
@@ -238,14 +254,31 @@ def capability(server_url, port, tools, discovery, auth):
             consumed["tools"][name]["inputParameters"] = params(spec["params"])
             exposed[name]["inputParameters"] = params(spec["params"])
             exposed[name]["with"] = {arg: f"driver.{arg}" for arg in spec["params"]}
+    exposed_resources, exposed_prompts = {}, {}
+    for name, uri in (resources or {}).items():
+        consumed.setdefault("resources", {})[name] = {"uri": uri,
+                                                      "description": f"Upstream resource {name}"}
+        exposed_resources[name] = {"title": f"Resource {name}", "uri": f"driver://{name}",
+                                   "description": f"Reads upstream resource {name}",
+                                   "call": f"upstream.{name}"}
+    for name, arguments in (prompts or {}).items():
+        consumed.setdefault("prompts", {})[name] = {"description": f"Upstream prompt {name}"}
+        if arguments:
+            consumed["prompts"][name]["arguments"] = {
+                arg: {"description": f"Argument {arg}", "required": True} for arg in arguments}
+        exposed_prompts[name] = {"title": f"Prompt {name}",
+                                 "description": f"Gets upstream prompt {name}",
+                                 "call": f"upstream.{name}"}
+    server = {"type": "mcp", "address": "127.0.0.1", "port": port, "namespace": "driver",
+              "description": "The way in to the consumed tools.", "tools": exposed}
+    if exposed_resources:
+        server["resources"] = exposed_resources
+    if exposed_prompts:
+        server["prompts"] = exposed_prompts
     document = {"ikanos": schema_version(),
                 "info": {"title": "MCP client conformance",
                          "description": "Consumes the suite's server for one client scenario."},
-                "capability": {"consumes": [consumed],
-                               "exposes": [{"type": "mcp", "address": "127.0.0.1", "port": port,
-                                            "namespace": "driver",
-                                            "description": "The way in to the consumed tools.",
-                                            "tools": exposed}]}}
+                "capability": {"consumes": [consumed], "exposes": [server]}}
     if auth and any(k in auth for k in ("clientSecret", "privateKey")):
         keys = {}
         if "clientSecret" in auth:
@@ -389,6 +422,20 @@ class Driver:
         log(f"tools/call {name} -> {json.dumps(message)[:500]}")
         return message.get("result") or {}, message.get("error")
 
+    def read(self, uri):
+        """Reads an exposed resource; counts a failure."""
+        message = self.rpc("resources/read", {"uri": uri}, uri)
+        log(f"resources/read {uri} -> {json.dumps(message)[:500]}")
+        if message.get("error") or "contents" not in (message.get("result") or {}):
+            self.failures += 1
+
+    def get(self, name, arguments):
+        """Gets an exposed prompt; counts a failure."""
+        message = self.rpc("prompts/get", {"name": name, "arguments": arguments}, name)
+        log(f"prompts/get {name} -> {json.dumps(message)[:500]}")
+        if message.get("error") or "messages" not in (message.get("result") or {}):
+            self.failures += 1
+
     def run(self, name, arguments, rounds=5):
         """Calls a tool, answering its questions, until it completes; counts a failure."""
         result, error = self.call(name, arguments)
@@ -453,6 +500,7 @@ def main():
     scenario = os.environ.get("MCP_CONFORMANCE_SCENARIO", "")
     context = json.loads(os.environ.get("MCP_CONFORMANCE_CONTEXT") or "{}")
     tools, discovery, calls = plan(scenario, context)
+    resources, prompts = items(scenario)
     env = {}
     auth = authentication(scenario, context, env, server_url)
 
@@ -467,7 +515,8 @@ def main():
         for attempt in (1, 2):
             port = free_port()
             with open(stem + ".yml", "w", encoding="utf-8") as file:
-                file.write(capability(server_url, port, tools, discovery, auth))
+                file.write(capability(server_url, port, tools, discovery, auth, resources,
+                                      prompts))
             log(f"scenario {scenario}: Ikanos consumes {server_url}, exposes port {port}")
             process = start(stem + ".yml", env, stem + ".log")
             if process is not None:
@@ -486,6 +535,10 @@ def main():
         else:
             for name, arguments in calls:
                 driver.run(name, arguments)
+        for name in resources:
+            driver.read(f"driver://{name}")
+        for name, arguments in prompts.items():
+            driver.get(name, {arg: "value" for arg in arguments})
         return 1 if driver.failures else 0
     finally:
         for running in list(RUNNING):

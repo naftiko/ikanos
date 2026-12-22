@@ -40,7 +40,10 @@ import io.ikanos.spec.util.StepOrder;
  *       the file content becomes a single {@code user} role message.</li>
  * </ul>
  *
- * <p>Either kind may declare {@code steps}, run before the messages are rendered, as a dynamic
+ * <p>A third kind re-exposes a prompt of a consumed MCP server ({@code call}): its messages are
+ * the upstream's, got with the caller's declared arguments.</p>
+ *
+ * <p>An inline or file-based prompt may declare {@code steps}, run before the messages are rendered, as a dynamic
  * resource runs its steps: each step's output is then available to the template as
  * {@code {{step-name.field}}}. Only declared {@code arguments} are rendered, and none may share a
  * step's name. An {@code elicit} step makes {@code prompts/get} ask its caller
@@ -65,6 +68,8 @@ public class McpServerPromptSpec {
 
     @JsonInclude(JsonInclude.Include.NON_NULL)
     private volatile String location;
+
+    private volatile String call;
 
     @JsonInclude(JsonInclude.Include.NON_NULL)
     private volatile AuthorizationSpec authorization;
@@ -101,6 +106,14 @@ public class McpServerPromptSpec {
 
     public String getLocation() { return location; }
     public void setLocation(String location) { this.location = location; }
+
+    /**
+     * @return the consumed MCP prompt this prompt re-exposes ({@code call:},
+     *         {@code namespace.prompt}), or {@code null}: its messages are then the upstream's
+     */
+    @JsonInclude(JsonInclude.Include.NON_NULL)
+    public String getCall() { return call; }
+    public void setCall(String call) { this.call = call; }
 
     /**
      * @return who may get this prompt ({@code authorization}): its {@code access}, scopes or

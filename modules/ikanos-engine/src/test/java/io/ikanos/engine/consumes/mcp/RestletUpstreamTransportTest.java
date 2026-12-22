@@ -287,7 +287,7 @@ class RestletUpstreamTransportTest {
         RestletUpstreamTransport transport = (RestletUpstreamTransport) adapter.transport();
 
         McpClientException error = assertThrows(McpClientException.class,
-                () -> transport.call("resources/read", "r1", IkanosMappers.json().createObjectNode(),
+                () -> transport.call("completion/complete", "r1", IkanosMappers.json().createObjectNode(),
                         Map.of()));
 
         assertTrue(error.getMessage().contains("not supported by the Restlet MCP client"),
@@ -391,6 +391,11 @@ class RestletUpstreamTransportTest {
     @Test
     void callShouldListAgainAndRetryWhenAJournaledCallGetsHeaderMismatch() {
         callAnswer = "\"result\":{\"resultType\":\"task\"," + TASK + "}";
+        // A listing kept for a minute: the second call reads the definition kept
+        listAnswer = """
+                "result":{"tools":[{"name":"get-invoice","inputSchema":{"type":"object",\
+                "properties":{"invoice-id":{"type":"string"}},"required":["invoice-id"]}}],\
+                "resultType":"complete","ttlMs":60000,"cacheScope":"private"}""";
         RestletUpstreamTransport transport = (RestletUpstreamTransport) adapter.transport();
         tools.jackson.databind.node.ObjectNode params = IkanosMappers.json().createObjectNode();
         params.put("name", "get-invoice");

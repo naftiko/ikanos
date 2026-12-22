@@ -17,6 +17,7 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import io.ikanos.engine.consumes.http.HttpClientAdapter;
+import io.ikanos.engine.consumes.mcp.McpClientAdapter;
 import io.ikanos.engine.exposes.rest.ForwardResponseHeaders;
 import io.ikanos.validation.QualifiedName;
 import io.ikanos.spec.consumes.http.AwsSigV4AuthenticationSpec;
@@ -25,6 +26,7 @@ import io.ikanos.spec.aggregates.AggregateFlowSpec;
 import io.ikanos.spec.aggregates.AggregateSpec;
 import io.ikanos.spec.exposes.ServerCallSpec;
 import io.ikanos.spec.exposes.ServerSpec;
+import io.ikanos.spec.exposes.mcp.McpServerPromptSpec;
 import io.ikanos.spec.exposes.mcp.McpServerResourceSpec;
 import io.ikanos.spec.exposes.mcp.McpServerSpec;
 import io.ikanos.spec.exposes.mcp.McpServerToolSpec;
@@ -134,6 +136,35 @@ public final class ConsumedReferenceValidator {
                 checkCall(resource.getValue().getCall(), where, clientAdapters);
                 checkSteps(resource.getValue().getSteps(), where, clientAdapters);
             }
+        }
+        if (mcp.getPrompts() != null) {
+            for (McpServerPromptSpec prompt : mcp.getPrompts().values()) {
+                checkPromptCall(prompt, "MCP prompt '" + prompt.getName() + "' in '"
+                        + mcp.getNamespace() + "'", clientAdapters);
+            }
+        }
+    }
+
+    /**
+     * A prompt's {@code call} must name a prompt a {@code consumes: type: mcp} adapter declares,
+     * and the prompt then has neither template, location nor steps.
+     */
+    private static void checkPromptCall(McpServerPromptSpec prompt, String where,
+            List<ClientAdapter> clientAdapters) {
+        if (prompt == null || prompt.getCall() == null) {
+            return;
+        }
+        if (!prompt.getTemplate().isEmpty() || prompt.getLocation() != null
+                || !prompt.getSteps().isEmpty()) {
+            throw new IllegalArgumentException(where + " declares call with template, location"
+                    + " or steps: a prompt that calls a consumed prompt has its messages");
+        }
+        QualifiedName target = QualifiedName.parse(prompt.getCall());
+        ClientAdapter adapter = target == null ? null
+                : adapterFor(target.namespace(), clientAdapters);
+        if (!(adapter instanceof McpClientAdapter mcp) || !mcp.declaresPrompt(target.name())) {
+            throw new IllegalArgumentException(where + " calls '" + prompt.getCall()
+                    + "', which is not a prompt of a consumes type mcp adapter");
         }
     }
 

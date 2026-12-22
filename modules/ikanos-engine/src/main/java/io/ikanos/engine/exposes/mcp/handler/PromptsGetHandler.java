@@ -151,6 +151,14 @@ public class PromptsGetHandler extends McpCallHandler {
      */
     ObjectNode renderPrompt(String name, Map<String, Object> arguments) throws Exception {
         PromptHandler prompts = adapter.getPromptHandler();
+        io.ikanos.spec.exposes.mcp.McpServerPromptSpec spec = prompts.find(name);
+        if (spec != null && spec.getCall() != null) {
+            // A consumed MCP prompt: its messages, as the upstream gave them
+            ObjectNode result = MAPPER.createObjectNode();
+            result.set("messages", promptSteps().get(spec, arguments).deepCopy());
+            result.put(McpResultType.FIELD, McpResultType.COMPLETE.wireValue());
+            return result;
+        }
         Map<String, Object> values = promptSteps().run(prompts.find(name), arguments);
         List<PromptHandler.RenderedMessage> messages = prompts.render(name, values);
 
