@@ -15,6 +15,7 @@ package io.ikanos.engine.events;
 
 import java.nio.charset.StandardCharsets;
 import java.time.Clock;
+import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.Comparator;
@@ -87,6 +88,16 @@ final class StatefulTriggers {
 
     /** The locks the buffers share, by the hash of their ID. */
     private static final int BUFFER_GUARDS = 64;
+
+    /**
+     * How long a timer of a buffer no trigger of this replica keeps is left to the others (a
+     * replica running another version of the capability, during a rolling deploy) after the
+     * buffer's newest event, before it is dropped.
+     */
+    static final Duration UNKNOWN_GRACE = Duration.ofHours(1);
+
+    /** When such a timer is looked at again, by any replica. */
+    static final Duration UNKNOWN_RETRY = Duration.ofSeconds(30);
 
     private static final String ARRIVED = "arrivedAt";
     private static final String TIMED_OUT = "timedOut";
@@ -327,13 +338,10 @@ final class StatefulTriggers {
         int split = name.indexOf('|');
         String buffer = split < 0 ? name : name.substring(0, split);
         FlowTrigger trigger = triggerOf(buffer);
-        if (trigger == null) {
-            // Its flow no longer keeps state: what its buffer holds starts nothing any more
-            LOGGER.log(Level.INFO, () -> "Timer '" + name + "' names no stateful trigger of this"
-                    + " capability; dropped");
-            return Optional.empty();
-        }
         Instant now = clock.instant();
+        if (trigger == null) {
+            return unknown(name, buffer, now);
+        }
         synchronized (guard(buffer)) {
             List<Buffered> events = events(buffer);
             if (events.isEmpty()) {
@@ -369,6 +377,28 @@ final class StatefulTriggers {
             window(trigger, buffer, key, events, end);
             return Optional.empty();
         }
+    }
+
+    /**
+     * A timer of a buffer no trigger of this replica keeps: left to another replica, which may
+     * run a version of the capability that has it, until {@link #UNKNOWN_GRACE} after the
+     * buffer's newest event; then its flow no longer keeps state, and the timer is dropped.
+     */
+    private Optional<Instant> unknown(String name, String buffer, Instant now) {
+        if (!buffer.startsWith(BUFFER_PREFIX)) {
+            return Optional.empty();
+        }
+        List<Buffered> events = events(buffer);
+        if (events.isEmpty()) {
+            return Optional.empty();
+        }
+        Instant newest = events.get(events.size() - 1).arrivedAt();
+        if (newest.plus(UNKNOWN_GRACE).isAfter(now)) {
+            return Optional.of(now.plus(UNKNOWN_RETRY));
+        }
+        LOGGER.log(Level.INFO, () -> "Timer '" + name + "' names no stateful trigger of this"
+                + " capability since " + UNKNOWN_GRACE + "; dropped");
+        return Optional.empty();
     }
 
     /**
