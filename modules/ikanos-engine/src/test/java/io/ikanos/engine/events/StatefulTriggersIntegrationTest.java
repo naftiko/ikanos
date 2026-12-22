@@ -125,12 +125,14 @@ class StatefulTriggersIntegrationTest {
                           outputParameters:
                             imo: { type: string, required: true }
                             count: { type: integer, required: true }
+                            last: { type: string, required: true }
                         departure-cleared:
                           description: A ship changed status twice
                           kind: derived
                           outputParameters:
                             imo: { type: string, required: true }
                             count: { type: integer, required: true }
+                            last: { type: string, required: true }
                       flows:
                         tally:
                           description: Counts the changes of a ship until its session is full
@@ -139,15 +141,19 @@ class StatefulTriggersIntegrationTest {
                             window: { kind: session, sizeMs: 600000 }
                             groupBy: "$.data.imo"
                             maxEvents: 2
-                            with: { imo: "$.window.key", count: "$.window.count" }
+                            with:
+                              imo: "$.window.key"
+                              count: "$.window.count"
+                              last: "$.window.events[1].data.newStatus"
                           inputParameters:
                             imo: { type: string, description: The ship, required: true }
                             count: { type: integer, description: The changes, required: true }
+                            last: { type: string, description: The second status, required: true }
                           steps:
                             - name: publish
                               type: emit
                               event: voyages.departures-tallied
-                              with: { imo: "{{imo}}", count: "{{count}}" }
+                              with: { imo: "{{imo}}", count: "{{count}}", last: "{{last}}" }
                         clear:
                           description: Clears a ship at its second change
                           on:
@@ -156,15 +162,19 @@ class StatefulTriggersIntegrationTest {
                             complete: { count: 2 }
                             withinMs: 600000
                             maxEvents: 10
-                            with: { imo: "$.correlation.key", count: "$.correlation.count" }
+                            with:
+                              imo: "$.correlation.key"
+                              count: "$.correlation.count"
+                              last: "$.correlation.events[1].data.newStatus"
                           inputParameters:
                             imo: { type: string, description: The ship, required: true }
                             count: { type: integer, description: The changes, required: true }
+                            last: { type: string, description: The second status, required: true }
                           steps:
                             - name: publish
                               type: emit
                               event: voyages.departure-cleared
-                              with: { imo: "{{imo}}", count: "{{count}}" }
+                              with: { imo: "{{imo}}", count: "{{count}}", last: "{{last}}" }
                   exposes:
                     - type: control
                       address: localhost
@@ -264,9 +274,12 @@ class StatefulTriggersIntegrationTest {
         assertEquals(1, cleared.size(), events.toString());
         assertEquals("IMO1", field(cleared.get(0), "imo"));
         assertEquals("2", field(cleared.get(0), "count"));
+        // A kept redelivery would fill both with d-1 twice: the second event is d-2's
+        assertEquals("arrived", field(cleared.get(0), "last"), "the redelivery was dropped");
         List<LoggedEvent> tallied = named(events, "voyages.departures-tallied");
         assertEquals(1, tallied.size(), events.toString());
-        assertEquals("2", field(tallied.get(0), "count"), "the redelivery was dropped");
+        assertEquals("2", field(tallied.get(0), "count"));
+        assertEquals("arrived", field(tallied.get(0), "last"), "the redelivery was dropped");
     }
 
     @Test
