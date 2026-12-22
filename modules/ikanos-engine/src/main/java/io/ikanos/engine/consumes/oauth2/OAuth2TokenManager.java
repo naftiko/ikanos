@@ -161,6 +161,11 @@ public final class OAuth2TokenManager {
      * the store's entry is older and must not replace it.
      */
     private boolean refreshTokenUnshared;
+    /**
+     * The last token the API refused, never served from the store again: the store keeps it until
+     * a new token replaces it, which a failing token endpoint delays.
+     */
+    private volatile String refusedToken;
     /** Guarded by {@link #lock}: what discovery found, once (#1220); credentials stay bound to it. */
     private volatile TokenEndpointDiscovery.Discovered discovered;
     /** Guarded by {@link #lock}: the client authentication method chosen with discovery. */
@@ -259,8 +264,10 @@ public final class OAuth2TokenManager {
             return snapshot.value();
         }
         // Another replica, or this process before a restart, may have a fresh one
+        String refused = refusedToken;
         Token shared = state == null ? null : stored(false);
-        if (shared != null && now.isBefore(shared.renewAt())) {
+        if (shared != null && now.isBefore(shared.renewAt())
+                && !shared.value().equals(refused)) {
             // Not kept in current outside the lock: a renewal under it may have just replaced it
             return shared.value();
         }
@@ -279,7 +286,7 @@ public final class OAuth2TokenManager {
             if (renewed != null && now.isBefore(renewed.renewAt())) {
                 return renewed.value();
             }
-            return obtain(now, null);
+            return obtain(now, refusedToken);
         } finally {
             lock.unlock();
         }
@@ -321,6 +328,7 @@ public final class OAuth2TokenManager {
             }
             lastRenewal = now;
             current = null;
+            refusedToken = failedToken;
             return obtain(now, failedToken);
         } finally {
             lock.unlock();
