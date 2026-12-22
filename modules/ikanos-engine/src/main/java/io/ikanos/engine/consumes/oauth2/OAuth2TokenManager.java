@@ -156,6 +156,11 @@ public final class OAuth2TokenManager {
      * memory only (#1219); {@code null} while the bound one is still current.
      */
     private String rotatedRefreshToken;
+    /**
+     * Guarded by {@link #lock}: whether {@link #rotatedRefreshToken} failed to reach the store, so
+     * the store's entry is older and must not replace it.
+     */
+    private boolean refreshTokenUnshared;
     /** Guarded by {@link #lock}: what discovery found, once (#1220); credentials stay bound to it. */
     private volatile TokenEndpointDiscovery.Discovered discovered;
     /** Guarded by {@link #lock}: the client authentication method chosen with discovery. */
@@ -256,7 +261,7 @@ public final class OAuth2TokenManager {
         // Another replica, or this process before a restart, may have a fresh one
         Token shared = state == null ? null : stored(false);
         if (shared != null && now.isBefore(shared.renewAt())) {
-            current = shared;
+            // Not kept in current outside the lock: a renewal under it may have just replaced it
             return shared.value();
         }
         if (snapshot != null && now.isBefore(snapshot.expiresAt())) {
@@ -451,6 +456,11 @@ public final class OAuth2TokenManager {
         if (!isRefreshGrant()) {
             return;
         }
+        if (refreshTokenUnshared) {
+            // The store holds an older one: this replica's rotated token is the newest known
+            shareRefreshToken(rotatedRefreshToken);
+            return;
+        }
         java.util.Optional<ClientState.Entry> entry =
                 state.readFresh(storeKey("oauth2/refresh-token/"));
         if (entry.isEmpty()) {
@@ -474,7 +484,7 @@ public final class OAuth2TokenManager {
         ObjectNode node = IkanosMappers.json().createObjectNode();
         node.put("refreshToken", rotated);
         node.put("bound", bound);
-        state.write(storeKey("oauth2/refresh-token/"), node, null);
+        refreshTokenUnshared = !state.write(storeKey("oauth2/refresh-token/"), node, null);
     }
 
     /** The digest of the bound refresh token, or {@code null} when it does not render. */

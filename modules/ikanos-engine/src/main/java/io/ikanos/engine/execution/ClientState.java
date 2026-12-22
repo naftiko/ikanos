@@ -161,19 +161,22 @@ public final class ClientState {
      * Writes {@code value} under {@code key}, whatever is there.
      *
      * @param ttl how long it lives, or {@code null} for ever
+     * @return whether the store kept it
      */
-    public void write(String key, JsonNode value, Duration ttl) {
+    public boolean write(String key, JsonNode value, Duration ttl) {
         if (paused()) {
             cache.remove(key);
-            return;
+            return false;
         }
         try {
             long version = store.put(namespace, key, seal(key, value), ttl);
             succeeded();
             remember(key, new Entry(value, version));
+            return true;
         } catch (RuntimeException e) {
             failed("write", e);
             cache.remove(key);
+            return false;
         }
     }
 
@@ -283,7 +286,7 @@ public final class ClientState {
                     lease = renewed.get();
                 } catch (RuntimeException e) {
                     // Retried at the next period; the lease expires on its own if the store stays down.
-                    failed("lease renewal", e);
+                    failed("lease renewal", e, false);
                 }
             }
         }
@@ -293,7 +296,7 @@ public final class ClientState {
                 store.release(lease);
             } catch (RuntimeException e) {
                 // Expires on its own.
-                failed("lease release", e);
+                failed("lease release", e, false);
             }
         }
 
@@ -346,20 +349,23 @@ public final class ClientState {
 
     private boolean paused() {
         long until = pausedUntil;
-        if (until == 0) {
-            return false;
-        }
-        if (System.nanoTime() - until < 0) {
-            return true;
-        }
-        pausedUntil = 0;
-        return false;
+        return until != 0 && System.nanoTime() - until < 0;
     }
 
     private void failed(String operation, RuntimeException e) {
+        failed(operation, e, true);
+    }
+
+    /**
+     * @param pause whether to leave the store alone for {@link #PAUSE}: not for the background
+     *        renewal and release of a lease, which no caller waits on
+     */
+    private void failed(String operation, RuntimeException e, boolean pause) {
         // The class only: a driver message may quote a value or the store's URL.
-        long until = System.nanoTime() + PAUSE.toNanos();
-        pausedUntil = until == 0 ? 1 : until;
+        if (pause) {
+            long until = System.nanoTime() + PAUSE.toNanos();
+            pausedUntil = until == 0 ? 1 : until;
+        }
         Level level = failing.getAndSet(true) ? Level.FINE : Level.WARNING;
         LOGGER.log(level, "consumes '" + namespace + "': the durability store failed a client "
                 + "state " + operation + " (" + e.getClass().getSimpleName() + "); this replica "
