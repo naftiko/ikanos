@@ -1005,6 +1005,30 @@ public class McpServerAdapter extends ServerAdapter {
     }
 
     /**
+     * The {@code context.arguments} of the forwarded completion of the variable {@code target}
+     * of the consumed URI template {@code template} reads: every other variable of it, by its
+     * upstream name, valued as a read of {@code template} would value it. A variable its own URI
+     * fills has the value {@code given} holds for it, when it holds one; a variable its
+     * {@code with} fills, from the caller's claims, a constant or another variable, has the
+     * value that {@code with} renders, the caller unable to give another, so the upstream is
+     * asked within the same scope as a read.
+     *
+     * @param given the values the client gave, by the names of {@code template}'s own variables
+     * @return the context, or {@code null} when a variable that {@code with} fills renders to
+     *         nothing: the completion is then not asked for
+     */
+    public Map<String, String> consumedTemplateContext(McpServerResourceSpec template,
+            String target, Map<String, String> given) {
+        io.ikanos.spec.consumes.mcp.McpClientResourceSpec read =
+                reExposedItems.consumedResource(template);
+        if (read == null || !read.isTemplate() || !template.isTemplate()) {
+            return new HashMap<>();
+        }
+        return ReExposedItems.consumedContext(template, read, target, given,
+                CallerClaims.current(), getMcpServerSpec().getNamespace());
+    }
+
+    /**
      * The arguments the consumed MCP prompt {@code prompt} calls declares, or {@code null} when
      * it calls none.
      */
