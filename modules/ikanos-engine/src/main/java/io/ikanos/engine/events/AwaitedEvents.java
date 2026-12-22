@@ -1,0 +1,316 @@
+/**
+ * Copyright 2025-2026 Naftiko
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License"); you may not use this file except
+ * in compliance with the License. You may obtain a copy of the License at
+ *
+ * http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software distributed under the License
+ * is distributed on an "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express
+ * or implied. See the License for the specific language governing permissions and limitations under
+ * the License.
+ */
+package io.ikanos.engine.events;
+
+import java.time.Clock;
+import java.time.Instant;
+import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
+import java.util.List;
+import java.util.Map;
+import java.util.Optional;
+import java.util.Set;
+import java.util.function.Consumer;
+import java.util.logging.Level;
+import java.util.logging.Logger;
+
+import io.ikanos.durable.ExecutionId;
+import io.ikanos.durable.ExecutionRequest;
+import io.ikanos.durable.NodePath;
+import io.ikanos.durable.core.JournaledRunner;
+import io.ikanos.durable.store.ExecutionIndex;
+import io.ikanos.durable.store.ExecutionRecord;
+import io.ikanos.durable.store.ExecutionStatus;
+import io.ikanos.engine.execution.StepInterpreter;
+import io.ikanos.spec.util.IkanosMappers;
+import io.ikanos.spec.util.OperationStepAwaitSpec;
+import io.ikanos.validation.AwaitMatch;
+import io.ikanos.validation.EventExpressions;
+import io.ikanos.validation.StepGuard;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.ObjectNode;
+
+/**
+ * The waits of {@code await} steps (plan item 22): each is an execution of the index, labelled
+ * with the digest of the value an arriving event must match ({@link AwaitMatch}), holding what
+ * the step's {@code match} reads, and a durable timer at its deadline. An arriving event finds
+ * its waits through the label, then checks {@code match} as a whole; the first of the event and
+ * the timeout is delivered to the waiting steps' execution, at the step's arrival path, and
+ * wakes the execution the flow runs in.
+ */
+public final class AwaitedEvents {
+
+    /** The kind of the durable timers of the waits. */
+    static final String TIMER_KIND = "await";
+    /** The label of a wait: the digest of the value it matches. */
+    static final String LABEL = "await";
+    /** The entry of a wait's execution record. */
+    static final String ENTRY = "await";
+
+    private static final String WAIT_PREFIX = "await:";
+    private static final String ROOT = "root";
+    private static final String EXECUTION = "execution";
+    private static final String PATH = "path";
+    private static final String STEP = "step";
+    private static final String MATCH = "match";
+    private static final String EVENTS = "events";
+    private static final String PARAMETERS = "parameters";
+    private static final String DEADLINE = "deadline";
+
+    private static final Logger LOGGER = Logger.getLogger(AwaitedEvents.class.getName());
+    private static final ObjectMapper MAPPER = IkanosMappers.json();
+
+    private final JournaledRunner runner;
+    private final ExecutionIndex index;
+    private final Clock clock;
+    private final long evaluationLimit;
+    private final Consumer<ExecutionId> wake;
+    /** The event-side expressions of the waits on each event, by event name. */
+    private final Map<String, Set<String>> sides = new LinkedHashMap<>();
+    private volatile DurableTimers timers;
+
+    /**
+     * @param steps the {@code await} steps of the capability's flows
+     * @param wake wakes the execution a flow runs in, once something arrived for its steps
+     */
+    AwaitedEvents(JournaledRunner runner, ExecutionIndex index, Clock clock,
+            Iterable<OperationStepAwaitSpec> steps, long evaluationLimit,
+            Consumer<ExecutionId> wake) {
+        this.runner = runner;
+        this.index = index;
+        this.clock = clock;
+        this.evaluationLimit = evaluationLimit;
+        this.wake = wake;
+        for (OperationStepAwaitSpec step : steps) {
+            AwaitMatch match = AwaitMatch.of(step.getMatch());
+            if (match == null) {
+                continue;
+            }
+            for (String event : step.getEventNames()) {
+                sides.computeIfAbsent(event, e -> new LinkedHashSet<>()).add(match.eventSide());
+            }
+        }
+    }
+
+    /** Whether no step waits for an event. */
+    boolean isEmpty() {
+        return sides.isEmpty();
+    }
+
+    /** Sets the timers the waits time out through: before the first wait. */
+    void useTimers(DurableTimers timers) {
+        this.timers = timers;
+    }
+
+    /**
+     * Registers the wait of an {@code await} step: its record, labelled with the value an
+     * arriving event must match, and its timer. Registering again, as a replay after a crash
+     * does, keeps the first record and moves the timer.
+     *
+     * @param root the execution the flow runs in, which an event or the timeout wakes
+     * @param execution the execution of the waiting steps
+     * @param arrival where the event or the timeout is delivered
+     * @param parameters the flow's inputs and the outputs of the steps before the await
+     * @return the wait's deadline, recorded as the registration's outcome
+     */
+    public JsonNode register(OperationStepAwaitSpec step, ExecutionId root, ExecutionId execution,
+            NodePath arrival, Map<String, Object> parameters) {
+        boolean triggered = runner.record(root)
+                .map(record -> record.labels().containsKey(TriggeredExecutions.TRIGGER))
+                .orElse(false);
+        if (!triggered) {
+            throw new IllegalStateException("Step '" + step.getName() + "' awaits an event,"
+                    + " which only a flow started by an event (on) does: this run was started"
+                    + " otherwise, such as by a tool");
+        }
+        AwaitMatch match = AwaitMatch.of(step.getMatch());
+        Object expected = StepGuard.value("The match of step '" + step.getName() + "'",
+                match.fixedSide(), parameters, evaluationLimit);
+        if (expected == null) {
+            throw new IllegalStateException("The match of step '" + step.getName() + "' compares"
+                    + " the event with " + match.fixedSide() + ", which has no value in this"
+                    + " run: no event could match");
+        }
+        Instant deadline = clock.instant().plusMillis(step.getTimeoutMs());
+        ObjectNode wait = MAPPER.createObjectNode();
+        wait.put(ROOT, root.value());
+        wait.put(EXECUTION, execution.value());
+        wait.put(PATH, arrival.value());
+        wait.put(STEP, step.getName());
+        wait.put(MATCH, step.getMatch());
+        step.getEventNames().forEach(wait.putArray(EVENTS)::add);
+        wait.set(PARAMETERS, MAPPER.valueToTree(parameters));
+        wait.put(DEADLINE, deadline.toEpochMilli());
+        ExecutionId id = waitId(execution, arrival);
+        runner.start(ExecutionRequest.of(id, wait), ENTRY,
+                Map.of(LABEL, TriggeredExecutions.digest(canonical(expected))));
+        timers.schedule(TIMER_KIND, id.value(), deadline);
+        ObjectNode registered = MAPPER.createObjectNode();
+        registered.put(DEADLINE, deadline.toString());
+        return registered;
+    }
+
+    /**
+     * Offers an arriving event to the waits on it: each registered before it arrived whose
+     * value it matches, and whose {@code match} it holds, gets it, unless its timeout or another
+     * event came first. A wait does not look back ({@code lookbackMs} is not run): an event
+     * the log replays after a restart ends no wait registered after it.
+     *
+     * @param arrivedAt when the event was received or recorded in the log
+     * @return the waits it was delivered to
+     */
+    int offer(EventEnvelope event, Instant arrivedAt) {
+        Set<String> eventSides = sides.get(event.name());
+        if (eventSides == null) {
+            return 0;
+        }
+        JsonNode envelope = event.toJson();
+        Map<String, Object> roots = Map.of(EventExpressions.EVENT,
+                MAPPER.convertValue(envelope, Object.class));
+        int delivered = 0;
+        for (String side : eventSides) {
+            Object value;
+            try {
+                value = StepGuard.value("The match of an await on " + event.name(), side, roots,
+                        evaluationLimit);
+            } catch (IllegalArgumentException e) {
+                continue;
+            }
+            if (value == null) {
+                continue;
+            }
+            for (ExecutionRecord record : index.findByLabel(LABEL,
+                    TriggeredExecutions.digest(canonical(value)))) {
+                if (record.status() == ExecutionStatus.RUNNING
+                        && !record.createdAt().isAfter(arrivedAt)
+                        && matches(record, event, roots)) {
+                    ObjectNode arrived = MAPPER.createObjectNode();
+                    arrived.put(StepInterpreter.TIMED_OUT, false);
+                    arrived.set(EventExpressions.EVENT, envelope);
+                    if (resolve(record.executionId(), arrived)) {
+                        delivered++;
+                    }
+                }
+            }
+        }
+        return delivered;
+    }
+
+    private boolean matches(ExecutionRecord record, EventEnvelope event,
+            Map<String, Object> roots) {
+        JsonNode wait = wait(record.executionId());
+        if (wait == null) {
+            return false;
+        }
+        boolean awaited = false;
+        for (JsonNode name : wait.path(EVENTS)) {
+            awaited |= name.asString().equals(event.name());
+        }
+        if (!awaited) {
+            return false;
+        }
+        @SuppressWarnings("unchecked")
+        Map<String, Object> parameters = new LinkedHashMap<>(
+                MAPPER.convertValue(wait.path(PARAMETERS), Map.class));
+        parameters.putAll(roots);
+        String label = "The match of step '" + wait.path(STEP).asString() + "'";
+        try {
+            return StepGuard.holdsAs(label, wait.path(MATCH).asString(), parameters,
+                    evaluationLimit);
+        } catch (RuntimeException e) {
+            LOGGER.log(Level.WARNING, label + " could not be evaluated on event '"
+                    + event.eventId() + "'; it does not match", e);
+            return false;
+        }
+    }
+
+    /**
+     * Fires the timer of a wait: delivers its timeout, unless an event came first.
+     *
+     * @return when to look again: the deadline, when a registration moved it later
+     */
+    Optional<Instant> fire(String name) {
+        ExecutionId id = new ExecutionId(name);
+        if (index.find(id).map(ExecutionRecord::status).orElse(null)
+                != ExecutionStatus.RUNNING) {
+            return Optional.empty();
+        }
+        JsonNode wait = wait(id);
+        if (wait == null) {
+            index.updateStatus(id, ExecutionStatus.COMPLETED);
+            return Optional.empty();
+        }
+        Instant deadline = Instant.ofEpochMilli(wait.path(DEADLINE).asLong());
+        if (deadline.isAfter(clock.instant())) {
+            return Optional.of(deadline);
+        }
+        ObjectNode timedOut = MAPPER.createObjectNode();
+        timedOut.put(StepInterpreter.TIMED_OUT, true);
+        resolve(id, timedOut);
+        return Optional.empty();
+    }
+
+    /**
+     * Delivers what arrived to the waiting steps, ends the wait, and wakes the flow's
+     * execution: delivered first, so a crash before the wake leaves an update a restart finds.
+     *
+     * @return whether it was the first to arrive
+     */
+    private boolean resolve(ExecutionId id, ObjectNode arrived) {
+        JsonNode wait = wait(id);
+        if (wait == null) {
+            return false;
+        }
+        boolean first = runner.deliver(new ExecutionId(wait.path(EXECUTION).asString()),
+                new NodePath(wait.path(PATH).asString()), arrived);
+        index.updateStatus(id, ExecutionStatus.COMPLETED);
+        if (first) {
+            wake.accept(new ExecutionId(wait.path(ROOT).asString()));
+        }
+        return first;
+    }
+
+    private JsonNode wait(ExecutionId id) {
+        return runner.input(id).map(input -> MAPPER.valueToTree(input)).map(JsonNode.class::cast)
+                .orElse(null);
+    }
+
+    /** The wait of the steps of {@code execution} at {@code arrival}. */
+    static ExecutionId waitId(ExecutionId execution, NodePath arrival) {
+        return new ExecutionId(WAIT_PREFIX + TriggeredExecutions.digest(execution.value() + "\n"
+                + arrival.value()));
+    }
+
+    /**
+     * The value an event field and a run's value are compared on: a number by its decimal
+     * value, so {@code 5} and {@code 5.0} match as {@code ==} does; a string as itself; any
+     * other value as its JSON.
+     */
+    static String canonical(Object value) {
+        JsonNode node = MAPPER.valueToTree(value);
+        if (node.isNumber()) {
+            return "n:" + node.decimalValue().stripTrailingZeros().toPlainString();
+        }
+        if (node.isString()) {
+            return "s:" + node.asString();
+        }
+        return "j:" + node;
+    }
+
+    /** The wait records a test can list. */
+    List<ExecutionRecord> waits(String value) {
+        return index.findByLabel(LABEL, TriggeredExecutions.digest(canonical(value)));
+    }
+}

@@ -3425,6 +3425,26 @@ public class IkanosPolychroRulesetTest {
     }
 
     @Test
+    public void awaitKeyMatchRuleShouldFireOnAMatchWithoutAnIndexedEquality() {
+        assertFiresOn(EVENTS_VIOLATIONS, "ikanos-event-await-key-match", List.of(
+                FLOWS + "wait-departure.steps[1].match"));
+        assertFiresOn(EVENT_FLOWS_VIOLATIONS, "ikanos-event-await-key-match", List.of());
+    }
+
+    @Test
+    public void awaitDurabilityRuleShouldFireOnAWaitUnderNone() {
+        assertFiresOn(EVENTS_VIOLATIONS, "ikanos-event-await-durability", List.of(
+                FLOWS + "wait-departure.steps[1]"));
+        assertFiresOn(EVENT_FLOWS_VIOLATIONS, "ikanos-event-await-durability", List.of());
+    }
+
+    @Test
+    public void awaitMemoryRuleShouldWarnOnAWaitUnderMemory() {
+        assertFiresOn(EVENT_FLOWS_VIOLATIONS, "ikanos-event-await-memory", List.of(
+                FLOWS + "await-review.steps[0]"));
+    }
+
+    @Test
     public void orderedRedundantRuleShouldWarnOnAnOrderedWindow() {
         assertFiresOn(EVENT_FLOWS_VIOLATIONS, "ikanos-event-ordered-redundant", List.of(
             FLOWS + "tally-pushes.on.ordered"));

@@ -95,6 +95,20 @@ capability:
               type: emit
               event: builds.builds-summarized
               with: { count: "{{count}}" }
+        # ikanos-event-await-memory: a wait under durability mode memory
+        await-review:
+          description: Waits for the review of a push
+          on:
+            event: github.push-received
+            with: { ref: "$.data.ref" }
+          inputParameters:
+            ref: { type: string, description: The ref pushed, required: true }
+          steps:
+            - name: wait-review
+              type: await
+              event: github.push-received
+              match: "event.data.ref == ref && event.data.reviewed"
+              timeoutMs: 60000
         start-build:
           description: Starts a build on a push
           on:

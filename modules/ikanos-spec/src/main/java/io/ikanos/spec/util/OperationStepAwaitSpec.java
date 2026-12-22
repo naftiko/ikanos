@@ -22,10 +22,9 @@ import com.fasterxml.jackson.annotation.JsonInclude;
 /**
  * An {@code await} step: suspends the flow until an event of {@code event} (or one of
  * {@code events}) that holds {@code match} arrives, or until {@code timeoutMs} passes. Its output
- * is {@code {event, timedOut}}.
- *
- * <p>Declared and validated only: the engine refuses to load a capability that uses one until
- * it runs MCP Events.</p>
+ * is {@code {event, timedOut}}; once {@code timeoutMs} passed, the flow fails, or goes on with
+ * {@code timedOut: true} under {@code onTimeout: continue}. {@code lookbackMs} is declared and
+ * validated only.
  */
 @JsonInclude(JsonInclude.Include.NON_NULL)
 public class OperationStepAwaitSpec extends OperationStepSpec {
@@ -35,6 +34,12 @@ public class OperationStepAwaitSpec extends OperationStepSpec {
     private volatile String match;
     private volatile Long lookbackMs;
     private volatile Long timeoutMs;
+    private volatile String onTimeout;
+
+    /** {@code onTimeout}: the step fails once {@code timeoutMs} passed (the default). */
+    public static final String TIMEOUT_FAIL = "fail";
+    /** {@code onTimeout}: the step ends with {@code timedOut: true}, and the flow goes on. */
+    public static final String TIMEOUT_CONTINUE = "continue";
 
     public OperationStepAwaitSpec() {
         this(null);
@@ -96,5 +101,20 @@ public class OperationStepAwaitSpec extends OperationStepSpec {
 
     public void setTimeoutMs(Long timeoutMs) {
         this.timeoutMs = timeoutMs;
+    }
+
+    /** @return what the step does once {@code timeoutMs} passed: {@code fail} or {@code continue} */
+    public String getOnTimeout() {
+        return onTimeout;
+    }
+
+    public void setOnTimeout(String onTimeout) {
+        this.onTimeout = onTimeout;
+    }
+
+    /** @return whether the flow goes on, with {@code timedOut: true}, once the wait times out */
+    @JsonIgnore
+    public boolean continuesOnTimeout() {
+        return TIMEOUT_CONTINUE.equals(onTimeout);
     }
 }

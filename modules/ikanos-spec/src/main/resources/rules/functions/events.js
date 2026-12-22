@@ -36,6 +36,12 @@
  *                       (`partition`: a source that is not a Kafka one), or on a contract.
  *   - "event-ordered-redundant": a trigger with `on.ordered` and `correlate` or `window`, which
  *                       start one execution per key or window already.
+ *   - "await-key-match": an `await` step whose `match` has no top-level `==` between a field of
+ *                       `event` and a value known when the step starts, through which the
+ *                       engine finds the waits an arriving event ends.
+ *   - "await-durability": a flow with an `await` step under durability mode `none`, which keeps
+ *                       no wait; with `functionOptions.mode: memory`, one under `memory`, whose
+ *                       waits a restart loses.
  *   - "event-stateful-durability": a stateful trigger (`correlate`, `window`, `debounce`,
  *                       `throttle`) under durability mode `none`, which keeps no state; with
  *                       `functionOptions.mode: memory`, one under `memory`, whose state a
@@ -92,6 +98,10 @@ export default function events(document, options) {
     checkOrderedRedundant(document, results);
   } else if (check === "event-stateful-durability") {
     checkStatefulDurability(document, options.mode === "memory" ? "memory" : "none", results);
+  } else if (check === "await-key-match") {
+    checkAwaitKeyMatch(document, results);
+  } else if (check === "await-durability") {
+    checkAwaitDurability(document, options.mode === "memory" ? "memory" : "none", results);
   } else if (check === "webhook-secret-binds") {
     webhooks(document, (hooks, path) => secrets(hooks).forEach((secret, index) => {
       if (typeof secret === "string" && secret.replace(TAG, "").trim() !== "") {
@@ -649,6 +659,137 @@ function checkStatefulDurability(document, flagged, results) {
           + "durability mode 'memory': a restart loses the events it holds. Declare 'local' or "
           + "'distributed' to keep them.",
       path: path.concat("on", options[0]),
+    });
+  });
+}
+
+/** The `await` steps of a flow, nested ones included, with their paths. */
+function awaitSteps(flow, path) {
+  return allSteps(flow.steps, path.concat("steps"), [])
+    .filter(({ step }) => step.type === "await");
+}
+
+/** `text` split at each top-level `operator`, or `[text]` when it has a top-level `||` or `?`. */
+function splitTopLevel(text, operator) {
+  const parts = [];
+  let depth = 0;
+  let quote = null;
+  let from = 0;
+  for (let i = 0; i < text.length; i++) {
+    const c = text[i];
+    if (quote !== null) {
+      if (c === "\\") {
+        i++;
+      } else if (c === quote) {
+        quote = null;
+      }
+      continue;
+    }
+    if (c === "'" || c === '"') {
+      quote = c;
+    } else if (c === "(" || c === "[" || c === "{") {
+      depth++;
+    } else if (c === ")" || c === "]" || c === "}") {
+      depth--;
+    } else if (depth === 0 && (text.startsWith("||", i) || c === "?")) {
+      return [text];
+    } else if (depth === 0 && text.startsWith(operator, i)) {
+      const before = i > 0 ? text[i - 1] : " ";
+      const after = i + operator.length < text.length ? text[i + operator.length] : " ";
+      if (operator !== "==" || ("=!<>".indexOf(before) < 0 && after !== "=")) {
+        parts.push(text.substring(from, i));
+        i += operator.length - 1;
+        from = i + 1;
+      }
+    }
+  }
+  parts.push(text.substring(from));
+  return parts;
+}
+
+/** The root names an expression reads: identifiers neither after a `.` nor called, out of quotes. */
+function rootNames(text) {
+  const unquoted = text.replace(/'(?:[^'\\]|\\.)*'|"(?:[^"\\]|\\.)*"/g, "''");
+  const names = new Set();
+  const identifier = /(^|[^.\w])([A-Za-z_][\w]*)\s*(\()?/g;
+  let found;
+  while ((found = identifier.exec(unquoted)) !== null) {
+    if (found[3] === undefined && !["true", "false", "null", "in"].includes(found[2])) {
+      names.add(found[2]);
+    }
+  }
+  return names;
+}
+
+function unwrapParentheses(text) {
+  let stripped = text.trim();
+  while (stripped.startsWith("(") && stripped.endsWith(")")
+      && balanced(stripped.substring(1, stripped.length - 1))) {
+    stripped = stripped.substring(1, stripped.length - 1).trim();
+  }
+  return stripped;
+}
+
+function balanced(text) {
+  let depth = 0;
+  for (const c of text) {
+    depth += c === "(" ? 1 : c === ")" ? -1 : 0;
+    if (depth < 0) {
+      return false;
+    }
+  }
+  return depth === 0;
+}
+
+/** Whether `match` has a top-level `==` between the event and a value known at the start. */
+function hasIndexedEquality(match) {
+  return splitTopLevel(unwrapParentheses(match), "&&").some((conjunct) => {
+    const sides = splitTopLevel(unwrapParentheses(conjunct), "==");
+    if (sides.length !== 2) {
+      return false;
+    }
+    const left = rootNames(sides[0]);
+    const right = rootNames(sides[1]);
+    const eventOnly = (names) => names.size === 1 && names.has("event");
+    const noEvent = (names, side) => !names.has("event") && side.trim() !== "";
+    return (eventOnly(left) && noEvent(right, sides[1]))
+      || (eventOnly(right) && noEvent(left, sides[0]));
+  });
+}
+
+function checkAwaitKeyMatch(document, results) {
+  namedFlows(document, (flowName, flow, path) => {
+    awaitSteps(flow, path).forEach(({ step, path: stepPath }) => {
+      if (typeof step.match === "string" && !hasIndexedEquality(step.match)) {
+        results.push({
+          message: "The match of await step '" + step.name + "' of flow '" + flowName + "' has "
+            + "no top-level == between a field of the event and a value known when the step "
+            + "starts, such as event.data.imo == imo: the engine finds the waits an arriving "
+            + "event ends through it, and refuses the capability.",
+          path: stepPath.concat("match"),
+        });
+      }
+    });
+  });
+}
+
+function checkAwaitDurability(document, flagged, results) {
+  const mode = controlMode(document);
+  if (mode !== flagged) {
+    return;
+  }
+  namedFlows(document, (flowName, flow, path) => {
+    awaitSteps(flow, path).forEach(({ step, path: stepPath }) => {
+      results.push({
+        message: mode === "none"
+          ? "Await step '" + step.name + "' of flow '" + flowName + "' waits for an event, "
+            + "which durability mode 'none' has no store for: the engine refuses it. Declare "
+            + "'local', or 'memory' to keep the wait in process memory."
+          : "Await step '" + step.name + "' of flow '" + flowName + "' waits under durability "
+            + "mode 'memory': a restart loses the wait, and the flow never goes on. Declare "
+            + "'local' or 'distributed' to keep it.",
+        path: stepPath,
+      });
     });
   });
 }
