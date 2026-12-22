@@ -1949,6 +1949,22 @@ class OasClientExpanderTest {
                                 id: { type: string }
                                 label: { type: string }
                   responses: { '200': { description: ok } }
+              /notes:
+                post:
+                  operationId: createNote
+                  requestBody:
+                    content:
+                      application/json:
+                        schema:
+                          type: object
+                          properties:
+                            note:
+                              type: object
+                              properties:
+                                $inputs: { type: string }
+                                $$tag: { type: string }
+                                text: { type: string }
+                  responses: { '200': { description: ok } }
             """;
 
     private HttpClientOperationSpec wrapped(String operations, String name) throws IOException {
@@ -2036,6 +2052,16 @@ class OasClientExpanderTest {
                 """, "updateThing");
 
         assertEquals(Map.of("thing", "{{thing}}"), bodyData(op));
+    }
+
+    @Test
+    void expandShouldEscapeFieldsNamedLikeBodyMarkers() throws IOException {
+        HttpClientOperationSpec op = wrapped("""
+                createNote: {}
+                """, "createNote");
+
+        assertEquals(Map.of("note", Map.of("$$inputs", "{{inputs}}", "$$$tag", "{{tag}}",
+                "text", "{{text}}")), bodyData(op));
     }
 
     // -- helpers --------------------------------------------------------------------------------
