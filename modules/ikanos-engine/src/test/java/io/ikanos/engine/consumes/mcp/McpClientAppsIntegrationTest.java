@@ -81,6 +81,7 @@ class McpClientAppsIntegrationTest {
                       resources:
                         forecast-view:
                           uri: ui://weather/forecast
+                          description: The forecast view
                           location: "%s"
                           mimeType: text/html;profile=mcp-app
                           ui:
@@ -127,6 +128,7 @@ class McpClientAppsIntegrationTest {
                       resources:
                         forecast-view:
                           uri: ui://front-desk/forecast
+                          description: The forecast view of the weather server
                           mimeType: text/html;profile=mcp-app
                 %s
                       tools:
@@ -243,6 +245,7 @@ class McpClientAppsIntegrationTest {
                           call: weather.view
                         forecast-city:
                           uri: ui://front-desk/forecast/{city}
+                          description: The forecast view of one city
                           mimeType: text/html;profile=mcp-app
                           call: weather.view
                 """));

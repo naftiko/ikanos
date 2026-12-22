@@ -53,6 +53,12 @@ final class UpstreamRelay {
     /** The most characters of an upstream log message's data written to the engine log. */
     static final int ENGINE_LOG_MAX_CHARS = 2000;
 
+    /**
+     * Largest data of an upstream message relayed as it is, in characters of its JSON: larger
+     * data is relayed as a string of its JSON, cut, so 100 messages of a call stay bounded.
+     */
+    static final int RELAY_MAX_CHARS = 64 * 1024;
+
     private static final ObjectMapper JSON = IkanosMappers.json();
 
     private UpstreamRelay() {
@@ -210,13 +216,22 @@ final class UpstreamRelay {
         return parsed == null ? ExecutionLog.Level.INFO : parsed;
     }
 
-    /** The data of an upstream message as JSON, written by the SDK's mapper, read by Ikanos's. */
+    /**
+     * The data of an upstream message as JSON, written by the SDK's mapper, read by Ikanos's; data
+     * whose JSON is longer than {@link #RELAY_MAX_CHARS} becomes a string of its JSON, cut.
+     */
     static JsonNode dataOf(Object data) {
         if (data == null) {
             return JSON.nullNode();
         }
         try {
-            return JSON.readTree(McpJsonDefaults.getMapper().writeValueAsString(data));
+            String json = McpJsonDefaults.getMapper().writeValueAsString(data);
+            if (json.length() > RELAY_MAX_CHARS) {
+                int end = Character.isHighSurrogate(json.charAt(RELAY_MAX_CHARS - 1))
+                        ? RELAY_MAX_CHARS - 1 : RELAY_MAX_CHARS;
+                return JSON.getNodeFactory().stringNode(json.substring(0, end) + "...");
+            }
+            return JSON.readTree(json);
         } catch (IOException | IllegalArgumentException | JacksonException e) {
             return JSON.getNodeFactory().stringNode(String.valueOf(data));
         }

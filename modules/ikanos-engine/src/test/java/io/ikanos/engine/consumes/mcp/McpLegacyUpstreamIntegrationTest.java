@@ -419,6 +419,25 @@ class McpLegacyUpstreamIntegrationTest {
     }
 
     @Test
+    void startShouldNotListTemplatesWhenEveryDeclaredResourceIsListed() throws Exception {
+        adapter = new McpClientAdapter(null, (McpClientSpec) YAML.readValue("""
+                type: mcp
+                namespace: old
+                endpoint: http://localhost:%d/mcp
+                discovery: verify
+                resources:
+                  skill:
+                    uri: skill://invoicing/SKILL.md
+                    description: The invoicing skill
+                """.formatted(port), ClientSpec.class));
+
+        adapter.start();
+
+        assertEquals(1, requests("resources/list").size(), seen.toString());
+        assertTrue(requests("resources/templates/list").isEmpty(), seen.toString());
+    }
+
+    @Test
     void startShouldFailNamingAPromptTheLegacyUpstreamDoesNotList() {
         IllegalStateException error = assertThrows(IllegalStateException.class,
                 // More prompts, after the greet prompt of the declared ones

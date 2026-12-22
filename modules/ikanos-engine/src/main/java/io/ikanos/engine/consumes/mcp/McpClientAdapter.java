@@ -1416,7 +1416,8 @@ public class McpClientAdapter extends ClientAdapter {
     /**
      * Checks the declared resources against the upstream's listings: a fixed URI must be listed
      * by {@code resources/list}, or match a template of {@code resources/templates/list}; a URI
-     * template must be listed by {@code resources/templates/list}.
+     * template must be listed by {@code resources/templates/list}, which is asked for only when a
+     * template is declared or a fixed URI is not listed by {@code resources/list}.
      */
     void verifyResources(List<String> problems) {
         Map<String, McpClientResourceSpec> declared = getMcpClientSpec().getResources();
@@ -1427,8 +1428,12 @@ public class McpClientAdapter extends ClientAdapter {
         listAll(UpstreamMethods.RESOURCES_LIST, "resources")
                 .forEach(resource -> uris.add(resource.path("uri").asString()));
         Set<String> templates = new HashSet<>();
-        listAll(UpstreamMethods.RESOURCE_TEMPLATES_LIST, "resourceTemplates")
-                .forEach(template -> templates.add(template.path("uriTemplate").asString()));
+        // Templates are listed only when needed: an upstream may answer no such listing
+        if (declared.values().stream().anyMatch(
+                resource -> resource.isTemplate() || !uris.contains(resource.getUri()))) {
+            listAll(UpstreamMethods.RESOURCE_TEMPLATES_LIST, "resourceTemplates")
+                    .forEach(template -> templates.add(template.path("uriTemplate").asString()));
+        }
         for (McpClientResourceSpec resource : declared.values()) {
             boolean found = resource.isTemplate() ? templates.contains(resource.getUri())
                     : uris.contains(resource.getUri()) || templates.stream()
