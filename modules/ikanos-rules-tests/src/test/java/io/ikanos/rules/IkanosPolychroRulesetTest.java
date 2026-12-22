@@ -1391,9 +1391,15 @@ public class IkanosPolychroRulesetTest {
     @Test
     public void promptResourceRuleShouldAcceptUriMatchingResourceTemplate() {
         LintResult result = lintFixture(PROMPT_CONTENT_VIOLATIONS);
-        assertEquals(3, findings(result, "ikanos-mcp-prompt-resource-declared"),
-            "docs://pages/naming matches docs://pages/{id}: only three findings.\n"
-                + result.output());
+        assertEquals(4, findings(result, "ikanos-mcp-prompt-resource-declared"),
+            "docs://pages/naming matches docs://pages/{id}, and a re-exposed skill serves its"
+                + " SKILL.md: only four findings.\n" + result.output());
+    }
+
+    @Test
+    public void promptResourceRuleShouldFireForAnotherFileOfAReExposedSkill() {
+        assertReportsAt(PROMPT_CONTENT_VIOLATIONS, "ikanos-mcp-prompt-resource-declared",
+            "$.capability.exposes[0].prompts.review-architecture.template[6].resource");
     }
 
     @Test

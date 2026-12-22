@@ -621,14 +621,6 @@ final class RestletMcpServer {
     }
 
     /**
-     * Honours none of the {@code subscriptions/listen} fields MCP defines: for an adapter that
-     * relays no change of a consumed MCP server ({@link #relayedOnly}).
-     */
-    static io.modelcontextprotocol.modern.server.SubscriptionRestriction withoutResourceUpdates() {
-        return relayedOnly(java.util.Set.of(), false, false, false, (http, uri) -> false);
-    }
-
-    /**
      * Whether the caller of {@code http} may read {@code uri}, as the authorization interceptor
      * would let a {@code resources/read} of it through ({@link #authorization}): so a caller
      * learns of the updates of a resource only when it may read the resource. Over stdio, with no
@@ -680,14 +672,6 @@ final class RestletMcpServer {
                     .with(McpSchema.SubscriptionFilter.PROMPTS_LIST_CHANGED,
                             prompts && honoured.wantsPromptsListChanged() ? Boolean.TRUE : null));
         };
-    }
-
-    /**
-     * {@link #asTheDefaultServerAdvertises(boolean, boolean, boolean, boolean)}, relaying
-     * nothing.
-     */
-    static McpInterceptor asTheDefaultServerAdvertises() {
-        return asTheDefaultServerAdvertises(false, false, false, false);
     }
 
     /**

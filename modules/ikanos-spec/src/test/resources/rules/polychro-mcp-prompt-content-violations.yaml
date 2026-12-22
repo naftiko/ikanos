@@ -1,7 +1,8 @@
 # Polychro fixture — image and embedded-resource prompt messages (issue #1212) MUST FAIL
-# linting: three embedded URIs the adapter does not serve (no resource at the URI, a skill the
-# adapter does not publish, a literal prefix no resource starts with) and two images whose data
-# is not base64 (not base64 at all, and unpadded).
+# linting: four embedded URIs the adapter does not serve (no resource at the URI, a skill the
+# adapter does not publish, a literal prefix no resource starts with, a file other than SKILL.md
+# of a skill that re-exposes a consumed one) and two images whose data is not base64 (not base64
+# at all, and unpadded). The SKILL.md of that skill is served.
 ikanos: "1.0.0-beta12"
 info:
   title: "MCP prompt content — violations"
@@ -18,6 +19,13 @@ capability:
           operations:
             get-page:
               method: GET
+    - type: mcp
+      namespace: vendor
+      description: "Vendor MCP server."
+      endpoint: https://vendor.example.test/mcp
+      skills:
+        guidelines:
+          description: "The vendor's guidelines."
   exposes:
     - type: mcp
       namespace: architecture
@@ -39,6 +47,9 @@ capability:
         reviewing:
           description: "Review an architecture against the guidelines."
           tools: [get-page]
+        guidelines:
+          description: "The vendor's guidelines, re-exposed."
+          call: vendor.guidelines
       prompts:
         review-architecture:
           title: "Review an architecture"
@@ -63,3 +74,7 @@ capability:
               image:
                 mimeType: image/png
                 data: "iVBORw0KGgo"
+            - role: user
+              resource: "skill://guidelines/notes.md"
+            - role: user
+              resource: "skill://guidelines/SKILL.md"

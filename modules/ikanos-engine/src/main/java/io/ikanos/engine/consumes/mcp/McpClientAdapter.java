@@ -18,27 +18,24 @@ import static org.restlet.data.Protocol.HTTPS;
 
 import java.net.URI;
 import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.HashSet;
 import java.util.Iterator;
 import java.util.Locale;
 import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
-import io.ikanos.engine.execution.DurableScope;
-import io.ikanos.engine.execution.StepOutcomes;
-import io.ikanos.engine.exposes.mcp.McpServerAdapter;
-import io.ikanos.engine.exposes.ServerAdapter;
-import java.util.LinkedHashSet;
-import io.modelcontextprotocol.modern.client.SubscriptionEvent;
 import java.util.concurrent.atomic.AtomicBoolean;
-import java.util.concurrent.atomic.AtomicReference;
 import java.util.concurrent.atomic.AtomicLong;
+import java.util.concurrent.atomic.AtomicReference;
 import java.util.stream.Collectors;
 import org.restlet.Client;
 import org.restlet.Context;
 import org.restlet.ext.mcp.McpProtocol;
+import reactor.core.scheduler.Schedulers;
 import tools.jackson.databind.DeserializationFeature;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
@@ -59,6 +56,10 @@ import io.ikanos.engine.consumes.http.ConsumedAuthentication;
 import io.ikanos.engine.consumes.http.HttpClientAdapter;
 import io.ikanos.engine.consumes.http.IkanosHttpClientHelper;
 import io.ikanos.engine.consumes.oauth2.OAuth2TokenManager;
+import io.ikanos.engine.execution.DurableScope;
+import io.ikanos.engine.execution.StepOutcomes;
+import io.ikanos.engine.exposes.ServerAdapter;
+import io.ikanos.engine.exposes.mcp.McpServerAdapter;
 import io.ikanos.engine.util.SecureUris;
 import io.ikanos.validation.InputDefaults;
 import io.ikanos.validation.CallerRoot;
@@ -71,6 +72,7 @@ import io.ikanos.spec.consumes.mcp.McpClientSkillSpec;
 import io.ikanos.spec.consumes.mcp.McpClientSpec;
 import io.ikanos.spec.consumes.mcp.McpClientToolSpec;
 import io.ikanos.spec.exposes.mcp.McpPromptArgumentSpec;
+import io.modelcontextprotocol.modern.client.SubscriptionEvent;
 import io.opentelemetry.api.trace.Span;
 import io.ikanos.spec.util.IkanosMappers;
 import io.ikanos.engine.exposes.mcp.model.McpResultType;
@@ -1054,9 +1056,23 @@ public class McpClientAdapter extends ClientAdapter {
                     + " legacy, which has no listen stream: its changes are not relayed");
             return;
         }
+        Map<String, Object> templates = ConsumedAuthentication.withBindings(null,
+                getCapability() != null ? getCapability().getBindings() : null);
+        if (!ConsumedAuthentication.canRender(getMcpClientSpec().getAuthentication(),
+                templates)) {
+            // The stream belongs to no call: a credential that needs a call's parameters or a
+            // caller's claims cannot go with it, and the upstream would refuse it forever
+            Context.getCurrentLogger().warning("consumes '" + getNamespace() + "': its"
+                    + " authentication does not render from the bindings alone, so its listen"
+                    + " stream is not opened and its changes are not relayed");
+            return;
+        }
         UpstreamListener started = new UpstreamListener(transport, getNamespace(), filter,
                 this::changed);
-        listener.set(started);
+        UpstreamListener previous = listener.getAndSet(started);
+        if (previous != null) {
+            previous.stop();
+        }
         started.start();
     }
 
@@ -1120,6 +1136,7 @@ public class McpClientAdapter extends ClientAdapter {
             reads.clear();
             transport.methods().clear();
             if (again) {
+                refreshOutputSchemas();
                 UpstreamListener.Filter filter = listenFilter();
                 Set<String> subscribed = new LinkedHashSet<>();
                 getMcpClientSpec().getResources().values().stream()
@@ -1144,6 +1161,7 @@ public class McpClientAdapter extends ClientAdapter {
             }
         } else if (event instanceof SubscriptionEvent.ToolsListChanged) {
             transport.methods().clear();
+            refreshOutputSchemas();
             changes.add(new UpstreamChange(namespace, UpstreamChange.Kind.TOOLS_LIST_CHANGED,
                     null));
         } else if (event instanceof SubscriptionEvent.ResourcesListChanged) {
@@ -1426,6 +1444,46 @@ public class McpClientAdapter extends ClientAdapter {
             throw new IllegalStateException("consumes type mcp '" + getNamespace() + "' ("
                     + getEndpoint() + ") failed discovery: " + String.join("; ", problems));
         }
+    }
+
+    /**
+     * Compiles again, in the background, the output schemas of the declared tools from a new
+     * listing, after the upstream said its tools changed: a schema it changed would otherwise
+     * fail every result until a restart. Only with {@code discovery: verify}, which compiled them
+     * at start; a tool no longer listed, or whose schema cannot be used, is no longer checked.
+     */
+    private void refreshOutputSchemas() {
+        if (!getMcpClientSpec().isDiscoveryVerify()) {
+            return;
+        }
+        Schedulers.boundedElastic().schedule(() -> {
+            try {
+                Map<String, Schema> fresh = new HashMap<>();
+                for (JsonNode tool : listTools()) {
+                    String name = tool.path("name").asString();
+                    JsonNode outputSchema = tool.get("outputSchema");
+                    if (getMcpClientSpec().getTools().containsKey(name) && outputSchema != null
+                            && outputSchema.isObject()) {
+                        try {
+                            Schema schema = SCHEMAS.getSchema(outputSchema);
+                            schema.initializeValidators();
+                            fresh.put(name, schema);
+                        } catch (SchemaException | IllegalArgumentException
+                                | IllegalStateException e) {
+                            Context.getCurrentLogger().warning("MCP tool " + getNamespace() + "."
+                                    + name + " has an unusable outputSchema now ("
+                                    + e.getMessage() + "): its results are not checked");
+                        }
+                    }
+                }
+                outputSchemas.keySet().retainAll(fresh.keySet());
+                outputSchemas.putAll(fresh);
+            } catch (RuntimeException e) {
+                Context.getCurrentLogger().warning("consumes '" + getNamespace() + "': the"
+                        + " output schemas of its tools could not be listed again after a"
+                        + " change (" + e.getMessage() + "): the earlier ones stay");
+            }
+        });
     }
 
     private void warnOnHintMismatch(McpClientToolSpec tool, JsonNode annotations) {
