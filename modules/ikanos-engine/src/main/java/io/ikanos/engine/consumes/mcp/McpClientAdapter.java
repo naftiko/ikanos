@@ -165,6 +165,8 @@ public class McpClientAdapter extends ClientAdapter {
      * when it comes back, since the upstream may have answered it before the change.
      */
     private final AtomicLong generation = new AtomicLong();
+    /** Counts the refreshes of the output schemas: only the latest one applies its listing. */
+    private final AtomicLong schemaRefreshes = new AtomicLong();
     /** The upstream's listen stream, or {@code null} when nothing listens to it. */
     private final AtomicReference<UpstreamListener> listener = new AtomicReference<>();
     /** Whether the listen stream connected once: a later connection may have missed changes. */
@@ -1103,23 +1105,28 @@ public class McpClientAdapter extends ClientAdapter {
                 if (!(exposed instanceof io.ikanos.spec.exposes.mcp.McpServerSpec mcp)) {
                     continue;
                 }
+                Set<String> declaredReads = new HashSet<>(spec.getResources().keySet());
+                declaredReads.addAll(spec.getSkills().keySet());
                 tools |= mcp.getTools().values().stream().anyMatch(tool -> tool != null
-                        && tool.getCall() != null
-                        && startsWith(tool.getCall().getOperation(), prefix));
+                        && tool.getCall() != null && names(tool.getCall().getOperation(), prefix,
+                                spec.getTools().keySet()));
                 resources |= mcp.getResources().values().stream().anyMatch(resource ->
-                        resource.getCall() != null
-                                && startsWith(resource.getCall().getOperation(), prefix))
+                        resource.getCall() != null && names(resource.getCall().getOperation(),
+                                prefix, declaredReads))
                         || mcp.getSkills().values().stream().anyMatch(skill ->
-                                startsWith(skill.getCall(), prefix));
+                                names(skill.getCall(), prefix, declaredReads));
                 prompts |= mcp.getPrompts().values().stream().anyMatch(prompt ->
-                        prompt != null && startsWith(prompt.getCall(), prefix));
+                        prompt != null && names(prompt.getCall(), prefix,
+                                spec.getPrompts().keySet()));
             }
         }
         return new UpstreamListener.Filter(uris, tools, resources, prompts);
     }
 
-    private static boolean startsWith(String reference, String prefix) {
-        return reference != null && reference.startsWith(prefix);
+    /** Whether {@code reference} is {@code prefix} and one of {@code declared}. */
+    private static boolean names(String reference, String prefix, Set<String> declared) {
+        return reference != null && reference.startsWith(prefix)
+                && declared.contains(reference.substring(prefix.length()));
     }
 
     /**
@@ -1456,34 +1463,54 @@ public class McpClientAdapter extends ClientAdapter {
         if (!getMcpClientSpec().isDiscoveryVerify()) {
             return;
         }
+        long refresh = schemaRefreshes.incrementAndGet();
         Schedulers.boundedElastic().schedule(() -> {
             try {
-                Map<String, Schema> fresh = new HashMap<>();
-                for (JsonNode tool : listTools()) {
-                    String name = tool.path("name").asString();
-                    JsonNode outputSchema = tool.get("outputSchema");
-                    if (getMcpClientSpec().getTools().containsKey(name) && outputSchema != null
-                            && outputSchema.isObject()) {
-                        try {
-                            Schema schema = SCHEMAS.getSchema(outputSchema);
-                            schema.initializeValidators();
-                            fresh.put(name, schema);
-                        } catch (SchemaException | IllegalArgumentException
-                                | IllegalStateException e) {
-                            Context.getCurrentLogger().warning("MCP tool " + getNamespace() + "."
-                                    + name + " has an unusable outputSchema now ("
-                                    + e.getMessage() + "): its results are not checked");
-                        }
-                    }
-                }
-                outputSchemas.keySet().retainAll(fresh.keySet());
-                outputSchemas.putAll(fresh);
+                applyOutputSchemas(listTools(), refresh);
             } catch (RuntimeException e) {
                 Context.getCurrentLogger().warning("consumes '" + getNamespace() + "': the"
                         + " output schemas of its tools could not be listed again after a"
                         + " change (" + e.getMessage() + "): the earlier ones stay");
             }
         });
+    }
+
+    /**
+     * Compiles the output schemas of the declared tools from {@code listing}, the answer to
+     * refresh {@code refresh}, unless a later refresh started: two refreshes may list at once,
+     * and the older listing must not win.
+     *
+     * @return whether the schemas were replaced
+     */
+    synchronized boolean applyOutputSchemas(List<JsonNode> listing, long refresh) {
+        if (refresh != schemaRefreshes.get()) {
+            return false;
+        }
+        Map<String, Schema> fresh = new HashMap<>();
+        for (JsonNode tool : listing) {
+            String name = tool.path("name").asString();
+            JsonNode outputSchema = tool.get("outputSchema");
+            if (getMcpClientSpec().getTools().containsKey(name) && outputSchema != null
+                    && outputSchema.isObject()) {
+                try {
+                    Schema schema = SCHEMAS.getSchema(outputSchema);
+                    schema.initializeValidators();
+                    fresh.put(name, schema);
+                } catch (SchemaException | IllegalArgumentException | IllegalStateException e) {
+                    Context.getCurrentLogger().warning("MCP tool " + getNamespace() + "." + name
+                            + " has an unusable outputSchema now (" + e.getMessage()
+                            + "): its results are not checked");
+                }
+            }
+        }
+        outputSchemas.keySet().retainAll(fresh.keySet());
+        outputSchemas.putAll(fresh);
+        return true;
+    }
+
+    /** The latest refresh of the output schemas; also the next refresh's number. */
+    long schemaRefreshes() {
+        return schemaRefreshes.get();
     }
 
     private void warnOnHintMismatch(McpClientToolSpec tool, JsonNode annotations) {
