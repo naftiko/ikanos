@@ -198,6 +198,33 @@ class KafkaClientAdapterTest {
     }
 
     @Test
+    void aCommitInterruptedByAStopShouldBeTriedOnceMoreAndTheInterruptKept() {
+        java.util.concurrent.atomic.AtomicInteger calls =
+                new java.util.concurrent.atomic.AtomicInteger();
+        MockConsumer<byte[], byte[]> mock = new MockConsumer<>("earliest") {
+            @Override
+            public synchronized void commitSync(Map<TopicPartition, OffsetAndMetadata> offsets) {
+                if (calls.incrementAndGet() == 1) {
+                    throw new org.apache.kafka.common.errors.InterruptException(
+                            new InterruptedException());
+                }
+                assertFalse(Thread.currentThread().isInterrupted());
+                super.commitSync(offsets);
+            }
+        };
+        KafkaBrokerConsumer consumer = new KafkaBrokerConsumer(mock, "orders");
+        TopicPartition partition = new TopicPartition("orders", 0);
+        mock.rebalance(List.of(partition));
+
+        consumer.commit(List.of(brokerRecord(0, 3)));
+
+        assertTrue(Thread.interrupted());
+        assertEquals(2, calls.get());
+        assertEquals(new OffsetAndMetadata(4),
+                mock.committed(java.util.Set.of(partition)).get(partition));
+    }
+
+    @Test
     void theConsumerShouldSubscribePollCommitAndWakeUp() throws Exception {
         MockConsumer<byte[], byte[]> mock = new MockConsumer<>("earliest");
         KafkaBrokerConsumer consumer = new KafkaBrokerConsumer(mock, "orders");

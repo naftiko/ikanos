@@ -46,6 +46,7 @@ public class AsyncClientSpec extends ClientSpec {
     private final AtomicReference<String> spec = new AtomicReference<>();
     private final AtomicReference<String> server = new AtomicReference<>();
     private final AtomicReference<String> perspective = new AtomicReference<>();
+    private final AtomicReference<Boolean> tls = new AtomicReference<>();
     private final AtomicReference<Operations> operations = new AtomicReference<>();
     private final AtomicReference<KafkaAuthenticationSpec> authentication =
             new AtomicReference<>();
@@ -104,6 +105,19 @@ public class AsyncClientSpec extends ClientSpec {
 
     public void setPerspective(String perspective) {
         this.perspective.set(perspective);
+    }
+
+    /**
+     * @return whether a Kafka server is reached over TLS although its protocol is {@code kafka},
+     *         or {@code null} for as the protocol says ({@code kafka-secure} for TLS)
+     */
+    @JsonInclude(JsonInclude.Include.NON_NULL)
+    public Boolean getTls() {
+        return tls.get();
+    }
+
+    public void setTls(Boolean tls) {
+        this.tls.set(tls);
     }
 
     /** @return whether the document is the upstream's own, so its {@code send}s are sources */

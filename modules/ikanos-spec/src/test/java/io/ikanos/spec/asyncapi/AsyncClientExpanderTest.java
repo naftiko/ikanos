@@ -239,6 +239,39 @@ class AsyncClientExpanderTest {
     }
 
     @Test
+    void theKafkaBindingTopicAndTheTlsOverrideShouldBeRead() throws Exception {
+        KafkaClientSpec kafka = assertInstanceOf(KafkaClientSpec.class, expanded(capability(
+                SHOP.replace("protocol: kafka-secure", "protocol: kafka")
+                        .replace("address: shop.orders\n", """
+                                address: orders
+                                    bindings:
+                                      kafka: { topic: shop.orders.v2 }
+                                """), """
+                      tls: true
+                """)));
+        assertTrue(kafka.usesTls());
+        assertEquals("shop.orders.v2",
+                kafka.getEvents().get("on-order-placed").getDelivery().getTopic());
+        assertEquals(null, assertInstanceOf(KafkaClientSpec.class, expanded(capability(
+                SHOP.replace("protocol: kafka-secure", "protocol: kafka"), ""))).getTls());
+    }
+
+    @Test
+    void anAvroPayloadBehindARefShouldFail() throws Exception {
+        List<String> errors = errors(SHOP.replace("""
+                Order:
+                  type: object
+                """.indent(4), """
+                Order:
+                  schemaFormat: application/vnd.apache.avro;version=1.9.0
+                  schema: { type: record, name: Order, fields: [] }
+                OrderJson:
+                  type: object
+                """.indent(4)), "");
+        assertTrue(errors.get(0).contains("only JSON Schema payloads are"), errors.toString());
+    }
+
+    @Test
     void webSocketSourceWithoutEventIdShouldFail() throws Exception {
         List<String> errors = errors(TICKER, "");
         assertTrue(errors.get(0).contains("needs an eventId"), errors.toString());

@@ -217,8 +217,23 @@ public final class AsyncClientExpander {
                 continue;
             }
             String address = channel.path("address").asString("");
+            if (kafka) {
+                // The Kafka channel binding names the topic when it differs from the address
+                JsonNode binding = channel.path("bindings").path("kafka");
+                if (!binding.isMissingNode()) {
+                    binding = resolve(document, binding, opWhere + " kafka binding", errors);
+                    if (binding == null) {
+                        continue;
+                    }
+                    String topic = binding.path("topic").asString("");
+                    if (!topic.isBlank()) {
+                        address = topic;
+                    }
+                }
+            }
             if (address.isBlank() || address.contains("{")) {
-                errors.add(opWhere + ": its channel's address '" + address + "' is "
+                errors.add(opWhere + ": its channel's " + (kafka ? "topic" : "address") + " '"
+                        + address + "' is "
                         + (address.isBlank() ? "empty" : "parameterized") + ": declare the"
                         + " source by hand instead");
                 continue;
@@ -279,7 +294,8 @@ public final class AsyncClientExpander {
             client.setNamespace(async.getNamespace());
             client.setDescription(async.getDescription());
             client.setBootstrapServers(host);
-            client.setTls("kafka-secure".equals(protocol) ? Boolean.TRUE : null);
+            client.setTls("kafka-secure".equals(protocol) || Boolean.TRUE.equals(async.getTls())
+                    ? Boolean.TRUE : null);
             client.setAuthentication(async.getAuthentication());
             client.setProperties(async.getProperties());
             client.setEvents(named);
@@ -516,10 +532,17 @@ public final class AsyncClientExpander {
             return Map.of();
         }
         String format = message.path("schemaFormat").asString("");
-        if (payload.has("schemaFormat")) {
+        // Resolved first: a multi-format schema may itself sit behind a $ref
+        String payloadRef = payload.has("$ref") ? payload.path("$ref").asString("") : null;
+        JsonNode resolvedPayload = resolve(document, payload, where + " payload", errors);
+        if (resolvedPayload == null) {
+            return null;
+        }
+        if (resolvedPayload.has("schemaFormat")) {
             // A multi-format schema: {schemaFormat, schema}
-            format = payload.path("schemaFormat").asString("");
-            payload = payload.path("schema");
+            format = resolvedPayload.path("schemaFormat").asString("");
+            payload = resolvedPayload.path("schema");
+            payloadRef = payload.has("$ref") ? payload.path("$ref").asString("") : null;
         }
         if (!format.isEmpty() && !format.startsWith("application/vnd.aai.asyncapi")
                 && !format.startsWith("application/schema+json")
@@ -534,8 +557,8 @@ public final class AsyncClientExpander {
         }
         // The schemas being expanded, by $ref: one that refers back to them is not expanded
         Set<String> expanding = new HashSet<>();
-        if (payload.has("$ref")) {
-            expanding.add(payload.path("$ref").asString(""));
+        if (payloadRef != null) {
+            expanding.add(payloadRef);
         }
         Set<String> required = new LinkedHashSet<>();
         schema.path("required").forEach(name -> required.add(name.asString("")));

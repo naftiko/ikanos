@@ -25,6 +25,7 @@ import org.apache.kafka.clients.consumer.Consumer;
 import org.apache.kafka.clients.consumer.ConsumerRecord;
 import org.apache.kafka.clients.consumer.OffsetAndMetadata;
 import org.apache.kafka.common.TopicPartition;
+import org.apache.kafka.common.errors.InterruptException;
 import org.apache.kafka.common.errors.WakeupException;
 import org.apache.kafka.common.header.Header;
 import io.ikanos.engine.events.BrokerConsumer;
@@ -71,6 +72,14 @@ final class KafkaBrokerConsumer implements BrokerConsumer {
         } catch (WakeupException e) {
             // A wakeup meant for a poll that had just returned: the commit was not tried
             consumer.commitSync(offsets);
+        } catch (InterruptException e) {
+            // A stop that interrupted the commit: tried once more, then the stop goes on
+            Thread.interrupted();
+            try {
+                consumer.commitSync(offsets);
+            } finally {
+                Thread.currentThread().interrupt();
+            }
         }
     }
 
