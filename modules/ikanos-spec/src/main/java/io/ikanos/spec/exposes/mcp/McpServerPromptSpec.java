@@ -43,8 +43,8 @@ import io.ikanos.spec.util.StepOrder;
  * <p>A third kind re-exposes a prompt of a consumed MCP server ({@code call}): its messages are
  * the upstream's, got with the caller's declared arguments.</p>
  *
- * <p>An inline or file-based prompt may declare {@code steps}, run before the messages are rendered, as a dynamic
- * resource runs its steps: each step's output is then available to the template as
+ * <p>An inline or file-based prompt may declare {@code steps}, run before the messages are
+ * rendered, as a dynamic resource runs its steps: each step's output is then available to the template as
  * {@code {{step-name.field}}}. Only declared {@code arguments} are rendered, and none may share a
  * step's name. An {@code elicit} step makes {@code prompts/get} ask its caller
  * for input in rounds, as {@code tools/call} does.</p>

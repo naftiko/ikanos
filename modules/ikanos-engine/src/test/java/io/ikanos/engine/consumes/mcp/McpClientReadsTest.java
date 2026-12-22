@@ -138,12 +138,49 @@ class McpClientReadsTest {
     }
 
     @Test
-    void encodeShouldKeepUnreservedCharactersAndEscapes() {
+    void encodeShouldEncodeAllButUnreservedCharacters() {
         assertEquals("a-b_c.d~e", McpClientAdapter.encode("a-b_c.d~e"));
         assertEquals("a%2Fb%20c", McpClientAdapter.encode("a/b c"));
-        assertEquals("already%20encoded", McpClientAdapter.encode("already%20encoded"));
-        assertEquals("%25zz", McpClientAdapter.encode("%zz"));
-        assertEquals("%C3%A9", McpClientAdapter.encode("é"));
+        assertEquals("100%25", McpClientAdapter.encode("100%"));
+        assertEquals("%C3%A9", McpClientAdapter.encode("\u00e9"));
+    }
+
+    @Test
+    void decodeShouldDecodeValidEscapesOnlySoAValueIsNeverEncodedTwice() {
+        assertEquals("a b", McpClientAdapter.decode("a%20b"));
+        assertEquals("%zz", McpClientAdapter.decode("%zz"));
+        assertEquals("a%20b", McpClientAdapter.encode(McpClientAdapter.decode("a%20b")));
+        assertEquals("\u00e9", McpClientAdapter.decode("%C3%A9"));
+    }
+
+    @Test
+    void isDotSegmentShouldFindADotSegmentAnywhereInTheValue() {
+        assertTrue(McpClientAdapter.isDotSegment(".."));
+        assertTrue(McpClientAdapter.isDotSegment("."));
+        assertTrue(McpClientAdapter.isDotSegment(McpClientAdapter.decode("..%2Fsecrets")));
+        assertTrue(McpClientAdapter.isDotSegment(McpClientAdapter.decode("%2e%2e")));
+        assertTrue(McpClientAdapter.isDotSegment("a/../b"));
+        assertFalse(McpClientAdapter.isDotSegment("..."));
+        assertFalse(McpClientAdapter.isDotSegment("v1.2"));
+    }
+
+    @Test
+    void sameOriginShouldCompareSchemeHostAndPort() {
+        assertTrue(McpClientAdapter.sameOrigin("https://h/mcp", "https://H:443/card.json"));
+        assertFalse(McpClientAdapter.sameOrigin("https://other/mcp", "https://h/card.json"));
+        assertFalse(McpClientAdapter.sameOrigin("https://h:8443/mcp", "https://h/card.json"));
+        assertFalse(McpClientAdapter.sameOrigin("http://h/mcp", "https://h/card.json"));
+    }
+
+    @Test
+    void boundedShouldRefuseACardLargerThanTheLimit() {
+        byte[] big = new byte[McpServerCards.MAX_CARD_BYTES + 1];
+
+        IllegalArgumentException error = assertThrows(IllegalArgumentException.class,
+                () -> McpServerCards.bounded(new java.io.ByteArrayInputStream(big), "ns",
+                        "https://h/card"));
+
+        assertTrue(error.getMessage().contains("larger than"), error.getMessage());
     }
 
     @Test
