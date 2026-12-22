@@ -680,6 +680,23 @@ class EventsValidatorTest {
         assertEquals(List.of(), errors(withLine("timeoutMs: 60000", "onTimeout: continue")));
     }
 
+    @Test
+    void checkShouldRefuseAFlowThatCallsAFlowThatAwaits() {
+        assertOneError(errorsWith("""
+                          steps:
+                            - name: publish
+                              type: emit
+                """, """
+                          steps:
+                            - name: clear
+                              type: call
+                              what: voyages.clear-departure
+                              with: { imo: "{{imo}}" }
+                            - name: publish
+                              type: emit
+                """), "calls flow 'voyages.clear-departure', whose step 'wait-berth' awaits");
+    }
+
     /** The document with {@code line} added after the line holding {@code after}, aligned. */
     private static String withLine(String after, String line) {
         String yaml = document();
