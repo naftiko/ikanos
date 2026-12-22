@@ -17,11 +17,14 @@ import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
+import java.util.Collection;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import org.apache.kafka.clients.consumer.Consumer;
+import org.apache.kafka.clients.consumer.ConsumerRebalanceListener;
 import org.apache.kafka.clients.consumer.ConsumerRecord;
 import org.apache.kafka.clients.consumer.OffsetAndMetadata;
 import org.apache.kafka.common.TopicPartition;
@@ -41,7 +44,40 @@ final class KafkaBrokerConsumer implements BrokerConsumer {
 
     KafkaBrokerConsumer(Consumer<byte[], byte[]> consumer, String topic) {
         this.consumer = consumer;
-        consumer.subscribe(List.of(topic));
+        consumer.subscribe(List.of(topic), new StartPinning());
+    }
+
+    /**
+     * Commits, for each partition assigned that the group has no offset for yet, the position
+     * {@code auto.offset.reset} gives it, before any record is read there. Without it, a
+     * partition that got no record before a restart, or whose first record failed, would be
+     * reset again on the next assignment, to the log end under {@code latest}, and the records
+     * written meanwhile lost.
+     */
+    final class StartPinning implements ConsumerRebalanceListener {
+
+        @Override
+        public void onPartitionsAssigned(Collection<TopicPartition> partitions) {
+            if (partitions.isEmpty()) {
+                return;
+            }
+            Map<TopicPartition, OffsetAndMetadata> committed =
+                    consumer.committed(new HashSet<>(partitions));
+            Map<TopicPartition, OffsetAndMetadata> starts = new HashMap<>();
+            for (TopicPartition partition : partitions) {
+                if (committed.get(partition) == null) {
+                    starts.put(partition, new OffsetAndMetadata(consumer.position(partition)));
+                }
+            }
+            if (!starts.isEmpty()) {
+                consumer.commitSync(starts);
+            }
+        }
+
+        @Override
+        public void onPartitionsRevoked(Collection<TopicPartition> partitions) {
+            // The source commits what it processed after each batch
+        }
     }
 
     @Override
