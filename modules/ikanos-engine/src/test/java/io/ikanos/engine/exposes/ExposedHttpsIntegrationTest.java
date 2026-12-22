@@ -109,7 +109,9 @@ class ExposedHttpsIntegrationTest {
 
     /**
      * Netty reports a plain HTTP request on an HTTPS port with the first bytes of the request in
-     * its exception message: none of them may reach the log, at any level.
+     * its exception message: none of them may reach the log, at any level. Restlet logs the
+     * failure itself, at {@code FINE}, as a record that is not TLS (restlet-framework-java#1809),
+     * which tells the test the failure was handled.
      */
     @Test
     void plainHttpRequestShouldNotReachTheLog() throws Exception {
@@ -123,7 +125,7 @@ class ExposedHttpsIntegrationTest {
         try (AllLevelsLogCapture capture = new AllLevelsLogCapture()) {
             sendPlain(port, request);
             // Netty closes the connection before the failure reaches the logger: wait for it
-            logged = capture.awaitEntry("NotSslRecordException", Duration.ofSeconds(10));
+            logged = capture.awaitEntry("Not a TLS record", Duration.ofSeconds(10));
         }
 
         for (String sent : List.of(credential, "GET /greet HTTP/1.1")) {
