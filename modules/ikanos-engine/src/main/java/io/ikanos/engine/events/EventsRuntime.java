@@ -745,8 +745,9 @@ public final class EventsRuntime {
     /**
      * What a delivery started.
      *
-     * @param started the executions started
-     * @param repeated the starts dropped as repeats of an earlier event with the same key
+     * @param started the executions started, and the events a stateful trigger kept
+     * @param repeated the starts dropped as repeats of an earlier event with the same key, and
+     *        the events a stateful trigger holds already
      */
     record Delivery(int started, int repeated) {
     }
@@ -774,8 +775,16 @@ public final class EventsRuntime {
                     if (!trigger.admits(event)) {
                         continue;
                     }
-                    if (trigger.isStateful() ? stateful.offer(trigger, event)
-                            : executions.start(trigger, event, checked)) {
+                    if (trigger.isStateful()) {
+                        // An event a stateful trigger kept counts as started; one it dropped
+                        // (no key, past maxEvents, throttled) as neither
+                        switch (stateful.offer(trigger, event)) {
+                            case TAKEN -> started++;
+                            case REPEATED -> repeated++;
+                            case DROPPED -> {
+                            }
+                        }
+                    } else if (executions.start(trigger, event, checked)) {
                         started++;
                     } else {
                         repeated++;

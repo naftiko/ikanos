@@ -112,8 +112,18 @@ final class JdbcWorkQueue implements WorkQueue {
                     "DELETE FROM work_queue WHERE execution_id = ? AND due_at = ?")) {
                 s.setString(1, executionId.value());
                 JdbcDatabase.setInstant(s, 2, dueAt);
-                return s.executeUpdate() > 0;
+                if (s.executeUpdate() == 0) {
+                    return false;
+                }
             }
+            // The head its claims fenced, when it journaled nothing (a timer): no row is left
+            // behind per timer
+            try (PreparedStatement s = c.prepareStatement(
+                    "DELETE FROM journal_heads WHERE execution_id = ? AND last_sequence = 0")) {
+                s.setString(1, executionId.value());
+                s.executeUpdate();
+            }
+            return true;
         });
     }
 

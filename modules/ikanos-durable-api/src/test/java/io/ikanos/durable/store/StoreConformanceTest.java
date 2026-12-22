@@ -460,6 +460,20 @@ public abstract class StoreConformanceTest {
     }
 
     @Test
+    void dequeueShouldLeaveNoFenceBehindForAnEntryThatJournaledNothing()
+            throws ConcurrentAppendException {
+        stores.queue().enqueue(ID, NOW);
+        Lease lease = stores.queue().claim("pod-a", Duration.ofSeconds(30)).orElseThrow();
+
+        assertTrue(stores.queue().dequeue(ID, lease.expiresAt()));
+        stores.queue().release(lease);
+
+        // A store that fenced the claim in a journal head dropped it: nothing is left per timer
+        stores.journal().append(ID, 0, 0, List.of(entry(1)));
+        assertEquals(List.of(entry(1)), stores.journal().read(ID));
+    }
+
+    @Test
     void dequeueShouldKeepAnExecutionQueuedAgainForAnotherTime() {
         stores.queue().enqueue(ID, NOW);
         Lease lease = stores.queue().claim("pod-a", Duration.ofSeconds(30)).orElseThrow();
