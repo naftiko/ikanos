@@ -89,6 +89,12 @@ final class MemoryWorkQueue implements WorkQueue {
         }
     }
 
+    @Override
+    public synchronized void forget(ExecutionId executionId) {
+        due.remove(executionId);
+        leases.remove(executionId);
+    }
+
     /** A lease is held strictly before its expiry, and free to claim from that instant on. */
     private boolean isLeased(ExecutionId executionId, Instant now) {
         Lease lease = leases.get(executionId);

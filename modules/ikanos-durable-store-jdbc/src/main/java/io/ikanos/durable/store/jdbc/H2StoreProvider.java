@@ -63,6 +63,7 @@ public final class H2StoreProvider implements StoreProvider {
         JdbcDatabase database = JdbcDatabase.openH2(path);
         return new Stores(new JdbcJournalStore(database), new JdbcExecutionIndex(database, clock),
                 new JdbcWorkQueue(database, clock), new JdbcSignalInbox(database),
-                new JdbcBlobStore(database), database::close);
+                new JdbcBlobStore(database), new JdbcClientStateStore(database, clock),
+                database::close);
     }
 }

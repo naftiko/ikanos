@@ -76,15 +76,4 @@ class H2StoresTest extends StoreConformanceTest {
         assertThrows(ConcurrentAppendException.class,
                 () -> stores.journal().append(ID, 0, first.fencingToken(), List.of(entry(1))));
     }
-
-    @Test
-    void updatedAtShouldFollowTheLastStatusChange() {
-        stores.index().create(record(ID, NOW));
-        assertEquals(NOW, stores.index().updatedAt(ID).orElseThrow());
-
-        stores.index().updateStatus(ID, io.ikanos.durable.store.ExecutionStatus.COMPLETED);
-
-        assertTrue(stores.index().updatedAt(ID).orElseThrow().isAfter(NOW));
-        assertTrue(stores.index().updatedAt(OTHER).isEmpty());
-    }
 }

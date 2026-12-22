@@ -25,8 +25,10 @@ import java.time.Duration;
 import java.time.Instant;
 import java.time.ZoneId;
 import java.time.ZoneOffset;
+import java.nio.charset.StandardCharsets;
 import java.util.List;
 import java.util.Map;
+import java.util.OptionalLong;
 
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
@@ -36,7 +38,7 @@ import io.ikanos.durable.ExecutionId;
 import io.ikanos.durable.NodePath;
 
 /**
- * The conformance suite every store module runs: the contract of the five storage interfaces, and
+ * The conformance suite every store module runs: the contract of the storage interfaces, and
  * each {@link StoreFeature} a store declares. A store module extends this class and opens its
  * stores in {@link #open(Clock)}; a store declaring {@link StoreFeature#DURABLE} also implements
  * {@link #reopen(Stores, Clock)}.
@@ -451,6 +453,275 @@ public abstract class StoreConformanceTest {
 
         assertThrows(IllegalArgumentException.class, () -> stores.blobs().get(ref));
         assertArrayEquals(new byte[] {2}, stores.blobs().get(nested));
+    }
+
+    // Retention
+
+    @Test
+    void updatedAtShouldFollowTheLastStatusChange() {
+        stores.index().create(record(ID, NOW));
+        assertEquals(NOW, stores.index().updatedAt(ID).orElseThrow());
+        clock.advance(Duration.ofMinutes(5));
+
+        stores.index().updateStatus(ID, ExecutionStatus.COMPLETED);
+
+        assertEquals(NOW.plus(Duration.ofMinutes(5)), stores.index().updatedAt(ID).orElseThrow());
+        assertTrue(stores.index().updatedAt(OTHER).isEmpty());
+    }
+
+    /** Creates {@code id} at {@link #NOW} and ends it with {@code status} at the clock's time. */
+    private void ended(ExecutionId id, ExecutionStatus status) {
+        stores.index().create(record(id, NOW));
+        stores.index().updateStatus(id, status);
+    }
+
+    @Test
+    void listEndedShouldListTerminalExecutionsEndedBeforeTheRetention() {
+        ended(ID, ExecutionStatus.COMPLETED);
+        ended(OTHER, ExecutionStatus.FAILED);
+        ExecutionId cancelled = new ExecutionId("exec-3");
+        ended(cancelled, ExecutionStatus.CANCELLED);
+        clock.advance(Duration.ofHours(1));
+
+        assertEquals(List.of(ID, OTHER, cancelled),
+                stores.index().listEnded(Duration.ofMinutes(30), 10));
+        assertEquals(List.of(ID), stores.index().listEnded(Duration.ofMinutes(30), 1));
+        assertTrue(stores.index().listEnded(Duration.ofHours(2), 10).isEmpty());
+    }
+
+    @Test
+    void listEndedShouldLeaveOutExecutionsThatHaveNotEnded() {
+        stores.index().create(record(ID, NOW));
+        ended(OTHER, ExecutionStatus.SUSPENDED);
+        clock.advance(Duration.ofDays(30));
+
+        assertTrue(stores.index().listEnded(Duration.ofMinutes(1), 10).isEmpty());
+    }
+
+    @Test
+    void listEndedShouldLeaveOutNestedExecutions() {
+        ended(new ExecutionId(ID.value() + "/steps"), ExecutionStatus.COMPLETED);
+        clock.advance(Duration.ofHours(1));
+
+        assertTrue(stores.index().listEnded(Duration.ofMinutes(1), 10).isEmpty());
+    }
+
+    @Test
+    void deleteEndedShouldDeleteTheRootAndItsNestedExecutionsOnce() {
+        ended(ID, ExecutionStatus.COMPLETED);
+        ExecutionId nested = new ExecutionId(ID.value() + "/steps");
+        stores.index().create(record(nested, NOW));
+        ExecutionId lookalike = new ExecutionId(ID.value() + "0");
+        stores.index().create(record(lookalike, NOW));
+        clock.advance(Duration.ofHours(1));
+
+        assertTrue(stores.index().deleteEnded(ID, Duration.ofMinutes(30)));
+
+        assertTrue(stores.index().find(ID).isEmpty());
+        assertTrue(stores.index().find(nested).isEmpty());
+        assertTrue(stores.index().findByLabel("taskId", "task-" + ID.value()).isEmpty());
+        assertTrue(stores.index().find(lookalike).isPresent());
+        assertFalse(stores.index().deleteEnded(ID, Duration.ofMinutes(30)));
+    }
+
+    @Test
+    void deleteEndedShouldKeepAnExecutionWithinItsRetention() {
+        ended(ID, ExecutionStatus.COMPLETED);
+        clock.advance(Duration.ofMinutes(10));
+
+        assertFalse(stores.index().deleteEnded(ID, Duration.ofMinutes(30)));
+        assertTrue(stores.index().find(ID).isPresent());
+    }
+
+    @Test
+    void deleteEndedShouldKeepAnExecutionThatHasNotEnded() {
+        stores.index().create(record(ID, NOW));
+        clock.advance(Duration.ofDays(30));
+
+        assertFalse(stores.index().deleteEnded(ID, Duration.ofMinutes(1)));
+        assertTrue(stores.index().find(ID).isPresent());
+    }
+
+    @Test
+    void inboxShouldDeleteEveryUpdateOfAnExecution() {
+        stores.inbox().deliver(ID, PATH, new byte[] {1});
+        stores.inbox().deliver(OTHER, PATH, new byte[] {2});
+
+        stores.inbox().deleteAll(ID);
+
+        assertTrue(stores.inbox().pending(ID).isEmpty());
+        assertArrayEquals(new byte[] {2}, stores.inbox().pending(OTHER).get(PATH));
+    }
+
+    @Test
+    void queueShouldForgetTheEntryAndTheLeaseOfAnExecution() {
+        stores.queue().enqueue(ID, NOW);
+        stores.queue().acquire(ID, "pod-a", Duration.ofMinutes(5)).orElseThrow();
+
+        stores.queue().forget(ID);
+
+        assertTrue(stores.queue().claim("pod-b", Duration.ofSeconds(30)).isEmpty());
+        assertTrue(stores.queue().acquire(ID, "pod-b", Duration.ofSeconds(30)).isPresent());
+    }
+
+    // Client state
+
+    private static byte[] bytes(String value) {
+        return value.getBytes(StandardCharsets.UTF_8);
+    }
+
+    @Test
+    void clientStateShouldReadBackWhatWasPut() {
+        long version = stores.clients().put("crm", "token", bytes("sealed"), null);
+
+        ClientEntry entry = stores.clients().get("crm", "token").orElseThrow();
+        assertArrayEquals(bytes("sealed"), entry.value());
+        assertEquals(version, entry.version());
+        assertTrue(entry.expiresAt() == null);
+        assertTrue(stores.clients().get("billing", "token").isEmpty());
+        assertTrue(stores.clients().get("crm", "other").isEmpty());
+    }
+
+    @Test
+    void clientStateShouldHideAnEntryOnceItExpires() {
+        stores.clients().put("crm", "token", bytes("sealed"), Duration.ofSeconds(10));
+        assertEquals(NOW.plusSeconds(10),
+                stores.clients().get("crm", "token").orElseThrow().expiresAt());
+
+        clock.advance(Duration.ofSeconds(10));
+
+        assertTrue(stores.clients().get("crm", "token").isEmpty());
+    }
+
+    @Test
+    void clientStatePutShouldReplaceAnEntryWithANewVersion() {
+        long first = stores.clients().put("crm", "token", bytes("one"), null);
+        long second = stores.clients().put("crm", "token", bytes("two"), null);
+
+        assertTrue(first != second);
+        assertArrayEquals(bytes("two"), stores.clients().get("crm", "token").orElseThrow()
+                .value());
+    }
+
+    @Test
+    void compareAndSetShouldWriteAnAbsentEntryOnce() {
+        OptionalLong first = stores.clients().compareAndSet("crm", "token",
+                ClientStateStore.ABSENT, bytes("one"), null);
+        OptionalLong second = stores.clients().compareAndSet("crm", "token",
+                ClientStateStore.ABSENT, bytes("two"), null);
+
+        assertTrue(first.isPresent());
+        assertTrue(second.isEmpty());
+        assertArrayEquals(bytes("one"), stores.clients().get("crm", "token").orElseThrow()
+                .value());
+    }
+
+    @Test
+    void compareAndSetShouldTakeAnExpiredEntryAsAbsent() {
+        stores.clients().put("crm", "token", bytes("old"), Duration.ofSeconds(1));
+        clock.advance(Duration.ofSeconds(1));
+
+        assertTrue(stores.clients().compareAndSet("crm", "token", ClientStateStore.ABSENT,
+                bytes("new"), null).isPresent());
+        assertArrayEquals(bytes("new"), stores.clients().get("crm", "token").orElseThrow()
+                .value());
+    }
+
+    @Test
+    void compareAndSetShouldRefuseAVersionWrittenOver() {
+        long read = stores.clients().put("crm", "token", bytes("one"), null);
+        long written = stores.clients().compareAndSet("crm", "token", read, bytes("two"), null)
+                .orElseThrow();
+
+        assertTrue(stores.clients().compareAndSet("crm", "token", read, bytes("three"), null)
+                .isEmpty());
+        assertEquals(written, stores.clients().get("crm", "token").orElseThrow().version());
+    }
+
+    @Test
+    void compareAndSetShouldNeverMatchAVersionOfAnEntryDeletedSince() {
+        long read = stores.clients().put("crm", "token", bytes("one"), null);
+        assertTrue(stores.clients().delete("crm", "token", read));
+        stores.clients().put("crm", "token", bytes("two"), null);
+
+        assertTrue(stores.clients().compareAndSet("crm", "token", read, bytes("three"), null)
+                .isEmpty());
+    }
+
+    @Test
+    void deleteShouldKeepAnEntryWrittenSince() {
+        long read = stores.clients().put("crm", "token", bytes("one"), null);
+        stores.clients().put("crm", "token", bytes("two"), null);
+
+        assertFalse(stores.clients().delete("crm", "token", read));
+        assertTrue(stores.clients().get("crm", "token").isPresent());
+    }
+
+    @Test
+    void deleteExpiredShouldDeleteOnlyExpiredEntriesUpToTheLimit() {
+        stores.clients().put("crm", "a", bytes("a"), Duration.ofSeconds(1));
+        stores.clients().put("crm", "b", bytes("b"), Duration.ofSeconds(2));
+        stores.clients().put("crm", "c", bytes("c"), Duration.ofHours(1));
+        stores.clients().put("crm", "d", bytes("d"), null);
+        clock.advance(Duration.ofSeconds(5));
+
+        assertEquals(1, stores.clients().deleteExpired(1));
+        assertEquals(1, stores.clients().deleteExpired(10));
+        assertEquals(0, stores.clients().deleteExpired(10));
+        assertTrue(stores.clients().get("crm", "c").isPresent());
+        assertTrue(stores.clients().get("crm", "d").isPresent());
+    }
+
+    @Test
+    void leaseShouldBeHeldByOneOwnerUntilItExpires() {
+        ClientLease held = stores.clients().lease("crm", "refresh", "pod-a",
+                Duration.ofSeconds(30)).orElseThrow();
+        assertEquals("pod-a", held.owner());
+
+        assertTrue(stores.clients().lease("crm", "refresh", "pod-b", Duration.ofSeconds(30))
+                .isEmpty());
+        assertTrue(stores.clients().lease("billing", "refresh", "pod-b", Duration.ofSeconds(30))
+                .isPresent());
+        clock.advance(Duration.ofSeconds(30));
+        assertTrue(stores.clients().lease("crm", "refresh", "pod-b", Duration.ofSeconds(30))
+                .isPresent());
+    }
+
+    @Test
+    void leaseShouldBeExtendedByItsOwnerAndLostOnceTaken() {
+        ClientLease held = stores.clients().lease("crm", "refresh", "pod-a",
+                Duration.ofSeconds(30)).orElseThrow();
+        clock.advance(Duration.ofSeconds(20));
+        ClientLease renewed = stores.clients().renew(held, Duration.ofSeconds(30)).orElseThrow();
+        clock.advance(Duration.ofSeconds(20));
+
+        assertTrue(stores.clients().lease("crm", "refresh", "pod-b", Duration.ofSeconds(30))
+                .isEmpty());
+        clock.advance(Duration.ofSeconds(10));
+        stores.clients().lease("crm", "refresh", "pod-b", Duration.ofSeconds(30)).orElseThrow();
+        assertTrue(stores.clients().renew(renewed, Duration.ofSeconds(30)).isEmpty());
+    }
+
+    @Test
+    void releasedLeaseShouldBeFreeForAnotherOwner() {
+        ClientLease held = stores.clients().lease("crm", "refresh", "pod-a",
+                Duration.ofSeconds(30)).orElseThrow();
+
+        stores.clients().release(held);
+
+        assertTrue(stores.clients().lease("crm", "refresh", "pod-b", Duration.ofSeconds(30))
+                .isPresent());
+    }
+
+    @Test
+    void clientStateShouldSurviveAReopen() {
+        assumeTrue(stores.journal().features().contains(StoreFeature.DURABLE));
+        long version = stores.clients().put("crm", "token", bytes("sealed"),
+                Duration.ofHours(1));
+
+        stores = reopen(stores, clock);
+
+        assertEquals(version, stores.clients().get("crm", "token").orElseThrow().version());
     }
 
     // Durability
