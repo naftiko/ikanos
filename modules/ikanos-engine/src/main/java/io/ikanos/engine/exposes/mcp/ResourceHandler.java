@@ -634,11 +634,7 @@ public class ResourceHandler {
      */
     private static List<ResourceContent> passThrough(McpServerResourceSpec spec, String uri,
             McpReadResult read) {
-        Freshness upstream = read.freshness();
-        Freshness freshness = upstream.ttlMs() != null && spec.getTtlMs() != null
-                ? new Freshness(Math.min(upstream.ttlMs(), spec.getTtlMs().longValue()),
-                        upstream.privateOnly())
-                : upstream;
+        Freshness freshness = freshness(spec, read);
         List<ResourceContent> contents = new ArrayList<>();
         for (tools.jackson.databind.JsonNode content : read.contents()) {
             String mimeType = spec.getMimeType() != null ? spec.getMimeType()
@@ -654,11 +650,21 @@ public class ResourceHandler {
     /**
      * The upstream freshness of a read, asked once the body is read so that the download time is
      * deducted. It is only meaningful for a single call: with steps, several upstreams contribute
-     * and no one answer speaks for the result (#1019).
+     * and no one answer speaks for the result (#1019). The {@code ttlMs} of a consumed MCP
+     * resource is capped by the resource's own {@code ttlMs}, whether its contents pass through
+     * or are mapped.
      */
-    private static Freshness freshness(McpServerResourceSpec spec, ConsumedResult found) {
-        return found != null && spec.getCall() != null && spec.getSteps().isEmpty()
-                ? found.freshness() : Freshness.UNKNOWN;
+    static Freshness freshness(McpServerResourceSpec spec, ConsumedResult found) {
+        if (found == null || spec.getCall() == null || !spec.getSteps().isEmpty()) {
+            return Freshness.UNKNOWN;
+        }
+        Freshness upstream = found.freshness();
+        if (found instanceof McpReadResult && upstream.ttlMs() != null
+                && spec.getTtlMs() != null) {
+            return new Freshness(Math.min(upstream.ttlMs(), spec.getTtlMs().longValue()),
+                    upstream.privateOnly());
+        }
+        return upstream;
     }
 
     private String extractContent(McpServerResourceSpec spec,

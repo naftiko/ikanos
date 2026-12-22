@@ -370,6 +370,21 @@ class McpClientResourcesPromptsIntegrationTest {
     }
 
     @Test
+    void readShouldCapTheUpstreamTtlWhenTheExposedResourceMapsTheContents() throws Exception {
+        startConsumer(consumerYaml("verify").replace(
+                "call: billing.invoice\n",
+                "call: billing.invoice\n          outputParameters:\n"
+                        + "            state: { type: string, mapping: $.State }\n"));
+
+        JsonNode result = read("mine://INV-7").path("result");
+
+        assertTrue(result.path("contents").path(0).path("text").asString().contains("PAID"),
+                result.toString());
+        // Mapped contents keep the cap of the exposed resource: 1000 ms, not the upstream's 60000
+        assertEquals(1000, result.path("ttlMs").asInt(), result.toString());
+    }
+
+    @Test
     void readShouldKeepAPublicUpstreamReadForItsTtl() throws Exception {
         startConsumer(consumerYaml("off"));
 
@@ -462,5 +477,17 @@ class McpClientResourcesPromptsIntegrationTest {
                         .replace("uri: mine://{id}", "uri: mine://{other}")));
 
         assertTrue(error.getMessage().contains("needs 'id'"), error.getMessage());
+    }
+
+    @Test
+    void loadShouldFailWhenAnExposedPromptDoesNotDeclareARequiredConsumedArgument() {
+        IllegalArgumentException error = assertThrows(IllegalArgumentException.class,
+                () -> capability(consumerYaml("off").replace(
+                        "call: billing.summarize\n",
+                        "arguments:\n            topic:\n"
+                                + "              description: The topic\n"
+                                + "          call: billing.summarize\n")));
+
+        assertTrue(error.getMessage().contains("requires argument 'id'"), error.getMessage());
     }
 }
