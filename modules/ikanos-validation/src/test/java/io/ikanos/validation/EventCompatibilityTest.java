@@ -235,6 +235,30 @@ class EventCompatibilityTest {
     }
 
     @Test
+    void lintShouldWarnThatAnImportedContractsPayloadWasNotChecked() {
+        IkanosSpec spec = IkanosMappers.yaml().readValue("""
+                ikanos: "%s"
+                info:
+                  title: Voyages
+                  description: Voyages
+                capability:
+                  exposes:
+                    - type: mcp
+                      namespace: shipyard
+                      port: 3000
+                      events:
+                        departures:
+                          ref: imported.ship-departed
+                """.formatted(IKANOS), IkanosSpec.class);
+
+        Findings findings = EventCompatibility.lint(spec, spec);
+
+        assertTrue(findings.errors().isEmpty(), findings.toString());
+        assertEquals(1, findings.warnings().size(), findings.toString());
+        assertTrue(findings.warnings().get(0).contains("not checked"), findings.toString());
+    }
+
+    @Test
     void majorOfShouldReadTheFirstPartAndZeroWithoutVersion() {
         assertEquals(2, EventCompatibility.majorOf("2.1.3"));
         assertEquals(0, EventCompatibility.majorOf(null));
