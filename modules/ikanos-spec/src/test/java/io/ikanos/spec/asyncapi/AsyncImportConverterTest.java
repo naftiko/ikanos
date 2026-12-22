@@ -148,12 +148,33 @@ class AsyncImportConverterTest {
         List<String> todos = new ArrayList<>();
 
         String host = AsyncImportConverter.bindVariables("{region}.{Region}.{region}", server,
-                "live", bindings, todos);
-        AsyncImportConverter.bindVariables("/{region}", server, "live", bindings, todos);
+                server, "live", bindings, todos);
+        AsyncImportConverter.bindVariables("/{region}", server, server, "live", bindings, todos);
 
         assertEquals("{{REGION}}.{{REGION}}.{{REGION}}", host);
         assertEquals(2, todos.size(), todos.toString());
         assertTrue(todos.get(1).contains("'region' and 'Region'"), todos.toString());
+    }
+
+    @Test
+    void bindVariablesShouldReadAVariableBehindARef() throws Exception {
+        JsonNode document = IkanosMappers.yaml().readTree("""
+                servers:
+                  live:
+                    host: "{region}.example"
+                    variables:
+                      region: { $ref: "#/components/serverVariables/region" }
+                components:
+                  serverVariables:
+                    region: { default: eu, enum: [eu, us] }
+                """);
+        List<String> todos = new ArrayList<>();
+
+        AsyncImportConverter.bindVariables("{region}.example", document,
+                document.path("servers").path("live"), "live", new LinkedHashMap<>(), todos);
+
+        assertTrue(todos.get(0).contains("default 'eu'") && todos.get(0).contains("one of eu, us"),
+                todos.toString());
     }
 
     @Test

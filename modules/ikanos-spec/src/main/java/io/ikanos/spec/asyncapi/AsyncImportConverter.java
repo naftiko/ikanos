@@ -198,8 +198,10 @@ public final class AsyncImportConverter {
                 return null;
             }
             Map<String, String> bindings = new LinkedHashMap<>();
-            host = bindVariables(host, server, serverName(async, document), bindings, todos);
-            pathname = bindVariables(pathname, server, serverName(async, document), bindings,
+            host = bindVariables(host, document, server, serverName(async, document), bindings,
+                    todos);
+            pathname = bindVariables(pathname, document, server, serverName(async, document),
+                    bindings,
                     todos);
         }
 
@@ -705,7 +707,8 @@ public final class AsyncImportConverter {
      * gives them: once per binding, across the calls that share {@code bindings} (by binding,
      * the variable it was first written for), and naming the variables that share one.
      */
-    static String bindVariables(String text, JsonNode server, String serverName,
+    static String bindVariables(String text, JsonNode document, JsonNode server,
+            String serverName,
             Map<String, String> bindings, List<String> todos) {
         Matcher matcher = VARIABLE.matcher(text);
         StringBuilder bound = new StringBuilder();
@@ -723,10 +726,18 @@ public final class AsyncImportConverter {
                 }
                 continue;
             }
+            // A variable may be a $ref, to components.serverVariables
             JsonNode declared = server.path("variables").path(variable);
+            if (!declared.isMissingNode()) {
+                declared = resolve(document, declared, "", new ArrayList<>());
+                if (declared == null) {
+                    declared = server.path("variables").path(variable);
+                }
+            }
             StringBuilder todo = new StringBuilder("server '" + serverName + "': variable '"
-                    + variable + "' is written as the binding {{" + binding + "}}: declare it"
-                    + " under binds");
+                    + variable + "' is written as the binding {{" + binding + "}}: provide it"
+                    + " through binds (capability.binds, or a binds file the capability"
+                    + " imports)");
             String fallback = declared.path("default").asString("");
             if (!fallback.isEmpty()) {
                 todo.append(" (default '").append(fallback).append("')");
