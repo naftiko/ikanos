@@ -13,12 +13,17 @@
  */
 package io.ikanos.engine.exposes.mcp;
 
+import java.util.HashMap;
+import java.util.HashSet;
+import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import io.ikanos.Capability;
 import io.ikanos.engine.consumes.mcp.UpstreamChange;
+import io.ikanos.engine.exposes.CallerClaims;
+import io.ikanos.engine.util.OperationStepExecutor;
 import io.ikanos.spec.consumes.ClientSpec;
 import io.ikanos.spec.consumes.mcp.McpClientPromptSpec;
 import io.ikanos.spec.consumes.mcp.McpClientResourceSpec;
@@ -256,5 +261,80 @@ final class ReExposedItems {
             }
         }
         return null;
+    }
+
+    /**
+     * The {@code context.arguments} of the forwarded completion of the variable {@code target}
+     * of {@code read}, the consumed URI template {@code template} reads: every other variable of
+     * it, by its upstream name, valued as a read of {@code template} would value it. A variable
+     * the exposed URI fills has the value {@code given} holds for it, when it holds one; a
+     * variable a {@code with} fills, from the caller's claims, a constant or another variable,
+     * has the value that {@code with} renders, which the caller cannot replace, so the upstream
+     * is asked within the same scope as a read.
+     *
+     * @param given      the values the client gave, by the names of the exposed variables
+     * @param callerRoot the caller's claims, as {@code CallerClaims#current()} gives them
+     * @param namespace  the exposing adapter's namespace, for {@code namespace.param} values
+     * @return the context, or {@code null} when a variable a {@code with} fills renders to
+     *         nothing: the completion is then not asked for
+     */
+    static Map<String, String> consumedContext(McpServerResourceSpec template,
+            McpClientResourceSpec read, String target, Map<String, String> given,
+            Map<String, Object> callerRoot, String namespace) {
+        Map<String, String> context = new LinkedHashMap<>();
+        Set<String> uriFilled = new HashSet<>();
+        java.util.regex.Matcher own =
+                McpClientResourceSpec.TEMPLATE_VARIABLE.matcher(template.getUri());
+        while (own.find()) {
+            String mapped = consumedVariable(template, read, own.group(1));
+            if (mapped != null) {
+                uriFilled.add(mapped);
+            }
+        }
+        Map<String, String> fromUri = new HashMap<>();
+        Map<String, Object> parameters = new HashMap<>();
+        given.forEach((variable, value) -> {
+            String mapped = consumedVariable(template, read, variable);
+            if (mapped != null) {
+                fromUri.put(mapped, value);
+                parameters.put(variable, value);
+            }
+        });
+        // As ResourceHandler and OperationStepExecutor fill the parameters of a read
+        CallerClaims.putInto(parameters, callerRoot);
+        Set<String> withNames = new HashSet<>();
+        try {
+            if (template.getWith() != null) {
+                withNames.addAll(template.getWith().keySet());
+                OperationStepExecutor.mergeWithParameters(template.getWith(), parameters,
+                        namespace);
+            }
+            if (template.getCall() != null && template.getCall().getWith() != null) {
+                withNames.addAll(template.getCall().getWith().keySet());
+                OperationStepExecutor.mergeWithParameters(template.getCall().getWith(),
+                        parameters, namespace);
+            }
+        } catch (RuntimeException e) {
+            return null;
+        }
+        for (String variable : read.templateVariables()) {
+            if (variable.equals(target)) {
+                continue;
+            }
+            if (uriFilled.contains(variable)) {
+                // Not given yet, when the client fills it after this one
+                if (fromUri.containsKey(variable)) {
+                    context.put(variable, fromUri.get(variable));
+                }
+            } else if (withNames.contains(variable)) {
+                Object value = parameters.get(variable);
+                if (!(value instanceof String || value instanceof Number
+                        || value instanceof Boolean) || String.valueOf(value).isEmpty()) {
+                    return null;
+                }
+                context.put(variable, String.valueOf(value));
+            }
+        }
+        return context;
     }
 }

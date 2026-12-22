@@ -17,12 +17,16 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNull;
 
 import java.util.Map;
+import io.ikanos.engine.exposes.CallerClaims;
 import org.junit.jupiter.api.Test;
 import io.ikanos.spec.consumes.mcp.McpClientResourceSpec;
 import io.ikanos.spec.exposes.ServerCallSpec;
 import io.ikanos.spec.exposes.mcp.McpServerResourceSpec;
 
-/** Which variable of a consumed URI template a variable of an exposed resource fills. */
+/**
+ * Which variable of a consumed URI template a variable of an exposed resource fills, and the
+ * context a forwarded completion of one of them carries.
+ */
 class ReExposedItemsTest {
 
     private static McpClientResourceSpec consumed() {
@@ -76,5 +80,55 @@ class ReExposedItemsTest {
         assertNull(ReExposedItems.consumedVariable(
                 exposed(Map.of("tenant", "{{auth.claims.tenant}}"), null), consumed(),
                 "auth.claims.tenant"));
+    }
+
+    @Test
+    void consumedContextShouldCarryTheVariableTheWithFillsFromTheCallerClaims() {
+        McpServerResourceSpec resource = exposed(
+                Map.of("tenant", "{{auth.claims.tenant}}", "id", "{{key}}"), null);
+        resource.setUri("mine://{key}");
+
+        Map<String, String> context = ReExposedItems.consumedContext(resource, consumed(), "id",
+                Map.of("tenant", "other"),
+                CallerClaims.of(Map.<String, Object>of("tenant", "acme")), "billing-mcp");
+
+        assertEquals(Map.of("tenant", "acme"), context);
+    }
+
+    @Test
+    void consumedContextShouldCarryTheVariableTheWithFillsWithAConstant() {
+        McpServerResourceSpec resource = exposed(null,
+                Map.of("tenant", "acme", "id", "{{key}}"));
+        resource.setUri("mine://{key}");
+
+        assertEquals(Map.of("tenant", "acme"), ReExposedItems.consumedContext(resource,
+                consumed(), "id", Map.of(), null, "billing-mcp"));
+    }
+
+    @Test
+    void consumedContextShouldBeNullWhenTheWithRendersNothing() {
+        McpServerResourceSpec resource = exposed(
+                Map.of("tenant", "{{auth.claims.tenant}}", "id", "{{key}}"), null);
+        resource.setUri("mine://{key}");
+
+        assertNull(ReExposedItems.consumedContext(resource, consumed(), "id", Map.of(),
+                null, "billing-mcp"));
+    }
+
+    @Test
+    void consumedContextShouldCarryTheGivenValuesOfTheVariablesTheUriFills() {
+        McpServerResourceSpec resource = exposed(Map.of("id", "{{key}}"), null);
+
+        assertEquals(Map.of("id", "INV-1"), ReExposedItems.consumedContext(resource,
+                consumed(), "tenant", Map.of("key", "INV-1", "other", "x"), null,
+                "billing-mcp"));
+    }
+
+    @Test
+    void consumedContextShouldLeaveOutAVariableTheUriFillsWhenNotGiven() {
+        McpServerResourceSpec resource = exposed(Map.of("id", "{{key}}"), null);
+
+        assertEquals(Map.of(), ReExposedItems.consumedContext(resource, consumed(), "tenant",
+                Map.of(), null, "billing-mcp"));
     }
 }

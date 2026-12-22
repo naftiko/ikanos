@@ -63,7 +63,9 @@ import static io.ikanos.engine.util.JsonRpcResponseBuilder.buildJsonRpcError;
  * <p>A prompt that re-exposes a consumed MCP prompt ({@code call}), and a resource template whose
  * single {@code call} reads a consumed MCP resource of a URI template, ask the upstream for the
  * completions of an argument they declare none for (MCP {@code 2026-07-28} only), its variable
- * named as the consumed URI template names it.</p>
+ * named as the consumed URI template names it. The variables a resource template's {@code with}
+ * fills, from the caller's claims or a constant, go with the values a read would give them; when
+ * one renders to nothing, the completion is empty rather than asked outside that scope.</p>
  *
  * <p>Registered, and the {@code completions} capability advertised, only when the adapter
  * declares completions somewhere ({@link #servesCompletions(McpServerSpec)}), or asks a consumed
@@ -154,12 +156,7 @@ public class CompletionCompleteHandler extends McpCallHandler {
                 // A consumed MCP prompt, whose arguments keep their names: only those the
                 // consumed prompt declares go upstream; an argument of this prompt alone has none
                 if (!upstreamArguments.contains(argumentName)) {
-                    ObjectNode none = MAPPER.createObjectNode();
-                    ObjectNode empty = none.putObject("completion");
-                    empty.putArray("values");
-                    empty.put("hasMore", false);
-                    none.put(McpResultType.FIELD, McpResultType.COMPLETE.wireValue());
-                    return new HandlerSuccessResult(none);
+                    return none();
                 }
                 Map<String, String> context = new LinkedHashMap<>();
                 others.forEach((other, value) -> {
@@ -182,14 +179,13 @@ public class CompletionCompleteHandler extends McpCallHandler {
             String upstream = completion == null
                     ? adapter.consumedTemplateVariable(template, argumentName) : null;
             if (upstream != null) {
-                // A consumed MCP resource template, whose variables may be named otherwise
-                Map<String, String> context = new LinkedHashMap<>();
-                others.forEach((other, value) -> {
-                    String mapped = adapter.consumedTemplateVariable(template, other);
-                    if (mapped != null) {
-                        context.put(mapped, value);
-                    }
-                });
+                // A consumed MCP resource template, whose variables may be named otherwise, and
+                // those its with fills valued as a read values them
+                Map<String, String> context =
+                        adapter.consumedTemplateContext(template, upstream, others);
+                if (context == null) {
+                    return none();
+                }
                 return forward(idNode, template.getCall().getOperation(), upstream, typed,
                         context);
             }
@@ -206,6 +202,16 @@ public class CompletionCompleteHandler extends McpCallHandler {
         completionNode.put("hasMore", matches.size() > MAX_VALUES);
         result.put(McpResultType.FIELD, McpResultType.COMPLETE.wireValue());
         return new HandlerSuccessResult(result);
+    }
+
+    /** An empty completion: no values, none left out. */
+    private HandlerResult none() {
+        ObjectNode none = MAPPER.createObjectNode();
+        ObjectNode empty = none.putObject("completion");
+        empty.putArray("values");
+        empty.put("hasMore", false);
+        none.put(McpResultType.FIELD, McpResultType.COMPLETE.wireValue());
+        return new HandlerSuccessResult(none);
     }
 
     /** The other arguments' values ({@code context.arguments}), the strings among them. */
