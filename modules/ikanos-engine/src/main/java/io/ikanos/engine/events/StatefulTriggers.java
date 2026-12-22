@@ -26,6 +26,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
+import java.util.TreeSet;
 import java.util.logging.Level;
 import java.util.logging.Logger;
 
@@ -402,12 +403,42 @@ final class StatefulTriggers {
     }
 
     /**
-     * Closes the tumbling or hopping window that ends at {@code end}: starts the flow with the
-     * events that arrived before it, those of earlier windows left over included (one that
-     * joined a window as it closed), and takes out of the buffer those no later window holds.
+     * Closes the tumbling or hopping window that ends at {@code end}, after the earlier windows
+     * that hold a buffered event: the timer of one may have failed, or its replica stopped, and
+     * come due again after this one, so each starts first with its own events (a repeat, which
+     * takes nothing more, when it started already).
      */
     private void window(FlowTrigger trigger, String buffer, String key, List<Buffered> events,
             long end) {
+        EventWindowSpec window = trigger.spec().getWindow();
+        long size = window.getSizeMs();
+        long advance = advanceOf(window);
+        TreeSet<Long> earlier = new TreeSet<>();
+        for (Buffered event : events) {
+            long at = event.arrivedAt().toEpochMilli();
+            for (long start = Math.floorDiv(at, advance) * advance; start > at - size;
+                    start -= advance) {
+                if (start + size < end) {
+                    earlier.add(start + size);
+                }
+            }
+        }
+        for (long before : earlier) {
+            close(trigger, buffer, key, events(buffer), before, false);
+        }
+        close(trigger, buffer, key, earlier.isEmpty() ? events : events(buffer), end, true);
+    }
+
+    /**
+     * Closes the tumbling or hopping window that ends at {@code end}: starts the flow with the
+     * events that arrived before it, those of earlier windows left over included (one that
+     * joined a window as it closed), and takes out of the buffer those no later window holds.
+     *
+     * @param armNext whether to arm the next window's timer when this one started already and
+     *        left events: not while catching earlier windows up, which this one follows
+     */
+    private void close(FlowTrigger trigger, String buffer, String key, List<Buffered> events,
+            long end, boolean armNext) {
         EventWindowSpec window = trigger.spec().getWindow();
         long start = end - window.getSizeMs();
         long nextStart = start + advanceOf(window);
@@ -422,7 +453,7 @@ final class StatefulTriggers {
         ObjectNode document = windowDocument(key, Instant.ofEpochMilli(start),
                 Instant.ofEpochMilli(end), held);
         if (!start(trigger, buffer, "window\n" + key + "\n" + start, held, document, taken)
-                && events(buffer).stream()
+                && armNext && events(buffer).stream()
                         .anyMatch(event -> event.arrivedAt().toEpochMilli() < nextStart)) {
             // The window started already, without what joined it as it closed: the next
             // window takes those, so its timer is armed even when no event of its own comes
