@@ -80,6 +80,7 @@ class BrokerSourceTest {
         final List<BrokerRecord> committed = new ArrayList<>();
         boolean woken;
         boolean closed;
+        boolean interruptedOnCommit;
 
         @Override
         public List<BrokerRecord> poll(Duration timeout) {
@@ -89,6 +90,7 @@ class BrokerSourceTest {
 
         @Override
         public void commit(List<BrokerRecord> processed) {
+            interruptedOnCommit |= Thread.currentThread().isInterrupted();
             committed.addAll(processed);
         }
 
@@ -114,7 +116,7 @@ class BrokerSourceTest {
         EventSourceSpec source = IkanosMappers.yaml().readValue(yaml, EventSourceSpec.class);
         source.setName("placed");
         return new BrokerSource(new SourceMapping("shop.placed", source, Clock.systemUTC(), LIMIT,
-                BrokerSource.TYPES, "data", BrokerSource.DEFAULT_EVENT_ID,
+                BrokerSource.TYPES, "data", BrokerSource.defaultEventId("shop.placed"),
                 BrokerSource.DEFAULT_TIMESTAMP, BrokerSource.DEFAULT_KEY),
                 new SourceCheckpoints(null, Clock.systemUTC(), "test"), sink, opener, LIMIT);
     }
@@ -138,7 +140,7 @@ class BrokerSourceTest {
         // The test order fails match, the tombstone is skipped
         assertEquals(2, sink.delivered.size());
         EventEnvelope first = sink.delivered.get(0);
-        assertEquals("orders-0-4", first.eventId());
+        assertEquals("shop.placed:orders-0-4", first.eventId());
         assertEquals("shop.placed", first.name());
         assertEquals("c1", first.key());
         assertEquals("orders-0", first.partition());
@@ -147,7 +149,7 @@ class BrokerSourceTest {
         assertEquals("00-0af7651916cd43dd8448eb211c80319c-b7ad6b7169203331-01",
                 first.trace().get("traceparent"));
         EventEnvelope keyless = sink.delivered.get(1);
-        assertEquals("orders-1-10", keyless.eventId());
+        assertEquals("shop.placed:orders-1-10", keyless.eventId());
         assertEquals("orders-1", keyless.partition());
         // Every record polled is committed, those skipped too
         assertEquals(4, consumer.committed.size());
@@ -178,7 +180,7 @@ class BrokerSourceTest {
         source.read(Optional.empty());
 
         assertEquals(1, sink.delivered.size());
-        assertEquals("orders-0-1", sink.delivered.get(0).eventId());
+        assertEquals("shop.placed:orders-0-1", sink.delivered.get(0).eventId());
         assertEquals("c1", sink.delivered.get(0).key());
     }
 
@@ -251,14 +253,31 @@ class BrokerSourceTest {
     }
 
     @Test
-    void stoppingShouldWakeTheConsumerUp() throws Exception {
+    void stoppingDuringABatchShouldCommitWhatWasProcessedWithoutWakingTheConsumerUp()
+            throws Exception {
         Batches consumer = new Batches();
-        BrokerSource source = source(ORDERS, new Recorder(), () -> consumer);
-        source.read(Optional.empty());
+        consumer.batches.add(List.of(record(0, 1, "c1", "{\"order\":\"o1\"}", Map.of()),
+                record(0, 2, "c1", "{\"order\":\"o2\"}", Map.of())));
+        BrokerSource[] holder = new BrokerSource[1];
+        CheckSource.Sink stopping = new Recorder() {
+            @Override
+            public void deliver(EventEnvelope event) {
+                super.deliver(event);
+                // A stop while the batch is offered: the reader's thread is interrupted too
+                holder[0].requestStop();
+                Thread.currentThread().interrupt();
+            }
+        };
+        holder[0] = source(ORDERS, stopping, () -> consumer);
 
-        source.requestStop();
+        holder[0].read(Optional.empty());
 
-        assertTrue(consumer.woken);
+        // The interrupt is set again once the commit is done
+        assertTrue(Thread.interrupted());
+        assertEquals(List.of(1L), consumer.committed.stream().map(BrokerRecord::offset).toList());
+        assertFalse(consumer.interruptedOnCommit);
+        // No poll was waiting, so no wakeup is left pending for the commit
+        assertFalse(consumer.woken);
     }
 
     @Test

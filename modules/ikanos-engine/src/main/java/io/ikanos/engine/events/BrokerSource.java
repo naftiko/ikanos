@@ -50,7 +50,8 @@ import tools.jackson.databind.node.ObjectNode;
  * records. A failure stops the batch, commits the records before it, and closes the consumer:
  * the next read opens a new one, after the backoff, from the committed offsets, so a record is
  * delivered at least once and the flows' keys drop a repeat. A value that does not parse goes to
- * the dead letters, or is skipped. The event ID is {@code topic-partition-offset} by default,
+ * the dead letters, or is skipped. The event ID is {@code <source>:topic-partition-offset} by
+ * default ({@link #defaultEventId}),
  * the ordering key the record's key, and the {@code traceparent} and {@code tracestate} headers
  * are the event's trace context.</p>
  */
@@ -63,9 +64,16 @@ final class BrokerSource extends CheckSource {
             EventExpressions.STRING_MAP, EventExpressions.TIMESTAMP, SimpleType.STRING,
             EventExpressions.DELETED, SimpleType.BOOL, EventExpressions.DATA, SimpleType.DYN);
 
-    /** The default event ID: the record's place in its topic. */
-    static final String DEFAULT_EVENT_ID =
-            "topic + '-' + string(partition) + '-' + string(offset)";
+    /**
+     * The default event ID of a source: the source's name and the record's place in its topic,
+     * so that the records of two sources (two clusters with a topic of the same name) that start
+     * one flow never share a start key.
+     *
+     * @param name the source's event name, {@code namespace.source}, kebab-case and dots only
+     */
+    static String defaultEventId(String name) {
+        return "'" + name + ":' + topic + '-' + string(partition) + '-' + string(offset)";
+    }
 
     /** The default ordering key: the record's key. */
     static final String DEFAULT_KEY = "$." + EventExpressions.KEY;
@@ -88,6 +96,7 @@ final class BrokerSource extends CheckSource {
     private final Opener opener;
     private final long evaluationLimit;
     private final AtomicReference<BrokerConsumer> current = new AtomicReference<>();
+    private volatile boolean polling;
 
     BrokerSource(SourceMapping mapping, SourceCheckpoints checkpoints, Sink sink, Opener opener,
             long evaluationLimit) {
@@ -105,9 +114,30 @@ final class BrokerSource extends CheckSource {
     @Override
     void interrupt() {
         BrokerConsumer consumer = current.get();
-        if (consumer != null) {
+        // Only a poll waits: a wakeup left pending would fail the batch's commit instead
+        if (consumer != null && polling) {
             consumer.wakeup();
         }
+    }
+
+    /**
+     * Runs {@code action} with the thread's interrupt flag cleared, then sets it again: the
+     * commit of a batch and the close of the consumer, which a stop's interrupt would otherwise
+     * fail, losing the commit of what the flows recorded and the group's clean leave.
+     */
+    private static void uninterrupted(Action action) throws Exception {
+        boolean interrupted = Thread.interrupted();
+        try {
+            action.run();
+        } finally {
+            if (interrupted) {
+                Thread.currentThread().interrupt();
+            }
+        }
+    }
+
+    private interface Action {
+        void run() throws Exception;
     }
 
     @Override
@@ -140,7 +170,16 @@ final class BrokerSource extends CheckSource {
             current.set(consumer);
         }
         try {
-            List<BrokerRecord> records = consumer.poll(POLL);
+            List<BrokerRecord> records;
+            polling = true;
+            try {
+                if (isStopping()) {
+                    return Duration.ZERO;
+                }
+                records = consumer.poll(POLL);
+            } finally {
+                polling = false;
+            }
             List<BrokerRecord> processed = new ArrayList<>(records.size());
             try {
                 for (BrokerRecord record : records) {
@@ -153,7 +192,8 @@ final class BrokerSource extends CheckSource {
             } finally {
                 if (!processed.isEmpty()) {
                     // What the flows recorded so far, even when a later record failed
-                    consumer.commit(processed);
+                    BrokerConsumer committing = consumer;
+                    uninterrupted(() -> committing.commit(processed));
                 }
             }
         } catch (Exception e) {
@@ -171,8 +211,8 @@ final class BrokerSource extends CheckSource {
         BrokerConsumer consumer = current.getAndSet(null);
         if (consumer != null) {
             try {
-                consumer.close();
-            } catch (RuntimeException e) {
+                uninterrupted(consumer::close);
+            } catch (Exception e) {
                 LOGGER.log(Level.FINE, e, () -> "Closing the consumer of event source '"
                         + name() + "' failed");
             }

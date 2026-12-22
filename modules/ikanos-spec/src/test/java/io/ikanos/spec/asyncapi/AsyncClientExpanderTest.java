@@ -218,6 +218,27 @@ class AsyncClientExpanderTest {
     }
 
     @Test
+    void aRecursivePayloadSchemaShouldNotBeExpandedAgain() throws Exception {
+        KafkaClientSpec kafka = assertInstanceOf(KafkaClientSpec.class, expanded(capability(
+                SHOP.replace("\"x-trace\": { type: string }\n", """
+                        "x-trace": { type: string }
+                                parent: { $ref: "#/components/schemas/Order" }
+                                children:
+                                  type: array
+                                  items: { $ref: "#/components/schemas/Order" }
+                                a: { $ref: "#/components/schemas/Order" }
+                                b: { $ref: "#/components/schemas/Order" }
+                        """), "")));
+        EventSourceSpec placed = kafka.getEvents().get("on-order-placed");
+        EventPayloadParameterSpec parent = placed.getOutputParameters().get("parent");
+        assertEquals("object", parent.getType());
+        assertNull(parent.getProperties());
+        EventPayloadParameterSpec children = placed.getOutputParameters().get("children");
+        assertEquals("object", children.getItems().getType());
+        assertNull(children.getItems().getProperties());
+    }
+
+    @Test
     void webSocketSourceWithoutEventIdShouldFail() throws Exception {
         List<String> errors = errors(TICKER, "");
         assertTrue(errors.get(0).contains("needs an eventId"), errors.toString());
