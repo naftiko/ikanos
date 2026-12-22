@@ -23,6 +23,7 @@ import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.TreeSet;
 import java.util.UUID;
 import java.util.concurrent.Executors;
 import java.util.concurrent.ScheduledExecutorService;
@@ -79,6 +80,7 @@ import io.ikanos.spec.exposes.mcp.McpServerSpec;
 import io.ikanos.spec.util.OperationStepAwaitSpec;
 import io.ikanos.spec.util.OperationStepSpec;
 import io.ikanos.validation.EventExpressions;
+import tools.jackson.databind.node.ArrayNode;
 import tools.jackson.databind.node.ObjectNode;
 
 /**
@@ -926,7 +928,7 @@ public final class EventsRuntime {
      */
     public ObjectNode sourcesView() {
         ObjectNode root = IkanosMappers.json().createObjectNode();
-        tools.jackson.databind.node.ArrayNode sources = root.putArray("sources");
+        ArrayNode sources = root.putArray("sources");
         sourceTypes.forEach((name, type) -> {
             ObjectNode source = sources.addObject();
             source.put("name", name);
@@ -940,14 +942,14 @@ public final class EventsRuntime {
             feeds(source, name);
             source.put("deadLetters", operations.deadLettersOf(name));
         });
-        tools.jackson.databind.node.ArrayNode contractViews = root.putArray("contracts");
-        for (String contract : new java.util.TreeSet<>(contracts)) {
+        ArrayNode contractViews = root.putArray("contracts");
+        for (String contract : new TreeSet<>(contracts)) {
             ObjectNode view = contractViews.addObject();
             view.put("name", contract);
             view.put("emitted", operations.emittedOf(contract));
             feeds(view, contract);
         }
-        tools.jackson.databind.node.ArrayNode flows = root.putArray("flows");
+        ArrayNode flows = root.putArray("flows");
         Set<String> refs = new LinkedHashSet<>();
         triggers.values().forEach(list -> list.forEach(trigger -> refs.add(trigger.ref())));
         for (String ref : refs) {
@@ -962,9 +964,9 @@ public final class EventsRuntime {
 
     /** What the events of {@code name} feed, and what they did. */
     private void feeds(ObjectNode view, String name) {
-        tools.jackson.databind.node.ArrayNode flows = view.putArray("flows");
+        ArrayNode flows = view.putArray("flows");
         triggers.getOrDefault(name, List.of()).forEach(trigger -> flows.add(trigger.ref()));
-        tools.jackson.databind.node.ArrayNode routed = view.putArray("routes");
+        ArrayNode routed = view.putArray("routes");
         routes.getOrDefault(name, List.of()).forEach(route -> routed.add(route.name()));
         view.put("awaited", awaited.contains(name));
         view.set("received", operations.receivedOf(name));
@@ -978,13 +980,13 @@ public final class EventsRuntime {
         ObjectNode root = IkanosMappers.json().createObjectNode();
         StoredSubscriptions stored = storedSubscriptions;
         root.put("stored", stored != null);
-        tools.jackson.databind.node.ArrayNode events = root.putArray("events");
+        ArrayNode events = root.putArray("events");
         for (Served adapter : served) {
             for (ServedEvent event : adapter.events()) {
                 ObjectNode view = events.addObject();
                 view.put("name", event.name());
                 view.put("adapter", adapter.adapter().getMcpServerSpec().getNamespace());
-                tools.jackson.databind.node.ArrayNode list = view.putArray("subscriptions");
+                ArrayNode list = view.putArray("subscriptions");
                 if (stored != null) {
                     stored.describe(event.name()).forEach(list::add);
                 }
@@ -996,7 +998,7 @@ public final class EventsRuntime {
     /** At most {@code limit} open waits of {@code await} steps, the oldest first. */
     public ObjectNode waitsView(int limit) {
         ObjectNode root = IkanosMappers.json().createObjectNode();
-        tools.jackson.databind.node.ArrayNode list = root.putArray("waits");
+        ArrayNode list = root.putArray("waits");
         if (awaits != null) {
             awaits.list(limit).forEach(list::add);
         }
@@ -1009,7 +1011,7 @@ public final class EventsRuntime {
      */
     public ObjectNode buffersView(String after, int limit) {
         ObjectNode root = IkanosMappers.json().createObjectNode();
-        tools.jackson.databind.node.ArrayNode list = root.putArray("buffers");
+        ArrayNode list = root.putArray("buffers");
         if (buffers != null) {
             List<ObjectNode> page = buffers.list(after, limit);
             page.forEach(list::add);
@@ -1068,9 +1070,10 @@ public final class EventsRuntime {
         int repeated = 0;
         IllegalArgumentException refused = null;
         for (EventEnvelope event : events) {
+            int offered = 0;
             if (awaits != null) {
                 // Before the flows it starts: a wait it ends wakes an execution already parked
-                awaits.offer(event, clock.instant());
+                offered = awaits.offer(event, clock.instant());
             }
             int eventStarted = 0;
             int eventRepeated = 0;
@@ -1106,9 +1109,8 @@ public final class EventsRuntime {
             }
             started += eventStarted;
             repeated += eventRepeated;
-            operations.received(event.name(), triggers.containsKey(event.name())
-                    ? outcome(eventStarted, eventRepeated, eventRefused)
-                    : EventOperations.ROUTED, clock.instant());
+            operations.received(event.name(), outcome(eventStarted, eventRepeated, eventRefused,
+                    offered > 0 || routes.containsKey(event.name())), clock.instant());
         }
         // After the flows: a route whose steps fail answers the delivery 500, and its
         // redelivery finds the flows started (a repeat) and publishes the routed events again,
@@ -1130,15 +1132,22 @@ public final class EventsRuntime {
         return new Delivery(started, repeated);
     }
 
-    /** What became of one event: the outcome its count is recorded under. */
-    static String outcome(int started, int repeated, boolean refused) {
+    /**
+     * What became of one event: the outcome its count is recorded under.
+     *
+     * @param routed whether a wait took it or a direct route reads it
+     */
+    static String outcome(int started, int repeated, boolean refused, boolean routed) {
         if (started > 0) {
             return EventOperations.STARTED;
         }
         if (repeated > 0) {
             return EventOperations.REPEATED;
         }
-        return refused ? EventOperations.REFUSED : EventOperations.IGNORED;
+        if (refused) {
+            return EventOperations.REFUSED;
+        }
+        return routed ? EventOperations.ROUTED : EventOperations.IGNORED;
     }
 
     /**
@@ -1390,8 +1399,9 @@ public final class EventsRuntime {
             return;
         }
         Instant now = clock.instant();
+        int offered = 0;
         if (awaits != null) {
-            awaits.offer(event, logged.recordedAt());
+            offered = awaits.offer(event, logged.recordedAt());
         }
         int started = 0;
         int repeated = 0;
@@ -1422,10 +1432,11 @@ public final class EventsRuntime {
                 refused = true;
             }
         }
-        if (triggers.containsKey(event.name())) {
+        if (triggers.containsKey(event.name()) || offered > 0) {
             // Every replica follows the whole log: its count is the events it read, of which
             // the starts another replica made already are repeats
-            operations.received(event.name(), outcome(started, repeated, refused), now);
+            operations.received(event.name(), outcome(started, repeated, refused, offered > 0),
+                    now);
         }
     }
 

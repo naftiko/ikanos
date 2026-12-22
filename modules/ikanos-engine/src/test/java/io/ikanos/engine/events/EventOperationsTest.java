@@ -26,10 +26,15 @@ class EventOperationsTest {
 
     @Test
     void outcomeShouldPreferAStartToARepeatAndARepeatToARefusal() {
-        assertEquals(EventOperations.STARTED, EventsRuntime.outcome(1, 2, true));
-        assertEquals(EventOperations.REPEATED, EventsRuntime.outcome(0, 1, true));
-        assertEquals(EventOperations.REFUSED, EventsRuntime.outcome(0, 0, true));
-        assertEquals(EventOperations.IGNORED, EventsRuntime.outcome(0, 0, false));
+        assertEquals(EventOperations.STARTED, EventsRuntime.outcome(1, 2, true, true));
+        assertEquals(EventOperations.REPEATED, EventsRuntime.outcome(0, 1, true, true));
+        assertEquals(EventOperations.REFUSED, EventsRuntime.outcome(0, 0, true, true));
+        assertEquals(EventOperations.IGNORED, EventsRuntime.outcome(0, 0, false, false));
+    }
+
+    @Test
+    void outcomeShouldBeRoutedWhenNoFlowStartedButAWaitOrRouteTookTheEvent() {
+        assertEquals(EventOperations.ROUTED, EventsRuntime.outcome(0, 0, false, true));
     }
 
     @Test

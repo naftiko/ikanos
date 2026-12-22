@@ -41,8 +41,8 @@ final class EventOperations implements EventGauges.Source {
     /** No flow could start on an event, such as a key that gives no value. */
     static final String REFUSED = "refused";
     /**
-     * No trigger names the event: it is only routed to other events, or offered to the waits
-     * of {@code await} steps.
+     * No flow started on the event, but a wait of an {@code await} step took it or a direct
+     * route reads it.
      */
     static final String ROUTED = "routed";
 

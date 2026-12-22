@@ -156,8 +156,8 @@ public class EngineMetrics {
                         + "their flows, by event name and outcome: started (a flow started or a "
                         + "stateful trigger kept it), repeated (every start it asked was a repeat), "
                         + "ignored (no trigger let it in, or a stateful trigger dropped it), "
-                        + "refused (no flow could start on it) or routed (no trigger names it: "
-                        + "it is only routed or offered to waits)")
+                        + "refused (no flow could start on it) or routed (no flow started on it, "
+                        + "but a wait took it or a direct route reads it)")
                 .build();
 
         this.eventsEmitted = meter.counterBuilder("ikanos.events.emitted")

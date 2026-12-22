@@ -287,6 +287,9 @@ class EventOperationsIntegrationTest {
         assertEquals("voyages.follow-voyage", waits.get(0).path("flow").asString());
         assertEquals("wait-arrival", waits.get(0).path("step").asString());
         assertFalse(waits.get(0).has("parameters"), "the run's values are not shown");
+        // The run is counted once its worker sees it parked, just after the wait is registered
+        await(() -> capability.getEvents().sourcesView().path("flows").get(0).path("runs")
+                .path("parked").asLong() == 1, "the parked run");
 
         JsonNode sources = control("GET", "/events/sources");
         JsonNode source = sources.path("sources").get(0);
@@ -360,5 +363,21 @@ class EventOperationsIntegrationTest {
                 .map(JsonNode::asString).toList(), source.toString());
         assertEquals(1, source.path("received").path("routed").asLong(), source.toString());
         assertFalse(source.path("received").has("ignored"), source.toString());
+    }
+
+    @Test
+    void sourceCountsShouldCountAnEventAWaitTookAsRouted() throws Exception {
+        start(false);
+        assertEquals(204, deliver("d-1", "IMO1", "departed").statusCode());
+        await(() -> waits(ExecutionStatus.RUNNING) == 1, "the wait");
+
+        // No trigger lets an arrival in, but it ends the wait
+        assertEquals(204, deliver("d-2", "IMO1", "arrived").statusCode());
+
+        JsonNode received = control("GET", "/events/sources").path("sources").get(0)
+                .path("received");
+        assertEquals(1, received.path("started").asLong(), received.toString());
+        assertEquals(1, received.path("routed").asLong(), received.toString());
+        assertFalse(received.has("ignored"), received.toString());
     }
 }
