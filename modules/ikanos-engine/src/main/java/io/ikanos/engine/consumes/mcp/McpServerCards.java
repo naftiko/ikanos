@@ -145,6 +145,11 @@ final class McpServerCards {
                 throw new IllegalArgumentException("consumes '" + namespace + "' server card "
                         + url + " gives a remote that is not https:// outside localhost");
             }
+            if (SecureUris.isLoopback(endpoint) && !SecureUris.isLoopback(url)) {
+                // A card from elsewhere must not point the adapter at a local listener
+                throw new IllegalArgumentException("consumes '" + namespace + "' server card "
+                        + url + " gives a loopback remote, which only a loopback card may give");
+            }
             List<String> versions = new ArrayList<>();
             remote.path("supportedProtocolVersions").forEach(version -> {
                 if (version.isString()) {

@@ -96,6 +96,10 @@ public class PromptSteps {
                     + spec.getCall() + ", which is not a consumed MCP prompt");
         }
         OperationStepExecutor.failIfUnsuccessful(spec.getName(), found);
+        if (!read.contents().isArray()) {
+            throw new IllegalStateException("Prompt '" + spec.getName() + "' calls "
+                    + spec.getCall() + ", whose upstream answered no messages array");
+        }
         return read.contents();
     }
 

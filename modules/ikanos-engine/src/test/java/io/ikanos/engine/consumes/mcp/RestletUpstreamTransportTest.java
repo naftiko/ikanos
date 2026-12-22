@@ -163,8 +163,15 @@ class RestletUpstreamTransportTest {
                     String message = "{\"jsonrpc\":\"2.0\",\"id\":" + rpc.path("id") + ","
                             + body + "}";
                     if (eventStream && "tools/call".equals(method)) {
-                        response.setEntity(new StringRepresentation("event: message\ndata: "
-                                + message + "\n\n", MediaType.TEXT_EVENT_STREAM));
+                        // A progress notification first, when the call asked for progress
+                        JsonNode token = rpc.path("params").path("_meta").path("progressToken");
+                        String progress = token.isMissingNode() ? "" : "event: message\ndata: "
+                                + "{\"jsonrpc\":\"2.0\",\"method\":\"notifications/progress\","
+                                + "\"params\":{\"progressToken\":" + token + ",\"progress\":1,"
+                                + "\"total\":4,\"message\":\"quarter\"}}\n\n";
+                        response.setEntity(new StringRepresentation(progress
+                                + "event: message\ndata: " + message + "\n\n",
+                                MediaType.TEXT_EVENT_STREAM));
                     } else {
                         response.setEntity(new StringRepresentation(message,
                                 MediaType.APPLICATION_JSON));
@@ -646,6 +653,49 @@ class RestletUpstreamTransportTest {
         } finally {
             early.stop();
         }
+    }
+
+    /**
+     * A call made while its caller listens for progress asks the upstream for it, and the
+     * upstream's notification reaches the caller unscaled, its message prefixed with the
+     * namespace.
+     */
+    @Test
+    void callShouldRelayUpstreamProgressToTheCallersListener() throws Exception {
+        eventStream = true;
+        List<String> relayed = new CopyOnWriteArrayList<>();
+        io.ikanos.engine.execution.Progress.Listener listener =
+                new io.ikanos.engine.execution.Progress.Listener() {
+                    @Override
+                    public void progress(long progress, long total, String message) {
+                        relayed.add("steps " + progress);
+                    }
+
+                    @Override
+                    public void relayed(double progress, Double total, String message) {
+                        relayed.add(progress + "/" + total + " " + message);
+                    }
+                };
+
+        io.ikanos.engine.execution.Progress.reportingTo(listener, () -> {
+            try {
+                return adapter.prepare("get-invoice", Map.of("invoice-id", "1", "token", "t"))
+                        .invoke();
+            } catch (Exception e) {
+                throw new IllegalStateException(e);
+            }
+        });
+
+        assertEquals(List.of("1.0/4.0 billing: quarter"), relayed);
+    }
+
+    /** Without a listener, a call asks for no progress. */
+    @Test
+    void callShouldAskForNoProgressWithoutAListener() throws Exception {
+        adapter.prepare("get-invoice", Map.of("invoice-id", "1", "token", "t")).invoke();
+
+        assertTrue(lastCall.path("_meta").path("progressToken").isMissingNode(),
+                lastCall.toString());
     }
 
     /** A result up to the engine's 10 MiB cap passes, as JSON or as an event stream. */

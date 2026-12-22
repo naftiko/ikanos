@@ -33,7 +33,8 @@ import io.ikanos.spec.OperationSpec;
 public class McpClientResourceSpec extends OperationSpec {
 
     /** A {@code {variable}} of a URI template, as on an exposed {@code McpResource}. */
-    public static final Pattern TEMPLATE_VARIABLE = Pattern.compile("\\{([a-zA-Z0-9_]+)\\}");
+    public static final Pattern TEMPLATE_VARIABLE =
+            io.ikanos.spec.exposes.mcp.McpServerResourceSpec.TEMPLATE_VARIABLE;
 
     private volatile String uri;
     private volatile String mimeType;

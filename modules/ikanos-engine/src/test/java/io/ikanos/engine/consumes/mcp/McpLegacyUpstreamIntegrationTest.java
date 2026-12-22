@@ -64,6 +64,12 @@ class McpLegacyUpstreamIntegrationTest {
     /** Each request: its method, its {@code Mcp-Session-Id} and its {@code Authorization}. */
     private final List<String> seen = new CopyOnWriteArrayList<>();
 
+    /** Each {@code tools/call}: its {@code invoice-id} and its {@code Authorization}. */
+    private final List<String> callCredentials = new CopyOnWriteArrayList<>();
+
+    /** The revision the server answers {@code initialize} with. */
+    private static volatile String revision = "2025-11-25";
+
     private Component upstream;
     private int port;
     private McpClientAdapter adapter;
@@ -87,6 +93,11 @@ class McpLegacyUpstreamIntegrationTest {
                     seen.add(method + " "
                             + request.getHeaders().getFirstValue("Mcp-Session-Id", true) + " "
                             + request.getHeaders().getFirstValue("Authorization", true));
+                    if ("tools/call".equals(method)) {
+                        callCredentials.add(rpc.path("params").path("arguments")
+                                .path("invoice-id").asString() + " "
+                                + request.getHeaders().getFirstValue("Authorization", true));
+                    }
                     answer(method, rpc, response);
                 } catch (Exception e) {
                     response.setStatus(Status.SERVER_ERROR_INTERNAL, e);
@@ -111,12 +122,13 @@ class McpLegacyUpstreamIntegrationTest {
             case "initialize" -> {
                 response.getHeaders().add("Mcp-Session-Id", SESSION);
                 yield """
-                        "result":{"protocolVersion":"2025-11-25","capabilities":{"tools":{},\
-                        "resources":{},"prompts":{}},"serverInfo":{"name":"old","version":"1"}}""";
+                        "result":{"protocolVersion":"%s","capabilities":{"tools":{},\
+                        "resources":{},"prompts":{}},"serverInfo":{"name":"old","version":"1"}}"""
+                        .formatted(revision);
             }
             case "tools/list" -> """
                     "result":{"tools":[{"name":"get-invoice","inputSchema":{"type":"object",\
-                    "properties":{"invoice-id":{"type":"string"}}}}]}""";
+                    "properties":{"invoice-id":{"type":"string"},"token":{"type":"string"}}}}]}""";
             case "tools/call" -> """
                     "result":{"content":[{"type":"text","text":"{\\"total\\":42}"}],\
                     "structuredContent":{"total":42}}""";
@@ -140,6 +152,7 @@ class McpLegacyUpstreamIntegrationTest {
 
     @AfterEach
     void stopUpstream() throws Exception {
+        revision = "2025-11-25";
         if (adapter != null) {
             adapter.stop();
         }
@@ -147,6 +160,10 @@ class McpLegacyUpstreamIntegrationTest {
     }
 
     private McpClientAdapter start(String protocolVersion) throws Exception {
+        return start(protocolVersion, "old-token");
+    }
+
+    private McpClientAdapter start(String protocolVersion, String token) throws Exception {
         adapter = new McpClientAdapter(null, (McpClientSpec) YAML.readValue("""
                 type: mcp
                 namespace: old
@@ -154,7 +171,7 @@ class McpLegacyUpstreamIntegrationTest {
                 protocolVersion: %s
                 authentication:
                   type: bearer
-                  token: old-token
+                  token: "%s"
                 discovery: verify
                 tools:
                   get-invoice:
@@ -162,6 +179,7 @@ class McpLegacyUpstreamIntegrationTest {
                     hints: { readOnly: true }
                     inputParameters:
                       invoice-id: { type: string, description: Invoice }
+                      token: { type: string, description: Token }
                 resources:
                   invoice:
                     uri: invoices://{id}
@@ -171,7 +189,7 @@ class McpLegacyUpstreamIntegrationTest {
                     description: Greets someone
                     arguments:
                       name: { description: Who, required: true }
-                """.formatted(port, protocolVersion), ClientSpec.class));
+                """.formatted(port, protocolVersion, token), ClientSpec.class));
         adapter.start();
         return adapter;
     }
@@ -310,5 +328,42 @@ class McpLegacyUpstreamIntegrationTest {
         assertThrows(IllegalArgumentException.class,
                 () -> adapter.prepare("invoice", Map.of("id", "..%2Fsecrets")));
         assertTrue(requests("resources/read").isEmpty(), seen.toString());
+    }
+
+    @Test
+    void startShouldReachAnEarlierLegacyRevisionWithAuto() throws Exception {
+        revision = "2025-06-18";
+        start("auto");
+
+        assertEquals("2025-06-18", transport().negotiatedVersion());
+        assertEquals(42, adapter.prepare("get-invoice", Map.of("invoice-id", "1")).invoke()
+                .document().path("total").asInt());
+    }
+
+    @Test
+    void callsShouldKeepTheirOwnCredentialWhenTheyRunTogetherOnALegacyUpstream()
+            throws Exception {
+        start("auto", "{{token}}");
+        java.util.concurrent.ExecutorService pool =
+                java.util.concurrent.Executors.newFixedThreadPool(8);
+        try {
+            List<java.util.concurrent.Future<ConsumedResult>> calls = new java.util.ArrayList<>();
+            for (int i = 0; i < 16; i++) {
+                String id = "inv-" + i;
+                calls.add(pool.submit(() -> adapter.prepare("get-invoice",
+                        Map.of("invoice-id", id, "token", "token-" + id)).invoke()));
+            }
+            for (java.util.concurrent.Future<ConsumedResult> call : calls) {
+                call.get(30, java.util.concurrent.TimeUnit.SECONDS);
+            }
+        } finally {
+            pool.shutdownNow();
+        }
+
+        assertEquals(16, callCredentials.size(), callCredentials.toString());
+        for (String line : callCredentials) {
+            String id = line.substring(0, line.indexOf(' '));
+            assertEquals(id + " Bearer token-" + id, line);
+        }
     }
 }

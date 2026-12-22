@@ -452,4 +452,15 @@ class McpClientResourcesPromptsIntegrationTest {
         assertTrue(String.valueOf(error.getMessage()).contains("not a prompt"),
                 error.getMessage());
     }
+
+    @Test
+    void loadShouldFailWhenAnExposedResourceGivesNoValueForAConsumedTemplateVariable() {
+        IllegalArgumentException error = assertThrows(IllegalArgumentException.class,
+                () -> capability(consumerYaml("off").replace(
+                        "call: billing.invoice\n          with:\n            id: '{{id}}'\n",
+                        "call: billing.invoice\n")
+                        .replace("uri: mine://{id}", "uri: mine://{other}")));
+
+        assertTrue(error.getMessage().contains("needs 'id'"), error.getMessage());
+    }
 }

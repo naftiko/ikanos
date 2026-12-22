@@ -135,12 +135,53 @@ public final class ConsumedReferenceValidator {
                         + mcp.getNamespace() + "'";
                 checkCall(resource.getValue().getCall(), where, clientAdapters);
                 checkSteps(resource.getValue().getSteps(), where, clientAdapters);
+                checkResourceVariables(resource.getValue(), where, clientAdapters);
             }
         }
         if (mcp.getPrompts() != null) {
             for (McpServerPromptSpec prompt : mcp.getPrompts().values()) {
                 checkPromptCall(prompt, "MCP prompt '" + prompt.getName() + "' in '"
                         + mcp.getNamespace() + "'", clientAdapters);
+            }
+        }
+    }
+
+    /**
+     * A resource whose {@code call} names a consumed MCP resource with a URI template must give
+     * each of its variables, from its own URI or its {@code with}: a read would fail otherwise.
+     */
+    private static void checkResourceVariables(McpServerResourceSpec resource, String where,
+            List<ClientAdapter> clientAdapters) {
+        if (resource.getCall() == null || !resource.getSteps().isEmpty()) {
+            return;
+        }
+        QualifiedName target = QualifiedName.parse(resource.getCall().getOperation());
+        ClientAdapter adapter = target == null ? null
+                : adapterFor(target.namespace(), clientAdapters);
+        if (!(adapter instanceof McpClientAdapter mcp)) {
+            return;
+        }
+        List<String> needed = mcp.resourceTemplateVariables(target.name());
+        if (needed == null) {
+            return;
+        }
+        java.util.Set<String> given = new java.util.HashSet<>();
+        java.util.regex.Matcher own =
+                McpServerResourceSpec.TEMPLATE_VARIABLE.matcher(resource.getUri());
+        while (own.find()) {
+            given.add(own.group(1));
+        }
+        if (resource.getWith() != null) {
+            given.addAll(resource.getWith().keySet());
+        }
+        if (resource.getCall().getWith() != null) {
+            given.addAll(resource.getCall().getWith().keySet());
+        }
+        for (String variable : needed) {
+            if (!given.contains(variable)) {
+                throw new IllegalArgumentException(where + " calls '" + resource.getCall()
+                        .getOperation() + "', whose URI needs '" + variable + "', which neither"
+                        + " its own URI nor its with gives");
             }
         }
     }
