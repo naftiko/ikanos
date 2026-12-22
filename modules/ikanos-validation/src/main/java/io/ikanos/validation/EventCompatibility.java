@@ -33,7 +33,6 @@ import io.ikanos.spec.exposes.mcp.McpServerSpec;
 import io.ikanos.spec.util.IkanosMappers;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
-import tools.jackson.databind.node.ObjectNode;
 
 /**
  * Whether an event type changed compatibly (plan items 26 and 32). SEP-3415 puts no version on
@@ -177,34 +176,21 @@ public final class EventCompatibility {
     }
 
     /**
-     * The JSON Schema of the subscription arguments of an exposed event, for the comparison:
-     * each input's type, enum, items and properties as declared, and its {@code required} flag
-     * turned into the object's {@code required} list.
+     * The JSON Schema of the subscription arguments of an exposed event, as {@code events/list}
+     * gives it ({@link InputSchemas}); a file input reads as an object.
      */
-    public static ObjectNode inputSchema(Map<String, InputParameterSpec> inputs) {
-        ObjectNode schema = JSON.createObjectNode();
-        schema.put("type", "object");
-        if (inputs == null || inputs.isEmpty()) {
-            return schema;
+    public static JsonNode inputSchema(Map<String, InputParameterSpec> inputs) {
+        List<InputParameterSpec> named = new ArrayList<>();
+        if (inputs != null) {
+            inputs.forEach((name, input) -> {
+                if (input.getName() == null) {
+                    input.setName(name);
+                }
+                named.add(input);
+            });
         }
-        ObjectNode properties = schema.putObject("properties");
-        List<String> required = new ArrayList<>();
-        inputs.forEach((name, input) -> {
-            JsonNode node = JSON.valueToTree(input);
-            ObjectNode property = node.isObject() ? ((ObjectNode) node).deepCopy()
-                    : JSON.createObjectNode();
-            JsonNode flag = property.remove("required");
-            if (flag != null && flag.asBoolean(false)) {
-                required.add(name);
-            }
-            property.remove("name");
-            properties.set(name, property);
-        });
-        if (!required.isEmpty()) {
-            schema.putArray("required").addAll(required.stream().map(JSON::valueToTree)
-                    .map(JsonNode.class::cast).toList());
-        }
-        return schema;
+        return JSON.valueToTree(InputSchemas.forParameters(named,
+                file -> Map.of("type", "object")));
     }
 
     /** The JSON Schema of a payload with {@code fields}, as {@code events/list} gives it. */

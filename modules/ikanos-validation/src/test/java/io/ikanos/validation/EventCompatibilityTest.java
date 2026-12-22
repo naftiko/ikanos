@@ -21,6 +21,7 @@ import java.util.List;
 import org.junit.jupiter.api.Test;
 
 import io.ikanos.spec.IkanosSpec;
+import io.ikanos.spec.events.McpExposedEventSpec;
 import io.ikanos.spec.util.IkanosMappers;
 import io.ikanos.spec.util.VersionHelper;
 import io.ikanos.validation.EventCompatibility.Change;
@@ -111,6 +112,43 @@ class EventCompatibilityTest {
         assertTrue(input(a, ab).isEmpty());
         assertEquals(1, payload(a, ab).size());
         assertTrue(payload(ab, a).isEmpty());
+    }
+
+    /** The {@code inputSchema} of an exposed event's {@code inputParameters}. */
+    private static JsonNode inputs(String yaml) {
+        McpExposedEventSpec event = IkanosMappers.yaml().readValue(
+                "ref: a.b\ninputParameters:\n" + yaml.indent(2), McpExposedEventSpec.class);
+        return EventCompatibility.inputSchema(event.getInputParameters());
+    }
+
+    private static List<Change> inputChange(String before, String after) {
+        return EventCompatibility.breaking(inputs(before), inputs(after), Direction.INPUT);
+    }
+
+    @Test
+    void inputSchemaShouldCompareTheItemsOfAnArrayInput() {
+        List<Change> changes = inputChange("crew: { type: array, items: { type: string } }",
+                "crew: { type: array, items: { type: number } }");
+
+        assertEquals(1, changes.size(), changes.toString());
+        assertEquals("$.crew[]", changes.get(0).path());
+    }
+
+    @Test
+    void inputSchemaShouldFindANestedPropertyMadeRequired() {
+        List<Change> changes = inputChange("""
+                ship: { type: object, properties: { imo: { type: string } } }""", """
+                ship: { type: object, properties: { imo: { type: string } },
+                        requiredProperties: [imo] }""");
+
+        assertEquals(1, changes.size(), changes.toString());
+        assertEquals("$.ship.imo", changes.get(0).path());
+    }
+
+    @Test
+    void inputSchemaShouldTakeAnUntypedInputAsTheStringItIsAdvertisedAs() {
+        assertTrue(inputChange("imo: { description: The ship }",
+                "imo: { type: string, description: The ship }").isEmpty());
     }
 
     private static IkanosSpec capability(String version, String fields) {

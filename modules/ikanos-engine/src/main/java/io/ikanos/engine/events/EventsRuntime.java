@@ -226,9 +226,6 @@ public final class EventsRuntime {
     private Set<String> awaitingFlows = Set.of();
     /** Reads the stored webhook subscriptions for operators, when a store keeps them. */
     private volatile StoredSubscriptions storedSubscriptions;
-    /** The stored webhook subscriptions of each adapter, checked against the schemas at start. */
-    private final List<Map.Entry<McpEvents, StoredSubscriptions>> storedByAdapter =
-            new ArrayList<>();
     private volatile Instant lastPurge;
     /** Purges and counts the backlog, apart from the watcher so a slow store never delays it. */
     private volatile ScheduledExecutorService housekeeping;
@@ -504,9 +501,9 @@ public final class EventsRuntime {
                 StoredSubscriptions stored = new StoredSubscriptions(store,
                         capability.getSealingKey(), keyed, owner, access);
                 stored.setSchemas(schemas);
+                stored.onBroken(broken -> endBroken(events, broken));
                 events.setSubscriptions(stored);
                 storedSubscriptions = stored;
-                storedByAdapter.add(Map.entry(events, stored));
             }
             events.getAllowedCallbackOrigins().addAll(origins);
             served.add(adapter);
@@ -1195,7 +1192,6 @@ public final class EventsRuntime {
 
     private void startAll() throws Exception {
         EventGauges.register(operations);
-        endBrokenSubscriptions();
         int resumed = executions.resume();
         if (resumed > 0) {
             LOGGER.log(Level.INFO, () -> "Resumed " + resumed + " flow(s) started by events");
@@ -1307,39 +1303,30 @@ public final class EventsRuntime {
     }
 
     /**
-     * Ends, with {@code schema_changed}, the stored webhook subscriptions whose event type changed
-     * incompatibly since they were made (plan item 26): SEP-3415 puts no version on the wire, so
-     * a breaking change of a payload or of the subscription arguments ends the subscriptions,
-     * and their clients subscribe again against the new descriptor. Restlet ends them by event
-     * and principal, so a principal's other subscriptions to the same event end too.
-     *
-     * @return how many subscriptions were found broken
+     * Ends, with {@code schema_changed}, a stored webhook subscription whose event type changed
+     * incompatibly since it was made (plan item 26), found when this replica lists it for
+     * delivery: SEP-3415 puts no version on the wire, so a breaking change of a payload or of
+     * the subscription arguments ends the subscriptions, and their clients subscribe again
+     * against the new descriptor. Restlet ends them by event and principal, so a principal's
+     * other subscriptions to the same event end too. Run apart, since Restlet's terminate lists
+     * the subscriptions again.
      */
-    int endBrokenSubscriptions() {
-        int ended = 0;
-        for (Map.Entry<McpEvents, StoredSubscriptions> entry : storedByAdapter) {
-            List<StoredSubscriptions.Broken> broken;
-            try {
-                broken = entry.getValue().broken();
-            } catch (RuntimeException e) {
-                LOGGER.log(Level.WARNING, "Checking the stored event subscriptions against the"
-                        + " current schemas failed; they are kept", e);
-                continue;
-            }
-            Set<String> done = new LinkedHashSet<>();
-            for (StoredSubscriptions.Broken subscription : broken) {
-                ended++;
-                LOGGER.log(Level.INFO, () -> "Ending subscription '" + subscription.id()
-                        + "' to '" + subscription.name() + "': its " + subscription.feature()
-                        + " changed incompatibly (" + subscription.changes() + ")");
-                if (subscription.principal() != null && done.add(subscription.name() + "\n"
-                        + subscription.principal())) {
-                    entry.getKey().terminate(subscription.name(), subscription.principal(),
-                            McpEventErrors.schemaChanged(subscription.feature()));
-                }
-            }
+    private void endBroken(McpEvents events, StoredSubscriptions.Broken broken) {
+        LOGGER.log(Level.INFO, () -> "Ending subscription '" + broken.id() + "' to '"
+                + broken.name() + "': its " + broken.feature() + " changed incompatibly ("
+                + broken.changes() + ")");
+        if (broken.principal() == null) {
+            return;
         }
-        return ended;
+        Thread.ofVirtual().name("ikanos-events-schema-changed").start(() -> {
+            try {
+                events.terminate(broken.name(), broken.principal(),
+                        McpEventErrors.schemaChanged(broken.feature()));
+            } catch (RuntimeException e) {
+                LOGGER.log(Level.WARNING, "Ending subscription '" + broken.id() + "' failed",
+                        e);
+            }
+        });
     }
 
     /** Wakes the follower after an append in this process. */
