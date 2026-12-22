@@ -83,6 +83,8 @@ public class ExportAsyncApiCommand implements Callable<Integer> {
                 return 1;
             }
             ObjectNode document = AsyncApiExport.build(spec, adapter);
+            AsyncApiExport.unresolved(spec, adapter)
+                    .forEach(warning -> System.err.println("Warning: " + warning));
             boolean json = "json".equalsIgnoreCase(format);
             Path path = Paths.get(output != null ? output
                     : "./asyncapi." + (json ? "json" : "yaml"));

@@ -231,16 +231,21 @@ public final class EventCompatibility {
                         + " subscriptions end"));
                 return;
             }
-            if (unresolved(before, beforeContracts) || unresolved(after, afterContracts)) {
+            boolean unresolvedBefore = unresolved(before, beforeContracts);
+            boolean unresolvedAfter = unresolved(after, afterContracts);
+            if (unresolvedBefore || unresolvedAfter) {
                 // An imported aggregate's contract is resolved by the engine only
-                warnings.add(message("exposed event '" + name + "' serves contract '"
-                        + after.getRef() + "', which is not declared in the document: its"
-                        + " payload was not checked"));
+                String ref = unresolvedAfter ? after.getRef() : before.getRef();
+                warnings.add(message("exposed event '" + name + "' serves contract '" + ref
+                        + "', which is not declared in the "
+                        + (unresolvedAfter ? "document" : "baseline")
+                        + ": its payload was not checked"));
             }
             judge("exposed event '" + name + "'", versionOf(before, beforeContracts),
                     versionOf(after, afterContracts),
-                    breaking(payloadOf(before, beforeContracts), payloadOf(after, afterContracts),
-                            Direction.PAYLOAD),
+                    unresolvedBefore || unresolvedAfter ? List.of()
+                            : breaking(payloadOf(before, beforeContracts),
+                                    payloadOf(after, afterContracts), Direction.PAYLOAD),
                     breaking(inputSchema(before.getInputParameters()),
                             inputSchema(after.getInputParameters()), Direction.INPUT),
                     errors, warnings);
