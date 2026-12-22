@@ -827,7 +827,11 @@ final class TriggeredExecutions {
 
     private Object execute(ExecutionId id, FlowTrigger trigger, RetryPolicy policy, int attempt)
             throws Exception {
-        if (!backoff(policy, attempt)) {
+        // An attempt run again, as when its flow wakes from an await, waited its delay already:
+        // its steps' execution exists from its first run
+        boolean started = attempt > 1
+                && runner.status(DurableScope.steps(id, attempt)).isPresent();
+        if (!started && !backoff(policy, attempt)) {
             // Stopping: no outcome is journaled, the next process runs this attempt
             throw new DurableScope.Stopped();
         }
