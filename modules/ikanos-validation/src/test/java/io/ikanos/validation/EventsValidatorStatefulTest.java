@@ -170,6 +170,17 @@ class EventsValidatorStatefulTest {
     }
 
     @Test
+    void checkShouldRefuseKeyWithAStatefulOption() {
+        assertOneError("""
+                            event: voyages.ship-departed
+                            debounce: 1000
+                            groupBy: "$.data.imo"
+                            key: "data.imo"
+                            with: { imo: "$.data.imo" }
+                """, "key with debounce");
+    }
+
+    @Test
     void checkShouldRefuseACountPastMaxEvents() {
         assertOneError("""
                             event: voyages.ship-departed
