@@ -1,0 +1,45 @@
+asyncapi: 3.0.0
+info:
+  title: Voyages
+  version: 1.0.0
+  description: The voyages a shipping line reports
+servers:
+  production:
+    host: broker.voyages.example:9093
+    protocol: kafka-secure
+channels:
+  departures:
+    address: voyages.ship-departed
+    messages:
+      departed: { $ref: "#/components/messages/ShipDeparted" }
+  arrivals:
+    address: voyages.ship-arrived
+    messages:
+      arrived:
+        payload:
+          type: object
+          properties:
+            shipId: { type: string }
+            berth: { type: integer }
+  untyped:
+    address: voyages.notes
+operations:
+  onShipDeparted:
+    action: send
+    summary: A ship left its berth
+    channel: { $ref: "#/channels/departures" }
+  onShipArrived:
+    action: send
+    channel: { $ref: "#/channels/arrivals" }
+  onNote:
+    action: send
+    channel: { $ref: "#/channels/untyped" }
+components:
+  messages:
+    ShipDeparted:
+      payload:
+        type: object
+        required: [shipId]
+        properties:
+          shipId: { type: string, description: The ship's IMO number }
+          departedAt: { type: string }

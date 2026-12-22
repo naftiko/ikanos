@@ -72,7 +72,14 @@ public class OasImportWriter {
         return document;
     }
 
-    ObjectNode adapterNode(HttpClientSpec httpClient) {
+    /**
+     * Build the {@code consumes} entry of an adapter, also used by
+     * {@link io.ikanos.spec.asyncapi.AsyncImportWriter} for a WebSocket adapter.
+     *
+     * @param httpClient the adapter
+     * @return the entry, without its {@code events}
+     */
+    public ObjectNode adapterNode(HttpClientSpec httpClient) {
         ObjectNode adapter = NODES.objectNode();
         adapter.put("type", "http");
         putIfPresent(adapter, "namespace", httpClient.getNamespace());
