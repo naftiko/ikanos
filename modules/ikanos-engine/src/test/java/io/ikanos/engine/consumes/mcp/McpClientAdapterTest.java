@@ -1088,4 +1088,48 @@ class McpClientAdapterTest {
         assertEquals("throttled",
                 new McpClientException("HTTP 429", "throttled").stepOutcome());
     }
+
+    @Test
+    void applyOutputSchemasShouldReplaceTheSchemasWithTheLatestListing() throws Exception {
+        McpClientAdapter adapter = new McpClientAdapter(null, readSpec("""
+                type: mcp
+                namespace: billing
+                endpoint: https://billing.example.com/mcp
+                tools:
+                  get-invoice:
+                    description: Retrieve one invoice
+                """));
+        adapter.verify(List.of(upstreamTool("""
+                {"name":"get-invoice","inputSchema":{"type":"object"},
+                 "outputSchema":{"type":"object","properties":{"total":{"type":"number"}}}}""")));
+
+        boolean applied = adapter.applyOutputSchemas(List.of(upstreamTool("""
+                {"name":"get-invoice","inputSchema":{"type":"object"},
+                 "outputSchema":{"type":"object","properties":{"total":{"type":"string"}}}}""")),
+                adapter.schemaRefreshes());
+
+        assertTrue(applied);
+        adapter.validate("get-invoice", JSON.createObjectNode().put("total", "42.00"));
+    }
+
+    @Test
+    void applyOutputSchemasShouldKeepTheSchemasWhenALaterRefreshStarted() throws Exception {
+        McpClientAdapter adapter = new McpClientAdapter(null, readSpec("""
+                type: mcp
+                namespace: billing
+                endpoint: https://billing.example.com/mcp
+                tools:
+                  get-invoice:
+                    description: Retrieve one invoice
+                """));
+        adapter.verify(List.of(upstreamTool("""
+                {"name":"get-invoice","inputSchema":{"type":"object"},
+                 "outputSchema":{"type":"object","properties":{"total":{"type":"number"}}}}""")));
+
+        boolean applied = adapter.applyOutputSchemas(List.of(), adapter.schemaRefreshes() - 1);
+
+        assertFalse(applied);
+        assertThrows(McpClientException.class, () -> adapter.validate("get-invoice",
+                JSON.createObjectNode().put("total", "not-a-number")));
+    }
 }

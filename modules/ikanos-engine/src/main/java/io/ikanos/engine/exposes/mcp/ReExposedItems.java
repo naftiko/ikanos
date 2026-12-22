@@ -133,7 +133,8 @@ final class ReExposedItems {
     boolean relaysTools(String namespace) {
         for (McpServerToolSpec tool : spec.getTools().values()) {
             if (tool != null && tool.getCall() != null
-                    && in(namespace, tool.getCall().getOperation())) {
+                    && in(namespace, tool.getCall().getOperation())
+                    && consumedTool(tool.getCall().getOperation())) {
                 return true;
             }
         }
@@ -146,12 +147,13 @@ final class ReExposedItems {
      */
     boolean relaysResources(String namespace) {
         for (McpServerResourceSpec resource : spec.getResources().values()) {
-            if (resource.getCall() != null && in(namespace, resource.getCall().getOperation())) {
+            if (resource.getCall() != null && in(namespace, resource.getCall().getOperation())
+                    && consumedRead(resource.getCall().getOperation())) {
                 return true;
             }
         }
         for (McpServerSkillSpec skill : spec.getSkills().values()) {
-            if (skill != null && in(namespace, skill.getCall())) {
+            if (skill != null && in(namespace, skill.getCall()) && consumedRead(skill.getCall())) {
                 return true;
             }
         }
@@ -164,7 +166,8 @@ final class ReExposedItems {
      */
     boolean relaysPrompts(String namespace) {
         for (McpServerPromptSpec prompt : spec.getPrompts().values()) {
-            if (prompt != null && in(namespace, prompt.getCall())) {
+            if (prompt != null && in(namespace, prompt.getCall())
+                    && consumedPrompt(prompt) != null) {
                 return true;
             }
         }
@@ -201,6 +204,20 @@ final class ReExposedItems {
             }
         }
         return false;
+    }
+
+    /** Whether {@code call} names a tool of the consumed MCP adapter it reaches. */
+    private boolean consumedTool(String call) {
+        McpClientSpec mcp = namespaceOf(call);
+        return mcp != null && mcp.getTools().containsKey(QualifiedName.parse(call).name());
+    }
+
+    /** Whether {@code call} names a resource or skill of the consumed MCP adapter it reaches. */
+    private boolean consumedRead(String call) {
+        McpClientSpec mcp = namespaceOf(call);
+        String name = mcp == null ? null : QualifiedName.parse(call).name();
+        return name != null && (mcp.getResources().containsKey(name)
+                || mcp.getSkills().containsKey(name));
     }
 
     /** Whether the consumed MCP adapter {@code call} names is declared of the legacy era. */
