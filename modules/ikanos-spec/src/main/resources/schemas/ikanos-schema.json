@@ -4464,6 +4464,14 @@
         "uri",
         "description"
       ],
+      "not": {
+        "description": "Only a fixed URI can subscribe: a URI template with `subscribe: true` is refused.",
+        "required": ["uri", "subscribe"],
+        "properties": {
+          "uri": { "pattern": "\\{" },
+          "subscribe": { "const": true }
+        }
+      },
       "additionalProperties": false
     },
     "ConsumedMcpPrompt": {

@@ -15,6 +15,7 @@ package io.ikanos.engine.consumes.mcp;
 
 import java.time.Duration;
 import java.util.List;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.Consumer;
 import java.util.logging.Level;
 import java.util.logging.Logger;
@@ -38,7 +39,10 @@ import reactor.util.retry.Retry;
  * start's probe does. It is opened when the adapter starts, in the background, so an upstream that
  * cannot be reached yet does not hold the start up. When it breaks, or cannot be opened, it is
  * opened again after a wait that doubles from {@link #MIN_BACKOFF} up to {@link #MAX_BACKOFF},
- * the wait starting over once a stream delivered an event. Every connection starts with
+ * the wait starting over once a stream delivered an event; so it is when the upstream ends it
+ * with a result, as a server that drains or redeploys does. The first failure in a row, and every
+ * {@value #WARN_EVERY}th after it, are logged as warnings, so an upstream that keeps refusing the
+ * credential is seen. Every connection starts with
  * {@link SubscriptionEvent.Subscribed}: changes made while no stream was open are not known, so
  * {@code onEvent} treats one that is not the first as a change of everything it listens to.</p>
  *
@@ -54,6 +58,9 @@ final class UpstreamListener {
 
     /** The longest wait before a stream is opened again. */
     static final Duration MAX_BACKOFF = Duration.ofMinutes(1);
+
+    /** How many failures in a row are logged as one warning, after the first. */
+    static final int WARN_EVERY = 10;
 
     /**
      * What a stream asks for.
@@ -81,6 +88,8 @@ final class UpstreamListener {
     private final Consumer<SubscriptionEvent> onEvent;
     private final Duration minBackoff;
     private Disposable stream;
+    private final AtomicInteger failures =
+            new AtomicInteger();
 
     UpstreamListener(RestletUpstreamTransport transport, String namespace, Filter filter,
             Consumer<SubscriptionEvent> onEvent) {
@@ -104,12 +113,13 @@ final class UpstreamListener {
         }
         stream = Mono.fromCallable(this::client)
                 .subscribeOn(Schedulers.boundedElastic())
-                .flatMapMany(client -> spec(client).events())
+                // A stream the upstream ends with a result is opened again, as a broken one is
+                .flatMapMany(client -> spec(client).events()
+                        .concatWith(Mono.error(() -> new StreamEndedException())))
+                .doOnNext(event -> failures.set(0))
                 .retryWhen(Retry.backoff(Long.MAX_VALUE, minBackoff).maxBackoff(MAX_BACKOFF)
                         .transientErrors(true).filter(UpstreamListener::isTransient)
-                        .doBeforeRetry(signal -> LOGGER.log(Level.FINE, () -> "consumes '"
-                                + namespace + "': the upstream's listen stream ended ("
-                                + signal.failure().getMessage() + "); opening it again")))
+                        .doBeforeRetry(signal -> retrying(signal.failure())))
                 .subscribe(this::deliver, this::ended);
     }
 
@@ -139,6 +149,26 @@ final class UpstreamListener {
                     "opens no listen stream (subscribe, list changes)"));
         }
         return client;
+    }
+
+    /** Logs a failure the stream is opened again after: a warning now and then, else fine. */
+    private void retrying(Throwable failure) {
+        int count = failures.incrementAndGet();
+        Level level = failure instanceof StreamEndedException ? Level.FINE
+                : count == 1 || count % WARN_EVERY == 0 ? Level.WARNING : Level.FINE;
+        LOGGER.log(level, () -> "consumes '" + namespace + "': the upstream's listen stream"
+                + " ended (" + Exceptions.unwrap(failure).getMessage() + "); opening it again"
+                + (count > 1 ? " (" + count + " failures in a row)" : ""));
+    }
+
+    /** The upstream ended the stream with a result: it is opened again. */
+    static final class StreamEndedException extends McpClientException {
+
+        private static final long serialVersionUID = 1L;
+
+        StreamEndedException() {
+            super("the upstream ended the stream");
+        }
     }
 
     /** A legacy upstream, which no new attempt will change. */

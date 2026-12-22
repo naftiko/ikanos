@@ -14,17 +14,18 @@
 package io.ikanos.engine.exposes.mcp.handler;
 
 import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 
-import org.restlet.Context;
 
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.node.ObjectNode;
 import io.ikanos.engine.consumes.ClientAdapter;
 import io.ikanos.engine.consumes.mcp.McpClientAdapter;
+import io.ikanos.engine.exposes.CallerClaims;
 import io.ikanos.engine.exposes.mcp.McpErrors;
 import io.ikanos.engine.exposes.mcp.McpServerAdapter;
 import io.ikanos.engine.exposes.mcp.model.HandlerFailureResult;
@@ -209,10 +210,11 @@ public class CompletionCompleteHandler extends McpCallHandler {
 
     /**
      * Asks the consumed MCP server {@code call} names for the completions of {@code argument}
-     * ({@code McpClientAdapter#complete}), and answers with its values, at most
+     * ({@code McpClientAdapter#complete}), with the caller's claims for its credential, as a
+     * {@code prompts/get} or read of the same item has, and answers with its values, at most
      * {@value #MAX_VALUES}, as they came: they are suggestions, which the client may ignore. A
-     * legacy upstream, which Restlet's client asks no completion of, fails with the reason; any
-     * other failure with a reference to the log.
+     * legacy upstream, which Restlet's client asks no completion of, gives none; a failure is
+     * answered with a reference to the log.
      */
     private HandlerResult forward(JsonNode idNode, String call, String argument, String typed,
             Map<String, String> context) {
@@ -223,13 +225,11 @@ public class CompletionCompleteHandler extends McpCallHandler {
                     "completion/complete", new IllegalStateException("No consumed MCP adapter"
                             + " for " + call)));
         }
+        Map<String, Object> parameters = new HashMap<>();
+        CallerClaims.putInto(parameters, CallerClaims.current());
         JsonNode completion;
         try {
-            completion = upstream.complete(target.name(), argument, typed, context);
-        } catch (IllegalStateException e) {
-            Context.getCurrentLogger().warning(e.getMessage());
-            return new HandlerFailureResult(INTERNAL_ERROR, buildJsonRpcError(idNode,
-                    INTERNAL_ERROR.getCode(), e.getMessage()));
+            completion = upstream.complete(target.name(), argument, typed, context, parameters);
         } catch (RuntimeException e) {
             return new HandlerFailureResult(INTERNAL_ERROR, McpErrors.internalError(idNode,
                     "completion/complete of " + call, e));
@@ -255,7 +255,8 @@ public class CompletionCompleteHandler extends McpCallHandler {
 
     /** The consumed MCP adapter of {@code namespace}, or {@code null}. */
     private McpClientAdapter consumed(String namespace) {
-        if (adapter.getCapability() == null || adapter.getCapability().getClientAdapters() == null) {
+        if (adapter.getCapability() == null
+                || adapter.getCapability().getClientAdapters() == null) {
             return null;
         }
         for (ClientAdapter client : adapter.getCapability().getClientAdapters()) {

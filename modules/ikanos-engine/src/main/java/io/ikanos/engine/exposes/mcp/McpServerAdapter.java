@@ -14,6 +14,16 @@
 package io.ikanos.engine.exposes.mcp;
 
 import io.ikanos.Capability;
+import io.modelcontextprotocol.modern.server.feature.ServerChange;
+import io.modelcontextprotocol.modern.server.feature.McpChangeBroadcaster;
+import io.ikanos.spec.exposes.mcp.McpServerSkillSpec;
+import io.ikanos.spec.exposes.ServerCallSpec;
+import io.ikanos.engine.execution.StepOutcomes;
+import io.ikanos.engine.consumes.mcp.UpstreamChange;
+import io.ikanos.engine.consumes.mcp.McpReadResult;
+import io.ikanos.engine.consumes.mcp.McpClientException;
+import io.ikanos.engine.consumes.ConsumedResult;
+import io.ikanos.engine.util.OperationStepExecutor;
 import io.ikanos.engine.aggregates.AggregateFlow;
 import io.ikanos.engine.exposes.AccessControl;
 import io.ikanos.spec.exposes.AuthorizationSpec;
@@ -133,7 +143,7 @@ public class McpServerAdapter extends ServerAdapter {
     /** What the adapter re-exposes of the consumed MCP servers, and relays of them. */
     private final ReExposedItems reExposedItems;
     /** Reads the consumed MCP skills re-exposed skills call; made on first use. */
-    private volatile io.ikanos.engine.util.OperationStepExecutor skillReads;
+    private final AtomicReference<OperationStepExecutor> skillReads = new AtomicReference<>();
     private final McpTaskService taskService;
     private final McpRequestState requestState;
     private final McpFileDownloads fileDownloads;
@@ -954,23 +964,18 @@ public class McpServerAdapter extends ServerAdapter {
      *
      * @throws ResourceNotFoundException when the upstream has no such skill
      */
-    String readConsumedSkill(io.ikanos.spec.exposes.mcp.McpServerSkillSpec skill) {
-        io.ikanos.engine.util.OperationStepExecutor reads = skillReads;
-        if (reads == null) {
-            // Two first reads at once may each make one: they are equivalent
-            reads = new io.ikanos.engine.util.OperationStepExecutor(getCapability(),
-                    getMcpServerSpec().getNamespace());
-            skillReads = reads;
-        }
+    String readConsumedSkill(McpServerSkillSpec skill) {
+        OperationStepExecutor reads = skillReads.updateAndGet(made -> made != null ? made
+                : new OperationStepExecutor(getCapability(), getMcpServerSpec().getNamespace()));
         String uri = SkillHandler.SCHEME + skill.getName() + "/" + SkillHandler.SKILL_FILE;
         Map<String, Object> parameters = new HashMap<>();
         CallerClaims.putInto(parameters, CallerClaims.current());
-        io.ikanos.engine.consumes.ConsumedResult found;
+        ConsumedResult found;
         try {
-            found = reads.execute(new io.ikanos.spec.exposes.ServerCallSpec(skill.getCall()), null,
+            found = reads.execute(new ServerCallSpec(skill.getCall()), null,
                     parameters, "Skill '" + skill.getName() + "'");
-        } catch (io.ikanos.engine.consumes.mcp.McpClientException e) {
-            if (io.ikanos.engine.execution.StepOutcomes.NOT_FOUND.equals(e.stepOutcome())) {
+        } catch (McpClientException e) {
+            if (StepOutcomes.NOT_FOUND.equals(e.stepOutcome())) {
                 throw new ResourceNotFoundException(uri, e.getMessage());
             }
             throw e;
@@ -979,7 +984,7 @@ public class McpServerAdapter extends ServerAdapter {
         } catch (Exception e) {
             throw new IllegalStateException(e.getMessage(), e);
         }
-        if (!(found instanceof io.ikanos.engine.consumes.mcp.McpReadResult read)
+        if (!(found instanceof McpReadResult read)
                 || !read.isSkill()) {
             throw new IllegalArgumentException("Skill '" + skill.getName() + "' calls "
                     + skill.getCall() + ", which is not a consumed MCP skill");
@@ -1038,34 +1043,30 @@ public class McpServerAdapter extends ServerAdapter {
      * subscribers of the resources that read it, a list change to the streams that listen for the
      * changes of that list when this adapter re-exposes an item of it. Never blocks.
      */
-    public void relayUpstreamChange(io.ikanos.engine.consumes.mcp.UpstreamChange change) {
+    public void relayUpstreamChange(UpstreamChange change) {
         org.restlet.ext.mcp.McpServerAdapter server = restletServer.get();
         if (server == null || change == null) {
             return;
         }
-        io.modelcontextprotocol.modern.server.feature.McpChangeBroadcaster changes =
+        McpChangeBroadcaster changes =
                 server.getChanges();
         String namespace = change.namespace();
         switch (change.kind()) {
             case RESOURCE_UPDATED -> reExposedItems.updatedUris(change).forEach(uri ->
-                    changes.broadcast(new io.modelcontextprotocol.modern.server.feature
-                            .ServerChange.ResourceUpdated(uri)));
+                    changes.broadcast(new ServerChange.ResourceUpdated(uri)));
             case TOOLS_LIST_CHANGED -> {
                 if (reExposedItems.relaysTools(namespace)) {
-                    changes.broadcast(new io.modelcontextprotocol.modern.server.feature
-                            .ServerChange.ToolsListChanged());
+                    changes.broadcast(new ServerChange.ToolsListChanged());
                 }
             }
             case RESOURCES_LIST_CHANGED -> {
                 if (reExposedItems.relaysResources(namespace)) {
-                    changes.broadcast(new io.modelcontextprotocol.modern.server.feature
-                            .ServerChange.ResourcesListChanged());
+                    changes.broadcast(new ServerChange.ResourcesListChanged());
                 }
             }
             case PROMPTS_LIST_CHANGED -> {
                 if (reExposedItems.relaysPrompts(namespace)) {
-                    changes.broadcast(new io.modelcontextprotocol.modern.server.feature
-                            .ServerChange.PromptsListChanged());
+                    changes.broadcast(new ServerChange.PromptsListChanged());
                 }
             }
         }

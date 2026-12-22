@@ -157,7 +157,10 @@ final class ReExposedItems {
         return false;
     }
 
-    /** Whether a prompt of the adapter calls a consumed MCP prompt, of {@code namespace} if given. */
+    /**
+     * Whether a prompt of the adapter calls a consumed MCP prompt, of {@code namespace} if
+     * given.
+     */
     boolean relaysPrompts(String namespace) {
         for (McpServerPromptSpec prompt : spec.getPrompts().values()) {
             if (prompt != null && in(namespace, prompt.getCall())) {
@@ -173,20 +176,31 @@ final class ReExposedItems {
         return mcp != null && (namespace == null || namespace.equals(mcp.getNamespace()));
     }
 
-    /** Whether some prompt or resource template of the adapter forwards completions. */
+    /**
+     * Whether some prompt or resource template of the adapter forwards completions: to a
+     * consumed MCP server not declared {@code protocolVersion: legacy}, whose completions
+     * Restlet's client cannot ask for.
+     */
     boolean forwardsCompletions() {
         for (McpServerPromptSpec prompt : spec.getPrompts().values()) {
-            if (consumedPrompt(prompt) != null) {
+            if (consumedPrompt(prompt) != null && !declaredLegacy(prompt.getCall())) {
                 return true;
             }
         }
         for (McpServerResourceSpec resource : spec.getResources().values()) {
             McpClientResourceSpec read = consumedResource(resource);
-            if (resource.isTemplate() && read != null && read.isTemplate()) {
+            if (resource.isTemplate() && read != null && read.isTemplate()
+                    && !declaredLegacy(resource.getCall().getOperation())) {
                 return true;
             }
         }
         return false;
+    }
+
+    /** Whether the consumed MCP adapter {@code call} names is declared of the legacy era. */
+    private boolean declaredLegacy(String call) {
+        McpClientSpec mcp = namespaceOf(call);
+        return mcp != null && McpClientSpec.PROTOCOL_LEGACY.equals(mcp.protocol());
     }
 
     /**

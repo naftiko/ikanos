@@ -682,7 +682,10 @@ final class RestletMcpServer {
         };
     }
 
-    /** {@link #asTheDefaultServerAdvertises(boolean, boolean, boolean, boolean)}, relaying nothing. */
+    /**
+     * {@link #asTheDefaultServerAdvertises(boolean, boolean, boolean, boolean)}, relaying
+     * nothing.
+     */
     static McpInterceptor asTheDefaultServerAdvertises() {
         return asTheDefaultServerAdvertises(false, false, false, false);
     }
