@@ -271,16 +271,8 @@ final class UpstreamMethods {
         if (progress != null) {
             call = call.progress(progress);
         }
-        try {
-            return result(call.callOnce().contextWrite(context).block(transport.timeout()));
-        } catch (RuntimeException e) {
-            // The SDK has retried once with a fresh listing; a searched definition the upstream
-            // refused is dropped, as on the task path, so it is not sent again
-            if (found != null && isHeaderMismatch(e)) {
-                forgetSearched(name);
-            }
-            throw e;
-        }
+        // On HeaderMismatch the SDK retries once itself, with a fresh listing
+        return result(call.callOnce().contextWrite(context).block(transport.timeout()));
     }
 
     /**

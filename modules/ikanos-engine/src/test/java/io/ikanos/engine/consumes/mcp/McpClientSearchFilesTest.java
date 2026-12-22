@@ -132,6 +132,24 @@ class McpClientSearchFilesTest {
     }
 
     @Test
+    void downloadDocumentShouldRefuseATargetWhoseUrlIsNotHttps() {
+        for (String url : List.of("http://intranet.example.com/x", "ftp://a/x", "file:///etc/x",
+                "https://user@a/x", "x")) {
+            McpClientException error = refused("[{\"url\":\"" + url
+                    + "\",\"credentials\":\"omit\"}]");
+
+            assertTrue(error.getMessage().contains("not an absolute https URL"),
+                    url + ": " + error.getMessage());
+        }
+    }
+
+    @Test
+    void downloadDocumentShouldAcceptHttpOnALoopbackHost() {
+        assertTrue(McpClientAdapter.isPassableUrl("http://localhost:8080/x"));
+        assertTrue(McpClientAdapter.isPassableUrl("http://127.0.0.1/x"));
+    }
+
+    @Test
     void downloadDocumentShouldRefuseATargetWithoutCredentials() {
         McpClientException error = refused("[{\"url\":\"https://a\"}]");
 
