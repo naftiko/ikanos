@@ -289,13 +289,38 @@ class BrokerSourceTest {
         assertEquals("shop", document.path("headers").path("source").asString());
         assertEquals(AT.toString(), document.path("timestamp").asString());
 
-        Map<String, Object> roots = BrokerSource.roots(document);
+        Map<String, Object> roots = BrokerSource.documentRoots(document);
         assertEquals("orders", roots.get("topic"));
         assertEquals(3L, roots.get("partition"));
         assertEquals(7L, roots.get("offset"));
         assertEquals("", roots.get("key"));
         assertEquals(Boolean.TRUE, roots.get("deleted"));
         assertEquals(Map.of("source", "shop"), roots.get("headers"));
+    }
+
+    @Test
+    void aReplayedDeadLetterShouldBeMappedAsTheLiveDeliveryWas() throws Exception {
+        BrokerSource source = source("""
+                delivery:
+                  type: kafka
+                  topic: orders
+                key: "key + '/' + string(deleted)"
+                outputParameters:
+                  order: { type: string, mapping: "$.data.order" }
+                """, new Recorder(), Batches::new);
+        ObjectNode live = BrokerSource.document(record(2, 9, null, "{}", Map.of("traceparent",
+                "00-0af7651916cd43dd8448eb211c80319c-b7ad6b7169203331-01")));
+        live.set("data", IkanosMappers.json().readTree("{\"order\":\"o9\"}"));
+        // As the dead letters keep it, then read it back
+        ObjectNode stored = (ObjectNode) IkanosMappers.json().readTree(live.toString());
+
+        EventEnvelope replayed = source.envelope(stored, source.replayRoots(stored));
+
+        assertEquals("shop.placed:orders-2-9", replayed.eventId());
+        assertEquals("orders-2", replayed.partition());
+        assertEquals("/false", replayed.key());
+        assertEquals("00-0af7651916cd43dd8448eb211c80319c-b7ad6b7169203331-01",
+                replayed.trace().get("traceparent"));
     }
 
     @Test

@@ -684,13 +684,11 @@ public final class EventsRuntime {
             throw new IllegalArgumentException("Event source '" + entry.where()
                     + "' is not read any more");
         }
-        Map<String, Object> roots = new HashMap<>();
-        entry.delivery().properties().forEach(field -> roots.put(field.getKey(),
-                field.getValue().isValueNode() ? IkanosMappers.json().convertValue(
-                        field.getValue(), Object.class) : field.getValue()));
+        ObjectNode delivery = (ObjectNode) entry.delivery();
         EventEnvelope event;
         try {
-            event = source.mapping().envelope((ObjectNode) entry.delivery(), roots, Map.of());
+            // Mapped as the source maps it live: its roots, trace context and partition
+            event = source.envelope(delivery, source.replayRoots(delivery));
         } catch (SourceMapping.Invalid e) {
             throw new IllegalArgumentException(e.getMessage(), e);
         }
