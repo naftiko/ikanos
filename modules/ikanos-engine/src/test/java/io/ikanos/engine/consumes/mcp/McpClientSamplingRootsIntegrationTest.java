@@ -282,36 +282,90 @@ class McpClientSamplingRootsIntegrationTest {
                 .has("roots"), refused.toString());
     }
 
+    /** A capability whose REST operation {@code draft} runs {@code operation}. */
+    private String restOperation(String operation) {
+        return """
+                ikanos: "%s"
+                capability:
+                  consumes:
+                    - type: mcp
+                      namespace: desk
+                      endpoint: http://localhost:%d/
+                      tools:
+                        draft-reply:
+                          description: Drafts a reply with the caller's model
+                          maySample: true
+                        list-roots:
+                          description: Reads the caller's roots
+                          mayListRoots: true
+                  aggregates:
+                    - namespace: support
+                      flows:
+                        workspace:
+                          description: Reads the roots through the upstream
+                          steps:
+                            - name: roots
+                              type: call
+                              what: desk.list-roots
+                  exposes:
+                    - type: rest
+                      address: localhost
+                      port: 0
+                      namespace: desk-api
+                      resources:
+                        replies:
+                          path: /replies
+                          operations:
+                            draft:
+                              method: POST
+                %s
+                """.formatted(IKANOS, publisherPort, operation.indent(14).stripTrailing());
+    }
+
     @Test
     void loadShouldRefuseARestOperationThatCallsAConsumedToolThatMaySample() {
         IllegalArgumentException refused = assertThrows(IllegalArgumentException.class,
-                () -> new Capability(YAML.readValue("""
-                        ikanos: "%s"
-                        capability:
-                          consumes:
-                            - type: mcp
-                              namespace: desk
-                              endpoint: http://localhost:%d/
-                              tools:
-                                draft-reply:
-                                  description: Drafts a reply with the caller's model
-                                  maySample: true
-                          exposes:
-                            - type: rest
-                              address: localhost
-                              port: 0
-                              namespace: desk-api
-                              resources:
-                                replies:
-                                  path: /replies
-                                  operations:
-                                    draft:
-                                      method: POST
-                                      call: desk.draft-reply
-                        """.formatted(IKANOS, publisherPort), IkanosSpec.class)));
+                () -> new Capability(YAML.readValue(restOperation("call: desk.draft-reply"),
+                        IkanosSpec.class)));
 
-        assertTrue(refused.getMessage().startsWith("REST operation 'draft' reaches the consumed"
-                + " MCP tool 'desk.draft-reply' at call (it declares maySample), which only an"
-                + " MCP client can answer"), refused.getMessage());
+        assertEquals("REST operation 'draft' reaches the consumed MCP tool 'desk.draft-reply'"
+                + " at call (it declares maySample), which only an MCP client can answer:"
+                + " sampling and roots requests are MCP only. Expose it through an MCP tool, or"
+                + " remove the call from what the REST operation runs.", refused.getMessage());
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {
+        "steps:\n  - name: roots\n    type: call\n    what: desk.list-roots",
+        "ref: support.workspace",
+        "steps:\n  - name: each\n    type: forEach\n    items: \"[1, 2]\"\n"
+                + "    do: { name: roots, type: call, what: desk.list-roots }"})
+    void loadShouldRefuseARestOperationThatReachesAConsumedToolThatMayListRoots(
+            String operation) {
+        IllegalArgumentException refused = assertThrows(IllegalArgumentException.class,
+                () -> new Capability(YAML.readValue(restOperation(operation),
+                        IkanosSpec.class)));
+
+        assertTrue(refused.getMessage().contains("reaches the consumed MCP tool"
+                + " 'desk.list-roots' at steps/"), refused.getMessage());
+        assertTrue(refused.getMessage().contains("(it declares mayListRoots)"),
+                refused.getMessage());
+    }
+
+    @Test
+    void loadShouldAcceptARestOperationThatCallsAConsumedToolThatAsksNothing() throws Exception {
+        String yaml = restOperation("call: desk.lookup").replace("""
+                        list-roots:
+                          description: Reads the caller's roots
+                          mayListRoots: true
+                """, """
+                        list-roots:
+                          description: Reads the caller's roots
+                          mayListRoots: true
+                        lookup:
+                          description: Looks a ticket up
+                """);
+
+        new Capability(YAML.readValue(yaml, IkanosSpec.class));
     }
 }

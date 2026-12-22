@@ -1449,6 +1449,20 @@ public class McpClientAdapter extends ClientAdapter {
      * @throws McpClientException when the search fails or answers with an error
      */
     List<JsonNode> searchTools() {
+        Searched searched = search();
+        transport.methods().keepSearched(searched.found());
+        return searched.definitions();
+    }
+
+    /**
+     * What a search found: the definitions by name, which calls use, and every definition of a
+     * declared tool, found by search or in the listing.
+     */
+    private record Searched(Map<String, JsonNode> found, List<JsonNode> definitions) {
+    }
+
+    /** Searches for the declared tools, as {@link #searchTools} does, keeping nothing. */
+    private Searched search() {
         McpClientSpec spec = getMcpClientSpec();
         String searchTool = spec.searchTool();
         Map<String, Object> templates = ConsumedAuthentication.withBindings(null,
@@ -1477,7 +1491,6 @@ public class McpClientAdapter extends ClientAdapter {
                 }
             }
         }
-        transport.methods().keepSearched(found);
         List<JsonNode> definitions = new ArrayList<>(found.values());
         if (found.size() < spec.getTools().size()) {
             for (JsonNode listed : listTools()) {
@@ -1488,7 +1501,7 @@ public class McpClientAdapter extends ClientAdapter {
                 }
             }
         }
-        return List.copyOf(definitions);
+        return new Searched(Map.copyOf(found), List.copyOf(definitions));
     }
 
     /**
@@ -1646,8 +1659,11 @@ public class McpClientAdapter extends ClientAdapter {
         long refresh = schemaRefreshes.incrementAndGet();
         Schedulers.boundedElastic().schedule(() -> {
             try {
-                applyOutputSchemas(getMcpClientSpec().isDiscoverySearch() ? searchTools()
-                        : listTools(), refresh);
+                if (getMcpClientSpec().isDiscoverySearch()) {
+                    applySearch(search(), refresh);
+                } else {
+                    applyOutputSchemas(listTools(), refresh);
+                }
             } catch (RuntimeException e) {
                 Context.getCurrentLogger().warning("consumes '" + getNamespace() + "': the"
                         + " output schemas of its tools could not be listed again after a"
@@ -1687,6 +1703,17 @@ public class McpClientAdapter extends ClientAdapter {
         outputSchemas.keySet().retainAll(fresh.keySet());
         outputSchemas.putAll(fresh);
         return true;
+    }
+
+    /**
+     * Keeps the definitions a search found again and compiles their output schemas, unless a
+     * later refresh started: an older search must not replace the definitions calls use.
+     */
+    private synchronized void applySearch(Searched searched, long refresh) {
+        if (refresh == schemaRefreshes.get()) {
+            transport.methods().keepSearched(searched.found());
+            applyOutputSchemas(searched.definitions(), refresh);
+        }
     }
 
     /** The latest refresh of the output schemas; also the next refresh's number. */

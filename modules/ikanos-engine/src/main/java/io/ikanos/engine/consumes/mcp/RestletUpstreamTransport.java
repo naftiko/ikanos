@@ -63,6 +63,12 @@ import tools.jackson.databind.node.ObjectNode;
  *   <li>A question of the upstream ({@code mayElicit}) is served: a call that declares
  *       {@code elicitation} declares it to the upstream, and each round, with the upstream's
  *       {@code requestState} and the answers, is one request.</li>
+ *   <li>A sampling or roots request of the upstream ({@code maySample}, {@code mayListRoots}) is
+ *       served likewise. The SDK's client cannot declare those capabilities, so a call carries
+ *       them in its params and the call customizer copies them into the request's
+ *       {@code _meta} ({@link #declaredByCall}).</li>
+ *   <li>With {@code files} (experimental), every request declares the files extension with its
+ *       {@code download} setting, through the call customizer ({@link #declareFiles}).</li>
  *   <li>Upstream tasks are served through Restlet's {@code McpTasksClient}: a journaled call
  *       declares the {@code tasks} extension, the task it gets back is polled, answered and
  *       cancelled by Ikanos itself with {@code tasks/get}, {@code tasks/update} and

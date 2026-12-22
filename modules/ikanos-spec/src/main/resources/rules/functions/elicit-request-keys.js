@@ -90,7 +90,8 @@ function check(label, entry, mayRef, flows, path, results, mcpOnly) {
     for (const reached of walk.mcpOnly) {
       results.push({
         message: label + " reaches the " + reached + ", which only an MCP"
-          + " client can answer: expose it through an MCP tool, or remove the step from what"
+          + " client can answer: expose it through an MCP tool, or remove the "
+          + (reached.startsWith("consumed MCP tool") ? "call" : "step") + " from what"
           + " the REST operation runs.",
         path,
       });

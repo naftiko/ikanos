@@ -112,7 +112,7 @@ final class UpstreamMethods {
     }
 
     /** Forgets all that was kept of the upstream, searched definitions too, as at a stop. */
-    void clearAll() {
+    synchronized void clearAll() {
         definitions.clear();
         searched = Map.of();
     }
@@ -123,7 +123,7 @@ final class UpstreamMethods {
      *
      * @throws McpClientException when one cannot be read as a tool definition
      */
-    void keepSearched(Map<String, JsonNode> found) {
+    synchronized void keepSearched(Map<String, JsonNode> found) {
         Map<String, McpSchema.Tool> tools = new LinkedHashMap<>();
         found.forEach((name, definition) -> {
             try {
@@ -138,7 +138,7 @@ final class UpstreamMethods {
     }
 
     /** Drops the definition a search found for {@code name}, which the upstream refused. */
-    private void forgetSearched(String name) {
+    private synchronized void forgetSearched(String name) {
         Map<String, McpSchema.Tool> kept = searched;
         if (kept.containsKey(name)) {
             Map<String, McpSchema.Tool> rest = new LinkedHashMap<>(kept);
