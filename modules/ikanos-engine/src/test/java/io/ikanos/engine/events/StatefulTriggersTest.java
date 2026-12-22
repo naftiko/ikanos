@@ -386,6 +386,36 @@ class StatefulTriggersTest {
     }
 
     @Test
+    void aReplicaWithoutTheTriggerShouldLeaveItsTimersToTheOthersForAWhile() {
+        FlowTrigger trigger = trigger("""
+                event: ais.positions
+                window: { kind: tumbling, sizeMs: 1000 }
+                maxEvents: 10
+                """);
+        Process process = new Process(trigger);
+        // A replica running a version of the capability without this flow
+        StatefulTriggers other = new StatefulTriggers(stores.inbox(), clock, process.executions,
+                List.of(), 10_000);
+        DurableTimers otherTimers = new DurableTimers(stores.queue(), "b",
+                Map.of(StatefulTriggers.TIMER_KIND, other::fire));
+        other.useTimers(otherTimers);
+
+        process.stateful.offer(trigger, event("p1", "ais.positions", "IMO1"));
+        clock.advance(Duration.ofMillis(900));
+        assertEquals(1, otherTimers.fireDue());
+        assertEquals(0, started().size());
+        clock.advance(StatefulTriggers.UNKNOWN_RETRY);
+        process.timers.fireDue();
+        assertEquals(1, started().size(), "the replica that has the flow closes the window");
+
+        process.stateful.offer(trigger, event("p2", "ais.positions", "IMO1"));
+        clock.advance(StatefulTriggers.UNKNOWN_GRACE.plusSeconds(1));
+        otherTimers.fireDue();
+        assertEquals(0, process.timers.fireDue(), "past the grace, the timer is dropped");
+        assertEquals(1, buffered(trigger, process, ""));
+    }
+
+    @Test
     void anEventSentAgainShouldArmTheTimerItsFirstOfferLost() {
         FlowTrigger trigger = trigger("""
                 event: ais.positions
