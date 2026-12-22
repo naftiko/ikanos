@@ -234,9 +234,8 @@ class EventCompatibilityTest {
         assertEquals(1, findings.warnings().size(), findings.toString());
     }
 
-    @Test
-    void lintShouldWarnThatAnImportedContractsPayloadWasNotChecked() {
-        IkanosSpec spec = IkanosMappers.yaml().readValue("""
+    private static IkanosSpec importing(String ref) {
+        return IkanosMappers.yaml().readValue("""
                 ikanos: "%s"
                 info:
                   title: Voyages
@@ -248,14 +247,29 @@ class EventCompatibilityTest {
                       port: 3000
                       events:
                         departures:
-                          ref: imported.ship-departed
-                """.formatted(IKANOS), IkanosSpec.class);
+                          ref: %s
+                """.formatted(IKANOS, ref), IkanosSpec.class);
+    }
+
+    @Test
+    void lintShouldWarnThatAnImportedContractsPayloadWasNotChecked() {
+        IkanosSpec spec = importing("imported.ship-departed");
 
         Findings findings = EventCompatibility.lint(spec, spec);
 
         assertTrue(findings.errors().isEmpty(), findings.toString());
         assertEquals(1, findings.warnings().size(), findings.toString());
         assertTrue(findings.warnings().get(0).contains("not checked"), findings.toString());
+    }
+
+    @Test
+    void lintShouldNotCompareThePayloadWhenAContractMovesIntoAnImportedAggregate() {
+        Findings findings = EventCompatibility.lint(capability(null, IMO),
+                importing("voyages.ship-departed"));
+
+        assertTrue(findings.errors().isEmpty(), findings.toString());
+        assertTrue(findings.warnings().stream().anyMatch(w -> w.contains("not checked")),
+                findings.toString());
     }
 
     @Test

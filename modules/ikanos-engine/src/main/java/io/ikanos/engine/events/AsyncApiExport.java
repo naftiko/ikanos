@@ -13,6 +13,7 @@
  */
 package io.ikanos.engine.events;
 
+import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -67,10 +68,7 @@ public final class AsyncApiExport {
      * @throws IllegalArgumentException when no MCP adapter (of that namespace) exposes events
      */
     public static ObjectNode build(IkanosSpec spec, String adapter) {
-        Map<String, EventContractSpec> contracts = new LinkedHashMap<>();
-        spec.getCapability().getAggregates().values().forEach(aggregate -> aggregate.getEvents()
-                .forEach((key, contract) -> contracts.put(aggregate.getNamespace() + "." + key,
-                        contract)));
+        Map<String, EventContractSpec> contracts = contracts(spec);
         List<String> modes = modes(spec);
 
         ObjectNode document = JSON.createObjectNode();
@@ -112,6 +110,39 @@ public final class AsyncApiExport {
                     : "No MCP adapter of namespace '" + adapter + "' exposes events");
         }
         return document;
+    }
+
+    /**
+     * Warnings for the exposed events of {@code spec} (of the MCP adapter of namespace
+     * {@code adapter} only, when given) whose {@code ref} names a contract the document does not
+     * declare, such as one of an imported aggregate that the engine resolves at load time: their
+     * message has an open payload and no contract kind or version.
+     */
+    public static List<String> unresolved(IkanosSpec spec, String adapter) {
+        Map<String, EventContractSpec> contracts = contracts(spec);
+        List<String> warnings = new ArrayList<>();
+        for (ServerSpec server : spec.getCapability().getExposes()) {
+            if (!(server instanceof McpServerSpec mcp) || mcp.getEvents() == null
+                    || (adapter != null && !adapter.equals(mcp.getNamespace()))) {
+                continue;
+            }
+            mcp.getEvents().forEach((key, event) -> {
+                if (event.getRef() != null && !contracts.containsKey(event.getRef())) {
+                    warnings.add("exposed event '" + mcp.getNamespace() + "." + key
+                            + "' serves contract '" + event.getRef() + "', which is not declared"
+                            + " in the document: its payload is exported as an open object");
+                }
+            });
+        }
+        return warnings;
+    }
+
+    private static Map<String, EventContractSpec> contracts(IkanosSpec spec) {
+        Map<String, EventContractSpec> contracts = new LinkedHashMap<>();
+        spec.getCapability().getAggregates().values().forEach(aggregate -> aggregate.getEvents()
+                .forEach((key, contract) -> contracts.put(aggregate.getNamespace() + "." + key,
+                        contract)));
+        return contracts;
     }
 
     /**
@@ -220,8 +251,10 @@ public final class AsyncApiExport {
         ObjectNode extension = message.putObject("x-ikanos-contract");
         if (event.getRef() != null) {
             extension.put("ref", event.getRef());
-            extension.put("kind", contract == null || contract.getKind() == null
-                    ? EventContractSpec.DEFAULT_KIND : contract.getKind());
+            if (contract != null) {
+                extension.put("kind", contract.getKind() == null
+                        ? EventContractSpec.DEFAULT_KIND : contract.getKind());
+            }
         } else {
             extension.put("source", event.getSource());
         }

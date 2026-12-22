@@ -125,4 +125,32 @@ class AsyncApiExportTest {
 
         assertFalse(e.getMessage().isBlank());
     }
+
+    @Test
+    void unresolvedShouldWarnOfAnImportedContractAndBuildShouldLeaveItsKindOut() {
+        IkanosSpec spec = IkanosMappers.yaml().readValue("""
+                ikanos: "%s"
+                info:
+                  title: Voyages
+                  description: Voyages of the fleet
+                capability:
+                  exposes:
+                    - type: mcp
+                      namespace: shipyard
+                      port: 3001
+                      events:
+                        departures:
+                          ref: imported.ship-departed
+                """.formatted(IKANOS), IkanosSpec.class);
+
+        List<String> warnings = AsyncApiExport.unresolved(spec, null);
+        JsonNode contract = AsyncApiExport.build(spec, null).path("components").path("messages")
+                .path("shipyard.departures").path("x-ikanos-contract");
+
+        assertEquals(1, warnings.size(), warnings.toString());
+        assertTrue(warnings.get(0).contains("imported.ship-departed"), warnings.toString());
+        assertEquals("imported.ship-departed", contract.path("ref").asString());
+        assertTrue(contract.path("kind").isMissingNode(), contract.toString());
+        assertTrue(AsyncApiExport.unresolved(spec(""), null).isEmpty());
+    }
 }
