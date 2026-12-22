@@ -72,6 +72,9 @@ class AwaitStepIntegrationTest {
     private final HttpClient client = HttpClient.newHttpClient();
     private Capability capability;
 
+    /** The {@code on} block of the flow, in place of the one that starts at a departure. */
+    private String trigger;
+
     @AfterEach
     void stop() throws Exception {
         if (capability != null) {
@@ -177,6 +180,16 @@ class AwaitStepIntegrationTest {
                 %s
                 """.formatted(VersionHelper.getSchemaVersion(), secrets.toUri(), hookPort,
                 match, timeoutMs, onTimeout, durability);
+        if (trigger != null) {
+            String declared = """
+                          on:
+                            event: registry.ship-status-changed
+                            when: "data.newStatus == 'departed'"
+                            with: { imo: "$.data.imo" }
+                """;
+            assertTrue(yaml.contains(declared), yaml);
+            yaml = yaml.replace(declared, trigger);
+        }
         return new Capability(IkanosMappers.yaml().readValue(yaml, IkanosSpec.class));
     }
 
@@ -385,6 +398,42 @@ class AwaitStepIntegrationTest {
         assertEquals(0, count(events(), "voyages.voyage-completed"));
 
         assertEquals(204, deliver(port, "msg-2", departure("d-2", "IMO5", "arrived"), true)
+                .statusCode());
+        List<LoggedEvent> events = awaitEvents(found ->
+                count(found, "voyages.voyage-completed") == 1);
+        List<LoggedEvent> completed = named(events, "voyages.voyage-completed");
+        assertEquals(1, completed.size(), events.toString());
+        assertEquals("arrived", field(completed.get(0), "status"));
+    }
+
+    @Test
+    void theEventsACorrelationCollectedShouldNotEndItsWait() throws Exception {
+        trigger = """
+                          on:
+                            event: registry.ship-status-changed
+                            when: "data.newStatus == 'departed'"
+                            correlate: "$.data.imo"
+                            complete: { count: 2 }
+                            withinMs: 600000
+                            maxEvents: 10
+                            with: { imo: "$.correlation.key" }
+                """;
+        int port = freePort();
+        capability = load(durability("local", folder.resolve("correlated")), port, 600_000,
+                "continue", "event.data.imo == imo");
+        capability.start();
+        assertEquals(204, deliver(port, "msg-1", departure("d-1", "IMO6", "departed"), true)
+                .statusCode());
+        assertEquals(204, deliver(port, "msg-2", departure("d-2", "IMO6", "departed"), true)
+                .statusCode());
+        Thread.sleep(800);
+        // A departure the correlation collected, delivered again
+        assertEquals(204, deliver(port, "msg-1b", departure("d-1", "IMO6", "departed"), true)
+                .statusCode());
+        Thread.sleep(500);
+        assertEquals(0, count(events(), "voyages.voyage-completed"));
+
+        assertEquals(204, deliver(port, "msg-3", departure("d-3", "IMO6", "arrived"), true)
                 .statusCode());
         List<LoggedEvent> events = awaitEvents(found ->
                 count(found, "voyages.voyage-completed") == 1);

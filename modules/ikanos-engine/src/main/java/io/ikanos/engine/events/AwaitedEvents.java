@@ -38,6 +38,7 @@ import io.ikanos.spec.util.IkanosMappers;
 import io.ikanos.spec.util.OperationStepAwaitSpec;
 import io.ikanos.validation.AwaitMatch;
 import io.ikanos.validation.EventExpressions;
+import io.ikanos.validation.EventsValidator;
 import io.ikanos.validation.StepGuard;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
@@ -77,8 +78,8 @@ public final class AwaitedEvents {
     private static final String EXECUTION = "execution";
     private static final String PATH = "path";
     private static final String STEP = "step";
-    private static final String TRIGGER_NAME = "triggerName";
-    private static final String TRIGGER_ID = "triggerId";
+    private static final String TRIGGERS = "triggers";
+    private static final String WINDOW = "window";
     private static final String MATCH = "match";
     private static final String EVENTS = "events";
     private static final String PARAMETERS = "parameters";
@@ -161,10 +162,7 @@ public final class AwaitedEvents {
         Instant deadline = clock.instant().plusMillis(step.getTimeoutMs());
         ObjectNode wait = MAPPER.createObjectNode();
         wait.put(ROOT, root.value());
-        triggering(root).ifPresent(event -> {
-            wait.put(TRIGGER_NAME, event.name());
-            wait.put(TRIGGER_ID, event.eventId());
-        });
+        triggering(root).forEach(wait.putArray(TRIGGERS)::add);
         wait.put(EXECUTION, execution.value());
         wait.put(PATH, arrival.value());
         wait.put(STEP, step.getName());
@@ -235,10 +233,11 @@ public final class AwaitedEvents {
         if (wait == null) {
             return false;
         }
-        if (event.name().equals(wait.path(TRIGGER_NAME).asString(null))
-                && event.eventId().equals(wait.path(TRIGGER_ID).asString(null))) {
-            // The event that started the flow, delivered again or read from the log late
-            return false;
+        for (JsonNode trigger : wait.path(TRIGGERS)) {
+            if (trigger.asString().equals(identity(event.name(), event.eventId()))) {
+                // An event that started the flow, delivered again or read from the log late
+                return false;
+            }
         }
         boolean awaited = false;
         for (JsonNode name : wait.path(EVENTS)) {
@@ -319,16 +318,44 @@ public final class AwaitedEvents {
         return NodePath.of(MARK).child(wait.value().substring(WAIT_PREFIX.length()));
     }
 
-    /** The event that started the flow running in {@code root}, if it reads. */
-    private Optional<EventEnvelope> triggering(ExecutionId root) {
+    /**
+     * The events that started the flow running in {@code root}, as {@code name\nid}: the one
+     * its execution was started with, and, for a correlation or a window, which start the flow
+     * with an envelope of their own, the events it collected ({@code data.correlation.events},
+     * {@code data.window.events}).
+     */
+    private Set<String> triggering(ExecutionId root) {
+        Set<String> triggers = new LinkedHashSet<>();
         try {
-            return runner.input(root).map(input -> MAPPER.valueToTree(input))
-                    .map(JsonNode.class::cast)
-                    .map(input -> input.get(TriggeredExecutions.EVENT))
-                    .map(EventEnvelope::fromJson);
+            JsonNode input = runner.input(root).map(value -> MAPPER.valueToTree(value))
+                    .map(JsonNode.class::cast).orElse(null);
+            JsonNode event = input == null ? null : input.get(TriggeredExecutions.EVENT);
+            if (event == null) {
+                return triggers;
+            }
+            add(triggers, event);
+            JsonNode data = event.path(EventExpressions.DATA);
+            for (String collected : List.of(EventsValidator.CORRELATION, WINDOW)) {
+                for (JsonNode each : data.path(collected).path(EVENTS)) {
+                    add(triggers, each);
+                }
+            }
         } catch (RuntimeException e) {
-            return Optional.empty();
+            // An input that does not read: no event is left out
         }
+        return triggers;
+    }
+
+    private static void add(Set<String> triggers, JsonNode event) {
+        String name = event.path(EventExpressions.NAME).asString(null);
+        String id = event.path(EventExpressions.EVENT_ID).asString(null);
+        if (name != null && id != null) {
+            triggers.add(identity(name, id));
+        }
+    }
+
+    private static String identity(String name, String eventId) {
+        return name + "\n" + eventId;
     }
 
     private JsonNode wait(ExecutionId id) {
