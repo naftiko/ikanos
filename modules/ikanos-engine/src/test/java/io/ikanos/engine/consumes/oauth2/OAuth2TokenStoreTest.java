@@ -231,6 +231,69 @@ class OAuth2TokenStoreTest {
     }
 
     @Test
+    void rotatedRefreshTokenShouldBeSentNextWhenTheStoreCouldNotKeepIt() throws Exception {
+        endpoint.answers.add(token("tok-1", 60, "refresh-1"));
+        endpoint.answers.add(token("tok-2", 60, "refresh-2"));
+        boolean[] failPuts = {false};
+        io.ikanos.durable.store.ClientStateStore flaky = new FlakyStore(stores.clients(), failPuts);
+        OAuth2TokenManager podA = new OAuth2TokenManager("crm", refreshGrant(), BINDINGS, null,
+                endpoint, clock).keepIn(ClientState.over(flaky, "crm", key, "pod-a"));
+        podA.token(CallerKey.SERVICE);
+        clock.advance(Duration.ofSeconds(60));
+        // refresh-1 to refresh-2: the store keeps refresh-1, already spent
+        failPuts[0] = true;
+        podA.token(CallerKey.SERVICE);
+        failPuts[0] = false;
+        clock.advance(Duration.ofSeconds(60));
+
+        podA.token(CallerKey.SERVICE);
+
+        assertEquals("refresh-2", endpoint.forms.get(2).getFirstValue("refresh_token"));
+    }
+
+    /** A client state store whose writes fail while asked to, as a database gone for a moment. */
+    private static final class FlakyStore implements io.ikanos.durable.store.ClientStateStore {
+
+        private final io.ikanos.durable.store.ClientStateStore delegate;
+        private final boolean[] failPuts;
+
+        FlakyStore(io.ikanos.durable.store.ClientStateStore delegate, boolean[] failPuts) {
+            this.delegate = delegate;
+            this.failPuts = failPuts;
+        }
+
+        @Override
+        public java.util.Optional<io.ikanos.durable.store.ClientEntry> get(String namespace,
+                String key) {
+            return delegate.get(namespace, key);
+        }
+
+        @Override
+        public long put(String namespace, String key, byte[] value, Duration ttl) {
+            if (failPuts[0] && key.startsWith("oauth2/refresh-token/")) {
+                throw new IllegalStateException("unreachable");
+            }
+            return delegate.put(namespace, key, value, ttl);
+        }
+
+        @Override
+        public java.util.OptionalLong compareAndSet(String namespace, String key,
+                long expectedVersion, byte[] value, Duration ttl) {
+            return delegate.compareAndSet(namespace, key, expectedVersion, value, ttl);
+        }
+
+        @Override
+        public boolean delete(String namespace, String key, long expectedVersion) {
+            return delegate.delete(namespace, key, expectedVersion);
+        }
+
+        @Override
+        public int deleteExpired(int limit) {
+            return delegate.deleteExpired(limit);
+        }
+    }
+
+    @Test
     void rotatedRefreshTokenShouldGiveWayToANewBind() throws Exception {
         endpoint.answers.add(token("tok-1", 60, "refresh-1"));
         replica("pod-a", refreshGrant(), BINDINGS).token(CallerKey.SERVICE);
