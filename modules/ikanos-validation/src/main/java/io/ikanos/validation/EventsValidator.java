@@ -208,7 +208,6 @@ public final class EventsValidator {
         return findings;
     }
 
-    /** {@code management.scripting.defaultLocation} of the control adapter, or {@code null}. */
     /** The {@code management.scripting} of the control port, or {@code null}. */
     private static io.ikanos.spec.exposes.control.ScriptingManagementSpec scripting(
             IkanosSpec spec) {
@@ -747,6 +746,7 @@ public final class EventsValidator {
                         + " calls.");
             }
         }
+        calledAwait(findings, where, flow, flows);
         Set<String> visible = visibleNames(flow, steps);
         boolean awaits = false;
         for (OperationStepSpec step : steps) {
@@ -1010,6 +1010,41 @@ public final class EventsValidator {
             case "onOverflow" -> on.getOnOverflow() != null;
             default -> false;
         };
+    }
+
+    /**
+     * A flow that calls a flow with an {@code await} step, as its {@code call} or from a step at
+     * any depth: the await would park the caller's execution, inside the step that calls (a
+     * {@code forEach} item, a {@code parallel} track), or holding the caller's lane, so the
+     * checks of {@link #awaitPlace} would not hold. An await runs in the flow an event starts.
+     */
+    private static void calledAwait(Findings findings, String where, AggregateFlowSpec flow,
+            Map<String, AggregateFlowSpec> flows) {
+        Set<String> called = new LinkedHashSet<>();
+        if (flow.getCall() != null && flow.getCall().getOperation() != null) {
+            called.add(flow.getCall().getOperation());
+        }
+        for (OperationStepSpec step : NestedSteps.all(flow.getSteps())) {
+            if (step instanceof OperationStepCallSpec call && call.getCall() != null) {
+                called.add(call.getCall());
+            }
+        }
+        for (String name : called) {
+            AggregateFlowSpec callee = flows.get(name);
+            if (callee == null) {
+                continue;
+            }
+            for (OperationStepSpec step : NestedSteps.all(callee.getSteps())) {
+                if (step instanceof OperationStepAwaitSpec) {
+                    findings.errors().add(where.substring(0, 1).toUpperCase() + where.substring(1)
+                            + " calls flow '" + name + "', whose step '" + step.getName()
+                            + "' awaits an event: an await runs only in the flow an event"
+                            + " starts, not in a flow another calls. Move the await to the"
+                            + " flow that starts on events.");
+                    break;
+                }
+            }
+        }
     }
 
     /**

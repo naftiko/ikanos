@@ -77,6 +77,8 @@ public final class AwaitedEvents {
     private static final String EXECUTION = "execution";
     private static final String PATH = "path";
     private static final String STEP = "step";
+    private static final String TRIGGER_NAME = "triggerName";
+    private static final String TRIGGER_ID = "triggerId";
     private static final String MATCH = "match";
     private static final String EVENTS = "events";
     private static final String PARAMETERS = "parameters";
@@ -159,6 +161,10 @@ public final class AwaitedEvents {
         Instant deadline = clock.instant().plusMillis(step.getTimeoutMs());
         ObjectNode wait = MAPPER.createObjectNode();
         wait.put(ROOT, root.value());
+        triggering(root).ifPresent(event -> {
+            wait.put(TRIGGER_NAME, event.name());
+            wait.put(TRIGGER_ID, event.eventId());
+        });
         wait.put(EXECUTION, execution.value());
         wait.put(PATH, arrival.value());
         wait.put(STEP, step.getName());
@@ -227,6 +233,11 @@ public final class AwaitedEvents {
             Map<String, Object> roots) {
         JsonNode wait = wait(record.executionId());
         if (wait == null) {
+            return false;
+        }
+        if (event.name().equals(wait.path(TRIGGER_NAME).asString(null))
+                && event.eventId().equals(wait.path(TRIGGER_ID).asString(null))) {
+            // The event that started the flow, delivered again or read from the log late
             return false;
         }
         boolean awaited = false;
@@ -306,6 +317,18 @@ public final class AwaitedEvents {
     /** Where a wait marks the flow's execution it resolved: one path per wait. */
     static NodePath mark(ExecutionId wait) {
         return NodePath.of(MARK).child(wait.value().substring(WAIT_PREFIX.length()));
+    }
+
+    /** The event that started the flow running in {@code root}, if it reads. */
+    private Optional<EventEnvelope> triggering(ExecutionId root) {
+        try {
+            return runner.input(root).map(input -> MAPPER.valueToTree(input))
+                    .map(JsonNode.class::cast)
+                    .map(input -> input.get(TriggeredExecutions.EVENT))
+                    .map(EventEnvelope::fromJson);
+        } catch (RuntimeException e) {
+            return Optional.empty();
+        }
     }
 
     private JsonNode wait(ExecutionId id) {

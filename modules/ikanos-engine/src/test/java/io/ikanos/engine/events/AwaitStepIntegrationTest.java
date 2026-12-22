@@ -87,6 +87,12 @@ class AwaitStepIntegrationTest {
 
     private Capability load(String durability, int hookPort, long timeoutMs, String onTimeout)
             throws Exception {
+        return load(durability, hookPort, timeoutMs, onTimeout,
+                "event.data.imo == imo && event.data.newStatus == 'arrived'");
+    }
+
+    private Capability load(String durability, int hookPort, long timeoutMs, String onTimeout,
+            String match) throws Exception {
         Path secrets = folder.resolve("hooks.yaml");
         Files.writeString(secrets, "HOOK_SECRET: \"" + SECRET + "\"\n");
         String yaml = """
@@ -151,7 +157,7 @@ class AwaitStepIntegrationTest {
                             - name: wait-arrival
                               type: await
                               event: registry.ship-status-changed
-                              match: "event.data.imo == imo && event.data.newStatus == 'arrived'"
+                              match: "%s"
                               timeoutMs: %d
                               onTimeout: %s
                             - name: completed
@@ -170,7 +176,7 @@ class AwaitStepIntegrationTest {
                       port: 0
                 %s
                 """.formatted(VersionHelper.getSchemaVersion(), secrets.toUri(), hookPort,
-                timeoutMs, onTimeout, durability);
+                match, timeoutMs, onTimeout, durability);
         return new Capability(IkanosMappers.yaml().readValue(yaml, IkanosSpec.class));
     }
 
@@ -360,6 +366,31 @@ class AwaitStepIntegrationTest {
                 count(found, "voyages.voyage-completed") == 1);
         assertEquals(1, count(events, "voyages.voyage-completed"), events.toString());
         assertEquals(0, executions.wakeArrived(), "the mark is read by the run it started");
+    }
+
+    @Test
+    void theEventThatStartedTheFlowShouldNotEndItsWait() throws Exception {
+        int port = freePort();
+        // The match holds for the departure that starts the flow too
+        capability = load(durability("local", folder.resolve("own-event")), port, 600_000,
+                "continue", "event.data.imo == imo");
+        capability.start();
+        assertEquals(204, deliver(port, "msg-1", departure("d-1", "IMO5", "departed"), true)
+                .statusCode());
+        Thread.sleep(500);
+        // The same departure delivered again: a repeat of the trigger, not an arrival
+        assertEquals(204, deliver(port, "msg-1b", departure("d-1", "IMO5", "departed"), true)
+                .statusCode());
+        Thread.sleep(500);
+        assertEquals(0, count(events(), "voyages.voyage-completed"));
+
+        assertEquals(204, deliver(port, "msg-2", departure("d-2", "IMO5", "arrived"), true)
+                .statusCode());
+        List<LoggedEvent> events = awaitEvents(found ->
+                count(found, "voyages.voyage-completed") == 1);
+        List<LoggedEvent> completed = named(events, "voyages.voyage-completed");
+        assertEquals(1, completed.size(), events.toString());
+        assertEquals("arrived", field(completed.get(0), "status"));
     }
 
     @Test
