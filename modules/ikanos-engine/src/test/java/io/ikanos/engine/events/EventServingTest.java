@@ -22,6 +22,7 @@ import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
 import java.time.ZoneOffset;
+import java.util.ArrayList;
 import java.util.Date;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -352,72 +353,87 @@ class EventServingTest {
     private static final String ARGS = """
             {"type":"object","properties":{"imo":{"type":"string"}}}""";
 
-    @Test
-    void brokenShouldListASubscriptionWhosePayloadLostAFieldSinceItWasMade() throws Exception {
+    /** A replica's store of the subscriptions, under the current schemas, telling broken ones. */
+    private StoredSubscriptions replica(SecretKey key, String owner, String payload,
+            List<StoredSubscriptions.Broken> broken) {
         EventAccess access = new EventAccess(List.of(served(List.of())), Clock.systemUTC());
+        StoredSubscriptions store = new StoredSubscriptions(stores.subscriptions(), key, true,
+                owner, access);
+        store.setSchemas(Map.of(NAME, schemas(payload, ARGS)));
+        store.onBroken(broken::add);
+        return store;
+    }
+
+    /** Stores a subscription sealed by {@code store}, its lease free, as after its holder left. */
+    private void storeUnleased(StoredSubscriptions store, McpEventSubscription subscription) {
+        stores.subscriptions().put(new StoredSubscription(subscription.id(), subscription.name(),
+                store.seal(subscription), subscription.expiresAt(), subscription.createdAt()));
+    }
+
+    @Test
+    void listShouldTellASubscriptionWhosePayloadLostAFieldWhenItTakesItOver() throws Exception {
         SecretKey key = key();
-        StoredSubscriptions before = new StoredSubscriptions(stores.subscriptions(), key, true,
-                "a", access);
-        before.setSchemas(Map.of(NAME, schemas(WITH_IMO, ARGS)));
-        before.put(subscription("s-1")).block();
+        List<StoredSubscriptions.Broken> broken = new ArrayList<>();
+        storeUnleased(replica(key, "a", WITH_IMO, broken), subscription("s-1"));
 
-        StoredSubscriptions after = new StoredSubscriptions(stores.subscriptions(), key, true,
-                "a", access);
-        after.setSchemas(Map.of(NAME, schemas(WITHOUT_BERTH, ARGS)));
-        List<StoredSubscriptions.Broken> broken = after.broken();
+        StoredSubscriptions next = replica(key, "b", WITHOUT_BERTH, broken);
+        next.list(NAME).collectList().block();
+        next.list(NAME).collectList().block();
 
-        assertEquals(1, broken.size(), broken.toString());
+        assertEquals(1, broken.size(), "told once: " + broken);
         assertEquals("s-1", broken.get(0).id());
         assertEquals("principal", broken.get(0).principal());
         assertEquals("payloadSchema", broken.get(0).feature());
     }
 
     @Test
-    void brokenShouldListNothingWhenThePayloadOnlyGainedAField() throws Exception {
-        EventAccess access = new EventAccess(List.of(served(List.of())), Clock.systemUTC());
+    void listShouldNotTellASubscriptionItCannotTakeOverYet() throws Exception {
         SecretKey key = key();
-        StoredSubscriptions before = new StoredSubscriptions(stores.subscriptions(), key, true,
-                "a", access);
-        before.setSchemas(Map.of(NAME, schemas(WITH_IMO, ARGS)));
-        before.put(subscription("s-1")).block();
+        List<StoredSubscriptions.Broken> broken = new ArrayList<>();
+        // Replica a still holds its lease, as for a few minutes after a restart
+        replica(key, "a", WITH_IMO, broken).put(subscription("s-1")).block();
 
-        StoredSubscriptions after = new StoredSubscriptions(stores.subscriptions(), key, true,
-                "a", access);
-        after.setSchemas(Map.of(NAME, schemas(WITH_FLAG, ARGS)));
+        replica(key, "b", WITHOUT_BERTH, broken).list(NAME).collectList().block();
 
-        assertTrue(after.broken().isEmpty());
+        assertTrue(broken.isEmpty(), broken.toString());
+    }
+
+    @Test
+    void listShouldTellNothingWhenThePayloadOnlyGainedAField() throws Exception {
+        SecretKey key = key();
+        List<StoredSubscriptions.Broken> broken = new ArrayList<>();
+        storeUnleased(replica(key, "a", WITH_IMO, broken), subscription("s-1"));
+
+        replica(key, "b", WITH_FLAG, broken).list(NAME).collectList().block();
+
+        assertTrue(broken.isEmpty(), broken.toString());
     }
 
     @Test
     void putShouldKeepTheSchemasASubscriptionWasMadeAgainstWhenWritingItBack() throws Exception {
-        EventAccess access = new EventAccess(List.of(served(List.of())), Clock.systemUTC());
         SecretKey key = key();
-        StoredSubscriptions before = new StoredSubscriptions(stores.subscriptions(), key, true,
-                "a", access);
-        before.setSchemas(Map.of(NAME, schemas(WITH_IMO, ARGS)));
-        before.put(subscription("s-1")).block();
+        List<StoredSubscriptions.Broken> broken = new ArrayList<>();
+        storeUnleased(replica(key, "a", WITH_IMO, broken), subscription("s-1"));
 
-        // After a restart, its pump writes the cursor back before the check runs
-        StoredSubscriptions after = new StoredSubscriptions(stores.subscriptions(), key, true,
-                "a", access);
-        after.setSchemas(Map.of(NAME, schemas(WITHOUT_BERTH, ARGS)));
-        after.put(after.get("s-1").block()).block();
+        // The new process writes the cursor back under the new schemas
+        StoredSubscriptions next = replica(key, "b", WITHOUT_BERTH, broken);
+        next.put(next.get("s-1").block()).block();
+        next.list(NAME).collectList().block();
 
-        assertEquals(1, after.broken().size());
+        assertEquals(1, broken.size(), broken.toString());
     }
 
     @Test
-    void brokenShouldNotJudgeASubscriptionMadeBeforeSchemasWereSealed() throws Exception {
-        EventAccess access = new EventAccess(List.of(served(List.of())), Clock.systemUTC());
+    void listShouldNotJudgeASubscriptionMadeBeforeSchemasWereSealed() throws Exception {
         SecretKey key = key();
-        new StoredSubscriptions(stores.subscriptions(), key, true, "a", access)
-                .put(subscription("s-1")).block();
+        List<StoredSubscriptions.Broken> broken = new ArrayList<>();
+        StoredSubscriptions unsealed = new StoredSubscriptions(stores.subscriptions(), key, true,
+                "a", new EventAccess(List.of(served(List.of())), Clock.systemUTC()));
+        storeUnleased(unsealed, subscription("s-1"));
 
-        StoredSubscriptions after = new StoredSubscriptions(stores.subscriptions(), key, true,
-                "a", access);
-        after.setSchemas(Map.of(NAME, schemas(WITHOUT_BERTH, ARGS)));
+        replica(key, "b", WITHOUT_BERTH, broken).list(NAME).collectList().block();
 
-        assertTrue(after.broken().isEmpty());
+        assertTrue(broken.isEmpty(), broken.toString());
     }
 
     @Test

@@ -22,7 +22,9 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.function.Consumer;
 import java.util.logging.Level;
 import java.util.logging.Logger;
 
@@ -96,6 +98,10 @@ public final class StoredSubscriptions implements McpEventSubscriptionStore {
      * when its cursor or expiry is written back, so they stay the ones its client saw.
      */
     private final Map<String, Schemas> sealedWith = new ConcurrentHashMap<>();
+    /** The subscriptions found broken, told once each until they are deleted. */
+    private final Set<String> ending = ConcurrentHashMap.newKeySet();
+    private volatile Consumer<Broken> onBroken = broken -> {
+    };
 
     /**
      * @param key the capability's sealing key
@@ -113,6 +119,14 @@ public final class StoredSubscriptions implements McpEventSubscriptionStore {
         this.owner = owner;
         this.access = access;
         access.setReloader(this::reloadGrants);
+    }
+
+    /**
+     * Sets what is told each subscription found broken when this replica lists it for delivery:
+     * the events runtime ends it with {@code schema_changed}.
+     */
+    void onBroken(Consumer<Broken> listener) {
+        this.onBroken = listener;
     }
 
     /** Sets the current schemas of the event types, by name. */
@@ -156,6 +170,7 @@ public final class StoredSubscriptions implements McpEventSubscriptionStore {
     public Mono<Boolean> delete(String id) {
         return Mono.fromCallable(() -> {
             sealedWith.remove(id);
+            ending.remove(id);
             return store.delete(id);
         }).subscribeOn(Schedulers.boundedElastic());
     }
@@ -166,7 +181,15 @@ public final class StoredSubscriptions implements McpEventSubscriptionStore {
             List<McpEventSubscription> delivered = new ArrayList<>();
             for (StoredSubscription stored : store.list(name)) {
                 if (store.claim(stored.id(), owner, LEASE)) {
-                    open(stored).ifPresent(delivered::add);
+                    open(stored).ifPresent(subscription -> {
+                        delivered.add(subscription);
+                        // Judged once this replica delivers it, whoever held it before
+                        JsonNode fields = fields(stored);
+                        Broken broken = fields == null ? null : judge(stored, fields);
+                        if (broken != null && ending.add(stored.id())) {
+                            onBroken.accept(broken);
+                        }
+                    });
                 }
             }
             return delivered;
@@ -246,31 +269,28 @@ public final class StoredSubscriptions implements McpEventSubscriptionStore {
     }
 
     /**
-     * The stored subscriptions whose event type changed incompatibly since they were made: its
+     * Whether a stored subscription's event type changed incompatibly since it was made: its
      * payload (checked first) or its subscription arguments. A subscription made before the
-     * schemas were sealed with it, or that cannot be opened, is not judged.
+     * schemas were sealed with it is not judged.
+     *
+     * @return the breaking change, or {@code null}
      */
-    List<Broken> broken() {
-        List<Broken> broken = new ArrayList<>();
-        current.forEach((name, now) -> {
-            for (StoredSubscription stored : store.list(name)) {
-                JsonNode fields = fields(stored);
-                Schemas made = fields == null ? null : schemasOf(fields);
-                if (made == null) {
-                    continue;
-                }
-                List<Change> payload = EventCompatibility.breaking(made.payload(), now.payload(),
-                        Direction.PAYLOAD);
-                List<Change> input = payload.isEmpty() ? EventCompatibility.breaking(
-                        made.input(), now.input(), Direction.INPUT) : List.of();
-                if (!payload.isEmpty() || !input.isEmpty()) {
-                    broken.add(new Broken(stored.id(), name, text(fields, "principal"),
-                            payload.isEmpty() ? "inputSchema" : "payloadSchema",
-                            payload.isEmpty() ? input : payload));
-                }
-            }
-        });
-        return broken;
+    Broken judge(StoredSubscription stored, JsonNode fields) {
+        Schemas now = current.get(stored.name());
+        Schemas made = schemasOf(fields);
+        if (now == null || made == null) {
+            return null;
+        }
+        List<Change> payload = EventCompatibility.breaking(made.payload(), now.payload(),
+                Direction.PAYLOAD);
+        List<Change> input = payload.isEmpty() ? EventCompatibility.breaking(made.input(),
+                now.input(), Direction.INPUT) : List.of();
+        if (payload.isEmpty() && input.isEmpty()) {
+            return null;
+        }
+        return new Broken(stored.id(), stored.name(), text(fields, "principal"),
+                payload.isEmpty() ? "inputSchema" : "payloadSchema",
+                payload.isEmpty() ? input : payload);
     }
 
     /**
