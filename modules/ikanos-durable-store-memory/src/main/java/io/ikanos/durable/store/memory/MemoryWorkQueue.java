@@ -51,9 +51,15 @@ final class MemoryWorkQueue implements WorkQueue {
             return Optional.empty();
         }
         Lease lease = new Lease(next.get(), owner, ++fencingTokens, now.plus(leaseFor));
-        due.remove(next.get());
+        // Due again at the lease's expiry, until its owner dequeues it
+        due.put(next.get(), lease.expiresAt());
         leases.put(next.get(), lease);
         return Optional.of(lease);
+    }
+
+    @Override
+    public synchronized boolean dequeue(ExecutionId executionId, Instant dueAt) {
+        return due.remove(executionId, dueAt);
     }
 
     @Override

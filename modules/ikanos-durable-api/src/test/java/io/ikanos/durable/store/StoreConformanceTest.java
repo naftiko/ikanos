@@ -433,6 +433,47 @@ public abstract class StoreConformanceTest {
                 .executionId());
     }
 
+    @Test
+    void claimShouldKeepTheExecutionQueuedUntilItsLeaseExpires() {
+        stores.queue().enqueue(ID, NOW);
+        Lease first = stores.queue().claim("pod-a", Duration.ofSeconds(30)).orElseThrow();
+
+        assertTrue(stores.queue().claim("pod-b", Duration.ofSeconds(30)).isEmpty());
+        clock.advance(Duration.ofSeconds(30));
+        Lease again = stores.queue().claim("pod-b", Duration.ofSeconds(30)).orElseThrow();
+
+        assertEquals(ID, again.executionId(), "An owner that stopped leaves it to be claimed again");
+        assertTrue(again.fencingToken() > first.fencingToken());
+    }
+
+    @Test
+    void dequeueShouldRemoveAClaimedExecutionAtItsLeaseExpiry() {
+        stores.queue().enqueue(ID, NOW);
+        Lease lease = stores.queue().claim("pod-a", Duration.ofSeconds(30)).orElseThrow();
+
+        assertTrue(stores.queue().dequeue(ID, lease.expiresAt()));
+        stores.queue().release(lease);
+        clock.advance(Duration.ofSeconds(60));
+
+        assertTrue(stores.queue().claim("pod-a", Duration.ofSeconds(30)).isEmpty());
+        assertFalse(stores.queue().dequeue(ID, lease.expiresAt()), "Nothing left to remove");
+    }
+
+    @Test
+    void dequeueShouldKeepAnExecutionQueuedAgainForAnotherTime() {
+        stores.queue().enqueue(ID, NOW);
+        Lease lease = stores.queue().claim("pod-a", Duration.ofSeconds(30)).orElseThrow();
+        stores.queue().enqueue(ID, NOW.plusSeconds(90));
+
+        assertFalse(stores.queue().dequeue(ID, lease.expiresAt()),
+                "A later enqueue moved it: the claim's owner no longer removes it");
+        stores.queue().release(lease);
+        clock.advance(Duration.ofSeconds(90));
+
+        assertEquals(ID, stores.queue().claim("pod-b", Duration.ofSeconds(30)).orElseThrow()
+                .executionId());
+    }
+
     // Blob store
 
     @Test

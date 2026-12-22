@@ -1,0 +1,624 @@
+/**
+ * Copyright 2025-2026 Naftiko
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License"); you may not use this file except
+ * in compliance with the License. You may obtain a copy of the License at
+ *
+ * http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software distributed under the License
+ * is distributed on an "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express
+ * or implied. See the License for the specific language governing permissions and limitations under
+ * the License.
+ */
+package io.ikanos.engine.events;
+
+import java.time.Clock;
+import java.time.Instant;
+import java.util.ArrayList;
+import java.util.Comparator;
+import java.util.HashMap;
+import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
+import java.util.List;
+import java.util.Map;
+import java.util.Optional;
+import java.util.Set;
+import java.util.logging.Level;
+import java.util.logging.Logger;
+
+import io.ikanos.durable.ExecutionId;
+import io.ikanos.durable.NodePath;
+import io.ikanos.durable.store.SignalInbox;
+import io.ikanos.spec.events.EventWindowSpec;
+import io.ikanos.spec.events.FlowTriggerSpec;
+import io.ikanos.spec.util.IkanosMappers;
+import io.ikanos.validation.EventsValidator;
+import io.ikanos.validation.StepGuard;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.ArrayNode;
+import tools.jackson.databind.node.ObjectNode;
+
+/**
+ * The stateful triggers of MCP Events (phase 3, plan items 20 and 21): {@code correlate},
+ * {@code window}, {@code debounce} and {@code throttle}.
+ *
+ * <p>The events a trigger keeps for one key (the value of {@code correlate} or
+ * {@code groupBy}) are its <em>buffer</em>: the entries of the durability store's
+ * {@link SignalInbox} under {@code buffer:<flow digest>:<key digest>}, one per event, at the
+ * path {@code e/<digest of the event's key>} (the trigger's {@code key}, the event ID by
+ * default), so a repeat of an event the buffer holds is dropped, and each holding the envelope
+ * and the time the engine received it. The buffer outlives the process under {@code local} and
+ * is shared under {@code distributed}. An event leaves the buffer once acknowledged: when a start
+ * took it, or a correlation discarded it.</p>
+ *
+ * <p>Each start is keyed by what it collected (the window's start, the first event of a
+ * correlation or session, the last event of a debounce, the period of a throttle), so a start
+ * asked again, after a crash or by two replicas at once, is dropped as a repeat
+ * ({@link TriggeredExecutions#startCollected}); it records the events it took, which a repeat
+ * acknowledges, so the buffer never loses an event to a start it did not make.</p>
+ *
+ * <p>Time is processing time: the time the engine received each event. Windows close, sessions
+ * and debounces go quiet and correlations expire through {@link DurableTimers}, one timer per
+ * buffer (and per window end of a tumbling or hopping window).</p>
+ *
+ * <p>Bounds (open issue B7): a correlation or a window buffer holds at most {@code maxEvents}
+ * events; past it, the next event is dropped ({@code drop-newest}) or replaces the oldest
+ * ({@code drop-oldest}), and the drop is logged. A session window starts its flow instead once it
+ * holds {@code maxEvents}. A debounce keeps only its key's latest event. The count is kept per
+ * process and checked against the store when it reaches the bound, so under {@code distributed}
+ * a buffer holds at most {@code maxEvents} more per replica than it should, until it is read.</p>
+ */
+final class StatefulTriggers {
+
+    /** The kind of {@link DurableTimers} these triggers use. */
+    static final String TIMER_KIND = "state";
+
+    /** The prefix of each buffer's ID in the signal inbox. */
+    static final String BUFFER_PREFIX = "buffer:";
+
+    /** The prefix of each event's path in its buffer. */
+    static final String EVENT_PATH = "e/";
+
+    /** Most buffers whose count this process remembers; the oldest is forgotten first. */
+    static final int MAX_COUNTS = 100_000;
+
+    /** The locks the buffers share, by the hash of their ID. */
+    private static final int BUFFER_GUARDS = 64;
+
+    private static final String ARRIVED = "arrivedAt";
+    private static final String TIMED_OUT = "timedOut";
+
+    private static final Logger LOGGER = Logger.getLogger(StatefulTriggers.class.getName());
+    private static final ObjectMapper MAPPER = IkanosMappers.json();
+
+    /** One event of a buffer: its path, when it arrived, and its envelope. */
+    record Buffered(String path, Instant arrivedAt, EventEnvelope event) {
+    }
+
+    private final SignalInbox inbox;
+    private final Clock clock;
+    private final TriggeredExecutions executions;
+    private final long evaluationLimit;
+    /** The stateful triggers, by the digest of their flow, as their buffers name them. */
+    private final Map<String, FlowTrigger> byDigest = new HashMap<>();
+    private final Object[] guards = new Object[BUFFER_GUARDS];
+    private final Map<String, Integer> counts = new LinkedHashMap<>(16, 0.75f, true) {
+        private static final long serialVersionUID = 1L;
+
+        @Override
+        protected boolean removeEldestEntry(Map.Entry<String, Integer> eldest) {
+            return size() > MAX_COUNTS;
+        }
+    };
+    private volatile DurableTimers timers;
+
+    /**
+     * @param triggers every trigger, of which the stateful ones are kept
+     * @param evaluationLimit the cost limit of a {@code complete} predicate, as of a guard
+     */
+    StatefulTriggers(SignalInbox inbox, Clock clock, TriggeredExecutions executions,
+            Iterable<FlowTrigger> triggers, long evaluationLimit) {
+        this.inbox = inbox;
+        this.clock = clock;
+        this.executions = executions;
+        this.evaluationLimit = evaluationLimit;
+        for (FlowTrigger trigger : triggers) {
+            if (trigger.isStateful()) {
+                byDigest.put(TriggeredExecutions.digest(trigger.ref()), trigger);
+            }
+        }
+        java.util.Arrays.setAll(guards, i -> new Object());
+    }
+
+    /** Whether any trigger keeps state. */
+    boolean isEmpty() {
+        return byDigest.isEmpty();
+    }
+
+    /** Sets the timers these triggers fire through: before the first event. */
+    void useTimers(DurableTimers timers) {
+        this.timers = timers;
+    }
+
+    /**
+     * Takes an event of a stateful trigger in: keeps it in its key's buffer, or for a throttle
+     * starts the flow if it is the first of its period. An event that passed the trigger's
+     * {@code when} only.
+     *
+     * @return whether it was taken: {@code false} for a repeat of an event the buffer holds, one
+     *         whose key the event lacks, or one dropped past {@code maxEvents}
+     */
+    boolean offer(FlowTrigger trigger, EventEnvelope event) {
+        String key = trigger.stateKey(event);
+        if (key == null) {
+            LOGGER.log(Level.FINE, () -> "Event '" + event.eventId() + "' of '" + event.name()
+                    + "' has no key for flow '" + trigger.ref() + "': dropped");
+            return false;
+        }
+        FlowTriggerSpec spec = trigger.spec();
+        Instant now = clock.instant();
+        if (spec.getThrottle() != null) {
+            long period = Math.floorDiv(now.toEpochMilli(), spec.getThrottle());
+            return executions.startCollected(trigger, "throttle\n" + key + "\n" + period, event,
+                    trigger.inputs(event), List.of());
+        }
+        String buffer = bufferId(trigger, key);
+        String path = EVENT_PATH + TriggeredExecutions.digest(trigger.key(event));
+        synchronized (guard(buffer)) {
+            if (!add(trigger, buffer, path, now, event)) {
+                return false;
+            }
+            if (spec.getCorrelate() != null) {
+                correlate(trigger, buffer, key, now).ifPresent(due -> schedule(buffer, due));
+            } else if (spec.getDebounce() != null) {
+                for (Buffered older : events(buffer)) {
+                    if (!older.path().equals(path)) {
+                        acknowledge(buffer, List.of(older.path()));
+                    }
+                }
+                schedule(buffer, now.plusMillis(spec.getDebounce()));
+            } else {
+                windowed(trigger, buffer, key, path, now);
+            }
+        }
+        return true;
+    }
+
+    /** After an event joined a window buffer: arms its windows' timers, or starts the flow. */
+    private void windowed(FlowTrigger trigger, String buffer, String key, String path,
+            Instant now) {
+        EventWindowSpec window = trigger.spec().getWindow();
+        long size = window.getSizeMs();
+        switch (window.getKind()) {
+            case EventWindowSpec.SLIDING -> sliding(trigger, buffer, key, path, now);
+            case EventWindowSpec.SESSION -> {
+                schedule(buffer, now.plusMillis(size));
+                if (count(buffer) >= trigger.spec().getMaxEvents()) {
+                    // Full: the session closes now, whatever comes next
+                    session(trigger, buffer, key, now, true);
+                }
+            }
+            default -> {
+                long advance = advanceOf(window);
+                long at = now.toEpochMilli();
+                // Every window [start, start + size) holding the event, starts aligned on advance
+                for (long start = Math.floorDiv(at, advance) * advance; start > at - size;
+                        start -= advance) {
+                    timers.schedule(TIMER_KIND, buffer + "|" + (start + size),
+                            Instant.ofEpochMilli(start + size));
+                }
+            }
+        }
+    }
+
+    private static long advanceOf(EventWindowSpec window) {
+        return EventWindowSpec.HOPPING.equals(window.getKind()) ? window.getAdvanceMs()
+                : window.getSizeMs();
+    }
+
+    /**
+     * Fires a timer of these triggers: closes a tumbling or hopping window, or checks whether a
+     * session, a debounce or a correlation of the buffer the timer names is due.
+     *
+     * @return when to look again, or empty when the timer is done
+     */
+    Optional<Instant> fire(String name) {
+        int split = name.indexOf('|');
+        String buffer = split < 0 ? name : name.substring(0, split);
+        FlowTrigger trigger = triggerOf(buffer);
+        if (trigger == null) {
+            // Its flow no longer keeps state: what its buffer holds starts nothing any more
+            LOGGER.log(Level.INFO, () -> "Timer '" + name + "' names no stateful trigger of this"
+                    + " capability; dropped");
+            return Optional.empty();
+        }
+        Instant now = clock.instant();
+        synchronized (guard(buffer)) {
+            List<Buffered> events = events(buffer);
+            if (events.isEmpty()) {
+                return Optional.empty();
+            }
+            String key = trigger.stateKey(events.get(0).event());
+            if (key == null) {
+                acknowledge(buffer, paths(events));
+                return Optional.empty();
+            }
+            FlowTriggerSpec spec = trigger.spec();
+            if (spec.getCorrelate() != null) {
+                return correlate(trigger, buffer, key, now);
+            }
+            if (spec.getDebounce() != null) {
+                return debounce(trigger, buffer, key, events, now);
+            }
+            if (EventWindowSpec.SESSION.equals(spec.getWindow().getKind())) {
+                return session(trigger, buffer, key, now, false);
+            }
+            if (EventWindowSpec.SLIDING.equals(spec.getWindow().getKind()) || split < 0) {
+                return Optional.empty();
+            }
+            long end = Long.parseLong(name.substring(split + 1));
+            window(trigger, buffer, key, events, end);
+            return Optional.empty();
+        }
+    }
+
+    /**
+     * Closes the tumbling or hopping window that ends at {@code end}: starts the flow with the
+     * events that arrived before it, those of earlier windows left over included (one that
+     * joined a window as it closed), and takes out of the buffer those no later window holds.
+     */
+    private void window(FlowTrigger trigger, String buffer, String key, List<Buffered> events,
+            long end) {
+        EventWindowSpec window = trigger.spec().getWindow();
+        long start = end - window.getSizeMs();
+        long nextStart = start + advanceOf(window);
+        List<Buffered> held = events.stream()
+                .filter(event -> event.arrivedAt().toEpochMilli() < end).toList();
+        if (held.isEmpty()) {
+            return;
+        }
+        List<String> taken = held.stream()
+                .filter(event -> event.arrivedAt().toEpochMilli() < nextStart)
+                .map(Buffered::path).toList();
+        ObjectNode document = windowDocument(key, Instant.ofEpochMilli(start),
+                Instant.ofEpochMilli(end), held);
+        start(trigger, buffer, "window\n" + key + "\n" + start, held, document, taken);
+    }
+
+    /**
+     * Starts the flow of a sliding window on its newest event, with the events of the
+     * {@code sizeMs} before it, and takes out of the buffer those no later window can hold.
+     */
+    private void sliding(FlowTrigger trigger, String buffer, String key, String path,
+            Instant now) {
+        long size = trigger.spec().getWindow().getSizeMs();
+        Instant from = now.minusMillis(size);
+        List<Buffered> events = events(buffer);
+        List<String> expired = new ArrayList<>();
+        List<Buffered> held = new ArrayList<>();
+        for (Buffered event : events) {
+            if (!event.arrivedAt().isAfter(from)) {
+                expired.add(event.path());
+            } else if (!event.arrivedAt().isAfter(now)) {
+                held.add(event);
+            }
+        }
+        acknowledge(buffer, expired);
+        if (held.isEmpty()) {
+            return;
+        }
+        start(trigger, buffer, "sliding\n" + key + "\n" + path, held,
+                windowDocument(key, from, now, held), List.of());
+    }
+
+    /**
+     * Closes the session of the buffer once no event came for {@code sizeMs}, or at once when
+     * {@code full}: starts the flow with its events.
+     *
+     * @return when to look again, while it is open
+     */
+    private Optional<Instant> session(FlowTrigger trigger, String buffer, String key, Instant now,
+            boolean full) {
+        List<Buffered> events = events(buffer);
+        if (events.isEmpty()) {
+            return Optional.empty();
+        }
+        long gap = trigger.spec().getWindow().getSizeMs();
+        Instant last = events.get(events.size() - 1).arrivedAt();
+        Instant end = last.plusMillis(gap);
+        if (!full && end.isAfter(now)) {
+            return Optional.of(end);
+        }
+        if (full && events.size() > trigger.spec().getMaxEvents()) {
+            events = events.subList(0, trigger.spec().getMaxEvents());
+        }
+        start(trigger, buffer, "session\n" + key + "\n" + events.get(0).path(), events,
+                windowDocument(key, events.get(0).arrivedAt(), full ? now : end, events),
+                paths(events));
+        return Optional.empty();
+    }
+
+    /**
+     * Starts the flow with the last event of the buffer once none came for {@code debounce}.
+     *
+     * @return when to look again, while the key is not quiet yet
+     */
+    private Optional<Instant> debounce(FlowTrigger trigger, String buffer, String key,
+            List<Buffered> events, Instant now) {
+        Buffered last = events.get(events.size() - 1);
+        Instant due = last.arrivedAt().plusMillis(trigger.spec().getDebounce());
+        if (due.isAfter(now)) {
+            return Optional.of(due);
+        }
+        start(trigger, buffer, "debounce\n" + key + "\n" + last.path(), events, null,
+                paths(events));
+        return Optional.empty();
+    }
+
+    /**
+     * Looks at the correlation of the buffer: one that passed its deadline is discarded or
+     * started with {@code timedOut} ({@code onTimeout}); one that is complete starts the flow;
+     * the events past it form the next correlation of the key.
+     *
+     * @return when the open correlation expires, or empty when none is open
+     */
+    private Optional<Instant> correlate(FlowTrigger trigger, String buffer, String key,
+            Instant now) {
+        FlowTriggerSpec spec = trigger.spec();
+        // Each round takes the first event out of the buffer; bounded all the same
+        for (int round = 0; round <= FlowTriggerSpec.MAX_EVENTS_LIMIT; round++) {
+            List<Buffered> events = events(buffer);
+            if (events.isEmpty()) {
+                return Optional.empty();
+            }
+            Instant deadline = events.get(0).arrivedAt().plusMillis(spec.getWithinMs());
+            List<Buffered> current = events.stream()
+                    .filter(event -> event.arrivedAt().isBefore(deadline)).toList();
+            boolean expired = !deadline.isAfter(now);
+            List<Buffered> complete = complete(trigger, key, current);
+            if (complete != null) {
+                start(trigger, buffer, "correlate\n" + key + "\n" + current.get(0).path(),
+                        complete, correlationDocument(trigger, key, complete, false),
+                        paths(complete));
+            } else if (expired) {
+                if (spec.startsOnTimeout()) {
+                    start(trigger, buffer, "correlate\n" + key + "\n" + current.get(0).path(),
+                            current, correlationDocument(trigger, key, current, true),
+                            paths(current));
+                } else {
+                    LOGGER.log(Level.FINE, () -> "A correlation of flow '" + trigger.ref()
+                            + "' expired incomplete with " + current.size()
+                            + " event(s): discarded");
+                    acknowledge(buffer, paths(current));
+                }
+            } else {
+                return Optional.of(deadline);
+            }
+        }
+        return Optional.of(now);
+    }
+
+    /**
+     * The events of a complete correlation, or {@code null} while it is not complete: all of
+     * them for {@code all} or a predicate, the first {@code n} for {@code count: n}.
+     */
+    private List<Buffered> complete(FlowTrigger trigger, String key, List<Buffered> current) {
+        FlowTriggerSpec spec = trigger.spec();
+        if (current.isEmpty()) {
+            return null;
+        }
+        if (spec.isCompleteAll()) {
+            Set<String> seen = new LinkedHashSet<>();
+            current.forEach(event -> seen.add(event.event().name()));
+            return seen.containsAll(spec.getEventNames()) ? current : null;
+        }
+        Integer count = spec.getCompleteCount();
+        if (count != null) {
+            return current.size() >= count ? current.subList(0, count) : null;
+        }
+        String predicate = spec.getCompletePredicate();
+        if (predicate == null) {
+            return null;
+        }
+        try {
+            return StepGuard.holdsAs("The complete of the trigger of flow '" + trigger.ref()
+                    + "'", predicate, Map.of(EventsValidator.CORRELATION,
+                            correlation(trigger, key, current)), evaluationLimit) ? current : null;
+        } catch (RuntimeException e) {
+            LOGGER.log(Level.WARNING, "The complete of the trigger of flow '" + trigger.ref()
+                    + "' could not be evaluated; the correlation stays open", e);
+            return null;
+        }
+    }
+
+    /**
+     * Starts the flow for what the buffer collected under {@code startKey}, then takes
+     * {@code taken} out of the buffer; when the start is a repeat, what the start that did run
+     * recorded it took instead.
+     *
+     * @param document what the flow's {@code with} reads, or {@code null} to read the last
+     *        event's envelope (a debounce)
+     */
+    private void start(FlowTrigger trigger, String buffer, String startKey,
+            List<Buffered> events, ObjectNode document, List<String> taken) {
+        EventEnvelope last = events.get(events.size() - 1).event();
+        EventEnvelope recorded;
+        Map<String, Object> inputs;
+        if (document == null) {
+            recorded = last;
+            inputs = trigger.inputs(last);
+        } else {
+            recorded = new EventEnvelope(startKey.replace('\n', ':'), last.name(),
+                    clock.instant(), document, last.trace(), null, last.key(), last.partition());
+            inputs = trigger.inputsFrom(document);
+        }
+        if (executions.startCollected(trigger, startKey, recorded, inputs, taken)) {
+            acknowledge(buffer, taken);
+            return;
+        }
+        List<String> took = executions.collected(trigger, startKey);
+        acknowledge(buffer, took.isEmpty() ? taken : took);
+    }
+
+    /** {@code $.window}: the key, start, end, count and events of a window. */
+    private static ObjectNode windowDocument(String key, Instant start, Instant end,
+            List<Buffered> events) {
+        ObjectNode document = MAPPER.createObjectNode();
+        ObjectNode window = document.putObject("window");
+        window.put("key", key);
+        window.put("start", start.toString());
+        window.put("end", end.toString());
+        window.put("count", events.size());
+        ArrayNode list = window.putArray("events");
+        events.forEach(event -> list.add(event.event().toJson()));
+        return document;
+    }
+
+    /** {@code {correlation, timedOut}}, what a correlating flow's {@code with} reads. */
+    private static ObjectNode correlationDocument(FlowTrigger trigger, String key,
+            List<Buffered> events, boolean timedOut) {
+        ObjectNode document = MAPPER.createObjectNode();
+        document.set(EventsValidator.CORRELATION, correlation(trigger, key, events));
+        document.put(TIMED_OUT, timedOut);
+        return document;
+    }
+
+    /**
+     * {@code $.correlation}: the key, the count, the events in arrival order, and the latest
+     * event of each source or contract under its name after the namespace.
+     */
+    static ObjectNode correlation(FlowTrigger trigger, String key, List<Buffered> events) {
+        ObjectNode correlation = MAPPER.createObjectNode();
+        correlation.put("key", key);
+        correlation.put("count", events.size());
+        ArrayNode list = correlation.putArray("events");
+        for (Buffered event : events) {
+            ObjectNode envelope = event.event().toJson();
+            list.add(envelope);
+            String name = event.event().name();
+            correlation.set(name.substring(name.indexOf('.') + 1), envelope);
+        }
+        return correlation;
+    }
+
+    /**
+     * Adds an event to a buffer within its bound: past {@code maxEvents}, the event is dropped,
+     * or the oldest one is.
+     *
+     * @return whether it was added: {@code false} for a repeat or a drop
+     */
+    private boolean add(FlowTrigger trigger, String buffer, String path, Instant now,
+            EventEnvelope event) {
+        Integer max = trigger.spec().getMaxEvents();
+        if (max != null && count(buffer) >= max) {
+            // The count is this process's: read the store before dropping
+            List<Buffered> held = events(buffer);
+            setCount(buffer, held.size());
+            if (held.size() >= max) {
+                if (!trigger.spec().dropsOldest() || held.stream()
+                        .anyMatch(each -> each.path().equals(path))) {
+                    LOGGER.log(Level.WARNING, () -> "Flow '" + trigger.ref() + "' keeps " + max
+                            + " events per key (maxEvents): event '" + event.eventId() + "' of '"
+                            + event.name() + "' dropped");
+                    return false;
+                }
+                Buffered oldest = held.get(0);
+                LOGGER.log(Level.WARNING, () -> "Flow '" + trigger.ref() + "' keeps " + max
+                        + " events per key (maxEvents): its oldest, '" + oldest.event().eventId()
+                        + "', dropped for event '" + event.eventId() + "'");
+                acknowledge(buffer, List.of(oldest.path()));
+            }
+        }
+        ObjectNode entry = MAPPER.createObjectNode();
+        entry.put(ARRIVED, now.toEpochMilli());
+        entry.set(TriggeredExecutions.EVENT, event.toJson());
+        boolean added = inbox.deliver(new ExecutionId(buffer), NodePath.of(path),
+                MAPPER.writeValueAsBytes(entry));
+        if (added) {
+            synchronized (counts) {
+                counts.merge(buffer, 1, Integer::sum);
+            }
+        }
+        return added;
+    }
+
+    /** The events of a buffer, oldest first; an entry that does not read is dropped. */
+    List<Buffered> events(String buffer) {
+        ExecutionId id = new ExecutionId(buffer);
+        List<Buffered> events = new ArrayList<>();
+        for (Map.Entry<NodePath, byte[]> entry : inbox.pending(id).entrySet()) {
+            try {
+                JsonNode node = MAPPER.readTree(entry.getValue());
+                events.add(new Buffered(entry.getKey().value(),
+                        Instant.ofEpochMilli(node.path(ARRIVED).asLong()),
+                        EventEnvelope.fromJson(node.get(TriggeredExecutions.EVENT))));
+            } catch (RuntimeException e) {
+                LOGGER.log(Level.WARNING, "An event kept for a stateful trigger does not read;"
+                        + " dropped", e);
+                inbox.acknowledge(id, entry.getKey());
+            }
+        }
+        events.sort(Comparator.comparing(Buffered::arrivedAt));
+        return events;
+    }
+
+    /** The number of events of a buffer, as this process counts them. */
+    private int count(String buffer) {
+        synchronized (counts) {
+            Integer count = counts.get(buffer);
+            if (count != null) {
+                return count;
+            }
+        }
+        int read = inbox.pending(new ExecutionId(buffer)).size();
+        setCount(buffer, read);
+        return read;
+    }
+
+    private void setCount(String buffer, int count) {
+        synchronized (counts) {
+            counts.put(buffer, count);
+        }
+    }
+
+    private void acknowledge(String buffer, List<String> paths) {
+        ExecutionId id = new ExecutionId(buffer);
+        for (String path : paths) {
+            inbox.acknowledge(id, NodePath.of(path));
+        }
+        if (!paths.isEmpty()) {
+            synchronized (counts) {
+                counts.computeIfPresent(buffer, (b, count) -> Math.max(0, count - paths.size()));
+            }
+        }
+    }
+
+    private void schedule(String buffer, Instant due) {
+        timers.schedule(TIMER_KIND, buffer, due);
+    }
+
+    private static List<String> paths(List<Buffered> events) {
+        return events.stream().map(Buffered::path).toList();
+    }
+
+    /** The buffer of a trigger's key. */
+    static String bufferId(FlowTrigger trigger, String key) {
+        return BUFFER_PREFIX + TriggeredExecutions.digest(trigger.ref()) + ":"
+                + TriggeredExecutions.digest(key);
+    }
+
+    /** The trigger a buffer belongs to, or {@code null} when none keeps state any more. */
+    private FlowTrigger triggerOf(String buffer) {
+        if (!buffer.startsWith(BUFFER_PREFIX)) {
+            return null;
+        }
+        int split = buffer.indexOf(':', BUFFER_PREFIX.length());
+        return split < 0 ? null : byDigest.get(buffer.substring(BUFFER_PREFIX.length(), split));
+    }
+
+    private Object guard(String buffer) {
+        return guards[Math.floorMod(buffer.hashCode(), BUFFER_GUARDS)];
+    }
+}

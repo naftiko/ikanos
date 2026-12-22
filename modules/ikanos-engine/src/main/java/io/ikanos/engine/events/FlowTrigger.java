@@ -110,6 +110,28 @@ final class FlowTrigger {
         return key;
     }
 
+    /** Whether the trigger keeps state across events: a correlation, a window, ... */
+    boolean isStateful() {
+        return spec.getStatefulOption() != null;
+    }
+
+    /**
+     * The key a stateful trigger keeps the event's state under: the value of {@code correlate},
+     * or of {@code groupBy}, as text; empty without {@code groupBy}; {@code null} when the
+     * JSONPath finds nothing in the event, which is then dropped.
+     */
+    String stateKey(EventEnvelope event) {
+        String path = spec.getCorrelate() != null ? spec.getCorrelate() : spec.getGroupBy();
+        if (path == null) {
+            return "";
+        }
+        JsonNode found = Converter.jsonPathFind(event.toJson(), path.strip());
+        if (found == null || found.isMissingNode() || found.isNull()) {
+            return null;
+        }
+        return SourceMapping.text(found);
+    }
+
     /** Whether the flow's executions run one at a time per lane ({@code ordered}). */
     boolean isOrdered() {
         return spec.getOrdered() != null;
@@ -131,13 +153,21 @@ final class FlowTrigger {
 
     /** The flow's inputs, each read by its {@code with} JSONPath from the envelope. */
     Map<String, Object> inputs(EventEnvelope event) {
+        return inputsFrom(event.toJson());
+    }
+
+    /**
+     * The flow's inputs, each read by its {@code with} JSONPath from {@code document}: an
+     * envelope, or what a stateful trigger collected ({@code {correlation, timedOut}} or
+     * {@code {window}}).
+     */
+    Map<String, Object> inputsFrom(JsonNode document) {
         Map<String, Object> inputs = new LinkedHashMap<>();
         if (spec.getWith() == null) {
             return inputs;
         }
-        JsonNode envelope = event.toJson();
         for (Map.Entry<String, String> binding : spec.getWith().entrySet()) {
-            JsonNode found = Converter.jsonPathFind(envelope, binding.getValue().strip());
+            JsonNode found = Converter.jsonPathFind(document, binding.getValue().strip());
             if (found != null && !found.isMissingNode() && !found.isNull()) {
                 inputs.put(binding.getKey(), MAPPER.convertValue(found, Object.class));
             }

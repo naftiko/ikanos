@@ -151,6 +151,8 @@ public final class EventsRuntime {
     private final Clock clock;
     private final EventEmitter emitter;
     private final TriggeredExecutions executions;
+    private final StatefulTriggers stateful;
+    private final DurableTimers timers;
     private final Map<String, List<FlowTrigger>> triggers;
     private final Set<String> contracts;
     private final Map<String, List<DirectRoute>> routes;
@@ -176,10 +178,10 @@ public final class EventsRuntime {
 
     private final List<EventAccess> accesses = new ArrayList<>();
 
-    private EventsRuntime(JournaledRunner runner, EventLog log, Stores ownStores, Clock clock,
-            Map<String, EventContractSpec> contractSpecs, Map<String, List<FlowTrigger>> triggers,
-            Map<String, List<DirectRoute>> routes, Map<String, RetryPolicy> retries,
-            Set<String> deadLettered) {
+    private EventsRuntime(JournaledRunner runner, Stores stores, EventLog log, Stores ownStores,
+            Clock clock, Map<String, EventContractSpec> contractSpecs,
+            Map<String, List<FlowTrigger>> triggers, Map<String, List<DirectRoute>> routes,
+            Map<String, RetryPolicy> retries, Set<String> deadLettered, long limit) {
         this.runner = runner;
         this.log = log;
         // Taken now, before any adapter can deliver: what is appended later is followed
@@ -194,6 +196,17 @@ public final class EventsRuntime {
         triggers.values().forEach(list -> list.forEach(t -> byFlow.put(t.ref(), t)));
         this.deadLetters = new DeadLetters(runner, clock, deadLettered);
         this.executions = new TriggeredExecutions(runner, clock, byFlow, retries, deadLetters);
+        StatefulTriggers kept = stores == null ? null
+                : new StatefulTriggers(stores.inbox(), clock, executions, byFlow.values(), limit);
+        if (kept == null || kept.isEmpty()) {
+            this.stateful = null;
+            this.timers = null;
+        } else {
+            this.stateful = kept;
+            this.timers = new DurableTimers(stores.queue(), runner.owner(),
+                    Map.of(StatefulTriggers.TIMER_KIND, kept::fire));
+            kept.useTimers(timers);
+        }
     }
 
     /**
@@ -217,6 +230,14 @@ public final class EventsRuntime {
             for (AggregateFlowSpec flowSpec : aggregate.getFlows().values()) {
                 if (flowSpec.getOn() == null) {
                     continue;
+                }
+                if (flowSpec.getOn().getStatefulOption() != null
+                        && durability.stores() == null) {
+                    throw new IllegalArgumentException("The trigger (on) of flow '"
+                            + aggregate.getNamespace() + "." + flowSpec.getName() + "' keeps "
+                            + "state (" + flowSpec.getOn().getStatefulOption() + "), which "
+                            + "durability mode 'none' has no store for: declare 'memory', or "
+                            + "'local' to keep it across a restart");
                 }
                 AggregateFlow flow = capability.findFlow(aggregate.getNamespace(),
                         flowSpec.getName());
@@ -283,8 +304,9 @@ public final class EventsRuntime {
             ownStores = provider.open(Map.of());
             log = ownStores.events();
         }
-        EventsRuntime runtime = new EventsRuntime(durability.runner(), log, ownStores,
-                Clock.systemUTC(), contractSpecs, triggers, routes, retries, deadLettered);
+        EventsRuntime runtime = new EventsRuntime(durability.runner(), durability.stores(), log,
+                ownStores, Clock.systemUTC(), contractSpecs, triggers, routes, retries,
+                deadLettered, limit);
         try {
             runtime.buildWebhooks(capability, withWebhooks, exposed, exposeAddress, limit);
             runtime.buildCheckSources(capability, durability, checked, limit);
@@ -752,7 +774,8 @@ public final class EventsRuntime {
                     if (!trigger.admits(event)) {
                         continue;
                     }
-                    if (executions.start(trigger, event, checked)) {
+                    if (trigger.isStateful() ? stateful.offer(trigger, event)
+                            : executions.start(trigger, event, checked)) {
                         started++;
                     } else {
                         repeated++;
@@ -812,6 +835,9 @@ public final class EventsRuntime {
             LOGGER.log(Level.INFO, () -> "Resumed " + resumed + " flow(s) started by events");
         }
         executions.takeOverPeriodically();
+        if (timers != null) {
+            timers.start();
+        }
         for (CheckSource source : checkSources.values()) {
             source.start();
         }
@@ -875,6 +901,10 @@ public final class EventsRuntime {
         synchronized (webSocketClients) {
             webSocketClients.forEach(WebSocketClient::stop);
             webSocketClients.clear();
+        }
+        if (timers != null) {
+            // A timer being fired finishes; the next ones fire in the next process
+            timers.stop();
         }
         int cutShort = executions.drain(DRAIN_TIMEOUT);
         if (cutShort > 0) {
@@ -1016,7 +1046,11 @@ public final class EventsRuntime {
             }
             try {
                 if (trigger.admits(event)) {
-                    executions.start(trigger, event, true);
+                    if (trigger.isStateful()) {
+                        stateful.offer(trigger, event);
+                    } else {
+                        executions.start(trigger, event, true);
+                    }
                 }
             } catch (IllegalArgumentException e) {
                 LOGGER.log(Level.WARNING, "Flow '" + trigger.ref() + "' does not start on event '"
@@ -1037,5 +1071,15 @@ public final class EventsRuntime {
     /** The flows started by events, for the tests. */
     TriggeredExecutions executions() {
         return executions;
+    }
+
+    /** The durable timers of the stateful triggers, or {@code null} without any, for tests. */
+    DurableTimers timers() {
+        return timers;
+    }
+
+    /** The stateful triggers, or {@code null} without any, for the tests. */
+    StatefulTriggers stateful() {
+        return stateful;
     }
 }
