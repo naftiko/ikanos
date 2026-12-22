@@ -55,6 +55,8 @@ class OAuth2TokenStoreTest {
     private static final class TokenEndpoint extends Restlet {
         final List<Form> forms = new ArrayList<>();
         final List<String> answers = new ArrayList<>();
+        /** Requests answered 503 before answering again, as a token endpoint down for a moment. */
+        int failures;
 
         @Override
         public synchronized void handle(Request request, Response response) {
@@ -62,6 +64,11 @@ class OAuth2TokenStoreTest {
                 forms.add(new Form(request.getEntity().getText()));
             } catch (Exception e) {
                 forms.add(new Form());
+            }
+            if (failures > 0) {
+                failures--;
+                response.setStatus(Status.SERVER_ERROR_SERVICE_UNAVAILABLE);
+                return;
             }
             response.setStatus(Status.SUCCESS_OK);
             String answer = answers.isEmpty() ? token("tok-" + forms.size(), 3600, null)
@@ -216,6 +223,19 @@ class OAuth2TokenStoreTest {
         // The other replica takes the renewed token instead of renewing again
         assertEquals("tok-2", podA.renew(CallerKey.SERVICE, "tok-1"));
         assertEquals(2, endpoint.count());
+    }
+
+    @Test
+    void refusedTokenShouldNotBeServedFromTheStoreWhileTheEndpointFails() {
+        OAuth2TokenManager podA = replica("pod-a", clientCredentials(), BINDINGS);
+        assertEquals("tok-1", podA.token(CallerKey.SERVICE));
+        endpoint.failures = 1;
+        assertThrows(TokenUnavailableException.class,
+                () -> podA.renew(CallerKey.SERVICE, "tok-1"));
+        clock.advance(Duration.ofSeconds(2));
+
+        // The store still holds tok-1, refused: a new token is requested instead
+        assertEquals("tok-3", podA.token(CallerKey.SERVICE));
     }
 
     @Test

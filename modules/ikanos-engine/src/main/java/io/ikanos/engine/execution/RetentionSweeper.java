@@ -90,8 +90,9 @@ final class RetentionSweeper implements AutoCloseable {
     }
 
     /**
-     * How often to sweep: a tenth of the retention, between 1 second and 1 minute, so an execution
-     * is deleted soon after its retention ends; every minute without one.
+     * How often to sweep: a tenth of the retention, between 1 second and 1 minute (6 seconds at
+     * least in practice, since the retention is raised to {@link #MIN_AGE}), so an execution is
+     * deleted soon after its retention ends; every minute without one.
      */
     static Duration interval(Duration retention) {
         if (retention == null) {

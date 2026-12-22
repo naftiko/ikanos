@@ -6479,7 +6479,7 @@
         },
         "retention": {
           "$ref": "#/$defs/IsoDuration",
-          "description": "Task lifetime advertised to clients, as an ISO 8601 duration in days, hours, minutes and seconds (for example `P7D` or `PT12H`); an execution that ended longer ago than this, and at least a minute ago, is deleted, with its journal, signals and blobs, by a sweep every tenth of the retention (between one second and one minute), and is answered as unknown to clients from then on. Absent, ended executions are kept. The same sweep deletes expired client state (consumed OAuth2 tokens, upstream MCP tool definitions) in every durable mode."
+          "description": "Task lifetime advertised to clients, as an ISO 8601 duration in days, hours, minutes and seconds (for example `P7D` or `PT12H`); an execution that ended longer ago than this, and at least a minute ago, is deleted, with its journal, signals and blobs, by a sweep every tenth of the retention (between six seconds and one minute), and is answered as unknown to clients from then on. Absent, ended executions are kept. The same sweep deletes expired client state (consumed OAuth2 tokens, upstream MCP tool definitions) in every durable mode."
         },
         "sealingKey": {
           "type": "string",
