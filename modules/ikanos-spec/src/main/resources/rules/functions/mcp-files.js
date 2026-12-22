@@ -628,7 +628,8 @@ function checkCredential(model, hosted) {
 
 /**
  * The consumed MCP tools and the flows that may ask the caller for input, as the engine decides
- * (`Elicitation.mayAsk`): a consumed tool declared `mayElicit: true`, and a flow that has an
+ * (`Elicitation.mayAsk`): a consumed tool declared `mayElicit`, `maySample` or `mayListRoots:
+ * true`, and a flow that has an
  * `elicit` step or calls, with its `call:` or a `call` step, a tool or flow that may ask, at any
  * depth. Same rule as `buildSafety` in durability.js; each rule file stands alone, so it is
  * written again here.
@@ -638,7 +639,8 @@ function buildAsks(model) {
   for (const [namespace, consumed] of model.consumes) {
     if (consumed.type === "mcp") {
       for (const [toolKey, tool] of entries(consumed.tools)) {
-        if (tool && tool.mayElicit === true) {
+        if (tool && (tool.mayElicit === true || tool.maySample === true
+          || tool.mayListRoots === true)) {
           asks.add(namespace + "." + toolKey);
         }
       }

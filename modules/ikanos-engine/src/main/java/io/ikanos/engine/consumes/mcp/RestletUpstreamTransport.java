@@ -27,6 +27,7 @@ import io.ikanos.engine.consumes.http.ConsumedAuthentication;
 import io.ikanos.engine.consumes.oauth2.OAuth2TokenManager;
 import io.ikanos.engine.consumes.oauth2.TokenUnavailableException;
 import io.ikanos.engine.execution.StepOutcomes;
+import io.ikanos.engine.exposes.mcp.files.McpFiles;
 import io.ikanos.engine.observability.OtelRestletBridge;
 import io.ikanos.engine.util.McpClientCredentialsExtension;
 import io.ikanos.spec.consumes.http.AuthenticationSpec;
@@ -109,10 +110,26 @@ public final class RestletUpstreamTransport {
     /** Reactor context key of the {@link CallState} of a call. */
     static final String CALL_STATE = "io.ikanos.mcp.call-state";
 
-    /** What a request takes from its call: the credential's parameters, and the trace context. */
+    /**
+     * What a request takes from its call: the credential's parameters, the trace context, and the
+     * client capabilities the call declares that the SDK's client has no setting for
+     * ({@link #DECLARED_BY_CALL}), or {@code null}.
+     */
     record CallState(Map<String, Object> templates, boolean withCredential,
-            io.opentelemetry.context.Context telemetry) {
+            io.opentelemetry.context.Context telemetry, ObjectNode capabilities) {
+
+        CallState(Map<String, Object> templates, boolean withCredential,
+                io.opentelemetry.context.Context telemetry) {
+            this(templates, withCredential, telemetry, null);
+        }
     }
+
+    /**
+     * The client capabilities a call declares in its params' {@code _meta} that go to the
+     * upstream through the call customizer: the SDK's client declares the elicitation capability
+     * and the tasks extension itself, but has no setting for sampling or roots.
+     */
+    static final java.util.List<String> DECLARED_BY_CALL = java.util.List.of("sampling", "roots");
 
     private final Client client;
     private final String endpoint;
@@ -120,6 +137,11 @@ public final class RestletUpstreamTransport {
     private final AuthenticationSpec authentication;
     private final Map<String, Object> startTemplates;
     private final Duration timeout;
+    /**
+     * Whether every request declares the files extension (experimental), with its
+     * {@code download} setting: the consumed adapter declares {@code files}.
+     */
+    private volatile boolean files;
     /** The revision asked of Restlet: {@code MODERN_VERSION}, {@code VERSION} or {@code AUTO}. */
     private final String protocol;
     /** The token manager of an {@code oauth2} adapter, or {@code null}. */
@@ -193,6 +215,14 @@ public final class RestletUpstreamTransport {
         this.timeout = timeout;
         this.protocol = protocol;
         this.methods = new UpstreamMethods(this);
+    }
+
+    /**
+     * Declares the draft files extension (experimental), with its {@code download} setting, on
+     * every request from now on, as a consumed adapter that declares {@code files} asks.
+     */
+    void declareFiles(boolean files) {
+        this.files = files;
     }
 
     /** The upstream's endpoint, as resolved when the adapter was built. */
@@ -384,7 +414,7 @@ public final class RestletUpstreamTransport {
     private void apply(org.restlet.Request request, CallState state) {
         ConsumedAuthentication.apply(state.withCredential() ? authentication : null,
                 tokens, null, request, endpoint, state.templates());
-        completeMeta(request, state.withCredential());
+        completeMeta(request, state.withCredential(), state.capabilities());
         try (Scope ignored = state.telemetry().makeCurrent()) {
             OtelRestletBridge.injectContext(request);
         }
@@ -537,18 +567,28 @@ public final class RestletUpstreamTransport {
         return null;
     }
 
+    /** {@link #completeMeta(org.restlet.Request, boolean, ObjectNode)} with no call capability. */
+    void completeMeta(org.restlet.Request request, boolean withCredential) {
+        completeMeta(request, withCredential, null);
+    }
+
     /**
      * Completes the {@code _meta} of a request before the send, as Restlet 3.0.0-m4's client has
-     * no setting for either: the client information ({@value #META_CLIENT_INFO}, {@code ikanos}
-     * and the engine version) on every request, and, on a request that carries a credential
-     * obtained with the {@code client_credentials} grant, the OAuth Client Credentials extension
-     * (#1294) in {@code _meta["io.modelcontextprotocol/clientCapabilities"]}. A request without a
-     * JSON-RPC {@code _meta}, such as a token request or a legacy request, is left as it is.
+     * no setting for any: the client information ({@value #META_CLIENT_INFO}, {@code ikanos}
+     * and the engine version) on every request; in
+     * {@code _meta["io.modelcontextprotocol/clientCapabilities"]}, on a request that carries a
+     * credential obtained with the {@code client_credentials} grant, the OAuth Client Credentials
+     * extension (#1294), on every request of an adapter that declares {@code files}, the files
+     * extension with its {@code download} setting (experimental), and the {@code sampling} and
+     * {@code roots} capabilities the call declares ({@link #DECLARED_BY_CALL}). A request without
+     * a JSON-RPC {@code _meta}, such as a token request or a legacy request, is left as it is.
      *
      * @param request the request about to be sent
      * @param withCredential whether it carries the adapter's credential
+     * @param callCapabilities what the call declares, or {@code null}
      */
-    void completeMeta(org.restlet.Request request, boolean withCredential) {
+    void completeMeta(org.restlet.Request request, boolean withCredential,
+            ObjectNode callCapabilities) {
         if (request.getEntity() == null) {
             return;
         }
@@ -563,6 +603,18 @@ public final class RestletUpstreamTransport {
             if (withCredential && McpClientCredentialsExtension.declaredBy(authentication)) {
                 meta.withObjectProperty(META_CLIENT_CAPABILITIES).withObjectProperty("extensions")
                         .putObject(McpClientCredentialsExtension.EXTENSION_ID);
+            }
+            if (files) {
+                meta.withObjectProperty(META_CLIENT_CAPABILITIES).withObjectProperty("extensions")
+                        .withObjectProperty(McpFiles.EXTENSION_ID).putObject(McpFiles.DOWNLOAD);
+            }
+            if (callCapabilities != null) {
+                for (String capability : DECLARED_BY_CALL) {
+                    if (callCapabilities.has(capability)) {
+                        meta.withObjectProperty(META_CLIENT_CAPABILITIES)
+                                .set(capability, callCapabilities.get(capability).deepCopy());
+                    }
+                }
             }
             request.setEntity(new org.restlet.representation.StringRepresentation(
                     JSON.writeValueAsString(message), request.getEntity().getMediaType()));
@@ -588,7 +640,7 @@ public final class RestletUpstreamTransport {
             modern = null;
             tasks = null;
         }
-        methods.clear();
+        methods.clearAll();
     }
 
     /**
@@ -637,7 +689,7 @@ public final class RestletUpstreamTransport {
     public JsonNode call(String method, String name, ObjectNode params,
             Map<String, Object> templates, boolean withCredential) {
         CallState state = new CallState(templates, withCredential,
-                io.opentelemetry.context.Context.current());
+                io.opentelemetry.context.Context.current(), declaredByCall(params));
         try {
             return methods.call(method, params, state);
         } catch (RuntimeException e) {
@@ -664,6 +716,28 @@ public final class RestletUpstreamTransport {
                     UpstreamMethods.RESOURCES_READ.equals(method) && isNotFound(code)
                             ? StepOutcomes.NOT_FOUND : StepOutcomes.FAILURE);
         }
+    }
+
+    /**
+     * The capabilities of {@link #DECLARED_BY_CALL} that {@code params} declare in their
+     * {@code _meta}, or {@code null} when they declare none.
+     */
+    static ObjectNode declaredByCall(ObjectNode params) {
+        JsonNode declared = params == null ? null
+                : params.path("_meta").path(META_CLIENT_CAPABILITIES);
+        if (declared == null || !declared.isObject()) {
+            return null;
+        }
+        ObjectNode capabilities = null;
+        for (String capability : DECLARED_BY_CALL) {
+            if (declared.path(capability).isObject()) {
+                if (capabilities == null) {
+                    capabilities = JSON.createObjectNode();
+                }
+                capabilities.set(capability, declared.get(capability).deepCopy());
+            }
+        }
+        return capabilities;
     }
 
     /**
