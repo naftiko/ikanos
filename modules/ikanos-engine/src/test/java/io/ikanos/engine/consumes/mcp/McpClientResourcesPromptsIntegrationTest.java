@@ -490,4 +490,18 @@ class McpClientResourcesPromptsIntegrationTest {
 
         assertTrue(error.getMessage().contains("requires argument 'id'"), error.getMessage());
     }
+
+    @Test
+    void loadShouldFailWhenAnExposedPromptDeclaresARequiredConsumedArgumentOptional() {
+        IllegalArgumentException error = assertThrows(IllegalArgumentException.class,
+                () -> capability(consumerYaml("off").replace(
+                        "call: billing.summarize\n",
+                        "arguments:\n            id:\n"
+                                + "              description: The invoice id\n"
+                                + "              required: false\n"
+                                + "          call: billing.summarize\n")));
+
+        assertTrue(error.getMessage().contains("does not declare as required"),
+                error.getMessage());
+    }
 }

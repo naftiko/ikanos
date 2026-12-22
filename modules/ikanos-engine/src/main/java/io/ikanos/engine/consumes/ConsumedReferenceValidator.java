@@ -26,6 +26,7 @@ import io.ikanos.spec.aggregates.AggregateFlowSpec;
 import io.ikanos.spec.aggregates.AggregateSpec;
 import io.ikanos.spec.exposes.ServerCallSpec;
 import io.ikanos.spec.exposes.ServerSpec;
+import io.ikanos.spec.exposes.mcp.McpPromptArgumentSpec;
 import io.ikanos.spec.exposes.mcp.McpServerPromptSpec;
 import io.ikanos.spec.exposes.mcp.McpServerResourceSpec;
 import io.ikanos.spec.exposes.mcp.McpServerSpec;
@@ -208,12 +209,13 @@ public final class ConsumedReferenceValidator {
                     + "', which is not a prompt of a consumes type mcp adapter");
         }
         // Only the prompt's own arguments are passed on: each one the consumed prompt
-        // requires must be among them, or every prompts/get would fail
+        // requires must be among them, required too, or a prompts/get without it would fail
         for (String required : mcp.requiredPromptArguments(target.name())) {
-            if (!prompt.getArguments().containsKey(required)) {
+            McpPromptArgumentSpec own = prompt.getArguments().get(required);
+            if (own == null || !own.isRequired()) {
                 throw new IllegalArgumentException(where + " calls '" + prompt.getCall()
                         + "', which requires argument '" + required + "', which it does not"
-                        + " declare");
+                        + " declare as required");
             }
         }
     }

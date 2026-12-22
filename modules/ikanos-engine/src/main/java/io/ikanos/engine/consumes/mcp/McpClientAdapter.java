@@ -287,14 +287,10 @@ public class McpClientAdapter extends ClientAdapter {
     }
 
     /**
-     * The server card {@code discovery.card} names, read now through the adapter's client, which
-     * this starts: the card gives what the adapter is built with. A card that cannot be read
-     * fails the load.
-     */
-    /**
-     * Reads the server card through {@code client}, started for the read only and stopped once
-     * it is done: {@link #start()} starts it again, and a capability rejected later in its load
-     * never stops its adapters.
+     * The server card {@code discovery.card} names, read now through the adapter's client: the
+     * card gives what the adapter is built with. A card that cannot be read fails the load. The
+     * client is started for the read only and stopped once it is done: {@link #start()} starts
+     * it again, and a capability rejected later in its load never stops its adapters.
      */
     private static McpServerCards.Card readCard(String namespace, Client client, String url) {
         try {
