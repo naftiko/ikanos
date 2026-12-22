@@ -52,7 +52,8 @@ import tools.jackson.databind.ObjectMapper;
  *
  * <p>{@link #lint} compares a capability with its previous release under the rule
  * {@value #RULE}; the engine compares the schemas a stored webhook subscription was made against
- * with the current ones when it starts.
+ * with the current ones each time a replica takes it up for delivery. Neither reads the version
+ * at run time: it only tells the lint whether a breaking change was announced.
  */
 public final class EventCompatibility {
 
@@ -230,6 +231,12 @@ public final class EventCompatibility {
                         + " subscriptions end"));
                 return;
             }
+            if (unresolved(before, beforeContracts) || unresolved(after, afterContracts)) {
+                // An imported aggregate's contract is resolved by the engine only
+                warnings.add(message("exposed event '" + name + "' serves contract '"
+                        + after.getRef() + "', which is not declared in the document: its"
+                        + " payload was not checked"));
+            }
             judge("exposed event '" + name + "'", versionOf(before, beforeContracts),
                     versionOf(after, afterContracts),
                     breaking(payloadOf(before, beforeContracts), payloadOf(after, afterContracts),
@@ -342,6 +349,12 @@ public final class EventCompatibility {
         }
         EventContractSpec contract = contracts.get(event.getRef());
         return contract == null ? null : contract.getVersion();
+    }
+
+    /** Whether an exposed event serves a contract the document does not declare. */
+    private static boolean unresolved(McpExposedEventSpec event,
+            Map<String, EventContractSpec> contracts) {
+        return event.getRef() != null && !contracts.containsKey(event.getRef());
     }
 
     private static JsonNode payloadOf(McpExposedEventSpec event,

@@ -424,6 +424,26 @@ class EventServingTest {
     }
 
     @Test
+    void putShouldSealANewSubscriptionUnderAnEndedOnesIdWithTheCurrentSchemas()
+            throws Exception {
+        SecretKey key = key();
+        List<StoredSubscriptions.Broken> broken = new ArrayList<>();
+        storeUnleased(replica(key, "a", WITH_IMO, broken), subscription("s-1"));
+        StoredSubscriptions next = replica(key, "b", WITHOUT_BERTH, broken);
+        // Read for its grants, then ended elsewhere, and subscribed again under the same ID
+        next.get("s-1").block();
+        stores.subscriptions().delete("s-1");
+        McpEventSubscription again = subscription("s-1");
+        next.put(new McpEventSubscription(again.id(), again.principal(), again.name(),
+                again.arguments(), again.url(), again.secret(), null, null, again.expiresAt(),
+                again.createdAt().plusSeconds(60), again.cursor())).block();
+
+        next.list(NAME).collectList().block();
+
+        assertTrue(broken.isEmpty(), broken.toString());
+    }
+
+    @Test
     void listShouldNotJudgeASubscriptionMadeBeforeSchemasWereSealed() throws Exception {
         SecretKey key = key();
         List<StoredSubscriptions.Broken> broken = new ArrayList<>();

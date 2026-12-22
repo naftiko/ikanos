@@ -21,8 +21,8 @@ import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Optional;
-import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.function.Consumer;
 import java.util.logging.Level;
@@ -97,9 +97,20 @@ public final class StoredSubscriptions implements McpEventSubscriptionStore {
      * The schemas each subscription read from the store was made against, sealed again with it
      * when its cursor or expiry is written back, so they stay the ones its client saw.
      */
-    private final Map<String, Schemas> sealedWith = new ConcurrentHashMap<>();
-    /** The subscriptions found broken, told once each until they are deleted. */
-    private final Set<String> ending = ConcurrentHashMap.newKeySet();
+    private final Map<String, Sealed> sealedWith = new ConcurrentHashMap<>();
+    /**
+     * When each subscription found broken was told, so it is told again only once a lease went
+     * by (Restlet's terminate runs apart and may fail), until it is deleted.
+     */
+    private final Map<String, Instant> ending = new ConcurrentHashMap<>();
+
+    /**
+     * The schemas a subscription was made against, with its creation: a subscription made again
+     * under the same ID (Restlet derives it from the principal, callback, name and arguments)
+     * is a new one, sealed with the current schemas.
+     */
+    private record Sealed(Instant createdAt, Schemas schemas) {
+    }
     private volatile Consumer<Broken> onBroken = broken -> {
     };
 
@@ -186,7 +197,7 @@ public final class StoredSubscriptions implements McpEventSubscriptionStore {
                         // Judged once this replica delivers it, whoever held it before
                         JsonNode fields = fields(stored);
                         Broken broken = fields == null ? null : judge(stored, fields);
-                        if (broken != null && ending.add(stored.id())) {
+                        if (broken != null && tell(stored.id())) {
                             onBroken.accept(broken);
                         }
                     });
@@ -212,10 +223,9 @@ public final class StoredSubscriptions implements McpEventSubscriptionStore {
         fields.put("cursor", subscription.cursor());
         putInstant(fields, "grantUntil",
                 access.grantOf(subscription.principal(), subscription.name()));
-        Schemas schemas = sealedWith.get(subscription.id());
-        if (schemas == null) {
-            schemas = current.get(subscription.name());
-        }
+        Sealed kept = sealedWith.get(subscription.id());
+        Schemas schemas = kept != null && Objects.equals(kept.createdAt(), subscription.createdAt())
+                ? kept.schemas() : current.get(subscription.name());
         if (schemas != null) {
             fields.set("inputSchema", schemas.input());
             fields.set("payloadSchema", schemas.payload());
@@ -243,9 +253,23 @@ public final class StoredSubscriptions implements McpEventSubscriptionStore {
                 instant(fields, "grantUntil"));
         Schemas schemas = schemasOf(fields);
         if (schemas != null) {
-            sealedWith.put(subscription.id(), schemas);
+            sealedWith.put(subscription.id(), new Sealed(subscription.createdAt(), schemas));
         }
         return Optional.of(subscription);
+    }
+
+    /** Whether a broken subscription is to be told now: never yet, or a lease ago. */
+    private boolean tell(String id) {
+        Instant now = Instant.now();
+        boolean[] told = {false};
+        ending.compute(id, (key, at) -> {
+            if (at == null || !now.isBefore(at.plus(LEASE))) {
+                told[0] = true;
+                return now;
+            }
+            return at;
+        });
+        return told[0];
     }
 
     /** The fields a stored record seals, or {@code null} when it cannot be opened. */

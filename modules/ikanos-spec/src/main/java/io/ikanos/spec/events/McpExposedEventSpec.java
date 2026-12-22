@@ -131,7 +131,8 @@ public class McpExposedEventSpec {
 
     /**
      * The version of the contract (plan item 26), such as {@code 1.2}: never sent with the events;
-     * the compatibility lint and the restart check read its major part.
+     * {@code ikanos validate --baseline} reads its major part to tell an announced breaking
+     * change from an accidental one.
      */
     public String getVersion() {
         return version;
