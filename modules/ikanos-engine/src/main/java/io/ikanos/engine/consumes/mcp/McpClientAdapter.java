@@ -919,10 +919,15 @@ public class McpClientAdapter extends ClientAdapter {
             throw new McpClientException(failure + "a download target without a url: one under"
                     + " the upstream's own address (path) is not fetched by Ikanos");
         }
-        if (!"omit".equals(target.path("credentials").asString(""))) {
+        String credentials = target.path("credentials").asString("");
+        if ("include".equals(credentials)) {
             throw new McpClientException(failure + "a download target that needs the"
                     + " upstream's credential (credentials: include), which Ikanos does not"
                     + " pass on and does not fetch");
+        }
+        if (!"omit".equals(credentials)) {
+            throw new McpClientException(failure + "a download target whose credentials is"
+                    + " neither omit nor include, as the files extension requires");
         }
         if (target.has("headers") && !target.path("headers").isEmpty()) {
             throw new McpClientException(failure + "a download target that needs headers,"
@@ -1026,7 +1031,37 @@ public class McpClientAdapter extends ClientAdapter {
         if (spec.isDiscoveryVerify()) {
             discover(spec);
         }
+        // Verify has connected, so the era is known; with discovery off, only a declared one
+        if (spec.isDiscoveryVerify() ? transport.isLegacy()
+                : McpClientSpec.PROTOCOL_LEGACY.equals(spec.getProtocolVersion())) {
+            warnOfPerRequestDeclarations(spec);
+        }
         startListener();
+    }
+
+    /**
+     * Warns that a legacy upstream reads none of what Ikanos declares in each request's
+     * {@code _meta}: the files extension and the {@code sampling} and {@code roots} opt-ins. It
+     * negotiates its capabilities once, at {@code initialize}.
+     */
+    private void warnOfPerRequestDeclarations(McpClientSpec spec) {
+        List<String> declared = new ArrayList<>();
+        if (spec.getFiles() != null) {
+            declared.add("files");
+        }
+        spec.getTools().forEach((name, tool) -> {
+            if (tool.maySample()) {
+                declared.add(name + ".maySample");
+            }
+            if (tool.mayListRoots()) {
+                declared.add(name + ".mayListRoots");
+            }
+        });
+        if (!declared.isEmpty()) {
+            Context.getCurrentLogger().warning("consumes '" + getNamespace() + "': the upstream"
+                    + " speaks a legacy revision, which reads no capability declared per"
+                    + " request, so " + String.join(", ", declared) + " has no effect there");
+        }
     }
 
     /**

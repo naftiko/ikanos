@@ -146,7 +146,10 @@ public class McpClientSpec extends ClientSpec {
         this.authentication.set(authentication);
     }
 
-    /** @return {@code verify} (default) or {@code off}, the mode of {@code discovery} */
+    /**
+     * @return {@code verify} (default), {@code search} or {@code off}, the mode of
+     *         {@code discovery}
+     */
     @JsonIgnore
     public String getDiscovery() {
         return discovery.get();

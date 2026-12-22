@@ -126,13 +126,17 @@ public class McpUpstreamRoundsIntegrationTest {
         upstream.start();
     }
 
+    /** The times the Restlet client needs of a task. */
+    private static final String TASK_TIMES = "\"createdAt\":\"2026-01-01T00:00:00Z\","
+            + "\"lastUpdatedAt\":\"2026-01-01T00:00:00Z\",\"ttlMs\":60000";
+
     /** An upstream task that asks with {@link #taskAsks} as soon as it is polled. */
     private JsonNode taskAnswer(String method) throws Exception {
         return switch (method) {
-            case "tools/call" -> json.readTree(
-                    "{\"resultType\":\"task\",\"taskId\":\"t1\",\"pollIntervalMs\":250}");
+            case "tools/call" -> json.readTree("{\"resultType\":\"task\",\"taskId\":\"t1\","
+                    + "\"status\":\"working\"," + TASK_TIMES + ",\"pollIntervalMs\":250}");
             case "tasks/get" -> json.readTree("{\"taskId\":\"t1\",\"status\":\"input_required\","
-                    + "\"inputRequests\":" + taskAsks + "}");
+                    + TASK_TIMES + ",\"inputRequests\":" + taskAsks + "}");
             default -> json.createObjectNode();
         };
     }
@@ -480,7 +484,7 @@ public class McpUpstreamRoundsIntegrationTest {
         answersAnUpstreamKeyThatIsNoPath(MEMORY);
     }
 
-    /** An upstream request for sampling, a capability Ikanos never declares to an upstream. */
+    /** An upstream request for sampling, which only a tool with {@code maySample} relays. */
     private static final String SAMPLING = "{\"confirm\":{\"method\":\"sampling/createMessage\","
             + "\"params\":{\"messages\":[],\"maxTokens\":10}}}";
     /** An upstream URL-mode elicitation, a mode Ikanos never passes to its caller. */
@@ -535,6 +539,20 @@ public class McpUpstreamRoundsIntegrationTest {
                 "The request is not passed to the caller: " + result);
         assertTrue(result.isMissingNode() || result.path("isError").asBoolean(false),
                 "The call fails: " + result);
+    }
+
+    @Test
+    void anUpstreamTaskAskingForSamplingShouldReachTheCallerOfAToolThatMaySample()
+            throws Exception {
+        optIns = "maySample: true";
+        taskAsks = SAMPLING;
+        McpServerAdapter adapter = start();
+
+        JsonNode result = call(adapter, null, null);
+
+        assertEquals("input_required", result.path("resultType").asString(), result.toString());
+        assertEquals("sampling/createMessage", result.path("inputRequests").path(KEY)
+                .path("method").asString(), result.toString());
     }
 
     @Test
