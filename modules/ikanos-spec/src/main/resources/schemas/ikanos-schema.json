@@ -5989,7 +5989,7 @@
     },
     "ConsumedOAuth2": {
       "type": "object",
-      "description": "OAuth 2.0 client authentication for a consumed HTTP, MCP, gRPC, GraphQL or Smithy adapter. The engine requests an access token from the authorization server's token endpoint, sends it as `Authorization: Bearer` on every request, shares it between concurrent calls, and renews it before it expires. One token per adapter: it never depends on who is calling. Not the exposed `oauth2`, which validates the tokens callers send. Secrets come from `binds` only, and tokens are kept in memory only. The rules that tie fields together (what each `clientAuthentication` method needs, the `refreshToken` grant, the reserved `tokenRequestParameters`, `tokenEndpoint` outside `ConsumesMcp`) are Polychro rules, checked by `ikanos validate`.",
+      "description": "OAuth 2.0 client authentication for a consumed HTTP, MCP, gRPC, GraphQL or Smithy adapter. The engine requests an access token from the authorization server's token endpoint, sends it as `Authorization: Bearer` on every request, shares it between concurrent calls, and renews it before it expires. One token per adapter: it never depends on who is calling. Not the exposed `oauth2`, which validates the tokens callers send. Secrets come from `binds` only. Tokens are kept in memory under durability `none`; in a durable mode they are kept, sealed, in the durability store, so a restarted engine or another replica reuses them, and in `distributed` mode one replica at a time renews them. The rules that tie fields together (what each `clientAuthentication` method needs, the `refreshToken` grant, the reserved `tokenRequestParameters`, `tokenEndpoint` outside `ConsumesMcp`) are Polychro rules, checked by `ikanos validate`.",
       "properties": {
         "type": {
           "type": "string",
@@ -6063,7 +6063,7 @@
         },
         "refreshToken": {
           "$ref": "#/$defs/SecretString",
-          "description": "Refresh token the `refreshToken` grant starts from. Exactly one `binds` reference. When the authorization server rotates it, the new one is kept in memory only, and a warning names the bind to update. A provider that rotates the refresh token on every use allows one engine per refresh token until rotated tokens are persisted: two replicas, or two capabilities binding the same refresh token, lock each other out at the first rotation, since the other keeps sending the spent token and gets `invalid_grant`."
+          "description": "Refresh token the `refreshToken` grant starts from. Exactly one `binds` reference. When the authorization server rotates it, the new one is kept in memory under durability `none`, and a warning names the bind to update; in a durable mode it is kept, sealed, in the durability store, so a restart or another replica sends the new one, until the bind changes. Under durability `none`, a provider that rotates the refresh token on every use allows one engine per refresh token: two replicas, or two capabilities binding the same refresh token, lock each other out at the first rotation, since the other keeps sending the spent token and gets `invalid_grant`."
         },
         "scopes": {
           "type": "array",
@@ -6479,11 +6479,11 @@
         },
         "retention": {
           "$ref": "#/$defs/IsoDuration",
-          "description": "Task lifetime advertised to clients, as an ISO 8601 duration in days, hours, minutes and seconds (for example `P7D` or `PT12H`); stored executions are not deleted yet."
+          "description": "Task lifetime advertised to clients, as an ISO 8601 duration in days, hours, minutes and seconds (for example `P7D` or `PT12H`); an execution that ended longer ago than this is deleted, with its journal, signals and blobs, by a sweep every tenth of the retention (between one second and one minute), and is answered as unknown to clients from then on. Absent, ended executions are kept. The same sweep deletes expired client state (consumed OAuth2 tokens, upstream MCP tool definitions) in every durable mode."
         },
         "sealingKey": {
           "type": "string",
-          "description": "Key sealing the state handed to clients, such as an MCP `requestState`: a base64-encoded AES key of 128, 192 or 256 bits. Reference a `binds` variable (for example `{{IKANOS_SEALING_KEY}}`) rather than writing the key here. Replicas serving the same clients need the same key. Absent, each process draws a random key, so state does not survive a restart."
+          "description": "Key sealing the state handed to clients, such as an MCP `requestState`: a base64-encoded AES key of 128, 192 or 256 bits. Reference a `binds` variable (for example `{{IKANOS_SEALING_KEY}}`) rather than writing the key here. Replicas serving the same clients need the same key. Absent, each process draws a random key, so state does not survive a restart. Declared, it also seals the journal and signal payloads the store keeps. In a durable mode, it seals the client state a consumed MCP adapter or an `oauth2` authentication keeps in the store (tokens, rotated refresh tokens, upstream tool definitions): `local` with such an adapter and no `sealingKey` is refused when the capability loads, since state sealed with a random key cannot be read after a restart."
         }
       },
       "additionalProperties": false

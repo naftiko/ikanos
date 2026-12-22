@@ -1,0 +1,33 @@
+ikanos: 1.0.0-beta12
+info:
+  title: Durability local with client state
+  description: Negative fixture declaring the local durability mode without a sealing key while a consumed MCP adapter keeps client state
+capability:
+  consumes:
+    - type: mcp
+      namespace: remote-billing
+      description: "Remote MCP server over HTTPS."
+      endpoint: https://billing.example.com/mcp
+      tools:
+        get-invoice:
+          description: Retrieve one invoice
+          hints: { readOnly: true }
+  exposes:
+  - type: mcp
+    address: localhost
+    port: 9311
+    namespace: shipyard-ops
+    description: Shipyard operations
+    tools:
+      get-invoice:
+        description: Get an invoice
+        call: remote-billing.get-invoice
+  - type: control
+    address: localhost
+    port: 9312
+    durability:
+      mode: local
+      store:
+        type: h2
+        path: ./data/shipyard-durable
+      retention: P7D
