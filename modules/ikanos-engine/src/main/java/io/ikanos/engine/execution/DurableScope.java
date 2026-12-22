@@ -170,9 +170,19 @@ public final class DurableScope {
             throw new IllegalArgumentException("An attempt starts at 1: " + attempt);
         }
         String steps = root.value() + "/steps";
-        return within(new DurableScope(runner, root,
-                bounded(root, attempt == 1 ? steps : steps + "@" + attempt), steps, stopping),
+        return within(new DurableScope(runner, root, steps(root, attempt), steps, stopping),
                 work);
+    }
+
+    /**
+     * The execution the steps of attempt {@code attempt} of {@code root} run as, which exists
+     * once the attempt started.
+     *
+     * @param attempt the attempt, 1 for the first
+     */
+    public static ExecutionId steps(ExecutionId root, int attempt) {
+        String steps = root.value() + "/steps";
+        return bounded(root, attempt == 1 ? steps : steps + "@" + attempt);
     }
 
     /** Throws {@link Stopped} when the scope is stopping, before an action starts. */

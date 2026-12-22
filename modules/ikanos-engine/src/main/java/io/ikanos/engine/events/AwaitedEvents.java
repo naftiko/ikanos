@@ -14,6 +14,7 @@
 package io.ikanos.engine.events;
 
 import java.time.Clock;
+import java.time.Duration;
 import java.time.Instant;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
@@ -60,6 +61,15 @@ public final class AwaitedEvents {
     static final String ENTRY = "await";
 
     private static final String WAIT_PREFIX = "await:";
+
+    private static final long CLOCK_SKEW_SECONDS = 5;
+
+    /**
+     * How much later than an event's arrival a wait may say it was registered and still get it:
+     * the clocks of replicas and of the database differ, and a wait that misses its event
+     * times out. An event that arrived that much before the wait ends it too.
+     */
+    private static final Duration CLOCK_SKEW = Duration.ofSeconds(CLOCK_SKEW_SECONDS);
 
     /** The first segment of the paths a wait marks the flow's execution at. */
     private static final String MARK = "awaited";
@@ -171,7 +181,9 @@ public final class AwaitedEvents {
      * event came first. A wait does not look back ({@code lookbackMs} is not run): an event
      * the log replays after a restart ends no wait registered after it.
      *
-     * @param arrivedAt when the event was received or recorded in the log
+     * @param arrivedAt when the event was received or recorded in the log, by a clock that may
+     *        not be the one that dated the wait (another replica's, the database's): a wait
+     *        registered up to {@value #CLOCK_SKEW_SECONDS} seconds after it still gets it
      * @return the waits it was delivered to
      */
     int offer(EventEnvelope event, Instant arrivedAt) {
@@ -197,7 +209,7 @@ public final class AwaitedEvents {
             for (ExecutionRecord record : index.findByLabel(LABEL,
                     TriggeredExecutions.digest(canonical(value)))) {
                 if (record.status() == ExecutionStatus.RUNNING
-                        && !record.createdAt().isAfter(arrivedAt)
+                        && !record.createdAt().isAfter(arrivedAt.plus(CLOCK_SKEW))
                         && matches(record, event, roots)) {
                     ObjectNode arrived = MAPPER.createObjectNode();
                     arrived.put(StepInterpreter.TIMED_OUT, false);
