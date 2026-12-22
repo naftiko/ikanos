@@ -175,6 +175,12 @@ public final class AsyncClientExpander {
             errors.add(where + ": server '" + serverName(async, document) + "' has no host");
             return null;
         }
+        if (host.contains("{") || server.path("pathname").asString("").contains("{")) {
+            errors.add(where + ": server '" + serverName(async, document) + "' has variables in"
+                    + " its host or pathname, which this engine does not substitute: declare"
+                    + " the adapter by hand instead");
+            return null;
+        }
 
         Map<String, EventSourceSpec> sources = new LinkedHashMap<>();
         Map<String, String> paths = new LinkedHashMap<>();
@@ -217,6 +223,15 @@ public final class AsyncClientExpander {
                 continue;
             }
             String name = kebab(id);
+            if (sources.containsKey(name)) {
+                String other = byOperation.entrySet().stream()
+                        .filter(e -> e.getValue().equals(name)).map(Map.Entry::getKey)
+                        .findFirst().orElse(name);
+                errors.add(where + ": operations '" + other + "' and '" + id + "' both become"
+                        + " event source '" + name + "': import one of them only, with"
+                        + " operations.include");
+                continue;
+            }
             EventSourceSpec source = new EventSourceSpec();
             source.setName(name);
             source.setDescription(text(operation, "summary", "description"));
