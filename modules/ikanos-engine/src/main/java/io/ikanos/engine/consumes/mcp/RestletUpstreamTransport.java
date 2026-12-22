@@ -216,6 +216,17 @@ public final class RestletUpstreamTransport {
     }
 
     /**
+     * Keeps what is read of the upstream, its tool definitions, in the durability store
+     * ({@link UpstreamMethods#keepIn}). Called once by the adapter, under a durability mode.
+     *
+     * @return this transport
+     */
+    RestletUpstreamTransport keepIn(io.ikanos.engine.execution.ClientState state) {
+        methods.keepIn(state);
+        return this;
+    }
+
+    /**
      * Lets calls start the Restlet client, on the first one, with no request now: an upstream
      * with {@code discovery: off} may be unreachable when the capability starts. The connector
      * must already be started.

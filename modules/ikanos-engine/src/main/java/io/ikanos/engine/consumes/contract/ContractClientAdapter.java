@@ -29,6 +29,7 @@ import org.restlet.Client;
 import org.restlet.Context;
 import org.restlet.data.Parameter;
 import org.restlet.data.Protocol;
+import io.ikanos.engine.execution.ClientState;
 import io.ikanos.Capability;
 import io.ikanos.engine.consumes.ClientAdapter;
 import io.ikanos.engine.consumes.ConsumedOperationView;
@@ -281,7 +282,8 @@ public abstract class ContractClientAdapter extends ClientAdapter {
         Client client = new Client(tokenContext, List.of(Protocol.HTTP, Protocol.HTTPS),
                 HttpClientAdapter.HTTP_CLIENT_HELPER_CLASS_NAME);
         this.tokenClient = client;
-        this.tokens = new OAuth2TokenManager(getNamespace(), oauth2, bindings(), null, client);
+        this.tokens = new OAuth2TokenManager(getNamespace(), oauth2, bindings(), null, client)
+                .keepIn(ClientState.of(getCapability(), getNamespace()));
     }
 
     /**
