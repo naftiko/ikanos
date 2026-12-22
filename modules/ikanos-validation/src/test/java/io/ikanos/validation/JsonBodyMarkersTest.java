@@ -340,6 +340,101 @@ class JsonBodyMarkersTest {
         assertEquals("$$x", JsonBodyMarkers.unescape("$$$x"));
     }
 
+    @Test
+    void expandInputsShouldWriteOneMemberPerListedInputWhereTheMarkerIs() throws Exception {
+        Object expanded = JsonBodyMarkers.expandInputs(data("""
+                invoice:
+                  $keep: true
+                  $inputs: [payment_status, metadata]
+                  currency: EUR
+                """));
+
+        Map<?, ?> invoice = (Map<?, ?>) ((Map<?, ?>) expanded).get("invoice");
+        assertEquals(List.of("$keep", "payment_status", "metadata", "currency"),
+                List.copyOf(invoice.keySet()));
+        assertEquals("{{payment_status}}", invoice.get("payment_status"));
+        assertEquals("{{metadata}}", invoice.get("metadata"));
+    }
+
+    @Test
+    void expandInputsShouldExpandInsideFirstVariants() throws Exception {
+        Object expanded = JsonBodyMarkers.expandInputs(data("""
+                icon:
+                  $first:
+                    - { $onlyIf: emoji, type: emoji, $inputs: [emoji] }
+                """));
+
+        Map<?, ?> icon = (Map<?, ?>) ((Map<?, ?>) expanded).get("icon");
+        Map<?, ?> variant = (Map<?, ?>) ((List<?>) icon.get("$first")).get(0);
+        assertEquals("{{emoji}}", variant.get("emoji"));
+        assertFalse(variant.containsKey("$inputs"));
+    }
+
+    @Test
+    void expandInputsShouldReturnTheSameDataWhenThereIsNoMarker() throws Exception {
+        Object data = data("""
+                name: "{{name}}"
+                """);
+
+        assertTrue(data == JsonBodyMarkers.expandInputs(data));
+    }
+
+    @Test
+    void expandInputsShouldKeepMisusedMarkerForTheLoadTimeCheck() throws Exception {
+        Object expanded = JsonBodyMarkers.expandInputs(data("""
+                invoice:
+                  $inputs: ["{{name}}"]
+                """));
+
+        assertTrue(((Map<?, ?>) ((Map<?, ?>) expanded).get("invoice")).containsKey("$inputs"));
+    }
+
+    @Test
+    void findErrorsShouldRejectInputsThatIsNotAList() throws Exception {
+        List<String> errors = JsonBodyMarkers.findErrors(data("""
+                invoice:
+                  $inputs: name
+                """));
+
+        assertEquals(1, errors.size(), errors.toString());
+        assertTrue(errors.get(0).startsWith("/invoice: $inputs must be a non-empty list"),
+                errors.get(0));
+    }
+
+    @Test
+    void findErrorsShouldRejectInputsThatListsAPlaceholderOrDottedName() throws Exception {
+        List<String> errors = JsonBodyMarkers.findErrors(data("""
+                invoice:
+                  $inputs: [auth.claims.sub]
+                """));
+
+        assertEquals(1, errors.size(), errors.toString());
+        assertTrue(errors.get(0).contains("without braces or dots"), errors.get(0));
+    }
+
+    @Test
+    void findErrorsShouldRejectInputsThatListsANameTwice() throws Exception {
+        List<String> errors = JsonBodyMarkers.findErrors(data("""
+                invoice:
+                  $inputs: [name, name]
+                """));
+
+        assertEquals(List.of("/invoice: $inputs lists 'name' twice; write $$inputs to send a"
+                + " member named $inputs"), errors);
+    }
+
+    @Test
+    void findErrorsShouldRejectInputsThatListsAWrittenMember() throws Exception {
+        List<String> errors = JsonBodyMarkers.findErrors(data("""
+                invoice:
+                  name: fixed
+                  $inputs: [name]
+                """));
+
+        assertEquals(1, errors.size(), errors.toString());
+        assertTrue(errors.get(0).contains("'name', which is also a member"), errors.get(0));
+    }
+
     private static Object data(String yaml) throws Exception {
         return YAML.readValue(yaml, Object.class);
     }
