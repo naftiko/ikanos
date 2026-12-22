@@ -22,6 +22,8 @@ import java.util.Objects;
 import java.util.Optional;
 import java.util.OptionalLong;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.logging.Level;
 import java.util.logging.Logger;
@@ -198,7 +200,8 @@ public final class ClientState {
 
     /**
      * Takes the lease {@code name} of this adapter for this process, unless another replica holds
-     * it. Released by {@link Lease#close()}.
+     * it. Renewed every third of {@code leaseFor} while held, so work that outlasts it keeps it,
+     * and released by {@link Lease#close()}.
      *
      * @return the lease, or {@code null} when another replica holds it; a lease granted locally
      *         when the store fails, so the work goes on as under {@code none}
@@ -207,29 +210,72 @@ public final class ClientState {
         try {
             Optional<ClientLease> lease = store.lease(namespace, name, owner, leaseFor);
             succeeded();
-            return lease.map(Lease::new).orElse(null);
+            return lease.map(held -> new Lease(held, leaseFor)).orElse(null);
         } catch (RuntimeException e) {
             failed("lease", e);
-            return new Lease(null);
+            return new Lease(null, leaseFor);
         }
     }
 
     /** A lease of this adapter, released when closed. */
     public final class Lease implements AutoCloseable {
 
-        private final ClientLease lease;
+        private volatile ClientLease lease;
+        // Counted down on close: never an interrupt, which could land inside the store's I/O
+        private final CountDownLatch closed = new CountDownLatch(1);
+        private final Thread renewer;
 
-        private Lease(ClientLease lease) {
+        private Lease(ClientLease lease, Duration leaseFor) {
             this.lease = lease;
+            this.renewer = lease == null ? null
+                    : Thread.ofVirtual().name("ikanos-client-lease").start(() -> renew(leaseFor));
+        }
+
+        /** Extends the lease every third of {@code leaseFor} until closed or lost. */
+        private void renew(Duration leaseFor) {
+            long every = Math.max(1, leaseFor.toMillis() / 3);
+            while (true) {
+                try {
+                    if (closed.await(every, TimeUnit.MILLISECONDS)) {
+                        return;
+                    }
+                } catch (InterruptedException e) {
+                    return;
+                }
+                ClientLease held = lease;
+                if (held == null) {
+                    return;
+                }
+                try {
+                    Optional<ClientLease> renewed = store.renew(held, leaseFor);
+                    if (renewed.isEmpty()) {
+                        return;
+                    }
+                    lease = renewed.get();
+                } catch (RuntimeException e) {
+                    // Retried at the next period; the lease expires on its own if the store stays down.
+                    failed("lease renewal", e);
+                }
+            }
         }
 
         @Override
         public void close() {
-            if (lease == null) {
+            closed.countDown();
+            if (renewer != null) {
+                try {
+                    renewer.join(1_000);
+                } catch (InterruptedException e) {
+                    Thread.currentThread().interrupt();
+                }
+            }
+            ClientLease held = lease;
+            lease = null;
+            if (held == null) {
                 return;
             }
             try {
-                store.release(lease);
+                store.release(held);
             } catch (RuntimeException e) {
                 // Expires on its own.
                 failed("lease release", e);

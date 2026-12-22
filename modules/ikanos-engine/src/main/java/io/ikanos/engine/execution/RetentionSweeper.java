@@ -33,7 +33,9 @@ import io.ikanos.engine.observability.TelemetryBootstrap;
  *
  * <ul>
  *   <li>the executions that ended (completed, failed or cancelled) more than {@code retention}
- *       ago, with the executions nested in them, their journal, inbox, blobs, queue entry and
+ *       ago, and at least {@link #MIN_AGE} ago, so a step still in flight in an execution
+ *       cancelled a moment before (cancelling does not wait for it) finishes before its journal
+ *       goes, with the executions nested in them, their journal, inbox, blobs, queue entry and
  *       lease. Running and waiting executions are never deleted. The index record goes last and
  *       only if the execution is still terminal and ended before the cutoff, so a sweep cut short
  *       is finished by the next one, and two replicas sweeping at once never conflict;</li>
@@ -59,6 +61,9 @@ final class RetentionSweeper implements AutoCloseable {
     /** The name of the sweep's lease. */
     static final String LEASE_NAME = "retention-sweep";
 
+    /** The least time an execution is kept once it ended, whatever {@code retention} says. */
+    static final Duration MIN_AGE = Duration.ofMinutes(1);
+
     /** How long a sweep holds its lease, should its replica stop before releasing it. */
     static final Duration LEASE_FOR = Duration.ofMinutes(5);
 
@@ -79,7 +84,8 @@ final class RetentionSweeper implements AutoCloseable {
      */
     RetentionSweeper(Stores stores, Duration retention, String owner) {
         this.stores = stores;
-        this.retention = retention;
+        this.retention = retention == null || retention.compareTo(MIN_AGE) >= 0 ? retention
+                : MIN_AGE;
         this.owner = owner;
     }
 

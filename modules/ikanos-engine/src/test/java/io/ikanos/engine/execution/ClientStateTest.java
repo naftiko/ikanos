@@ -89,6 +89,10 @@ class ClientStateTest {
 
     @Test
     void readShouldAnswerFromTheCacheForAMoment() {
+        // A clock that does not move: the cache lasts 2 s, however slow the machine
+        ClientState crm = new ClientState(stores.clients(), "crm", key, "pod-a",
+                Clock.fixed(java.time.Instant.parse("2026-12-22T08:00:00Z"),
+                        java.time.ZoneOffset.UTC));
         crm.write("token", json("{\"v\":1}"), null);
         ClientState other = ClientState.over(stores.clients(), "crm", key, "pod-b");
         other.write("token", json("{\"v\":2}"), null);
@@ -126,6 +130,19 @@ class ClientStateTest {
         assertNull(other.tryLease("refresh", Duration.ofSeconds(30)));
         held.close();
         assertNotNull(other.tryLease("refresh", Duration.ofSeconds(30)));
+    }
+
+    @Test
+    void leaseShouldStayHeldWhenTheWorkOutlastsItsDuration() throws InterruptedException {
+        ClientState other = ClientState.over(stores.clients(), "crm", key, "pod-b");
+        ClientState.Lease held = crm.tryLease("refresh", Duration.ofMillis(900));
+
+        // Two lease durations later, the holder renewed it every 300 ms
+        Thread.sleep(2_000);
+
+        assertNull(other.tryLease("refresh", Duration.ofMillis(900)));
+        held.close();
+        assertNotNull(other.tryLease("refresh", Duration.ofMillis(900)));
     }
 
     @Test
