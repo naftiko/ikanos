@@ -14,6 +14,7 @@
 package io.ikanos.engine.events;
 
 import java.time.Duration;
+import java.util.HashMap;
 import java.util.Map;
 import java.util.Optional;
 import java.util.concurrent.CountDownLatch;
@@ -22,6 +23,7 @@ import java.util.concurrent.atomic.AtomicReference;
 import java.util.logging.Level;
 import java.util.logging.Logger;
 
+import io.ikanos.spec.util.IkanosMappers;
 import tools.jackson.databind.node.ObjectNode;
 
 /**
@@ -117,6 +119,29 @@ abstract class CheckSource {
     /** The W3C trace context a delivery carries: none by default. */
     Map<String, String> trace(ObjectNode delivery) {
         return Map.of();
+    }
+
+    /**
+     * The CEL roots of a delivery read back from the dead letters: its top-level fields, values
+     * as Java values and the rest as JSON.
+     */
+    Map<String, Object> replayRoots(ObjectNode delivery) {
+        Map<String, Object> roots = new HashMap<>();
+        delivery.properties().forEach(field -> roots.put(field.getKey(),
+                field.getValue().isValueNode() ? IkanosMappers.json().convertValue(
+                        field.getValue(), Object.class) : field.getValue()));
+        return roots;
+    }
+
+    /**
+     * The envelope of a delivery, as the source maps it: live ({@link #offer}) and when a dead
+     * letter of it is replayed.
+     *
+     * @throws SourceMapping.Invalid when the delivery does not fit the source
+     */
+    EventEnvelope envelope(ObjectNode delivery, Map<String, Object> roots)
+            throws SourceMapping.Invalid {
+        return complete(mapping.envelope(delivery, roots, trace(delivery)), delivery);
     }
 
     /** Completes the envelope of a delivery with what the source alone knows. */
@@ -261,7 +286,7 @@ abstract class CheckSource {
     void offer(ObjectNode delivery, Map<String, Object> roots) {
         EventEnvelope event;
         try {
-            event = complete(mapping.envelope(delivery, roots, trace(delivery)), delivery);
+            event = envelope(delivery, roots);
         } catch (SourceMapping.Invalid e) {
             reject(delivery, e.getMessage());
             return;

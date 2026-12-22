@@ -234,7 +234,7 @@ final class BrokerSource extends CheckSource {
                     new String(record.value(), StandardCharsets.UTF_8));
             parsed = false;
         }
-        Map<String, Object> roots = roots(document);
+        Map<String, Object> roots = documentRoots(document);
         if (!matches(roots)) {
             return;
         }
@@ -281,7 +281,12 @@ final class BrokerSource extends CheckSource {
         }
     }
 
-    static Map<String, Object> roots(ObjectNode document) {
+    @Override
+    Map<String, Object> replayRoots(ObjectNode delivery) {
+        return documentRoots(delivery);
+    }
+
+    static Map<String, Object> documentRoots(ObjectNode document) {
         Map<String, Object> roots = new HashMap<>();
         roots.put(EventExpressions.TOPIC, document.path(EventExpressions.TOPIC).asString());
         roots.put(EventExpressions.PARTITION, document.path(EventExpressions.PARTITION).asLong());
