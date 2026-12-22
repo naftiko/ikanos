@@ -46,6 +46,8 @@ import io.ikanos.spec.util.OperationStepSpec;
  */
 public final class McpOnlyStepValidator {
 
+    private static final String CONSUMED_TOOL = "consumed MCP tool";
+
     private McpOnlyStepValidator() {
     }
 
@@ -76,8 +78,9 @@ public final class McpOnlyStepValidator {
                                         ? " (ref " + operation.getRef() + ")" : "")
                                 + " reaches the " + found + ", which only an MCP client can"
                                 + " answer: sampling and roots requests are MCP only. Expose it"
-                                + " through an MCP tool, or remove the step from what the REST"
-                                + " operation runs.");
+                                + " through an MCP tool, or remove the "
+                                + (found.startsWith(CONSUMED_TOOL) ? "call" : "step")
+                                + " from what the REST operation runs.");
                     }
                 }
             }
@@ -112,7 +115,7 @@ public final class McpOnlyStepValidator {
     private static String inFlow(String name, String prefix, Scope scope, int depth) {
         McpClientToolSpec tool = scope.tools().get(name);
         if (tool != null && (tool.maySample() || tool.mayListRoots())) {
-            return "consumed MCP tool '" + name + "' at " + (prefix.isEmpty() ? "call"
+            return CONSUMED_TOOL + " '" + name + "' at " + (prefix.isEmpty() ? "call"
                     : prefix.substring(0, prefix.length() - 1)) + " (it declares "
                     + (tool.maySample() ? "maySample" : "mayListRoots") + ")";
         }
