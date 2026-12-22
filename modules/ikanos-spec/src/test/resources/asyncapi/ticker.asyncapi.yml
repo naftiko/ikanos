@@ -1,0 +1,42 @@
+asyncapi: 3.0.0
+info:
+  title: Market Ticker
+  version: 1.0.0
+servers:
+  live:
+    host: "{region}.ticker.example"
+    pathname: /v2
+    protocol: wss
+    variables:
+      region:
+        default: eu
+        enum: [eu, us]
+channels:
+  prices:
+    address: /prices/{symbol}
+    parameters:
+      symbol: {}
+    messages:
+      price:
+        payload:
+          type: object
+          properties:
+            symbol: { type: string }
+            price: { type: number }
+  trades:
+    address: /trades
+    messages:
+      trade:
+        schemaFormat: application/vnd.apache.avro;version=1.9.0
+        payload:
+          type: record
+          name: Trade
+          fields:
+            - { name: id, type: string }
+operations:
+  onPrice:
+    action: send
+    channel: { $ref: "#/channels/prices" }
+  onTrade:
+    action: send
+    channel: { $ref: "#/channels/trades" }
