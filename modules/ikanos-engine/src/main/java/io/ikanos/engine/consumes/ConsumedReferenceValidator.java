@@ -207,6 +207,15 @@ public final class ConsumedReferenceValidator {
             throw new IllegalArgumentException(where + " calls '" + prompt.getCall()
                     + "', which is not a prompt of a consumes type mcp adapter");
         }
+        // Only the prompt's own arguments are passed on: each one the consumed prompt
+        // requires must be among them, or every prompts/get would fail
+        for (String required : mcp.requiredPromptArguments(target.name())) {
+            if (!prompt.getArguments().containsKey(required)) {
+                throw new IllegalArgumentException(where + " calls '" + prompt.getCall()
+                        + "', which requires argument '" + required + "', which it does not"
+                        + " declare");
+            }
+        }
     }
 
     private static void checkForward(RestServerForwardSpec forward, String where,

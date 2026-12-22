@@ -182,16 +182,8 @@ public class McpClientAdapter extends ClientAdapter {
                         spec.getDiscoveryCard(), bindings);
         McpServerCards.Card card = cardUrl == null ? null
                 : readCard(spec.getNamespace(), client, cardUrl);
-        try {
-            this.endpoint = endpointOf(spec, card, cardUrl, bindings);
-            this.transport = transport(capability, spec, card, bindings);
-        } catch (RuntimeException e) {
-            // The card was read through the client, started for it
-            if (card != null) {
-                stopQuietly(client, e);
-            }
-            throw e;
-        }
+        this.endpoint = endpointOf(spec, card, cardUrl, bindings);
+        this.transport = transport(capability, spec, card, bindings);
     }
 
     /**
@@ -299,25 +291,28 @@ public class McpClientAdapter extends ClientAdapter {
      * this starts: the card gives what the adapter is built with. A card that cannot be read
      * fails the load.
      */
+    /**
+     * Reads the server card through {@code client}, started for the read only and stopped once
+     * it is done: {@link #start()} starts it again, and a capability rejected later in its load
+     * never stops its adapters.
+     */
     private static McpServerCards.Card readCard(String namespace, Client client, String url) {
         try {
             client.start();
             return McpServerCards.read(client, namespace, url);
         } catch (RuntimeException e) {
-            stopQuietly(client, e);
             throw e;
         } catch (Exception e) {
-            stopQuietly(client, e);
             throw new IllegalArgumentException("consumes '" + namespace
                     + "' cannot read its server card: " + e.getMessage(), e);
-        }
-    }
-
-    private static void stopQuietly(Client client, Exception failure) {
-        try {
-            client.stop();
-        } catch (Exception stopFailure) {
-            failure.addSuppressed(stopFailure);
+        } finally {
+            try {
+                client.stop();
+            } catch (Exception stopFailure) {
+                Context.getCurrentLogger().fine("consumes '" + namespace
+                        + "': stopping the client after reading its server card failed: "
+                        + stopFailure.getMessage());
+            }
         }
     }
 
@@ -445,6 +440,18 @@ public class McpClientAdapter extends ClientAdapter {
     /** Whether this adapter declares a prompt named {@code name}. */
     public boolean declaresPrompt(String name) {
         return getMcpClientSpec().getPrompts().containsKey(name);
+    }
+
+    /**
+     * The arguments the declared prompt {@code name} requires, or {@code null} when none is
+     * declared under that name.
+     */
+    public java.util.List<String> requiredPromptArguments(String name) {
+        McpClientPromptSpec prompt = getMcpClientSpec().getPrompts().get(name);
+        return prompt == null ? null : prompt.getArguments().entrySet().stream()
+                .filter(argument -> argument.getValue() != null
+                        && argument.getValue().isRequired())
+                .map(Map.Entry::getKey).toList();
     }
 
     /** Whether this adapter declares a resource named {@code name}. */

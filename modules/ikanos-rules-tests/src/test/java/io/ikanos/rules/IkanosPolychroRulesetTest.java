@@ -1604,6 +1604,15 @@ public class IkanosPolychroRulesetTest {
                 + result.output());
     }
 
+    @Test
+    public void flowCallSemanticsShouldNotFireWhenASafeFlowReadsAConsumedMcpResourceOrPrompt() {
+        LintResult result = lintFixtureAtSeverity("rules/polychro-mcp-consumes-compliant.yaml",
+            "info");
+        assertTrue(!result.output().contains("ikanos-flow-call-semantics-conservative"),
+            "Expected resources/read and prompts/get to count as safe and idempotent.\n"
+                + result.output());
+    }
+
     // ────────────────────────────────────────────────────────────────
     // Consumed oauth2 rules (#1217)
     // ────────────────────────────────────────────────────────────────
