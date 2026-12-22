@@ -13,6 +13,7 @@
  */
 package io.ikanos.engine.events;
 
+import java.nio.charset.StandardCharsets;
 import java.time.Clock;
 import java.time.Instant;
 import java.util.ArrayList;
@@ -159,13 +160,11 @@ final class StatefulTriggers {
             return Offer.DROPPED;
         }
         FlowTriggerSpec spec = trigger.spec();
-        if (spec.getThrottle() != null) {
-            long period = Math.floorDiv(clock.instant().toEpochMilli(), spec.getThrottle());
-            return executions.startCollected(trigger, "throttle\n" + key + "\n" + period, event,
-                    trigger.inputs(event), List.of()) ? Offer.TAKEN : Offer.DROPPED;
-        }
         String buffer = bufferId(trigger, key);
         String path = EVENT_PATH + TriggeredExecutions.digest(trigger.key(event));
+        if (spec.getThrottle() != null) {
+            return throttle(trigger, buffer, path, key, event);
+        }
         synchronized (guard(buffer)) {
             // Read in the guard: a window this process closes meanwhile does not get the event
             Instant now = clock.instant();
@@ -196,6 +195,35 @@ final class StatefulTriggers {
             }
         }
         return Offer.TAKEN;
+    }
+
+    /**
+     * Starts a throttle's flow if the event is the first of its period. The event is marked in
+     * the key's buffer first, with its period, and the mark acknowledged once asked to start: a
+     * repeat in a later period starts nothing, and one after a crash between the two asks the
+     * start of the period it was marked with again.
+     */
+    private Offer throttle(FlowTrigger trigger, String buffer, String path, String key,
+            EventEnvelope event) {
+        ExecutionId id = new ExecutionId(buffer);
+        NodePath mark = NodePath.of(path);
+        synchronized (guard(buffer)) {
+            long period = Math.floorDiv(clock.instant().toEpochMilli(),
+                    trigger.spec().getThrottle());
+            boolean first = inbox.deliver(id, mark,
+                    Long.toString(period).getBytes(StandardCharsets.US_ASCII));
+            if (!first) {
+                byte[] marked = inbox.pending(id).get(mark);
+                if (marked == null) {
+                    return Offer.REPEATED;
+                }
+                period = Long.parseLong(new String(marked, StandardCharsets.US_ASCII));
+            }
+            boolean started = executions.startCollected(trigger,
+                    "throttle\n" + key + "\n" + period, event, trigger.inputs(event), List.of());
+            inbox.acknowledge(id, mark);
+            return !first ? Offer.REPEATED : started ? Offer.TAKEN : Offer.DROPPED;
+        }
     }
 
     /** What became of an event a stateful trigger was offered. */
@@ -230,8 +258,10 @@ final class StatefulTriggers {
         } else {
             EventWindowSpec window = spec.getWindow();
             switch (window.getKind()) {
-                case EventWindowSpec.SLIDING -> sliding(trigger, buffer, key, path,
-                        kept.arrivedAt());
+                case EventWindowSpec.SLIDING -> {
+                    sliding(trigger, buffer, key, path, kept.arrivedAt());
+                    schedule(buffer, last.plusMillis(window.getSizeMs()));
+                }
                 case EventWindowSpec.SESSION -> schedule(buffer,
                         last.plusMillis(window.getSizeMs()));
                 default -> scheduleWindows(buffer, window, kept.arrivedAt());
@@ -250,7 +280,11 @@ final class StatefulTriggers {
         EventWindowSpec window = trigger.spec().getWindow();
         long size = window.getSizeMs();
         switch (window.getKind()) {
-            case EventWindowSpec.SLIDING -> sliding(trigger, buffer, key, path, now);
+            case EventWindowSpec.SLIDING -> {
+                sliding(trigger, buffer, key, path, now);
+                // Empties the buffer once its key is quiet
+                schedule(buffer, now.plusMillis(size));
+            }
             case EventWindowSpec.SESSION -> {
                 schedule(buffer, now.plusMillis(size));
                 if (count(buffer) >= trigger.spec().getMaxEvents()) {
@@ -320,7 +354,15 @@ final class StatefulTriggers {
             if (EventWindowSpec.SESSION.equals(spec.getWindow().getKind())) {
                 return session(trigger, buffer, key, now, false);
             }
-            if (EventWindowSpec.SLIDING.equals(spec.getWindow().getKind()) || split < 0) {
+            if (EventWindowSpec.SLIDING.equals(spec.getWindow().getKind())) {
+                // Takes out what no window holds any more, until the buffer is empty
+                List<Buffered> left = expire(buffer,
+                        now.minusMillis(spec.getWindow().getSizeMs()));
+                return left.isEmpty() ? Optional.empty()
+                        : Optional.of(left.get(left.size() - 1).arrivedAt()
+                                .plusMillis(spec.getWindow().getSizeMs()));
+            }
+            if (split < 0) {
                 return Optional.empty();
             }
             long end = Long.parseLong(name.substring(split + 1));
