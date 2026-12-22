@@ -68,6 +68,14 @@ class McpSkillsTest {
     }
 
     @Test
+    void documentShouldKeepTheDigitsOfAVersionWrittenAsADecimalNumber() {
+        JsonNode document = McpSkills.document("billing", skill(null, "1.10"),
+                text(SKILL_MD.replace("version: \"2.1.0\"", "version: 1.10")));
+
+        assertEquals("1.10", document.path("version").asString());
+    }
+
+    @Test
     void documentShouldGiveANullVersionWhenTheFrontmatterHasNone() {
         JsonNode document = McpSkills.document("billing", skill(null, null),
                 text(SKILL_MD.replace("metadata:\n  version: \"2.1.0\"\n", "")));

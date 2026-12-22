@@ -13,6 +13,7 @@
  */
 package io.ikanos.engine.consumes.mcp;
 
+import java.math.BigDecimal;
 import java.nio.charset.StandardCharsets;
 import java.util.Base64;
 import java.util.Map;
@@ -20,6 +21,8 @@ import java.util.Objects;
 import io.ikanos.engine.exposes.mcp.SkillMarkdownRenderer;
 import io.ikanos.spec.consumes.mcp.McpClientSkillSpec;
 import io.ikanos.spec.util.IkanosMappers;
+import tools.jackson.core.type.TypeReference;
+import tools.jackson.databind.DeserializationFeature;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
 import tools.jackson.databind.node.ObjectNode;
@@ -32,6 +35,10 @@ import tools.jackson.databind.node.ObjectNode;
 final class McpSkills {
 
     private static final ObjectMapper JSON = IkanosMappers.json();
+
+    /** Reads a frontmatter with its decimals as written, {@code 1.10} not {@code 1.1}. */
+    private static final ObjectMapper DECIMALS = IkanosMappers.yamlBuilder()
+            .enable(DeserializationFeature.USE_BIG_DECIMAL_FOR_FLOATS).build();
 
     private McpSkills() {
     }
@@ -62,7 +69,7 @@ final class McpSkills {
             throw new McpClientException(what + " has a SKILL.md whose frontmatter names the"
                     + " skill '" + name + "', not '" + expected + "'");
         }
-        String version = version(frontmatter);
+        String version = version(frontmatter, markdown);
         if (skill.getPin() != null && !skill.getPin().equals(version)) {
             throw new McpClientException(what + " is of version "
                     + (version == null ? "(none)" : "'" + version + "'")
@@ -97,13 +104,44 @@ final class McpSkills {
         return skill.getName();
     }
 
-    /** The {@code metadata.version} of a frontmatter, as text, or {@code null}. */
-    static String version(Map<String, Object> frontmatter) {
-        if (frontmatter.get("metadata") instanceof Map<?, ?> metadata) {
-            Object version = metadata.get("version");
-            return version == null ? null : Objects.toString(version);
+    /**
+     * The {@code metadata.version} of the frontmatter of {@code markdown}, as written, or
+     * {@code null}: a number keeps the digits it was written with ({@code 1.10} stays
+     * {@code 1.10}), which the parsed {@code frontmatter} has lost.
+     */
+    static String version(Map<String, Object> frontmatter, String markdown) {
+        if (!(frontmatter.get("metadata") instanceof Map<?, ?> metadata)
+                || metadata.get("version") == null) {
+            return null;
         }
-        return null;
+        Object version = metadata.get("version");
+        if (version instanceof Number) {
+            Object written = writtenVersion(markdown);
+            if (written instanceof BigDecimal decimal) {
+                return decimal.toPlainString();
+            }
+        }
+        return Objects.toString(version);
+    }
+
+    /** The {@code metadata.version} of the frontmatter of {@code markdown}, a decimal kept so. */
+    private static Object writtenVersion(String markdown) {
+        String text = markdown.replace("\r\n", "\n").replace('\r', '\n');
+        if (text.startsWith("\uFEFF")) {
+            text = text.substring(1);
+        }
+        int end = text.indexOf("\n---", 3);
+        if (!text.startsWith("---\n") || end < 0) {
+            return null;
+        }
+        try {
+            Map<String, Object> frontmatter = DECIMALS.readValue(text.substring(4, end + 1),
+                    new TypeReference<Map<String, Object>>() {});
+            return frontmatter != null && frontmatter.get("metadata") instanceof Map<?, ?> m
+                    ? m.get("version") : null;
+        } catch (RuntimeException e) {
+            return null;
+        }
     }
 
     /** The text of the single content of a read: {@code text}, or a UTF-8 {@code blob}. */
