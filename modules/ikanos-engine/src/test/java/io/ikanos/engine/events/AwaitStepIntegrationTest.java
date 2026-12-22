@@ -41,10 +41,18 @@ import org.junit.jupiter.api.io.TempDir;
 
 
 import io.ikanos.Capability;
+import io.ikanos.durable.ExecutionId;
+import io.ikanos.durable.NodePath;
+import io.ikanos.durable.core.JournaledRunner;
+import io.ikanos.durable.store.ExecutionRecord;
+import io.ikanos.durable.store.ExecutionStatus;
 import io.ikanos.durable.store.LoggedEvent;
+import io.ikanos.engine.execution.StepInterpreter;
 import io.ikanos.spec.IkanosSpec;
 import io.ikanos.spec.util.IkanosMappers;
 import io.ikanos.spec.util.VersionHelper;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.node.ObjectNode;
 
 /**
  * The {@code await} step (plan item 22) on a webhook source: a flow parked until its event
@@ -313,6 +321,45 @@ class AwaitStepIntegrationTest {
         List<LoggedEvent> events = awaitEvents(found ->
                 count(found, "voyages.voyage-completed") == 1);
         assertEquals(1, count(events, "voyages.voyage-completed"), events.toString());
+    }
+
+    @Test
+    void aParkedFlowShouldBeWokenByTheSweepWhenItsWakeWasLost() throws Exception {
+        int port = freePort();
+        capability = load(durability("local", folder.resolve("lost-wake")), port, 600_000,
+                "continue");
+        capability.start();
+        assertEquals(204, deliver(port, "msg-1", departure("d-1", "IMO9", "departed"), true)
+                .statusCode());
+        JournaledRunner runner = capability.getDurability().runner();
+        List<ExecutionRecord> waits = List.of();
+        for (int i = 0; i < 50 && waits.isEmpty(); i++) {
+            Thread.sleep(100);
+            waits = runner.listLabelled(ExecutionStatus.RUNNING, AwaitedEvents.LABEL, null, null,
+                    10);
+        }
+        assertEquals(1, waits.size(), waits.toString());
+        TriggeredExecutions executions = capability.getEvents().executions();
+        assertEquals(0, executions.wakeArrived(), "nothing arrived yet");
+
+        // What AwaitedEvents#resolve does, short of the wake: as a process that stopped there
+        ExecutionId wait = waits.get(0).executionId();
+        JsonNode input = IkanosMappers.json().valueToTree(runner.input(wait).orElseThrow());
+        ObjectNode arrived = IkanosMappers.json().createObjectNode();
+        arrived.put(StepInterpreter.TIMED_OUT, false);
+        arrived.putObject("event").putObject("data").put("imo", "IMO9")
+                .put("newStatus", "arrived");
+        runner.deliver(new ExecutionId(input.path("root").asString()), AwaitedEvents.mark(wait),
+                Boolean.TRUE);
+        runner.deliver(new ExecutionId(input.path("execution").asString()),
+                new NodePath(input.path("path").asString()), arrived);
+        runner.compareAndSetStatus(wait, ExecutionStatus.RUNNING, ExecutionStatus.COMPLETED);
+
+        assertEquals(1, executions.wakeArrived());
+        List<LoggedEvent> events = awaitEvents(found ->
+                count(found, "voyages.voyage-completed") == 1);
+        assertEquals(1, count(events, "voyages.voyage-completed"), events.toString());
+        assertEquals(0, executions.wakeArrived(), "the mark is read by the run it started");
     }
 
     @Test
