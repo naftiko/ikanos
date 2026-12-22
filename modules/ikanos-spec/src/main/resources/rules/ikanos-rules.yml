@@ -622,7 +622,8 @@ rules:
     message: "A step that asks the caller (`elicit`, `sample` or `roots`) after a call that is not read-only needs a durability mode."
     description: >
       Under the `none` durability mode, an answer to an `elicit` step (or to a
-      `sample` or `roots` step, which ask the caller too) replays
+      `sample` or `roots` step, or to a call to a consumed MCP tool declared
+      `mayElicit`, `maySample` or `mayListRoots`, which ask the caller too) replays
       the steps from the start with the answers collected so far (a stateless
       multi round-trip request). Every call before the question therefore runs
       again on each answer, which is only harmless when it is read-only: a
@@ -2864,7 +2865,8 @@ rules:
       The retry of an out-of-band upload runs the tool directly: its `requestState`
       cannot also carry answers to questions. A tool that takes files out of band (a
       `ref` to a flow with `upload`, or hosted uploads) and may ask for input
-      (`elicit`) makes the adapter fail to load.
+      (an `elicit`, `sample` or `roots` step, or a consumed MCP tool declared
+      `mayElicit`, `maySample` or `mayListRoots`) makes the adapter fail to load.
     severity: error
     recommended: true
     given: "$"

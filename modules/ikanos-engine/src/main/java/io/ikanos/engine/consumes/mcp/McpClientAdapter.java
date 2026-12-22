@@ -224,7 +224,7 @@ public class McpClientAdapter extends ClientAdapter {
                 : readCard(spec.getNamespace(), client, cardUrl);
         this.endpoint = endpointOf(spec, card, cardUrl, bindings);
         this.transport = transport(capability, spec, card, bindings);
-        // Files extension (experimental): declared on every request only when files is
+        // Files extension (experimental): declared on every request only when files is set
         this.transport.declareFiles(spec.getFiles() != null);
     }
 
