@@ -138,9 +138,7 @@ public final class AsyncImportConverter {
 
     /** A title in kebab-case, or {@code events} when it has no letter or digit. */
     static String deriveNamespace(String title) {
-        String kebab = title.replaceAll("[^A-Za-z0-9]+", "-").replaceAll("([a-z0-9])([A-Z])",
-                "$1-$2").toLowerCase(Locale.ROOT).replaceAll("^-+|-+$", "");
-        return kebab.isEmpty() ? "events" : kebab;
+        return title.chars().anyMatch(Character::isLetterOrDigit) ? kebab(title) : "events";
     }
 
     /**
@@ -199,8 +197,10 @@ public final class AsyncImportConverter {
                         + " declare the adapter by hand instead");
                 return null;
             }
-            host = bindVariables(host, server, serverName(async, document), todos);
-            pathname = bindVariables(pathname, server, serverName(async, document), todos);
+            Map<String, String> bindings = new LinkedHashMap<>();
+            host = bindVariables(host, server, serverName(async, document), bindings, todos);
+            pathname = bindVariables(pathname, server, serverName(async, document), bindings,
+                    todos);
         }
 
         Map<String, EventSourceSpec> sources = new LinkedHashMap<>();
@@ -702,16 +702,27 @@ public final class AsyncImportConverter {
     /**
      * {@code text} with each server variable {@code {name}} as the binding
      * {@code {{NAME}}}, reporting each one, with its default and its values when the document
-     * gives them.
+     * gives them: once per binding, across the calls that share {@code bindings} (by binding,
+     * the variable it was first written for), and naming the variables that share one.
      */
     static String bindVariables(String text, JsonNode server, String serverName,
-            List<String> todos) {
+            Map<String, String> bindings, List<String> todos) {
         Matcher matcher = VARIABLE.matcher(text);
         StringBuilder bound = new StringBuilder();
         while (matcher.find()) {
             String variable = matcher.group(1);
             String binding = variable.replaceAll("([a-z0-9])([A-Z])", "$1_$2")
                     .replaceAll("[^A-Za-z0-9]+", "_").toUpperCase(Locale.ROOT);
+            matcher.appendReplacement(bound, Matcher.quoteReplacement("{{" + binding + "}}"));
+            String first = bindings.putIfAbsent(binding, variable);
+            if (first != null) {
+                if (!first.equals(variable)) {
+                    todos.add("server '" + serverName + "': variables '" + first + "' and '"
+                            + variable + "' are both written as the binding {{" + binding
+                            + "}}: rename one if they differ");
+                }
+                continue;
+            }
             JsonNode declared = server.path("variables").path(variable);
             StringBuilder todo = new StringBuilder("server '" + serverName + "': variable '"
                     + variable + "' is written as the binding {{" + binding + "}}: declare it"
@@ -726,7 +737,6 @@ public final class AsyncImportConverter {
                 todo.append(" (one of ").append(String.join(", ", values)).append(")");
             }
             todos.add(todo.toString());
-            matcher.appendReplacement(bound, Matcher.quoteReplacement("{{" + binding + "}}"));
         }
         matcher.appendTail(bound);
         return bound.toString();

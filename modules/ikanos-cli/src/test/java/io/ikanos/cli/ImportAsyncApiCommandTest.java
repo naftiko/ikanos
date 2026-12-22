@@ -63,7 +63,7 @@ class ImportAsyncApiCommandTest {
     }
 
     @Test
-    void importShouldWriteTheTodosAsCommentsAndStillValidateAsYaml() throws Exception {
+    void importShouldWriteTheTodosAsCommentsAtTheHeadOfTheYaml() throws Exception {
         Path output = tempDir.resolve("ticker-consumes.yml");
 
         assertEquals(0, run("import", "asyncapi", fixture("ticker.asyncapi.yml").toString(),
@@ -138,6 +138,36 @@ class ImportAsyncApiCommandTest {
         JsonNode message = document.path("components").path("messages")
                 .path("voyages-mcp.on-ship-departed");
         assertTrue(message.toString().contains("shipId"), message.toString());
+    }
+
+    @Test
+    void importWithExposeMcpAloneShouldServeTheSourcesAndValidate() throws Exception {
+        Path output = tempDir.resolve("served.yml");
+
+        assertEquals(0, run("import", "asyncapi", fixture("voyages.asyncapi.yml").toString(),
+                "--expose-mcp", "-o", output.toString()));
+
+        JsonNode capability = IkanosMappers.yaml().readTree(Files.readString(output))
+                .path("capability");
+        assertFalse(capability.has("aggregates"));
+        assertEquals("voyages.on-ship-departed", capability.path("exposes").get(0)
+                .path("events").path("on-ship-departed").path("source").asString());
+        assertEquals(0, run("validate", output.toString()));
+    }
+
+    @Test
+    void importWithAggregateAloneShouldWriteContractsAndValidate() throws Exception {
+        Path output = tempDir.resolve("domain.yml");
+
+        assertEquals(0, run("import", "asyncapi", fixture("voyages.asyncapi.yml").toString(),
+                "--aggregate", "-o", output.toString()));
+
+        JsonNode capability = IkanosMappers.yaml().readTree(Files.readString(output))
+                .path("capability");
+        assertFalse(capability.has("exposes"));
+        assertTrue(capability.path("aggregates").get(0).path("flows")
+                .has("translate-on-ship-departed"));
+        assertEquals(0, run("validate", output.toString()));
     }
 
     @Test
