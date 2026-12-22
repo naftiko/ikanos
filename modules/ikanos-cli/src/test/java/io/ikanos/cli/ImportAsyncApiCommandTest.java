@@ -80,6 +80,19 @@ class ImportAsyncApiCommandTest {
     }
 
     @Test
+    void importOfAWebSocketDocumentShouldValidateOnceItsEventIdIsFilledIn() throws Exception {
+        Path output = tempDir.resolve("quotes-consumes.yml");
+        assertEquals(0, run("import", "asyncapi", fixture("quotes.asyncapi.yml").toString(),
+                "-o", output.toString()));
+        String yaml = Files.readString(output);
+        assertTrue(yaml.contains("eventId: \"TODO\""), yaml);
+
+        Files.writeString(output, yaml.replace("eventId: \"TODO\"", "eventId: \"$.id\""));
+
+        assertEquals(0, run("validate", output.toString()));
+    }
+
+    @Test
     void importShouldWriteJsonWhenAsked() throws Exception {
         Path output = tempDir.resolve("voyages.json");
 

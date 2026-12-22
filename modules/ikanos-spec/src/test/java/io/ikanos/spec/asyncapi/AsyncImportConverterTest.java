@@ -88,6 +88,31 @@ class AsyncImportConverterTest {
     }
 
     @Test
+    void importFileShouldGiveTheWebSocketAdapterTypeAsyncExpandsTo() throws Exception {
+        AsyncImportConverter.Conversion conversion = imported(fixture("quotes.asyncapi.yml"));
+        HttpClientSpec http = assertInstanceOf(HttpClientSpec.class, conversion.client());
+        assertEquals(1, conversion.todos().size(), conversion.todos().toString());
+        // The one to-do: the event ID, which type: async takes from an events override
+        http.getEvents().get("on-quote").setEventId("$.id");
+
+        IkanosSpec spec = IkanosMappers.yaml().readValue("""
+                ikanos: "%s"
+                consumes:
+                  - type: async
+                    namespace: quotes
+                    spec: quotes.asyncapi.yml
+                    events:
+                      on-quote:
+                        from: onQuote
+                        eventId: "$.id"
+                """.formatted(VersionHelper.getSchemaVersion()), IkanosSpec.class);
+        AsyncClientExpander.expand(spec, folder);
+
+        JsonNode loaded = IkanosMappers.json().valueToTree(reloaded(http));
+        assertEquals(IkanosMappers.json().valueToTree(spec.getConsumes().get(0)), loaded);
+    }
+
+    @Test
     void importFileShouldDeriveTheNamespaceFromTheTitle() throws Exception {
         AsyncImportConverter.Conversion conversion = imported(fixture("voyages.asyncapi.yml"));
 
@@ -102,6 +127,7 @@ class AsyncImportConverterTest {
         assertEquals("market-ticker", AsyncImportConverter.deriveNamespace("Market Ticker"));
         assertEquals("shop-events", AsyncImportConverter.deriveNamespace("ShopEvents"));
         assertEquals("events", AsyncImportConverter.deriveNamespace(" -- "));
+        assertEquals("events", AsyncImportConverter.deriveNamespace("\u65e5\u672c"));
     }
 
     @Test
