@@ -60,7 +60,7 @@ capability:
           description: A build finished
           outputParameters:
             ref: { type: string }
-        # ikanos-event-kind-trigger: no flow with an await step emits this derived event
+        # ikanos-event-kind-trigger: only a window flow, no correlating or await one, emits this derived event
         builds-summarized:
           description: The builds of the day
           kind: derived
@@ -70,7 +70,31 @@ capability:
           description: A build was retried
           outputParameters:
             attempt: { type: integer }
+        # ikanos-event-kind-trigger: only a flow without a window trigger emits this projection
+        builds-tallied:
+          description: The builds of each hour were counted
+          kind: projection
+          outputParameters:
+            count: { type: integer }
       flows:
+        # ikanos-event-stateful-memory: a window under durability mode memory
+        # ikanos-event-ordered-redundant: ordered with a window
+        # ikanos-event-ordered-source: ordered by key on a source without key
+        tally-pushes:
+          description: Counts the pushes of each minute
+          on:
+            event: github.push-received
+            window: { kind: tumbling, sizeMs: 60000 }
+            maxEvents: 100
+            ordered: key
+            with: { count: "$.window.count" }
+          inputParameters:
+            count: { type: integer, description: The pushes, required: true }
+          steps:
+            - name: summarized
+              type: emit
+              event: builds.builds-summarized
+              with: { count: "{{count}}" }
         start-build:
           description: Starts a build on a push
           on:
@@ -83,9 +107,9 @@ capability:
               type: emit
               event: builds.build-started
               with: { ref: "{{ref}}" }
-            - name: summarized
+            - name: tallied
               type: emit
-              event: builds.builds-summarized
+              event: builds.builds-tallied
               with: { count: 1 }
         # ikanos-event-no-cycles: build-started starts run-build, whose build-finished starts
         # rebuild, whose build-started starts run-build again

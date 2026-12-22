@@ -39,6 +39,7 @@ import io.ikanos.spec.events.EventContractSpec;
 import io.ikanos.spec.events.EventDeliverySpec;
 import io.ikanos.spec.events.EventPayloadParameterSpec;
 import io.ikanos.spec.events.EventSourceSpec;
+import io.ikanos.spec.events.EventWindowSpec;
 import io.ikanos.spec.events.FlowTriggerSpec;
 import io.ikanos.spec.events.McpExposedEventSpec;
 import io.ikanos.spec.events.WebhooksSpec;
@@ -706,6 +707,7 @@ public final class EventsValidator {
             expression(findings, "The on.key of " + where, on.getKey(), Result.KEY, key);
             triggerInputs(findings, where, flow, on);
             ordered(findings, where, on, index);
+            stateful(findings, where, on);
         }
         List<OperationStepSpec> steps = NestedSteps.all(flow.getSteps());
         if (on != null) {
@@ -796,6 +798,145 @@ public final class EventsValidator {
                         + " key, such as the ship or the order each event is about.");
             }
         }
+    }
+
+    /** The root a correlation's {@code complete} predicate reads. */
+    public static final String CORRELATION = "correlation";
+
+    /** The fields of {@code $.correlation} a source's name may not take. */
+    static final Set<String> CORRELATION_FIELDS = Set.of("key", "count", "events");
+
+    /** The most hopping windows one event may fall in: {@code sizeMs / advanceMs}. */
+    public static final long MAX_HOPS = 100;
+
+    /**
+     * Checks the stateful options of a trigger (phase 3): at most one of {@code correlate},
+     * {@code window}, {@code debounce} and {@code throttle}; the fields of each only with it;
+     * and the bounds of open issue B7, without which their state would grow with no limit: a
+     * correlation needs {@code withinMs} and {@code maxEvents}, a window {@code maxEvents}, and
+     * a hopping window at most {@value #MAX_HOPS} windows per event.
+     */
+    static void stateful(Findings findings, String where, FlowTriggerSpec on) {
+        List<String> options = on.getStatefulOptions();
+        String prefix = "The trigger (on) of " + where;
+        if (options.size() > 1) {
+            findings.errors().add(prefix + " declares " + String.join(" and ", options)
+                    + ": a trigger keeps one kind of state, so declare one of them.");
+        }
+        String option = options.isEmpty() ? null : options.get(0);
+        boolean correlates = on.getCorrelate() != null;
+        boolean windowed = on.getWindow() != null;
+        if (!correlates) {
+            for (String field : new String[] {"complete", "withinMs", "onTimeout"}) {
+                if (declared(on, field)) {
+                    findings.errors().add(prefix + " declares " + field + " without correlate:"
+                            + " it applies to a correlation only.");
+                }
+            }
+        }
+        if (!correlates && !windowed) {
+            for (String field : new String[] {"maxEvents", "onOverflow"}) {
+                if (declared(on, field)) {
+                    findings.errors().add(prefix + " declares " + field + " without correlate"
+                            + " or window: it bounds their events only.");
+                }
+            }
+        }
+        if (on.getGroupBy() != null && (option == null || correlates)) {
+            findings.errors().add(prefix + " declares groupBy " + (correlates
+                    ? "with correlate, whose key is correlate itself" : "without window, debounce"
+                            + " or throttle") + ": remove it.");
+        }
+        if (option != null && on.getKeyTtlMs() != null) {
+            findings.errors().add(prefix + " declares keyTtlMs with " + option + ", which keeps"
+                    + " its own state: an event is dropped as a repeat only within it.");
+        }
+        if (correlates) {
+            if (on.getComplete() == null) {
+                findings.errors().add(prefix + " correlates without complete: declare when a"
+                        + " correlation is complete (all, count: n or a condition).");
+            }
+            if (on.getWithinMs() == null) {
+                findings.errors().add(prefix + " correlates without withinMs: a correlation"
+                        + " must end, or its state grows with every key that never completes."
+                        + " Declare how long it waits for its events.");
+            }
+            if (on.getMaxEvents() == null) {
+                findings.errors().add(prefix + " correlates without maxEvents: declare the most"
+                        + " events one correlation keeps.");
+            }
+            Integer count = on.getCompleteCount();
+            if (count != null && on.getMaxEvents() != null && count > on.getMaxEvents()) {
+                findings.errors().add(prefix + " completes at " + count + " events but keeps"
+                        + " at most " + on.getMaxEvents() + " (maxEvents): it could never"
+                        + " complete.");
+            }
+            if (on.getComplete() != null && count == null && !(on.getComplete() instanceof String)) {
+                findings.errors().add(prefix + " has a complete that is neither all, count: n"
+                        + " nor a condition.");
+            }
+            Scope scope = new Scope();
+            scope.root(CORRELATION, EventExpressions.DYN_MAP);
+            expression(findings, "The on.complete of " + where, on.getCompletePredicate(),
+                    Result.BOOLEAN, scope);
+            Map<String, String> names = new LinkedHashMap<>();
+            for (String event : on.getEventNames()) {
+                String name = event.substring(event.indexOf('.') + 1);
+                if (CORRELATION_FIELDS.contains(name)) {
+                    findings.errors().add(prefix + " correlates event '" + event + "', whose"
+                            + " name '" + name + "' is a field of $.correlation: give the source"
+                            + " or contract another name.");
+                }
+                String other = names.put(name, event);
+                if (other != null) {
+                    findings.errors().add(prefix + " correlates '" + other + "' and '" + event
+                            + "', which share the name '" + name + "' under $.correlation:"
+                            + " rename one.");
+                }
+            }
+        }
+        if (windowed) {
+            if (on.getMaxEvents() == null) {
+                findings.errors().add(prefix + " has a window without maxEvents: declare the"
+                        + " most events one window keeps.");
+            }
+            EventWindowSpec window = on.getWindow();
+            Long size = window.getSizeMs();
+            Long advance = window.getAdvanceMs();
+            String kind = window.getKind();
+            if (EventWindowSpec.HOPPING.equals(kind)) {
+                if (advance == null) {
+                    findings.errors().add(prefix + " has a hopping window without advanceMs.");
+                } else if (size != null && advance >= size) {
+                    findings.errors().add(prefix + " has a hopping window whose advanceMs is"
+                            + " not less than its sizeMs: use a tumbling window.");
+                } else if (size != null && Math.ceilDiv(size, advance) > MAX_HOPS) {
+                    findings.errors().add(prefix + " has a hopping window in which each event"
+                            + " falls in " + Math.ceilDiv(size, advance) + " windows, more than "
+                            + MAX_HOPS + ": raise advanceMs.");
+                }
+            } else if (advance != null) {
+                findings.errors().add(prefix + " declares advanceMs on a " + kind + " window:"
+                        + " only a hopping window advances.");
+            }
+            if (EventWindowSpec.SESSION.equals(kind)
+                    && on.getOnOverflow() != null) {
+                findings.errors().add(prefix + " declares onOverflow on a session window, which"
+                        + " closes when it holds maxEvents: remove it.");
+            }
+        }
+    }
+
+    /** Whether the trigger declares the correlation or bound field {@code field}. */
+    private static boolean declared(FlowTriggerSpec on, String field) {
+        return switch (field) {
+            case "complete" -> on.getComplete() != null;
+            case "withinMs" -> on.getWithinMs() != null;
+            case "onTimeout" -> on.getOnTimeout() != null;
+            case "maxEvents" -> on.getMaxEvents() != null;
+            case "onOverflow" -> on.getOnOverflow() != null;
+            default -> false;
+        };
     }
 
     /**

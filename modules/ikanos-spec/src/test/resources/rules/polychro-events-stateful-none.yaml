@@ -1,0 +1,64 @@
+ikanos: "1.0.0-beta12"
+info:
+  title: "Stateful trigger under none"
+  description: "A correlating trigger under durability mode none, which keeps no state"
+capability:
+  aggregates:
+    - title: Voyages
+      namespace: voyages
+      events:
+        ship-departed:
+          description: A ship left its berth
+          kind: translated
+          outputParameters:
+            imo: { type: string, required: true }
+        ship-cleared:
+          description: A ship was cleared
+          kind: translated
+          outputParameters:
+            imo: { type: string, required: true }
+        departure-cleared:
+          description: A departed ship was cleared
+          kind: derived
+          outputParameters:
+            imo: { type: string, required: true }
+      flows:
+        depart:
+          description: Records a departure
+          inputParameters:
+            imo: { type: string, description: The ship's IMO number, required: true }
+          steps:
+            - name: departed
+              type: emit
+              event: voyages.ship-departed
+              with: { imo: "{{imo}}" }
+            - name: cleared
+              type: emit
+              event: voyages.ship-cleared
+              with: { imo: "{{imo}}" }
+        # ikanos-event-stateful-durability: correlate under durability mode none
+        clear-departure:
+          description: Publishes the ships departed and cleared within an hour
+          on:
+            events: [voyages.ship-departed, voyages.ship-cleared]
+            correlate: "$.data.imo"
+            complete: all
+            withinMs: 3600000
+            maxEvents: 10
+            with: { imo: "$.correlation.key" }
+          inputParameters:
+            imo: { type: string, description: The ship's IMO number, required: true }
+          steps:
+            - name: publish
+              type: emit
+              event: voyages.departure-cleared
+              with: { imo: "{{imo}}" }
+  exposes:
+    - type: mcp
+      namespace: voyages-mcp
+      address: localhost
+      port: 3001
+      tools:
+        depart:
+          description: Records a departure
+          ref: voyages.depart
