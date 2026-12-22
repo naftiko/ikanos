@@ -61,6 +61,8 @@ class UpstreamLogsTest {
     private volatile JsonNode lastMeta;
     /** The log messages the upstream sends before the result of a {@code tools/call}. */
     private volatile List<String> logs = List.of();
+    /** The log messages the upstream sends before its answer to {@code server/discover}. */
+    private volatile List<String> probeLogs = List.of();
 
     /**
      * What the engine logs on the {@code org.restlet} logger, which {@code Context.getCurrentLogger}
@@ -106,14 +108,18 @@ class UpstreamLogsTest {
                     };
                     String message = "{\"jsonrpc\":\"2.0\",\"id\":" + rpc.path("id") + ","
                             + body + "}";
-                    if (!"tools/call".equals(method)) {
+                    List<String> sent = "server/discover".equals(method) ? probeLogs
+                            : "tools/call".equals(method) ? logs : List.of();
+                    if (!"tools/call".equals(method) && sent.isEmpty()) {
                         response.setEntity(new StringRepresentation(message,
                                 MediaType.APPLICATION_JSON));
                         return;
                     }
-                    lastMeta = rpc.path("params").path("_meta");
+                    if ("tools/call".equals(method)) {
+                        lastMeta = rpc.path("params").path("_meta");
+                    }
                     StringBuilder stream = new StringBuilder();
-                    for (String log : logs) {
+                    for (String log : sent) {
                         stream.append("event: message\ndata: {\"jsonrpc\":\"2.0\",\"method\":"
                                 + "\"notifications/message\",\"params\":").append(log)
                                 .append("}\n\n");
@@ -237,6 +243,21 @@ class UpstreamLogsTest {
         assertEquals(ch.qos.logback.classic.Level.ERROR, engineLog().get(1).getLevel());
         // The data is written as JSON: a line break in it cannot forge a line of the log
         assertFalse(engineLog().get(1).getFormattedMessage().contains("\n"), engineLog().get(1).getFormattedMessage());
+    }
+
+    /** A message outside any call, here on the start probe, goes to the engine log. */
+    @Test
+    void probeShouldWriteTheUpstreamsLogsToTheEngineLog() throws Exception {
+        probeLogs = List.of(log("warning", "\"probed\""));
+        startAdapter("logging: { level: info }");
+
+        invoke();
+
+        assertEquals(1, engineLog().size(), engineLog().toString());
+        assertEquals(ch.qos.logback.classic.Level.WARN, engineLog().getFirst().getLevel());
+        assertTrue(engineLog().getFirst().getFormattedMessage()
+                .contains("consumes 'billing' upstream log (warning): \"probed\""),
+                engineLog().getFirst().getFormattedMessage());
     }
 
     /** Over the limit of a request, the engine log gets one line that says what was left out. */

@@ -402,7 +402,7 @@ public class McpClientAdapter extends ClientAdapter {
                 return McpProtocol.MODERN_VERSION;
             }
             // A legacy start accepts any legacy revision the server answers with (Restlet
-            // #1898), so a card that lists only legacy ones spares the probe too
+            // #1898), so a card that lists a legacy one and not the modern one spares the probe
             if (card.versions().stream().anyMatch(McpProtocol.LEGACY_VERSIONS::contains)) {
                 return McpProtocol.VERSION;
             }
