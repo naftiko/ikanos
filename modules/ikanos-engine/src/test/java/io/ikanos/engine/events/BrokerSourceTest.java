@@ -189,7 +189,12 @@ class BrokerSourceTest {
         Batches consumer = new Batches();
         consumer.batches.add(List.of(record(0, 1, "c1", "not json", Map.of()),
                 record(0, 2, "c1", "{\"order\":\"o2\"}", Map.of())));
-        BrokerSource source = source(ORDERS + """
+        BrokerSource source = source("""
+                delivery:
+                  type: kafka
+                  topic: orders
+                outputParameters:
+                  order: { type: string, mapping: "$.data.order" }
                 onFailure:
                   deadLetter: store
                 """, sink, () -> consumer);
@@ -283,5 +288,30 @@ class BrokerSourceTest {
         assertEquals("c1", read.key());
         assertEquals(null, EventEnvelope.fromJson(new EventEnvelope("e", "shop.placed", AT,
                 null, Map.of()).toJson()).partition());
+    }
+
+    @Test
+    void aValueThatIsNotJsonShouldBeSkippedWhenMatchLeavesItOut() throws Exception {
+        Recorder sink = new Recorder();
+        Batches consumer = new Batches();
+        consumer.batches.add(List.of(
+                record(0, 1, "c1", "binary", Map.of("type", "avro")),
+                record(0, 2, "c1", "{\"order\":\"o2\"}", Map.of("type", "order"))));
+        BrokerSource source = source("""
+                delivery:
+                  type: kafka
+                  topic: orders
+                  match: "headers['type'] == 'order'"
+                outputParameters:
+                  order: { type: string, mapping: "$.data.order" }
+                onFailure:
+                  deadLetter: store
+                """, sink, () -> consumer);
+
+        source.read(Optional.empty());
+
+        assertTrue(sink.dead.isEmpty(), sink.messages.toString());
+        assertEquals(1, sink.delivered.size());
+        assertEquals(2, consumer.committed.size());
     }
 }

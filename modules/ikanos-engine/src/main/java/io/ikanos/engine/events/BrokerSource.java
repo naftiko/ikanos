@@ -45,7 +45,7 @@ import tools.jackson.databind.node.ObjectNode;
  * the group's committed offsets, so the source takes no lease and keeps no checkpoint of its own
  * ({@link #leased}). Each record is delivered as {@code {topic, partition, offset, key, headers,
  * timestamp, data}} (and {@code deleted} for a tombstone the source emits), its value read as
- * the source's {@code valueFormat}; the records {@code match} holds for start their flows, and a
+ * the source's {@code valueFormat}; the records {@code match} holds for start their flows (a value that does not parse is matched as text, and goes to the dead letters, or is skipped, only when {@code match} holds), and a
  * record's offset is committed once the flows it starts are recorded, after each batch of
  * records. A failure stops the batch, commits the records before it, and closes the consumer:
  * the next read opens a new one, after the backoff, from the committed offsets, so a record is
@@ -185,20 +185,24 @@ final class BrokerSource extends CheckSource {
             return;
         }
         ObjectNode document = document(record);
-        JsonNode data;
+        boolean parsed = true;
         try {
-            data = value(record.value());
+            document.set(EventExpressions.DATA, value(record.value()));
         } catch (IllegalArgumentException e) {
+            // Kept as text, so that match can still leave out the records of another format
             document.put(EventExpressions.DATA,
                     new String(record.value(), StandardCharsets.UTF_8));
-            reject(document, "Record " + record.topic() + "-" + record.partition() + "-"
-                    + record.offset() + " is not JSON");
+            parsed = false;
+        }
+        Map<String, Object> roots = roots(document);
+        if (!matches(roots)) {
             return;
         }
-        document.set(EventExpressions.DATA, data);
-        Map<String, Object> roots = roots(document);
-        if (matches(roots)) {
+        if (parsed) {
             offer(document, roots);
+        } else {
+            reject(document, "Record " + record.topic() + "-" + record.partition() + "-"
+                    + record.offset() + " is not JSON");
         }
     }
 

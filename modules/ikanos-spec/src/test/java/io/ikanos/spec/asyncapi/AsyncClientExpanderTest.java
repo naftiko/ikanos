@@ -229,6 +229,14 @@ class AsyncClientExpanderTest {
                 .contains("not an AsyncAPI 3.x document"));
         assertTrue(errors(SHOP.replace("protocol: kafka-secure", "protocol: amqp"), "").get(0)
                 .contains("'amqp', which this engine has no connector for"));
+        assertTrue(errors(SHOP.replace("host: broker.example.com:9093",
+                "host: \"{env}.example.com:9093\""), "").get(0)
+                .contains("has variables in its host or pathname"));
+        assertTrue(errors(SHOP.replace("  onRefund:", "  on_order_placed:")
+                .replace("channel: { $ref: \"#/channels/refunds\" }",
+                        "channel: { $ref: \"#/channels/orders\" }"), "").get(0)
+                .contains("operations 'onOrderPlaced' and 'on_order_placed' both become event"
+                        + " source 'on-order-placed'"));
         assertTrue(errors(SHOP.replace("address: shop.orders", "address: shop.{region}"), "")
                 .get(0).contains("parameterized"));
         assertTrue(errors(SHOP.replace("#/components/schemas/Order",
