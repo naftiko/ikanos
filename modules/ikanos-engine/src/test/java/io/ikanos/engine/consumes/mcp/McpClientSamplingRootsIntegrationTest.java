@@ -14,6 +14,7 @@
 package io.ikanos.engine.consumes.mcp;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.net.URI;
@@ -279,5 +280,38 @@ class McpClientSamplingRootsIntegrationTest {
         assertEquals(-32021, refused.path("error").path("code").asInt(), refused.toString());
         assertTrue(refused.path("error").path("data").path("requiredCapabilities")
                 .has("roots"), refused.toString());
+    }
+
+    @Test
+    void loadShouldRefuseARestOperationThatCallsAConsumedToolThatMaySample() {
+        IllegalArgumentException refused = assertThrows(IllegalArgumentException.class,
+                () -> new Capability(YAML.readValue("""
+                        ikanos: "%s"
+                        capability:
+                          consumes:
+                            - type: mcp
+                              namespace: desk
+                              endpoint: http://localhost:%d/
+                              tools:
+                                draft-reply:
+                                  description: Drafts a reply with the caller's model
+                                  maySample: true
+                          exposes:
+                            - type: rest
+                              address: localhost
+                              port: 0
+                              namespace: desk-api
+                              resources:
+                                replies:
+                                  path: /replies
+                                  operations:
+                                    draft:
+                                      method: POST
+                                      call: desk.draft-reply
+                        """.formatted(IKANOS, publisherPort), IkanosSpec.class)));
+
+        assertTrue(refused.getMessage().startsWith("REST operation 'draft' reaches the consumed"
+                + " MCP tool 'desk.draft-reply' at call (it declares maySample), which only an"
+                + " MCP client can answer"), refused.getMessage());
     }
 }

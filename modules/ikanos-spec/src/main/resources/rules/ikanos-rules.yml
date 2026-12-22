@@ -663,7 +663,8 @@ rules:
       step asks for the client's roots: only an MCP client can answer them, and
       only one that declares the `sampling` or `roots` capability. A REST caller
       declares no capabilities, and has no roots. A REST operation must not
-      reach such a step, directly or through the flows it calls or references
+      reach such a step, nor a consumed MCP tool with `maySample` or
+      `mayListRoots`, directly or through the flows it calls or references
       (a flow shared with an MCP tool included): expose the flow through an MCP
       tool only, or remove the step. The engine refuses it at load.
     severity: error

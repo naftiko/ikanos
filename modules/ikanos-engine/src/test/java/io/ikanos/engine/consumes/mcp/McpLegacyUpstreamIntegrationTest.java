@@ -129,7 +129,13 @@ class McpLegacyUpstreamIntegrationTest {
             case "tools/list" -> """
                     "result":{"tools":[{"name":"get-invoice","inputSchema":{"type":"object",\
                     "properties":{"invoice-id":{"type":"string"},"token":{"type":"string"}}}}]}""";
-            case "tools/call" -> """
+            case "tools/call" -> "search_tools".equals(rpc.path("params").path("name").asString())
+                    // FastMCP's search, which finds a tool its tools/list does not list
+                    ? """
+                    "result":{"content":[{"type":"text","text":"found"}],\
+                    "structuredContent":{"result":[{"name":"hidden","inputSchema":\
+                    {"type":"object"}}]}}"""
+                    : """
                     "result":{"content":[{"type":"text","text":"{\\"total\\":42}"}],\
                     "structuredContent":{"total":42}}""";
             case "resources/read" -> {
@@ -226,6 +232,26 @@ class McpLegacyUpstreamIntegrationTest {
         // Verify lists the tools only: Restlet lists no legacy resource or prompt
         assertEquals(1, requests("tools/list").size(), seen.toString());
         assertTrue(requests("resources/list").isEmpty(), seen.toString());
+    }
+
+    @Test
+    void searchDiscoveryShouldFindAndCallAToolTheLegacyUpstreamDoesNotList() throws Exception {
+        adapter = new McpClientAdapter(null, (McpClientSpec) YAML.readValue("""
+                type: mcp
+                namespace: old
+                endpoint: http://localhost:%d/mcp
+                protocolVersion: legacy
+                discovery: { mode: search, searchTool: search_tools }
+                tools:
+                  hidden:
+                    description: Found by search only
+                """.formatted(port), ClientSpec.class));
+        adapter.start();
+
+        ConsumedResult result = adapter.prepare("hidden", Map.of()).invoke();
+
+        assertEquals(42, result.document().path("total").asInt());
+        assertEquals(2, requests("tools/call").size(), "The search, then the call: " + seen);
     }
 
     @Test

@@ -137,6 +137,16 @@ final class UpstreamMethods {
         searched = Map.copyOf(tools);
     }
 
+    /** Drops the definition a search found for {@code name}, which the upstream refused. */
+    private void forgetSearched(String name) {
+        Map<String, McpSchema.Tool> kept = searched;
+        if (kept.containsKey(name)) {
+            Map<String, McpSchema.Tool> rest = new LinkedHashMap<>(kept);
+            rest.remove(name);
+            searched = Map.copyOf(rest);
+        }
+    }
+
     /** The definition a search found for {@code name}, or {@code null}. */
     McpSchema.Tool searched(String name) {
         return searched.get(name);
@@ -288,8 +298,12 @@ final class UpstreamMethods {
                 throw e;
             }
             // The definition kept may predate an x-mcp-header annotation of the tool: as the
-            // Streamable HTTP transport asks of a client, list the tools again and retry once
+            // Streamable HTTP transport asks of a client, list the tools again and retry once.
+            // A searched definition is dropped too, so the retry does not repeat it: the tool is
+            // then sent with its listed definition, or none when only the search finds it (the
+            // next tools list change searches again)
             definitions.remove(name);
+            forgetSearched(name);
             return result(tasksClient.callTool(request, definition(name, context))
                     .contextWrite(context).block(transport.timeout()));
         }
