@@ -27,8 +27,11 @@ import tools.jackson.databind.JsonNode;
 import io.ikanos.durable.ExecutionId;
 import io.ikanos.durable.ExecutionRequest;
 import io.ikanos.durable.store.ExecutionStatus;
+import io.ikanos.spec.IkanosSpec;
 import io.ikanos.spec.exposes.control.DurabilitySpec;
 import io.ikanos.spec.exposes.control.DurabilityStoreSpec;
+import io.ikanos.spec.util.IkanosMappers;
+import io.ikanos.spec.util.VersionHelper;
 
 public class DurabilityTest {
 
@@ -313,5 +316,110 @@ public class DurabilityTest {
     void checkPlacementShouldLeaveAnUnknownModeToTheLoad() {
         Durability.checkPlacement(new DurabilitySpec("forever"),
                 new Durability.Placement("h2", 3));
+    }
+
+    private static IkanosSpec consuming(String consumes) throws Exception {
+        return IkanosMappers.yaml().readValue("""
+                ikanos: "%s"
+                capability:
+                  consumes:
+                %s
+                  exposes:
+                    - type: control
+                      port: 9090
+                """.formatted(VersionHelper.getSchemaVersion(), consumes.indent(4)),
+                IkanosSpec.class);
+    }
+
+    private static final String OAUTH2_HTTP = """
+            - type: http
+              namespace: crm
+              baseUri: https://api.crm.example.com
+              authentication:
+                type: oauth2
+                grant: clientCredentials
+                tokenEndpoint: https://login.example.com/token
+                clientId: id
+                clientSecret: secret
+              resources: []
+            """;
+
+    private static final String MCP = """
+            - type: mcp
+              namespace: billing
+              endpoint: https://billing.example.com/mcp
+              tools: {}
+            """;
+
+    private static final String PLAIN_HTTP = """
+            - type: http
+              namespace: weather
+              baseUri: https://api.weather.example.com
+              resources: []
+            """;
+
+    @Test
+    void requireSealingKeyShouldRefuseLocalWithoutAKeyWhenAdaptersKeepState() throws Exception {
+        IllegalArgumentException e = assertThrows(IllegalArgumentException.class,
+                () -> Durability.requireSealingKey(consuming(OAUTH2_HTTP + MCP + PLAIN_HTTP),
+                        local("tasks")));
+
+        assertTrue(e.getMessage().contains("durability.sealingKey"), e.getMessage());
+        assertTrue(e.getMessage().contains("'crm', 'billing'"), e.getMessage());
+        assertFalse(e.getMessage().contains("weather"), e.getMessage());
+    }
+
+    @Test
+    void requireSealingKeyShouldLetLocalLoadWhenNoAdapterKeepsState() throws Exception {
+        Durability.requireSealingKey(consuming(PLAIN_HTTP), local("tasks"));
+    }
+
+    @Test
+    void requireSealingKeyShouldAcceptLocalWithAKey() throws Exception {
+        DurabilitySpec spec = local("tasks");
+        spec.setSealingKey("{{IKANOS_SEALING_KEY}}");
+
+        Durability.requireSealingKey(consuming(OAUTH2_HTTP), spec);
+    }
+
+    @Test
+    void requireSealingKeyShouldLeaveTheMemoryModeAlone() throws Exception {
+        Durability.requireSealingKey(consuming(OAUTH2_HTTP), new DurabilitySpec("memory"));
+    }
+
+    @Test
+    void clientsShouldBeTheStoreOfADurableModeOnly() {
+        assertNull(Durability.none().clients());
+        try (Durability memory = Durability.fromSpec(new DurabilitySpec("memory"))) {
+            assertNotNull(memory.clients());
+        }
+    }
+
+    @Test
+    void fromSpecShouldSealJournalPayloadsWithADeclaredKey() {
+        ExecutionId id = new ExecutionId("exec-1");
+        try (Durability memory = Durability.fromSpec(new DurabilitySpec("memory"), "unpinned",
+                java.util.Map.of(), io.ikanos.engine.exposes.mcp.McpRequestState.randomKey())) {
+            memory.runner().start(ExecutionRequest.of(id,
+                    java.util.Map.of("secret", "launch code")), "mcp:ops/clear",
+                    java.util.Map.of());
+
+            byte[] payload = memory.stores().journal().read(id).get(0).payload();
+            assertTrue(SealedPayloadCodec.isSealed(payload));
+            assertEquals("launch code", ((JsonNode) memory.runner().input(id).orElseThrow())
+                    .path("secret").asString());
+        }
+    }
+
+    @Test
+    void fromSpecShouldStorePayloadsAsTheyAreWithoutADeclaredKey() {
+        ExecutionId id = new ExecutionId("exec-1");
+        try (Durability memory = Durability.fromSpec(new DurabilitySpec("memory"))) {
+            memory.runner().start(ExecutionRequest.of(id, java.util.Map.of("total", 42)),
+                    "mcp:ops/clear", java.util.Map.of());
+
+            assertFalse(SealedPayloadCodec.isSealed(
+                    memory.stores().journal().read(id).get(0).payload()));
+        }
     }
 }

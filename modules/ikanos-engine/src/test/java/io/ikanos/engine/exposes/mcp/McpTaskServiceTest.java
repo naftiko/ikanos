@@ -157,7 +157,7 @@ public class McpTaskServiceTest {
         HookedJournal(Stores base) {
             this.delegate = base.journal();
             this.stores = new Stores(this, base.index(), base.queue(), base.inbox(),
-                    base.blobs(), base::close);
+                    base.blobs(), base.clients(), base::close);
         }
 
         void afterNextRead(Runnable action) {
@@ -296,6 +296,31 @@ public class McpTaskServiceTest {
         }
     }
 
+    /**
+     * A task that ended more than its {@code ttlMs} ago is answered as unknown (#1189), even
+     * before the retention sweep deletes it; within its {@code ttlMs} it is still answered.
+     */
+    @Test
+    void getShouldAnswerATaskThatEndedPastItsTtlAsUnknown() throws Exception {
+        Stores stores = MemoryStoreProvider.openStores(Clock.systemUTC());
+        JournaledRunner runner = new JournaledRunner(stores, new JsonPayloadCodec(),
+                Clock.systemUTC(), "test");
+        McpTaskService tasks = new McpTaskService(runner, Clock.systemUTC(), 60_000L);
+        String taskId = tasks.create("mcp:shipyard-ops/clear-for-departure", "agent-7",
+                IkanosMappers.json().createObjectNode(),
+                () -> IkanosMappers.json().createObjectNode()).path("taskId").asString();
+        assertEquals("completed", awaitTaskEnd(tasks, taskId));
+
+        McpTaskService later = new McpTaskService(runner,
+                Clock.offset(Clock.systemUTC(), Duration.ofMinutes(2)), 60_000L);
+        McpTaskService sooner = new McpTaskService(runner,
+                Clock.offset(Clock.systemUTC(), Duration.ofSeconds(30)), 60_000L);
+
+        assertTrue(later.get(taskId, "agent-7").isEmpty());
+        assertTrue(later.entryOf(taskId, "agent-7").isEmpty());
+        assertTrue(sooner.get(taskId, "agent-7").isPresent());
+    }
+
     /** Waits, at most 10 seconds, for a task to stop working, and returns its status. */
     private static String awaitTaskEnd(McpTaskService tasks, String taskId)
             throws InterruptedException {
@@ -346,7 +371,7 @@ public class McpTaskServiceTest {
 
         // Nine minutes later, the answer comes, and the call asks again: a new state, valid
         // for another ten minutes.
-        Clock later = Clock.offset(Clock.systemUTC(), java.time.Duration.ofMinutes(9));
+        Clock later = Clock.offset(Clock.systemUTC(), Duration.ofMinutes(9));
         new McpTaskService(runner, later, null).inRounds("mrtr:ops/tools/call/ask", "alice",
                 null, first.executionId(), first.round(), IkanosMappers.json().createObjectNode()
                         .set("steps/confirm", IkanosMappers.json().createObjectNode()

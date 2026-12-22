@@ -378,7 +378,7 @@ public final class ConsumedAuthentication {
      * @return its adapter-level authentication: of an HTTP, MCP, gRPC, GraphQL or Smithy
      *         adapter; {@code null} for none or for another type
      */
-    static AuthenticationSpec authenticationOf(ClientSpec client) {
+    public static AuthenticationSpec authenticationOf(ClientSpec client) {
         return client instanceof HttpClientSpec http ? http.getAuthentication()
                 : client instanceof McpClientSpec mcp ? mcp.getAuthentication()
                 : client instanceof ContractClientSpec contract ? contract.getAuthentication()
