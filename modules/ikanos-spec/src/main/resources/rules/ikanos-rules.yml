@@ -724,6 +724,23 @@ rules:
       functionOptions:
         check: distributed-sealing-key
 
+  ikanos-local-client-state-requires-sealing-key:
+    message: "{{error}}"
+    description: >
+      Under the `local` durability mode, a consumed MCP adapter or an `oauth2`
+      authentication keeps its state (tokens, rotated refresh tokens, upstream
+      tool definitions) in the store, sealed with `durability.sealingKey`.
+      Without one, the engine draws a random key at each start and cannot open
+      that state after a restart. Declare a key referenced from
+      `capability.binds`.
+    severity: error
+    recommended: true
+    given: "$"
+    then:
+      function: durability
+      functionOptions:
+        check: local-sealing-key
+
   ikanos-durability-store-type-matches-mode:
     message: "{{error}}"
     description: >
