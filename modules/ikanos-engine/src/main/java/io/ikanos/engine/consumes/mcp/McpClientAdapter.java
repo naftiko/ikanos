@@ -934,7 +934,8 @@ public class McpClientAdapter extends ClientAdapter {
             throw new McpClientException(failure + "a download target whose credentials is"
                     + " neither omit nor include, as the files extension requires");
         }
-        if (target.has("headers") && !target.path("headers").isEmpty()) {
+        JsonNode headers = target.get("headers");
+        if (headers != null && !headers.isNull() && !(headers.isObject() && headers.isEmpty())) {
             throw new McpClientException(failure + "a download target that needs headers,"
                     + " which an exposed download target cannot pass on");
         }

@@ -606,11 +606,11 @@ public class McpUpstreamRoundsIntegrationTest {
     }
 
     @Test
-    void anUpstreamSamplingRequestForOtherServersContextShouldFailTheCall() throws Exception {
+    void anUpstreamSamplingRequestForAContextShouldFailTheCall() throws Exception {
         optIns = "maySample: true";
         refusesAnUpstreamRequest("", "{\"confirm\":{\"method\":\"sampling/createMessage\","
                 + "\"params\":{\"messages\":[],\"maxTokens\":10,"
-                + "\"includeContext\":\"allSystem\"}}}", "allSystem\"");
+                + "\"includeContext\":\"allServers\"}}}", "allServers\"");
     }
 
     @Test
@@ -627,7 +627,7 @@ public class McpUpstreamRoundsIntegrationTest {
 
             JsonNode result = call(adapter, null, null);
 
-            // Refused, or (through the SDK's types, which have no tools) passed on without them
+            // The SDK's types have no tools: the request reaches the caller without them
             assertFalse(result.toString().contains("\"tools\""), result.toString());
             consumer.stop();
             consumer = null;

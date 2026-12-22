@@ -157,6 +157,14 @@ class McpClientSearchFilesTest {
     }
 
     @Test
+    void downloadDocumentShouldRefuseMalformedHeaders() {
+        McpClientException error = refused("[{\"url\":\"https://a\",\"credentials\":\"omit\","
+                + "\"headers\":\"X-Sig: 1\"}]");
+
+        assertTrue(error.getMessage().contains("headers"), error.getMessage());
+    }
+
+    @Test
     void downloadDocumentShouldRefuseATargetThatNeedsHeaders() {
         McpClientException error = refused("[{\"url\":\"https://a\",\"credentials\":\"omit\","
                 + "\"headers\":{\"X-Sig\":\"1\"}}]");
