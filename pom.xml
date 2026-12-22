@@ -141,10 +141,11 @@
         <maven.compiler.source>25</maven.compiler.source>
         <maven.compiler.target>25</maven.compiler.target>
         <project.build.sourceEncoding>UTF-8</project.build.sourceEncoding>
-        <restlet.version>3.0.0-m4</restlet.version>
-        <!-- smithy-java of Restlet 3.0.0-m4's org.restlet.ext.smithy: the ikanos-client-smithy runtime -->
+        <!-- TODO(#1505): 3.0.0-m5 once it is on Maven Central; 3.0.0-SNAPSHOT is a local build of restlet-framework-java 3.0 at a80d536a15 -->
+        <restlet.version>3.0.0-SNAPSHOT</restlet.version>
+        <!-- smithy-java of Restlet 3.0.0-m5's org.restlet.ext.smithy: the ikanos-client-smithy runtime -->
         <smithy-java.version>1.9.1</smithy-java.version>
-        <!-- Same Netty as Restlet 3.0.0-m4, whose connectors and extensions are built on it -->
+        <!-- Same Netty as Restlet 3.0.0-m5, whose connectors and extensions are built on it -->
         <netty.version>4.2.19.Final</netty.version>
         <grpc.version>1.85.1</grpc.version>
         <jackson.version>3.2.3</jackson.version>
@@ -414,7 +415,7 @@
                 <artifactId>protobuf-java-util</artifactId>
                 <version>4.29.3</version>
             </dependency>
-            <!-- The grpc-java of Restlet 3.0.0-m4's org.restlet.ext.grpc -->
+            <!-- The grpc-java of Restlet 3.0.0-m5's org.restlet.ext.grpc -->
             <dependency>
                 <groupId>io.grpc</groupId>
                 <artifactId>grpc-stub</artifactId>
