@@ -119,9 +119,9 @@ import tools.jackson.core.JacksonException;
  *       resources. With {@code discovery: search}, each declared tool is found with the upstream's
  *       search meta-tool instead of a full listing ({@link #searchTools}).</li>
  *   <li><b>Logs</b> — with {@code logging}, each {@code 2026-07-28} request asks the upstream
- *       for its log messages of at least {@code logging.level}; they reach the caller of the
- *       exposed call who asked for its log, under the namespace as logger, else the engine log
- *       ({@link UpstreamRelay.Logs}). A legacy upstream gets no level and sends none.</li>
+ *       for its log messages of at least {@code logging.level}; they reach the caller of an
+ *       exposed {@code tools/call} who asked for its log, under the namespace as logger, else the
+ *       engine log ({@link UpstreamRelay.Logs}). A legacy upstream gets no level and sends none.</li>
  *   <li><b>Server card</b> — {@code discovery.card} is read when the adapter is built
  *       ({@link McpServerCards}): its first {@code streamable-http} remote gives the endpoint
  *       when none is declared, and its revisions the one {@code protocolVersion: auto} speaks.</li>

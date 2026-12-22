@@ -243,15 +243,29 @@ final class UpstreamMethods {
     /**
      * A legacy listing. The legacy SDK client refuses without asking to list the resources of a
      * server that declares no {@code resources} capability ({@code IllegalStateException}); that
-     * is said as such. A server's own error (the legacy SDK's {@code McpError}) goes on as it is.
+     * is said as such. Any other {@code IllegalStateException}, such as a listing that timed out,
+     * and a server's own error (the legacy SDK's {@code McpError}) go on as they are.
      */
     private <T> T listing(String method, java.util.function.Supplier<T> list) {
         try {
             return list.get();
         } catch (IllegalStateException e) {
+            if (!refusedForCapability(e)) {
+                throw e;
+            }
             throw new McpClientException("Upstream MCP server at " + transport.getEndpoint()
                     + " declares no capability to answer " + method + ": " + e.getMessage(), e);
         }
+    }
+
+    /**
+     * Whether the legacy SDK client refused a request for a capability the server does not
+     * declare ("Server does not provide the resources capability"), as opposed to another
+     * {@code IllegalStateException}, such as Reactor's timeout of a blocking read.
+     */
+    static boolean refusedForCapability(IllegalStateException e) {
+        String message = e.getMessage();
+        return message != null && message.startsWith("Server does not provide");
     }
 
     private static String cursor(ObjectNode params) {

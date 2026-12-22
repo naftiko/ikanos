@@ -4593,7 +4593,7 @@
     },
     "ConsumedMcpLogging": {
       "type": "object",
-      "description": "Log messages of the upstream (`notifications/message`). Each request to a `2026-07-28` upstream asks for those of at least `level`, and each one the upstream sends before its result is passed on as it sent it (`level`, `data`), with the consumed namespace as its `logger`: to the caller of the exposed MCP call when it asked for the call's log (`io.modelcontextprotocol/logLevel`) at that level or lower, at most 100 per namespace and call, then one message that says how many more were left out; otherwise to the engine log. Without `logging`, the upstream is asked for none. A legacy upstream is asked for no level, so `logging` has no effect there (a start warning says so).",
+      "description": "Log messages of the upstream (`notifications/message`). Each request to a `2026-07-28` upstream asks for those of at least `level`, and each one the upstream sends before its result is passed on as it sent it (`level`, `data`), with the consumed namespace as its `logger`: to the caller of an exposed `tools/call` when it asked for the call's log (`io.modelcontextprotocol/logLevel`) at that level or lower, at most 100 per namespace and call, then one message that says how many more were left out; otherwise to the engine log. Without `logging`, the upstream is asked for none. A legacy upstream is asked for no level, so `logging` has no effect there (a start warning says so).",
       "properties": {
         "level": {
           "type": "string",
