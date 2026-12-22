@@ -22,6 +22,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.logging.Level;
 import java.util.logging.Logger;
 
@@ -34,6 +35,9 @@ import io.ikanos.durable.store.StoredSubscription;
 import io.ikanos.durable.store.SubscriptionStore;
 import io.ikanos.engine.util.Sealing;
 import io.ikanos.spec.util.IkanosMappers;
+import io.ikanos.validation.EventCompatibility;
+import io.ikanos.validation.EventCompatibility.Change;
+import io.ikanos.validation.EventCompatibility.Direction;
 import reactor.core.publisher.Flux;
 import reactor.core.publisher.Mono;
 import reactor.core.scheduler.Schedulers;
@@ -73,6 +77,26 @@ public final class StoredSubscriptions implements McpEventSubscriptionStore {
     private final EventAccess access;
     private final boolean keyed;
 
+    /** The schemas of an event type: its subscription arguments and its payload. */
+    public record Schemas(JsonNode input, JsonNode payload) {
+    }
+
+    /**
+     * A stored subscription made against schemas that changed incompatibly since (plan item 26).
+     *
+     * @param feature {@code payloadSchema} or {@code inputSchema}, the one that broke first
+     */
+    record Broken(String id, String name, String principal, String feature, List<Change> changes) {
+    }
+
+    /** The current schemas of each event type, sealed with a new subscription. */
+    private volatile Map<String, Schemas> current = Map.of();
+    /**
+     * The schemas each subscription read from the store was made against, sealed again with it
+     * when its cursor or expiry is written back, so they stay the ones its client saw.
+     */
+    private final Map<String, Schemas> sealedWith = new ConcurrentHashMap<>();
+
     /**
      * @param key the capability's sealing key
      * @param keyed whether that key is declared ({@code durability.sealingKey}), so the next
@@ -89,6 +113,11 @@ public final class StoredSubscriptions implements McpEventSubscriptionStore {
         this.owner = owner;
         this.access = access;
         access.setReloader(this::reloadGrants);
+    }
+
+    /** Sets the current schemas of the event types, by name. */
+    void setSchemas(Map<String, Schemas> schemas) {
+        this.current = Map.copyOf(schemas);
     }
 
     /** Whether a subscription outlives the process: only under a declared sealing key. */
@@ -125,7 +154,10 @@ public final class StoredSubscriptions implements McpEventSubscriptionStore {
 
     @Override
     public Mono<Boolean> delete(String id) {
-        return Mono.fromCallable(() -> store.delete(id)).subscribeOn(Schedulers.boundedElastic());
+        return Mono.fromCallable(() -> {
+            sealedWith.remove(id);
+            return store.delete(id);
+        }).subscribeOn(Schedulers.boundedElastic());
     }
 
     @Override
@@ -157,19 +189,21 @@ public final class StoredSubscriptions implements McpEventSubscriptionStore {
         fields.put("cursor", subscription.cursor());
         putInstant(fields, "grantUntil",
                 access.grantOf(subscription.principal(), subscription.name()));
+        Schemas schemas = sealedWith.get(subscription.id());
+        if (schemas == null) {
+            schemas = current.get(subscription.name());
+        }
+        if (schemas != null) {
+            fields.set("inputSchema", schemas.input());
+            fields.set("payloadSchema", schemas.payload());
+        }
         return Sealing.seal(key, aad(subscription.id()), JSON.writeValueAsBytes(fields));
     }
 
     /** The subscription a stored record holds, or empty when it cannot be opened. */
     @SuppressWarnings("unchecked")
     Optional<McpEventSubscription> open(StoredSubscription stored) {
-        JsonNode fields;
-        try {
-            fields = Sealing.open(key, aad(stored.id()), stored.value()).map(JSON::readTree)
-                    .orElse(null);
-        } catch (RuntimeException e) {
-            fields = null;
-        }
+        JsonNode fields = fields(stored);
         if (fields == null) {
             // Never the value: it holds a secret
             LOGGER.log(Level.WARNING, () -> "Event subscription '" + stored.id() + "' cannot be"
@@ -184,7 +218,59 @@ public final class StoredSubscriptions implements McpEventSubscriptionStore {
                 instant(fields, "createdAt"), text(fields, "cursor"));
         access.restore(subscription.principal(), subscription.name(),
                 instant(fields, "grantUntil"));
+        Schemas schemas = schemasOf(fields);
+        if (schemas != null) {
+            sealedWith.put(subscription.id(), schemas);
+        }
         return Optional.of(subscription);
+    }
+
+    /** The fields a stored record seals, or {@code null} when it cannot be opened. */
+    private JsonNode fields(StoredSubscription stored) {
+        try {
+            return Sealing.open(key, aad(stored.id()), stored.value()).map(JSON::readTree)
+                    .orElse(null);
+        } catch (RuntimeException e) {
+            return null;
+        }
+    }
+
+    /** The schemas sealed with a subscription, or {@code null} for one made before they were. */
+    private static Schemas schemasOf(JsonNode fields) {
+        JsonNode input = fields.get("inputSchema");
+        JsonNode payload = fields.get("payloadSchema");
+        if (input == null || payload == null || !input.isObject() || !payload.isObject()) {
+            return null;
+        }
+        return new Schemas(input, payload);
+    }
+
+    /**
+     * The stored subscriptions whose event type changed incompatibly since they were made: its
+     * payload (checked first) or its subscription arguments. A subscription made before the
+     * schemas were sealed with it, or that cannot be opened, is not judged.
+     */
+    List<Broken> broken() {
+        List<Broken> broken = new ArrayList<>();
+        current.forEach((name, now) -> {
+            for (StoredSubscription stored : store.list(name)) {
+                JsonNode fields = fields(stored);
+                Schemas made = fields == null ? null : schemasOf(fields);
+                if (made == null) {
+                    continue;
+                }
+                List<Change> payload = EventCompatibility.breaking(made.payload(), now.payload(),
+                        Direction.PAYLOAD);
+                List<Change> input = payload.isEmpty() ? EventCompatibility.breaking(
+                        made.input(), now.input(), Direction.INPUT) : List.of();
+                if (!payload.isEmpty() || !input.isEmpty()) {
+                    broken.add(new Broken(stored.id(), name, text(fields, "principal"),
+                            payload.isEmpty() ? "inputSchema" : "payloadSchema",
+                            payload.isEmpty() ? input : payload));
+                }
+            }
+        });
+        return broken;
     }
 
     /**
@@ -203,13 +289,7 @@ public final class StoredSubscriptions implements McpEventSubscriptionStore {
             if (stored.expiresAt() != null) {
                 view.put("expiresAt", stored.expiresAt().toString());
             }
-            JsonNode fields;
-            try {
-                fields = Sealing.open(key, aad(stored.id()), stored.value()).map(JSON::readTree)
-                        .orElse(null);
-            } catch (RuntimeException e) {
-                fields = null;
-            }
+            JsonNode fields = fields(stored);
             if (fields == null) {
                 view.put("sealed", true);
             } else {

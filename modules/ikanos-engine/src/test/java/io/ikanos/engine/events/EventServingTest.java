@@ -49,6 +49,7 @@ import io.ikanos.spec.InputParameterSpec;
 import io.ikanos.spec.events.EventPayloadParameterSpec;
 import io.ikanos.spec.events.McpExposedEventSpec;
 import io.ikanos.spec.util.IkanosMappers;
+import io.ikanos.validation.EventSchemas;
 import io.modelcontextprotocol.modern.McpException;
 
 /**
@@ -333,6 +334,90 @@ class EventServingTest {
 
         assertFalse(new StoredSubscriptions(stores.subscriptions(), key(), false, "a", access)
                 .isDurable());
+    }
+
+    private static StoredSubscriptions.Schemas schemas(String payload, String input) {
+        return new StoredSubscriptions.Schemas(IkanosMappers.json().readTree(input),
+                IkanosMappers.json().readTree(payload));
+    }
+
+    private static final String WITH_IMO = """
+            {"type":"object","properties":{"imo":{"type":"string"},"berth":{"type":"string"}},
+             "required":["imo"]}""";
+    private static final String WITHOUT_BERTH = """
+            {"type":"object","properties":{"imo":{"type":"string"}},"required":["imo"]}""";
+    private static final String WITH_FLAG = """
+            {"type":"object","properties":{"imo":{"type":"string"},"berth":{"type":"string"},
+             "flag":{"type":"string"}},"required":["imo"]}""";
+    private static final String ARGS = """
+            {"type":"object","properties":{"imo":{"type":"string"}}}""";
+
+    @Test
+    void brokenShouldListASubscriptionWhosePayloadLostAFieldSinceItWasMade() throws Exception {
+        EventAccess access = new EventAccess(List.of(served(List.of())), Clock.systemUTC());
+        SecretKey key = key();
+        StoredSubscriptions before = new StoredSubscriptions(stores.subscriptions(), key, true,
+                "a", access);
+        before.setSchemas(Map.of(NAME, schemas(WITH_IMO, ARGS)));
+        before.put(subscription("s-1")).block();
+
+        StoredSubscriptions after = new StoredSubscriptions(stores.subscriptions(), key, true,
+                "a", access);
+        after.setSchemas(Map.of(NAME, schemas(WITHOUT_BERTH, ARGS)));
+        List<StoredSubscriptions.Broken> broken = after.broken();
+
+        assertEquals(1, broken.size(), broken.toString());
+        assertEquals("s-1", broken.get(0).id());
+        assertEquals("principal", broken.get(0).principal());
+        assertEquals("payloadSchema", broken.get(0).feature());
+    }
+
+    @Test
+    void brokenShouldListNothingWhenThePayloadOnlyGainedAField() throws Exception {
+        EventAccess access = new EventAccess(List.of(served(List.of())), Clock.systemUTC());
+        SecretKey key = key();
+        StoredSubscriptions before = new StoredSubscriptions(stores.subscriptions(), key, true,
+                "a", access);
+        before.setSchemas(Map.of(NAME, schemas(WITH_IMO, ARGS)));
+        before.put(subscription("s-1")).block();
+
+        StoredSubscriptions after = new StoredSubscriptions(stores.subscriptions(), key, true,
+                "a", access);
+        after.setSchemas(Map.of(NAME, schemas(WITH_FLAG, ARGS)));
+
+        assertTrue(after.broken().isEmpty());
+    }
+
+    @Test
+    void putShouldKeepTheSchemasASubscriptionWasMadeAgainstWhenWritingItBack() throws Exception {
+        EventAccess access = new EventAccess(List.of(served(List.of())), Clock.systemUTC());
+        SecretKey key = key();
+        StoredSubscriptions before = new StoredSubscriptions(stores.subscriptions(), key, true,
+                "a", access);
+        before.setSchemas(Map.of(NAME, schemas(WITH_IMO, ARGS)));
+        before.put(subscription("s-1")).block();
+
+        // After a restart, its pump writes the cursor back before the check runs
+        StoredSubscriptions after = new StoredSubscriptions(stores.subscriptions(), key, true,
+                "a", access);
+        after.setSchemas(Map.of(NAME, schemas(WITHOUT_BERTH, ARGS)));
+        after.put(after.get("s-1").block()).block();
+
+        assertEquals(1, after.broken().size());
+    }
+
+    @Test
+    void brokenShouldNotJudgeASubscriptionMadeBeforeSchemasWereSealed() throws Exception {
+        EventAccess access = new EventAccess(List.of(served(List.of())), Clock.systemUTC());
+        SecretKey key = key();
+        new StoredSubscriptions(stores.subscriptions(), key, true, "a", access)
+                .put(subscription("s-1")).block();
+
+        StoredSubscriptions after = new StoredSubscriptions(stores.subscriptions(), key, true,
+                "a", access);
+        after.setSchemas(Map.of(NAME, schemas(WITHOUT_BERTH, ARGS)));
+
+        assertTrue(after.broken().isEmpty());
     }
 
     @Test

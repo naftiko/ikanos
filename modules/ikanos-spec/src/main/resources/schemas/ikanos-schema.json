@@ -5072,6 +5072,11 @@
         }
       ]
     },
+    "EventContractVersion": {
+      "type": "string",
+      "pattern": "^(0|[1-9][0-9]*)(\\.(0|[1-9][0-9]*)){0,2}$",
+      "description": "A contract version: one to three dot-separated numbers (`1`, `1.2`, `1.2.3`), of which the first is the major version."
+    },
     "EventFieldName": {
       "type": "string",
       "pattern": "^[A-Za-z_][A-Za-z0-9_]*$",
@@ -5679,6 +5684,10 @@
           "type": "string",
           "description": "What the fact is."
         },
+        "version": {
+          "$ref": "#/$defs/EventContractVersion",
+          "description": "The version of the contract, such as `1.2`: raise the major part for a breaking change of its payload. Never sent with the events (SEP-3415 evolves a type additively); `ikanos validate --baseline` checks it against the previous release, and a breaking change ends the existing webhook subscriptions with `schema_changed`."
+        },
         "kind": {
           "type": "string",
           "enum": [
@@ -6027,6 +6036,10 @@
               "type": "string",
               "description": "What the event type is, advertised by `events/list`."
             },
+            "version": {
+              "$ref": "#/$defs/EventContractVersion",
+              "description": "The version of the event type, such as `2.0`: raise the major part for a breaking change of its payload or of its `inputParameters`. With `ref`, the contract's own `version` applies when this one is absent. Never sent with the events."
+            },
             "inputParameters": {
               "type": "object",
               "propertyNames": {
@@ -6075,6 +6088,10 @@
             "description": {
               "type": "string",
               "description": "What the event type is, advertised by `events/list`."
+            },
+            "version": {
+              "$ref": "#/$defs/EventContractVersion",
+              "description": "The version of the event type, such as `2.0`: raise the major part for a breaking change of its payload or of its `inputParameters`. With `ref`, the contract's own `version` applies when this one is absent. Never sent with the events."
             },
             "inputParameters": {
               "type": "object",

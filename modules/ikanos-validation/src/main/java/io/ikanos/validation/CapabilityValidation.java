@@ -96,6 +96,31 @@ public final class CapabilityValidation {
     }
 
     /**
+     * Adds to {@code report} what the compatibility lint finds between {@code baseline}, the
+     * previous release of the capability, and {@code current} (rule
+     * {@value EventCompatibility#RULE}, plan item 32). Run on a valid document only.
+     *
+     * @throws IllegalArgumentException when the baseline is not a capability
+     */
+    public static Report withBaseline(Report report, JsonNode baseline, JsonNode current) {
+        IkanosSpec before;
+        IkanosSpec after;
+        try {
+            before = IkanosMappers.json().treeToValue(baseline, IkanosSpec.class);
+        } catch (RuntimeException e) {
+            throw new IllegalArgumentException("The baseline is not a capability: "
+                    + e.getMessage(), e);
+        }
+        after = IkanosMappers.json().treeToValue(current, IkanosSpec.class);
+        EventCompatibility.Findings findings = EventCompatibility.lint(before, after);
+        List<Problem> errors = new ArrayList<>(report.errors());
+        findings.errors().forEach(error -> errors.add(new Problem(error, null)));
+        List<String> warnings = new ArrayList<>(report.warnings());
+        warnings.addAll(findings.warnings());
+        return new Report(errors, warnings);
+    }
+
+    /**
      * Reads a capability document as {@code ikanos validate} does: YAML only, with aliases
      * refused.
      *
