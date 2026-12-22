@@ -543,7 +543,7 @@ class McpClientAdapterTest {
 
         McpClientException error = assertThrows(McpClientException.class, () -> invoke(adapter));
 
-        assertTrue(error.getMessage().contains("Only stateless upstreams are supported"),
+        assertTrue(error.getMessage().contains("Declare protocolVersion: auto or legacy"),
                 error.getMessage());
         assertEquals(1, received("tools/call").size(),
                 "No version both sides support: no retry");

@@ -20,7 +20,9 @@ import tools.jackson.databind.JsonNode;
 import io.ikanos.Capability;
 import io.ikanos.engine.consumes.ConsumedResult;
 import io.ikanos.engine.exposes.CallerClaims;
+import io.ikanos.engine.consumes.mcp.McpReadResult;
 import io.ikanos.engine.util.OperationStepExecutor;
+import io.ikanos.spec.exposes.ServerCallSpec;
 import io.ikanos.spec.exposes.mcp.McpServerPromptSpec;
 
 /**
@@ -75,6 +77,26 @@ public class PromptSteps {
         result.stepContext.getAllStepOutputs()
                 .forEach((step, output) -> flatten(step, output, rendered));
         return rendered;
+    }
+
+    /**
+     * The messages of the consumed MCP prompt a prompt's {@code call} names, got with the
+     * caller's values for the arguments the prompt declares, as the upstream gave them.
+     *
+     * @throws IllegalArgumentException when {@code call} names no consumed MCP prompt
+     */
+    public JsonNode get(McpServerPromptSpec spec, Map<String, Object> arguments)
+            throws Exception {
+        Map<String, Object> parameters = new HashMap<>(declaredArguments(spec, arguments));
+        CallerClaims.putInto(parameters, CallerClaims.current());
+        ConsumedResult found = stepExecutor.execute(new ServerCallSpec(spec.getCall()), null,
+                parameters, "Prompt '" + spec.getName() + "'");
+        if (!(found instanceof McpReadResult read) || read.isResource()) {
+            throw new IllegalArgumentException("Prompt '" + spec.getName() + "' calls "
+                    + spec.getCall() + ", which is not a consumed MCP prompt");
+        }
+        OperationStepExecutor.failIfUnsuccessful(spec.getName(), found);
+        return read.contents();
     }
 
     /**

@@ -5,7 +5,9 @@
  * rules that guard a URI carrying a credential. Run on the whole document (`given: "$"`) and builds
  * each result path itself, like the other functions here. Selected by `functionOptions.check`:
  *
- * - `mcp-endpoint`: the `endpoint` of a consumed MCP adapter (`ikanos-mcp-consumes-endpoint-https`);
+ * - `mcp-endpoint`: the `endpoint` of a consumed MCP adapter, and the server card its
+ *   `discovery.card` names, which gives the endpoint when none is declared
+ *   (`ikanos-mcp-consumes-endpoint-https`);
  * - `oauth2-token-endpoint`: the `tokenEndpoint` of the consumed `oauth2` authentication of an
  *   adapter (`ikanos-consumed-oauth2-token-endpoint-https`).
  *
@@ -35,6 +37,10 @@ export default function secureUri(document, options) {
       const at = [...basePath, index];
       if (check === "mcp-endpoint" && entry.type === "mcp") {
         verify(entry.endpoint, [...at, "endpoint"], "A consumed MCP 'endpoint'", results);
+        if (entry.discovery && typeof entry.discovery === "object") {
+          verify(entry.discovery.card, [...at, "discovery", "card"],
+            "A consumed MCP 'discovery.card'", results);
+        }
       } else if (check === "oauth2-token-endpoint") {
         const authentication = entry.authentication;
         if (authentication && typeof authentication === "object"

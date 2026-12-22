@@ -1570,13 +1570,13 @@ public class IkanosPolychroRulesetTest {
         LintResult result = lintFixture("rules/polychro-mcp-consumes-violations.yaml");
         assertTrue(result.exitCode() != 0,
             "Expected consumed MCP violations to fail linting.\n" + result.output());
-        // One finding per offending endpoint: http://example.com and the two userinfo URLs
-        // whose real host is evil.com.
+        // One finding per offending endpoint: http://example.com, the two userinfo URLs
+        // whose real host is evil.com, and the server card over plain HTTP.
         long findings = result.output().lines()
             .filter(line -> line.contains("ikanos-mcp-consumes-endpoint-https"))
             .count();
-        assertEquals(3, findings,
-            "Expected ikanos-mcp-consumes-endpoint-https on all three endpoints.\n"
+        assertEquals(4, findings,
+            "Expected ikanos-mcp-consumes-endpoint-https on all four URLs.\n"
                 + result.output());
     }
 

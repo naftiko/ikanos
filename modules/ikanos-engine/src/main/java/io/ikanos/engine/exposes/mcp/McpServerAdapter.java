@@ -154,6 +154,7 @@ public class McpServerAdapter extends ServerAdapter {
 
     public McpServerAdapter(Capability capability, McpServerSpec serverSpec) {
         super(capability, serverSpec);
+        inheritConsumedPromptArguments(capability, serverSpec);
         this.requestState = McpRequestState.withKey(capability.getSealingKey(),
                 capability.getSpecDigest());
         AccessControl.checkAtStartup(serverSpec, serverSpec.isStdio(),
@@ -812,6 +813,35 @@ public class McpServerAdapter extends ServerAdapter {
      * with a placeholder is only known at render time, where {@link #readEmbeddedResource}
      * refuses it.
      */
+    /**
+     * A prompt that calls a consumed MCP prompt and declares no argument takes that prompt's
+     * arguments, so that {@code prompts/list} advertises them and {@code prompts/get} passes them
+     * on. Done before the server lists its prompts; an unknown {@code call} is left to the load
+     * checks ({@code ConsumedReferenceValidator}).
+     */
+    static void inheritConsumedPromptArguments(Capability capability, McpServerSpec serverSpec) {
+        if (capability == null || capability.getSpec() == null
+                || capability.getSpec().getCapability() == null) {
+            return;
+        }
+        for (McpServerPromptSpec prompt : serverSpec.getPrompts().values()) {
+            io.ikanos.validation.QualifiedName target = prompt == null || prompt.getCall() == null
+                    || !prompt.getArguments().isEmpty() ? null
+                    : io.ikanos.validation.QualifiedName.parse(prompt.getCall());
+            if (target == null) {
+                continue;
+            }
+            for (io.ikanos.spec.consumes.ClientSpec consumed
+                    : capability.getSpec().getCapability().getConsumes()) {
+                if (consumed instanceof io.ikanos.spec.consumes.mcp.McpClientSpec mcp
+                        && target.namespace().equals(mcp.getNamespace())
+                        && mcp.getPrompts().containsKey(target.name())) {
+                    prompt.setArguments(mcp.getPrompts().get(target.name()).getArguments());
+                }
+            }
+        }
+    }
+
     void requireEmbeddedResourcesThatDoNotAsk(McpServerSpec serverSpec) {
         for (McpServerToolSpec tool : serverSpec.getTools().values()) {
             if (tool == null) {

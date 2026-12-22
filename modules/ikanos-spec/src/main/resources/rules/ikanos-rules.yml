@@ -1211,7 +1211,9 @@ rules:
       Consumed MCP servers receive tool arguments and an upstream credential on every
       call. Plain HTTP is only acceptable for a local upstream (development, sidecar).
       An endpoint taken whole from a binding (`{{MCP_URL}}`) is checked by the engine
-      when the capability loads, since its value is not known at lint time.
+      when the capability loads, since its value is not known at lint time. The server
+      card `discovery.card` names is held to the same rule: it gives the endpoint when
+      none is declared.
     severity: error
     recommended: true
     given: "$"
