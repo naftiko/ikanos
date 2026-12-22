@@ -35,6 +35,7 @@ import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.function.BiConsumer;
 import java.util.logging.Level;
 import java.util.logging.Logger;
 
@@ -209,14 +210,14 @@ final class TriggeredExecutions {
         java.util.Arrays.setAll(laneGuards, i -> new Object());
     }
 
-    private volatile java.util.function.BiConsumer<String, String> onRun = (flow, outcome) -> {
+    private volatile BiConsumer<String, String> onRun = (flow, outcome) -> {
     };
 
     /**
      * Sets what is told each run of a flow and its outcome: {@code completed}, {@code failed}
      * (after its last attempt) or {@code parked} (an {@code await} step waits).
      */
-    void onRun(java.util.function.BiConsumer<String, String> listener) {
+    void onRun(BiConsumer<String, String> listener) {
         this.onRun = listener;
     }
 

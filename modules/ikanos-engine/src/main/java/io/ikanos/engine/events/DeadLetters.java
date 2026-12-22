@@ -23,6 +23,7 @@ import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
 import java.util.UUID;
+import java.util.function.Consumer;
 import java.util.logging.Level;
 import java.util.logging.Logger;
 
@@ -136,27 +137,27 @@ final class DeadLetters {
     private final Set<String> kept;
     private final Deque<Entry> memory = new ArrayDeque<>();
 
+    private volatile Consumer<String> onKept = where -> {
+    };
+
     /**
      * @param runner the durable runner, or {@code null} under {@code none}
      * @param kept the sources ({@code namespace.source}) that keep dead letters
      */
-    private volatile java.util.function.Consumer<String> onKept = where -> {
-    };
+    DeadLetters(JournaledRunner runner, Clock clock, Set<String> kept) {
+        this.runner = runner;
+        this.clock = clock;
+        this.kept = Set.copyOf(kept);
+    }
 
     /** Sets what is told the source or flow of each dead letter kept. */
-    void onKept(java.util.function.Consumer<String> listener) {
+    void onKept(Consumer<String> listener) {
         this.onKept = listener;
     }
 
     /** Tells the listener a flow failed for good for an event of a source that keeps them. */
     void kept(String where) {
         onKept.accept(where);
-    }
-
-    DeadLetters(JournaledRunner runner, Clock clock, Set<String> kept) {
-        this.runner = runner;
-        this.clock = clock;
-        this.kept = Set.copyOf(kept);
     }
 
     /** Whether the events of {@code source} that fail for good are kept. */
@@ -176,7 +177,6 @@ final class DeadLetters {
      */
     void payload(String source, JsonNode delivery, String message) {
         Failure failure = new Failure(INVALID_PAYLOAD, message == null ? "" : message);
-        onKept.accept(source);
         ExecutionId id = new ExecutionId("dead-letter:" + TriggeredExecutions.digest(source)
                 + ":" + TriggeredExecutions.digest(MAPPER.writeValueAsString(delivery)));
         if (runner == null) {
@@ -188,6 +188,7 @@ final class DeadLetters {
             }
             remember(new Entry(id.value(), PAYLOAD, source, null, null, delivery, failure,
                     clock.instant()));
+            onKept.accept(source);
             return;
         }
         ObjectNode input = MAPPER.createObjectNode();
@@ -196,6 +197,8 @@ final class DeadLetters {
         if (runner.start(ExecutionRequest.of(id, input), LABEL + ":" + source,
                 Map.of(LABEL, source))) {
             runner.fail(id, failure);
+            // Counted once: a delivery read again finds its dead letter kept already
+            onKept.accept(source);
         }
     }
 

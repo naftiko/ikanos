@@ -91,6 +91,11 @@ final class MemoryExecutionIndex implements ExecutionIndex {
     }
 
     @Override
+    public boolean deletes() {
+        return true;
+    }
+
+    @Override
     public boolean delete(ExecutionId executionId) {
         return records.remove(executionId) != null;
     }

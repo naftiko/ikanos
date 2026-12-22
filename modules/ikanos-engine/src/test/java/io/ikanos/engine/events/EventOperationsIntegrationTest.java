@@ -29,6 +29,7 @@ import java.nio.file.Path;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.Base64;
+import java.util.List;
 import java.util.function.BooleanSupplier;
 
 import javax.crypto.Mac;
@@ -59,6 +60,41 @@ class EventOperationsIntegrationTest {
     private static final String SEALING_KEY = Base64.getEncoder().encodeToString(new byte[16]);
     private static final ObjectMapper JSON = IkanosMappers.json();
 
+    /** The flow that waits for a departed ship's arrival. */
+    private static final String FOLLOW_VOYAGE = """
+                        follow-voyage:
+                          description: Follows a departed ship until it arrives
+                          on:
+                            event: registry.ship-status-changed
+                            when: "data.newStatus == 'departed'"
+                            with: { imo: "$.data.imo" }
+                          inputParameters:
+                            imo: { type: string, description: The ship, required: true }
+                          steps:
+                            - name: wait-arrival
+                              type: await
+                              event: registry.ship-status-changed
+                              match: "event.data.imo == imo && event.data.newStatus == 'arrived'"
+                              timeoutMs: 600000
+                              onTimeout: continue
+                            - name: completed
+                              type: emit
+                              onlyIf: "!wait_arrival.timedOut"
+                              event: voyages.voyage-completed
+                              with: { imo: "{{imo}}" }
+                """;
+
+    /** An exposed event routed straight from the source, with no flow. */
+    private static final String STATUS_CHANGES = """
+                        status-changes:
+                          description: A ship's status changed
+                          source: registry.ship-status-changed
+                          mappings:
+                            - { target: status, value: "$.data.newStatus" }
+                          outputParameters:
+                            status: { type: string }
+                """;
+
     @TempDir
     Path folder;
 
@@ -85,8 +121,9 @@ class EventOperationsIntegrationTest {
      * of two changes per ship, and an exposed event.
      *
      * @param correlated whether the correlating flow is declared
+     * @param routeOnly whether no flow starts on the source, only an exposed event routes it
      */
-    private Capability load(boolean correlated) throws Exception {
+    private Capability load(boolean correlated, boolean routeOnly) throws Exception {
         Path secrets = folder.resolve("hooks.yaml");
         Files.writeString(secrets, "HOOK_SECRET: \"" + SECRET + "\"\n");
         String correlation = !correlated ? "" : """
@@ -107,6 +144,8 @@ class EventOperationsIntegrationTest {
                               event: voyages.ship-cleared
                               with: { imo: "{{imo}}" }
                 """;
+        String flows = routeOnly && !correlated ? ""
+                : "      flows:\n" + (routeOnly ? "" : FOLLOW_VOYAGE) + correlation;
         String yaml = """
                 ikanos: "%s"
                 info:
@@ -156,27 +195,6 @@ class EventOperationsIntegrationTest {
                           kind: derived
                           outputParameters:
                             imo: { type: string, required: true }
-                      flows:
-                        follow-voyage:
-                          description: Follows a departed ship until it arrives
-                          on:
-                            event: registry.ship-status-changed
-                            when: "data.newStatus == 'departed'"
-                            with: { imo: "$.data.imo" }
-                          inputParameters:
-                            imo: { type: string, description: The ship, required: true }
-                          steps:
-                            - name: wait-arrival
-                              type: await
-                              event: registry.ship-status-changed
-                              match: "event.data.imo == imo && event.data.newStatus == 'arrived'"
-                              timeoutMs: 600000
-                              onTimeout: continue
-                            - name: completed
-                              type: emit
-                              onlyIf: "!wait_arrival.timedOut"
-                              event: voyages.voyage-completed
-                              with: { imo: "{{imo}}" }
                 %s
                   exposes:
                     - type: mcp
@@ -186,6 +204,7 @@ class EventOperationsIntegrationTest {
                       events:
                         completions:
                           ref: voyages.voyage-completed
+                %s
                     - type: control
                       address: localhost
                       port: %d
@@ -195,17 +214,22 @@ class EventOperationsIntegrationTest {
                           path: "%s"
                         sealingKey: "%s"
                 """.formatted(VersionHelper.getSchemaVersion(), secrets.toUri(), hookPort,
-                correlation, freePort(), controlPort,
+                flows, freePort(),
+                routeOnly ? STATUS_CHANGES : "", controlPort,
                 folder.resolve("store").toString().replace('\\', '/'), SEALING_KEY);
         return new Capability(IkanosMappers.yaml().readValue(yaml, IkanosSpec.class));
     }
 
     private void start(boolean correlated) throws Exception {
+        start(correlated, false);
+    }
+
+    private void start(boolean correlated, boolean routeOnly) throws Exception {
         if (hookPort == 0) {
             hookPort = freePort();
             controlPort = freePort();
         }
-        capability = load(correlated);
+        capability = load(correlated, routeOnly);
         capability.start();
     }
 
@@ -271,7 +295,7 @@ class EventOperationsIntegrationTest {
         assertEquals("emit", source.path("kind").asString());
         assertTrue(source.path("awaited").asBoolean());
         assertEquals(1, source.path("received").path("started").asLong(), source.toString());
-        assertEquals(java.util.List.of("voyages.ship-cleared", "voyages.voyage-completed"),
+        assertEquals(List.of("voyages.ship-cleared", "voyages.voyage-completed"),
                 sources.path("contracts").valueStream()
                         .map(contract -> contract.path("name").asString()).toList(),
                 "sorted by name");
@@ -324,5 +348,17 @@ class EventOperationsIntegrationTest {
         assertEquals(1, capability.getEvents().purge(later, later).path("bufferedEvents")
                 .asLong());
         assertEquals(0, control("GET", "/events/buffers").path("buffers").size());
+    }
+
+    @Test
+    void sourceCountsShouldCountAnEventNoTriggerNamesAsRouted() throws Exception {
+        start(false, true);
+        assertEquals(204, deliver("d-1", "IMO1", "departed").statusCode());
+
+        JsonNode source = control("GET", "/events/sources").path("sources").get(0);
+        assertEquals(List.of("shipyard.status-changes"), source.path("routes").valueStream()
+                .map(JsonNode::asString).toList(), source.toString());
+        assertEquals(1, source.path("received").path("routed").asLong(), source.toString());
+        assertFalse(source.path("received").has("ignored"), source.toString());
     }
 }

@@ -112,10 +112,13 @@ final class JdbcSignalInbox implements SignalInbox {
                     + "SUM(CASE WHEN acknowledged THEN 1 ELSE 0 END), "
                     + "MIN(CASE WHEN acknowledged THEN NULL ELSE delivered_at END), "
                     + "MAX(delivered_at) FROM inbox WHERE execution_id LIKE ? ESCAPE '!' "
-                    + "AND execution_id > ? GROUP BY execution_id ORDER BY execution_id LIMIT ?")) {
+                    + "AND execution_id >= ? AND execution_id > ? "
+                    + "GROUP BY execution_id ORDER BY execution_id LIMIT ?")) {
+                // The lower bound lets the primary key index skip the IDs before the prefix
                 s.setString(1, like(prefix));
-                s.setString(2, after == null ? "" : after);
-                s.setInt(3, limit);
+                s.setString(2, prefix);
+                s.setString(3, after == null ? "" : after);
+                s.setInt(4, limit);
                 try (ResultSet rs = s.executeQuery()) {
                     while (rs.next()) {
                         Instant last = JdbcDatabase.getInstant(rs, 5);
