@@ -136,9 +136,9 @@ public final class AsyncImportConverter {
                 List.copyOf(todos));
     }
 
-    /** A title in kebab-case, or {@code events} when it has no letter or digit. */
+    /** A title in kebab-case, or {@code events} when it has no ASCII letter or digit. */
     static String deriveNamespace(String title) {
-        return title.chars().anyMatch(Character::isLetterOrDigit) ? kebab(title) : "events";
+        return title.matches("(?s).*[A-Za-z0-9].*") ? kebab(title) : "events";
     }
 
     /**
