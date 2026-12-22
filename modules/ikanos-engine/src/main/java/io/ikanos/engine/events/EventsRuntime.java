@@ -24,6 +24,9 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
+import java.util.concurrent.Executors;
+import java.util.concurrent.ScheduledExecutorService;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.concurrent.locks.Condition;
@@ -55,6 +58,7 @@ import io.ikanos.engine.consumes.mcp.McpClientAdapter;
 import io.ikanos.engine.exposes.ServerAdapter;
 import io.ikanos.engine.exposes.mcp.McpServerAdapter;
 import io.ikanos.engine.execution.Durability;
+import io.ikanos.engine.observability.EventGauges;
 import io.ikanos.engine.util.OperationStepExecutor;
 import io.ikanos.engine.util.Secrets;
 import io.ikanos.spec.util.IkanosMappers;
@@ -212,6 +216,9 @@ public final class EventsRuntime {
     /** Reads the stored webhook subscriptions for operators, when a store keeps them. */
     private volatile StoredSubscriptions storedSubscriptions;
     private volatile Instant lastPurge;
+    /** Purges and counts the backlog, apart from the watcher so a slow store never delays it. */
+    private volatile ScheduledExecutorService housekeeping;
+    private final Object purging = new Object();
 
     private EventsRuntime(JournaledRunner runner, Stores stores, EventLog log, Stores ownStores,
             Clock clock, Map<String, EventContractSpec> contractSpecs,
@@ -823,20 +830,32 @@ public final class EventsRuntime {
      * delivered before {@code buffersBefore}.
      */
     ObjectNode purge(Instant waitsBefore, Instant buffersBefore) {
+        synchronized (purging) {
+            return purgeOnce(waitsBefore, buffersBefore);
+        }
+    }
+
+    private ObjectNode purgeOnce(Instant waitsBefore, Instant buffersBefore) {
         Instant now = clock.instant();
         lastPurge = now;
         int waits = 0;
         long buffered = 0;
-        try {
-            if (awaits != null) {
+        // Each apart, so one failing never keeps the other from running
+        if (awaits != null) {
+            try {
                 waits = awaits.purgeEnded(waitsBefore, PURGE_LIMIT);
+            } catch (RuntimeException e) {
+                LOGGER.log(Level.WARNING, "Purging the ended waits failed; the next purge tries"
+                        + " again", e);
             }
-            if (buffers != null) {
+        }
+        if (buffers != null) {
+            try {
                 buffered = buffers.purge(buffersBefore, PURGE_LIMIT);
+            } catch (RuntimeException e) {
+                LOGGER.log(Level.WARNING, "Purging the buffered events failed; the next purge"
+                        + " tries again", e);
             }
-        } catch (RuntimeException e) {
-            LOGGER.log(Level.WARNING, "Purging ended waits and buffered events failed; the next"
-                    + " purge tries again", e);
         }
         if (waits > 0 || buffered > 0) {
             int purgedWaits = waits;
@@ -849,6 +868,24 @@ public final class EventsRuntime {
         purged.put("bufferedEvents", buffered);
         purged.put("at", now.toString());
         return purged;
+    }
+
+    /**
+     * Purges once {@link #PURGE_INTERVAL} passed since the last purge, then counts the backlog:
+     * run every {@link #PRUNE_INTERVAL} by the housekeeping thread.
+     */
+    void housekeep() {
+        try {
+            Instant last = lastPurge;
+            if (last == null || !clock.instant().isBefore(last.plus(PURGE_INTERVAL))) {
+                purge();
+            }
+            refreshBacklog();
+        } catch (RuntimeException e) {
+            // A scheduled task that throws is never run again
+            LOGGER.log(Level.WARNING, "Events housekeeping failed; trying again in "
+                    + PRUNE_INTERVAL.toSeconds() + " s", e);
+        }
     }
 
     /** Refreshes the backlog the gauges report: open waits, buffered events, subscriptions. */
@@ -1069,8 +1106,9 @@ public final class EventsRuntime {
             }
             started += eventStarted;
             repeated += eventRepeated;
-            operations.received(event.name(), outcome(eventStarted, eventRepeated, eventRefused),
-                    clock.instant());
+            operations.received(event.name(), triggers.containsKey(event.name())
+                    ? outcome(eventStarted, eventRepeated, eventRefused)
+                    : EventOperations.ROUTED, clock.instant());
         }
         // After the flows: a route whose steps fail answers the delivery 500, and its
         // redelivery finds the flows started (a repeat) and publishes the routed events again,
@@ -1123,7 +1161,7 @@ public final class EventsRuntime {
     }
 
     private void startAll() throws Exception {
-        io.ikanos.engine.observability.EventGauges.register(operations);
+        EventGauges.register(operations);
         int resumed = executions.resume();
         if (resumed > 0) {
             LOGGER.log(Level.INFO, () -> "Resumed " + resumed + " flow(s) started by events");
@@ -1149,6 +1187,11 @@ public final class EventsRuntime {
                 .unstarted(this::watch);
         watcher.set(watching);
         watching.start();
+        ScheduledExecutorService keeping = Executors.newSingleThreadScheduledExecutor(
+                Thread.ofVirtual().name("ikanos-events-housekeeping").factory());
+        housekeeping = keeping;
+        keeping.scheduleWithFixedDelay(this::housekeep, 0, PRUNE_INTERVAL.toMillis(),
+                TimeUnit.MILLISECONDS);
         // A shared listener is started by the server host; an endpoint's own one here
         for (WebhookServerAdapter webhook : webhooks) {
             webhook.start();
@@ -1172,7 +1215,11 @@ public final class EventsRuntime {
      */
     public void stop() throws Exception {
         stopping = true;
-        io.ikanos.engine.observability.EventGauges.unregister(operations);
+        EventGauges.unregister(operations);
+        ScheduledExecutorService keeping = housekeeping;
+        if (keeping != null) {
+            keeping.shutdownNow();
+        }
         for (WebhookServerAdapter webhook : webhooks) {
             webhook.stop();
         }
@@ -1198,6 +1245,13 @@ public final class EventsRuntime {
         synchronized (webSocketClients) {
             webSocketClients.forEach(WebSocketClient::stop);
             webSocketClients.clear();
+        }
+        if (keeping != null) {
+            try {
+                keeping.awaitTermination(FOLLOW_RETRY.toMillis(), TimeUnit.MILLISECONDS);
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+            }
         }
         if (timers != null) {
             // A timer being fired finishes; the next ones fire in the next process
@@ -1254,11 +1308,6 @@ public final class EventsRuntime {
                 if (!clock.instant().isBefore(nextPrune)) {
                     nextPrune = clock.instant().plus(PRUNE_INTERVAL);
                     prune();
-                    Instant last = lastPurge;
-                    if (last == null || !clock.instant().isBefore(last.plus(PURGE_INTERVAL))) {
-                        purge();
-                    }
-                    refreshBacklog();
                 }
                 await(FOLLOW_INTERVAL);
             } catch (InterruptedException e) {

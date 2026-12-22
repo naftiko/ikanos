@@ -455,6 +455,9 @@ public final class AwaitedEvents {
      * @return how many were removed
      */
     int purgeEnded(Instant before, int limit) {
+        if (!index.deletes()) {
+            return 0;
+        }
         int purged = 0;
         for (ExecutionRecord record : runner.listLabelled(ExecutionStatus.COMPLETED, LABEL, null,
                 before, limit)) {

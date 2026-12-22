@@ -101,6 +101,15 @@ public interface ExecutionIndex {
     }
 
     /**
+     * Whether {@link #delete(ExecutionId)} removes entries. A caller checks it before removing
+     * anything else of an execution, so a store that cannot delete never loses a journal while
+     * keeping the entry that points to it.
+     */
+    default boolean deletes() {
+        return false;
+    }
+
+    /**
      * Lists every execution with {@code status} whose ID starts with {@code prefix}, oldest
      * first: the sub-runs of an execution, named {@code <execution>/<path>}, whatever else the
      * index holds. The default filters the whole status; a store should narrow it in its query.

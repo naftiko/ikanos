@@ -296,6 +296,9 @@ public final class JournaledRunner implements Runner {
      *         on another replica, or the store cannot delete executions
      */
     public boolean purge(ExecutionId executionId) {
+        if (!stores.index().deletes()) {
+            return false;
+        }
         ExecutionLock lock = lock(executionId);
         try (Owned owned = own(executionId)) {
             Optional<ExecutionStatus> status = status(executionId);

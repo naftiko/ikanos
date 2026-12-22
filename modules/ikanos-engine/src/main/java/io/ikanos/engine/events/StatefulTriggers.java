@@ -27,6 +27,7 @@ import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
 import java.util.TreeSet;
+import java.util.function.Consumer;
 import java.util.logging.Level;
 import java.util.logging.Logger;
 
@@ -127,7 +128,7 @@ final class StatefulTriggers {
         }
     };
     private volatile DurableTimers timers;
-    private volatile java.util.function.Consumer<String> overflowed = flow -> {
+    private volatile Consumer<String> overflowed = flow -> {
     };
 
     /**
@@ -159,7 +160,7 @@ final class StatefulTriggers {
     }
 
     /** Sets what is told the flow of each event dropped past {@code maxEvents}. */
-    void onOverflow(java.util.function.Consumer<String> overflowed) {
+    void onOverflow(Consumer<String> overflowed) {
         this.overflowed = overflowed;
     }
 
@@ -809,7 +810,6 @@ final class StatefulTriggers {
         return events.stream().map(Buffered::path).toList();
     }
 
-    /** The buffer of a trigger's key. */
     /**
      * A page of buffers, as the control port lists them: each with its flow (or none, for a
      * buffer no trigger of this capability keeps any more), its counts and its ages.
@@ -818,7 +818,7 @@ final class StatefulTriggers {
      */
     List<ObjectNode> list(String after, int limit) {
         List<ObjectNode> buffers = new ArrayList<>();
-        for (io.ikanos.durable.store.SignalInbox.Summary summary : inbox.summaries(BUFFER_PREFIX,
+        for (SignalInbox.Summary summary : inbox.summaries(BUFFER_PREFIX,
                 after, limit)) {
             String buffer = summary.executionId().value();
             FlowTrigger trigger = triggerOf(buffer);
@@ -851,9 +851,9 @@ final class StatefulTriggers {
         String after = null;
         int read = 0;
         while (read < cap) {
-            List<io.ikanos.durable.store.SignalInbox.Summary> page = inbox.summaries(
+            List<SignalInbox.Summary> page = inbox.summaries(
                     BUFFER_PREFIX, after, Math.min(PAGE, cap - read));
-            for (io.ikanos.durable.store.SignalInbox.Summary summary : page) {
+            for (SignalInbox.Summary summary : page) {
                 FlowTrigger trigger = triggerOf(summary.executionId().value());
                 counts.merge(trigger == null ? STALE : trigger.ref(), summary.pending(),
                         Long::sum);
@@ -880,9 +880,9 @@ final class StatefulTriggers {
         String after = null;
         int read = 0;
         while (read < cap) {
-            List<io.ikanos.durable.store.SignalInbox.Summary> page = inbox.summaries(
+            List<SignalInbox.Summary> page = inbox.summaries(
                     BUFFER_PREFIX, after, Math.min(PAGE, cap - read));
-            for (io.ikanos.durable.store.SignalInbox.Summary summary : page) {
+            for (SignalInbox.Summary summary : page) {
                 String buffer = summary.executionId().value();
                 after = buffer;
                 if (triggerOf(buffer) == null && summary.lastDelivered().isBefore(before)) {
@@ -908,6 +908,7 @@ final class StatefulTriggers {
     /** Buffers read at once by the views, counts and purges. */
     static final int PAGE = 500;
 
+    /** The buffer of a trigger's key. */
     static String bufferId(FlowTrigger trigger, String key) {
         return BUFFER_PREFIX + TriggeredExecutions.digest(trigger.ref()) + ":"
                 + TriggeredExecutions.digest(key);

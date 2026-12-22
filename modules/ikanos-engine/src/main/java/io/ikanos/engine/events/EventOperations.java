@@ -40,6 +40,11 @@ final class EventOperations implements EventGauges.Source {
     static final String IGNORED = "ignored";
     /** No flow could start on an event, such as a key that gives no value. */
     static final String REFUSED = "refused";
+    /**
+     * No trigger names the event: it is only routed to other events, or offered to the waits
+     * of {@code await} steps.
+     */
+    static final String ROUTED = "routed";
 
     static final String COMPLETED = "completed";
     static final String FAILED = "failed";

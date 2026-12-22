@@ -155,8 +155,9 @@ public class EngineMetrics {
                 .setDescription("Events of consumed sources and aggregate contracts handed to "
                         + "their flows, by event name and outcome: started (a flow started or a "
                         + "stateful trigger kept it), repeated (every start it asked was a repeat), "
-                        + "ignored (no trigger let it in, or a stateful trigger dropped it) or "
-                        + "refused (no flow could start on it)")
+                        + "ignored (no trigger let it in, or a stateful trigger dropped it), "
+                        + "refused (no flow could start on it) or routed (no trigger names it: "
+                        + "it is only routed or offered to waits)")
                 .build();
 
         this.eventsEmitted = meter.counterBuilder("ikanos.events.emitted")
@@ -258,7 +259,8 @@ public class EngineMetrics {
      * Record one event handed to the flows it triggers.
      *
      * @param name the event name: a consumed source or an aggregate contract
-     * @param outcome {@code started}, {@code repeated}, {@code ignored} or {@code refused}
+     * @param outcome {@code started}, {@code repeated}, {@code ignored}, {@code refused} or
+     *        {@code routed}
      */
     public void recordEventReceived(String name, String outcome) {
         if (!enabled) return;

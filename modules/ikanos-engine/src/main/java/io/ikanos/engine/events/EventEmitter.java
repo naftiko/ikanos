@@ -19,6 +19,7 @@ import java.util.HexFormat;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.function.Consumer;
 
 import io.ikanos.durable.EventIds;
 import io.ikanos.durable.ExecutionId;
@@ -50,19 +51,19 @@ public final class EventEmitter {
     private final Clock clock;
     private final Runnable appended;
 
+    private volatile Consumer<String> onEmit = contract -> {
+    };
+
+    /** Sets what is told the contract of each event published. */
+    void onEmit(Consumer<String> listener) {
+        this.onEmit = listener;
+    }
+
     /**
      * @param log the event log
      * @param contracts the aggregate contracts, by {@code namespace.contract}
      * @param appended called after an event is appended directly, to wake the log's readers
      */
-    private volatile java.util.function.Consumer<String> onEmit = contract -> {
-    };
-
-    /** Sets what is told the contract of each event published. */
-    void onEmit(java.util.function.Consumer<String> listener) {
-        this.onEmit = listener;
-    }
-
     EventEmitter(EventLog log, Map<String, EventContractSpec> contracts, Clock clock,
             Runnable appended) {
         this.log = log;

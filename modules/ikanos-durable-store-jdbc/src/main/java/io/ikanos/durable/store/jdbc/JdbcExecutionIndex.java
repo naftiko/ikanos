@@ -247,6 +247,11 @@ final class JdbcExecutionIndex implements ExecutionIndex {
     }
 
     @Override
+    public boolean deletes() {
+        return true;
+    }
+
+    @Override
     public boolean delete(ExecutionId executionId) {
         return database.call(c -> {
             try (PreparedStatement s = c.prepareStatement(

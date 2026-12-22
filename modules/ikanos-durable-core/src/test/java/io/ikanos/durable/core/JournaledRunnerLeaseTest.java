@@ -19,6 +19,8 @@ import static org.junit.jupiter.api.Assertions.assertInstanceOf;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
+import java.lang.reflect.InvocationTargetException;
+import java.lang.reflect.Proxy;
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.time.Instant;
@@ -39,6 +41,7 @@ import io.ikanos.durable.Failure;
 import io.ikanos.durable.Interpreter;
 import io.ikanos.durable.NodePath;
 import io.ikanos.durable.store.ConcurrentAppendException;
+import io.ikanos.durable.store.ExecutionIndex;
 import io.ikanos.durable.store.ExecutionStatus;
 import io.ikanos.durable.store.JournalEntry;
 import io.ikanos.durable.store.JournalStore;
@@ -336,5 +339,73 @@ class JournaledRunnerLeaseTest {
 
         assertInstanceOf(ExecutionResult.Suspended.class,
                 single.run(ExecutionRequest.of(ID, null), CLEARANCE, recording));
+    }
+
+    /** Runs the clearance to its end through pod A. */
+    private void complete() {
+        podA.run(ExecutionRequest.of(ID, null), CLEARANCE, recording);
+        podA.deliver(ID, CONFIRM, "yes");
+        assertInstanceOf(ExecutionResult.Completed.class,
+                podA.run(ExecutionRequest.of(ID, null), CLEARANCE, recording));
+    }
+
+    @Test
+    void purgeShouldRemoveAnEndedExecutionWithItsJournalAndInbox() {
+        complete();
+
+        assertTrue(podA.purge(ID));
+
+        assertTrue(podA.record(ID).isEmpty());
+        assertTrue(stores.journal().read(ID).isEmpty());
+        assertTrue(stores.inbox().pending(ID).isEmpty());
+        assertFalse(podA.purge(ID), "Nothing is left to remove");
+    }
+
+    @Test
+    void purgeShouldKeepAnExecutionThatHasNotEnded() {
+        podA.run(ExecutionRequest.of(ID, null), CLEARANCE, recording);
+
+        assertFalse(podA.purge(ID));
+
+        assertTrue(podA.record(ID).isPresent());
+        assertFalse(stores.journal().read(ID).isEmpty());
+    }
+
+    @Test
+    void purgeShouldKeepAnExecutionWhoseLeaseAnotherReplicaHolds() {
+        complete();
+        stores.queue().acquire(ID, "pod-b", LEASE).orElseThrow();
+
+        assertFalse(podA.purge(ID));
+
+        assertTrue(podA.record(ID).isPresent());
+        assertFalse(stores.journal().read(ID).isEmpty());
+    }
+
+    @Test
+    void purgeShouldKeepEverythingWhenTheIndexCannotDeleteEntries() {
+        ExecutionIndex index = memory.index();
+        ExecutionIndex keeping = (ExecutionIndex) Proxy.newProxyInstance(
+                ExecutionIndex.class.getClassLoader(), new Class<?>[] {ExecutionIndex.class},
+                (proxy, method, args) -> switch (method.getName()) {
+                    case "deletes", "delete" -> false;
+                    default -> {
+                        try {
+                            yield method.invoke(index, args);
+                        } catch (InvocationTargetException e) {
+                            throw e.getCause();
+                        }
+                    }
+                });
+        JournaledRunner runner = new JournaledRunner(new Stores(memory.journal(), keeping,
+                memory.queue(), memory.inbox(), memory.blobs()), STRINGS, clock, "sha256:tree");
+        runner.run(ExecutionRequest.of(ID, null), CLEARANCE, recording);
+        runner.deliver(ID, CONFIRM, "yes");
+        runner.run(ExecutionRequest.of(ID, null), CLEARANCE, recording);
+
+        assertFalse(runner.purge(ID));
+
+        assertTrue(runner.record(ID).isPresent());
+        assertFalse(memory.journal().read(ID).isEmpty(), "The journal outlives no entry");
     }
 }
