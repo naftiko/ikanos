@@ -132,6 +132,13 @@ class McpClientSearchFilesTest {
     }
 
     @Test
+    void downloadDocumentShouldRefuseATargetWithoutCredentials() {
+        McpClientException error = refused("[{\"url\":\"https://a\"}]");
+
+        assertTrue(error.getMessage().contains("neither omit nor include"), error.getMessage());
+    }
+
+    @Test
     void downloadDocumentShouldRefuseATargetThatNeedsHeaders() {
         McpClientException error = refused("[{\"url\":\"https://a\",\"credentials\":\"omit\","
                 + "\"headers\":{\"X-Sig\":\"1\"}}]");
