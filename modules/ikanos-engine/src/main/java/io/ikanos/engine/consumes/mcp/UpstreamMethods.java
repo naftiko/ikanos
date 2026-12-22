@@ -23,6 +23,7 @@ import java.util.function.Function;
 import org.restlet.ext.mcp.McpTask;
 import org.restlet.ext.mcp.McpTasksClient;
 import io.ikanos.engine.consumes.mcp.RestletUpstreamTransport.CallState;
+import io.ikanos.engine.execution.ClientState;
 import io.ikanos.engine.observability.OtelRestletBridge;
 import io.ikanos.engine.observability.TelemetryBootstrap;
 import io.ikanos.spec.util.IkanosMappers;
@@ -88,14 +89,28 @@ final class UpstreamMethods {
      * {@code HeaderMismatch} drops the tool's entry, lists the tools again and is retried once, so
      * a tool that gained or changed an {@code x-mcp-header} annotation since is called with the
      * headers it now asks for.
+     *
+     * <p>Under a durability mode they are kept in the durability store instead ({@link #state}),
+     * sealed, so every replica and the next start share one listing.</p>
      */
     private final Map<String, Kept> definitions = new ConcurrentHashMap<>();
+
+    /** The store the definitions are kept in under a durability mode; {@code null} under none. */
+    private volatile ClientState state;
 
     UpstreamMethods(RestletUpstreamTransport transport) {
         this.transport = transport;
     }
 
-    /** Forgets what was kept of the upstream, as when the transport stops. */
+    /** Keeps the definitions in {@code state} rather than in memory; {@code null} for memory. */
+    void keepIn(ClientState state) {
+        this.state = state;
+    }
+
+    /**
+     * Forgets what was kept of the upstream in memory, as when the transport stops. What the
+     * durability store keeps is every replica's, and expires on its own.
+     */
     void clear() {
         definitions.clear();
     }
@@ -240,7 +255,7 @@ final class UpstreamMethods {
             }
             // The definition kept may predate an x-mcp-header annotation of the tool: as the
             // Streamable HTTP transport asks of a client, list the tools again and retry once
-            definitions.remove(name);
+            forget(name);
             return result(tasksClient.callTool(request, definition(name, context))
                     .contextWrite(context).block(transport.timeout()));
         }
@@ -310,8 +325,8 @@ final class UpstreamMethods {
      */
     private McpSchema.Tool definition(String name, Context context) {
         long now = System.currentTimeMillis();
-        Kept known = definitions.get(name);
-        if (known != null && known.expiresAt() > now) {
+        Kept known = kept(name, now);
+        if (known != null) {
             return known.tool();
         }
         McpAsyncClient client = transport.modern();
@@ -333,18 +348,67 @@ final class UpstreamMethods {
             }
         }
         if (ttlMs > 0 && ttlMs != Long.MAX_VALUE) {
-            long expiresAt = now + ttlMs;
-            listed.forEach((tool, definition) -> definitions.put(tool,
-                    new Kept(definition, expiresAt)));
-            definitions.putIfAbsent(name, new Kept(null, expiresAt));
+            keep(listed, name, now, ttlMs);
         }
         return listed.get(name);
     }
 
+    /** The definition kept of {@code name}, absent included, or {@code null} when none is. */
+    private Kept kept(String name, long now) {
+        ClientState store = state;
+        if (store == null) {
+            Kept known = definitions.get(name);
+            return known != null && known.expiresAt() > now ? known : null;
+        }
+        // The store judges the expiry; the entry holds the tool, or null when it is not listed
+        return store.read(definitionKey(name)).map(entry -> {
+            JsonNode tool = entry.value().get("tool");
+            return new Kept(tool == null || tool.isNull() ? null : McpJsonDefaults.getMapper()
+                    .convertValue(JSON.treeToValue(tool, Map.class), McpSchema.Tool.class),
+                    Long.MAX_VALUE);
+        }).orElse(null);
+    }
+
+    /** Keeps a listing for {@code ttlMs}, and {@code name} as absent when it is not listed. */
+    private void keep(Map<String, McpSchema.Tool> listed, String name, long now, long ttlMs) {
+        ClientState store = state;
+        if (store == null) {
+            long expiresAt = now + ttlMs;
+            listed.forEach((tool, definition) -> definitions.put(tool,
+                    new Kept(definition, expiresAt)));
+            definitions.putIfAbsent(name, new Kept(null, expiresAt));
+            return;
+        }
+        java.time.Duration ttl = java.time.Duration.ofMillis(ttlMs);
+        listed.forEach((tool, definition) -> {
+            ObjectNode entry = JSON.createObjectNode();
+            entry.set("tool", result(definition));
+            store.write(definitionKey(tool), entry, ttl);
+        });
+        if (!listed.containsKey(name)) {
+            ObjectNode entry = JSON.createObjectNode();
+            entry.putNull("tool");
+            store.write(definitionKey(name), entry, ttl);
+        }
+    }
+
+    /** Drops what is kept of {@code name}, so the next call lists the tools again. */
+    private void forget(String name) {
+        ClientState store = state;
+        if (store == null) {
+            definitions.remove(name);
+        } else {
+            store.delete(definitionKey(name));
+        }
+    }
+
+    private static String definitionKey(String name) {
+        return "mcp/tool-definition/" + name;
+    }
+
     /** Whether a definition of {@code name} is kept now, for the tests. */
     boolean keeps(String name) {
-        Kept known = definitions.get(name);
-        return known != null && known.expiresAt() > System.currentTimeMillis();
+        return kept(name, System.currentTimeMillis()) != null;
     }
 
     /** The W3C trace context of the current span, as the {@code _meta} of the request. */

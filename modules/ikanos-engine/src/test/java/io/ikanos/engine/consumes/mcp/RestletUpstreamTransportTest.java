@@ -468,6 +468,40 @@ class RestletUpstreamTransportTest {
         assertTrue(transport.methods().keeps("get-invoice"));
     }
 
+    /**
+     * Under a durability mode, the definitions are kept in the store (#1506): another replica, or
+     * the next start, reads them there instead of listing the tools again.
+     */
+    @Test
+    void callShouldReadTheDefinitionAnotherReplicaKeptInTheStore() throws Exception {
+        callAnswer = "\"result\":{\"resultType\":\"task\"," + TASK + "}";
+        listAnswer = """
+                "result":{"tools":[{"name":"get-invoice","inputSchema":{"type":"object"}}],\
+                "resultType":"complete","ttlMs":60000,"cacheScope":"private"}""";
+        io.ikanos.durable.store.Stores stores =
+                io.ikanos.durable.store.memory.MemoryStoreProvider.openStores(
+                        java.time.Clock.systemUTC());
+        javax.crypto.SecretKey key = io.ikanos.engine.exposes.mcp.McpRequestState.randomKey();
+        RestletUpstreamTransport podA = ((RestletUpstreamTransport) adapter.transport())
+                .keepIn(io.ikanos.engine.execution.ClientState.over(stores.clients(), "billing",
+                        key, "pod-a"));
+        McpClientAdapter other = new McpClientAdapter(null, spec(port));
+        other.start();
+        try {
+            RestletUpstreamTransport podB = ((RestletUpstreamTransport) other.transport())
+                    .keepIn(io.ikanos.engine.execution.ClientState.over(stores.clients(),
+                            "billing", key, "pod-b"));
+
+            taskCall(podA);
+            taskCall(podB);
+
+            assertEquals(1, listings(), seen.toString());
+            assertTrue(podB.methods().keeps("get-invoice"));
+        } finally {
+            other.stop();
+        }
+    }
+
     /** A journaled call still refused after the tools are listed again fails, with no loop. */
     @Test
     void callShouldFailWhenAJournaledCallGetsHeaderMismatchAgainAfterTheRetry() {

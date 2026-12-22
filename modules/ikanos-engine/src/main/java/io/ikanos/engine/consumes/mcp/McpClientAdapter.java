@@ -40,6 +40,7 @@ import com.networknt.schema.SchemaException;
 import com.networknt.schema.SchemaRegistry;
 import com.networknt.schema.SpecificationVersion;
 import com.networknt.schema.Error;
+import io.ikanos.engine.execution.ClientState;
 import io.ikanos.Capability;
 import io.ikanos.engine.consumes.oauth2.TokenEndpointDiscovery;
 import io.ikanos.engine.consumes.ClientAdapter;
@@ -257,11 +258,12 @@ public class McpClientAdapter extends ClientAdapter {
                             : null;
             tokens = new OAuth2TokenManager(spec.getNamespace(), oauth2,
                     capability != null ? capability.getBindings() : null, resource, client,
-                    discovery);
+                    discovery).keepIn(ClientState.of(capability, spec.getNamespace()));
         }
         return new RestletUpstreamTransport(client, spec.getNamespace(), endpoint,
                 spec.getAuthentication(), ConsumedAuthentication.withBindings(null, bindings),
-                tokens, RESTLET_REQUEST_TIMEOUT, protocol(spec, card));
+                tokens, RESTLET_REQUEST_TIMEOUT, protocol(spec, card))
+                .keepIn(ClientState.of(capability, spec.getNamespace()));
     }
 
     /**
