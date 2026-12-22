@@ -1438,8 +1438,11 @@ public class McpClientAdapter extends ClientAdapter {
     /**
      * {@code discovery: search}: the definitions of the declared tools, each found by a call of the
      * upstream's search meta-tool ({@code discovery.searchTool}) with its name as the query, and
-     * kept for the calls of the tool ({@link UpstreamMethods#keepSearched}). A tool the search
-     * does not return by its exact name is left out, so {@link #verify} reports it missing. The
+     * kept for the calls of the tool ({@link UpstreamMethods#keepSearched}). The tools the search
+     * does not return by their exact name are looked for in one {@code tools/list}: a tool the
+     * upstream pins (Ikanos's deferred mode lists it, and leaves it out of its search results) is
+     * found there, and called by name. A tool in neither is left out, so {@link #verify} reports
+     * it missing. The
      * search answers in {@code structuredContent} (Ikanos: {@code tools}; FastMCP:
      * {@code result}) or in its single text content, as a list or an object holding one.
      *
@@ -1475,7 +1478,17 @@ public class McpClientAdapter extends ClientAdapter {
             }
         }
         transport.methods().keepSearched(found);
-        return List.copyOf(found.values());
+        List<JsonNode> definitions = new ArrayList<>(found.values());
+        if (found.size() < spec.getTools().size()) {
+            for (JsonNode listed : listTools()) {
+                String name = listed.path("name").asString(null);
+                if (name != null && spec.getTools().containsKey(name)
+                        && !found.containsKey(name)) {
+                    definitions.add(listed);
+                }
+            }
+        }
+        return List.copyOf(definitions);
     }
 
     /**

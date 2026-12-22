@@ -111,10 +111,12 @@ public class McpClientSearchFilesIntegrationTest {
                         + "\"serverInfo\":{\"name\":\"catalog\",\"version\":\"1\"}" + ttl;
             case "tools/list":
                 lists.add("tools/list");
-                // With search, only the search meta-tool: the catalog is found by search
+                // With search, only the search meta-tool and a pinned tool (listed, never
+                // searched): the catalog is found by search
                 return "{\"tools\":[{\"name\":\"" + searchTool + "\",\"inputSchema\":"
                         + "{\"type\":\"object\",\"properties\":{\"query\":{\"type\":"
-                        + "\"string\"}}}}" + (searchOnly ? "" : "," + LOOKUP + ",{\"name\":"
+                        + "\"string\"}}}},{\"name\":\"pinned\",\"inputSchema\":{\"type\":"
+                        + "\"object\"}}" + (searchOnly ? "" : "," + LOOKUP + ",{\"name\":"
                         + "\"export\",\"inputSchema\":{\"type\":\"object\"}}") + "]" + ttl;
             default:
                 break;
@@ -245,6 +247,16 @@ public class McpClientSearchFilesIntegrationTest {
         assertFalse(result.path("isError").asBoolean(false), result.toString());
         assertTrue(result.path("content").path(0).path("text").asString().contains("\"ok\":true"),
                 result.toString());
+    }
+
+    @Test
+    void searchDiscoveryShouldFindAPinnedToolInTheListingWhenTheSearchLeavesItOut()
+            throws Exception {
+        searchOnly = true;
+        start("search", "", TOOLS + "\n        pinned:\n          description: Always listed");
+
+        assertEquals(List.of("lookup", "export", "pinned"), searches);
+        assertFalse(lists.isEmpty(), "A listing, for the tool the search left out");
     }
 
     @Test

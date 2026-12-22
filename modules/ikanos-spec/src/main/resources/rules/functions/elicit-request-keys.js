@@ -16,7 +16,8 @@
  *
  * Options:
  *   check: "rest-mcp-only"  Instead, reports each REST operation that reaches a `sample` or
- *                           `roots` step, directly or through the flows it calls or references:
+ *                           `roots` step, or a consumed MCP tool with `maySample` or
+ *                           `mayListRoots`, directly or through the flows it calls or references:
  *                           sampling and roots requests are MCP only, as the engine refuses at
  *                           load (McpOnlyStepValidator).
  */
@@ -39,6 +40,7 @@ export default function elicitRequestKeys(targetVal, options) {
     return;
   }
   const flows = flowsOf(capability);
+  flows.tools = consumedTools(capability);
   const results = [];
   for (const e of entries(capability.exposes)) {
     const adapter = e.value;
@@ -75,7 +77,8 @@ function check(label, entry, mayRef, flows, path, results, mcpOnly) {
   if (!entry || typeof entry !== "object") {
     return;
   }
-  // requestKey -> [step paths]; mcpOnly lists the sample and roots steps reached, as "<type> <path>"
+  // requestKey -> [step paths]; mcpOnly describes the sample and roots steps reached, and the
+  // consumed MCP tools that may sample or list roots
   const walk = { flows, declared: new Map(), repeated: new Map(), mcpOnly: [] };
   if (mayRef && typeof entry.ref === "string") {
     collectFlow(entry.ref, "", walk, null, 0);
@@ -84,10 +87,9 @@ function check(label, entry, mayRef, flows, path, results, mcpOnly) {
     collectSteps(entry.steps, "steps/", walk, null, 0);
   }
   if (mcpOnly) {
-    for (const step of walk.mcpOnly) {
-      const [type, stepPath] = step.split(" ");
+    for (const reached of walk.mcpOnly) {
       results.push({
-        message: label + " reaches the " + type + " step '" + stepPath + "', which only an MCP"
+        message: label + " reaches the " + reached + ", which only an MCP"
           + " client can answer: expose it through an MCP tool, or remove the step from what"
           + " the REST operation runs.",
         path,
@@ -128,6 +130,12 @@ function callTarget(call) {
 
 /** `repeat` names the forEach or parallel step the walk is inside, or null. */
 function collectFlow(name, prefix, walk, repeat, depth) {
+  const tool = walk.flows.tools && walk.flows.tools.get(name);
+  if (tool && (tool.maySample === true || tool.mayListRoots === true)) {
+    walk.mcpOnly.push("consumed MCP tool '" + name + "' at '"
+      + (prefix ? prefix.slice(0, -1) : "call") + "' (it declares "
+      + (tool.maySample === true ? "maySample" : "mayListRoots") + ")");
+  }
   const flow = walk.flows.get(name);
   // A cycle is reported by ikanos-flow-call-no-cycle: stop instead of looping.
   if (!flow || depth > walk.flows.size) {
@@ -157,7 +165,7 @@ function collectStep(key, step, base, walk, repeat, depth) {
   }
   const path = base + key;
   if (MCP_ONLY_STEPS.has(step.type)) {
-    walk.mcpOnly.push(step.type + " " + path);
+    walk.mcpOnly.push(step.type + " step '" + path + "'");
   }
   if (ASKING_STEPS.has(step.type) && typeof step.requestKey === "string") {
     declare(walk.declared, step.requestKey, path);
@@ -242,4 +250,20 @@ function flowsOf(capability) {
     }
   }
   return flows;
+}
+
+/** The consumed MCP tools, by "namespace.tool". */
+function consumedTools(capability) {
+  const tools = new Map();
+  for (const c of entries(capability.consumes)) {
+    const client = c.value;
+    if (client && client.type === "mcp" && typeof client.namespace === "string") {
+      for (const t of entries(client.tools)) {
+        if (t.value && typeof t.value === "object") {
+          tools.set(client.namespace + "." + t.key, t.value);
+        }
+      }
+    }
+  }
+  return tools;
 }

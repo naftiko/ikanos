@@ -115,6 +115,17 @@ class McpClientWave3SchemaTest {
     }
 
     @Test
+    void schemaShouldRefuseASearchToolWithoutTheSearchMode() throws Exception {
+        String verify = capability("endpoint: \"https://catalog.example.com/mcp\"\n"
+                + "discovery: { mode: verify, searchTool: search_tools }\n" + TOOL);
+        String noMode = capability("endpoint: \"https://catalog.example.com/mcp\"\n"
+                + "discovery: { searchTool: search_tools }\n" + TOOL);
+
+        assertFalse(validate(verify).isEmpty(), "verify calls no search tool");
+        assertFalse(validate(noMode).isEmpty(), "The mode defaults to verify");
+    }
+
+    @Test
     void schemaShouldRequireAnEndpointWhenTheDiscoveryObjectNamesNoCard() throws Exception {
         String yaml = capability("discovery: { mode: search, searchTool: search_tools }\n"
                 + TOOL);
@@ -183,5 +194,18 @@ class McpClientWave3SchemaTest {
 
         assertTrue(written.contains("\"searchTool\":\"search_tools\""), written);
         assertFalse(written.contains("\"card\""), written);
+    }
+
+    @Test
+    void runtimeShouldWriteTheFilesSwitchBackAsAnEmptyObject() throws Exception {
+        IkanosSpec spec = YAML.readValue(capability(
+                "endpoint: \"https://catalog.example.com/mcp\"\nfiles: {}\n" + TOOL),
+                IkanosSpec.class);
+
+        String written = JSON.writeValueAsString(spec);
+
+        assertTrue(written.contains("\"files\":{}"), written);
+        assertEquals(written, JSON.writeValueAsString(
+                JSON.readValue(written, IkanosSpec.class)), "The spec writes back as it reads");
     }
 }
