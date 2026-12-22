@@ -20,7 +20,10 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 import java.io.InputStream;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.ArrayList;
+import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Map;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 import io.ikanos.spec.IkanosSpec;
@@ -110,6 +113,21 @@ class AsyncImportConverterTest {
         assertTrue(conversion.todos().stream().anyMatch(todo -> todo.contains("{{REGION}}")
                 && todo.contains("default 'eu'") && todo.contains("one of eu, us")),
                 conversion.todos().toString());
+    }
+
+    @Test
+    void bindVariablesShouldReportEachBindingOnce() {
+        JsonNode server = IkanosMappers.json().createObjectNode();
+        Map<String, String> bindings = new LinkedHashMap<>();
+        List<String> todos = new ArrayList<>();
+
+        String host = AsyncImportConverter.bindVariables("{region}.{Region}.{region}", server,
+                "live", bindings, todos);
+        AsyncImportConverter.bindVariables("/{region}", server, "live", bindings, todos);
+
+        assertEquals("{{REGION}}.{{REGION}}.{{REGION}}", host);
+        assertEquals(2, todos.size(), todos.toString());
+        assertTrue(todos.get(1).contains("'region' and 'Region'"), todos.toString());
     }
 
     @Test
