@@ -326,6 +326,12 @@ class McpClientSubscriptionsIntegrationTest {
                 listener.filter().toString());
         assertTrue(listener.filter().tools(), listener.filter().toString());
         assertFalse(listener.filter().prompts(), listener.filter().toString());
+
+        consumer.stop();
+        consumer = null;
+
+        assertFalse(listener.isListening(), "the stop closes the stream");
+        assertTrue(status.listener() == null, "the stop forgets the stream");
     }
 
     private JsonNode read(String uri) throws Exception {

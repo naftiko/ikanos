@@ -19,6 +19,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Set;
 
 
 import tools.jackson.databind.JsonNode;
@@ -148,11 +149,22 @@ public class CompletionCompleteHandler extends McpCallHandler {
             }
             McpPromptArgumentSpec declared = prompt.getArguments().get(argumentName);
             completion = declared == null ? null : declared.getCompletions();
-            if (completion == null && declared != null && prompt.getCall() != null) {
-                // A consumed MCP prompt, whose arguments keep their names: the upstream's
+            Set<String> upstreamArguments = completion == null && declared != null
+                    ? adapter.consumedPromptArguments(prompt) : null;
+            if (upstreamArguments != null) {
+                // A consumed MCP prompt, whose arguments keep their names: only those the
+                // consumed prompt declares go upstream; an argument of this prompt alone has none
+                if (!upstreamArguments.contains(argumentName)) {
+                    ObjectNode none = MAPPER.createObjectNode();
+                    ObjectNode empty = none.putObject("completion");
+                    empty.putArray("values");
+                    empty.put("hasMore", false);
+                    none.put(McpResultType.FIELD, McpResultType.COMPLETE.wireValue());
+                    return new HandlerSuccessResult(none);
+                }
                 Map<String, String> context = new LinkedHashMap<>();
                 others.forEach((other, value) -> {
-                    if (prompt.getArguments().containsKey(other)) {
+                    if (upstreamArguments.contains(other)) {
                         context.put(other, value);
                     }
                 });

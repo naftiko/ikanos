@@ -741,6 +741,10 @@ public class McpClientAdapter extends ClientAdapter {
                 params, templates).run();
         if (!journaled && generation.get() == before) {
             keep(uri, result, now);
+            if (generation.get() != before) {
+                // A change came while it was kept: it may have been dropped before it was
+                reads.remove(uri);
+            }
         }
         return new KeptRead(result, now, now);
     }
@@ -1044,6 +1048,12 @@ public class McpClientAdapter extends ClientAdapter {
         if (filter.isEmpty()) {
             return;
         }
+        if (McpClientSpec.PROTOCOL_LEGACY.equals(getMcpClientSpec().protocol())) {
+            // Declared legacy: no listen stream to open, and nothing relayed is advertised
+            Context.getCurrentLogger().info("consumes '" + getNamespace() + "' is declared"
+                    + " legacy, which has no listen stream: its changes are not relayed");
+            return;
+        }
         UpstreamListener started = new UpstreamListener(transport, getNamespace(), filter,
                 this::changed);
         listener.set(started);
@@ -1132,23 +1142,19 @@ public class McpClientAdapter extends ClientAdapter {
                             UpstreamChange.Kind.PROMPTS_LIST_CHANGED, null));
                 }
             }
-        } else if (event instanceof SubscriptionEvent
-                .ToolsListChanged) {
+        } else if (event instanceof SubscriptionEvent.ToolsListChanged) {
             transport.methods().clear();
             changes.add(new UpstreamChange(namespace, UpstreamChange.Kind.TOOLS_LIST_CHANGED,
                     null));
-        } else if (event instanceof SubscriptionEvent
-                .ResourcesListChanged) {
+        } else if (event instanceof SubscriptionEvent.ResourcesListChanged) {
             generation.incrementAndGet();
             reads.clear();
             changes.add(new UpstreamChange(namespace, UpstreamChange.Kind.RESOURCES_LIST_CHANGED,
                     null));
-        } else if (event instanceof SubscriptionEvent
-                .PromptsListChanged) {
+        } else if (event instanceof SubscriptionEvent.PromptsListChanged) {
             changes.add(new UpstreamChange(namespace, UpstreamChange.Kind.PROMPTS_LIST_CHANGED,
                     null));
-        } else if (event instanceof SubscriptionEvent
-                .ResourceUpdated updated) {
+        } else if (event instanceof SubscriptionEvent.ResourceUpdated updated) {
             String uri = updated.uri();
             generation.incrementAndGet();
             reads.keySet().removeIf(kept -> within(kept, uri) || within(uri, kept));

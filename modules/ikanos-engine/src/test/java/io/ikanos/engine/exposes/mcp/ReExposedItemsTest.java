@@ -69,4 +69,12 @@ class ReExposedItemsTest {
     void consumedVariableShouldBeNullWhenNoConsumedVariableMatches() {
         assertNull(ReExposedItems.consumedVariable(exposed(null, null), consumed(), "key"));
     }
+
+    @Test
+    void consumedVariableShouldBeNullWhenTheNameIsNoVariableOfTheResourceUri() {
+        // A caller naming the placeholder of a value given from elsewhere reaches nothing
+        assertNull(ReExposedItems.consumedVariable(
+                exposed(Map.of("tenant", "{{auth.claims.tenant}}"), null), consumed(),
+                "auth.claims.tenant"));
+    }
 }
