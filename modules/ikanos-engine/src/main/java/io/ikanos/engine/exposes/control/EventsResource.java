@@ -22,6 +22,7 @@ import org.restlet.resource.Post;
 import org.restlet.resource.ServerResource;
 
 import io.ikanos.Capability;
+import io.ikanos.engine.events.AsyncApiExport;
 import io.ikanos.engine.events.EventsRuntime;
 import io.ikanos.spec.util.IkanosMappers;
 import tools.jackson.databind.node.ObjectNode;
@@ -40,6 +41,8 @@ import tools.jackson.databind.node.ObjectNode;
  * a time;</li>
  * <li>{@code POST /events/purge}: purges ended waits and stale buffer entries at once, which the
  * engine otherwise does every hour.</li>
+ * <li>{@code GET /events/asyncapi}: the AsyncAPI 3.1 document of the exposed events (plan item
+ * 27), as {@code ikanos export asyncapi} writes it.</li>
  * </ul>
  *
  * <p>Each answers 404 when the capability declares no MCP Events.</p>
@@ -51,6 +54,7 @@ public class EventsResource extends ServerResource {
     static final String WAITS = "waits";
     static final String BUFFERS = "buffers";
     static final String PURGE = "purge";
+    static final String ASYNCAPI = "asyncapi";
 
     static final int DEFAULT_LIMIT = 100;
     static final int MAX_LIMIT = 1_000;
@@ -67,6 +71,13 @@ public class EventsResource extends ServerResource {
         }
         if (SUBSCRIPTIONS.equals(view)) {
             return json(events.subscriptionsView());
+        }
+        if (ASYNCAPI.equals(view)) {
+            try {
+                return json(AsyncApiExport.build(capability().getSpec(), null));
+            } catch (IllegalArgumentException e) {
+                return error(Status.CLIENT_ERROR_NOT_FOUND, e.getMessage());
+            }
         }
         if (PURGE.equals(view)) {
             return error(Status.CLIENT_ERROR_METHOD_NOT_ALLOWED,
@@ -109,8 +120,12 @@ public class EventsResource extends ServerResource {
     }
 
     private EventsRuntime events() {
-        Capability capability = (Capability) getContext().getAttributes().get("capability");
+        Capability capability = capability();
         return capability == null ? null : capability.getEvents();
+    }
+
+    private Capability capability() {
+        return (Capability) getContext().getAttributes().get("capability");
     }
 
     private Representation error(Status status, String message) {

@@ -36,6 +36,7 @@ import java.util.function.Supplier;
 import java.util.logging.Level;
 import java.util.logging.Logger;
 
+import org.restlet.ext.mcp.McpEventErrors;
 import org.restlet.ext.mcp.McpEventMode;
 import org.restlet.ext.mcp.McpEventType;
 import org.restlet.ext.mcp.McpEvents;
@@ -80,6 +81,7 @@ import io.ikanos.spec.exposes.mcp.McpServerSpec;
 import io.ikanos.spec.util.OperationStepAwaitSpec;
 import io.ikanos.spec.util.OperationStepSpec;
 import io.ikanos.validation.EventExpressions;
+import io.ikanos.validation.EventSchemas;
 import tools.jackson.databind.node.ArrayNode;
 import tools.jackson.databind.node.ObjectNode;
 
@@ -224,6 +226,9 @@ public final class EventsRuntime {
     private Set<String> awaitingFlows = Set.of();
     /** Reads the stored webhook subscriptions for operators, when a store keeps them. */
     private volatile StoredSubscriptions storedSubscriptions;
+    /** The stored webhook subscriptions of each adapter, checked against the schemas at start. */
+    private final List<Map.Entry<McpEvents, StoredSubscriptions>> storedByAdapter =
+            new ArrayList<>();
     private volatile Instant lastPurge;
     /** Purges and counts the backlog, apart from the watcher so a slow store never delays it. */
     private volatile ScheduledExecutorService housekeeping;
@@ -479,10 +484,16 @@ public final class EventsRuntime {
         String owner = UUID.randomUUID().toString();
         for (Served adapter : adapters) {
             McpEvents events = adapter.adapter().getEvents();
+            Map<String, StoredSubscriptions.Schemas> schemas = new LinkedHashMap<>();
             for (ServedEvent event : adapter.events()) {
-                events.getTypes().add(McpEventType.of(event.name(), event.description(),
-                        McpServerAdapter.inputSchemaOf(event.inputParameters()),
-                        EventSchemas.payloadSchema(event.payload()), modes));
+                Map<String, Object> input = McpServerAdapter.inputSchemaOf(
+                        event.inputParameters());
+                Map<String, Object> payload = EventSchemas.payloadSchema(event.payload());
+                events.getTypes().add(McpEventType.of(event.name(), event.description(), input,
+                        payload, modes));
+                schemas.put(event.name(), new StoredSubscriptions.Schemas(
+                        IkanosMappers.json().valueToTree(input),
+                        IkanosMappers.json().valueToTree(payload)));
             }
             EventAccess access = new EventAccess(adapter.events(), clock);
             accesses.add(access);
@@ -492,8 +503,10 @@ public final class EventsRuntime {
             if (store != null) {
                 StoredSubscriptions stored = new StoredSubscriptions(store,
                         capability.getSealingKey(), keyed, owner, access);
+                stored.setSchemas(schemas);
                 events.setSubscriptions(stored);
                 storedSubscriptions = stored;
+                storedByAdapter.add(Map.entry(events, stored));
             }
             events.getAllowedCallbackOrigins().addAll(origins);
             served.add(adapter);
@@ -1182,6 +1195,7 @@ public final class EventsRuntime {
 
     private void startAll() throws Exception {
         EventGauges.register(operations);
+        endBrokenSubscriptions();
         int resumed = executions.resume();
         if (resumed > 0) {
             LOGGER.log(Level.INFO, () -> "Resumed " + resumed + " flow(s) started by events");
@@ -1290,6 +1304,42 @@ public final class EventsRuntime {
         if (ownStores != null && storesClosed.compareAndSet(false, true)) {
             ownStores.close();
         }
+    }
+
+    /**
+     * Ends, with {@code schema_changed}, the stored webhook subscriptions whose event type changed
+     * incompatibly since they were made (plan item 26): SEP-3415 puts no version on the wire, so
+     * a breaking change of a payload or of the subscription arguments ends the subscriptions,
+     * and their clients subscribe again against the new descriptor. Restlet ends them by event
+     * and principal, so a principal's other subscriptions to the same event end too.
+     *
+     * @return how many subscriptions were found broken
+     */
+    int endBrokenSubscriptions() {
+        int ended = 0;
+        for (Map.Entry<McpEvents, StoredSubscriptions> entry : storedByAdapter) {
+            List<StoredSubscriptions.Broken> broken;
+            try {
+                broken = entry.getValue().broken();
+            } catch (RuntimeException e) {
+                LOGGER.log(Level.WARNING, "Checking the stored event subscriptions against the"
+                        + " current schemas failed; they are kept", e);
+                continue;
+            }
+            Set<String> done = new LinkedHashSet<>();
+            for (StoredSubscriptions.Broken subscription : broken) {
+                ended++;
+                LOGGER.log(Level.INFO, () -> "Ending subscription '" + subscription.id()
+                        + "' to '" + subscription.name() + "': its " + subscription.feature()
+                        + " changed incompatibly (" + subscription.changes() + ")");
+                if (subscription.principal() != null && done.add(subscription.name() + "\n"
+                        + subscription.principal())) {
+                    entry.getKey().terminate(subscription.name(), subscription.principal(),
+                            McpEventErrors.schemaChanged(subscription.feature()));
+                }
+            }
+        }
+        return ended;
     }
 
     /** Wakes the follower after an append in this process. */

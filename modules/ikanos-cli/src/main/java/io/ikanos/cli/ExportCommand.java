@@ -19,7 +19,7 @@ import picocli.CommandLine.Command;
     name = "export",
     mixinStandardHelpOptions = true,
     description = "Export Ikanos capabilities to external formats.",
-    subcommands = {ExportOpenApiCommand.class}
+    subcommands = {ExportOpenApiCommand.class, ExportAsyncApiCommand.class}
 )
 public class ExportCommand implements Runnable {
 
