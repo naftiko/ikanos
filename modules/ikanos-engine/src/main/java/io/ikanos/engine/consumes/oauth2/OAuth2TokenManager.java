@@ -488,7 +488,8 @@ public final class OAuth2TokenManager {
 
     /**
      * {@code prefix} followed by the digest of what the token is for: the grant, the client, the
-     * endpoint, the scopes and the resource, rendered. Two configurations never share a token.
+     * endpoint, the scopes, the resource, the extra token request parameters and the bound refresh
+     * token, rendered. Two configurations never share a token.
      */
     String storeKey(String prefix) {
         if (storeScope == null) {
@@ -498,7 +499,17 @@ public final class OAuth2TokenManager {
                     : renderedOrDeclared(spec.getTokenEndpoint(), "token endpoint")).append('\n');
             scope.append(spec.getScopes() == null ? "" : String.join(" ", spec.getScopes()))
                     .append('\n');
-            scope.append(resource == null ? "" : resource);
+            scope.append(resource == null ? "" : resource).append('\n');
+            if (spec.getTokenRequestParameters() != null) {
+                new java.util.TreeMap<>(spec.getTokenRequestParameters()).forEach((name, value) ->
+                        scope.append(name).append('=')
+                                .append(renderedOrDeclared(value, "token request parameter"))
+                                .append('\n'));
+            }
+            if (spec.getRefreshToken() != null) {
+                // The bind, not a rotated token: a new bind starts from a new entry
+                scope.append(String.valueOf(boundRefreshTokenDigest()));
+            }
             storeScope = sha256(scope.toString()).substring(0, 32);
         }
         return prefix + storeScope;

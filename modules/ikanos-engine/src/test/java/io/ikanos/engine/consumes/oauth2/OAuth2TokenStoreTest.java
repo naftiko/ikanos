@@ -176,6 +176,25 @@ class OAuth2TokenStoreTest {
     }
 
     @Test
+    void tokenShouldNotBeSharedWhenAnotherAudienceIsRequested() {
+        replica("pod-a", clientCredentials(), BINDINGS).token(CallerKey.SERVICE);
+        ConsumedOAuth2AuthenticationSpec other = clientCredentials();
+        other.setTokenRequestParameters(Map.of("audience", "https://billing.example.com"));
+
+        assertEquals("tok-2", replica("pod-b", other, BINDINGS).token(CallerKey.SERVICE));
+    }
+
+    @Test
+    void accessTokenShouldNotBeReusedWhenTheRefreshTokenIsBoundAgain() {
+        replica("pod-a", refreshGrant(), BINDINGS).token(CallerKey.SERVICE);
+        Map<String, Object> rebound = Map.of("CLIENT_ID", "crm client", "CLIENT_SECRET",
+                "s3cr3t", "REFRESH_TOKEN", "refresh-new");
+
+        assertEquals("tok-2", replica("pod-a2", refreshGrant(), rebound)
+                .token(CallerKey.SERVICE));
+    }
+
+    @Test
     void storedTokenShouldBeSealed() {
         OAuth2TokenManager podA = replica("pod-a", clientCredentials(), BINDINGS);
         podA.token(CallerKey.SERVICE);

@@ -90,6 +90,20 @@ class RetentionSweeperTest {
     }
 
     @Test
+    void sweepShouldKeepAnExecutionForAMinuteWhenTheRetentionIsShorter()
+            throws ConcurrentAppendException {
+        create(ROOT);
+        stores.index().updateStatus(ROOT, ExecutionStatus.CANCELLED);
+        clock.advance(Duration.ofSeconds(30));
+
+        assertEquals(0, sweeper(Duration.ofSeconds(1)).sweep().executions());
+        assertTrue(stores.index().find(ROOT).isPresent());
+
+        clock.advance(Duration.ofSeconds(31));
+        assertEquals(1, sweeper(Duration.ofSeconds(1)).sweep().executions());
+    }
+
+    @Test
     void sweepShouldDeleteAnExecutionThatEndedBeforeTheRetentionWithWhatItKept()
             throws ConcurrentAppendException {
         create(ROOT);
