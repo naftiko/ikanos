@@ -49,7 +49,7 @@ import tools.jackson.databind.JsonNode;
  * <p>One server of the document is read ({@code server}, or its only one), and its protocol
  * decides the adapter: {@code kafka} and {@code kafka-secure} a {@code type: kafka} adapter whose
  * brokers are the server's {@code host}, each source delivered by {@code kafka} from its
- * channel's address as topic; {@code ws} and {@code wss} a {@code type: http} adapter whose base
+ * channel's Kafka binding {@code topic}, else its address, as topic; {@code ws} and {@code wss} a {@code type: http} adapter whose base
  * URI is the server's {@code host} and {@code pathname}, with one {@code GET} operation per
  * source at its channel's address, each source a WebSocket {@code stream} of it. Every other
  * protocol fails the load, naming it.</p>
@@ -219,7 +219,15 @@ public final class AsyncClientExpander {
             String address = channel.path("address").asString("");
             if (kafka) {
                 // The Kafka channel binding names the topic when it differs from the address
-                JsonNode binding = channel.path("bindings").path("kafka");
+                JsonNode bindings = channel.path("bindings");
+                if (!bindings.isMissingNode()) {
+                    // The bindings object may itself be a $ref, to components.channelBindings
+                    bindings = resolve(document, bindings, opWhere + " bindings", errors);
+                    if (bindings == null) {
+                        continue;
+                    }
+                }
+                JsonNode binding = bindings.path("kafka");
                 if (!binding.isMissingNode()) {
                     binding = resolve(document, binding, opWhere + " kafka binding", errors);
                     if (binding == null) {
