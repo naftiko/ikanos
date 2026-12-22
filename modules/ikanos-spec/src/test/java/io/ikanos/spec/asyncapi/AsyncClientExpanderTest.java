@@ -257,6 +257,22 @@ class AsyncClientExpanderTest {
     }
 
     @Test
+    void channelBindingsBehindARefShouldBeRead() throws Exception {
+        KafkaClientSpec kafka = assertInstanceOf(KafkaClientSpec.class, expanded(capability(
+                SHOP.replace("address: shop.orders\n", """
+                                address: orders
+                                    bindings: { $ref: "#/components/channelBindings/orders" }
+                                """).replace("components:\n", """
+                                components:
+                                  channelBindings:
+                                    orders:
+                                      kafka: { topic: shop.orders.v3 }
+                                """), "")));
+        assertEquals("shop.orders.v3",
+                kafka.getEvents().get("on-order-placed").getDelivery().getTopic());
+    }
+
+    @Test
     void anAvroPayloadBehindARefShouldFail() throws Exception {
         List<String> errors = errors(SHOP.replace("""
                 Order:
