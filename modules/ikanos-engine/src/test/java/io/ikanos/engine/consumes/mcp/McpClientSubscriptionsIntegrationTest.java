@@ -153,6 +153,19 @@ class McpClientSubscriptionsIntegrationTest {
         http.close();
     }
 
+    /**
+     * Waits until the listen stream of the consumed adapter was acknowledged, whose first
+     * acknowledgement drops the reads kept before it.
+     */
+    private void awaitSubscribed() throws InterruptedException {
+        McpClientAdapter adapter = (McpClientAdapter) consumer.getClientAdapters().get(0);
+        long deadline = System.currentTimeMillis() + 10_000;
+        while (!adapter.subscribedOnce() && System.currentTimeMillis() < deadline) {
+            Thread.sleep(20);
+        }
+        assertTrue(adapter.subscribedOnce(), "the listen stream was not acknowledged");
+    }
+
     private void startConsumer(String discovery) throws Exception {
         startConsumer(discovery, "", "");
     }
@@ -359,6 +372,7 @@ class McpClientSubscriptionsIntegrationTest {
     @Test
     void updateShouldDropTheReadKeptOfTheSubscribedResource() throws Exception {
         startConsumer("off");
+        awaitSubscribed();
         read("mine://status");
         read("mine://status");
         assertEquals(1, upstreamReads.get(), "the second read is answered from what was kept");
