@@ -2597,7 +2597,7 @@
         "resourceUri": {
           "type": "string",
           "pattern": "^ui://",
-          "description": "URI of a ui:// resource declared on this MCP server. For a static directory resource, use the expanded file URI (e.g. ui://weather/forecast/index.html)."
+          "description": "URI of a ui:// resource declared on this MCP server. For a static directory resource, use the expanded file URI (e.g. ui://weather/forecast/index.html). To re-expose a view of a consumed MCP server, declare a ui:// resource with a single `call` to the consumed resource (no `outputParameters`) and name it here: the view's HTML and its `_meta.ui` pass through."
         },
         "visibility": {
           "type": "array",
@@ -3200,7 +3200,7 @@
     },
     "McpResourceUi": {
       "type": "object",
-      "description": "MCP Apps metadata (SEP-1865) for a ui:// view: security envelope and rendering preferences. Emitted as _meta.ui on both the resources/list entry and the resources/read content item. The host applies it; Ikanos does not enforce CSP.",
+      "description": "MCP Apps metadata (SEP-1865) for a ui:// view: security envelope and rendering preferences. Emitted as _meta.ui on both the resources/list entry and the resources/read content item. On a resource that passes a consumed MCP server's view through (a single `call`), it replaces the upstream's `_meta.ui`, which is otherwise passed through on the content item. The host applies it; Ikanos does not enforce CSP.",
       "properties": {
         "csp": {
           "type": "object",
@@ -4593,7 +4593,7 @@
     },
     "ConsumedMcpLogging": {
       "type": "object",
-      "description": "Log messages of the upstream (`notifications/message`). Declared only for now: the relay of the messages comes with a later release.",
+      "description": "Log messages of the upstream (`notifications/message`). Each request to a `2026-07-28` upstream asks for those of at least `level`, and each one the upstream sends before its result is passed on as it sent it (`level`, `data`), with the consumed namespace as its `logger`: to the caller of the exposed MCP call when it asked for the call's log (`io.modelcontextprotocol/logLevel`) at that level or lower, at most 100 per namespace and call, then one message that says how many more were left out; otherwise to the engine log. Without `logging`, the upstream is asked for none. A legacy upstream is asked for no level, so `logging` has no effect there (a start warning says so).",
       "properties": {
         "level": {
           "type": "string",

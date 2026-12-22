@@ -95,6 +95,20 @@ final class ReExposedItems {
         return mcp == null ? null : mcp.getResources().get(nameOf(call));
     }
 
+    /**
+     * Whether a resource passes a consumed MCP resource on as the upstream serves it: a single
+     * {@code call} to it, without steps, a {@code ref} or {@code outputParameters} of its own or
+     * of the consumed resource, as an upstream MCP Apps view ({@code ui://}) is re-exposed.
+     */
+    boolean passesThrough(McpServerResourceSpec resource) {
+        McpClientResourceSpec consumed = consumedResource(resource);
+        return consumed != null && resource.getRef() == null
+                && (resource.getOutputParameters() == null
+                        || resource.getOutputParameters().isEmpty())
+                && (consumed.getOutputParameters() == null
+                        || consumed.getOutputParameters().isEmpty());
+    }
+
     /** The consumed MCP prompt a prompt calls, or {@code null}. */
     McpClientPromptSpec consumedPrompt(McpServerPromptSpec prompt) {
         if (prompt == null || prompt.getCall() == null) {

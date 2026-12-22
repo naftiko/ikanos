@@ -13,15 +13,27 @@
  */
 package io.ikanos.engine.consumes.mcp;
 
+import java.io.IOException;
+import java.util.Locale;
+import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Function;
+import java.util.logging.Level;
+import org.restlet.Context;
+import io.ikanos.engine.execution.ExecutionLog;
 import io.ikanos.engine.execution.Progress;
+import io.ikanos.spec.util.IkanosMappers;
+import io.modelcontextprotocol.json.McpJsonDefaults;
 import io.modelcontextprotocol.modern.McpSchema;
 import reactor.core.publisher.Mono;
+import tools.jackson.core.JacksonException;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
 
 /**
  * The bridge from what an upstream MCP server sends during a request to the exposed-side request
- * that caused it. It carries the upstream's progress ({@code notifications/progress}); the log
- * messages and the server-to-client requests of later waves come here too.
+ * that caused it. It carries the upstream's progress ({@code notifications/progress}) and its log
+ * messages ({@code notifications/message}, {@link Logs}).
  *
  * <p>Nothing is relayed to a caller that did not ask: an upstream request asks for progress (the
  * SDK sends a {@code progressToken} and listens) only when the caller of the exposed request sent
@@ -32,7 +44,178 @@ import reactor.core.publisher.Mono;
  */
 final class UpstreamRelay {
 
+    /** The Reactor context key of the {@link Logs} of an upstream request. */
+    static final String LOGS = "io.ikanos.mcp.logs";
+
+    /** The most log messages of one upstream request written to the engine log. */
+    static final int ENGINE_LOG_LIMIT = 100;
+
+    /** The most characters of an upstream log message's data written to the engine log. */
+    static final int ENGINE_LOG_MAX_CHARS = 2000;
+
+    private static final ObjectMapper JSON = IkanosMappers.json();
+
     private UpstreamRelay() {
+    }
+
+    /**
+     * The log messages of one upstream request, read on the caller's thread when the request is
+     * sent: relayed to the caller of the exposed request when it asked for the call's log
+     * ({@link ExecutionLog#relayTarget()}), which counts them per namespace for the whole call;
+     * otherwise written to the engine log, at most {@link #ENGINE_LOG_LIMIT} per request, then
+     * one line at its end ({@link #finish()}) that says how many more were left out. Either way,
+     * messages below the consumed adapter's {@code logging.level} are dropped, as an upstream may
+     * send them anyway.
+     */
+    static final class Logs {
+
+        private final String namespace;
+        private final ExecutionLog.Level floor;
+        private final ExecutionLog.Listener caller;
+        private final AtomicInteger written = new AtomicInteger();
+        private final AtomicReference<ExecutionLog.Level> highestLeftOut = new AtomicReference<>();
+
+        Logs(String namespace, ExecutionLog.Level floor, ExecutionLog.Listener caller) {
+            this.namespace = namespace;
+            this.floor = floor;
+            this.caller = caller;
+        }
+
+        /** One message of the upstream. */
+        void accept(McpSchema.LoggingMessageParams params) {
+            ExecutionLog.Level level = levelOf(params.level());
+            if (!level.reaches(floor)) {
+                return;
+            }
+            JsonNode data = dataOf(params.data());
+            if (caller != null) {
+                caller.relayed(level, namespace, data);
+            } else if (written.incrementAndGet() <= ENGINE_LOG_LIMIT) {
+                writeToEngineLog(namespace, level, data);
+            } else {
+                highestLeftOut.accumulateAndGet(level,
+                        (a, b) -> a == null || b.compareTo(a) > 0 ? b : a);
+            }
+        }
+
+        /** Says how many messages the engine log's limit left out, once the request ended. */
+        void finish() {
+            ExecutionLog.Level level = highestLeftOut.get();
+            if (level != null) {
+                Context.getCurrentLogger().log(engineLevel(level), "consumes '" + namespace
+                        + "': " + (written.get() - ENGINE_LOG_LIMIT) + " more upstream log"
+                        + " messages of one request were not logged: at most "
+                        + ENGINE_LOG_LIMIT + " are logged per request");
+            }
+        }
+    }
+
+    /**
+     * The log messages an upstream sends outside any call, such as on its listen stream: written
+     * to the engine log, at most {@link #ENGINE_LOG_LIMIT} a minute, then one line, with the next
+     * message after the minute, that says how many were left out.
+     */
+    static final class BackgroundLogs {
+
+        static final long WINDOW_MS = 60_000;
+
+        private final String namespace;
+        private final ExecutionLog.Level floor;
+        private long windowStart;
+        private int written;
+        private int leftOut;
+
+        BackgroundLogs(String namespace, ExecutionLog.Level floor) {
+            this.namespace = namespace;
+            this.floor = floor;
+        }
+
+        /** One message of the upstream, received at {@code nowMs}. */
+        void accept(McpSchema.LoggingMessageParams params, long nowMs) {
+            ExecutionLog.Level level = levelOf(params.level());
+            if (!level.reaches(floor)) {
+                return;
+            }
+            int skipped = 0;
+            synchronized (this) {
+                if (nowMs - windowStart >= WINDOW_MS) {
+                    skipped = leftOut;
+                    windowStart = nowMs;
+                    written = 0;
+                    leftOut = 0;
+                }
+                if (written >= ENGINE_LOG_LIMIT) {
+                    leftOut++;
+                    return;
+                }
+                written++;
+            }
+            if (skipped > 0) {
+                Context.getCurrentLogger().warning("consumes '" + namespace + "': " + skipped
+                        + " upstream log messages outside any call were not logged: at most "
+                        + ENGINE_LOG_LIMIT + " are logged a minute");
+            }
+            writeToEngineLog(namespace, level, dataOf(params.data()));
+        }
+    }
+
+    /**
+     * The {@link Logs} of an upstream request sent now, on the caller's thread.
+     *
+     * @param namespace the consumed namespace, the logger name of what is relayed
+     * @param floor the lowest level passed on, the consumed adapter's {@code logging.level}
+     */
+    static Logs logs(String namespace, ExecutionLog.Level floor) {
+        return new Logs(namespace, floor, ExecutionLog.relayTarget());
+    }
+
+    /**
+     * Writes a message of the upstream that belongs to no call, or to a call nobody asked the log
+     * of, to the engine log: at its level ({@code notice} as info, {@code critical} and above as
+     * severe, as FastMCP maps them), its data as JSON, so a line break in it cannot forge a line,
+     * cut to {@link #ENGINE_LOG_MAX_CHARS}.
+     */
+    static void writeToEngineLog(String namespace, ExecutionLog.Level level, JsonNode data) {
+        Level engine = engineLevel(level);
+        java.util.logging.Logger logger = Context.getCurrentLogger();
+        if (!logger.isLoggable(engine)) {
+            return;
+        }
+        String text = data.toString();
+        if (text.length() > ENGINE_LOG_MAX_CHARS) {
+            text = text.substring(0, ENGINE_LOG_MAX_CHARS) + "...";
+        }
+        logger.log(engine, "consumes '" + namespace + "' upstream log (" + level.wireName()
+                + "): " + text);
+    }
+
+    /** The engine log level of an MCP log level. */
+    static Level engineLevel(ExecutionLog.Level level) {
+        return switch (level) {
+            case DEBUG -> Level.FINE;
+            case INFO, NOTICE -> Level.INFO;
+            case WARNING -> Level.WARNING;
+            default -> Level.SEVERE;
+        };
+    }
+
+    /** The level of an upstream message; one without a level reads as {@code info}. */
+    static ExecutionLog.Level levelOf(McpSchema.LoggingLevel level) {
+        ExecutionLog.Level parsed = level == null ? null
+                : ExecutionLog.Level.parse(level.name().toLowerCase(Locale.ROOT));
+        return parsed == null ? ExecutionLog.Level.INFO : parsed;
+    }
+
+    /** The data of an upstream message as JSON, written by the SDK's mapper, read by Ikanos's. */
+    static JsonNode dataOf(Object data) {
+        if (data == null) {
+            return JSON.nullNode();
+        }
+        try {
+            return JSON.readTree(McpJsonDefaults.getMapper().writeValueAsString(data));
+        } catch (IOException | IllegalArgumentException | JacksonException e) {
+            return JSON.getNodeFactory().stringNode(String.valueOf(data));
+        }
     }
 
     /**

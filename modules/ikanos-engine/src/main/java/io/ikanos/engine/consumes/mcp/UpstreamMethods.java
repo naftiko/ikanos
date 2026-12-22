@@ -23,6 +23,7 @@ import java.util.function.Function;
 import org.restlet.ext.mcp.McpTask;
 import org.restlet.ext.mcp.McpTasksClient;
 import io.ikanos.engine.consumes.mcp.RestletUpstreamTransport.CallState;
+import io.ikanos.engine.execution.ExecutionLog;
 import io.ikanos.engine.observability.OtelRestletBridge;
 import io.ikanos.engine.observability.TelemetryBootstrap;
 import io.ikanos.spec.util.IkanosMappers;
@@ -162,7 +163,23 @@ final class UpstreamMethods {
         if (transport.isLegacy()) {
             return transport.legacy(state, () -> legacy(method, params));
         }
-        Context context = Context.of(RestletUpstreamTransport.CALL_STATE, state);
+        ExecutionLog.Level floor = transport.logFloor();
+        UpstreamRelay.Logs logs = floor == null ? null
+                : UpstreamRelay.logs(transport.namespace(), floor);
+        Context context = logs == null ? Context.of(RestletUpstreamTransport.CALL_STATE, state)
+                : Context.of(RestletUpstreamTransport.CALL_STATE, state, UpstreamRelay.LOGS,
+                        logs);
+        try {
+            return modern(method, params, context);
+        } finally {
+            if (logs != null) {
+                logs.finish();
+            }
+        }
+    }
+
+    /** One request to a {@code 2026-07-28} upstream, with the call's Reactor context. */
+    private JsonNode modern(String method, ObjectNode params, Context context) {
         McpAsyncClient client = transport.modern();
         return switch (method) {
             case TOOLS_LIST -> result(client.tools().cursor(cursor(params)).meta(trace())

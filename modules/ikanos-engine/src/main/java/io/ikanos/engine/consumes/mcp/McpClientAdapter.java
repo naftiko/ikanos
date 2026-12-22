@@ -118,6 +118,10 @@ import tools.jackson.core.JacksonException;
  *       prompts in those revisions, and fails on a resource that subscribes, as it opens no listen
  *       stream. With {@code discovery: search}, each declared tool is found with the upstream's
  *       search meta-tool instead of a full listing ({@link #searchTools}).</li>
+ *   <li><b>Logs</b> — with {@code logging}, each {@code 2026-07-28} request asks the upstream
+ *       for its log messages of at least {@code logging.level}; they reach the caller of the
+ *       exposed call who asked for its log, under the namespace as logger, else the engine log
+ *       ({@link UpstreamRelay.Logs}). A legacy upstream gets no level and sends none.</li>
  *   <li><b>Server card</b> — {@code discovery.card} is read when the adapter is built
  *       ({@link McpServerCards}): its first {@code streamable-http} remote gives the endpoint
  *       when none is declared, and its revisions the one {@code protocolVersion: auto} speaks.</li>
@@ -227,6 +231,9 @@ public class McpClientAdapter extends ClientAdapter {
         this.transport = transport(capability, spec, card, bindings);
         // Files extension (experimental): declared on every request only when files is set
         this.transport.declareFiles(spec.getFiles() != null);
+        // Log messages: asked for at logging.level and passed on, only when logging is set
+        this.transport.declareLogging(spec.getLogging() == null ? null
+                : spec.getLogging().getLevel());
     }
 
     /**
@@ -1048,7 +1055,8 @@ public class McpClientAdapter extends ClientAdapter {
     /**
      * Warns that a legacy upstream reads none of what Ikanos declares in each request's
      * {@code _meta}: the files extension and the {@code sampling} and {@code roots} opt-ins. It
-     * negotiates its capabilities once, at {@code initialize}.
+     * negotiates its capabilities once, at {@code initialize}. Nor does it get a log level, so
+     * {@code logging} relays nothing from it.
      */
     private void warnOfPerRequestDeclarations(McpClientSpec spec) {
         List<String> declared = new ArrayList<>();
@@ -1067,6 +1075,11 @@ public class McpClientAdapter extends ClientAdapter {
             Context.getCurrentLogger().warning("consumes '" + getNamespace() + "': the upstream"
                     + " speaks a legacy revision, which reads no capability declared per"
                     + " request, so " + String.join(", ", declared) + " has no effect there");
+        }
+        if (spec.getLogging() != null) {
+            Context.getCurrentLogger().warning("consumes '" + getNamespace() + "': the upstream"
+                    + " speaks a legacy revision, whose log messages Restlet's MCP client does"
+                    + " not ask for, so logging has no effect there");
         }
     }
 

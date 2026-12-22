@@ -224,9 +224,11 @@ public class McpServerAdapter extends ServerAdapter {
         this.resourceHandler = new ResourceHandler(capability, serverSpec.getResources(),
                 serverSpec.getNamespace(), serverSpec.getMaxBinarySize());
 
-        // MCP Apps: every tool ui.resourceUri must resolve to a declared static ui:// view
+        // MCP Apps: every tool ui.resourceUri must resolve to a declared ui:// view, static or
+        // passed through from a consumed MCP server
         McpAppsMetadata.validate(serverSpec.getTools().values(),
-                serverSpec.getResources().values(), resourceHandler);
+                serverSpec.getResources().values(), resourceHandler,
+                reExposedItems::passesThrough);
 
         // Create the prompt handler (transport-agnostic); a message may embed a resource of this
         // adapter, read as resources/read reads it (skill:// files included)

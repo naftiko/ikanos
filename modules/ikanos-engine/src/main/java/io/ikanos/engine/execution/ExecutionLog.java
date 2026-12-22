@@ -17,6 +17,7 @@ import java.util.Locale;
 import java.util.function.Supplier;
 import io.ikanos.engine.util.OperationStepExecutor;
 import io.ikanos.spec.util.OperationStepCallSpec;
+import tools.jackson.databind.JsonNode;
 
 /**
  * Sends what one call does to whoever asked to see it, such as an MCP client that set
@@ -31,6 +32,10 @@ import io.ikanos.spec.util.OperationStepCallSpec;
  *
  * <p>Unlike progress, which reports the caller's own sequence only, a log follows the call into
  * the flows its steps call: a nested step that fails is the one a developer looks for.</p>
+ *
+ * <p>The one exception to what a message carries is a log message an upstream MCP server sent
+ * during the call ({@link Listener#relayed}): it is the upstream's own, passed on as it sent it,
+ * under the consumed namespace's name, to a caller who asked for the call's log.</p>
  */
 public final class ExecutionLog {
 
@@ -84,6 +89,19 @@ public final class ExecutionLog {
          * @param message the message, free of secrets
          */
         void log(Level level, String logger, String message);
+
+        /**
+         * One log message an upstream sent during the call, as it sent it: its level and its
+         * {@code data}, any JSON value. The upstream's text is untrusted: it goes to the caller
+         * as data, under {@code logger}, the consumed namespace, never the upstream's own logger
+         * name. The default drops it.
+         *
+         * @param level its severity
+         * @param logger the consumed namespace it came from
+         * @param data the upstream's data
+         */
+        default void relayed(Level level, String logger, JsonNode data) {
+        }
     }
 
     private static final ThreadLocal<Listener> CURRENT = new ThreadLocal<>();
@@ -109,6 +127,14 @@ public final class ExecutionLog {
     /** Whether a listener receives the messages of the call running on this thread. */
     public static boolean isActive() {
         return CURRENT.get() != null;
+    }
+
+    /**
+     * Where an upstream called on this thread relays its log messages ({@link Listener#relayed}),
+     * or {@code null} when nobody asked for the call's log.
+     */
+    public static Listener relayTarget() {
+        return CURRENT.get();
     }
 
     /** Sends {@code message} to the listener of the call running on this thread, if any. */

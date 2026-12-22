@@ -112,4 +112,72 @@ class McpLoggingTest {
         assertTrue(sent.get(0).path("params").path("data").asString().equals("step"));
         assertFalse(ExecutionLog.isActive());
     }
+    @Test
+    void relayedShouldPassTheUpstreamDataOnUnderTheNamespace() {
+        List<ObjectNode> sent = new ArrayList<>();
+        ExecutionLog.Listener listener =
+                McpLogging.listener(JSON, ExecutionLog.Level.INFO, sent::add);
+
+        listener.relayed(ExecutionLog.Level.DEBUG, "billing", JSON.readTree("\"ignored\""));
+        listener.relayed(ExecutionLog.Level.WARNING, "billing",
+                JSON.readTree("{\"invoice\":7,\"text\":\"late\"}"));
+
+        assertEquals(1, sent.size(), sent.toString());
+        JsonNode params = sent.get(0).path("params");
+        assertEquals("warning", params.path("level").asString());
+        assertEquals("billing", params.path("logger").asString());
+        assertEquals(7, params.path("data").path("invoice").asInt());
+    }
+
+    @Test
+    void relayedShouldStopAtTheLimitPerNamespaceThenSummarizeAtTheEnd() {
+        List<ObjectNode> sent = new ArrayList<>();
+        McpLogging.CallLog log = McpLogging.listener(JSON, ExecutionLog.Level.DEBUG, sent::add);
+
+        for (int i = 0; i < McpLogging.RELAY_LIMIT + 5; i++) {
+            log.relayed(i == 102 ? ExecutionLog.Level.ERROR : ExecutionLog.Level.INFO, "billing",
+                    JSON.getNodeFactory().numberNode(i));
+        }
+        log.relayed(ExecutionLog.Level.INFO, "crm", JSON.getNodeFactory().numberNode(0));
+        log.log(ExecutionLog.Level.INFO, ExecutionLog.CALL_LOGGER, "engine messages pass");
+        assertEquals(McpLogging.RELAY_LIMIT + 2, sent.size());
+
+        log.finish();
+
+        assertEquals(McpLogging.RELAY_LIMIT + 3, sent.size());
+        JsonNode summary = sent.get(sent.size() - 1).path("params");
+        assertEquals("billing", summary.path("logger").asString());
+        // The highest level left out, so a caller who asked for it sees the summary
+        assertEquals("error", summary.path("level").asString());
+        assertTrue(summary.path("data").asString().startsWith("5 more log messages"),
+                summary.toString());
+    }
+
+    @Test
+    void finishShouldSayNothingUnderTheLimit() {
+        List<ObjectNode> sent = new ArrayList<>();
+        McpLogging.CallLog log = McpLogging.listener(JSON, ExecutionLog.Level.DEBUG, sent::add);
+        log.relayed(ExecutionLog.Level.INFO, "billing", JSON.getNodeFactory().stringNode("one"));
+
+        log.finish();
+
+        assertEquals(1, sent.size());
+    }
+
+    @Test
+    void sendingToShouldSummarizeWhatTheLimitLeftOutBeforeReturning() {
+        List<ObjectNode> sent = new ArrayList<>();
+
+        McpNotifications.sendingTo(JSON, request("\"info\""), sent::add, () -> {
+            for (int i = 0; i <= McpLogging.RELAY_LIMIT; i++) {
+                ExecutionLog.relayTarget().relayed(ExecutionLog.Level.INFO, "billing",
+                        JSON.getNodeFactory().numberNode(i));
+            }
+            return null;
+        });
+
+        assertEquals(McpLogging.RELAY_LIMIT + 1, sent.size());
+        assertTrue(sent.get(McpLogging.RELAY_LIMIT).path("params").path("data").asString()
+                .startsWith("1 more log messages of 'billing'"));
+    }
 }
