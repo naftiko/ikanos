@@ -56,10 +56,10 @@ import tools.jackson.databind.node.ObjectNode;
  * <p>Each request goes through the transport's call customizer, so credentials,
  * {@code clientInfo} and trace context apply to every method alike. A {@code tools/call},
  * {@code resources/read} or {@code prompts/get} whose caller listens for progress asks the upstream
- * for its own ({@link UpstreamRelay}). A legacy upstream serves tools, resources and prompts only:
- * Restlet's client lists neither resources nor prompts in those revisions, runs no task and passes
- * no progress, asks for no completion, and a method it cannot serve fails with a message that says
- * so. The listen stream ({@link UpstreamListener}) is opened on the modern client directly.</p>
+ * for its own ({@link UpstreamRelay}). A legacy upstream serves tools, resources and prompts only,
+ * listed and used through Restlet's era-neutral methods: Restlet's client runs no task and passes
+ * no progress there, asks for no completion, and a method it cannot serve fails with a message that
+ * says so. The listen stream ({@link UpstreamListener}) is opened on the modern client directly.</p>
  */
 final class UpstreamMethods {
 
@@ -228,13 +228,30 @@ final class UpstreamMethods {
                     stringArguments(params)));
             case "tasks/get", "tasks/update", "tasks/cancel" ->
                 throw new McpClientException(transport.legacyRefusal("runs no task"));
-            case RESOURCES_LIST, RESOURCE_TEMPLATES_LIST, PROMPTS_LIST ->
-                throw new McpClientException(transport.legacyRefusal(
-                        "Restlet's MCP client cannot list (" + method + ")"));
+            case RESOURCES_LIST -> result(listing(method,
+                    () -> client.listResources(cursor(params))));
+            case RESOURCE_TEMPLATES_LIST -> result(listing(method,
+                    () -> client.listResourceTemplates(cursor(params))));
+            case PROMPTS_LIST -> result(listing(method,
+                    () -> client.listPrompts(cursor(params))));
             case COMPLETION_COMPLETE -> throw new McpClientException(transport.legacyRefusal(
                     "Restlet's MCP client cannot ask for completions (" + method + ")"));
             default -> throw notSupported(method);
         };
+    }
+
+    /**
+     * A legacy listing. The legacy SDK client refuses without asking to list the resources of a
+     * server that declares no {@code resources} capability ({@code IllegalStateException}); that
+     * is said as such. A server's own error (the legacy SDK's {@code McpError}) goes on as it is.
+     */
+    private <T> T listing(String method, java.util.function.Supplier<T> list) {
+        try {
+            return list.get();
+        } catch (IllegalStateException e) {
+            throw new McpClientException("Upstream MCP server at " + transport.getEndpoint()
+                    + " declares no capability to answer " + method + ": " + e.getMessage(), e);
+        }
     }
 
     private static String cursor(ObjectNode params) {

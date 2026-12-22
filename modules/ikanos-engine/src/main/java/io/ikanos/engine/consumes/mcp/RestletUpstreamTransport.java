@@ -84,7 +84,7 @@ import tools.jackson.databind.node.ObjectNode;
  *       ({@link UpstreamRelay.Logs}): to the caller who asked for the call's log, otherwise to
  *       the engine log. A legacy upstream is asked for none.</li>
  *   <li>A legacy upstream serves tools, resources and prompts through Restlet's era-neutral
- *       methods: no task, no question, no progress, and no listing of resources or prompts.</li>
+ *       methods: no task, no question and no progress.</li>
  *   <li>Restlet words its own failures, and does not follow redirects.</li>
  * </ul>
  */

@@ -71,6 +71,9 @@ class McpLegacyUpstreamIntegrationTest {
     /** The revision the server answers {@code initialize} with. */
     private static volatile String revision = "2025-11-25";
 
+    /** Whether the legacy server declares the resources capability. */
+    private static volatile boolean resources = true;
+
     private Component upstream;
     private int port;
     private McpClientAdapter adapter;
@@ -124,8 +127,8 @@ class McpLegacyUpstreamIntegrationTest {
                 response.getHeaders().add("Mcp-Session-Id", SESSION);
                 yield """
                         "result":{"protocolVersion":"%s","capabilities":{"tools":{},\
-                        "resources":{},"prompts":{}},"serverInfo":{"name":"old","version":"1"}}"""
-                        .formatted(revision);
+                        %s"prompts":{}},"serverInfo":{"name":"old","version":"1"}}"""
+                        .formatted(revision, resources ? "\"resources\":{}," : "");
             }
             case "tools/list" -> """
                     "result":{"tools":[{"name":"get-invoice","inputSchema":{"type":"object",\
@@ -139,6 +142,15 @@ class McpLegacyUpstreamIntegrationTest {
                     : """
                     "result":{"content":[{"type":"text","text":"{\\"total\\":42}"}],\
                     "structuredContent":{"total":42}}""";
+            case "resources/list" -> """
+                    "result":{"resources":[{"uri":"skill://invoicing/SKILL.md",\
+                    "name":"invoicing"}]}""";
+            case "resources/templates/list" -> """
+                    "result":{"resourceTemplates":[{"uriTemplate":"invoices://{id}",\
+                    "name":"invoice"}]}""";
+            case "prompts/list" -> """
+                    "result":{"prompts":[{"name":"greet","arguments":[{"name":"name",\
+                    "required":true}]}]}""";
             case "resources/read" -> {
                 String uri = rpc.path("params").path("uri").asString();
                 if (uri.equals("skill://invoicing/SKILL.md")) {
@@ -166,6 +178,7 @@ class McpLegacyUpstreamIntegrationTest {
     @AfterEach
     void stopUpstream() throws Exception {
         revision = "2025-11-25";
+        resources = true;
         if (adapter != null) {
             adapter.stop();
         }
@@ -230,9 +243,11 @@ class McpLegacyUpstreamIntegrationTest {
         assertEquals("2025-11-25", transport().negotiatedVersion());
         assertEquals(1, requests("server/discover").size(), seen.toString());
         assertEquals(1, requests("initialize").size(), seen.toString());
-        // Verify lists the tools only: Restlet lists no legacy resource or prompt
+        // Verify lists the tools, resources, templates and prompts in either era
         assertEquals(1, requests("tools/list").size(), seen.toString());
-        assertTrue(requests("resources/list").isEmpty(), seen.toString());
+        assertEquals(1, requests("resources/list").size(), seen.toString());
+        assertEquals(1, requests("resources/templates/list").size(), seen.toString());
+        assertEquals(1, requests("prompts/list").size(), seen.toString());
     }
 
     @Test
@@ -294,6 +309,25 @@ class McpLegacyUpstreamIntegrationTest {
         List<String> warnings = startWarnings(PER_REQUEST.formatted("legacy", "off"));
 
         assertEquals(1, warnings.size(), warnings.toString());
+    }
+
+    @Test
+    void startShouldWarnThatALegacyUpstreamSendsNoLogMessages() throws Exception {
+        List<String> warnings = startWarnings("""
+                type: mcp
+                namespace: old
+                endpoint: http://localhost:%d/mcp
+                protocolVersion: legacy
+                discovery: off
+                logging: { level: info }
+                tools:
+                  get-invoice:
+                    description: Retrieve one invoice
+                """);
+
+        assertEquals(1, warnings.size(), warnings.toString());
+        assertTrue(warnings.getFirst().contains("logging has no effect there"),
+                warnings.toString());
     }
 
     @Test
@@ -364,14 +398,36 @@ class McpLegacyUpstreamIntegrationTest {
     }
 
     @Test
-    void listingShouldBeRefusedNamingTheRevisionOnALegacyUpstream() throws Exception {
+    void listingShouldGiveTheResourcesOfALegacyUpstream() throws Exception {
         start("auto");
 
-        McpClientException error = assertThrows(McpClientException.class,
-                () -> adapter.listAll(UpstreamMethods.RESOURCES_LIST, "resources"));
+        List<JsonNode> listed = adapter.listAll(UpstreamMethods.RESOURCES_LIST, "resources");
 
-        assertTrue(error.getMessage().contains("2025-11-25"), error.getMessage());
-        assertFalse(seen.stream().anyMatch(line -> line.startsWith("resources/list")));
+        assertEquals(1, listed.size(), listed.toString());
+        assertEquals("skill://invoicing/SKILL.md", listed.getFirst().path("uri").asString());
+    }
+
+    @Test
+    void startShouldFailWhenTheLegacyUpstreamDeclaresNoResourcesCapability() {
+        resources = false;
+
+        // As a modern upstream that refuses a listing: the listing's own error stops the start
+        McpClientException error = assertThrows(McpClientException.class, () -> start("auto"));
+
+        assertTrue(error.getMessage().contains("declares no capability to answer resources/list"),
+                error.getMessage());
+    }
+
+    @Test
+    void startShouldFailNamingAPromptTheLegacyUpstreamDoesNotList() {
+        IllegalStateException error = assertThrows(IllegalStateException.class,
+                // More prompts, after the greet prompt of the declared ones
+                () -> start("auto", "old-token", """
+                          farewell:
+                            description: Says goodbye
+                        """));
+
+        assertTrue(error.getMessage().contains("not found upstream"), error.getMessage());
     }
 
     private static JournaledRunner runner() {
@@ -423,6 +479,18 @@ class McpLegacyUpstreamIntegrationTest {
         assertThrows(IllegalArgumentException.class,
                 () -> adapter.prepare("invoice", Map.of("id", "..%2Fsecrets")));
         assertTrue(requests("resources/read").isEmpty(), seen.toString());
+    }
+
+    @Test
+    void startShouldReachAnEarlierLegacyRevisionWhenTheLegacyRevisionIsDeclared()
+            throws Exception {
+        revision = "2025-06-18";
+        start("legacy");
+
+        assertEquals("2025-06-18", transport().negotiatedVersion());
+        assertTrue(requests("server/discover").isEmpty(), seen.toString());
+        assertEquals(42, adapter.prepare("get-invoice", Map.of("invoice-id", "1")).invoke()
+                .document().path("total").asInt());
     }
 
     @Test

@@ -114,9 +114,9 @@ import tools.jackson.core.JacksonException;
  *       on a missing one, or a prompt argument the upstream requires and the prompt does not
  *       declare. It fetches each declared skill, and fails on a missing one, one whose frontmatter
  *       names another skill, or one of another version than its {@code pin}. A legacy upstream
- *       is checked for its tools and skills only: Restlet's client lists neither resources nor
- *       prompts in those revisions, and fails on a resource that subscribes, as it opens no listen
- *       stream. With {@code discovery: search}, each declared tool is found with the upstream's
+ *       is checked the same way, and fails on a resource that subscribes, as it opens no listen
+ *       stream; one that declares no {@code resources} capability fails the listing of its
+ *       resources. With {@code discovery: search}, each declared tool is found with the upstream's
  *       search meta-tool instead of a full listing ({@link #searchTools}).</li>
  *   <li><b>Logs</b> — with {@code logging}, each {@code 2026-07-28} request asks the upstream
  *       for its log messages of at least {@code logging.level}; they reach the caller of the
@@ -401,9 +401,9 @@ public class McpClientAdapter extends ClientAdapter {
             if (card.versions().contains(McpProtocol.MODERN_VERSION)) {
                 return McpProtocol.MODERN_VERSION;
             }
-            // Restlet offers only VERSION when asked for it: an earlier legacy revision is
-            // reached by AUTO, whose legacy handshake offers them all
-            if (card.versions().contains(McpProtocol.VERSION)) {
+            // A legacy start accepts any legacy revision the server answers with (Restlet
+            // #1898), so a card that lists only legacy ones spares the probe too
+            if (card.versions().stream().anyMatch(McpProtocol.LEGACY_VERSIONS::contains)) {
                 return McpProtocol.VERSION;
             }
         }
@@ -1126,19 +1126,14 @@ public class McpClientAdapter extends ClientAdapter {
         List<String> problems = new ArrayList<>();
         verifySkills(problems);
         if (transport.isLegacy()) {
-            if (!spec.getResources().isEmpty() || !spec.getPrompts().isEmpty()) {
-                Context.getCurrentLogger().info("consumes '" + getNamespace() + "': the upstream"
-                        + " speaks a legacy revision, whose resources and prompts Restlet's MCP"
-                        + " client cannot list: they are checked by their first read or get");
-            }
             spec.getResources().values().stream().filter(McpClientResourceSpec::isSubscribe)
                     .forEach(resource -> problems.add("resource '" + resource.getName()
                             + "' subscribes: " + transport.legacyRefusal(
                                     "opens no listen stream")));
-        } else {
-            verifyResources(problems);
-            verifyPrompts(problems);
         }
+        // Either era: Restlet's client lists resources, templates and prompts in both
+        verifyResources(problems);
+        verifyPrompts(problems);
         if (!problems.isEmpty()) {
             throw new IllegalStateException("consumes type mcp '" + getNamespace() + "' ("
                     + getEndpoint() + ") failed discovery: " + String.join("; ", problems));
