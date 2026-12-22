@@ -20,6 +20,7 @@ import io.ikanos.engine.exposes.ServerAdapter;
 import io.ikanos.engine.observability.TelemetryBootstrap;
 import io.ikanos.spec.consumes.http.OAuth2AuthenticationSpec;
 import io.ikanos.spec.exposes.AuthorizationSpec;
+import io.ikanos.spec.exposes.mcp.McpServerSpec;
 import io.ikanos.spec.observability.ObservabilitySpec;
 import io.ikanos.spec.observability.ObservabilityTracesLocalSpec;
 import io.ikanos.spec.exposes.control.ControlManagementSpec;
@@ -166,7 +167,7 @@ public class ControlServerAdapter extends ServerAdapter {
         boolean contracts = spec.getAggregates() != null && spec.getAggregates().values()
                 .stream().anyMatch(aggregate -> !aggregate.getEvents().isEmpty());
         boolean exposed = spec.getExposes() != null && spec.getExposes().stream()
-                .anyMatch(server -> server instanceof io.ikanos.spec.exposes.mcp.McpServerSpec mcp
+                .anyMatch(server -> server instanceof McpServerSpec mcp
                         && !mcp.getEvents().isEmpty());
         return contracts || exposed;
     }

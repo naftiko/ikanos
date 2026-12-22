@@ -13,6 +13,7 @@
  */
 package io.ikanos.engine.events;
 
+import java.net.URI;
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.time.Instant;
@@ -232,7 +233,7 @@ public final class StoredSubscriptions implements McpEventSubscriptionStore {
             return null;
         }
         try {
-            java.net.URI uri = java.net.URI.create(url);
+            URI uri = URI.create(url);
             if (uri.getScheme() == null || uri.getHost() == null) {
                 return null;
             }

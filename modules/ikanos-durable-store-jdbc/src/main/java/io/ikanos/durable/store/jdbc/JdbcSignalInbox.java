@@ -136,10 +136,11 @@ final class JdbcSignalInbox implements SignalInbox {
     public long purgeAcknowledged(String prefix, Instant before) {
         return database.call(c -> {
             try (PreparedStatement s = c.prepareStatement("DELETE FROM inbox WHERE "
-                    + "execution_id LIKE ? ESCAPE '!' AND acknowledged = TRUE "
-                    + "AND delivered_at < ?")) {
+                    + "execution_id LIKE ? ESCAPE '!' AND execution_id >= ? "
+                    + "AND acknowledged = TRUE AND delivered_at < ?")) {
                 s.setString(1, like(prefix));
-                JdbcDatabase.setInstant(s, 2, before);
+                s.setString(2, prefix);
+                JdbcDatabase.setInstant(s, 3, before);
                 return (long) s.executeUpdate();
             }
         });

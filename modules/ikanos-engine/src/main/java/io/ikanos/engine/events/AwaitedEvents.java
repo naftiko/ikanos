@@ -16,6 +16,7 @@ package io.ikanos.engine.events;
 import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
+import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
@@ -418,7 +419,7 @@ public final class AwaitedEvents {
      * flow, the step, the events awaited, the match and the deadline, never the run's values.
      */
     List<ObjectNode> list(int limit) {
-        List<ObjectNode> waits = new java.util.ArrayList<>();
+        List<ObjectNode> waits = new ArrayList<>();
         for (ExecutionRecord record : runner.listLabelled(ExecutionStatus.RUNNING, LABEL, null,
                 null, limit)) {
             JsonNode wait = wait(record.executionId());
