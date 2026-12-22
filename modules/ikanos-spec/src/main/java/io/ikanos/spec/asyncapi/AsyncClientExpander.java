@@ -15,6 +15,7 @@ package io.ikanos.spec.asyncapi;
 
 import java.nio.file.Path;
 import java.util.ArrayList;
+import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
@@ -531,6 +532,11 @@ public final class AsyncClientExpander {
         if (schema == null) {
             return null;
         }
+        // The schemas being expanded, by $ref: one that refers back to them is not expanded
+        Set<String> expanding = new HashSet<>();
+        if (payload.has("$ref")) {
+            expanding.add(payload.path("$ref").asString(""));
+        }
         Set<String> required = new LinkedHashSet<>();
         schema.path("required").forEach(name -> required.add(name.asString("")));
         Map<String, EventPayloadParameterSpec> fields = new LinkedHashMap<>();
@@ -542,7 +548,7 @@ public final class AsyncClientExpander {
                 continue;
             }
             EventPayloadParameterSpec field = field(document, property.getValue(), where,
-                    errors, 0);
+                    errors, 0, expanding);
             if (field == null) {
                 continue;
             }
@@ -555,9 +561,15 @@ public final class AsyncClientExpander {
         return fields;
     }
 
-    /** A payload field of a schema, {@code null} when its type cannot be told. */
+    /**
+     * A payload field of a schema, {@code null} when its type cannot be told. A schema that
+     * refers back to one being expanded ({@code expanding}, by {@code $ref}) is typed without
+     * its nested fields, so a recursive schema stays small.
+     */
     private static EventPayloadParameterSpec field(JsonNode document, JsonNode node,
-            String where, List<String> errors, int depth) {
+            String where, List<String> errors, int depth, Set<String> expanding) {
+        String ref = node.has("$ref") ? node.path("$ref").asString("") : null;
+        boolean recursive = ref != null && expanding.contains(ref);
         List<String> ignored = new ArrayList<>();
         JsonNode schema = resolve(document, node, where, ignored);
         if (schema == null) {
@@ -571,8 +583,13 @@ public final class AsyncClientExpander {
         }
         EventPayloadParameterSpec field = new EventPayloadParameterSpec(type);
         field.setDescription(text(schema, "description"));
-        if (depth >= MAX_DEPTH) {
+        if (depth >= MAX_DEPTH || recursive) {
             return field;
+        }
+        Set<String> inner = expanding;
+        if (ref != null) {
+            inner = new HashSet<>(expanding);
+            inner.add(ref);
         }
         if ("object".equals(type) && schema.has("properties")) {
             Set<String> required = new LinkedHashSet<>();
@@ -583,7 +600,7 @@ public final class AsyncClientExpander {
                     continue;
                 }
                 EventPayloadParameterSpec child = field(document, property.getValue(), where,
-                        errors, depth + 1);
+                        errors, depth + 1, inner);
                 if (child != null) {
                     if (required.contains(property.getKey())) {
                         child.setRequired(Boolean.TRUE);
@@ -596,7 +613,7 @@ public final class AsyncClientExpander {
             }
         } else if ("array".equals(type) && schema.has("items")) {
             EventPayloadParameterSpec items = field(document, schema.path("items"), where,
-                    errors, depth + 1);
+                    errors, depth + 1, inner);
             if (items != null) {
                 field.setItems(items);
             }

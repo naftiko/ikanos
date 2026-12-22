@@ -535,7 +535,7 @@ public final class EventsRuntime {
                 String namespace = client.getNamespace();
                 // The group keeps the offsets, and the client adapter is built after this
                 checkSource = new BrokerSource(new SourceMapping(name, source, clock, limit,
-                        BrokerSource.TYPES, EventExpressions.DATA, BrokerSource.DEFAULT_EVENT_ID,
+                        BrokerSource.TYPES, EventExpressions.DATA, BrokerSource.defaultEventId(name),
                         BrokerSource.DEFAULT_TIMESTAMP, BrokerSource.DEFAULT_KEY), checkpoints,
                         sink, () -> brokerClientOf(capability, namespace).open(name, source),
                         limit);

@@ -25,6 +25,7 @@ import org.apache.kafka.clients.consumer.Consumer;
 import org.apache.kafka.clients.consumer.ConsumerRecord;
 import org.apache.kafka.clients.consumer.OffsetAndMetadata;
 import org.apache.kafka.common.TopicPartition;
+import org.apache.kafka.common.errors.WakeupException;
 import org.apache.kafka.common.header.Header;
 import io.ikanos.engine.events.BrokerConsumer;
 import io.ikanos.engine.events.BrokerRecord;
@@ -64,7 +65,13 @@ final class KafkaBrokerConsumer implements BrokerConsumer {
 
     @Override
     public void commit(List<BrokerRecord> processed) {
-        consumer.commitSync(offsets(processed));
+        Map<TopicPartition, OffsetAndMetadata> offsets = offsets(processed);
+        try {
+            consumer.commitSync(offsets);
+        } catch (WakeupException e) {
+            // A wakeup meant for a poll that had just returned: the commit was not tried
+            consumer.commitSync(offsets);
+        }
     }
 
     /** The offset to commit per partition: one past the last record processed there. */
