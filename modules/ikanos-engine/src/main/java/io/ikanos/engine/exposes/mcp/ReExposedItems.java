@@ -107,7 +107,8 @@ final class ReExposedItems {
         Set<String> uris = new LinkedHashSet<>();
         for (McpServerResourceSpec resource : spec.getResources().values()) {
             McpClientResourceSpec read = consumedResource(resource);
-            if (read != null && read.isSubscribe() && !resource.isTemplate()) {
+            if (read != null && read.isSubscribe() && !resource.isTemplate()
+                    && !declaredLegacy(resource.getCall().getOperation())) {
                 uris.add(resource.getUri());
             }
         }
@@ -170,10 +171,15 @@ final class ReExposedItems {
         return false;
     }
 
-    /** Whether {@code call} reaches a consumed MCP adapter: {@code namespace}'s, if given. */
+    /**
+     * Whether {@code call} reaches a consumed MCP adapter that may relay changes:
+     * {@code namespace}'s, if given, and not one declared {@code protocolVersion: legacy}, which
+     * has no listen stream.
+     */
     private boolean in(String namespace, String call) {
         McpClientSpec mcp = namespaceOf(call);
-        return mcp != null && (namespace == null || namespace.equals(mcp.getNamespace()));
+        return mcp != null && (namespace == null || namespace.equals(mcp.getNamespace()))
+                && !McpClientSpec.PROTOCOL_LEGACY.equals(mcp.protocol());
     }
 
     /**
@@ -207,7 +213,8 @@ final class ReExposedItems {
      * The variable of the consumed resource's URI template that the variable {@code variable} of
      * the resource's own URI fills: the one of the same name, when the {@code with} of neither the
      * resource nor its {@code call} gives it, or the one the {@code with} gives exactly
-     * {@code {{variable}}}. {@code null} when none does.
+     * {@code {{variable}}}. {@code null} when none does, or when {@code variable} is not a
+     * variable of the resource's own URI.
      */
     static String consumedVariable(McpServerResourceSpec resource, McpClientResourceSpec read,
             String variable) {
@@ -217,6 +224,11 @@ final class ReExposedItems {
         }
         if (resource.getCall() != null && resource.getCall().getWith() != null) {
             with.putAll(resource.getCall().getWith());
+        }
+        if (variable == null || !resource.getUri().contains("{" + variable + "}")) {
+            // Only a variable of the resource's own URI: any other name could reach a value the
+            // with gives from elsewhere, such as the caller's claims
+            return null;
         }
         String placeholder = "{{" + variable + "}}";
         for (String candidate : read.templateVariables()) {

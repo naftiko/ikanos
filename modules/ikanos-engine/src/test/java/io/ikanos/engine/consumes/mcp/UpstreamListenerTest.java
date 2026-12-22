@@ -13,10 +13,12 @@
  */
 package io.ikanos.engine.consumes.mcp;
 
+import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.io.IOException;
+import java.time.Duration;
 import java.util.List;
 import org.junit.jupiter.api.Test;
 import io.modelcontextprotocol.modern.McpException;
@@ -33,6 +35,27 @@ class UpstreamListenerTest {
     @Test
     void isTransientShouldBeFalseWhenTheUpstreamAnswersWithAnError() {
         assertFalse(UpstreamListener.isTransient(new McpException(-32601, "Method not found")));
+        assertFalse(UpstreamListener.isTransient(new McpException(-32602, "Invalid params")));
+        assertFalse(UpstreamListener.isTransient(
+                new McpException(-32022, "Unsupported protocol version")));
+    }
+
+    @Test
+    void isTransientShouldBeTrueWhenTheUpstreamAnswersAnInternalError() {
+        assertTrue(UpstreamListener.isTransient(new McpException(-32603, "Internal error")));
+    }
+
+    @Test
+    void isTransientShouldBeTrueWhenTheUpstreamEndedTheStream() {
+        assertTrue(UpstreamListener.isTransient(new UpstreamListener.StreamEndedException()));
+    }
+
+    @Test
+    void backoffShouldDoubleUpToTheLongestWait() {
+        assertEquals(Duration.ofSeconds(1), UpstreamListener.backoff(Duration.ofSeconds(1), 1));
+        assertEquals(Duration.ofSeconds(4), UpstreamListener.backoff(Duration.ofSeconds(1), 3));
+        assertEquals(UpstreamListener.MAX_BACKOFF,
+                UpstreamListener.backoff(Duration.ofSeconds(1), 40));
     }
 
     @Test

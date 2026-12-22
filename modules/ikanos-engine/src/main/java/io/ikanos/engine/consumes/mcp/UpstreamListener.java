@@ -16,10 +16,12 @@ package io.ikanos.engine.consumes.mcp;
 import java.time.Duration;
 import java.util.List;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicLong;
 import java.util.function.Consumer;
 import java.util.logging.Level;
 import java.util.logging.Logger;
 import io.modelcontextprotocol.modern.McpException;
+import io.modelcontextprotocol.modern.McpSchema;
 import io.modelcontextprotocol.modern.McpSchema.SubscriptionFilter;
 import io.modelcontextprotocol.modern.client.McpAsyncClient;
 import io.modelcontextprotocol.modern.client.SubscriptionEvent;
@@ -39,15 +41,16 @@ import reactor.util.retry.Retry;
  * start's probe does. It is opened when the adapter starts, in the background, so an upstream that
  * cannot be reached yet does not hold the start up. When it breaks, or cannot be opened, it is
  * opened again after a wait that doubles from {@link #MIN_BACKOFF} up to {@link #MAX_BACKOFF},
- * the wait starting over once a stream delivered an event; so it is when the upstream ends it
- * with a result, as a server that drains or redeploys does. The first failure in a row, and every
- * {@value #WARN_EVERY}th after it, are logged as warnings, so an upstream that keeps refusing the
- * credential is seen. Every connection starts with
+ * the wait starting over once a stream delivered a change or lived that long; so it is when the
+ * upstream ends it with a result, as a server that drains or redeploys does. The first failure in
+ * a row, and every {@value #WARN_EVERY}th after it, are logged as warnings, so an upstream that
+ * keeps refusing the credential is seen. Every connection starts with
  * {@link SubscriptionEvent.Subscribed}: changes made while no stream was open are not known, so
  * {@code onEvent} treats one that is not the first as a change of everything it listens to.</p>
  *
  * <p>It stops for good, with a log message, when the upstream speaks a legacy revision, which has
- * no listen stream, or answers the request with an error, such as a method it does not have.</p>
+ * no listen stream, or answers the request with an error no new attempt changes: a method it does
+ * not have, parameters or a revision it refuses ({@link #isTransient}).</p>
  */
 final class UpstreamListener {
 
@@ -88,8 +91,9 @@ final class UpstreamListener {
     private final Consumer<SubscriptionEvent> onEvent;
     private final Duration minBackoff;
     private Disposable stream;
-    private final AtomicInteger failures =
-            new AtomicInteger();
+    private final AtomicInteger failures = new AtomicInteger();
+    /** When the stream in progress was acknowledged ({@link System#nanoTime}), else 0. */
+    private final AtomicLong connectedAt = new AtomicLong();
 
     UpstreamListener(RestletUpstreamTransport transport, String namespace, Filter filter,
             Consumer<SubscriptionEvent> onEvent) {
@@ -116,10 +120,11 @@ final class UpstreamListener {
                 // A stream the upstream ends with a result is opened again, as a broken one is
                 .flatMapMany(client -> spec(client).events()
                         .concatWith(Mono.error(() -> new StreamEndedException())))
-                .doOnNext(event -> failures.set(0))
-                .retryWhen(Retry.backoff(Long.MAX_VALUE, minBackoff).maxBackoff(MAX_BACKOFF)
-                        .transientErrors(true).filter(UpstreamListener::isTransient)
-                        .doBeforeRetry(signal -> retrying(signal.failure())))
+                .doOnNext(this::connected)
+                .retryWhen(Retry.from(signals -> signals.concatMap(signal ->
+                        isTransient(signal.failure())
+                                ? Mono.delay(retrying(signal.failure()))
+                                : Mono.error(signal.failure()))))
                 .subscribe(this::deliver, this::ended);
     }
 
@@ -151,14 +156,44 @@ final class UpstreamListener {
         return client;
     }
 
-    /** Logs a failure the stream is opened again after: a warning now and then, else fine. */
-    private void retrying(Throwable failure) {
+    /**
+     * Counts a connection as healthy, so the next failure waits {@link #minBackoff} again: once
+     * it delivered a change, or lived {@link #MAX_BACKOFF}. A stream that is acknowledged then
+     * closed at once, as an idle timeout may do, keeps the wait growing.
+     */
+    private void connected(SubscriptionEvent event) {
+        long now = System.nanoTime();
+        if (event instanceof SubscriptionEvent.Subscribed) {
+            connectedAt.set(now);
+        } else {
+            failures.set(0);
+        }
+    }
+
+    /**
+     * Logs a failure the stream is opened again after, a warning now and then, else fine, and
+     * gives the wait before it: doubling from {@link #minBackoff} with the failures in a row, up
+     * to {@link #MAX_BACKOFF}.
+     */
+    private Duration retrying(Throwable failure) {
+        long since = connectedAt.getAndSet(0);
+        if (since != 0 && System.nanoTime() - since >= MAX_BACKOFF.toNanos()) {
+            failures.set(0);
+        }
         int count = failures.incrementAndGet();
         Level level = failure instanceof StreamEndedException ? Level.FINE
                 : count == 1 || count % WARN_EVERY == 0 ? Level.WARNING : Level.FINE;
         LOGGER.log(level, () -> "consumes '" + namespace + "': the upstream's listen stream"
                 + " ended (" + Exceptions.unwrap(failure).getMessage() + "); opening it again"
                 + (count > 1 ? " (" + count + " failures in a row)" : ""));
+        return backoff(minBackoff, count);
+    }
+
+    /** The wait before attempt {@code count}: {@code min} doubled, at most {@link #MAX_BACKOFF}. */
+    static Duration backoff(Duration min, int count) {
+        int doublings = Math.min(Math.max(count - 1, 0), 16);
+        Duration wait = min.multipliedBy(1L << doublings);
+        return wait.compareTo(MAX_BACKOFF) > 0 ? MAX_BACKOFF : wait;
     }
 
     /** The upstream ended the stream with a result: it is opened again. */
@@ -200,12 +235,23 @@ final class UpstreamListener {
     }
 
     /**
-     * Whether a failure may pass: a broken stream, or an upstream that cannot be reached or
-     * refused the credential. An error answer of the upstream, and a legacy upstream, are not.
+     * Whether a failure may pass: a broken or ended stream, an upstream that cannot be reached,
+     * refused the credential, or answered an error that may not last, such as an internal error
+     * while it redeploys. An upstream that has no such method, refuses the request's parameters
+     * or its revision, and a legacy upstream, will not change on a new attempt.
      */
     static boolean isTransient(Throwable failure) {
         Throwable cause = Exceptions.unwrap(failure);
-        return !(cause instanceof McpException) && !(cause instanceof LegacyUpstreamException);
+        if (cause instanceof LegacyUpstreamException) {
+            return false;
+        }
+        if (cause instanceof McpException answered && answered.error() != null) {
+            int code = answered.error().code();
+            return code != McpSchema.ErrorCodes.METHOD_NOT_FOUND
+                    && code != McpSchema.ErrorCodes.INVALID_PARAMS
+                    && code != McpSchema.ErrorCodes.UNSUPPORTED_PROTOCOL_VERSION;
+        }
+        return true;
     }
 
     private void deliver(SubscriptionEvent event) {
@@ -226,7 +272,8 @@ final class UpstreamListener {
 
     private void ended(Throwable failure) {
         Throwable cause = Exceptions.unwrap(failure);
-        LOGGER.warning("consumes '" + namespace + "': stopped listening to the upstream: "
+        LOGGER.log(cause instanceof LegacyUpstreamException ? Level.INFO : Level.WARNING,
+                () -> "consumes '" + namespace + "': stopped listening to the upstream: "
                 + cause.getMessage());
     }
 }

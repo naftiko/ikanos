@@ -395,4 +395,56 @@ class McpClientSkillsCompletionsIntegrationTest {
         assertTrue(error.getMessage().contains("only a fixed URI can subscribe"),
                 error.getMessage());
     }
+
+    @Test
+    void completeShouldBeEmptyForAnArgumentTheConsumedPromptDoesNotDeclare() throws Exception {
+        startConsumer(consumerYaml("2.1.0", "verify").replace(
+                "          call: billing.summarize\n",
+                "          arguments:\n            id:\n              description: The invoice\n"
+                        + "            tone:\n              description: The tone\n"
+                        + "              required: false\n"
+                        + "          call: billing.summarize\n"));
+
+        JsonNode answer = complete("{\"type\":\"ref/prompt\",\"name\":\"summary\"}", "tone",
+                "f");
+
+        assertEquals(List.of(), values(answer), answer.toString());
+        assertFalse(answer.has("error"), answer.toString());
+    }
+
+    @Test
+    void completeShouldBeRefusedForANameThatIsNoVariableOfTheTemplate() throws Exception {
+        startConsumer(consumerYaml("2.1.0", "verify"));
+
+        JsonNode answer = complete("{\"type\":\"ref/resource\",\"uri\":\"mine://{key}\"}", "id",
+                "INV");
+
+        assertEquals(List.of(), values(answer), answer.toString());
+    }
+
+    @Test
+    void readShouldBeNotFoundWhenTheReExposedSkillIsMissingUpstream() throws Exception {
+        startConsumer(consumerYaml("2.1.0", "off").replace(
+                "          pin: \"2.1.0\"\n",
+                "          pin: \"2.1.0\"\n          uri: skill://ghost/SKILL.md\n"));
+        ObjectNode params = JSON.createObjectNode();
+        params.put("uri", "skill://invoices/SKILL.md");
+
+        JsonNode error = send("resources/read", "skill://invoices/SKILL.md", params)
+                .path("error");
+
+        assertEquals(-32602, error.path("code").asInt(), error.toString());
+    }
+
+    @Test
+    void readShouldFailWhenTheReExposedSkillIsNoLongerOfThePinnedVersion() throws Exception {
+        startConsumer(consumerYaml("9.9.9", "off"));
+        ObjectNode params = JSON.createObjectNode();
+        params.put("uri", "skill://invoices/SKILL.md");
+
+        JsonNode answer = send("resources/read", "skill://invoices/SKILL.md", params);
+
+        assertTrue(answer.has("error"), answer.toString());
+        assertFalse(answer.toString().contains("# invoicing"), answer.toString());
+    }
 }

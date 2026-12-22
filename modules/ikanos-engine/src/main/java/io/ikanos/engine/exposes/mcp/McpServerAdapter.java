@@ -1004,6 +1004,16 @@ public class McpServerAdapter extends ServerAdapter {
                 : ReExposedItems.consumedVariable(template, read, variable);
     }
 
+    /**
+     * The arguments the consumed MCP prompt {@code prompt} calls declares, or {@code null} when
+     * it calls none.
+     */
+    public Set<String> consumedPromptArguments(McpServerPromptSpec prompt) {
+        io.ikanos.spec.consumes.mcp.McpClientPromptSpec consumed =
+                reExposedItems.consumedPrompt(prompt);
+        return consumed == null ? null : Set.copyOf(consumed.getArguments().keySet());
+    }
+
     /** @return what this adapter re-exposes of the consumed MCP servers */
     ReExposedItems getReExposedItems() {
         return reExposedItems;
@@ -1048,8 +1058,7 @@ public class McpServerAdapter extends ServerAdapter {
         if (server == null || change == null) {
             return;
         }
-        McpChangeBroadcaster changes =
-                server.getChanges();
+        McpChangeBroadcaster changes = server.getChanges();
         String namespace = change.namespace();
         switch (change.kind()) {
             case RESOURCE_UPDATED -> reExposedItems.updatedUris(change).forEach(uri ->
