@@ -409,6 +409,27 @@ class StatefulTriggersTest {
     }
 
     @Test
+    void aSlidingWindowShouldEmptyItsBufferOnceItsKeyIsQuiet() {
+        FlowTrigger trigger = trigger("""
+                event: ais.positions
+                window: { kind: sliding, sizeMs: 1000 }
+                maxEvents: 5
+                """);
+        Process process = new Process(trigger);
+        process.stateful.offer(trigger, event("p1", "ais.positions", "IMO1"));
+        clock.advance(Duration.ofMillis(500));
+        process.stateful.offer(trigger, event("p2", "ais.positions", "IMO1"));
+        clock.advance(Duration.ofMillis(999));
+        process.timers.fireDue();
+        assertEquals(2, buffered(trigger, process, ""), "p2 is still in a window");
+
+        clock.advance(Duration.ofMillis(1));
+        process.timers.fireDue();
+        assertEquals(0, buffered(trigger, process, ""), "the timer follows the newest event");
+        assertEquals(2, started().size());
+    }
+
+    @Test
     void aFullSlidingWindowShouldTakeEventsAgainOnceItsOldestExpired() {
         FlowTrigger trigger = trigger("""
                 event: ais.positions
@@ -551,6 +572,22 @@ class StatefulTriggersTest {
     }
 
     // Timers
+
+    @Test
+    void aThrottleShouldNotStartAgainOnAnEventSentAgainInALaterPeriod() {
+        FlowTrigger trigger = trigger("""
+                event: ais.positions
+                throttle: 1000
+                """);
+        Process process = new Process(trigger);
+        assertEquals(Offer.TAKEN,
+                process.stateful.offer(trigger, event("p1", "ais.positions", "IMO1")));
+        clock.advance(Duration.ofMillis(1000));
+
+        assertEquals(Offer.REPEATED,
+                process.stateful.offer(trigger, event("p1", "ais.positions", "IMO1")));
+        assertEquals(1, started().size());
+    }
 
     @Test
     void aTimerShouldFireAgainWhenItsHandlerFailsOrItsReplicaStops() {
