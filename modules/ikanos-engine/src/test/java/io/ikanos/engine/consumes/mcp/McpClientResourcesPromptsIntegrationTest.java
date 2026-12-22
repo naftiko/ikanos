@@ -504,4 +504,20 @@ class McpClientResourcesPromptsIntegrationTest {
         assertTrue(error.getMessage().contains("does not declare as required"),
                 error.getMessage());
     }
+
+    @Test
+    void loadShouldTakeAConsumedPromptArgumentAsRequiredWhenItDoesNotSay() {
+        IllegalArgumentException error = assertThrows(IllegalArgumentException.class,
+                () -> capability(consumerYaml("off")
+                        .replace("              required: true\n",
+                                "              required: true\n"
+                                        + "            tone:\n"
+                                        + "              description: The tone\n")
+                        .replace("call: billing.summarize\n",
+                                "arguments:\n            id:\n"
+                                        + "              description: The invoice id\n"
+                                        + "          call: billing.summarize\n")));
+
+        assertTrue(error.getMessage().contains("requires argument 'tone'"), error.getMessage());
+    }
 }

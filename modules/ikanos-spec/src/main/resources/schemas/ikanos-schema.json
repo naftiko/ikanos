@@ -3299,7 +3299,7 @@
         },
         "call": {
           "type": "string",
-          "description": "Re-exposes a prompt of a consumed MCP server: `{namespace}.{prompt}`, a prompt the namespace declares under `prompts`. The messages are the upstream's, got with the caller's arguments that this prompt declares (or, when it declares none, that the consumed prompt declares). Exclusive with `template`, `location` and `steps`.",
+          "description": "Re-exposes a prompt of a consumed MCP server: `{namespace}.{prompt}`, a prompt the namespace declares under `prompts`. The messages are the upstream's, got with the caller's arguments that this prompt declares (or, when it declares none, that the consumed prompt declares). When it declares arguments, each argument the consumed prompt requires must be among them, required too, or the capability fails to load. Exclusive with `template`, `location` and `steps`.",
           "pattern": "^[a-zA-Z0-9-]+\\.[a-zA-Z0-9-_.]+$"
         },
         "location": {
@@ -4472,8 +4472,8 @@
         },
         "required": {
           "type": "boolean",
-          "default": false,
-          "description": "Whether a get without this argument fails before it is sent."
+          "default": true,
+          "description": "Whether a get without this argument fails before it is sent. Defaults to true, as for an exposed prompt's argument: declare `required: false` for an argument the upstream leaves optional."
         }
       },
       "additionalProperties": false
