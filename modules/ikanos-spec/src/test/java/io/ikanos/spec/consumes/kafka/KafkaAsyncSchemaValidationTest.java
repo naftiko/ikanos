@@ -161,6 +161,7 @@ class KafkaAsyncSchemaValidationTest {
                   spec: ./shop-events.yml
                   server: production
                   perspective: provider
+                  tls: true
                   operations:
                     include: [onOrderPlaced]
                   authentication:
@@ -182,6 +183,7 @@ class KafkaAsyncSchemaValidationTest {
         assertEquals("./shop-events.yml", async.getSpec());
         assertEquals("production", async.getServer());
         assertTrue(async.providerPerspective());
+        assertEquals(Boolean.TRUE, async.getTls());
         assertEquals(List.of("onOrderPlaced"), async.getOperations().getInclude());
         assertEquals("onOrderPlaced", async.getEvents().get("order-placed").getFrom());
         assertEquals("billing", async.getEvents().get("order-placed").getDelivery()
