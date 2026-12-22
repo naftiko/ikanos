@@ -849,7 +849,16 @@ public final class EventsValidator {
         }
         if (option != null && on.getKeyTtlMs() != null) {
             findings.errors().add(prefix + " declares keyTtlMs with " + option + ", which keeps"
-                    + " its own state: an event is dropped as a repeat only within it.");
+                    + " its own state: it drops a repeat of an event's ID for as long as the store"
+                    + " keeps it. Remove keyTtlMs.");
+        }
+        if (option != null && on.getKey() != null) {
+            // The buffer drops a repeat of the key for good: a key shared by several events
+            // would let one through, ever
+            findings.errors().add(prefix + " declares key with " + option + ", which drops a"
+                    + " repeat of the key for as long as the store keeps it, so a key shared by"
+                    + " several events would take only the first: remove key (the event ID is"
+                    + " the key).");
         }
         if (correlates) {
             if (on.getComplete() == null) {

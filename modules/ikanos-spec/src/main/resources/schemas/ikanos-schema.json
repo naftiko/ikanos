@@ -5790,7 +5790,7 @@
         "key": {
           "type": "string",
           "minLength": 1,
-          "description": "CEL expression over the envelope that gives the idempotency key, instead of `eventId` (preceded by the event's `name` when `events` lists several, whose upstreams may give the same IDs)."
+          "description": "CEL expression over the envelope that gives the idempotency key, instead of `eventId` (preceded by the event's `name` when `events` lists several, whose upstreams may give the same IDs). Not with `correlate`, `window`, `debounce` or `throttle`, which drop a repeat of the event ID for as long as the store keeps it."
         },
         "keyTtlMs": {
           "type": "integer",
