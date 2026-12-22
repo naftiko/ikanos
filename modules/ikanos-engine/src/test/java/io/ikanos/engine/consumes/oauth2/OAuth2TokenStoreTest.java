@@ -237,7 +237,8 @@ class OAuth2TokenStoreTest {
         boolean[] failPuts = {false};
         io.ikanos.durable.store.ClientStateStore flaky = new FlakyStore(stores.clients(), failPuts);
         OAuth2TokenManager podA = new OAuth2TokenManager("crm", refreshGrant(), BINDINGS, null,
-                endpoint, clock).keepIn(ClientState.over(flaky, "crm", key, "pod-a"));
+                endpoint, clock).keepIn(ClientState.over(flaky, "crm", key, "pod-a",
+                        Duration.ZERO));
         podA.token(CallerKey.SERVICE);
         clock.advance(Duration.ofSeconds(60));
         // refresh-1 to refresh-2: the store keeps refresh-1, already spent
@@ -249,6 +250,11 @@ class OAuth2TokenStoreTest {
         podA.token(CallerKey.SERVICE);
 
         assertEquals("refresh-2", endpoint.forms.get(2).getFirstValue("refresh_token"));
+        // Written again before the refresh: a restart sends the newest one too
+        OAuth2TokenManager restarted = replica("pod-a2", refreshGrant(), BINDINGS);
+        clock.advance(Duration.ofSeconds(3600));
+        restarted.token(CallerKey.SERVICE);
+        assertEquals("refresh-2", endpoint.forms.get(3).getFirstValue("refresh_token"));
     }
 
     /** A client state store whose writes fail while asked to, as a database gone for a moment. */
