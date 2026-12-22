@@ -14,12 +14,14 @@
 package io.ikanos.engine.consumes.mcp;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.restlet.Client;
 import org.restlet.Component;
 import org.restlet.Request;
 import org.restlet.Response;
@@ -96,6 +98,31 @@ class McpServerCardsIntegrationTest {
         McpClientAdapter adapter = adapter("");
         try {
             assertEquals("http://localhost:" + port + "/mcp", adapter.getEndpoint());
+        } finally {
+            adapter.stop();
+        }
+    }
+
+    @Test
+    void constructorShouldStopTheClientOnceTheCardIsReadAndStartShouldStartItAgain()
+            throws Exception {
+        card = remote("http://localhost:" + port + "/mcp");
+        Client client = new Client(Protocol.HTTP);
+
+        McpClientAdapter adapter = new McpClientAdapter(null, (McpClientSpec) YAML.readValue("""
+                type: mcp
+                namespace: carded
+                discovery:
+                  mode: "off"
+                  card: http://localhost:%d/.well-known/mcp/server-card.json
+                tools:
+                  t: { description: T }
+                """.formatted(port), ClientSpec.class), client);
+        try {
+            // A capability rejected later in its load never stops its adapters
+            assertTrue(client.isStopped(), "the client should be stopped once the card is read");
+            adapter.start();
+            assertFalse(client.isStopped(), "start() should start the client again");
         } finally {
             adapter.stop();
         }
