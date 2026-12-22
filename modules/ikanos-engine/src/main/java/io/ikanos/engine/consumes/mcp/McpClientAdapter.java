@@ -343,7 +343,9 @@ public class McpClientAdapter extends ClientAdapter {
             if (card.versions().contains(McpProtocol.MODERN_VERSION)) {
                 return McpProtocol.MODERN_VERSION;
             }
-            if (card.versions().stream().anyMatch(McpProtocol.LEGACY_VERSIONS::contains)) {
+            // Restlet offers only VERSION when asked for it: an earlier legacy revision is
+            // reached by AUTO, whose legacy handshake offers them all
+            if (card.versions().contains(McpProtocol.VERSION)) {
                 return McpProtocol.VERSION;
             }
         }
@@ -918,22 +920,23 @@ public class McpClientAdapter extends ClientAdapter {
         }
     }
 
-    /** Whether a fixed URI is one of those a URI template's simple variables give. */
+    /**
+     * Whether a fixed URI is one of those a URI template's simple variables give, matched as an
+     * exposed resource template is ({@code ResourceHandler.matchTemplate}).
+     */
     static boolean matchesTemplate(String template, String uri) {
-        java.util.regex.Matcher variable =
-                McpClientResourceSpec.TEMPLATE_VARIABLE.matcher(template);
-        StringBuilder regex = new StringBuilder();
-        int last = 0;
-        while (variable.find()) {
-            regex.append(java.util.regex.Pattern.quote(template.substring(last, variable.start())))
-                    .append("[^/]+");
-            last = variable.end();
-        }
-        if (last == 0) {
-            return false;
-        }
-        regex.append(java.util.regex.Pattern.quote(template.substring(last)));
-        return uri.matches(regex.toString());
+        return template.contains("{")
+                && io.ikanos.engine.exposes.mcp.ResourceHandler.matchTemplate(template, uri)
+                        != null;
+    }
+
+    /**
+     * The variables of the URI template of the declared resource {@code name}, or {@code null}
+     * when none is declared under that name.
+     */
+    public java.util.List<String> resourceTemplateVariables(String name) {
+        McpClientResourceSpec resource = getMcpClientSpec().getResources().get(name);
+        return resource == null ? null : resource.templateVariables();
     }
 
     /**

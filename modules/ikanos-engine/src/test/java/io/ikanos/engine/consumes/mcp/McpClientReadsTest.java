@@ -223,6 +223,25 @@ class McpClientReadsTest {
     }
 
     @Test
+    void protocolShouldProbeWhenTheCardListsOnlyAnEarlierLegacyRevision() throws Exception {
+        McpServerCards.Card earlier =
+                new McpServerCards.Card("https://h/mcp", List.of("2025-06-18"), false);
+
+        assertEquals(McpProtocol.AUTO, McpClientAdapter.protocol(spec("auto"), earlier));
+    }
+
+    @Test
+    void parseShouldRefuseALoopbackRemoteFromACardElsewhere() {
+        String text = """
+                {"remotes":[{"type":"streamable-http","url":"http://127.0.0.1:9000/mcp"}]}""";
+
+        assertThrows(IllegalArgumentException.class,
+                () -> McpServerCards.parse("ns", "https://h/card", text));
+        assertEquals("http://127.0.0.1:9000/mcp",
+                McpServerCards.parse("ns", "http://localhost:1/card", text).endpoint());
+    }
+
+    @Test
     void protocolShouldRefuseAnUnknownEra() throws Exception {
         assertThrows(IllegalArgumentException.class,
                 () -> McpClientAdapter.protocol(spec("2025-06-18"), null));

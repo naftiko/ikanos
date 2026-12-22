@@ -348,7 +348,10 @@ public final class RestletUpstreamTransport {
         if (asking) {
             adapter.setFormElicitation(request -> Mono.empty());
         }
-        adapter.setRequestCustomizer(this::customizeLegacy);
+        if (!asking && !McpProtocol.MODERN_VERSION.equals(protocol)) {
+            // Only a client that may speak the legacy revision has legacy requests to customize
+            adapter.setRequestCustomizer(this::customizeLegacy);
+        }
         adapter.setCallCustomizer((request, context) -> {
             CallState state = context.<CallState>getOrDefault(CALL_STATE, null);
             if (state == null) {
