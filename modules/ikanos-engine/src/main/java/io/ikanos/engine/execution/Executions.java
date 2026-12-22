@@ -113,9 +113,8 @@ public final class Executions {
                                 ExecutionInputs.current(tree,
                                         answered(() -> scope.runner().view(id))), true), null),
                         interpreter, request -> {
-                            // Shutting down: stop before this action, leaving it to the next
-                            // process.
-                            scope.checkNotStopping();
+                            // Shutting down stops before the next actions are journaled
+                            // (DurableScope.runNested): one journaled as scheduled runs.
                             // Started by an earlier run without an outcome: a call step's call
                             // is sent again only when it is idempotent.
                             return DurableScope.acting(request.resumed(),
