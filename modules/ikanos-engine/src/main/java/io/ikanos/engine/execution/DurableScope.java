@@ -157,10 +157,10 @@ public final class DurableScope {
         }
         ExecutionId id = scope.nextExecutionId();
         return java.util.Optional.of(scope.runNested(
-                io.ikanos.durable.ExecutionRequest.of(id, null), interpreter, request -> {
-                    scope.checkNotStopping();
-                    return acting(request.resumed(), () -> executor.execute(request));
-                }));
+                io.ikanos.durable.ExecutionRequest.of(id, null), interpreter,
+                // Journaled as scheduled, the action runs: stopping is checked before that
+                // (runNested), so a restart never takes a call stopped unsent for one cut off
+                request -> acting(request.resumed(), () -> executor.execute(request))));
     }
 
     /**

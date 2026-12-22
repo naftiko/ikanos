@@ -115,8 +115,7 @@ final class UpstreamCall {
             String step = action.path().value();
             ObjectNode payload = (ObjectNode) action.action();
             try {
-                if ((step.equals("create") || step.startsWith("answer")) && action.resumed()
-                        && !adapter.isIdempotent(toolName)) {
+                if (sendsTheTool(step) && action.resumed() && !adapter.isIdempotent(toolName)) {
                     // Sent by a run before this one, which recorded no answer: the upstream may
                     // have run the tool already
                     throw new ActionFailedException(new Failure(
@@ -379,17 +378,35 @@ final class UpstreamCall {
         return reply;
     }
 
+    /**
+     * Whether the sub-run's action at {@code step} calls the tool, so that a run before this one
+     * may have had it run: {@code create} and each {@code answer@n} retry. {@code await@n} only
+     * polls, and {@code update@n} sends the caller's answers to the task the tool already
+     * started, keyed by the upstream's request keys: an upstream that got them once takes them
+     * again as the same answers, or asks again. Both are sent again on resume.
+     */
+    static boolean sendsTheTool(String step) {
+        return step.equals("create") || step.startsWith("answer");
+    }
+
+    /**
+     * When the wait on {@code task} gives up, in epoch milliseconds: its creation plus its
+     * {@code ttlMs}, as the upstream counts it, so a wait resumed after a restart or a failover
+     * does not outlive the task. A task journaled without its creation time counts from
+     * {@code now}; one without a {@code ttlMs} waits until it ends.
+     */
+    static long deadline(JsonNode task, long now) {
+        long ttl = task.path("ttlMs").asLong(0);
+        long createdAt = task.path(CREATED_AT).asLong(now);
+        return ttl > 0 ? createdAt + ttl : Long.MAX_VALUE;
+    }
+
     /** Polls an upstream task until it ends, asks, or outlives its ttl. */
     private ObjectNode await(ObjectNode task) throws InterruptedException {
         String taskId = task.path("taskId").asString();
         long interval = Math.clamp(task.path("pollIntervalMs").asLong(1000),
                 MIN_POLL.toMillis(), MAX_POLL.toMillis());
-        long ttl = task.path("ttlMs").asLong(0);
-        // Counted from the task's creation, as the upstream counts it, so a wait resumed after a
-        // restart or a failover does not outlive the task; a task journaled before the creation
-        // time was, from now
-        long createdAt = task.path(CREATED_AT).asLong(System.currentTimeMillis());
-        long deadline = ttl > 0 ? createdAt + ttl : Long.MAX_VALUE;
+        long deadline = deadline(task, System.currentTimeMillis());
         try {
             while (true) {
                 ObjectNode params = JSON.createObjectNode();
