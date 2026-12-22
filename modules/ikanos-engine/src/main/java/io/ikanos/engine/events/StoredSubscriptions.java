@@ -186,6 +186,63 @@ public final class StoredSubscriptions implements McpEventSubscriptionStore {
         return Optional.of(subscription);
     }
 
+    /**
+     * The stored subscriptions to event {@code name}, as the control port lists them: their
+     * identity, principal, callback origin (scheme, host and port only: a path or query may hold
+     * a token), times and cursor, never their secrets. One that cannot be opened is listed with
+     * {@code "sealed": true}.
+     */
+    List<ObjectNode> describe(String name) {
+        List<ObjectNode> views = new ArrayList<>();
+        for (StoredSubscription stored : store.list(name)) {
+            ObjectNode view = JSON.createObjectNode();
+            view.put("id", stored.id());
+            view.put("name", stored.name());
+            view.put("createdAt", stored.createdAt().toString());
+            if (stored.expiresAt() != null) {
+                view.put("expiresAt", stored.expiresAt().toString());
+            }
+            JsonNode fields;
+            try {
+                fields = Sealing.open(key, aad(stored.id()), stored.value()).map(JSON::readTree)
+                        .orElse(null);
+            } catch (RuntimeException e) {
+                fields = null;
+            }
+            if (fields == null) {
+                view.put("sealed", true);
+            } else {
+                view.put("principal", text(fields, "principal"));
+                view.put("callbackOrigin", origin(text(fields, "url")));
+                view.put("cursor", text(fields, "cursor"));
+            }
+            views.add(view);
+        }
+        return views;
+    }
+
+    /** The number of stored subscriptions to event {@code name}. */
+    long count(String name) {
+        return store.list(name).size();
+    }
+
+    /** The {@code scheme://host[:port]} of a callback URL, or {@code null}. */
+    static String origin(String url) {
+        if (url == null) {
+            return null;
+        }
+        try {
+            java.net.URI uri = java.net.URI.create(url);
+            if (uri.getScheme() == null || uri.getHost() == null) {
+                return null;
+            }
+            return uri.getScheme() + "://" + uri.getHost()
+                    + (uri.getPort() < 0 ? "" : ":" + uri.getPort());
+        } catch (IllegalArgumentException e) {
+            return null;
+        }
+    }
+
     private static byte[] aad(String id) {
         return ("ikanos event subscription\n" + id).getBytes(StandardCharsets.UTF_8);
     }

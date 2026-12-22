@@ -55,6 +55,14 @@ public final class EventEmitter {
      * @param contracts the aggregate contracts, by {@code namespace.contract}
      * @param appended called after an event is appended directly, to wake the log's readers
      */
+    private volatile java.util.function.Consumer<String> onEmit = contract -> {
+    };
+
+    /** Sets what is told the contract of each event published. */
+    void onEmit(java.util.function.Consumer<String> listener) {
+        this.onEmit = listener;
+    }
+
     EventEmitter(EventLog log, Map<String, EventContractSpec> contracts, Clock clock,
             Runnable appended) {
         this.log = log;
@@ -89,6 +97,7 @@ public final class EventEmitter {
             log.append(List.of(record));
             appended.run();
         }
+        onEmit.accept(event);
         ObjectNode output = MAPPER.createObjectNode();
         output.put("eventId", eventId);
         output.put("name", event);

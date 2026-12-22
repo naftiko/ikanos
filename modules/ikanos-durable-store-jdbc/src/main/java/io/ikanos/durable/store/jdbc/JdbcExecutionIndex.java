@@ -246,6 +246,22 @@ final class JdbcExecutionIndex implements ExecutionIndex {
                 }));
     }
 
+    @Override
+    public boolean delete(ExecutionId executionId) {
+        return database.call(c -> {
+            try (PreparedStatement s = c.prepareStatement(
+                    "DELETE FROM execution_labels WHERE execution_id = ?")) {
+                s.setString(1, executionId.value());
+                s.executeUpdate();
+            }
+            try (PreparedStatement s = c.prepareStatement(
+                    "DELETE FROM executions WHERE execution_id = ?")) {
+                s.setString(1, executionId.value());
+                return s.executeUpdate() == 1;
+            }
+        });
+    }
+
     @FunctionalInterface
     private interface Binder {
         void bind(PreparedStatement statement) throws SQLException;

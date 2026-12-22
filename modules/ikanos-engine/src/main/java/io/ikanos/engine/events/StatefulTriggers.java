@@ -127,6 +127,8 @@ final class StatefulTriggers {
         }
     };
     private volatile DurableTimers timers;
+    private volatile java.util.function.Consumer<String> overflowed = flow -> {
+    };
 
     /**
      * @param triggers every trigger, of which the stateful ones are kept
@@ -154,6 +156,11 @@ final class StatefulTriggers {
     /** Sets the timers these triggers fire through: before the first event. */
     void useTimers(DurableTimers timers) {
         this.timers = timers;
+    }
+
+    /** Sets what is told the flow of each event dropped past {@code maxEvents}. */
+    void onOverflow(java.util.function.Consumer<String> overflowed) {
+        this.overflowed = overflowed;
     }
 
     /**
@@ -715,6 +722,7 @@ final class StatefulTriggers {
                 return Offer.REPEATED;
             }
             if (held.size() >= max) {
+                overflowed.accept(trigger.ref());
                 if (!trigger.spec().dropsOldest()) {
                     LOGGER.log(Level.WARNING, () -> "Flow '" + trigger.ref() + "' keeps " + max
                             + " events per key (maxEvents): event '" + event.eventId() + "' of '"
@@ -802,6 +810,104 @@ final class StatefulTriggers {
     }
 
     /** The buffer of a trigger's key. */
+    /**
+     * A page of buffers, as the control port lists them: each with its flow (or none, for a
+     * buffer no trigger of this capability keeps any more), its counts and its ages.
+     *
+     * @param after the ID of the last buffer of the previous page, or {@code null}
+     */
+    List<ObjectNode> list(String after, int limit) {
+        List<ObjectNode> buffers = new ArrayList<>();
+        for (io.ikanos.durable.store.SignalInbox.Summary summary : inbox.summaries(BUFFER_PREFIX,
+                after, limit)) {
+            String buffer = summary.executionId().value();
+            FlowTrigger trigger = triggerOf(buffer);
+            ObjectNode view = MAPPER.createObjectNode();
+            view.put("id", buffer);
+            if (trigger == null) {
+                view.putNull("flow");
+                view.put("stale", true);
+            } else {
+                view.put("flow", trigger.ref());
+                view.put("option", trigger.spec().getStatefulOption());
+            }
+            view.put("pending", summary.pending());
+            view.put("acknowledged", summary.acknowledged());
+            if (summary.oldestPending() != null) {
+                view.put("oldestPending", summary.oldestPending().toString());
+            }
+            view.put("lastDelivered", summary.lastDelivered().toString());
+            buffers.add(view);
+        }
+        return buffers;
+    }
+
+    /**
+     * The events the buffers hold, pending, by flow (a stale buffer under {@code null}), read a
+     * page at a time up to {@code cap} buffers.
+     */
+    Map<String, Long> pendingByFlow(int cap) {
+        Map<String, Long> counts = new LinkedHashMap<>();
+        String after = null;
+        int read = 0;
+        while (read < cap) {
+            List<io.ikanos.durable.store.SignalInbox.Summary> page = inbox.summaries(
+                    BUFFER_PREFIX, after, Math.min(PAGE, cap - read));
+            for (io.ikanos.durable.store.SignalInbox.Summary summary : page) {
+                FlowTrigger trigger = triggerOf(summary.executionId().value());
+                counts.merge(trigger == null ? STALE : trigger.ref(), summary.pending(),
+                        Long::sum);
+                after = summary.executionId().value();
+            }
+            read += page.size();
+            if (page.size() < PAGE) {
+                break;
+            }
+        }
+        return counts;
+    }
+
+    /**
+     * Purges what the buffers no longer need: their acknowledged events delivered before
+     * {@code before} (a repeat of one is then taken as new), and every event of a buffer no
+     * trigger of this capability keeps any more whose latest event came before it, read up to
+     * {@code cap} buffers.
+     *
+     * @return how many events were removed
+     */
+    long purge(Instant before, int cap) {
+        long removed = inbox.purgeAcknowledged(BUFFER_PREFIX, before);
+        String after = null;
+        int read = 0;
+        while (read < cap) {
+            List<io.ikanos.durable.store.SignalInbox.Summary> page = inbox.summaries(
+                    BUFFER_PREFIX, after, Math.min(PAGE, cap - read));
+            for (io.ikanos.durable.store.SignalInbox.Summary summary : page) {
+                String buffer = summary.executionId().value();
+                after = buffer;
+                if (triggerOf(buffer) == null && summary.lastDelivered().isBefore(before)) {
+                    synchronized (guard(buffer)) {
+                        removed += inbox.clear(summary.executionId());
+                    }
+                    synchronized (counts) {
+                        counts.remove(buffer);
+                    }
+                }
+            }
+            read += page.size();
+            if (page.size() < PAGE) {
+                break;
+            }
+        }
+        return removed;
+    }
+
+    /** The flow name under which the events of stale buffers are counted. */
+    static final String STALE = "(stale)";
+
+    /** Buffers read at once by the views, counts and purges. */
+    static final int PAGE = 500;
+
     static String bufferId(FlowTrigger trigger, String key) {
         return BUFFER_PREFIX + TriggeredExecutions.digest(trigger.ref()) + ":"
                 + TriggeredExecutions.digest(key);

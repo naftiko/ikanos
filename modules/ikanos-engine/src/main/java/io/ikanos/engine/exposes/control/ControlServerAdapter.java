@@ -85,6 +85,14 @@ public class ControlServerAdapter extends ServerAdapter {
             router.attach("/events/dead-letters/{id}", DeadLettersResource.class);
         }
 
+        // The operator views of MCP Events and their purge, when the capability declares any
+        if (declaresEvents(capability)) {
+            for (String view : List.of(EventsResource.SOURCES, EventsResource.SUBSCRIPTIONS,
+                    EventsResource.WAITS, EventsResource.BUFFERS, EventsResource.PURGE)) {
+                router.attach("/events/" + view, EventsResource.class);
+            }
+        }
+
         // Observability endpoints — metrics and traces live under observability
         if (isMetricsEnabled(observability)) {
             router.attach("/metrics", MetricsResource.class);
@@ -141,6 +149,26 @@ public class ControlServerAdapter extends ServerAdapter {
                 && capability.getSpec().getCapability().getConsumes() != null
                 && capability.getSpec().getCapability().getConsumes().stream()
                         .anyMatch(client -> !client.getEvents().isEmpty());
+    }
+
+    /**
+     * Whether the capability declares MCP Events: event sources it consumes, event contracts of
+     * its aggregates, or events it exposes.
+     */
+    static boolean declaresEvents(Capability capability) {
+        if (consumesEvents(capability)) {
+            return true;
+        }
+        if (capability.getSpec() == null || capability.getSpec().getCapability() == null) {
+            return false;
+        }
+        var spec = capability.getSpec().getCapability();
+        boolean contracts = spec.getAggregates() != null && spec.getAggregates().values()
+                .stream().anyMatch(aggregate -> !aggregate.getEvents().isEmpty());
+        boolean exposed = spec.getExposes() != null && spec.getExposes().stream()
+                .anyMatch(server -> server instanceof io.ikanos.spec.exposes.mcp.McpServerSpec mcp
+                        && !mcp.getEvents().isEmpty());
+        return contracts || exposed;
     }
 
     boolean isMetricsEnabled(ObservabilitySpec observability) {

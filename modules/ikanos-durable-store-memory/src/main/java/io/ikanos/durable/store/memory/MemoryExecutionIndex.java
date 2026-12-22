@@ -89,4 +89,9 @@ final class MemoryExecutionIndex implements ExecutionIndex {
         return records.values().stream().filter(r -> value.equals(r.labels().get(key)))
                 .sorted(Comparator.comparing(ExecutionRecord::createdAt)).toList();
     }
+
+    @Override
+    public boolean delete(ExecutionId executionId) {
+        return records.remove(executionId) != null;
+    }
 }
