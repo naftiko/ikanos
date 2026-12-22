@@ -29,6 +29,11 @@ import io.ikanos.engine.util.AesGcm;
  * with. A payload without them was written before the key was declared, or by an Ikanos that did
  * not seal, and is decoded as it is, so a store needs no migration. A sealed payload that cannot
  * be opened, under another key, fails the decode: the execution it belongs to cannot resume.</p>
+ *
+ * <p>Not sealed: failure records ({@code ACTION_FAILED}, {@code EXECUTION_FAILED}), which the
+ * runner writes as an error class and message without a codec, and idempotency keys. Every payload
+ * shares one associated data, so sealing keeps payloads secret but does not bind one to its
+ * execution.</p>
  */
 final class SealedPayloadCodec implements PayloadCodec {
 
