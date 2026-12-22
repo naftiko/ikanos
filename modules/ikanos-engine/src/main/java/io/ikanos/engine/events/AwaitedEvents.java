@@ -162,7 +162,9 @@ public final class AwaitedEvents {
         Instant deadline = clock.instant().plusMillis(step.getTimeoutMs());
         ObjectNode wait = MAPPER.createObjectNode();
         wait.put(ROOT, root.value());
-        triggering(root).forEach(wait.putArray(TRIGGERS)::add);
+        Set<String> seen = triggering(root);
+        seen.addAll(awaited(parameters));
+        seen.forEach(wait.putArray(TRIGGERS)::add);
         wait.put(EXECUTION, execution.value());
         wait.put(PATH, arrival.value());
         wait.put(STEP, step.getName());
@@ -344,6 +346,31 @@ public final class AwaitedEvents {
             // An input that does not read: no event is left out
         }
         return triggers;
+    }
+
+    /**
+     * The events earlier awaits of the run got, as {@code name\nid}: the outputs among
+     * {@code parameters} with {@code timedOut} and an {@code event}. Delivered again, as a
+     * source does after a failed answer, one would otherwise end this wait too.
+     */
+    private static Set<String> awaited(Map<String, Object> parameters) {
+        Set<String> events = new LinkedHashSet<>();
+        if (parameters == null) {
+            return events;
+        }
+        for (Object value : parameters.values()) {
+            try {
+                JsonNode output = value instanceof JsonNode node ? node
+                        : value instanceof Map<?, ?> ? MAPPER.valueToTree(value) : null;
+                if (output != null && output.has(StepInterpreter.TIMED_OUT)
+                        && output.path(EventExpressions.EVENT).isObject()) {
+                    add(events, output.get(EventExpressions.EVENT));
+                }
+            } catch (RuntimeException e) {
+                // Not an await's output: nothing to leave out
+            }
+        }
+        return events;
     }
 
     private static void add(Set<String> triggers, JsonNode event) {

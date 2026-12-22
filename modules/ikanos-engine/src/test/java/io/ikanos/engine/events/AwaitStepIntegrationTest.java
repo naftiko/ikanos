@@ -75,6 +75,9 @@ class AwaitStepIntegrationTest {
     /** The {@code on} block of the flow, in place of the one that starts at a departure. */
     private String trigger;
 
+    /** Steps added before the {@code completed} step. */
+    private String before;
+
     @AfterEach
     void stop() throws Exception {
         if (capability != null) {
@@ -180,6 +183,13 @@ class AwaitStepIntegrationTest {
                 %s
                 """.formatted(VersionHelper.getSchemaVersion(), secrets.toUri(), hookPort,
                 match, timeoutMs, onTimeout, durability);
+        if (before != null) {
+            String completed = """
+                            - name: completed
+                """;
+            assertTrue(yaml.contains(completed), yaml);
+            yaml = yaml.replace(completed, before + completed);
+        }
         if (trigger != null) {
             String declared = """
                           on:
@@ -440,6 +450,39 @@ class AwaitStepIntegrationTest {
         List<LoggedEvent> completed = named(events, "voyages.voyage-completed");
         assertEquals(1, completed.size(), events.toString());
         assertEquals("arrived", field(completed.get(0), "status"));
+    }
+
+    @Test
+    void anEventAnEarlierAwaitGotShouldNotEndTheNextOne() throws Exception {
+        before = """
+                            - name: wait-again
+                              type: await
+                              event: registry.ship-status-changed
+                              match: "event.data.imo == imo"
+                              timeoutMs: 600000
+                              onTimeout: continue
+                """;
+        int port = freePort();
+        capability = load(durability("local", folder.resolve("two-waits")), port, 600_000,
+                "continue");
+        capability.start();
+        assertEquals(204, deliver(port, "msg-1", departure("d-1", "IMO4", "departed"), true)
+                .statusCode());
+        Thread.sleep(500);
+        assertEquals(204, deliver(port, "msg-2", departure("d-2", "IMO4", "arrived"), true)
+                .statusCode());
+        Thread.sleep(800);
+        // The arrival the first await got, delivered again while the second waits
+        assertEquals(204, deliver(port, "msg-2b", departure("d-2", "IMO4", "arrived"), true)
+                .statusCode());
+        Thread.sleep(500);
+        assertEquals(0, count(events(), "voyages.voyage-completed"));
+
+        assertEquals(204, deliver(port, "msg-3", departure("d-3", "IMO4", "moored"), true)
+                .statusCode());
+        List<LoggedEvent> events = awaitEvents(found ->
+                count(found, "voyages.voyage-completed") == 1);
+        assertEquals(1, count(events, "voyages.voyage-completed"), events.toString());
     }
 
     @Test
