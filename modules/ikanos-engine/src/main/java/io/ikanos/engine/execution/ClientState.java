@@ -58,6 +58,9 @@ public final class ClientState {
     /** How long a read is answered from the in-process cache. */
     static final Duration CACHE_TTL = Duration.ofSeconds(2);
 
+    /** How long the store is left alone after a failure. */
+    static final Duration PAUSE = Duration.ofSeconds(10);
+
     /** The most reads kept in the cache at once. */
     static final int MAX_CACHED = 256;
 
@@ -80,6 +83,12 @@ public final class ClientState {
     private final Map<String, Cached> cache = new ConcurrentHashMap<>();
     /** Whether the last store operation failed, so a failing store warns once. */
     private final AtomicBoolean failing = new AtomicBoolean();
+    /**
+     * When the store may be tried again ({@link System#nanoTime()}), after a failure, or 0: until
+     * then every operation answers as the failing store would, at once, so a database that cannot
+     * be reached does not cost each call its connection timeout.
+     */
+    private volatile long pausedUntil;
 
     ClientState(ClientStateStore store, String namespace, SecretKey key, String owner,
             Clock clock) {
@@ -132,6 +141,9 @@ public final class ClientState {
 
     /** The entry under {@code key}, read from the store. */
     public Optional<Entry> readFresh(String key) {
+        if (paused()) {
+            return Optional.empty();
+        }
         Entry entry;
         try {
             entry = store.get(namespace, key).map(found -> open(key, found.value(),
@@ -151,6 +163,10 @@ public final class ClientState {
      * @param ttl how long it lives, or {@code null} for ever
      */
     public void write(String key, JsonNode value, Duration ttl) {
+        if (paused()) {
+            cache.remove(key);
+            return;
+        }
         try {
             long version = store.put(namespace, key, seal(key, value), ttl);
             succeeded();
@@ -169,6 +185,10 @@ public final class ClientState {
      */
     public boolean compareAndSet(String key, long expectedVersion, JsonNode value,
             Duration ttl) {
+        if (paused()) {
+            cache.remove(key);
+            return false;
+        }
         try {
             OptionalLong version = store.compareAndSet(namespace, key, expectedVersion,
                     seal(key, value), ttl);
@@ -189,6 +209,9 @@ public final class ClientState {
     /** Deletes the entry under {@code key}, whatever its version. */
     public void delete(String key) {
         cache.remove(key);
+        if (paused()) {
+            return;
+        }
         try {
             store.get(namespace, key)
                     .ifPresent(found -> store.delete(namespace, key, found.version()));
@@ -207,6 +230,9 @@ public final class ClientState {
      *         when the store fails, so the work goes on as under {@code none}
      */
     public Lease tryLease(String name, Duration leaseFor) {
+        if (paused()) {
+            return new Lease(null, leaseFor);
+        }
         try {
             Optional<ClientLease> lease = store.lease(namespace, name, owner, leaseFor);
             succeeded();
@@ -220,6 +246,7 @@ public final class ClientState {
     /** A lease of this adapter, released when closed. */
     public final class Lease implements AutoCloseable {
 
+        /** The lease as last renewed, written by the renewer only. */
         private volatile ClientLease lease;
         // Counted down on close: never an interrupt, which could land inside the store's I/O
         private final CountDownLatch closed = new CountDownLatch(1);
@@ -231,23 +258,25 @@ public final class ClientState {
                     : Thread.ofVirtual().name("ikanos-client-lease").start(() -> renew(leaseFor));
         }
 
-        /** Extends the lease every third of {@code leaseFor} until closed or lost. */
+        /**
+         * Extends the lease every third of {@code leaseFor} until lost or closed, and releases it
+         * once closed: one thread both renews and releases, so a renewal still in flight when the
+         * lease is closed is never left holding it.
+         */
         private void renew(Duration leaseFor) {
             long every = Math.max(1, leaseFor.toMillis() / 3);
             while (true) {
                 try {
                     if (closed.await(every, TimeUnit.MILLISECONDS)) {
+                        release();
                         return;
                     }
                 } catch (InterruptedException e) {
-                    return;
-                }
-                ClientLease held = lease;
-                if (held == null) {
+                    release();
                     return;
                 }
                 try {
-                    Optional<ClientLease> renewed = store.renew(held, leaseFor);
+                    Optional<ClientLease> renewed = store.renew(lease, leaseFor);
                     if (renewed.isEmpty()) {
                         return;
                     }
@@ -259,26 +288,26 @@ public final class ClientState {
             }
         }
 
-        @Override
-        public void close() {
-            closed.countDown();
-            if (renewer != null) {
-                try {
-                    renewer.join(1_000);
-                } catch (InterruptedException e) {
-                    Thread.currentThread().interrupt();
-                }
-            }
-            ClientLease held = lease;
-            lease = null;
-            if (held == null) {
-                return;
-            }
+        private void release() {
             try {
-                store.release(held);
+                store.release(lease);
             } catch (RuntimeException e) {
                 // Expires on its own.
                 failed("lease release", e);
+            }
+        }
+
+        /** Releases the lease, waiting a moment for the store to confirm it. */
+        @Override
+        public void close() {
+            closed.countDown();
+            if (renewer == null) {
+                return;
+            }
+            try {
+                renewer.join(1_000);
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
             }
         }
     }
@@ -315,8 +344,22 @@ public final class ClientState {
         failing.set(false);
     }
 
+    private boolean paused() {
+        long until = pausedUntil;
+        if (until == 0) {
+            return false;
+        }
+        if (System.nanoTime() - until < 0) {
+            return true;
+        }
+        pausedUntil = 0;
+        return false;
+    }
+
     private void failed(String operation, RuntimeException e) {
         // The class only: a driver message may quote a value or the store's URL.
+        long until = System.nanoTime() + PAUSE.toNanos();
+        pausedUntil = until == 0 ? 1 : until;
         Level level = failing.getAndSet(true) ? Level.FINE : Level.WARNING;
         LOGGER.log(level, "consumes '" + namespace + "': the durability store failed a client "
                 + "state " + operation + " (" + e.getClass().getSimpleName() + "); this replica "

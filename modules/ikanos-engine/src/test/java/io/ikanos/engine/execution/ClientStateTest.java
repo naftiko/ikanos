@@ -135,14 +135,14 @@ class ClientStateTest {
     @Test
     void leaseShouldStayHeldWhenTheWorkOutlastsItsDuration() throws InterruptedException {
         ClientState other = ClientState.over(stores.clients(), "crm", key, "pod-b");
-        ClientState.Lease held = crm.tryLease("refresh", Duration.ofMillis(900));
+        ClientState.Lease held = crm.tryLease("refresh", Duration.ofSeconds(2));
 
-        // Two lease durations later, the holder renewed it every 300 ms
-        Thread.sleep(2_000);
+        // Two lease durations later, the holder renewed it about every 670 ms
+        Thread.sleep(5_000);
 
-        assertNull(other.tryLease("refresh", Duration.ofMillis(900)));
+        assertNull(other.tryLease("refresh", Duration.ofSeconds(2)));
         held.close();
-        assertNotNull(other.tryLease("refresh", Duration.ofMillis(900)));
+        assertNotNull(other.tryLease("refresh", Duration.ofSeconds(2)));
     }
 
     @Test
@@ -158,32 +158,54 @@ class ClientStateTest {
         local.close();
     }
 
+    @Test
+    void failingStoreShouldBeLeftAloneForAMomentWhenItFailed() {
+        FailingStore store = new FailingStore();
+        ClientState failing = ClientState.over(store, "crm", key, "pod-a");
+
+        failing.readFresh("token");
+        failing.write("token", json("{\"v\":1}"), null);
+        failing.compareAndSet("token", ClientStateStore.ABSENT, json("{}"), null);
+        failing.tryLease("refresh", Duration.ofSeconds(30)).close();
+
+        // One failure, then nothing reaches the store until the pause ends
+        assertEquals(1, store.calls.get());
+    }
+
     /** A store whose every operation fails, as a database that cannot be reached. */
     private static final class FailingStore implements ClientStateStore {
 
+        private final java.util.concurrent.atomic.AtomicInteger calls =
+                new java.util.concurrent.atomic.AtomicInteger();
+
         @Override
         public Optional<ClientEntry> get(String namespace, String key) {
+            calls.incrementAndGet();
             throw new IllegalStateException("unreachable");
         }
 
         @Override
         public long put(String namespace, String key, byte[] value, Duration ttl) {
+            calls.incrementAndGet();
             throw new IllegalStateException("unreachable");
         }
 
         @Override
         public OptionalLong compareAndSet(String namespace, String key, long expectedVersion,
                 byte[] value, Duration ttl) {
+            calls.incrementAndGet();
             throw new IllegalStateException("unreachable");
         }
 
         @Override
         public boolean delete(String namespace, String key, long expectedVersion) {
+            calls.incrementAndGet();
             throw new IllegalStateException("unreachable");
         }
 
         @Override
         public int deleteExpired(int limit) {
+            calls.incrementAndGet();
             throw new IllegalStateException("unreachable");
         }
     }
