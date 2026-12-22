@@ -154,10 +154,12 @@ public class HttpClientOperationSpec extends OperationSpec {
             return declared;
         }
         String method = getMethod();
-        if (method == null || method.isBlank()) {
-            return true;
-        }
-        return switch (method.trim().toUpperCase(java.util.Locale.ROOT)) {
+        return method == null || method.isBlank() || isIdempotentMethod(method);
+    }
+
+    /** Whether RFC 9110 makes {@code method} idempotent: GET, HEAD, OPTIONS, PUT, DELETE. */
+    public static boolean isIdempotentMethod(String method) {
+        return method != null && switch (method.trim().toUpperCase(java.util.Locale.ROOT)) {
             case "GET", "HEAD", "OPTIONS", "PUT", "DELETE" -> true;
             default -> false;
         };

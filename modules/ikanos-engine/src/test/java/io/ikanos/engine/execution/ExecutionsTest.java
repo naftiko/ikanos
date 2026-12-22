@@ -21,6 +21,7 @@ import org.junit.jupiter.api.Test;
 
 import io.ikanos.durable.ExecutionResult;
 import io.ikanos.durable.Failure;
+import io.ikanos.engine.consumes.InterruptedCallException;
 import io.ikanos.engine.consumes.http.StandardRequestHeaders.InvalidPreconditionException;
 import io.ikanos.engine.util.OperationStepExecutor.StepFailedException;
 
@@ -39,6 +40,23 @@ class ExecutionsTest {
 
         assertInstanceOf(InputDeclinedException.class, raised);
         assertEquals("Step 'confirm' was declined", raised.getMessage());
+    }
+
+    @Test
+    void aCallNotSentAgainShouldBeRecordedUnderItsClassAndRaisedAsOneAgain() {
+        // A step refused to send again a call cut off by a restart (#1520), wrapped on its way,
+        // and the process stopped before the round recorded its response: the retry still
+        // names the call.
+        Failure recorded = StepInterpreter.failureOf(new IllegalStateException("step failed",
+                InterruptedCallException.of("port.book-slot")));
+
+        RuntimeException raised = Executions.rethrowable(new StepRun(null),
+                new ExecutionResult.Failed(recorded));
+
+        assertEquals(InterruptedCallException.FAILURE_CLASS, recorded.errorClass());
+        assertInstanceOf(InterruptedCallException.class, raised);
+        assertEquals(InterruptedCallException.of("port.book-slot").getMessage(),
+                raised.getMessage());
     }
 
     @Test
