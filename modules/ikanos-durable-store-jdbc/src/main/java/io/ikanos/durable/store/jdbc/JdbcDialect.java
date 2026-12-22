@@ -28,10 +28,10 @@ import java.util.stream.Collectors;
 enum JdbcDialect {
 
     H2("V1__stores.sql", "V2__updated_at.sql", "V3__event_log.sql",
-            "V4__event_subscriptions.sql"),
+            "V4__event_subscriptions.sql", "V5__inbox_delivered_at.sql"),
 
     POSTGRES("postgres/V1__stores.sql", "postgres/V2__event_log.sql",
-            "postgres/V3__event_subscriptions.sql");
+            "postgres/V3__event_subscriptions.sql", "postgres/V4__inbox_delivered_at.sql");
 
     private final List<String> migrations;
 

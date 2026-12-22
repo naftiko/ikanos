@@ -90,6 +90,17 @@ public interface ExecutionIndex {
     List<ExecutionRecord> findByLabel(String key, String value);
 
     /**
+     * Removes an execution's entry and its labels, so that what the engine purges leaves no row
+     * behind. The caller removes the execution's journal, inbox and blobs first. The default
+     * removes nothing: a store that cannot delete keeps every execution.
+     *
+     * @return whether it was removed
+     */
+    default boolean delete(ExecutionId executionId) {
+        return false;
+    }
+
+    /**
      * Lists every execution with {@code status} whose ID starts with {@code prefix}, oldest
      * first: the sub-runs of an execution, named {@code <execution>/<path>}, whatever else the
      * index holds. The default filters the whole status; a store should narrow it in its query.

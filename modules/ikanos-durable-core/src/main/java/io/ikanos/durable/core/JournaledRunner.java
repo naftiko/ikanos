@@ -286,6 +286,34 @@ public final class JournaledRunner implements Runner {
     }
 
     /**
+     * Removes an execution that has ended, with what the store keeps for it: its journal, its
+     * inbox, its blobs, then its index entry, so a crash part way leaves an entry that a later
+     * purge removes again. Under its lock and lease, so it never removes one being run. Meant for
+     * the engine's own bookkeeping executions, such as the waits of {@code await} steps, never
+     * for a run a client may still ask about.
+     *
+     * @return whether it was removed: {@code false} when it does not exist, has not ended, runs
+     *         on another replica, or the store cannot delete executions
+     */
+    public boolean purge(ExecutionId executionId) {
+        ExecutionLock lock = lock(executionId);
+        try (Owned owned = own(executionId)) {
+            Optional<ExecutionStatus> status = status(executionId);
+            if (status.isEmpty() || !status.get().isTerminal()) {
+                return false;
+            }
+            stores.journal().truncate(executionId);
+            stores.inbox().clear(executionId);
+            stores.blobs().deleteAll(executionId);
+            return stores.index().delete(executionId);
+        } catch (ExecutionBusyException e) {
+            return false;
+        } finally {
+            unlock(executionId, lock);
+        }
+    }
+
+    /**
      * Ends an execution with {@code failure} only if, under its lock, it still has
      * {@code expected} status and {@code condition} holds for its journal as read then: a
      * decision made on an earlier read never ends a run that moved on since, such as one that

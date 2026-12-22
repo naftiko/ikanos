@@ -43,6 +43,7 @@ import io.ikanos.durable.ActionOutcome;
 import io.ikanos.durable.Command;
 import io.ikanos.durable.ExecutionId;
 import io.ikanos.durable.ExecutionRequest;
+import io.ikanos.durable.ExecutionResult;
 import io.ikanos.durable.Failure;
 import io.ikanos.durable.Interpreter;
 import io.ikanos.durable.NodePath;
@@ -206,6 +207,17 @@ final class TriggeredExecutions {
         this.workers = workers;
         this.lanes = new OrderedLanes(workers);
         java.util.Arrays.setAll(laneGuards, i -> new Object());
+    }
+
+    private volatile java.util.function.BiConsumer<String, String> onRun = (flow, outcome) -> {
+    };
+
+    /**
+     * Sets what is told each run of a flow and its outcome: {@code completed}, {@code failed}
+     * (after its last attempt) or {@code parked} (an {@code await} step waits).
+     */
+    void onRun(java.util.function.BiConsumer<String, String> listener) {
+        this.onRun = listener;
     }
 
     /** The attempts of the flows the events of {@code name} start. */
@@ -449,8 +461,12 @@ final class TriggeredExecutions {
             }
             try {
                 runFlow(trigger, event, inputs);
+                onRun.accept(trigger.ref(), EventOperations.COMPLETED);
                 return;
             } catch (Exception e) {
+                if (attempt == policy.maxAttempts()) {
+                    onRun.accept(trigger.ref(), EventOperations.FAILED);
+                }
                 LOGGER.log(Level.WARNING, "Flow '" + trigger.ref() + "' failed for event '"
                         + event.eventId() + "' of '" + event.name() + "' (attempt " + attempt
                         + " of " + policy.maxAttempts() + ")", e);
@@ -735,8 +751,18 @@ final class TriggeredExecutions {
                 RetryPolicy policy = runner.input(id).map(JsonNode.class::cast)
                         .map(input -> input.path(EVENT).path(io.ikanos.validation.EventExpressions.NAME).asString(""))
                         .map(this::retryOf).orElse(RetryPolicy.NONE);
-                runner.run(ExecutionRequest.of(id, null), interpreter(policy.maxAttempts()),
+                ExecutionResult result = runner.run(ExecutionRequest.of(id, null),
+                        interpreter(policy.maxAttempts()),
                         request -> execute(id, trigger, policy, attemptOf(request.path())));
+                if (result instanceof ExecutionResult.Completed) {
+                    onRun.accept(trigger.ref(), EventOperations.COMPLETED);
+                } else if (result instanceof ExecutionResult.Failed) {
+                    onRun.accept(trigger.ref(), EventOperations.FAILED);
+                    if (runner.record(id).map(record -> record.labels()
+                            .containsKey(DeadLetters.LABEL)).orElse(false)) {
+                        deadLetters.kept(trigger.ref());
+                    }
+                }
             } catch (ExecutionBusyException | DurableScope.Superseded e) {
                 // Another replica runs it, or took it over: the rest of its lane goes there too
                 if (lane != null) {
@@ -744,6 +770,7 @@ final class TriggeredExecutions {
                 }
             } catch (DurableScope.Parked e) {
                 parked = e;
+                onRun.accept(trigger.ref(), EventOperations.PARKED);
             } finally {
                 running.remove(id);
             }
