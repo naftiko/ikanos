@@ -19,10 +19,12 @@ import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
+import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.Executors;
@@ -60,7 +62,9 @@ import io.ikanos.durable.store.Stores;
  *
  * <ul>
  *   <li>A run first replays the journal: actions with a recorded outcome are not run again, and
- *       recorded decisions are read back.</li>
+ *       recorded decisions are read back. An action an earlier run started without recording
+ *       its outcome is run again, marked {@link ActionRequest#resumed()}: it may have reached
+ *       its target, so an executor whose effect must not happen twice refuses it.</li>
  *   <li>Updates delivered to the {@code SignalInbox}, or passed in the request, are journaled
  *       once, then acknowledged.</li>
  *   <li>An {@link Command.AwaitUpdate} without an update suspends the run and marks the execution
@@ -603,6 +607,8 @@ public final class JournaledRunner implements Runner {
         private final Map<NodePath, ActionOutcome> outcomes = new HashMap<>();
         private final Map<NodePath, Object> decisions = new HashMap<>();
         private final Map<NodePath, Object> updates = new HashMap<>();
+        /** The actions an earlier run scheduled, outcome or not. */
+        private final Set<NodePath> scheduled = new HashSet<>();
         private long sequence;
 
         Run(ExecutionRequest request, Owned owned) {
@@ -619,6 +625,7 @@ public final class JournaledRunner implements Runner {
                             decodeValue(entry.payload()));
                     case UPDATE_RECEIVED -> updates.put(entry.path(),
                             decodeValue(entry.payload()));
+                    case ACTION_SCHEDULED -> scheduled.add(entry.path());
                     default -> {
                         // Scheduling and timer entries carry nothing the view needs yet.
                     }
@@ -713,14 +720,22 @@ public final class JournaledRunner implements Runner {
         void runActions(List<Command.ScheduleAction> actions, ActionExecutor executor)
                 throws ConcurrentAppendException {
             // Scheduled before invoked: a crash during the call leaves a scheduled action without
-            // an outcome, which the next run invokes again with the same idempotency key.
+            // an outcome, which the next run invokes again with the same idempotency key, marked
+            // resumed: cut off during its call, it may have reached its target.
+            Set<NodePath> resumed = new HashSet<>();
+            for (Command.ScheduleAction action : actions) {
+                if (scheduled.contains(action.path())) {
+                    resumed.add(action.path());
+                }
+            }
             for (Command.ScheduleAction action : actions) {
                 append(JournalEntry.Kind.ACTION_SCHEDULED, action.path(),
                         idempotencyKey(request.executionId(), action.path())
                                 .getBytes(StandardCharsets.UTF_8));
+                scheduled.add(action.path());
             }
             DirectExecutionView scratch = new DirectExecutionView(request, clock);
-            DirectRunner.runActions(request, actions, scratch, executor);
+            DirectRunner.runActions(request, actions, scratch, executor, resumed);
             // Outcomes are journaled in command order, whatever order the actions finished in.
             for (Command.ScheduleAction action : actions) {
                 ActionOutcome outcome = scratch.outcome(action.path()).orElseThrow();

@@ -14,6 +14,7 @@
 package io.ikanos.engine.consumes;
 
 import java.util.concurrent.atomic.AtomicBoolean;
+import io.ikanos.engine.execution.DurableScope;
 import io.ikanos.engine.observability.OtelNullSafety;
 import io.ikanos.engine.observability.TelemetryBootstrap;
 import io.opentelemetry.api.trace.Span;
@@ -57,6 +58,10 @@ public abstract class ConsumedInvocation {
             throw new IllegalStateException(
                     "Consumed invocation already executed for namespace '" + namespace() + "'");
         }
+        if (DurableScope.isResumedAction() && !journalsItsSends() && !idempotent()) {
+            // A run before this one sent the call and recorded no answer
+            throw InterruptedCallException.of(target());
+        }
 
         TelemetryBootstrap telemetry = TelemetryBootstrap.get();
         ClientSpanDescriptor descriptor = spanDescriptor();
@@ -80,6 +85,33 @@ public abstract class ConsumedInvocation {
             recordMetrics(telemetry, result, durationSec);
             TelemetryBootstrap.endSpan(span);
         }
+    }
+
+    /**
+     * Whether sending this call a second time has no other effect than sending it once: a run
+     * resumed after a restart or a failover sends again a call that an earlier run sent without
+     * recording its answer only when it is idempotent, and fails otherwise
+     * ({@link InterruptedCallException}). The default is {@code false}: a protocol without a rule
+     * of its own is never sent twice.
+     */
+    public boolean idempotent() {
+        return false;
+    }
+
+    /**
+     * Whether this call journals its own sends in a journaled run, as an MCP tool call that may
+     * answer with a task does: it then decides itself what to send again on resume, and the
+     * action that runs it does not.
+     */
+    protected boolean journalsItsSends() {
+        return false;
+    }
+
+    /** The call's target in messages: the namespace and the operation's name. */
+    String target() {
+        ConsumedOperationView view = operation();
+        return view != null && view.name() != null ? namespace() + "." + view.name()
+                : namespace();
     }
 
     /**

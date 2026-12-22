@@ -22,8 +22,13 @@ import java.util.Objects;
  * @param path the action's node path
  * @param action the opaque action descriptor from {@link Command.ScheduleAction}
  * @param attempt the attempt number, starting at 1
+ * @param resumed whether an earlier run of the execution started this action and recorded no
+ *     outcome for it, as when the process stopped during the call: the action may have reached
+ *     its target already, so an executor whose effect must not happen twice refuses to run it
+ *     again. Always {@code false} on a runner that keeps no journal.
  */
-public record ActionRequest(ExecutionId executionId, NodePath path, Object action, int attempt) {
+public record ActionRequest(ExecutionId executionId, NodePath path, Object action, int attempt,
+        boolean resumed) {
 
     public ActionRequest {
         Objects.requireNonNull(executionId, "executionId");
@@ -31,6 +36,11 @@ public record ActionRequest(ExecutionId executionId, NodePath path, Object actio
         if (attempt < 1) {
             throw new IllegalArgumentException("An attempt number starts at 1: " + attempt);
         }
+    }
+
+    /** An attempt of an action that no earlier run started. */
+    public ActionRequest(ExecutionId executionId, NodePath path, Object action, int attempt) {
+        this(executionId, path, action, attempt, false);
     }
 
     /**

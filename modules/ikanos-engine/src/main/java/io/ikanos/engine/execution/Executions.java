@@ -116,11 +116,14 @@ public final class Executions {
                             // Shutting down: stop before this action, leaving it to the next
                             // process.
                             scope.checkNotStopping();
-                            return DurableScope.within(
-                                    scope.child(request.executionId(), request.path()),
-                                    () -> ExecutionInputs.within(inputs, request.path(),
-                                            () -> runJournaledNode(request.action(), run,
-                                                    runner)));
+                            // Started by an earlier run without an outcome: a call step's call
+                            // is sent again only when it is idempotent.
+                            return DurableScope.acting(request.resumed(),
+                                    () -> DurableScope.within(
+                                            scope.child(request.executionId(), request.path()),
+                                            () -> ExecutionInputs.within(inputs, request.path(),
+                                                    () -> runJournaledNode(request.action(), run,
+                                                            runner))));
                         });
                 if (result instanceof ExecutionResult.Completed) {
                     // Recorded before this run started: walk the tree once against the journal,

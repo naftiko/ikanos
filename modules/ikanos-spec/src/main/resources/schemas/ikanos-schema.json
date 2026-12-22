@@ -4226,6 +4226,10 @@
         "body": {
           "$ref": "#/$defs/RequestBody",
           "description": "Optional request body (POST/PUT/PATCH). Choose the variant matching the upstream API content-type: `json`, `text`/`xml`/`sparql`, `formUrlEncoded`, `multipartForm`, `binary`, or a raw string."
+        },
+        "idempotent": {
+          "type": "boolean",
+          "description": "Whether sending the operation twice has the effect of sending it once. In a durability mode other than `none`, a call that a restart or a failover cut off after it was sent, before its answer was journaled, is sent again on resume only when it is idempotent; otherwise the task fails with `interrupted-call`. Defaults to the method's own semantics (RFC 9110): `true` for `GET`, `HEAD`, `PUT` and `DELETE`, `false` for `POST` and `PATCH`. Declare `true` on a `POST` the upstream deduplicates, or `false` on a `PUT` or `DELETE` that must never run twice."
         }
       },
       "required": [
@@ -4532,7 +4536,7 @@
         },
         "hints": {
           "$ref": "#/$defs/McpToolHints",
-          "description": "Locally declared behaviour hints. Never derived from upstream annotations."
+          "description": "Locally declared behaviour hints. Never derived from upstream annotations. In a durability mode other than `none`, they also say whether a call that a restart or a failover cut off after it was sent may be sent again on resume: yes with `readOnly: true` or `idempotent: true`, no with `idempotent: false` (the task then fails with `interrupted-call`). Without them, the upstream's `idempotentHint` or `readOnlyHint` decides, and a tool with neither is not sent again."
         },
         "outputParameters": {
           "type": "object",

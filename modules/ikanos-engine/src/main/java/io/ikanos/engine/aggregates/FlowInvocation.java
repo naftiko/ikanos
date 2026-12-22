@@ -56,6 +56,15 @@ public class FlowInvocation extends ConsumedInvocation {
         return FlowConsumedResult.viewOf(flow);
     }
 
+    /**
+     * The flow's steps journal their own calls, each one sent again on resume only when it is
+     * idempotent: the flow as a whole is not refused.
+     */
+    @Override
+    protected boolean journalsItsSends() {
+        return true;
+    }
+
     @Override
     protected ConsumedResult doInvoke() throws Exception {
         return new FlowConsumedResult(flow, flow.execute(parameters));

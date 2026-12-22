@@ -27,6 +27,7 @@ import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import tools.jackson.databind.JsonNode;
+import io.ikanos.engine.execution.DurableScope;
 import io.ikanos.engine.observability.OtelTestFixtures;
 import io.ikanos.engine.observability.TelemetryBootstrap;
 import io.opentelemetry.api.trace.StatusCode;
@@ -255,5 +256,73 @@ class ConsumedInvocationTest {
         assertTrue(recorded.contains("https://REDACTED:REDACTED@mcp.example.com/mcp?token=REDACTED"),
                 recorded);
         assertFalse(recorded.contains("s3cret") || recorded.contains("t0k3n"), recorded);
+    }
+
+    /** A stub whose idempotency and own journaling the test sets. */
+    private static class ResumableInvocation extends StubInvocation {
+        private final boolean idempotent;
+        private final boolean journalsItsSends;
+
+        ResumableInvocation(boolean idempotent, boolean journalsItsSends) {
+            super(resultWithStatus(200));
+            this.idempotent = idempotent;
+            this.journalsItsSends = journalsItsSends;
+        }
+
+        @Override
+        public boolean idempotent() {
+            return idempotent;
+        }
+
+        @Override
+        protected boolean journalsItsSends() {
+            return journalsItsSends;
+        }
+    }
+
+    @Test
+    void invokeShouldRefuseANonIdempotentCallOfAResumedAction() throws Exception {
+        ResumableInvocation invocation = new ResumableInvocation(false, false);
+
+        InterruptedCallException e = assertThrows(InterruptedCallException.class,
+                () -> DurableScope.acting(true, invocation::invoke));
+
+        assertEquals(0, invocation.doInvokeCalls, "Nothing is sent");
+        assertTrue(e.getMessage().contains("stub"), e.getMessage());
+        assertSame(e, InterruptedCallException.find(new IllegalStateException("wrapped", e)));
+    }
+
+    @Test
+    void invokeShouldSendAnIdempotentCallOfAResumedActionAgain() throws Exception {
+        ResumableInvocation invocation = new ResumableInvocation(true, false);
+
+        DurableScope.acting(true, invocation::invoke);
+
+        assertEquals(1, invocation.doInvokeCalls);
+    }
+
+    @Test
+    void invokeShouldLeaveACallThatJournalsItsSendsToDecideItself() throws Exception {
+        ResumableInvocation invocation = new ResumableInvocation(false, true);
+
+        DurableScope.acting(true, invocation::invoke);
+
+        assertEquals(1, invocation.doInvokeCalls);
+    }
+
+    @Test
+    void invokeShouldSendANonIdempotentCallOfAnActionNotResumed() throws Exception {
+        ResumableInvocation invocation = new ResumableInvocation(false, false);
+
+        DurableScope.acting(false, invocation::invoke);
+        assertFalse(DurableScope.isResumedAction(), "The flag ends with the action");
+
+        assertEquals(1, invocation.doInvokeCalls);
+    }
+
+    @Test
+    void idempotentShouldBeFalseByDefault() {
+        assertFalse(new StubInvocation(null).idempotent());
+        assertNull(InterruptedCallException.find(new IllegalStateException("other")));
     }
 }

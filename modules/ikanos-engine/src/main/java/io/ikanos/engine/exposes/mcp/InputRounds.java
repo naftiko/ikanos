@@ -139,7 +139,8 @@ public final class InputRounds {
                             == ExecutionStatus.CANCELLED;
             try {
                 return ExecutionInputs.with(input.answers(), input.latest(), input.latestRound(),
-                        input.carried(), () -> DurableScope.with(runner, executionId, stop, work));
+                        input.carried(), () -> DurableScope.acting(action.resumed(),
+                                () -> DurableScope.with(runner, executionId, stop, work)));
             } catch (IllegalArgumentException e) {
                 // A missing consumed oauth2 token (#260) is not invalid params
                 TokenUnavailableException unavailable = TokenUnavailableException.find(e);
