@@ -89,9 +89,17 @@ public final class ClientState {
      * be reached does not cost each call its connection timeout.
      */
     private volatile long pausedUntil;
+    /** How long a failing store is left alone. */
+    private final Duration pause;
 
     ClientState(ClientStateStore store, String namespace, SecretKey key, String owner,
             Clock clock) {
+        this(store, namespace, key, owner, clock, PAUSE);
+    }
+
+    ClientState(ClientStateStore store, String namespace, SecretKey key, String owner,
+            Clock clock, Duration pause) {
+        this.pause = Objects.requireNonNull(pause, "pause");
         this.store = Objects.requireNonNull(store, "store");
         this.namespace = Objects.requireNonNull(namespace, "namespace");
         this.key = Objects.requireNonNull(key, "key");
@@ -112,7 +120,7 @@ public final class ClientState {
             return null;
         }
         return new ClientState(durability.clients(), namespace, capability.getSealingKey(),
-                durability.owner(), Clock.systemUTC());
+                durability.owner(), Clock.systemUTC(), PAUSE);
     }
 
     /**
@@ -122,7 +130,16 @@ public final class ClientState {
      */
     public static ClientState over(ClientStateStore store, String namespace, SecretKey key,
             String owner) {
-        return new ClientState(store, namespace, key, owner, Clock.systemUTC());
+        return over(store, namespace, key, owner, PAUSE);
+    }
+
+    /**
+     * {@link #over(ClientStateStore, String, SecretKey, String)}, leaving a failing store alone
+     * for {@code pause} rather than {@link #PAUSE}: for tests that need the store again at once.
+     */
+    public static ClientState over(ClientStateStore store, String namespace, SecretKey key,
+            String owner, Duration pause) {
+        return new ClientState(store, namespace, key, owner, Clock.systemUTC(), pause);
     }
 
     /** The consumed adapter's namespace. */
@@ -362,8 +379,8 @@ public final class ClientState {
      */
     private void failed(String operation, RuntimeException e, boolean pause) {
         // The class only: a driver message may quote a value or the store's URL.
-        if (pause) {
-            long until = System.nanoTime() + PAUSE.toNanos();
+        if (pause && !this.pause.isZero()) {
+            long until = System.nanoTime() + this.pause.toNanos();
             pausedUntil = until == 0 ? 1 : until;
         }
         Level level = failing.getAndSet(true) ? Level.FINE : Level.WARNING;

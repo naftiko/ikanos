@@ -353,12 +353,19 @@ final class UpstreamMethods {
         return listed.get(name);
     }
 
-    /** The definition kept of {@code name}, absent included, or {@code null} when none is. */
+    /**
+     * The definition kept of {@code name}, absent included, or {@code null} when none is: kept in
+     * memory, as under {@code none}, else in the durability store, where another replica, or this
+     * one before a restart, may have kept it.
+     */
     private Kept kept(String name, long now) {
+        Kept known = definitions.get(name);
+        if (known != null && known.expiresAt() > now) {
+            return known;
+        }
         ClientState store = state;
         if (store == null) {
-            Kept known = definitions.get(name);
-            return known != null && known.expiresAt() > now ? known : null;
+            return null;
         }
         // The store judges the expiry; the entry holds the tool, or null when it is not listed
         return store.read(definitionKey(name)).map(entry -> {
@@ -371,12 +378,12 @@ final class UpstreamMethods {
 
     /** Keeps a listing for {@code ttlMs}, and {@code name} as absent when it is not listed. */
     private void keep(Map<String, McpSchema.Tool> listed, String name, long now, long ttlMs) {
+        long expiresAt = now + ttlMs;
+        listed.forEach((tool, definition) -> definitions.put(tool,
+                new Kept(definition, expiresAt)));
+        definitions.putIfAbsent(name, new Kept(null, expiresAt));
         ClientState store = state;
         if (store == null) {
-            long expiresAt = now + ttlMs;
-            listed.forEach((tool, definition) -> definitions.put(tool,
-                    new Kept(definition, expiresAt)));
-            definitions.putIfAbsent(name, new Kept(null, expiresAt));
             return;
         }
         java.time.Duration ttl = java.time.Duration.ofMillis(ttlMs);
@@ -394,10 +401,9 @@ final class UpstreamMethods {
 
     /** Drops what is kept of {@code name}, so the next call lists the tools again. */
     private void forget(String name) {
+        definitions.remove(name);
         ClientState store = state;
-        if (store == null) {
-            definitions.remove(name);
-        } else {
+        if (store != null) {
             store.delete(definitionKey(name));
         }
     }
