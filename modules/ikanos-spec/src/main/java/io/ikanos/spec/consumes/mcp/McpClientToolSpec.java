@@ -47,6 +47,10 @@ public class McpClientToolSpec extends OperationSpec {
 
     private final AtomicReference<Boolean> mayElicit = new AtomicReference<>();
 
+    private final AtomicReference<Boolean> maySample = new AtomicReference<>();
+
+    private final AtomicReference<Boolean> mayListRoots = new AtomicReference<>();
+
     public McpClientToolSpec() {
         super();
     }
@@ -87,6 +91,56 @@ public class McpClientToolSpec extends OperationSpec {
     @JsonIgnore
     public boolean mayElicit() {
         return Boolean.TRUE.equals(mayElicit.get());
+    }
+
+    /**
+     * Whether the upstream may ask the caller's model for a completion
+     * ({@code sampling/createMessage}) during a call to this tool; its requests then pass through
+     * to the caller. {@code null} when not declared, which means {@code false}.
+     */
+    @JsonInclude(JsonInclude.Include.NON_NULL)
+    public Boolean getMaySample() {
+        return maySample.get();
+    }
+
+    public void setMaySample(Boolean maySample) {
+        this.maySample.set(maySample);
+    }
+
+    /** Whether the upstream may ask the caller's model for a completion during a call. */
+    @JsonIgnore
+    public boolean maySample() {
+        return Boolean.TRUE.equals(maySample.get());
+    }
+
+    /**
+     * Whether the upstream may ask for the caller's roots ({@code roots/list}) during a call to
+     * this tool; its requests then pass through to the caller. {@code null} when not declared,
+     * which means {@code false}.
+     */
+    @JsonInclude(JsonInclude.Include.NON_NULL)
+    public Boolean getMayListRoots() {
+        return mayListRoots.get();
+    }
+
+    public void setMayListRoots(Boolean mayListRoots) {
+        this.mayListRoots.set(mayListRoots);
+    }
+
+    /** Whether the upstream may ask for the caller's roots during a call. */
+    @JsonIgnore
+    public boolean mayListRoots() {
+        return Boolean.TRUE.equals(mayListRoots.get());
+    }
+
+    /**
+     * Whether the upstream may send the caller a request during a call to this tool: an
+     * elicitation ({@code mayElicit}), a sampling request ({@code maySample}) or a roots request
+     * ({@code mayListRoots}).
+     */
+    @JsonIgnore
+    public boolean mayAskCaller() {
+        return mayElicit() || maySample() || mayListRoots();
     }
 
     /**

@@ -48,6 +48,8 @@ MCP has had no standard way to move files. Ikanos returned binary results inline
 4. **Uploads hosted on the adapter.** With `files.uploads.hosted: true`, the adapter receives out-of-band uploads itself, on a path under its MCP address, within a quota, and passes the bytes to the tool as if they had been sent inline.
 5. **Lint rules and an origin allowlist.** Five Polychro rules check file inputs and transfer targets, and `files.allowedOrigins` bounds where the targets that carry no credential may point.
 
+On the consumed side, a `consumes: type: mcp` entry opts in with its own `files: {}` (also experimental): Ikanos then declares the extension with `download` on each request to that upstream, passes file arguments inline as the caller sent them, and gives a result's single `url` download target (`credentials: omit`, no headers) as the response document, which an exposed tool's `download` hands on as a pass-through target. It declares no `upload` (the SDK's client refuses an `upload_required` result) and fetches no bytes, so a target that needs the upstream's credential fails the call (see `architecture.md`, *Files (experimental)*).
+
 ### What it does not do
 
 - **Change anything without `files`.** An MCP adapter that does not declare `files` does not advertise the extension and behaves as before.

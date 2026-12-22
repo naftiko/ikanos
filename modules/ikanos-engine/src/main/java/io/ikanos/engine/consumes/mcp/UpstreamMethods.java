@@ -94,13 +94,52 @@ final class UpstreamMethods {
      */
     private final Map<String, Kept> definitions = new ConcurrentHashMap<>();
 
+    /**
+     * The definitions {@code discovery: search} found with the upstream's search meta-tool, by
+     * tool name: a call of one of these tools sends with it, rather than look it up in a
+     * {@code tools/list} that may not list it. Replaced by the next search, kept across list
+     * changes until then.
+     */
+    private volatile Map<String, McpSchema.Tool> searched = Map.of();
+
     UpstreamMethods(RestletUpstreamTransport transport) {
         this.transport = transport;
     }
 
-    /** Forgets what was kept of the upstream, as when the transport stops. */
+    /** Forgets the definitions kept from listings, as when the upstream's tools changed. */
     void clear() {
         definitions.clear();
+    }
+
+    /** Forgets all that was kept of the upstream, searched definitions too, as at a stop. */
+    void clearAll() {
+        definitions.clear();
+        searched = Map.of();
+    }
+
+    /**
+     * Keeps the definitions a search found ({@code discovery: search}), as they are on the wire,
+     * in place of those of the previous search.
+     *
+     * @throws McpClientException when one cannot be read as a tool definition
+     */
+    void keepSearched(Map<String, JsonNode> found) {
+        Map<String, McpSchema.Tool> tools = new LinkedHashMap<>();
+        found.forEach((name, definition) -> {
+            try {
+                tools.put(name, McpJsonDefaults.getMapper().readValue(
+                        JSON.writeValueAsString(definition), McpSchema.Tool.class));
+            } catch (IOException | IllegalArgumentException | JacksonException e) {
+                throw new McpClientException("The upstream's search gave a definition of tool '"
+                        + name + "' that is not a tool definition: " + e.getMessage(), e);
+            }
+        });
+        searched = Map.copyOf(tools);
+    }
+
+    /** The definition a search found for {@code name}, or {@code null}. */
+    McpSchema.Tool searched(String name) {
+        return searched.get(name);
     }
 
     /**
@@ -198,7 +237,11 @@ final class UpstreamMethods {
         if (capabilities.path("extensions").has(McpTask.EXTENSION_ID)) {
             return callToolAsTask(params, arguments, capabilities.has("elicitation"), context);
         }
-        McpAsyncClient.ToolSpec call = client.tool(params.path("name").asString())
+        String name = params.path("name").asString();
+        McpSchema.Tool found = searched(name);
+        // A tool found by a search is called with its definition: the SDK would otherwise look
+        // for its x-mcp-header annotations in a tools/list that may not list it
+        McpAsyncClient.ToolSpec call = (found != null ? client.tool(found) : client.tool(name))
                 .arguments(arguments == null ? Map.of() : arguments).meta(trace());
         JsonNode requestState = params.get("requestState");
         if (requestState != null && requestState.isString()) {
@@ -340,6 +383,10 @@ final class UpstreamMethods {
      * gets {@code HeaderMismatch}. A tool the upstream does not list has none.
      */
     private McpSchema.Tool definition(String name, Context context) {
+        McpSchema.Tool found = searched(name);
+        if (found != null) {
+            return found;
+        }
         long now = System.currentTimeMillis();
         Kept known = definitions.get(name);
         if (known != null && known.expiresAt() > now) {

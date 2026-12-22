@@ -2776,6 +2776,12 @@ public class IkanosPolychroRulesetTest {
     }
 
     @Test
+    public void elicitSafetyRuleShouldCountACallToAConsumedToolThatMaySample() {
+        assertRuleFires("rules/polychro-durability-upstream-sample.yaml",
+            "ikanos-elicit-after-unsafe-requires-durability");
+    }
+
+    @Test
     public void elicitSafetyRuleShouldCountACallToAFlowThatMayAsk() {
         // The called flow asks through its singleton call to a consumed tool that may ask.
         assertRuleFires("rules/polychro-durability-nested-elicit.yaml",

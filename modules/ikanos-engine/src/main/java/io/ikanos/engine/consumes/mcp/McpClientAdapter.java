@@ -49,6 +49,7 @@ import com.networknt.schema.Error;
 import io.ikanos.Capability;
 import io.ikanos.engine.consumes.oauth2.TokenEndpointDiscovery;
 import io.ikanos.engine.consumes.ClientAdapter;
+import io.ikanos.engine.exposes.mcp.files.McpFiles;
 import io.ikanos.engine.consumes.ConsumedInvocation;
 import io.ikanos.engine.consumes.ConsumedOperationView;
 import io.ikanos.engine.consumes.ConsumedResult;
@@ -100,8 +101,10 @@ import tools.jackson.core.JacksonException;
  *       {@code inputParameters}, taken from the call parameters by argument name.</li>
  *   <li><b>Response</b> — {@code structuredContent} first; else exactly one text block, parsed as
  *       JSON when possible; anything else fails. {@code isError} and a JSON-RPC error fail the call. An upstream
- *       task is waited on inside a journaled run, and an upstream's questions pass through
- *       when the tool declares {@code mayElicit: true} ({@link UpstreamCall}).</li>
+ *       task is waited on inside a journaled run, and an upstream's requests pass through
+ *       when the tool declares {@code mayElicit}, {@code maySample} or {@code mayListRoots}
+ *       ({@link UpstreamCall}). With {@code files} (experimental), a single URL download target
+ *       is the document ({@link #downloadDocument}).</li>
  *   <li><b>Discovery</b> — with {@code discovery: verify}, {@link #start()} lists upstream tools,
  *       fails on a missing tool, an undeclared upstream argument, or an unmet required argument,
  *       and caches each {@code outputSchema} for validation. Upstream schemas are untrusted: only
@@ -112,7 +115,8 @@ import tools.jackson.core.JacksonException;
  *       names another skill, or one of another version than its {@code pin}. A legacy upstream
  *       is checked for its tools and skills only: Restlet's client lists neither resources nor
  *       prompts in those revisions, and fails on a resource that subscribes, as it opens no listen
- *       stream.</li>
+ *       stream. With {@code discovery: search}, each declared tool is found with the upstream's
+ *       search meta-tool instead of a full listing ({@link #searchTools}).</li>
  *   <li><b>Server card</b> — {@code discovery.card} is read when the adapter is built
  *       ({@link McpServerCards}): its first {@code streamable-http} remote gives the endpoint
  *       when none is declared, and its revisions the one {@code protocolVersion: auto} speaks.</li>
@@ -220,6 +224,8 @@ public class McpClientAdapter extends ClientAdapter {
                 : readCard(spec.getNamespace(), client, cardUrl);
         this.endpoint = endpointOf(spec, card, cardUrl, bindings);
         this.transport = transport(capability, spec, card, bindings);
+        // Files extension (experimental): declared on every request only when files is
+        this.transport.declareFiles(spec.getFiles() != null);
     }
 
     /**
@@ -863,7 +869,7 @@ public class McpClientAdapter extends ClientAdapter {
         McpClientToolSpec tool = getMcpClientSpec().getTools().get(toolName);
         // A task or a question from the upstream is handled there; what comes back is complete.
         JsonNode result = new UpstreamCall(this, transport, toolName, arguments, templates,
-                tool != null && tool.mayElicit()).run();
+                UpstreamCall.Asks.of(tool)).run();
         if (result.path("isError").asBoolean(false)) {
             throw new McpClientException("Upstream MCP tool " + getNamespace() + "." + toolName
                     + " reported an error: " + firstText(result));
@@ -873,7 +879,62 @@ public class McpClientAdapter extends ClientAdapter {
         if (structured != null && !structured.isNull()) {
             validate(toolName, structured);
         }
+        if (getMcpClientSpec().getFiles() != null) {
+            JsonNode download = downloadDocument(result, getNamespace() + "." + toolName);
+            if (download != null) {
+                return new McpConsumedResult(view, download, null);
+            }
+        }
         return selectBody(result, view);
+    }
+
+    /**
+     * The response document of a result that lists download targets (files extension,
+     * experimental), or {@code null} when it lists none: its single target, a URL sent with no
+     * credential, as {@code {url, size, mimeType, name, digest, expiresAt}}, the shape an exposed
+     * tool's {@code download} reads. The target wins over {@code structuredContent} and the text
+     * content, which only describe it. A target that needs the upstream's credential
+     * ({@code credentials: include}, a {@code path} under its address) or headers cannot be
+     * handed to anyone else, and Ikanos fetches no bytes itself, so it fails the call, as do
+     * several targets. Package-private for tests.
+     *
+     * @param tool the tool, {@code namespace.tool}, named in a failure
+     */
+    static JsonNode downloadDocument(JsonNode result, String tool) {
+        JsonNode downloads = McpFiles.downloadsOf(result);
+        if (downloads.isMissingNode() || downloads.isNull()
+                || downloads.isArray() && downloads.isEmpty()) {
+            return null;
+        }
+        String failure = "Upstream MCP tool " + tool + " returned ";
+        if (!downloads.isArray()) {
+            throw new McpClientException(failure + "download targets that are not a list");
+        }
+        if (downloads.size() > 1) {
+            throw new McpClientException(failure + downloads.size() + " download targets; a"
+                    + " consumed tool gives one file per call");
+        }
+        JsonNode target = downloads.get(0);
+        if (!target.isObject() || !target.path("url").isString() || target.has("path")) {
+            throw new McpClientException(failure + "a download target without a url: one under"
+                    + " the upstream's own address (path) is not fetched by Ikanos");
+        }
+        if (!"omit".equals(target.path("credentials").asString(""))) {
+            throw new McpClientException(failure + "a download target that needs the"
+                    + " upstream's credential (credentials: include), which Ikanos does not"
+                    + " pass on and does not fetch");
+        }
+        if (target.has("headers") && !target.path("headers").isEmpty()) {
+            throw new McpClientException(failure + "a download target that needs headers,"
+                    + " which an exposed download target cannot pass on");
+        }
+        ObjectNode document = JSON.createObjectNode();
+        for (String field : List.of("url", "size", "mimeType", "name", "digest", "expiresAt")) {
+            if (target.has(field) && !target.get(field).isNull()) {
+                document.set(field, target.get(field).deepCopy());
+            }
+        }
+        return document;
     }
 
     /**
@@ -977,7 +1038,12 @@ public class McpClientAdapter extends ClientAdapter {
     private void discover(McpClientSpec spec) {
         boolean reads = !spec.getResources().isEmpty() || !spec.getPrompts().isEmpty()
                 || !spec.getSkills().isEmpty();
-        if (!spec.getTools().isEmpty() || !reads) {
+        if (spec.isDiscoverySearch()) {
+            // Progressive discovery: each declared tool found with the upstream's search
+            if (!spec.getTools().isEmpty()) {
+                verify(searchTools());
+            }
+        } else if (!spec.getTools().isEmpty() || !reads) {
             verify(listTools());
         }
         if (!reads) {
@@ -1370,6 +1436,95 @@ public class McpClientAdapter extends ClientAdapter {
     }
 
     /**
+     * {@code discovery: search}: the definitions of the declared tools, each found by a call of the
+     * upstream's search meta-tool ({@code discovery.searchTool}) with its name as the query, and
+     * kept for the calls of the tool ({@link UpstreamMethods#keepSearched}). A tool the search
+     * does not return by its exact name is left out, so {@link #verify} reports it missing. The
+     * search answers in {@code structuredContent} (Ikanos: {@code tools}; FastMCP:
+     * {@code result}) or in its single text content, as a list or an object holding one.
+     *
+     * @throws McpClientException when the search fails or answers with an error
+     */
+    List<JsonNode> searchTools() {
+        McpClientSpec spec = getMcpClientSpec();
+        String searchTool = spec.searchTool();
+        Map<String, Object> templates = ConsumedAuthentication.withBindings(null,
+                getCapability() != null ? getCapability().getBindings() : null);
+        // As for listing: a credential that takes its value from a call parameter cannot be
+        // rendered here, so the search goes without it rather than with a half-rendered one
+        boolean withCredential =
+                ConsumedAuthentication.canRender(spec.getAuthentication(), templates);
+        Map<String, JsonNode> found = new LinkedHashMap<>();
+        for (String name : spec.getTools().keySet()) {
+            ObjectNode params = JSON.createObjectNode();
+            params.put("name", searchTool);
+            params.putObject("arguments").put("query", name);
+            JsonNode result = transport.call(UpstreamMethods.TOOLS_CALL, searchTool, params,
+                    templates, withCredential);
+            if (result.path("isError").asBoolean(false)
+                    || !"complete".equals(result.path("resultType").asString("complete"))) {
+                throw new McpClientException("Upstream MCP server " + getEndpoint()
+                        + " could not search for tool '" + name + "' with " + searchTool + ": "
+                        + firstText(result));
+            }
+            for (JsonNode definition : searchResults(result)) {
+                if (name.equals(definition.path("name").asString(null))) {
+                    found.put(name, definition);
+                    break;
+                }
+            }
+        }
+        transport.methods().keepSearched(found);
+        return List.copyOf(found.values());
+    }
+
+    /**
+     * The tool definitions a search result lists: {@code structuredContent.tools} (Ikanos's
+     * search meta-tool), {@code structuredContent.result} (FastMCP's) or a
+     * {@code structuredContent} list; else the same in the single text content, parsed as JSON.
+     * Package-private for tests.
+     */
+    static List<JsonNode> searchResults(JsonNode result) {
+        JsonNode listed = definitionsIn(result.get("structuredContent"));
+        if (listed == null) {
+            JsonNode content = result.path("content");
+            if (content.isArray() && content.size() == 1
+                    && "text".equals(content.get(0).path("type").asString())) {
+                try {
+                    listed = definitionsIn(STRICT_JSON.readTree(
+                            content.get(0).path("text").asString("")));
+                } catch (JacksonException notJson) {
+                    listed = null;
+                }
+            }
+        }
+        List<JsonNode> definitions = new ArrayList<>();
+        if (listed != null) {
+            listed.forEach(definition -> {
+                if (definition.isObject()) {
+                    definitions.add(definition);
+                }
+            });
+        }
+        return definitions;
+    }
+
+    private static JsonNode definitionsIn(JsonNode value) {
+        if (value == null || value.isNull()) {
+            return null;
+        }
+        if (value.isArray()) {
+            return value;
+        }
+        for (String field : List.of("tools", "result")) {
+            if (value.path(field).isArray()) {
+                return value.get(field);
+            }
+        }
+        return null;
+    }
+
+    /**
      * Lists all the items of a listing method ({@code tools/list}, {@code resources/list},
      * {@code resources/templates/list}, {@code prompts/list}), following {@code nextCursor}.
      * Stops with an error when a cursor repeats or after {@link #MAX_LIST_PAGES} pages.
@@ -1421,8 +1576,12 @@ public class McpClientAdapter extends ClientAdapter {
         for (McpClientToolSpec tool : getMcpClientSpec().getTools().values()) {
             JsonNode upstream = byName.get(tool.getName());
             if (upstream == null) {
-                problems.add("tool '" + tool.getName() + "' not found upstream (or left out by"
-                        + " the MCP client for an invalid x-mcp-header annotation, as it logs)");
+                problems.add(getMcpClientSpec().isDiscoverySearch()
+                        ? "tool '" + tool.getName() + "' not found by the upstream's search ("
+                                + getMcpClientSpec().searchTool() + ")"
+                        : "tool '" + tool.getName() + "' not found upstream (or left out by"
+                                + " the MCP client for an invalid x-mcp-header annotation, as"
+                                + " it logs)");
                 continue;
             }
             JsonNode inputProps = upstream.path("inputSchema").path("properties");
@@ -1474,7 +1633,8 @@ public class McpClientAdapter extends ClientAdapter {
         long refresh = schemaRefreshes.incrementAndGet();
         Schedulers.boundedElastic().schedule(() -> {
             try {
-                applyOutputSchemas(listTools(), refresh);
+                applyOutputSchemas(getMcpClientSpec().isDiscoverySearch() ? searchTools()
+                        : listTools(), refresh);
             } catch (RuntimeException e) {
                 Context.getCurrentLogger().warning("consumes '" + getNamespace() + "': the"
                         + " output schemas of its tools could not be listed again after a"

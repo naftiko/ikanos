@@ -1780,7 +1780,8 @@ rules:
       a tool `content` item, that embeds, by a literal URI, a resource that may
       ask for input (an `elicit`, `sample` or `roots` step at any depth, or a
       call, through its `call:` or a `call` step, to a
-      consumed MCP tool declared `mayElicit: true` or a flow that may ask) fails
+      consumed MCP tool declared `mayElicit`, `maySample` or `mayListRoots: true`,
+      or a flow that may ask) fails
       every `prompts/get` of the prompt, or makes every call of the tool an error
       result: the engine refuses to load the adapter.
       The resource is the first one that serves the URI, as `resources/read`

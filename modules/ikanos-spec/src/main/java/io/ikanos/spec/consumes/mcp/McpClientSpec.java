@@ -54,6 +54,15 @@ public class McpClientSpec extends ClientSpec {
     /** {@code discovery: off}: no start-up call; the first call discovers the upstream. */
     public static final String DISCOVERY_OFF = "off";
 
+    /**
+     * {@code discovery: search}: as {@code verify}, but each declared tool is found with the
+     * upstream's search meta-tool rather than in one full {@code tools/list}.
+     */
+    public static final String DISCOVERY_SEARCH = "search";
+
+    /** The search meta-tool {@code discovery: search} calls when it names none: Ikanos's own. */
+    public static final String DEFAULT_SEARCH_TOOL = "search-tools";
+
     /** {@code protocolVersion: auto} (default): the revision the server speaks. */
     public static final String PROTOCOL_AUTO = "auto";
 
@@ -69,6 +78,10 @@ public class McpClientSpec extends ClientSpec {
     private final AtomicReference<String> discovery = new AtomicReference<>(DISCOVERY_VERIFY);
     /** {@code discovery.card}: the URL of the upstream's server card, or {@code null}. */
     private final AtomicReference<String> discoveryCard = new AtomicReference<>();
+    /** {@code discovery.searchTool}: the upstream's search meta-tool, or {@code null}. */
+    private final AtomicReference<String> discoverySearchTool = new AtomicReference<>();
+    /** {@code files} (experimental): the files extension, or {@code null} when not declared. */
+    private final AtomicReference<McpClientFilesSpec> files = new AtomicReference<>();
     private final AtomicReference<String> protocolVersion = new AtomicReference<>();
     private final AtomicReference<McpClientLoggingSpec> logging = new AtomicReference<>();
 
@@ -156,8 +169,30 @@ public class McpClientSpec extends ClientSpec {
     }
 
     /**
-     * Reads {@code discovery}: a mode ({@code verify}, {@code off}, or {@code false} for a bare
-     * YAML 1.1 {@code off}), or an object with an optional {@code mode} and a {@code card} URL.
+     * @return the upstream's search meta-tool {@code discovery: search} calls
+     *         ({@code discovery.searchTool}), or {@code null} when it names none
+     */
+    @JsonIgnore
+    public String getDiscoverySearchTool() {
+        return discoverySearchTool.get();
+    }
+
+    @JsonIgnore
+    public void setDiscoverySearchTool(String searchTool) {
+        this.discoverySearchTool.set(searchTool);
+    }
+
+    /** @return the search meta-tool {@code discovery: search} calls, {@code search-tools} by default */
+    @JsonIgnore
+    public String searchTool() {
+        String declared = getDiscoverySearchTool();
+        return declared == null ? DEFAULT_SEARCH_TOOL : declared;
+    }
+
+    /**
+     * Reads {@code discovery}: a mode ({@code verify}, {@code search}, {@code off}, or
+     * {@code false} for a bare YAML 1.1 {@code off}), or an object with an optional {@code mode},
+     * a {@code card} URL and a {@code searchTool} name.
      */
     @JsonSetter("discovery")
     void readDiscovery(Object value) {
@@ -166,22 +201,46 @@ public class McpClientSpec extends ClientSpec {
             setDiscovery(mode == null ? null : String.valueOf(mode));
             Object card = object.get("card");
             setDiscoveryCard(card == null ? null : String.valueOf(card));
+            Object searchTool = object.get("searchTool");
+            setDiscoverySearchTool(searchTool == null ? null : String.valueOf(searchTool));
         } else {
             setDiscovery(value == null ? null : String.valueOf(value));
             setDiscoveryCard(null);
+            setDiscoverySearchTool(null);
         }
     }
 
-    /** Writes {@code discovery} as it was read: the mode alone, unless a card is named. */
+    /**
+     * Writes {@code discovery} as it was read: the mode alone, unless a card or a search tool is
+     * named.
+     */
     @JsonGetter("discovery")
     Object writeDiscovery() {
-        if (getDiscoveryCard() == null) {
+        if (getDiscoveryCard() == null && getDiscoverySearchTool() == null) {
             return getDiscovery();
         }
         Map<String, Object> object = new LinkedHashMap<>();
         object.put("mode", getDiscovery());
-        object.put("card", getDiscoveryCard());
+        if (getDiscoveryCard() != null) {
+            object.put("card", getDiscoveryCard());
+        }
+        if (getDiscoverySearchTool() != null) {
+            object.put("searchTool", getDiscoverySearchTool());
+        }
         return object;
+    }
+
+    /**
+     * @return the {@code files} block (experimental): the upstream's files extension is declared
+     *         to it only when present; {@code null} otherwise
+     */
+    @JsonInclude(JsonInclude.Include.NON_NULL)
+    public McpClientFilesSpec getFiles() {
+        return files.get();
+    }
+
+    public void setFiles(McpClientFilesSpec files) {
+        this.files.set(files);
     }
 
     /**
@@ -222,10 +281,22 @@ public class McpClientSpec extends ClientSpec {
         return normalizeOff(value, defaultValue);
     }
 
-    /** @return {@code true} when the adapter must verify declared tools against the upstream */
+    /**
+     * @return {@code true} when the adapter must verify declared tools against the upstream at
+     *         start: {@code verify}, or {@code search}, which finds them with a search instead
+     */
     @JsonIgnore
     public boolean isDiscoveryVerify() {
         return !DISCOVERY_OFF.equalsIgnoreCase(getDiscovery());
+    }
+
+    /**
+     * @return {@code true} when the declared tools are found with the upstream's search
+     *         meta-tool ({@code discovery: search}) rather than in a full {@code tools/list}
+     */
+    @JsonIgnore
+    public boolean isDiscoverySearch() {
+        return DISCOVERY_SEARCH.equalsIgnoreCase(getDiscovery());
     }
 
     /** @return declared tools keyed by upstream tool name */

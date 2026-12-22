@@ -523,7 +523,10 @@ public class OasExportBuilder {
     /** The target of every flow's singleton {@code call:}, by {@code namespace.flow}. */
     private Map<String, String> flowCalls = Map.of();
 
-    /** The consumed MCP tools declared {@code mayElicit: true}, as {@code namespace.tool}. */
+    /**
+     * The consumed MCP tools whose upstream may ask the caller ({@code mayElicit},
+     * {@code maySample} or {@code mayListRoots}), as {@code namespace.tool}.
+     */
     private Set<String> askingTools = Set.of();
 
     private static Map<String, String> flowCalls(IkanosSpec spec) {
@@ -555,7 +558,7 @@ public class OasExportBuilder {
         for (ClientSpec client : capability.getConsumes()) {
             if (client instanceof McpClientSpec mcp && mcp.getTools() != null) {
                 mcp.getTools().forEach((name, tool) -> {
-                    if (tool != null && tool.mayElicit()) {
+                    if (tool != null && tool.mayAskCaller()) {
                         tools.add(mcp.getNamespace() + "." + name);
                     }
                 });
@@ -591,7 +594,8 @@ public class OasExportBuilder {
      * Whether an operation may ask its caller for input: its steps, the flow it references, or
      * the target of its singleton {@code call:}, hold an {@code elicit}, {@code sample} or
      * {@code roots} step or call a consumed
-     * MCP tool declared {@code mayElicit: true}, directly or through the flows they call.
+     * MCP tool declared {@code mayElicit}, {@code maySample} or {@code mayListRoots}, directly or
+     * through the flows they call.
      */
     private boolean mayAsk(String ref, Map<String, OperationStepSpec> steps, Set<String> seen) {
         if (ref != null) {
