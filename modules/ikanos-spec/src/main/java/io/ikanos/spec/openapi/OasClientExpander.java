@@ -127,6 +127,12 @@ public final class OasClientExpander {
     private static final String BODY = "body";
     /** The body marker that sends an emptied object as {} (#1132). */
     private static final String KEEP = "$keep";
+    /**
+     * The keys structured JSON body data reads as markers (#1132, #1511), as
+     * {@code JsonBodyMarkers.isMarker} lists them: a field of that name is written {@code $$name}.
+     */
+    private static final Set<String> BODY_MARKERS =
+            Set.of("$onlyIf", "$first", KEEP, "$inputs");
 
     /**
      * @param errors one message per problem, each naming the adapter
@@ -1811,7 +1817,7 @@ public final class OasClientExpander {
                             }
                             parts.add(part);
                         } else {
-                            put(jsonData, path, value);
+                            put(jsonData, json ? escaped(path) : path, value);
                         }
                     }
                 }
@@ -1819,7 +1825,8 @@ public final class OasClientExpander {
 
             for (String wrapper : keptWrappers) {
                 // Sent as {} when the call binds none of its fields (#1511)
-                Object node = jsonData.computeIfAbsent(wrapper, k -> new LinkedHashMap<>());
+                Object node = jsonData.computeIfAbsent(escaped(wrapper),
+                        k -> new LinkedHashMap<>());
                 if (node instanceof Map<?, ?> map) {
                     @SuppressWarnings("unchecked")
                     Map<String, Object> members = (Map<String, Object>) map;
@@ -1976,6 +1983,23 @@ public final class OasClientExpander {
             }
             matcher.appendTail(path);
             return path.toString();
+        }
+
+        /**
+         * @return {@code path} with each field named like a body marker, or written with the
+         *         {@code $$} escape, escaped once more, so the request sends it under its own name
+         */
+        private static List<String> escaped(List<String> path) {
+            List<String> keys = new ArrayList<>(path.size());
+            for (String key : path) {
+                keys.add(escaped(key));
+            }
+            return keys;
+        }
+
+        /** @return the key structured JSON body data sends as {@code name} */
+        private static String escaped(String name) {
+            return BODY_MARKERS.contains(name) || name.startsWith("$$") ? "$" + name : name;
         }
 
         @SuppressWarnings("unchecked")
