@@ -133,12 +133,12 @@ class StatefulTriggersIntegrationTest {
                             count: { type: integer, required: true }
                       flows:
                         tally:
-                          description: Counts the changes of a ship until it is quiet
+                          description: Counts the changes of a ship until its session is full
                           on:
                             event: registry.ship-status-changed
-                            window: { kind: session, sizeMs: 1500 }
+                            window: { kind: session, sizeMs: 600000 }
                             groupBy: "$.data.imo"
-                            maxEvents: 10
+                            maxEvents: 2
                             with: { imo: "$.window.key", count: "$.window.count" }
                           inputParameters:
                             imo: { type: string, description: The ship, required: true }
@@ -215,8 +215,12 @@ class StatefulTriggersIntegrationTest {
         return capability.getEvents().log().read(Set.of(), 0, 1000).events();
     }
 
+    /**
+     * The log once {@code done} holds: the flows run on their own threads after the delivery
+     * that started them is answered, so a test waits for every event it asserts on.
+     */
     private List<LoggedEvent> awaitEvents(Predicate<List<LoggedEvent>> done) throws Exception {
-        long deadline = System.nanoTime() + Duration.ofSeconds(20).toNanos();
+        long deadline = System.nanoTime() + Duration.ofSeconds(60).toNanos();
         List<LoggedEvent> events = events();
         while (!done.test(events) && System.nanoTime() < deadline) {
             Thread.sleep(50);
@@ -237,6 +241,9 @@ class StatefulTriggersIntegrationTest {
         return EventEnvelope.of(event).data().path(name).asString();
     }
 
+    // The session closes when full (maxEvents), not when quiet: its gap is the wall clock's,
+    // which a loaded machine stretches past any short sizeMs between two deliveries or across
+    // a restart. StatefulTriggersTest covers the quiet close with a fixed clock.
     @Test
     void aCorrelationAndASessionShouldStartTheirFlowsOnceUnderLocal() throws Exception {
         int port = freePort();
@@ -250,7 +257,8 @@ class StatefulTriggersIntegrationTest {
         assertEquals(204, deliver(port, "msg-2", departure("d-2", "IMO1", "arrived"), true)
                 .statusCode());
         List<LoggedEvent> events = awaitEvents(found ->
-                count(found, "voyages.departures-tallied") == 1);
+                count(found, "voyages.departures-tallied") == 1
+                        && count(found, "voyages.departure-cleared") == 1);
 
         List<LoggedEvent> cleared = named(events, "voyages.departure-cleared");
         assertEquals(1, cleared.size(), events.toString());
@@ -272,13 +280,15 @@ class StatefulTriggersIntegrationTest {
         capability.stop();
         capability = null;
 
-        // The open correlation and the open session are the store's: a new process ends them
+        // The open correlation and the open session are the store's: a new process ends them,
+        // the session full with the event the first process kept
         capability = load(durability("local", store), port);
         capability.start();
         assertEquals(204, deliver(port, "msg-2", departure("d-2", "IMO7", "arrived"), true)
                 .statusCode());
         List<LoggedEvent> events = awaitEvents(found ->
-                count(found, "voyages.departures-tallied") == 1);
+                count(found, "voyages.departures-tallied") == 1
+                        && count(found, "voyages.departure-cleared") == 1);
         assertEquals(1, count(events, "voyages.departure-cleared"), events.toString());
         assertEquals("2", field(named(events, "voyages.departures-tallied").get(0), "count"));
     }
