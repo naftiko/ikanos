@@ -147,28 +147,40 @@ final class StatefulTriggers {
      * starts the flow if it is the first of its period. An event that passed the trigger's
      * {@code when} only.
      *
-     * @return whether it was taken: {@code false} for a repeat of an event the buffer holds, one
-     *         whose key the event lacks, or one dropped past {@code maxEvents}
+     * @return {@link Offer#TAKEN} when kept (or started), {@link Offer#REPEATED} for a repeat of
+     *         an event the buffer holds, {@link Offer#DROPPED} for one whose key the event lacks,
+     *         one past {@code maxEvents} or one a throttle drops
      */
-    boolean offer(FlowTrigger trigger, EventEnvelope event) {
+    Offer offer(FlowTrigger trigger, EventEnvelope event) {
         String key = trigger.stateKey(event);
         if (key == null) {
             LOGGER.log(Level.FINE, () -> "Event '" + event.eventId() + "' of '" + event.name()
                     + "' has no key for flow '" + trigger.ref() + "': dropped");
-            return false;
+            return Offer.DROPPED;
         }
         FlowTriggerSpec spec = trigger.spec();
-        Instant now = clock.instant();
         if (spec.getThrottle() != null) {
-            long period = Math.floorDiv(now.toEpochMilli(), spec.getThrottle());
+            long period = Math.floorDiv(clock.instant().toEpochMilli(), spec.getThrottle());
             return executions.startCollected(trigger, "throttle\n" + key + "\n" + period, event,
-                    trigger.inputs(event), List.of());
+                    trigger.inputs(event), List.of()) ? Offer.TAKEN : Offer.DROPPED;
         }
         String buffer = bufferId(trigger, key);
         String path = EVENT_PATH + TriggeredExecutions.digest(trigger.key(event));
         synchronized (guard(buffer)) {
-            if (!add(trigger, buffer, path, now, event)) {
-                return false;
+            // Read in the guard: a window this process closes meanwhile does not get the event
+            Instant now = clock.instant();
+            if (isSliding(spec)) {
+                // What no sliding window holds any more leaves room under maxEvents
+                expire(buffer, now.minusMillis(spec.getWindow().getSizeMs()));
+            }
+            Offer added = add(trigger, buffer, path, now, event);
+            if (added == Offer.REPEATED) {
+                // Sent again: it may have been kept before its timer was armed (a crash between
+                // the two), so the timer is armed again from what the buffer holds
+                rearm(trigger, buffer, key, path);
+            }
+            if (added != Offer.TAKEN) {
+                return added;
             }
             if (spec.getCorrelate() != null) {
                 correlate(trigger, buffer, key, now).ifPresent(due -> schedule(buffer, due));
@@ -183,7 +195,53 @@ final class StatefulTriggers {
                 windowed(trigger, buffer, key, path, now);
             }
         }
-        return true;
+        return Offer.TAKEN;
+    }
+
+    /** What became of an event a stateful trigger was offered. */
+    enum Offer {
+        /** Kept in its key's buffer, or, for a throttle, started its flow. */
+        TAKEN,
+        /** A repeat of an event the buffer holds already. */
+        REPEATED,
+        /** Not kept: its key missing, past {@code maxEvents}, or within a throttle's period. */
+        DROPPED
+    }
+
+    /**
+     * Arms again the timer of the buffer an event sent again is in, from the time it arrived
+     * first; for a sliding window, starts its flow again, a repeat if it started.
+     */
+    private void rearm(FlowTrigger trigger, String buffer, String key, String path) {
+        List<Buffered> events = events(buffer);
+        Buffered kept = events.stream().filter(event -> event.path().equals(path)).findFirst()
+                .orElse(null);
+        if (kept == null) {
+            // A start took it already
+            return;
+        }
+        FlowTriggerSpec spec = trigger.spec();
+        Instant last = events.get(events.size() - 1).arrivedAt();
+        if (spec.getCorrelate() != null) {
+            correlate(trigger, buffer, key, clock.instant())
+                    .ifPresent(due -> schedule(buffer, due));
+        } else if (spec.getDebounce() != null) {
+            schedule(buffer, last.plusMillis(spec.getDebounce()));
+        } else {
+            EventWindowSpec window = spec.getWindow();
+            switch (window.getKind()) {
+                case EventWindowSpec.SLIDING -> sliding(trigger, buffer, key, path,
+                        kept.arrivedAt());
+                case EventWindowSpec.SESSION -> schedule(buffer,
+                        last.plusMillis(window.getSizeMs()));
+                default -> scheduleWindows(buffer, window, kept.arrivedAt());
+            }
+        }
+    }
+
+    private static boolean isSliding(FlowTriggerSpec spec) {
+        return spec.getWindow() != null
+                && EventWindowSpec.SLIDING.equals(spec.getWindow().getKind());
     }
 
     /** After an event joined a window buffer: arms its windows' timers, or starts the flow. */
@@ -200,17 +258,24 @@ final class StatefulTriggers {
                     session(trigger, buffer, key, now, true);
                 }
             }
-            default -> {
-                long advance = advanceOf(window);
-                long at = now.toEpochMilli();
-                // Every window [start, start + size) holding the event, starts aligned on advance
-                for (long start = Math.floorDiv(at, advance) * advance; start > at - size;
-                        start -= advance) {
-                    timers.schedule(TIMER_KIND, buffer + "|" + (start + size),
-                            Instant.ofEpochMilli(start + size));
-                }
-            }
+            default -> scheduleWindows(buffer, window, now);
         }
+    }
+
+    /** Arms the timer of every tumbling or hopping window an event that arrived at holds. */
+    private void scheduleWindows(String buffer, EventWindowSpec window, Instant arrived) {
+        long size = window.getSizeMs();
+        long advance = advanceOf(window);
+        long at = arrived.toEpochMilli();
+        // Every window [start, start + size) holding the event, starts aligned on advance
+        for (long start = Math.floorDiv(at, advance) * advance; start > at - size;
+                start -= advance) {
+            scheduleWindow(buffer, start + size);
+        }
+    }
+
+    private void scheduleWindow(String buffer, long end) {
+        timers.schedule(TIMER_KIND, buffer + "|" + end, Instant.ofEpochMilli(end));
     }
 
     private static long advanceOf(EventWindowSpec window) {
@@ -284,7 +349,13 @@ final class StatefulTriggers {
                 .map(Buffered::path).toList();
         ObjectNode document = windowDocument(key, Instant.ofEpochMilli(start),
                 Instant.ofEpochMilli(end), held);
-        start(trigger, buffer, "window\n" + key + "\n" + start, held, document, taken);
+        if (!start(trigger, buffer, "window\n" + key + "\n" + start, held, document, taken)
+                && events(buffer).stream()
+                        .anyMatch(event -> event.arrivedAt().toEpochMilli() < nextStart)) {
+            // The window started already, without what joined it as it closed: the next
+            // window takes those, so its timer is armed even when no event of its own comes
+            scheduleWindow(buffer, end + advanceOf(window));
+        }
     }
 
     /**
@@ -295,22 +366,33 @@ final class StatefulTriggers {
             Instant now) {
         long size = trigger.spec().getWindow().getSizeMs();
         Instant from = now.minusMillis(size);
-        List<Buffered> events = events(buffer);
-        List<String> expired = new ArrayList<>();
-        List<Buffered> held = new ArrayList<>();
-        for (Buffered event : events) {
-            if (!event.arrivedAt().isAfter(from)) {
-                expired.add(event.path());
-            } else if (!event.arrivedAt().isAfter(now)) {
-                held.add(event);
-            }
-        }
-        acknowledge(buffer, expired);
+        List<Buffered> held = expire(buffer, from).stream()
+                .filter(event -> !event.arrivedAt().isAfter(now)).toList();
         if (held.isEmpty()) {
             return;
         }
         start(trigger, buffer, "sliding\n" + key + "\n" + path, held,
                 windowDocument(key, from, now, held), List.of());
+    }
+
+    /**
+     * Takes out of a sliding window's buffer the events that arrived at {@code from} or before,
+     * which no window holds any more.
+     *
+     * @return the events left
+     */
+    private List<Buffered> expire(String buffer, Instant from) {
+        List<String> expired = new ArrayList<>();
+        List<Buffered> left = new ArrayList<>();
+        for (Buffered event : events(buffer)) {
+            if (event.arrivedAt().isAfter(from)) {
+                left.add(event);
+            } else {
+                expired.add(event.path());
+            }
+        }
+        acknowledge(buffer, expired);
+        return left;
     }
 
     /**
@@ -337,7 +419,11 @@ final class StatefulTriggers {
         start(trigger, buffer, "session\n" + key + "\n" + events.get(0).path(), events,
                 windowDocument(key, events.get(0).arrivedAt(), full ? now : end, events),
                 paths(events));
-        return Optional.empty();
+        // What it did not take (past maxEvents, or joined a session that started already)
+        // opens the next one
+        List<Buffered> left = events(buffer);
+        return left.isEmpty() ? Optional.empty()
+                : Optional.of(left.get(left.size() - 1).arrivedAt().plusMillis(gap));
     }
 
     /**
@@ -354,7 +440,10 @@ final class StatefulTriggers {
         }
         start(trigger, buffer, "debounce\n" + key + "\n" + last.path(), events, null,
                 paths(events));
-        return Optional.empty();
+        List<Buffered> left = events(buffer);
+        return left.isEmpty() ? Optional.empty()
+                : Optional.of(left.get(left.size() - 1).arrivedAt()
+                        .plusMillis(trigger.spec().getDebounce()));
     }
 
     /**
@@ -440,8 +529,9 @@ final class StatefulTriggers {
      *
      * @param document what the flow's {@code with} reads, or {@code null} to read the last
      *        event's envelope (a debounce)
+     * @return whether it started, {@code false} for a repeat
      */
-    private void start(FlowTrigger trigger, String buffer, String startKey,
+    private boolean start(FlowTrigger trigger, String buffer, String startKey,
             List<Buffered> events, ObjectNode document, List<String> taken) {
         EventEnvelope last = events.get(events.size() - 1).event();
         EventEnvelope recorded;
@@ -456,10 +546,11 @@ final class StatefulTriggers {
         }
         if (executions.startCollected(trigger, startKey, recorded, inputs, taken)) {
             acknowledge(buffer, taken);
-            return;
+            return true;
         }
         List<String> took = executions.collected(trigger, startKey);
         acknowledge(buffer, took.isEmpty() ? taken : took);
+        return false;
     }
 
     /** {@code $.window}: the key, start, end, count and events of a window. */
@@ -507,22 +598,24 @@ final class StatefulTriggers {
      * Adds an event to a buffer within its bound: past {@code maxEvents}, the event is dropped,
      * or the oldest one is.
      *
-     * @return whether it was added: {@code false} for a repeat or a drop
+     * @return {@link Offer#TAKEN}, {@link Offer#REPEATED} or {@link Offer#DROPPED}
      */
-    private boolean add(FlowTrigger trigger, String buffer, String path, Instant now,
+    private Offer add(FlowTrigger trigger, String buffer, String path, Instant now,
             EventEnvelope event) {
         Integer max = trigger.spec().getMaxEvents();
         if (max != null && count(buffer) >= max) {
             // The count is this process's: read the store before dropping
             List<Buffered> held = events(buffer);
             setCount(buffer, held.size());
+            if (held.stream().anyMatch(each -> each.path().equals(path))) {
+                return Offer.REPEATED;
+            }
             if (held.size() >= max) {
-                if (!trigger.spec().dropsOldest() || held.stream()
-                        .anyMatch(each -> each.path().equals(path))) {
+                if (!trigger.spec().dropsOldest()) {
                     LOGGER.log(Level.WARNING, () -> "Flow '" + trigger.ref() + "' keeps " + max
                             + " events per key (maxEvents): event '" + event.eventId() + "' of '"
                             + event.name() + "' dropped");
-                    return false;
+                    return Offer.DROPPED;
                 }
                 Buffered oldest = held.get(0);
                 LOGGER.log(Level.WARNING, () -> "Flow '" + trigger.ref() + "' keeps " + max
@@ -536,12 +629,13 @@ final class StatefulTriggers {
         entry.set(TriggeredExecutions.EVENT, event.toJson());
         boolean added = inbox.deliver(new ExecutionId(buffer), NodePath.of(path),
                 MAPPER.writeValueAsBytes(entry));
-        if (added) {
-            synchronized (counts) {
-                counts.merge(buffer, 1, Integer::sum);
-            }
+        if (!added) {
+            return Offer.REPEATED;
         }
-        return added;
+        synchronized (counts) {
+            counts.merge(buffer, 1, Integer::sum);
+        }
+        return Offer.TAKEN;
     }
 
     /** The events of a buffer, oldest first; an entry that does not read is dropped. */

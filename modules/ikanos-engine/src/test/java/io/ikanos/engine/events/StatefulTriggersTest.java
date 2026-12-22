@@ -35,9 +35,11 @@ import org.mockito.Mockito;
 import io.ikanos.durable.core.JournaledRunner;
 import io.ikanos.durable.store.ExecutionRecord;
 import io.ikanos.durable.store.ExecutionStatus;
+import io.ikanos.durable.store.Lease;
 import io.ikanos.durable.store.Stores;
 import io.ikanos.durable.store.memory.MemoryStoreProvider;
 import io.ikanos.engine.aggregates.AggregateFlow;
+import io.ikanos.engine.events.StatefulTriggers.Offer;
 import io.ikanos.engine.execution.JsonPayloadCodec;
 import io.ikanos.spec.events.FlowTriggerSpec;
 import io.ikanos.spec.util.IkanosMappers;
@@ -117,13 +119,17 @@ class StatefulTriggersTest {
                 """);
         Process process = new Process(trigger);
 
-        assertTrue(process.stateful.offer(trigger, event("c1", "customs.cleared", "IMO1")));
-        assertTrue(process.stateful.offer(trigger, event("c2", "customs.cleared", "IMO2")));
-        assertFalse(process.stateful.offer(trigger, event("c1", "customs.cleared", "IMO1")),
+        assertEquals(Offer.TAKEN,
+                process.stateful.offer(trigger, event("c1", "customs.cleared", "IMO1")));
+        assertEquals(Offer.TAKEN,
+                process.stateful.offer(trigger, event("c2", "customs.cleared", "IMO2")));
+        assertEquals(Offer.REPEATED,
+                process.stateful.offer(trigger, event("c1", "customs.cleared", "IMO1")),
                 "a repeat of an event the buffer holds is dropped");
         assertEquals(List.of(), started());
 
-        assertTrue(process.stateful.offer(trigger, event("b1", "port.berth-assigned", "IMO1")));
+        assertEquals(Offer.TAKEN,
+                process.stateful.offer(trigger, event("b1", "port.berth-assigned", "IMO1")));
         List<JsonNode> started = started();
         assertEquals(1, started.size());
         assertEquals("IMO1", started.get(0).path("imo").asString());
@@ -266,9 +272,12 @@ class StatefulTriggersTest {
                 maxEvents: 2
                 """);
         Process process = new Process(trigger);
-        assertTrue(process.stateful.offer(trigger, event("c1", "customs.cleared", "IMO1")));
-        assertTrue(process.stateful.offer(trigger, event("c2", "customs.cleared", "IMO1")));
-        assertFalse(process.stateful.offer(trigger, event("c3", "customs.cleared", "IMO1")));
+        assertEquals(Offer.TAKEN,
+                process.stateful.offer(trigger, event("c1", "customs.cleared", "IMO1")));
+        assertEquals(Offer.TAKEN,
+                process.stateful.offer(trigger, event("c2", "customs.cleared", "IMO1")));
+        assertEquals(Offer.DROPPED,
+                process.stateful.offer(trigger, event("c3", "customs.cleared", "IMO1")));
         assertEquals(2, buffered(trigger, process, "IMO1"));
     }
 
@@ -287,7 +296,8 @@ class StatefulTriggersTest {
         clock.advance(Duration.ofMillis(1));
         process.stateful.offer(trigger, event("c2", "customs.cleared", "IMO1"));
         clock.advance(Duration.ofMillis(1));
-        assertTrue(process.stateful.offer(trigger, event("c3", "customs.cleared", "IMO1")));
+        assertEquals(Offer.TAKEN,
+                process.stateful.offer(trigger, event("c3", "customs.cleared", "IMO1")));
 
         List<String> kept = process.stateful.events(StatefulTriggers.bufferId(trigger, "IMO1"))
                 .stream().map(each -> each.event().eventId()).toList();
@@ -304,7 +314,8 @@ class StatefulTriggersTest {
                 maxEvents: 2
                 """);
         Process process = new Process(trigger);
-        assertFalse(process.stateful.offer(trigger, event("c1", "customs.cleared", "IMO1")));
+        assertEquals(Offer.DROPPED,
+                process.stateful.offer(trigger, event("c1", "customs.cleared", "IMO1")));
     }
 
     // Windows
@@ -340,6 +351,81 @@ class StatefulTriggersTest {
         process.timers.fireDue();
         assertEquals(2, started().size());
         assertEquals(1, started().get(1).path("count").asInt());
+    }
+
+    @Test
+    void anEventThatJoinedAWindowThatStartedShouldBeTakenByTheNextWindow() {
+        FlowTrigger trigger = trigger("""
+                event: ais.positions
+                window: { kind: tumbling, sizeMs: 1000 }
+                maxEvents: 10
+                with: { count: "$.window.count", start: "$.window.start" }
+                """);
+        Process process = new Process(trigger);
+        process.stateful.offer(trigger, event("p1", "ais.positions", "IMO1"));
+        clock.advance(Duration.ofMillis(900));
+        process.timers.fireDue();
+        assertEquals(1, started().size());
+
+        // Another replica's clock, or an offer that waited: it joins the window that started
+        clock.advance(Duration.ofMillis(-1));
+        assertEquals(Offer.TAKEN,
+                process.stateful.offer(trigger, event("p2", "ais.positions", "IMO1")));
+        clock.advance(Duration.ofMillis(1));
+        process.timers.fireDue();
+        assertEquals(1, started().size(), "the window started once");
+        assertEquals(1, buffered(trigger, process, ""));
+
+        clock.advance(Duration.ofMillis(1000));
+        process.timers.fireDue();
+        List<JsonNode> started = started();
+        assertEquals(2, started.size(), "the next window takes it, with no event of its own");
+        assertEquals(1, started.get(1).path("count").asInt());
+        assertEquals("2026-12-21T10:00:01Z", started.get(1).path("start").asString());
+        assertEquals(0, buffered(trigger, process, ""));
+    }
+
+    @Test
+    void anEventSentAgainShouldArmTheTimerItsFirstOfferLost() {
+        FlowTrigger trigger = trigger("""
+                event: ais.positions
+                window: { kind: tumbling, sizeMs: 1000 }
+                maxEvents: 10
+                """);
+        Process process = new Process(trigger);
+        process.stateful.offer(trigger, event("p1", "ais.positions", "IMO1"));
+        clock.advance(Duration.ofMillis(900));
+        // A crash between keeping the event and arming its timer
+        Lease lost = stores.queue().claim("gone", Duration.ofSeconds(10)).orElseThrow();
+        stores.queue().dequeue(lost.executionId(), lost.expiresAt());
+        stores.queue().release(lost);
+        assertEquals(0, process.timers.fireDue());
+
+        assertEquals(Offer.REPEATED,
+                process.stateful.offer(trigger, event("p1", "ais.positions", "IMO1")));
+        process.timers.fireDue();
+        assertEquals(1, started().size());
+        assertEquals(0, buffered(trigger, process, ""));
+    }
+
+    @Test
+    void aFullSlidingWindowShouldTakeEventsAgainOnceItsOldestExpired() {
+        FlowTrigger trigger = trigger("""
+                event: ais.positions
+                window: { kind: sliding, sizeMs: 1000 }
+                maxEvents: 2
+                """);
+        Process process = new Process(trigger);
+        process.stateful.offer(trigger, event("p1", "ais.positions", "IMO1"));
+        process.stateful.offer(trigger, event("p2", "ais.positions", "IMO1"));
+        assertEquals(Offer.DROPPED,
+                process.stateful.offer(trigger, event("p3", "ais.positions", "IMO1")));
+
+        clock.advance(Duration.ofMillis(1000));
+        assertEquals(Offer.TAKEN,
+                process.stateful.offer(trigger, event("p4", "ais.positions", "IMO1")));
+        assertEquals(3, started().size());
+        assertEquals(1, buffered(trigger, process, ""));
     }
 
     @Test
@@ -449,11 +535,15 @@ class StatefulTriggersTest {
                 with: { id: "$.eventId" }
                 """);
         Process process = new Process(trigger);
-        assertTrue(process.stateful.offer(trigger, event("p1", "ais.positions", "IMO1")));
-        assertFalse(process.stateful.offer(trigger, event("p2", "ais.positions", "IMO1")));
-        assertTrue(process.stateful.offer(trigger, event("q1", "ais.positions", "IMO2")));
+        assertEquals(Offer.TAKEN,
+                process.stateful.offer(trigger, event("p1", "ais.positions", "IMO1")));
+        assertEquals(Offer.DROPPED,
+                process.stateful.offer(trigger, event("p2", "ais.positions", "IMO1")));
+        assertEquals(Offer.TAKEN,
+                process.stateful.offer(trigger, event("q1", "ais.positions", "IMO2")));
         clock.advance(Duration.ofMillis(900));
-        assertTrue(process.stateful.offer(trigger, event("p3", "ais.positions", "IMO1")),
+        assertEquals(Offer.TAKEN,
+                process.stateful.offer(trigger, event("p3", "ais.positions", "IMO1")),
                 "the next period of the epoch");
 
         assertEquals(List.of("p1", "p3", "q1"), started().stream()

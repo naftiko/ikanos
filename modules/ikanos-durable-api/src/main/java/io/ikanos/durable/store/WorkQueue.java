@@ -36,7 +36,8 @@ public interface WorkQueue {
      * Removes {@code executionId} from the queue if it is still due at {@code dueAt}, as
      * {@link #enqueue} or {@link #claim} set it last: a later {@code enqueue} that moved it is
      * kept. Lets the owner of a claim take the execution out once done, with the expiry of its
-     * lease.
+     * lease. Meant for entries that journal nothing, such as timers: what the store kept for
+     * their claims (a journal head with no entry, which fenced them) goes with them.
      *
      * <p>The default refuses: a store that queues work overrides it.</p>
      *
