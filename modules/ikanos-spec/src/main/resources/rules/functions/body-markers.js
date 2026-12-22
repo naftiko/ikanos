@@ -1,7 +1,7 @@
 /**
  * Spectral custom function: body-markers
  *
- * Checks the `$onlyIf`, `$first` and `$keep` markers of the structured JSON body
+ * Checks the `$onlyIf`, `$first`, `$keep` and `$inputs` markers of the structured JSON body
  * data of consumed HTTP operations (#1132), and of the operations of a `type: oas`
  * adapter that shape their body (#1427), as the engine does when the capability
  * loads and in `ikanos validate` (`JsonBodyMarkers.findErrors`,
@@ -12,8 +12,10 @@
  *   claim (`auth.claims.<name>`) without braces, a dashed input in snake_case,
  *   and is not on the root object; `$keep` is `true`; an object whose `$first`
  *   is a list has no other member, and its list holds objects, none after a
- *   variant without `$onlyIf`; the field names of a `formUrlEncoded` body are
- *   no markers.
+ *   variant without `$onlyIf`; `$inputs` (#1511) is a non-empty list of input
+ *   names without braces or dots, each listed once and none the key of
+ *   another member of its object; the field names of a `formUrlEncoded` body
+ *   are no markers.
  * - `ambiguous` (`ikanos-body-onlyif-ambiguous`): an `$onlyIf` does not match
  *   more than one input of an MCP tool, a REST operation or an aggregate flow
  *   that calls the operation, such as `is_admin` for `is_admin` and `is-admin`.
@@ -57,6 +59,8 @@ export default function bodyMarkers(targetVal, opts) {
 const ONLY_IF = "$onlyIf";
 const FIRST = "$first";
 const KEEP = "$keep";
+const INPUTS = "$inputs";
+const INPUT_NAME = /^[A-Za-z0-9_-]+$/;
 const NAME = /^[A-Za-z0-9_-]+(\.[A-Za-z0-9_-]+)*$/;
 const CLAIM = /^auth\.claims\.[^ \t\n\x0B\f\r{}]+$/;
 
@@ -182,6 +186,12 @@ function checkObject(object, pointer, nodePath, report) {
     report(pointer, [...nodePath, KEEP], "$keep must be true; leave it out otherwise"
       + sendAsData(KEEP));
   }
+  if (has(object, INPUTS)) {
+    const error = inputsError(object);
+    if (error !== null) {
+      report(pointer, [...nodePath, INPUTS], error + sendAsData(INPUTS));
+    }
+  }
   if (!isChoice(object)) {
     return; // a $first that is not a list is data, such as a MongoDB accumulator
   }
@@ -227,16 +237,43 @@ function nameError(name) {
     : null;
 }
 
+/** As the engine's `JsonBodyMarkers.inputsError`: why `$inputs` is misused, or null. */
+function inputsError(object) {
+  const names = object[INPUTS];
+  if (!Array.isArray(names) || names.length === 0) {
+    return "$inputs must be a non-empty list of input names, such as '$inputs: [name, email]'";
+  }
+  const seen = new Set();
+  for (const name of names) {
+    if (typeof name !== "string" || !INPUT_NAME.test(name)) {
+      return "$inputs lists input names, without braces or dots, such as"
+        + " '$inputs: [name, email]'";
+    }
+    if (seen.has(name)) {
+      return "$inputs lists '" + name + "' twice";
+    }
+    seen.add(name);
+  }
+  for (const key of Object.keys(object)) {
+    const member = key.startsWith("$$") ? key.substring(1) : key;
+    if (!isMarkerIn(object, key) && seen.has(member)) {
+      return "$inputs lists '" + member + "', which is also a member of the object";
+    }
+  }
+  return null;
+}
+
 function sendAsData(marker) {
   return "; write $" + marker + " to send a member named " + marker;
 }
 
 function isMarker(key) {
-  return key === ONLY_IF || key === FIRST || key === KEEP;
+  return key === ONLY_IF || key === FIRST || key === KEEP || key === INPUTS;
 }
 
 function isMarkerIn(object, key) {
-  return key === ONLY_IF || key === KEEP || (key === FIRST && isChoice(object));
+  return key === ONLY_IF || key === KEEP || key === INPUTS
+    || (key === FIRST && isChoice(object));
 }
 
 function isChoice(object) {

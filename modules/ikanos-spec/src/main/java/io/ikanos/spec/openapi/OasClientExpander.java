@@ -79,7 +79,9 @@ import io.swagger.v3.parser.util.DeserializationUtils;
  *   <li>Every parameter (path-item level merged with operation level) and every top-level
  *       property of a JSON request body is an input, keyed by its contract name, or by the key
  *       {@link OasImportConverter#deriveParameterKey} derives when that name is not a valid key
- *       ({@code status[]} gives {@code status}).</li>
+ *       ({@code status[]} gives {@code status}). When a JSON body has a single property that
+ *       is an object with properties, such as {@code {"invoice": {...}}}, its fields are the
+ *       inputs instead, written inside it ({@link OperationExpander#unwrap}, #1511).</li>
  *   <li>An {@code inputParameters} entry of the operation selects a contract input by
  *       {@code wireName} (its key when absent) and {@code in} (needed when the name is used in two
  *       locations), and sets a fixed {@code value}, a {@code default}, a narrower {@code type}
@@ -123,6 +125,8 @@ public final class OasClientExpander {
             Set.of("GET", "HEAD", "POST", "PUT", "PATCH", "DELETE");
     private static final String JSON = "application/json";
     private static final String BODY = "body";
+    /** The body marker that sends an emptied object as {} (#1132). */
+    private static final String KEEP = "$keep";
 
     /**
      * @param errors one message per problem, each naming the adapter
@@ -807,6 +811,8 @@ public final class OasClientExpander {
         private final List<String> undeclaredNamesSent = new ArrayList<>();
         /** Body fields the document marks readOnly: never sent, so never an input. */
         private final Set<String> readOnlyFields = new HashSet<>();
+        /** Required wrapping objects whose fields are inputs: sent as {} when none is bound. */
+        private final Set<String> keptWrappers = new HashSet<>();
 
         OperationExpander(OasClientSpec oas, OpenAPI openApi, Located located,
                 OasOperationSpec operation, String where, List<String> errors,
@@ -1288,6 +1294,7 @@ public final class OasClientExpander {
                 bound.add(new Bound(key, input, bodyPath(input), null));
             }
             bound.addAll(undeclared);
+            unwrap(bound, body);
             if (fieldsOnWholeBody && local.containsKey(body.inputs().get(0))) {
                 errors.add(where + ": input '" + local.get(body.inputs().get(0)).get(0).key()
                         + "' writes the whole request body, but other inputs add fields to it");
@@ -1308,6 +1315,84 @@ public final class OasClientExpander {
                 }
             }
             return bound;
+        }
+
+        /**
+         * Replaces the input of a JSON body's wrapping object with inputs for its fields
+         * (#1511): when the body has a single property, an object with properties, such as
+         * Lago's {@code {"invoice": {...}}}, each of its fields is an input, keyed by its contract
+         * name, written inside it, as a dotted {@code wireName} is. The wrapper stays one input
+         * when an entry selects it by {@code wireName}, or when a field's key is no valid input
+         * name or is already the key of another input. Fields that dotted entries bind are left
+         * to them, and the other fields are still inputs. A wrapper the contract requires is
+         * sent as {@code {}} when the call binds none of its fields.
+         *
+         * @param bound the inputs of the operation, changed in place
+         * @param body the contract's request body, or {@code null}
+         */
+        @SuppressWarnings("rawtypes")
+        void unwrap(List<Bound> bound, BodyShape body) {
+            if (body == null || !"json".equals(body.kind()) || body.inputs().size() != 1) {
+                return;
+            }
+            ContractInput top = body.inputs().get(0);
+            if (top.schema == null || top.schema.getProperties() == null
+                    || top.schema.getProperties().isEmpty()
+                    || !"object".equals(ikanosType(top.schema))) {
+                return;
+            }
+            int at = -1;
+            Set<String> taken = new HashSet<>();
+            Set<String> nestedBound = new HashSet<>();
+            for (int i = 0; i < bound.size(); i++) {
+                Bound b = bound.get(i);
+                List<String> path = b.bodyPath();
+                if (b.contract() == top) {
+                    if (b.local() != null) {
+                        // An entry selects the whole wrapper
+                        return;
+                    }
+                    at = i;
+                    continue;
+                }
+                if (path != null && path.size() > 1 && path.get(0).equals(top.wireName)) {
+                    nestedBound.add(path.get(1));
+                    at = i;
+                }
+                taken.add(b.key());
+            }
+            if (at < 0) {
+                return;
+            }
+            List<Bound> fields = new ArrayList<>();
+            for (Map.Entry<String, Schema> property : top.schema.getProperties().entrySet()) {
+                String name = property.getKey();
+                if (nestedBound.contains(name) || property.getValue() != null
+                        && Boolean.TRUE.equals(property.getValue().getReadOnly())) {
+                    continue;
+                }
+                String key = OasImportConverter.deriveParameterKey(name);
+                if (key == null || !taken.add(key)) {
+                    // Not every field can be an input: the wrapper stays one
+                    return;
+                }
+                ContractInput field = nestedProperty(top, top.wireName + "." + name,
+                        List.of(name));
+                fields.add(new Bound(key, field, List.of(top.wireName, name), null));
+            }
+            if (fields.isEmpty()) {
+                // Every field is bound already, or none can be sent: nothing changes
+                return;
+            }
+            if (bound.get(at).contract() == top) {
+                bound.remove(at);
+                bound.addAll(at, fields);
+            } else {
+                bound.addAll(at + 1, fields);
+            }
+            if (top.required) {
+                keptWrappers.add(top.wireName);
+            }
         }
 
         /**
@@ -1729,6 +1814,16 @@ public final class OasClientExpander {
                             put(jsonData, path, value);
                         }
                     }
+                }
+            }
+
+            for (String wrapper : keptWrappers) {
+                // Sent as {} when the call binds none of its fields (#1511)
+                Object node = jsonData.computeIfAbsent(wrapper, k -> new LinkedHashMap<>());
+                if (node instanceof Map<?, ?> map) {
+                    @SuppressWarnings("unchecked")
+                    Map<String, Object> members = (Map<String, Object>) map;
+                    members.put(KEEP, Boolean.TRUE);
                 }
             }
 

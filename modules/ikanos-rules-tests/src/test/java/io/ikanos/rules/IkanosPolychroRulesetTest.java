@@ -1943,11 +1943,13 @@ public class IkanosPolychroRulesetTest {
     public void bodyMarkersRuleShouldFireForEachMisusedMarker() {
         LintResult result = lintFixture("rules/polychro-body-markers-violations.yaml");
         assertTrue(result.exitCode() != 0, "a misused body marker fails the lint");
-        assertEquals(9, findings(result, "ikanos-body-markers"),
+        assertEquals(12, findings(result, "ikanos-body-markers"),
             "Expected ikanos-body-markers on the root $onlyIf, the placeholder and kebab names,"
                 + " $keep: false, the $first beside a member, the empty $first, the scalar"
-                + " variant, the variant after the fallback and the form field.\n"
+                + " variant, the variant after the fallback, the form field, and the $inputs"
+                + " that is no list, lists a name twice and lists a written member.\n"
                 + result.output());
+        assertTrue(result.output().contains("$inputs lists 'team' twice"), result.output());
         assertTrue(result.output().contains("write it 'is_escorted'"), result.output());
     }
 
