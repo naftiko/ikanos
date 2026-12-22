@@ -419,13 +419,13 @@ class McpLegacyUpstreamIntegrationTest {
     }
 
     @Test
-    void completeShouldBeRefusedNamingTheRevisionOnALegacyUpstream() throws Exception {
+    void completeShouldBeEmptyWithoutARequestOnALegacyUpstream() throws Exception {
         start("auto");
 
-        IllegalStateException error = assertThrows(IllegalStateException.class,
-                () -> adapter.complete("greet", "name", "A", Map.of()));
+        JsonNode completion = adapter.complete("greet", "name", "A", Map.of(), null);
 
-        assertTrue(error.getMessage().contains("2025-11-25"), error.getMessage());
+        assertEquals(0, completion.path("values").size(), completion.toString());
+        assertFalse(completion.path("hasMore").asBoolean(true), completion.toString());
         assertTrue(requests("completion/complete").isEmpty(), seen.toString());
     }
 }

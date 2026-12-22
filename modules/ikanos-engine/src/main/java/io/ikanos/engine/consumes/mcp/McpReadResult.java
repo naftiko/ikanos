@@ -147,7 +147,8 @@ public final class McpReadResult implements ConsumedResult {
     /** The single content of a read, or {@code null} when it has none or several. */
     private JsonNode single() {
         JsonNode contents = contents();
-        return kind == Kind.RESOURCE && contents.isArray() && contents.size() == 1 ? contents.get(0) : null;
+        return kind == Kind.RESOURCE && contents.isArray() && contents.size() == 1
+                ? contents.get(0) : null;
     }
 
     @Override

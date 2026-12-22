@@ -26,6 +26,15 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
+import io.ikanos.engine.execution.DurableScope;
+import io.ikanos.engine.execution.StepOutcomes;
+import io.ikanos.engine.exposes.mcp.McpServerAdapter;
+import io.ikanos.engine.exposes.ServerAdapter;
+import java.util.LinkedHashSet;
+import io.modelcontextprotocol.modern.client.SubscriptionEvent;
+import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicReference;
+import java.util.concurrent.atomic.AtomicLong;
 import java.util.stream.Collectors;
 import org.restlet.Client;
 import org.restlet.Context;
@@ -149,10 +158,17 @@ public class McpClientAdapter extends ClientAdapter {
      * keyed by URI: a later read of the same URI within that time is answered from here.
      */
     private final Map<String, KeptRead> reads = new ConcurrentHashMap<>();
+    /**
+     * Bumped by every change of the upstream that drops reads: a read sent before it is not kept
+     * when it comes back, since the upstream may have answered it before the change.
+     */
+    private final AtomicLong generation = new AtomicLong();
     /** The upstream's listen stream, or {@code null} when nothing listens to it. */
-    private volatile UpstreamListener listener;
+    private final AtomicReference<UpstreamListener> listener = new AtomicReference<>();
     /** Whether the listen stream connected once: a later connection may have missed changes. */
-    private volatile boolean subscribedOnce;
+    private final AtomicBoolean subscribedOnce = new AtomicBoolean();
+    /** Whether the empty completions of a legacy upstream were logged. */
+    private final AtomicBoolean legacyCompletionsWarned = new AtomicBoolean();
 
     public McpClientAdapter(Capability capability, McpClientSpec spec) {
         this(capability, spec, newClient(spec));
@@ -715,14 +731,15 @@ public class McpClientAdapter extends ClientAdapter {
         long now = System.currentTimeMillis();
         // A journaled run reads through its journal, which restores what it read on a restart,
         // maybe long ago: neither the reads kept nor the journal's content mix with the other
-        boolean journaled = io.ikanos.engine.execution.DurableScope.isJournaled();
+        boolean journaled = DurableScope.isJournaled();
         KeptRead kept = journaled ? null : reads.get(uri);
         if (kept != null && kept.expiresAt() > now) {
             return kept;
         }
+        long before = generation.get();
         JsonNode result = new UpstreamRead(this, transport, UpstreamMethods.RESOURCES_READ, name,
                 params, templates).run();
-        if (!journaled) {
+        if (!journaled && generation.get() == before) {
             keep(uri, result, now);
         }
         return new KeptRead(result, now, now);
@@ -982,12 +999,11 @@ public class McpClientAdapter extends ClientAdapter {
 
     @Override
     public void stop() throws Exception {
-        UpstreamListener stopped = listener;
-        listener = null;
+        UpstreamListener stopped = listener.getAndSet(null);
         if (stopped != null) {
             stopped.stop();
         }
-        subscribedOnce = false;
+        subscribedOnce.set(false);
         transport.stop();
         reads.clear();
         client.stop();
@@ -1010,7 +1026,7 @@ public class McpClientAdapter extends ClientAdapter {
                         UpstreamMethods.RESOURCES_READ, skill.getName(), params, templates,
                         withCredential));
             } catch (McpClientException e) {
-                problems.add(io.ikanos.engine.execution.StepOutcomes.NOT_FOUND
+                problems.add(StepOutcomes.NOT_FOUND
                         .equals(e.stepOutcome())
                         ? "skill '" + skill.getName() + "' (" + skill.skillUri()
                                 + ") not found upstream"
@@ -1030,13 +1046,13 @@ public class McpClientAdapter extends ClientAdapter {
         }
         UpstreamListener started = new UpstreamListener(transport, getNamespace(), filter,
                 this::changed);
-        listener = started;
+        listener.set(started);
         started.start();
     }
 
     /** The listen stream, or {@code null}, for the tests. */
     UpstreamListener listener() {
-        return listener;
+        return listener.get();
     }
 
     /**
@@ -1085,17 +1101,17 @@ public class McpClientAdapter extends ClientAdapter {
      * relayed to the exposed MCP adapters. A connection that is not the first may have missed
      * changes, so it counts as a change of everything listened to.
      */
-    void changed(io.modelcontextprotocol.modern.client.SubscriptionEvent event) {
+    void changed(SubscriptionEvent event) {
         List<UpstreamChange> changes = new ArrayList<>();
         String namespace = getNamespace();
-        if (event instanceof io.modelcontextprotocol.modern.client.SubscriptionEvent.Subscribed) {
-            boolean again = subscribedOnce;
-            subscribedOnce = true;
+        if (event instanceof SubscriptionEvent.Subscribed) {
+            boolean again = subscribedOnce.getAndSet(true);
+            generation.incrementAndGet();
             reads.clear();
             transport.methods().clear();
             if (again) {
                 UpstreamListener.Filter filter = listenFilter();
-                Set<String> subscribed = new java.util.LinkedHashSet<>();
+                Set<String> subscribed = new LinkedHashSet<>();
                 getMcpClientSpec().getResources().values().stream()
                         .filter(McpClientResourceSpec::isSubscribe)
                         .forEach(resource -> subscribed.add(resource.getName()));
@@ -1116,25 +1132,27 @@ public class McpClientAdapter extends ClientAdapter {
                             UpstreamChange.Kind.PROMPTS_LIST_CHANGED, null));
                 }
             }
-        } else if (event instanceof io.modelcontextprotocol.modern.client.SubscriptionEvent
+        } else if (event instanceof SubscriptionEvent
                 .ToolsListChanged) {
             transport.methods().clear();
             changes.add(new UpstreamChange(namespace, UpstreamChange.Kind.TOOLS_LIST_CHANGED,
                     null));
-        } else if (event instanceof io.modelcontextprotocol.modern.client.SubscriptionEvent
+        } else if (event instanceof SubscriptionEvent
                 .ResourcesListChanged) {
+            generation.incrementAndGet();
             reads.clear();
             changes.add(new UpstreamChange(namespace, UpstreamChange.Kind.RESOURCES_LIST_CHANGED,
                     null));
-        } else if (event instanceof io.modelcontextprotocol.modern.client.SubscriptionEvent
+        } else if (event instanceof SubscriptionEvent
                 .PromptsListChanged) {
             changes.add(new UpstreamChange(namespace, UpstreamChange.Kind.PROMPTS_LIST_CHANGED,
                     null));
-        } else if (event instanceof io.modelcontextprotocol.modern.client.SubscriptionEvent
+        } else if (event instanceof SubscriptionEvent
                 .ResourceUpdated updated) {
             String uri = updated.uri();
+            generation.incrementAndGet();
             reads.keySet().removeIf(kept -> within(kept, uri) || within(uri, kept));
-            Set<String> names = new java.util.LinkedHashSet<>();
+            Set<String> names = new LinkedHashSet<>();
             getMcpClientSpec().getResources().values().stream()
                     .filter(resource -> resource.isSubscribe() && within(uri, resource.getUri()))
                     .forEach(resource -> names.add(resource.getName()));
@@ -1157,8 +1175,8 @@ public class McpClientAdapter extends ClientAdapter {
         if (changes.isEmpty() || capability == null || capability.getServerAdapters() == null) {
             return;
         }
-        for (io.ikanos.engine.exposes.ServerAdapter adapter : capability.getServerAdapters()) {
-            if (adapter instanceof io.ikanos.engine.exposes.mcp.McpServerAdapter mcp) {
+        for (ServerAdapter adapter : capability.getServerAdapters()) {
+            if (adapter instanceof McpServerAdapter mcp) {
                 changes.forEach(mcp::relayUpstreamChange);
             }
         }
@@ -1167,19 +1185,21 @@ public class McpClientAdapter extends ClientAdapter {
     /**
      * Asks the upstream for the completions of an argument of the declared prompt {@code name},
      * or of a variable of the URI template of the declared resource {@code name}
-     * ({@code completion/complete}, MCP {@code 2026-07-28} only). The request belongs to no call
-     * of a step: it carries the credential the bindings alone render.
+     * ({@code completion/complete}, MCP {@code 2026-07-28} only). Its credential renders from
+     * {@code parameters}, which carry the caller's claims as a {@code prompts/get} or read of the
+     * same item does, and the bindings. A legacy upstream, whose completions Restlet's client
+     * cannot ask for, gets no request: the completion is empty, with a warning logged once.
      *
      * @param argument the upstream argument or variable, and what was typed of it
      * @param context the values of the other arguments, by upstream name
+     * @param parameters what the credential renders from, besides the bindings, or {@code null}
      * @return the upstream's {@code completion}: {@code values}, maybe {@code total} and
      *         {@code hasMore}
-     * @throws IllegalStateException when the upstream speaks a legacy revision
      * @throws McpClientException when {@code name} is no prompt nor resource template, or when the
      *         upstream fails
      */
     public JsonNode complete(String name, String argument, String value,
-            Map<String, String> context) {
+            Map<String, String> context, Map<String, Object> parameters) {
         McpClientSpec spec = getMcpClientSpec();
         ObjectNode params = JSON.createObjectNode();
         ObjectNode ref = params.putObject("ref");
@@ -1198,12 +1218,20 @@ public class McpClientAdapter extends ClientAdapter {
             context.forEach(arguments::put);
         }
         if (transport.isLegacy()) {
-            throw new IllegalStateException("consumes '" + getNamespace() + "' speaks the legacy"
-                    + " revision " + transport.negotiatedVersion() + ", whose completions"
-                    + " Restlet's MCP client cannot ask for (MCP " + McpProtocol.MODERN_VERSION
-                    + " only)");
+            // Completions come with each keystroke: an empty answer, and one warning
+            if (!legacyCompletionsWarned.getAndSet(true)) {
+                Context.getCurrentLogger().warning("consumes '" + getNamespace()
+                        + "' speaks the legacy revision "
+                        + transport.negotiatedVersion() + ", whose completions Restlet's MCP"
+                        + " client cannot ask for (MCP " + McpProtocol.MODERN_VERSION + " only):"
+                        + " its completions are empty");
+            }
+            ObjectNode empty = JSON.createObjectNode();
+            empty.putArray("values");
+            empty.put("hasMore", false);
+            return empty;
         }
-        Map<String, Object> templates = ConsumedAuthentication.withBindings(null,
+        Map<String, Object> templates = ConsumedAuthentication.withBindings(parameters,
                 getCapability() != null ? getCapability().getBindings() : null);
         boolean withCredential =
                 ConsumedAuthentication.canRender(spec.getAuthentication(), templates);

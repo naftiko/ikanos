@@ -454,7 +454,8 @@ class McpClientResourcesPromptsIntegrationTest {
                             hints: { readOnly: true }
                         """)));
 
-        assertTrue(error.getMessage().contains("unique across tools, resources, prompts and skills"),
+        assertTrue(
+                error.getMessage().contains("unique across tools, resources, prompts and skills"),
                 error.getMessage());
     }
 

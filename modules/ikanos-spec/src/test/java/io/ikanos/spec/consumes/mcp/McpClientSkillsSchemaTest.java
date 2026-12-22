@@ -175,4 +175,17 @@ class McpClientSkillsSchemaTest {
 
         assertFalse(validate(yaml).isEmpty());
     }
+
+    @Test
+    void subscribeOnAUriTemplateShouldFailSchemaValidation() throws Exception {
+        String yaml = capability("""
+                resources:
+                  status:
+                    uri: "status://{region}"
+                    description: "The status of a region"
+                    subscribe: true
+                """ + SKILLS, CALL);
+
+        assertFalse(validate(yaml).isEmpty());
+    }
 }
