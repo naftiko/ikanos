@@ -170,6 +170,11 @@ public final class EventsRuntime {
     private final JournaledRunner runner;
     private final EventLog log;
     private final long followFrom;
+    /**
+     * The head of the log when the runtime was built: the events up to it were read by an
+     * earlier process already, so reading them again counts only the flows they start now.
+     */
+    private final long caughtUpAt;
     private final Stores ownStores;
     private final Clock clock;
     private final EventEmitter emitter;
@@ -181,6 +186,8 @@ public final class EventsRuntime {
      */
     private final StatefulTriggers buffers;
     private final AwaitedEvents awaits;
+    /** The waits in the store, whether or not a flow of this spec awaits, or {@code null}. */
+    private final AwaitedEvents waitStore;
     /** The events an {@code await} step waits for. */
     private final Set<String> awaited;
     private final DurableTimers timers;
@@ -231,6 +238,7 @@ public final class EventsRuntime {
         this.log = log;
         // Taken now, before any adapter can deliver: what is appended later is followed
         this.followFrom = runner == null ? log.head() : 0L;
+        this.caughtUpAt = log.head();
         this.ownStores = ownStores;
         this.clock = clock;
         this.triggers = triggers;
@@ -249,6 +257,9 @@ public final class EventsRuntime {
         this.stateful = kept == null || kept.isEmpty() ? null : kept;
         this.buffers = kept;
         this.awaits = waits == null || waits.isEmpty() ? null : waits;
+        // Kept whenever there is a store, as for the buffers: the waits an earlier spec left
+        // are still listed and purged once no flow awaits any more
+        this.waitStore = waits;
         Set<String> names = new LinkedHashSet<>();
         awaitSteps.forEach(step -> names.addAll(step.getEventNames()));
         this.awaited = this.awaits == null ? Set.of() : Set.copyOf(names);
@@ -843,9 +854,9 @@ public final class EventsRuntime {
         int waits = 0;
         long buffered = 0;
         // Each apart, so one failing never keeps the other from running
-        if (awaits != null) {
+        if (waitStore != null) {
             try {
-                waits = awaits.purgeEnded(waitsBefore, PURGE_LIMIT);
+                waits = waitStore.purgeEnded(waitsBefore, PURGE_LIMIT);
             } catch (RuntimeException e) {
                 LOGGER.log(Level.WARNING, "Purging the ended waits failed; the next purge tries"
                         + " again", e);
@@ -999,8 +1010,8 @@ public final class EventsRuntime {
     public ObjectNode waitsView(int limit) {
         ObjectNode root = IkanosMappers.json().createObjectNode();
         ArrayNode list = root.putArray("waits");
-        if (awaits != null) {
-            awaits.list(limit).forEach(list::add);
+        if (waitStore != null) {
+            waitStore.list(limit).forEach(list::add);
         }
         return root;
     }
@@ -1406,11 +1417,13 @@ public final class EventsRuntime {
         int started = 0;
         int repeated = 0;
         boolean refused = false;
+        boolean considered = false;
         for (FlowTrigger trigger : triggers.getOrDefault(event.name(), List.of())) {
             // Older than its key: a start would no longer be recognized as a repeat
             if (logged.recordedAt().plus(trigger.keyTtl(true)).isBefore(now)) {
                 continue;
             }
+            considered = true;
             try {
                 if (trigger.admits(event)) {
                     if (trigger.isStateful()) {
@@ -1432,12 +1445,18 @@ public final class EventsRuntime {
                 refused = true;
             }
         }
-        if (triggers.containsKey(event.name()) || offered > 0) {
-            // Every replica follows the whole log: its count is the events it read, of which
-            // the starts another replica made already are repeats
-            operations.received(event.name(), outcome(started, repeated, refused, offered > 0),
-                    now);
+        if (!considered && offered == 0) {
+            // Too old for every trigger, and no wait took it: nothing became of it now
+            return;
         }
+        if (logged.sequence() <= caughtUpAt && started == 0) {
+            // Read again after a restart: an earlier process counted it already
+            return;
+        }
+        // Every replica follows the whole log: its count is the events it read, of which the
+        // starts another replica made already are repeats
+        operations.received(event.name(), outcome(started, repeated, refused, offered > 0),
+                logged.recordedAt());
     }
 
     private void await(Duration timeout) throws InterruptedException {

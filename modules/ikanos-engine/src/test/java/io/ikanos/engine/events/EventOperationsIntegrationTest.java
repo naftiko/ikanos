@@ -95,8 +95,27 @@ class EventOperationsIntegrationTest {
                             status: { type: string }
                 """;
 
+    /** A flow the completion of a voyage starts, read from the event log. */
+    private static final String RECORD_COMPLETION = """
+                        record-completion:
+                          description: Records a completed voyage
+                          on:
+                            event: voyages.voyage-completed
+                            with: { imo: "$.data.imo" }
+                          inputParameters:
+                            imo: { type: string, description: The ship, required: true }
+                          steps:
+                            - name: cleared
+                              type: emit
+                              event: voyages.ship-cleared
+                              with: { imo: "{{imo}}" }
+                """;
+
     @TempDir
     Path folder;
+
+    /** Flows added to every load, such as {@link #RECORD_COMPLETION}. */
+    private String extraFlows = "";
 
     private final HttpClient client = HttpClient.newHttpClient();
     private Capability capability;
@@ -145,7 +164,7 @@ class EventOperationsIntegrationTest {
                               with: { imo: "{{imo}}" }
                 """;
         String flows = routeOnly && !correlated ? ""
-                : "      flows:\n" + (routeOnly ? "" : FOLLOW_VOYAGE) + correlation;
+                : "      flows:\n" + (routeOnly ? "" : FOLLOW_VOYAGE) + correlation + extraFlows;
         String yaml = """
                 ikanos: "%s"
                 info:
@@ -379,5 +398,52 @@ class EventOperationsIntegrationTest {
         assertEquals(1, received.path("started").asLong(), received.toString());
         assertEquals(1, received.path("routed").asLong(), received.toString());
         assertFalse(received.has("ignored"), received.toString());
+    }
+
+    private long received(String name, String outcome) {
+        return capability.getEvents().operations().receivedOf(name).path(outcome).asLong();
+    }
+
+    @Test
+    void receivedShouldNotCountAgainTheLogEventsAnEarlierProcessReadAfterARestart()
+            throws Exception {
+        extraFlows = RECORD_COMPLETION;
+        start(false);
+        assertEquals(204, deliver("d-1", "IMO1", "departed").statusCode());
+        await(() -> waits(ExecutionStatus.RUNNING) == 1, "the wait");
+        assertEquals(204, deliver("d-2", "IMO1", "arrived").statusCode());
+        await(() -> received("voyages.voyage-completed", "started") == 1, "the first record");
+        capability.stop();
+
+        capability = null;
+        start(false);
+        assertEquals(204, deliver("d-3", "IMO2", "departed").statusCode());
+        await(() -> waits(ExecutionStatus.RUNNING) == 1, "the second wait");
+        assertEquals(204, deliver("d-4", "IMO2", "arrived").statusCode());
+        // The log is read in order: the first completion was read again before this one
+        await(() -> received("voyages.voyage-completed", "started") == 1, "the second record");
+
+        JsonNode counts = capability.getEvents().operations()
+                .receivedOf("voyages.voyage-completed");
+        assertFalse(counts.has("repeated"), counts.toString());
+        assertFalse(counts.has("ignored"), counts.toString());
+    }
+
+    @Test
+    void purgeShouldRemoveAnEndedWaitOnceNoFlowAwaitsAnyMore() throws Exception {
+        start(false);
+        assertEquals(204, deliver("d-1", "IMO1", "departed").statusCode());
+        await(() -> waits(ExecutionStatus.RUNNING) == 1, "the wait");
+        assertEquals(204, deliver("d-2", "IMO1", "arrived").statusCode());
+        await(() -> waits(ExecutionStatus.COMPLETED) == 1, "the wait to end");
+        capability.stop();
+
+        // The awaiting flow is gone from the spec
+        capability = null;
+        start(false, true);
+        Instant later = Instant.now().plus(Duration.ofDays(2));
+
+        assertEquals(1, capability.getEvents().purge(later, later).path("waits").asInt());
+        assertEquals(0, waits(ExecutionStatus.COMPLETED));
     }
 }
