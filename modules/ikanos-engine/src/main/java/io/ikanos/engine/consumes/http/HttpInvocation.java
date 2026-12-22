@@ -84,11 +84,8 @@ public class HttpInvocation extends ConsumedInvocation {
         if (operationSpec != null) {
             return operationSpec.effectiveIdempotent();
         }
-        String method = request.getMethod() != null ? request.getMethod().getName() : "";
-        return switch (method) {
-            case "GET", "HEAD", "OPTIONS", "PUT", "DELETE" -> true;
-            default -> false;
-        };
+        return request.getMethod() != null
+                && HttpClientOperationSpec.isIdempotentMethod(request.getMethod().getName());
     }
 
     @Override

@@ -4229,7 +4229,7 @@
         },
         "idempotent": {
           "type": "boolean",
-          "description": "Whether sending the operation twice has the effect of sending it once. In a durability mode other than `none`, a call that a restart or a failover cut off after it was sent, before its answer was journaled, is sent again on resume only when it is idempotent; otherwise the tool answers an error result naming the call (`interrupted-call`). Defaults to the method's own semantics (RFC 9110): `true` for `GET`, `HEAD`, `PUT` and `DELETE`, `false` for `POST` and `PATCH`. Declare `true` on a `POST` the upstream deduplicates, or `false` on a `PUT` or `DELETE` that must never run twice."
+          "description": "Whether sending the operation twice has the effect of sending it once. In a durability mode other than `none`, a call that a restart or a failover cut off after it was sent, before its answer was journaled, is sent again on resume only when it is idempotent; otherwise the tool answers an error result naming the call (`interrupted-call`). Defaults to the method's own semantics (RFC 9110): `true` for `GET` (also the default method), `HEAD`, `OPTIONS`, `PUT` and `DELETE`, `false` for `POST` and `PATCH`. Declare `true` on a `POST` the upstream deduplicates, or `false` on a `PUT` or `DELETE` that must never run twice."
         }
       },
       "required": [

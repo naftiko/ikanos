@@ -29,6 +29,7 @@ import io.ikanos.durable.ExecutionView;
 import io.ikanos.durable.NodePath;
 import io.ikanos.durable.Runner;
 import io.ikanos.durable.core.DirectRunner;
+import io.ikanos.engine.consumes.InterruptedCallException;
 import io.ikanos.engine.consumes.ConsumedInvocation;
 import io.ikanos.engine.consumes.ConsumedResult;
 import io.ikanos.engine.consumes.http.StandardRequestHeaders;
@@ -366,6 +367,10 @@ public final class Executions {
                     .equals(failed.failure().errorClass())) {
                 return OperationStepExecutor.StepFailedException.restored(
                         failed.failure().message());
+            }
+            // A call not sent again after a restart too, so the tool still names it (#1520)
+            if (InterruptedCallException.FAILURE_CLASS.equals(failed.failure().errorClass())) {
+                return new InterruptedCallException(failed.failure().message());
             }
             // A refused precondition too, so a retry after a restart is still bad input (#1001)
             if (StandardRequestHeaders.InvalidPreconditionException.class.getSimpleName()

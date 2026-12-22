@@ -42,6 +42,11 @@ public class HttpClientOperationSpecIdempotentTest {
     }
 
     @Test
+    void isIdempotentMethodShouldRefuseNoMethod() {
+        assertFalse(HttpClientOperationSpec.isIdempotentMethod(null));
+    }
+
+    @Test
     void effectiveIdempotentShouldDefaultToGetWithoutAMethod() {
         assertTrue(new HttpClientOperationSpec().effectiveIdempotent());
     }
