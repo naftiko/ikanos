@@ -426,4 +426,43 @@ class McpClientSubscriptionsIntegrationTest {
         assertEquals(1, honoured.size(), honoured.toString());
         assertEquals("mine://status", honoured.path(0).asString(), honoured.toString());
     }
+
+    @Test
+    void startShouldNotListenWhenTheCredentialNeedsACall() throws Exception {
+        consumer = new Capability(YAML.readValue("""
+                ikanos: "%s"
+                capability:
+                  consumes:
+                    - type: mcp
+                      namespace: status
+                      description: Status of the vendor
+                      endpoint: http://localhost:%d/
+                      discovery: "off"
+                      authentication:
+                        type: bearer
+                        token: "{{token}}"
+                      resources:
+                        now:
+                          uri: status://now
+                          description: The status now
+                          subscribe: true
+                  exposes:
+                    - type: mcp
+                      transport: http
+                      address: localhost
+                      port: %d
+                      namespace: watch-mcp
+                      resources:
+                        my-status:
+                          title: My status
+                          uri: mine://status
+                          description: The status, as I see it
+                          call: status.now
+                """.formatted(IKANOS, upstreamPort, consumerPort), IkanosSpec.class));
+        consumer.start();
+
+        McpClientAdapter status = (McpClientAdapter) consumer.getClientAdapters().get(0);
+
+        assertTrue(status.listener() == null, "a stream without its credential is not opened");
+    }
 }

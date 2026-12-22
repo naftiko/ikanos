@@ -272,7 +272,9 @@ final class UpstreamListener {
 
     private void ended(Throwable failure) {
         Throwable cause = Exceptions.unwrap(failure);
-        LOGGER.log(cause instanceof LegacyUpstreamException ? Level.INFO : Level.WARNING,
+        // A legacy upstream is told at INFO, unless a resource subscribes, which then never fires
+        LOGGER.log(cause instanceof LegacyUpstreamException && filter.uris().isEmpty()
+                ? Level.INFO : Level.WARNING,
                 () -> "consumes '" + namespace + "': stopped listening to the upstream: "
                 + cause.getMessage());
     }
