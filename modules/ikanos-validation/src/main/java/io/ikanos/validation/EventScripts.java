@@ -72,6 +72,11 @@ final class EventScripts {
                     "\\bnew\\s+(URL|File|Socket)\\s*\\(", "the network or a file",
                     "\\.toURL\\s*\\(", "the network"));
 
+    /** A location relative to the working directory, as the engine's FileLocations reads it. */
+    private static final String RELATIVE = "file:///./";
+
+    private static final String RELATIVE_SHORT = "file://./";
+
     private EventScripts() {
     }
 
@@ -88,12 +93,13 @@ final class EventScripts {
      * clock, randomness or the outside world.
      *
      * @param defaultLocation {@code management.scripting.defaultLocation}, or {@code null}
+     * @param defaultLanguage {@code management.scripting.defaultLanguage}, or {@code null}
      */
     static void check(List<io.ikanos.spec.util.OperationStepSpec> steps, String where,
-            String defaultLocation, List<String> warnings) {
+            String defaultLocation, String defaultLanguage, List<String> warnings) {
         for (io.ikanos.spec.util.OperationStepSpec step : steps) {
             if (step instanceof OperationStepScriptSpec script) {
-                String read = firstRead(script, defaultLocation);
+                String read = firstRead(script, defaultLocation, defaultLanguage);
                 if (read != null) {
                     warnings.add("The script of step '" + script.getName() + "' of " + where
                             + ", which starts on events, reads " + read + ": an attempt run again"
@@ -105,10 +111,21 @@ final class EventScripts {
         }
     }
 
-    /** What the script reads first, or {@code null} for none, or a script that does not read. */
+    /** {@link #firstRead(OperationStepScriptSpec, String, String)} with no default language. */
     static String firstRead(OperationStepScriptSpec script, String defaultLocation) {
-        Map<Pattern, String> reads = script.getLanguage() == null ? null
-                : READS.get(script.getLanguage().toLowerCase(java.util.Locale.ROOT));
+        return firstRead(script, defaultLocation, null);
+    }
+
+    /**
+     * What the script reads first, or {@code null} for none, or a script that does not read. The
+     * step's language and location, or the defaults of {@code management.scripting}, as the
+     * engine resolves them.
+     */
+    static String firstRead(OperationStepScriptSpec script, String defaultLocation,
+            String defaultLanguage) {
+        String language = script.getLanguage() != null ? script.getLanguage() : defaultLanguage;
+        Map<Pattern, String> reads = language == null ? null
+                : READS.get(language.toLowerCase(java.util.Locale.ROOT));
         String source = reads == null ? null : source(script, defaultLocation);
         if (source == null) {
             return null;
@@ -128,7 +145,7 @@ final class EventScripts {
             return null;
         }
         try {
-            Path directory = Path.of(URI.create(location)).normalize();
+            Path directory = directory(location).normalize();
             Path file = directory.resolve(script.getFile()).normalize();
             if (!file.startsWith(directory) || !Files.isRegularFile(file)
                     || Files.size(file) > MAX_SIZE) {
@@ -138,5 +155,24 @@ final class EventScripts {
         } catch (IOException | RuntimeException e) {
             return null;
         }
+    }
+
+    /**
+     * The directory a {@code file:} location names: {@code file:///./<dir>} and
+     * {@code file://./<dir>} relative to the working directory, as the engine reads them
+     * (FileLocations), any other as its URI.
+     */
+    static Path directory(String location) {
+        if (location.startsWith(RELATIVE)) {
+            return workingDirectory().resolve(location.substring(RELATIVE.length()));
+        }
+        if (location.startsWith(RELATIVE_SHORT)) {
+            return workingDirectory().resolve(location.substring(RELATIVE_SHORT.length()));
+        }
+        return Path.of(URI.create(location));
+    }
+
+    private static Path workingDirectory() {
+        return Path.of(System.getProperty("user.dir"));
     }
 }

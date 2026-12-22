@@ -60,6 +60,9 @@ public final class AwaitedEvents {
     static final String ENTRY = "await";
 
     private static final String WAIT_PREFIX = "await:";
+
+    /** The first segment of the paths a wait marks the flow's execution at. */
+    private static final String MARK = "awaited";
     private static final String ROOT = "root";
     private static final String EXECUTION = "execution";
     private static final String PATH = "path";
@@ -264,7 +267,11 @@ public final class AwaitedEvents {
 
     /**
      * Delivers what arrived to the waiting steps, ends the wait, and wakes the flow's
-     * execution: delivered first, so a crash before the wake leaves an update a restart finds.
+     * execution. A mark is delivered to the flow's execution first, then what arrived to its
+     * steps: a crash before the wake leaves the flow's execution with an update, which the
+     * store finds among however many parked executions (TriggeredExecutions#wakeArrived), and
+     * the run it starts reads the mark. A crash between the two wakes a flow that parks again,
+     * its wait still open.
      *
      * @return whether it was the first to arrive
      */
@@ -273,13 +280,20 @@ public final class AwaitedEvents {
         if (wait == null) {
             return false;
         }
+        ExecutionId root = new ExecutionId(wait.path(ROOT).asString());
+        runner.deliver(root, mark(id), Boolean.TRUE);
         boolean first = runner.deliver(new ExecutionId(wait.path(EXECUTION).asString()),
                 new NodePath(wait.path(PATH).asString()), arrived);
         index.updateStatus(id, ExecutionStatus.COMPLETED);
         if (first) {
-            wake.accept(new ExecutionId(wait.path(ROOT).asString()));
+            wake.accept(root);
         }
         return first;
+    }
+
+    /** Where a wait marks the flow's execution it resolved: one path per wait. */
+    static NodePath mark(ExecutionId wait) {
+        return NodePath.of(MARK).child(wait.value().substring(WAIT_PREFIX.length()));
     }
 
     private JsonNode wait(ExecutionId id) {

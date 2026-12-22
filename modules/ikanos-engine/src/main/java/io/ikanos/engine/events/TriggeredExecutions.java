@@ -803,7 +803,11 @@ final class TriggeredExecutions {
 
     /**
      * Wakes the parked executions something arrived for that were not woken, as when a process
-     * stopped between delivering an event to a wait and waking its execution.
+     * stopped between delivering an event to a wait and waking its execution. A wait marks the
+     * flow's execution before it delivers to its steps (AwaitedEvents#resolve), so the parked
+     * executions with an update are those: a store that sees its inbox from its index filters
+     * them before the limit, however many others are parked; another lists them all and each
+     * is checked here.
      *
      * @return the number woken
      */
@@ -812,11 +816,9 @@ final class TriggeredExecutions {
             return 0;
         }
         int woken = 0;
-        for (ExecutionRecord parked : runner.listLabelled(ExecutionStatus.SUSPENDED, TRIGGER,
-                null, null, RESUME_LIMIT)) {
-            boolean arrived = runner.listUnder(parked.executionId(), ExecutionStatus.SUSPENDED)
-                    .stream().anyMatch(steps -> runner.hasPendingUpdates(steps.executionId()));
-            if (arrived && wake(parked.executionId())) {
+        for (ExecutionRecord parked : runner.listUnownedWithUpdates(ExecutionStatus.SUSPENDED,
+                TRIGGER, RESUME_LIMIT)) {
+            if (runner.hasPendingUpdates(parked.executionId()) && wake(parked.executionId())) {
                 woken++;
             }
         }

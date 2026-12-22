@@ -83,10 +83,38 @@ class EventScriptsTest {
     void checkShouldWarnOnAScriptStepOfAnEventFlowWithItsDefaultLocation() throws IOException {
         List<String> warnings = new ArrayList<>();
         EventScripts.check(List.of(script("javascript", "f.js", "result = new Date();")),
-                "flow 'voyages.track'", location(), warnings);
+                "flow 'voyages.track'", location(), null, warnings);
 
         assertEquals(1, warnings.size(), warnings.toString());
         assertTrue(warnings.get(0).startsWith("The script of step 'compute' of flow"
                 + " 'voyages.track', which starts on events, reads new Date()"), warnings.get(0));
+    }
+
+    @Test
+    void firstReadShouldUseTheDefaultLanguageOfAStepWithNone() throws IOException {
+        Files.writeString(scripts.resolve("g.js"), "result = Date.now();");
+        OperationStepScriptSpec script = new OperationStepScriptSpec("compute", null, null,
+                "g.js");
+
+        assertNull(EventScripts.firstRead(script, location(), null), "no language at all");
+        assertEquals("Date.now()", EventScripts.firstRead(script, location(), "javascript"));
+    }
+
+    @Test
+    void firstReadShouldResolveALocationRelativeToTheWorkingDirectory() throws IOException {
+        Path working = Path.of(System.getProperty("user.dir"));
+        Path relative = Files.createTempDirectory(working.resolve("target"), "event-scripts");
+        try {
+            Files.writeString(relative.resolve("h.js"), "result = Math.random();");
+            String name = working.relativize(relative).toString().replace('\\', '/');
+            OperationStepScriptSpec script = new OperationStepScriptSpec("compute",
+                    "javascript", null, "h.js");
+
+            assertEquals("Math.random()", EventScripts.firstRead(script, "file:///./" + name));
+            assertEquals("Math.random()", EventScripts.firstRead(script, "file://./" + name));
+        } finally {
+            Files.deleteIfExists(relative.resolve("h.js"));
+            Files.deleteIfExists(relative);
+        }
     }
 }

@@ -185,11 +185,13 @@ public final class EventsValidator {
             }
         }
         flows.forEach((name, flow) -> checkFlow(name, flow, index, flows, findings));
-        String scripts = defaultScriptLocation(spec);
+        io.ikanos.spec.exposes.control.ScriptingManagementSpec scripting = scripting(spec);
+        String location = scripting == null ? null : scripting.getDefaultLocation();
+        String language = scripting == null ? null : scripting.getDefaultLanguage();
         flows.forEach((name, flow) -> {
             if (flow.getOn() != null) {
                 EventScripts.check(NestedSteps.all(flow.getSteps()), "flow '" + name + "'",
-                        scripts, findings.warnings());
+                        location, language, findings.warnings());
             }
         });
         List<ServerSpec> exposes = spec.getCapability().getExposes();
@@ -207,7 +209,9 @@ public final class EventsValidator {
     }
 
     /** {@code management.scripting.defaultLocation} of the control adapter, or {@code null}. */
-    private static String defaultScriptLocation(IkanosSpec spec) {
+    /** The {@code management.scripting} of the control port, or {@code null}. */
+    private static io.ikanos.spec.exposes.control.ScriptingManagementSpec scripting(
+            IkanosSpec spec) {
         if (spec.getCapability().getExposes() == null) {
             return null;
         }
@@ -215,7 +219,7 @@ public final class EventsValidator {
             if (server instanceof io.ikanos.spec.exposes.control.ControlServerSpec control
                     && control.getManagement() != null
                     && control.getManagement().getScripting() != null) {
-                return control.getManagement().getScripting().getDefaultLocation();
+                return control.getManagement().getScripting();
             }
         }
         return null;
