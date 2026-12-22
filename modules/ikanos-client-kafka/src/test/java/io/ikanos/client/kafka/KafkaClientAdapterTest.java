@@ -204,7 +204,9 @@ class KafkaClientAdapterTest {
         MockConsumer<byte[], byte[]> mock = new MockConsumer<>("earliest") {
             @Override
             public synchronized void commitSync(Map<TopicPartition, OffsetAndMetadata> offsets) {
-                if (calls.incrementAndGet() == 1) {
+                // The batch's commit only, not the start the assignment pins
+                if (offsets.values().stream().anyMatch(offset -> offset.offset() == 4)
+                        && calls.incrementAndGet() == 1) {
                     throw new org.apache.kafka.common.errors.InterruptException(
                             new InterruptedException());
                 }
@@ -214,6 +216,7 @@ class KafkaClientAdapterTest {
         };
         KafkaBrokerConsumer consumer = new KafkaBrokerConsumer(mock, "orders");
         TopicPartition partition = new TopicPartition("orders", 0);
+        mock.updateBeginningOffsets(Map.of(partition, 0L));
         mock.rebalance(List.of(partition));
 
         consumer.commit(List.of(brokerRecord(0, 3)));
@@ -231,10 +234,13 @@ class KafkaClientAdapterTest {
         assertEquals(java.util.Set.of("orders"), mock.subscription());
 
         TopicPartition partition = new TopicPartition("orders", 0);
-        mock.rebalance(List.of(partition));
         Map<TopicPartition, Long> beginning = new HashMap<>();
         beginning.put(partition, 0L);
         mock.updateBeginningOffsets(beginning);
+        mock.rebalance(List.of(partition));
+        // The start of a partition the group has no offset for is committed on assignment
+        assertEquals(new OffsetAndMetadata(0),
+                mock.committed(java.util.Set.of(partition)).get(partition));
         mock.addRecord(new ConsumerRecord<>("orders", 0, 0L, "c1".getBytes(StandardCharsets.UTF_8),
                 "{\"order\":\"o1\"}".getBytes(StandardCharsets.UTF_8)));
 

@@ -123,6 +123,10 @@ class KafkaSourceIntegrationTest {
     }
 
     private void start(String topic) throws Exception {
+        start(topic, "earliest");
+    }
+
+    private void start(String topic, String startFrom) throws Exception {
         String yaml = """
                 ikanos: "%s"
                 info:
@@ -139,7 +143,7 @@ class KafkaSourceIntegrationTest {
                           delivery:
                             type: kafka
                             topic: %s
-                            startFrom: earliest
+                            startFrom: %s
                             match: "!has(data.status) || data.status != 'test'"
                           outputParameters:
                             order: { type: string, required: true, mapping: "$.data.order" }
@@ -176,6 +180,7 @@ class KafkaSourceIntegrationTest {
                           path: "%s"
                         sealingKey: "%s"
                 """.formatted(VersionHelper.getSchemaVersion(), cluster.bootstrapServers(), topic,
+                startFrom,
                 freePort(),
                 folder.resolve("store").toString().replace('\\', '/'), SEALING_KEY);
         IkanosSpec spec = IkanosMappers.yaml().readValue(yaml, IkanosSpec.class);
@@ -220,6 +225,32 @@ class KafkaSourceIntegrationTest {
         Thread.sleep(2000);
         // Read on after the committed offsets: nothing seen twice
         assertEquals(List.of("o1", "o3", "o4"), seen());
+    }
+
+    @Test
+    void aPartitionThatGotNoRecordShouldReadOnAfterARestartFromLatest() throws Exception {
+        topic("quiet", 1);
+        start("quiet", "latest");
+        // The assignment pinned the group's start on the empty partition
+        await(() -> committed("ikanos.orders.placed", "quiet") != null,
+                "the start committed");
+        capability.stop();
+        capability = null;
+
+        send("quiet", "c1", "{\"order\":\"q1\"}");
+        start("quiet", "latest");
+        await(() -> seen().contains("q1"), "q1, written while stopped, seen");
+    }
+
+    private static Long committed(String group, String topic) {
+        try (Admin admin = cluster.admin()) {
+            var offsets = admin.listConsumerGroupOffsets(group).partitionsToOffsetAndMetadata()
+                    .get();
+            var offset = offsets.get(new org.apache.kafka.common.TopicPartition(topic, 0));
+            return offset == null ? null : offset.offset();
+        } catch (Exception e) {
+            return null;
+        }
     }
 
     @Test
