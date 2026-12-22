@@ -1134,6 +1134,14 @@ public class McpClientAdapter extends ClientAdapter {
      * relayed to the exposed MCP adapters. A connection that is not the first may have missed
      * changes, so it counts as a change of everything listened to.
      */
+    /**
+     * Whether a listen stream was acknowledged once: from then on, a read is kept until a change
+     * drops it, the first acknowledgement having dropped what was read before the stream.
+     */
+    boolean subscribedOnce() {
+        return subscribedOnce.get();
+    }
+
     void changed(SubscriptionEvent event) {
         List<UpstreamChange> changes = new ArrayList<>();
         String namespace = getNamespace();
