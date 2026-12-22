@@ -72,6 +72,7 @@ import io.ikanos.spec.events.WebhooksSpec;
 import io.ikanos.spec.exposes.ServerSpec;
 import io.ikanos.spec.exposes.ServerTlsSpec;
 import io.ikanos.spec.exposes.mcp.McpServerSpec;
+import io.ikanos.spec.util.OperationStepAwaitSpec;
 import io.ikanos.spec.util.OperationStepSpec;
 import io.ikanos.validation.EventExpressions;
 import tools.jackson.databind.node.ObjectNode;
@@ -152,6 +153,9 @@ public final class EventsRuntime {
     private final EventEmitter emitter;
     private final TriggeredExecutions executions;
     private final StatefulTriggers stateful;
+    private final AwaitedEvents awaits;
+    /** The events an {@code await} step waits for. */
+    private final Set<String> awaited;
     private final DurableTimers timers;
     private final Map<String, List<FlowTrigger>> triggers;
     private final Set<String> contracts;
@@ -181,7 +185,8 @@ public final class EventsRuntime {
     private EventsRuntime(JournaledRunner runner, Stores stores, EventLog log, Stores ownStores,
             Clock clock, Map<String, EventContractSpec> contractSpecs,
             Map<String, List<FlowTrigger>> triggers, Map<String, List<DirectRoute>> routes,
-            Map<String, RetryPolicy> retries, Set<String> deadLettered, long limit) {
+            Map<String, RetryPolicy> retries, Set<String> deadLettered, long limit,
+            List<OperationStepAwaitSpec> awaitSteps) {
         this.runner = runner;
         this.log = log;
         // Taken now, before any adapter can deliver: what is appended later is followed
@@ -198,14 +203,28 @@ public final class EventsRuntime {
         this.executions = new TriggeredExecutions(runner, clock, byFlow, retries, deadLetters);
         StatefulTriggers kept = stores == null ? null
                 : new StatefulTriggers(stores.inbox(), clock, executions, byFlow.values(), limit);
-        if (kept == null || kept.isEmpty()) {
-            this.stateful = null;
-            this.timers = null;
-        } else {
-            this.stateful = kept;
-            this.timers = new DurableTimers(stores.queue(), runner.owner(),
-                    Map.of(StatefulTriggers.TIMER_KIND, kept::fire));
+        AwaitedEvents waits = stores == null || runner == null ? null
+                : new AwaitedEvents(runner, stores.index(), clock, awaitSteps, limit,
+                        executions::wake);
+        this.stateful = kept == null || kept.isEmpty() ? null : kept;
+        this.awaits = waits == null || waits.isEmpty() ? null : waits;
+        Set<String> names = new LinkedHashSet<>();
+        awaitSteps.forEach(step -> names.addAll(step.getEventNames()));
+        this.awaited = this.awaits == null ? Set.of() : Set.copyOf(names);
+        Map<String, DurableTimers.Handler> handlers = new LinkedHashMap<>();
+        if (this.stateful != null) {
+            handlers.put(StatefulTriggers.TIMER_KIND, kept::fire);
+        }
+        if (this.awaits != null) {
+            handlers.put(AwaitedEvents.TIMER_KIND, waits::fire);
+        }
+        this.timers = handlers.isEmpty() ? null
+                : new DurableTimers(stores.queue(), runner.owner(), handlers);
+        if (this.stateful != null) {
             kept.useTimers(timers);
+        }
+        if (this.awaits != null) {
+            waits.useTimers(timers);
         }
     }
 
@@ -220,6 +239,7 @@ public final class EventsRuntime {
             Durability durability, List<ServerAdapter> exposed, String exposeAddress) {
         Map<String, EventContractSpec> contractSpecs = new LinkedHashMap<>();
         Map<String, List<FlowTrigger>> triggers = new LinkedHashMap<>();
+        List<OperationStepAwaitSpec> awaitSteps = new ArrayList<>();
         long limit = capability.getGuardEvaluationLimit();
         for (AggregateSpec aggregate : spec.getCapability().getAggregates().values()) {
             aggregate.getEvents().forEach((key, contract) -> contractSpecs.put(
@@ -238,6 +258,19 @@ public final class EventsRuntime {
                             + "state (" + flowSpec.getOn().getStatefulOption() + "), which "
                             + "durability mode 'none' has no store for: declare 'memory', or "
                             + "'local' to keep it across a restart");
+                }
+                for (OperationStepSpec step : flowSpec.getSteps() == null
+                        ? List.<OperationStepSpec>of() : flowSpec.getSteps().values()) {
+                    if (step instanceof OperationStepAwaitSpec await) {
+                        if (durability.stores() == null) {
+                            throw new IllegalArgumentException("The await step '"
+                                    + step.getName() + "' of flow '" + aggregate.getNamespace()
+                                    + "." + flowSpec.getName() + "' waits for an event, which "
+                                    + "durability mode 'none' has no store for: declare "
+                                    + "'memory', or 'local' to keep the wait across a restart");
+                        }
+                        awaitSteps.add(await);
+                    }
                 }
                 AggregateFlow flow = capability.findFlow(aggregate.getNamespace(),
                         flowSpec.getName());
@@ -306,7 +339,7 @@ public final class EventsRuntime {
         }
         EventsRuntime runtime = new EventsRuntime(durability.runner(), durability.stores(), log,
                 ownStores, Clock.systemUTC(), contractSpecs, triggers, routes, retries,
-                deadLettered, limit);
+                deadLettered, limit, awaitSteps);
         try {
             runtime.buildWebhooks(capability, withWebhooks, exposed, exposeAddress, limit);
             runtime.buildCheckSources(capability, durability, checked, limit);
@@ -546,7 +579,8 @@ public final class EventsRuntime {
             ClientSpec client = entry.getValue();
             EventSourceSpec source = client.getEvents().get(name.substring(
                     client.getNamespace().length() + 1));
-            if (!triggers.containsKey(name) && !routes.containsKey(name)) {
+            if (!triggers.containsKey(name) && !routes.containsKey(name)
+                    && !awaited.contains(name)) {
                 LOGGER.log(Level.INFO, () -> "Event source '" + name + "' starts no flow and"
                         + " feeds no MCP event: it is not read");
                 continue;
@@ -770,6 +804,10 @@ public final class EventsRuntime {
         int repeated = 0;
         IllegalArgumentException refused = null;
         for (EventEnvelope event : events) {
+            if (awaits != null) {
+                // Before the flows it starts: a wait it ends wakes an execution already parked
+                awaits.offer(event, clock.instant());
+            }
             for (FlowTrigger trigger : triggers.getOrDefault(event.name(), List.of())) {
                 try {
                     if (!trigger.admits(event)) {
@@ -851,7 +889,9 @@ public final class EventsRuntime {
             source.start();
         }
         Set<String> followed = new LinkedHashSet<>(contracts);
-        followed.retainAll(triggers.keySet());
+        Set<String> started = new LinkedHashSet<>(triggers.keySet());
+        started.addAll(awaited);
+        followed.retainAll(started);
         if (!followed.isEmpty()) {
             Thread thread = Thread.ofVirtual().name("ikanos-events-follower")
                     .unstarted(() -> follow(followed));
@@ -1048,6 +1088,9 @@ public final class EventsRuntime {
             return;
         }
         Instant now = clock.instant();
+        if (awaits != null) {
+            awaits.offer(event, logged.recordedAt());
+        }
         for (FlowTrigger trigger : triggers.getOrDefault(event.name(), List.of())) {
             // Older than its key: a start would no longer be recognized as a repeat
             if (logged.recordedAt().plus(trigger.keyTtl(true)).isBefore(now)) {
@@ -1085,6 +1128,11 @@ public final class EventsRuntime {
     /** The durable timers of the stateful triggers, or {@code null} without any, for tests. */
     DurableTimers timers() {
         return timers;
+    }
+
+    /** The waits of the await steps, or {@code null} without any. */
+    public AwaitedEvents awaits() {
+        return awaits;
     }
 
     /** The stateful triggers, or {@code null} without any, for the tests. */

@@ -612,14 +612,18 @@ class EventsValidatorTest {
 
     @Test
     void checkShouldRefuseAnOrderedTriggerOnAContract() {
-        assertOneError(errorsWith("""
+        List<String> errors = errorsWith("""
                             event: voyages.ship-departed
                             with: { imo: "$.data.imo" }
                 """, """
                             event: voyages.ship-departed
                             ordered: key
                             with: { imo: "$.data.imo" }
-                """), "is an aggregate contract");
+                """);
+        // The flow awaits too, which an ordered flow may not
+        assertEquals(2, errors.size(), errors.toString());
+        assertTrue(errors.get(0).contains("is an aggregate contract"), errors.toString());
+        assertTrue(errors.get(1).contains("would hold its lane"), errors.toString());
     }
 
     @Test
@@ -651,9 +655,40 @@ class EventsValidatorTest {
 
     @Test
     void notRunYetShouldNameOnlyWhatTheEngineDoesNotRun() {
-        List<String> places = EventsValidator.notRunYet(spec(document()));
-        assertEquals(List.of(
-                "step 'wait-berth' (await) of flow 'voyages.clear-departure'"), places);
+        assertEquals(List.of(), EventsValidator.notRunYet(spec(document())),
+                "await steps run");
+        List<String> places = EventsValidator.notRunYet(spec(withLine("timeoutMs: 60000",
+                "lookbackMs: 1000")));
+        assertEquals(List.of("the lookbackMs of step 'wait-berth' (await) of flow"
+                + " 'voyages.clear-departure'"), places);
+    }
+
+    @Test
+    void checkShouldRefuseAnAwaitWhereItCannotWait() {
+        assertOneError(errorsWith("match: \"event.data.imo == imo\"",
+                "match: \"event.data.imo == imo || imo == ''\""), "no top-level ==");
+        assertOneError(errorsWith("match: \"event.data.imo == imo\"",
+                "match: \"event.data.imo == event.data.name\""), "no top-level ==");
+        assertOneError(errors(withLine("timeoutMs: 60000", "onTimeout: retry")),
+                "onTimeout 'retry'");
+    }
+
+    @Test
+    void checkShouldAcceptAnAwaitWithItsEqualityAmongConditions() {
+        assertEquals(List.of(), errorsWith("match: \"event.data.imo == imo\"",
+                "match: \"(event.data.name != '') && (imo == event.data.imo)\""));
+        assertEquals(List.of(), errors(withLine("timeoutMs: 60000", "onTimeout: continue")));
+    }
+
+    /** The document with {@code line} added after the line holding {@code after}, aligned. */
+    private static String withLine(String after, String line) {
+        String yaml = document();
+        int at = yaml.indexOf(after);
+        assertTrue(at >= 0, after);
+        int start = yaml.lastIndexOf('\n', at) + 1;
+        int end = yaml.indexOf('\n', at);
+        return yaml.substring(0, end) + "\n" + " ".repeat(at - start) + line
+                + yaml.substring(end);
     }
 
     @Test

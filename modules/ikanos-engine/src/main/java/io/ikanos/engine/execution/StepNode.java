@@ -56,6 +56,11 @@ public record StepNode(NodePath path, Kind kind, OperationStepSpec step, int ind
          * event with the step's outcome and a replay never publishes it twice.
          */
         EMIT,
+        /**
+         * An {@code await} step: registers its wait as an action, then pauses until an event,
+         * or its timeout, is delivered at its arrival path ({@code <path>/arrival}).
+         */
+        AWAIT,
         /** A step type the engine does not run; ignored, as before. */
         SKIP;
 

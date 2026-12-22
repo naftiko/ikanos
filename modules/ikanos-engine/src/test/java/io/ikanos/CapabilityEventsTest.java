@@ -65,7 +65,7 @@ class CapabilityEventsTest {
 
         assertTrue(message.startsWith(Capability.EVENTS_NOT_RUN), message);
         for (String place : new String[] {
-                "step 'wait-berth' (await) of flow 'voyages.clear-departure'"}) {
+                "the lookbackMs of step 'wait-berth' (await) of flow 'voyages.clear-departure'"}) {
             assertTrue(message.contains(place), place + " in " + message);
         }
         // What runs: webhook and poll sources, contracts, triggers, emit steps, exposed events

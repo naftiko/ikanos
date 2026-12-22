@@ -97,6 +97,7 @@ public final class Executions {
         // see the answers addressed under that step's path.
         ExecutionInputs.Snapshot inputs = ExecutionInputs.capture();
         ExecutionResult result;
+        ExecutionId steps = null;
         try {
             if (scope == null) {
                 Map<NodePath, Object> updates = withoutUnaskedUrlAnswers(tree,
@@ -108,6 +109,7 @@ public final class Executions {
             } else {
                 // A task: each step is journaled, and one recorded by an earlier run is restored.
                 ExecutionId id = scope.nextExecutionId();
+                steps = id;
                 // An answer under a requestKey goes to the step's first visit this execution's
                 // journal has no answer for. The journal is read only for such an answer.
                 result = scope.runNested(
@@ -151,6 +153,13 @@ public final class Executions {
                 progress.complete();
             }
             return run;
+        }
+        if (result instanceof ExecutionResult.Suspended suspended && scope != null
+                && suspended.awaiting().stream().anyMatch(await -> await.request()
+                        instanceof StepNode node && node.kind() == StepNode.Kind.AWAIT)) {
+            // An await step waits for an event: the execution is parked, and the event, or the
+            // wait's timeout, wakes it
+            throw new DurableScope.Parked(steps);
         }
         if (result instanceof ExecutionResult.Suspended suspended) {
             // Only elicit, sample and roots steps await an update: the caller must answer them,
@@ -309,7 +318,10 @@ public final class Executions {
         StepNode node = (StepNode) action;
         try {
             Object output = nodeRunner.run(node, run);
-            run.markEvaluated(node.path());
+            if (node.kind() != StepNode.Kind.AWAIT) {
+                // An await's action only registers its wait: the step is done once it arrives
+                run.markEvaluated(node.path());
+            }
             return output;
         } catch (InputRequiredException e) {
             throw new Asked(e);
