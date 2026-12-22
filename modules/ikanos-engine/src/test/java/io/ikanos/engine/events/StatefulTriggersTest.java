@@ -23,6 +23,7 @@ import java.time.Instant;
 import java.time.ZoneId;
 import java.time.ZoneOffset;
 import java.util.ArrayList;
+import java.util.Comparator;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -413,6 +414,36 @@ class StatefulTriggersTest {
         otherTimers.fireDue();
         assertEquals(0, process.timers.fireDue(), "past the grace, the timer is dropped");
         assertEquals(1, buffered(trigger, process, ""));
+    }
+
+    @Test
+    void aWindowWhoseTimerComesDueLateShouldStillStartWithItsOwnEvents() {
+        FlowTrigger trigger = trigger("""
+                event: ais.positions
+                window: { kind: tumbling, sizeMs: 1000 }
+                maxEvents: 10
+                with: { count: "$.window.count", start: "$.window.start" }
+                """);
+        Process process = new Process(trigger);
+        process.stateful.offer(trigger, event("p1", "ais.positions", "IMO1"));
+        clock.advance(Duration.ofMillis(900));
+        // Its replica stops while firing it: due again when the lease expires, 10 s later
+        stores.queue().claim("gone", Duration.ofSeconds(10)).orElseThrow();
+        clock.advance(Duration.ofMillis(100));
+        process.stateful.offer(trigger, event("p2", "ais.positions", "IMO1"));
+        clock.advance(Duration.ofMillis(900));
+
+        process.timers.fireDue();
+        List<JsonNode> started = started().stream()
+                .sorted(Comparator.comparing(input -> input.path("start").asString())).toList();
+        assertEquals(2, started.size(), "the earlier window starts first, with its own event");
+        assertEquals("2026-12-21T10:00:00Z", started.get(0).path("start").asString());
+        assertEquals(1, started.get(0).path("count").asInt());
+        assertEquals(1, started.get(1).path("count").asInt());
+
+        clock.advance(Duration.ofSeconds(10));
+        process.timers.fireDue();
+        assertEquals(2, started().size());
     }
 
     @Test
