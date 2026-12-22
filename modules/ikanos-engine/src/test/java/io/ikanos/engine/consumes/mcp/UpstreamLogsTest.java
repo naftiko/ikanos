@@ -287,4 +287,18 @@ class UpstreamLogsTest {
         assertTrue(engineLog().get(UpstreamRelay.ENGINE_LOG_LIMIT).getFormattedMessage()
                 .contains("2 upstream log messages outside any call"));
     }
+
+    /** A Unicode line separator in the data is escaped, and a long one is cut. */
+    @Test
+    void writeToEngineLogShouldEscapeUnicodeLineBreaksAndCutLongData() {
+        UpstreamRelay.writeToEngineLog("billing", ExecutionLog.Level.WARNING,
+                JSON.getNodeFactory().stringNode("a\u2028b\u0085c"));
+        UpstreamRelay.writeToEngineLog("billing", ExecutionLog.Level.WARNING,
+                JSON.getNodeFactory().stringNode("x".repeat(UpstreamRelay.ENGINE_LOG_MAX_CHARS)));
+
+        String first = engineLog().get(0).getFormattedMessage();
+        assertFalse(first.contains("\u2028") || first.contains("\u0085"), first);
+        assertTrue(first.contains("a\\u2028b\\u0085c"), first);
+        assertTrue(engineLog().get(1).getFormattedMessage().endsWith("..."));
+    }
 }

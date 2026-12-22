@@ -154,4 +154,28 @@ class ResourceHandlerDynamicTest {
             return socket.getLocalPort();
         }
     }
+
+    @Test
+    void upstreamViewMetaShouldCarryOnlyTheUiKeyOfAPassedThroughView() {
+        McpServerResourceSpec spec = new McpServerResourceSpec();
+        spec.setUri("ui://front-desk/forecast");
+        tools.jackson.databind.JsonNode content = IkanosMappers.json().readTree("""
+                {"uri":"ui://weather/forecast","text":"x","_meta":\
+                {"ui":{"prefersBorder":true},"openai/widgetAccessible":true}}""");
+
+        Map<String, Object> meta = ResourceHandler.upstreamViewMeta(spec, content);
+
+        assertEquals(java.util.Set.of("ui"), meta.keySet(), meta.toString());
+        assertEquals(Map.of("prefersBorder", true), meta.get("ui"));
+    }
+
+    @Test
+    void upstreamViewMetaShouldBeNullForAResourceThatIsNoView() {
+        McpServerResourceSpec spec = new McpServerResourceSpec();
+        spec.setUri("data://front-desk/forecast");
+        tools.jackson.databind.JsonNode content = IkanosMappers.json().readTree("""
+                {"uri":"data://x","text":"x","_meta":{"ui":{"prefersBorder":true}}}""");
+
+        assertEquals(null, ResourceHandler.upstreamViewMeta(spec, content));
+    }
 }

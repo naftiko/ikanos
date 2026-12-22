@@ -171,9 +171,10 @@ final class UpstreamRelay {
 
     /**
      * Writes a message of the upstream that belongs to no call, or to a call nobody asked the log
-     * of, to the engine log: at its level ({@code notice} as info, {@code critical} and above as
-     * severe, as FastMCP maps them), its data as JSON, so a line break in it cannot forge a line,
-     * cut to {@link #ENGINE_LOG_MAX_CHARS}.
+     * of, to the engine log: at its level ({@code notice} as info, {@code error} and above as
+     * severe, as FastMCP maps them), its data as JSON with the Unicode line separators escaped
+     * too, so a line break in it cannot forge a line, cut to {@link #ENGINE_LOG_MAX_CHARS}
+     * without splitting a surrogate pair.
      */
     static void writeToEngineLog(String namespace, ExecutionLog.Level level, JsonNode data) {
         Level engine = engineLevel(level);
@@ -181,9 +182,12 @@ final class UpstreamRelay {
         if (!logger.isLoggable(engine)) {
             return;
         }
-        String text = data.toString();
+        String text = data.toString().replace("\u0085", "\\u0085")
+                .replace("\u2028", "\\u2028").replace("\u2029", "\\u2029");
         if (text.length() > ENGINE_LOG_MAX_CHARS) {
-            text = text.substring(0, ENGINE_LOG_MAX_CHARS) + "...";
+            int end = Character.isHighSurrogate(text.charAt(ENGINE_LOG_MAX_CHARS - 1))
+                    ? ENGINE_LOG_MAX_CHARS - 1 : ENGINE_LOG_MAX_CHARS;
+            text = text.substring(0, end) + "...";
         }
         logger.log(engine, "consumes '" + namespace + "' upstream log (" + level.wireName()
                 + "): " + text);

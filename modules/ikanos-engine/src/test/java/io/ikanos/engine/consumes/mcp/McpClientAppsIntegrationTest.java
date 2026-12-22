@@ -236,4 +236,35 @@ class McpClientAppsIntegrationTest {
 
         assertTrue(error.getMessage().contains("forecast-view"), error.getMessage());
     }
+    @Test
+    void loadShouldRefuseAUiTemplateThatCallsAConsumedResource() {
+        IllegalStateException error = assertThrows(IllegalStateException.class,
+                () -> startConsumer("""
+                          call: weather.view
+                        forecast-city:
+                          uri: ui://front-desk/forecast/{city}
+                          mimeType: text/html;profile=mcp-app
+                          call: weather.view
+                """));
+
+        assertTrue(error.getMessage().contains("forecast-city"), error.getMessage());
+    }
+
+    @Test
+    void loadShouldRefuseAUiViewWhoseConsumedResourceMapsItsContents() {
+        IllegalStateException error = assertThrows(IllegalStateException.class, () -> {
+            consumer = new Capability(YAML.readValue(consumerYaml(publisherPort, consumerPort, """
+                              call: weather.view
+                    """).replace("""
+                          uri: ui://weather/forecast/index.html
+                """, """
+                          uri: ui://weather/forecast/index.html
+                          outputParameters:
+                            text: { type: string, value: $.text }
+                """), IkanosSpec.class));
+            consumer.start();
+        });
+
+        assertTrue(error.getMessage().contains("forecast-view"), error.getMessage());
+    }
 }
