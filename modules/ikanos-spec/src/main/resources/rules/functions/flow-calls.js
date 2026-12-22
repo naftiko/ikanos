@@ -158,7 +158,7 @@ function buildModel(capability) {
   }
 
   const mcpTools = new Map(); // "ns.tool" -> hints
-  const mcpReads = new Set(); // "ns.name" of consumed MCP resources and prompts: read-only
+  const mcpReads = new Set(); // "ns.name" of consumed MCP resources, prompts, skills: read-only
   const httpOperations = new Map(); // "ns.op" -> method
   const importedNamespaces = new Set(); // effective namespace of each consumes import
   // Consumed OpenAPI adapters (#1417): their methods are in the contract file, out of reach of
@@ -180,7 +180,8 @@ function buildModel(capability) {
         mcpTools.set(consumed.namespace + "." + t.key,
           t.value && typeof t.value.hints === "object" ? t.value.hints : null);
       }
-      for (const r of [...entries(consumed.resources), ...entries(consumed.prompts)]) {
+      for (const r of [...entries(consumed.resources), ...entries(consumed.prompts),
+        ...entries(consumed.skills)]) {
         mcpReads.add(consumed.namespace + "." + r.key);
       }
     } else if (consumed.type === "http") {
@@ -353,7 +354,7 @@ function checkSemantics(model, capability) {
       return field === "safe" ? safe : safe || hints.idempotent === true;
     }
     if (model.mcpReads.has(ref)) {
-      return true; // resources/read and prompts/get change nothing
+      return true; // resources/read (skills too) and prompts/get change nothing
     }
     if (model.httpOperations.has(ref)) {
       const method = model.httpOperations.get(ref);

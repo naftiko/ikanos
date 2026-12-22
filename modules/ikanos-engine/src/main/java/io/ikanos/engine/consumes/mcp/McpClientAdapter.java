@@ -58,6 +58,7 @@ import io.ikanos.spec.InputParameterSpec;
 import io.ikanos.spec.consumes.http.ConsumedOAuth2AuthenticationSpec;
 import io.ikanos.spec.consumes.mcp.McpClientPromptSpec;
 import io.ikanos.spec.consumes.mcp.McpClientResourceSpec;
+import io.ikanos.spec.consumes.mcp.McpClientSkillSpec;
 import io.ikanos.spec.consumes.mcp.McpClientSpec;
 import io.ikanos.spec.consumes.mcp.McpClientToolSpec;
 import io.ikanos.spec.exposes.mcp.McpPromptArgumentSpec;
@@ -70,11 +71,18 @@ import tools.jackson.core.JacksonException;
  * Consumed adapter for one upstream MCP server ({@code consumes: type: mcp}).
  *
  * <p>Reached from steps through {@link #prepare(String, Map)} like any consumed adapter. Only
- * declared tools, resources and prompts are reachable, each by its name, unique across the three;
- * upstream descriptions and annotations are never forwarded. A resource is read
- * ({@code resources/read}, {@link UpstreamRead}) and a prompt got ({@code prompts/get}) as a tool is
+ * declared tools, resources, prompts and skills are reachable, each by its name, unique across the
+ * four; upstream descriptions and annotations are never forwarded. A resource is read
+ * ({@code resources/read}, {@link UpstreamRead}), a prompt got ({@code prompts/get}) and a skill
+ * fetched (the {@code resources/read} of its {@code SKILL.md}, {@link McpSkills}) as a tool is
  * called, and their result is a {@link McpReadResult}. A resource read the upstream gives a
  * {@code ttlMs} for, with {@code cacheScope: public}, is kept that long, keyed by its URI.</p>
+ *
+ * <p>An {@link UpstreamListener} listens to the upstream's changes (MCP {@code 2026-07-28} only)
+ * when the adapter subscribes to a resource ({@code subscribe: true}) or an exposed MCP adapter
+ * re-exposes one of its items: each change drops what is kept of the upstream and is relayed to
+ * the exposed adapters ({@link UpstreamChange}). A re-exposed prompt or resource template asks the
+ * upstream for completions ({@link #complete}).</p>
  *
  * <ul>
  *   <li><b>Request</b> — {@code params.arguments} holds the tool's declared
@@ -89,8 +97,11 @@ import tools.jackson.core.JacksonException;
  *       references inside the schema itself resolve, never a remote {@code $ref}. It then lists
  *       the upstream's resources, resource templates and prompts, when it declares any, and fails
  *       on a missing one, or a prompt argument the upstream requires and the prompt does not
- *       declare. A legacy upstream is checked for its tools only: Restlet's client lists neither
- *       resources nor prompts in those revisions.</li>
+ *       declare. It fetches each declared skill, and fails on a missing one, one whose frontmatter
+ *       names another skill, or one of another version than its {@code pin}. A legacy upstream
+ *       is checked for its tools and skills only: Restlet's client lists neither resources nor
+ *       prompts in those revisions, and fails on a resource that subscribes, as it opens no listen
+ *       stream.</li>
  *   <li><b>Server card</b> — {@code discovery.card} is read when the adapter is built
  *       ({@link McpServerCards}): its first {@code streamable-http} remote gives the endpoint
  *       when none is declared, and its revisions the one {@code protocolVersion: auto} speaks.</li>
@@ -138,6 +149,10 @@ public class McpClientAdapter extends ClientAdapter {
      * keyed by URI: a later read of the same URI within that time is answered from here.
      */
     private final Map<String, KeptRead> reads = new ConcurrentHashMap<>();
+    /** The upstream's listen stream, or {@code null} when nothing listens to it. */
+    private volatile UpstreamListener listener;
+    /** Whether the listen stream connected once: a later connection may have missed changes. */
+    private volatile boolean subscribedOnce;
 
     public McpClientAdapter(Capability capability, McpClientSpec spec) {
         this(capability, spec, newClient(spec));
@@ -173,6 +188,7 @@ public class McpClientAdapter extends ClientAdapter {
     McpClientAdapter(Capability capability, McpClientSpec spec, Client client) {
         super(capability, spec);
         requireDistinctNames(spec);
+        requireFixedSubscriptions(spec);
         // Refuses an unknown protocolVersion before anything is started
         protocol(spec, null);
         Map<String, Object> bindings = capability != null ? capability.getBindings() : null;
@@ -265,8 +281,9 @@ public class McpClientAdapter extends ClientAdapter {
     }
 
     /**
-     * Fails when a name is declared twice across {@code tools}, {@code resources} and
-     * {@code prompts}: a step's {@code what: namespace.name} must reach one of them only.
+     * Fails when a name is declared twice across {@code tools}, {@code resources},
+     * {@code prompts} and {@code skills}: a step's {@code what: namespace.name} must reach one of
+     * them only.
      */
     static void requireDistinctNames(McpClientSpec spec) {
         Map<String, String> kinds = new LinkedHashMap<>();
@@ -274,16 +291,32 @@ public class McpClientAdapter extends ClientAdapter {
         blocks.put("tools", spec.getTools().keySet());
         blocks.put("resources", spec.getResources().keySet());
         blocks.put("prompts", spec.getPrompts().keySet());
+        blocks.put("skills", spec.getSkills().keySet());
         blocks.forEach((kind, names) -> {
             for (String name : names) {
                 String other = kinds.putIfAbsent(name, kind);
                 if (other != null) {
                     throw new IllegalArgumentException("consumes '" + spec.getNamespace()
                             + "' declares '" + name + "' under both " + other + " and " + kind
-                            + ": a name is unique across tools, resources and prompts");
+                            + ": a name is unique across tools, resources, prompts and skills");
                 }
             }
         });
+    }
+
+    /**
+     * Fails when a resource of a URI template subscribes: an upstream subscription names a URI,
+     * and which ones a template would need is known only when they are read.
+     */
+    static void requireFixedSubscriptions(McpClientSpec spec) {
+        for (McpClientResourceSpec resource : spec.getResources().values()) {
+            if (resource.isSubscribe() && resource.isTemplate()) {
+                throw new IllegalArgumentException("consumes '" + spec.getNamespace()
+                        + "': resource '" + resource.getName() + "' subscribes, and its uri is a"
+                        + " URI template (" + resource.getUri() + "): only a fixed URI can"
+                        + " subscribe");
+            }
+        }
     }
 
     /**
@@ -430,7 +463,13 @@ public class McpClientAdapter extends ClientAdapter {
         McpClientSpec spec = getMcpClientSpec();
         return spec.getTools().containsKey(operationName)
                 || spec.getResources().containsKey(operationName)
-                || spec.getPrompts().containsKey(operationName);
+                || spec.getPrompts().containsKey(operationName)
+                || spec.getSkills().containsKey(operationName);
+    }
+
+    /** Whether this adapter declares a skill named {@code name}. */
+    public boolean declaresSkill(String name) {
+        return getMcpClientSpec().getSkills().containsKey(name);
     }
 
     /** Whether this adapter declares a prompt named {@code name}. */
@@ -462,6 +501,10 @@ public class McpClientAdapter extends ClientAdapter {
             McpClientResourceSpec resource = getMcpClientSpec().getResources().get(operationName);
             if (resource != null) {
                 return prepareRead(resource, parameters);
+            }
+            McpClientSkillSpec skill = getMcpClientSpec().getSkills().get(operationName);
+            if (skill != null) {
+                return prepareFetch(skill, parameters);
             }
             McpClientPromptSpec prompt = getMcpClientSpec().getPrompts().get(operationName);
             return prompt == null ? null : prepareGet(prompt, parameters);
@@ -508,6 +551,17 @@ public class McpClientAdapter extends ClientAdapter {
         params.put("uri", uri);
         return new McpReadInvocation(this, UpstreamMethods.RESOURCES_READ, resource.getName(),
                 params, ConsumedOperationView.of(resource, null, null),
+                ConsumedAuthentication.withBindings(parameters,
+                        getCapability() != null ? getCapability().getBindings() : null));
+    }
+
+    /** The fetch of a declared skill: the {@code resources/read} of its {@code SKILL.md}. */
+    private ConsumedInvocation prepareFetch(McpClientSkillSpec skill,
+            Map<String, Object> parameters) {
+        ObjectNode params = JSON.createObjectNode();
+        params.put("uri", skill.skillUri());
+        return new McpReadInvocation(this, UpstreamMethods.RESOURCES_READ, skill.getName(),
+                params, ConsumedOperationView.of(skill, null, null),
                 ConsumedAuthentication.withBindings(parameters,
                         getCapability() != null ? getCapability().getBindings() : null));
     }
@@ -638,6 +692,25 @@ public class McpClientAdapter extends ClientAdapter {
      */
     ConsumedResult readResource(String name, ObjectNode params, ConsumedOperationView view,
             Map<String, Object> templates) {
+        KeptRead read = read(name, params, templates);
+        return McpReadResult.resource(view, read.result(), read.receivedAt());
+    }
+
+    /**
+     * Fetches a skill: reads its {@code SKILL.md}, or answers from a read kept, and checks it.
+     * Called inside the client span.
+     *
+     * @throws McpClientException when it is no skill of that name, or not of its pinned version
+     */
+    ConsumedResult fetchSkill(String name, ObjectNode params, ConsumedOperationView view,
+            Map<String, Object> templates) {
+        KeptRead read = read(name, params, templates);
+        return McpReadResult.skill(view, read.result(), read.receivedAt(), McpSkills.document(
+                getNamespace(), getMcpClientSpec().getSkills().get(name), read.result()));
+    }
+
+    /** One {@code resources/read}, or a read kept, with when it came. */
+    private KeptRead read(String name, ObjectNode params, Map<String, Object> templates) {
         String uri = params.path("uri").asString();
         long now = System.currentTimeMillis();
         // A journaled run reads through its journal, which restores what it read on a restart,
@@ -645,14 +718,14 @@ public class McpClientAdapter extends ClientAdapter {
         boolean journaled = io.ikanos.engine.execution.DurableScope.isJournaled();
         KeptRead kept = journaled ? null : reads.get(uri);
         if (kept != null && kept.expiresAt() > now) {
-            return McpReadResult.resource(view, kept.result(), kept.receivedAt());
+            return kept;
         }
         JsonNode result = new UpstreamRead(this, transport, UpstreamMethods.RESOURCES_READ, name,
                 params, templates).run();
         if (!journaled) {
             keep(uri, result, now);
         }
-        return McpReadResult.resource(view, result, now);
+        return new KeptRead(result, now, now);
     }
 
     /** Keeps a read the upstream says is public and fresh for a while, within the bound. */
@@ -864,25 +937,43 @@ public class McpClientAdapter extends ClientAdapter {
         // off, the upstream may be unreachable when the capability starts
         transport.open();
         McpClientSpec spec = getMcpClientSpec();
-        if (!spec.isDiscoveryVerify()) {
-            return;
+        if (spec.isDiscoveryVerify()) {
+            discover(spec);
         }
-        if (!spec.getTools().isEmpty() || (spec.getResources().isEmpty()
-                && spec.getPrompts().isEmpty())) {
+        startListener();
+    }
+
+    /**
+     * {@code discovery: verify}: checks the declared tools, resources, prompts and skills against
+     * the upstream, and that it can be listened to when a resource subscribes.
+     *
+     * @throws IllegalStateException naming every mismatch
+     */
+    private void discover(McpClientSpec spec) {
+        boolean reads = !spec.getResources().isEmpty() || !spec.getPrompts().isEmpty()
+                || !spec.getSkills().isEmpty();
+        if (!spec.getTools().isEmpty() || !reads) {
             verify(listTools());
         }
-        if (spec.getResources().isEmpty() && spec.getPrompts().isEmpty()) {
-            return;
-        }
-        if (transport.isLegacy()) {
-            Context.getCurrentLogger().info("consumes '" + getNamespace() + "': the upstream"
-                    + " speaks a legacy revision, whose resources and prompts Restlet's MCP client"
-                    + " cannot list: they are checked by their first read or get");
+        if (!reads) {
             return;
         }
         List<String> problems = new ArrayList<>();
-        verifyResources(problems);
-        verifyPrompts(problems);
+        verifySkills(problems);
+        if (transport.isLegacy()) {
+            if (!spec.getResources().isEmpty() || !spec.getPrompts().isEmpty()) {
+                Context.getCurrentLogger().info("consumes '" + getNamespace() + "': the upstream"
+                        + " speaks a legacy revision, whose resources and prompts Restlet's MCP"
+                        + " client cannot list: they are checked by their first read or get");
+            }
+            spec.getResources().values().stream().filter(McpClientResourceSpec::isSubscribe)
+                    .forEach(resource -> problems.add("resource '" + resource.getName()
+                            + "' subscribes: " + transport.legacyRefusal(
+                                    "opens no listen stream")));
+        } else {
+            verifyResources(problems);
+            verifyPrompts(problems);
+        }
         if (!problems.isEmpty()) {
             throw new IllegalStateException("consumes type mcp '" + getNamespace() + "' ("
                     + getEndpoint() + ") failed discovery: " + String.join("; ", problems));
@@ -891,9 +982,233 @@ public class McpClientAdapter extends ClientAdapter {
 
     @Override
     public void stop() throws Exception {
+        UpstreamListener stopped = listener;
+        listener = null;
+        if (stopped != null) {
+            stopped.stop();
+        }
+        subscribedOnce = false;
         transport.stop();
         reads.clear();
         client.stop();
+    }
+
+    /**
+     * Fetches each declared skill, as a step would, outside any call: it must be there, named as
+     * declared, and of its {@code pin} version.
+     */
+    void verifySkills(List<String> problems) {
+        Map<String, Object> templates = ConsumedAuthentication.withBindings(null,
+                getCapability() != null ? getCapability().getBindings() : null);
+        boolean withCredential =
+                ConsumedAuthentication.canRender(getMcpClientSpec().getAuthentication(), templates);
+        for (McpClientSkillSpec skill : getMcpClientSpec().getSkills().values()) {
+            ObjectNode params = JSON.createObjectNode();
+            params.put("uri", skill.skillUri());
+            try {
+                McpSkills.document(getNamespace(), skill, transport.call(
+                        UpstreamMethods.RESOURCES_READ, skill.getName(), params, templates,
+                        withCredential));
+            } catch (McpClientException e) {
+                problems.add(io.ikanos.engine.execution.StepOutcomes.NOT_FOUND
+                        .equals(e.stepOutcome())
+                        ? "skill '" + skill.getName() + "' (" + skill.skillUri()
+                                + ") not found upstream"
+                        : "skill '" + skill.getName() + "': " + e.getMessage());
+            }
+        }
+    }
+
+    /**
+     * Opens the upstream's listen stream when something uses it ({@link #listenFilter()}): it is
+     * opened in the background, so a start with {@code discovery: off} does not wait for it.
+     */
+    void startListener() {
+        UpstreamListener.Filter filter = listenFilter();
+        if (filter.isEmpty()) {
+            return;
+        }
+        UpstreamListener started = new UpstreamListener(transport, getNamespace(), filter,
+                this::changed);
+        listener = started;
+        started.start();
+    }
+
+    /** The listen stream, or {@code null}, for the tests. */
+    UpstreamListener listener() {
+        return listener;
+    }
+
+    /**
+     * What the listen stream asks for: the updates of the resources that subscribe, and the list
+     * changes of what an exposed MCP adapter of the capability re-exposes with a {@code call} to
+     * this namespace (tools, resources and skills, prompts). Empty when nothing uses it.
+     */
+    UpstreamListener.Filter listenFilter() {
+        McpClientSpec spec = getMcpClientSpec();
+        List<String> uris = spec.getResources().values().stream()
+                .filter(McpClientResourceSpec::isSubscribe).map(McpClientResourceSpec::getUri)
+                .distinct().toList();
+        boolean tools = false;
+        boolean resources = false;
+        boolean prompts = false;
+        Capability capability = getCapability();
+        if (capability != null && capability.getSpec() != null
+                && capability.getSpec().getCapability() != null) {
+            String prefix = getNamespace() + ".";
+            for (io.ikanos.spec.exposes.ServerSpec exposed
+                    : capability.getSpec().getCapability().getExposes()) {
+                if (!(exposed instanceof io.ikanos.spec.exposes.mcp.McpServerSpec mcp)) {
+                    continue;
+                }
+                tools |= mcp.getTools().values().stream().anyMatch(tool -> tool != null
+                        && tool.getCall() != null
+                        && startsWith(tool.getCall().getOperation(), prefix));
+                resources |= mcp.getResources().values().stream().anyMatch(resource ->
+                        resource.getCall() != null
+                                && startsWith(resource.getCall().getOperation(), prefix))
+                        || mcp.getSkills().values().stream().anyMatch(skill ->
+                                startsWith(skill.getCall(), prefix));
+                prompts |= mcp.getPrompts().values().stream().anyMatch(prompt ->
+                        prompt != null && startsWith(prompt.getCall(), prefix));
+            }
+        }
+        return new UpstreamListener.Filter(uris, tools, resources, prompts);
+    }
+
+    private static boolean startsWith(String reference, String prefix) {
+        return reference != null && reference.startsWith(prefix);
+    }
+
+    /**
+     * What a change of the upstream does: what is kept of it is dropped, then the change is
+     * relayed to the exposed MCP adapters. A connection that is not the first may have missed
+     * changes, so it counts as a change of everything listened to.
+     */
+    void changed(io.modelcontextprotocol.modern.client.SubscriptionEvent event) {
+        List<UpstreamChange> changes = new ArrayList<>();
+        String namespace = getNamespace();
+        if (event instanceof io.modelcontextprotocol.modern.client.SubscriptionEvent.Subscribed) {
+            boolean again = subscribedOnce;
+            subscribedOnce = true;
+            reads.clear();
+            transport.methods().clear();
+            if (again) {
+                UpstreamListener.Filter filter = listenFilter();
+                Set<String> subscribed = new java.util.LinkedHashSet<>();
+                getMcpClientSpec().getResources().values().stream()
+                        .filter(McpClientResourceSpec::isSubscribe)
+                        .forEach(resource -> subscribed.add(resource.getName()));
+                if (!subscribed.isEmpty()) {
+                    changes.add(new UpstreamChange(namespace,
+                            UpstreamChange.Kind.RESOURCE_UPDATED, subscribed));
+                }
+                if (filter.tools()) {
+                    changes.add(new UpstreamChange(namespace,
+                            UpstreamChange.Kind.TOOLS_LIST_CHANGED, null));
+                }
+                if (filter.resources()) {
+                    changes.add(new UpstreamChange(namespace,
+                            UpstreamChange.Kind.RESOURCES_LIST_CHANGED, null));
+                }
+                if (filter.prompts()) {
+                    changes.add(new UpstreamChange(namespace,
+                            UpstreamChange.Kind.PROMPTS_LIST_CHANGED, null));
+                }
+            }
+        } else if (event instanceof io.modelcontextprotocol.modern.client.SubscriptionEvent
+                .ToolsListChanged) {
+            transport.methods().clear();
+            changes.add(new UpstreamChange(namespace, UpstreamChange.Kind.TOOLS_LIST_CHANGED,
+                    null));
+        } else if (event instanceof io.modelcontextprotocol.modern.client.SubscriptionEvent
+                .ResourcesListChanged) {
+            reads.clear();
+            changes.add(new UpstreamChange(namespace, UpstreamChange.Kind.RESOURCES_LIST_CHANGED,
+                    null));
+        } else if (event instanceof io.modelcontextprotocol.modern.client.SubscriptionEvent
+                .PromptsListChanged) {
+            changes.add(new UpstreamChange(namespace, UpstreamChange.Kind.PROMPTS_LIST_CHANGED,
+                    null));
+        } else if (event instanceof io.modelcontextprotocol.modern.client.SubscriptionEvent
+                .ResourceUpdated updated) {
+            String uri = updated.uri();
+            reads.keySet().removeIf(kept -> within(kept, uri) || within(uri, kept));
+            Set<String> names = new java.util.LinkedHashSet<>();
+            getMcpClientSpec().getResources().values().stream()
+                    .filter(resource -> resource.isSubscribe() && within(uri, resource.getUri()))
+                    .forEach(resource -> names.add(resource.getName()));
+            if (!names.isEmpty()) {
+                changes.add(new UpstreamChange(namespace, UpstreamChange.Kind.RESOURCE_UPDATED,
+                        names));
+            }
+        }
+        relay(changes);
+    }
+
+    /** Whether {@code uri} is {@code base} or a sub-resource of it, as MCP lets an update be. */
+    static boolean within(String uri, String base) {
+        return uri.equals(base) || uri.startsWith(base.endsWith("/") ? base : base + "/");
+    }
+
+    /** Hands each change to every exposed MCP adapter of the capability. */
+    private void relay(List<UpstreamChange> changes) {
+        Capability capability = getCapability();
+        if (changes.isEmpty() || capability == null || capability.getServerAdapters() == null) {
+            return;
+        }
+        for (io.ikanos.engine.exposes.ServerAdapter adapter : capability.getServerAdapters()) {
+            if (adapter instanceof io.ikanos.engine.exposes.mcp.McpServerAdapter mcp) {
+                changes.forEach(mcp::relayUpstreamChange);
+            }
+        }
+    }
+
+    /**
+     * Asks the upstream for the completions of an argument of the declared prompt {@code name},
+     * or of a variable of the URI template of the declared resource {@code name}
+     * ({@code completion/complete}, MCP {@code 2026-07-28} only). The request belongs to no call
+     * of a step: it carries the credential the bindings alone render.
+     *
+     * @param argument the upstream argument or variable, and what was typed of it
+     * @param context the values of the other arguments, by upstream name
+     * @return the upstream's {@code completion}: {@code values}, maybe {@code total} and
+     *         {@code hasMore}
+     * @throws IllegalStateException when the upstream speaks a legacy revision
+     * @throws McpClientException when {@code name} is no prompt nor resource template, or when the
+     *         upstream fails
+     */
+    public JsonNode complete(String name, String argument, String value,
+            Map<String, String> context) {
+        McpClientSpec spec = getMcpClientSpec();
+        ObjectNode params = JSON.createObjectNode();
+        ObjectNode ref = params.putObject("ref");
+        if (spec.getPrompts().containsKey(name)) {
+            ref.put("type", "ref/prompt").put("name", name);
+        } else if (spec.getResources().containsKey(name)
+                && spec.getResources().get(name).isTemplate()) {
+            ref.put("type", "ref/resource").put("uri", spec.getResources().get(name).getUri());
+        } else {
+            throw new McpClientException("consumes '" + getNamespace() + "' declares no prompt"
+                    + " nor resource template '" + name + "' to complete");
+        }
+        params.putObject("argument").put("name", argument).put("value", value);
+        if (context != null && !context.isEmpty()) {
+            ObjectNode arguments = params.putObject("context").putObject("arguments");
+            context.forEach(arguments::put);
+        }
+        if (transport.isLegacy()) {
+            throw new IllegalStateException("consumes '" + getNamespace() + "' speaks the legacy"
+                    + " revision " + transport.negotiatedVersion() + ", whose completions"
+                    + " Restlet's MCP client cannot ask for (MCP " + McpProtocol.MODERN_VERSION
+                    + " only)");
+        }
+        Map<String, Object> templates = ConsumedAuthentication.withBindings(null,
+                getCapability() != null ? getCapability().getBindings() : null);
+        boolean withCredential =
+                ConsumedAuthentication.canRender(spec.getAuthentication(), templates);
+        return transport.call(UpstreamMethods.COMPLETION_COMPLETE, name, params, templates,
+                withCredential).path("completion");
     }
 
     /**

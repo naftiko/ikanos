@@ -1605,11 +1605,12 @@ public class IkanosPolychroRulesetTest {
     }
 
     @Test
-    public void flowCallSemanticsShouldNotFireWhenASafeFlowReadsAConsumedMcpResourceOrPrompt() {
+    public void flowCallSemanticsShouldNotFireWhenASafeFlowReadsAConsumedMcpResourcePromptOrSkill() {
         LintResult result = lintFixtureAtSeverity("rules/polychro-mcp-consumes-compliant.yaml",
             "info");
         assertTrue(!result.output().contains("ikanos-flow-call-semantics-conservative"),
-            "Expected resources/read and prompts/get to count as safe and idempotent.\n"
+            "Expected resources/read, prompts/get and skill fetches to count as safe and"
+                + " idempotent.\n"
                 + result.output());
     }
 

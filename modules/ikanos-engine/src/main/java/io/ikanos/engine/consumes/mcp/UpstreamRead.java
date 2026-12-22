@@ -32,7 +32,8 @@ import tools.jackson.databind.ObjectMapper;
 import tools.jackson.databind.node.ObjectNode;
 
 /**
- * One {@code resources/read} or {@code prompts/get} to an upstream MCP server, the sibling of
+ * One {@code resources/read} (of a resource, or of a skill's {@code SKILL.md}) or
+ * {@code prompts/get} to an upstream MCP server, the sibling of
  * {@link UpstreamCall} for what is read rather than called.
  *
  * <p>Inside a journaled run, the request is one action of a small journaled run of its own,
@@ -59,7 +60,7 @@ final class UpstreamRead {
 
     /**
      * @param method {@code resources/read} or {@code prompts/get}
-     * @param target the consumed resource's or prompt's local name, which failures name
+     * @param target the consumed resource's, prompt's or skill's local name, which failures name
      * @param params the request's params: {@code uri}, or {@code name} and {@code arguments}
      */
     UpstreamRead(McpClientAdapter adapter, RestletUpstreamTransport transport, String method,
@@ -141,7 +142,9 @@ final class UpstreamRead {
     }
 
     private String describe() {
-        return "Upstream MCP " + (UpstreamMethods.RESOURCES_READ.equals(method) ? "resource "
-                : "prompt ") + adapter.getNamespace() + "." + target;
+        String kind = UpstreamMethods.PROMPTS_GET.equals(method) ? "prompt "
+                : adapter.getMcpClientSpec().getSkills().containsKey(target) ? "skill "
+                : "resource ";
+        return "Upstream MCP " + kind + adapter.getNamespace() + "." + target;
     }
 }

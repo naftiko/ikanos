@@ -34,9 +34,9 @@ import io.ikanos.spec.consumes.http.ConsumedAuthenticationDeserializer;
  * <p>Targets one upstream MCP server over Streamable HTTP, in the revision {@code protocolVersion}
  * names: {@code 2026-07-28} ({@code modern}), {@code 2025-11-25} and earlier ({@code legacy}), or
  * whichever the server speaks ({@code auto}, the default). Declares the curated subset of upstream
- * tools, resources and prompts a capability may use: tools and prompts keyed by their upstream
- * name, so they keep it on both sides of the seam, resources by a local name with their upstream
- * {@code uri}. A name is unique across the three blocks.</p>
+ * tools, resources, prompts and skills a capability may use: tools, prompts and skills keyed by
+ * their upstream name, so they keep it on both sides of the seam, resources by a local name with
+ * their upstream {@code uri}. A name is unique across the four blocks.</p>
  *
  * <h2>Thread safety</h2>
  * Scalar fields are held in {@link AtomicReference}s and the tools map is synchronized, matching
@@ -85,6 +85,11 @@ public class McpClientSpec extends ClientSpec {
     @JsonInclude(JsonInclude.Include.NON_EMPTY)
     @JsonDeserialize(using = McpClientPromptMapDeserializer.class)
     private final Map<String, McpClientPromptSpec> prompts =
+            Collections.synchronizedMap(new LinkedHashMap<>());
+
+    @JsonInclude(JsonInclude.Include.NON_EMPTY)
+    @JsonDeserialize(using = McpClientSkillMapDeserializer.class)
+    private final Map<String, McpClientSkillSpec> skills =
             Collections.synchronizedMap(new LinkedHashMap<>());
 
     public McpClientSpec() {
@@ -264,6 +269,21 @@ public class McpClientSpec extends ClientSpec {
             values.forEach((name, prompt) -> {
                 prompt.setName(name);
                 prompts.put(name, prompt);
+            });
+        }
+    }
+
+    /** @return declared skills keyed by upstream skill name */
+    public Map<String, McpClientSkillSpec> getSkills() {
+        return skills;
+    }
+
+    public void setSkills(Map<String, McpClientSkillSpec> values) {
+        skills.clear();
+        if (values != null) {
+            values.forEach((name, skill) -> {
+                skill.setName(name);
+                skills.put(name, skill);
             });
         }
     }

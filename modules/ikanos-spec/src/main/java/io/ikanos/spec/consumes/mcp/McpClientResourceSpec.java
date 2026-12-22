@@ -28,7 +28,9 @@ import io.ikanos.spec.OperationSpec;
  * are the inputs of a read: a step's {@code with}, or the variables of the exposed URI of an
  * {@code McpResource} that {@code call}s it. Extends {@link OperationSpec} to reuse {@code name},
  * {@code description} and consumed {@code outputParameters}, evaluated against the response
- * document of a read. The description is local, never copied from the upstream.</p>
+ * document of a read. The description is local, never copied from the upstream. With
+ * {@code subscribe}, a resource of a fixed URI is listened for on the upstream's
+ * {@code subscriptions/listen} stream.</p>
  */
 public class McpClientResourceSpec extends OperationSpec {
 
@@ -38,6 +40,7 @@ public class McpClientResourceSpec extends OperationSpec {
 
     private volatile String uri;
     private volatile String mimeType;
+    private volatile boolean subscribe;
 
     public McpClientResourceSpec() {
         super();
@@ -60,6 +63,19 @@ public class McpClientResourceSpec extends OperationSpec {
 
     public void setMimeType(String mimeType) {
         this.mimeType = mimeType;
+    }
+
+    /**
+     * @return whether the upstream's updates of this resource are listened for, and relayed to the
+     *         subscribers of the exposed resources that {@code call} it
+     */
+    @JsonInclude(JsonInclude.Include.NON_DEFAULT)
+    public boolean isSubscribe() {
+        return subscribe;
+    }
+
+    public void setSubscribe(boolean subscribe) {
+        this.subscribe = subscribe;
     }
 
     /** Whether {@link #getUri()} is a URI template, with at least one variable. */

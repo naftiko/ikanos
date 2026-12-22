@@ -64,12 +64,17 @@ public class SkillsListHandler extends McpCallHandler {
 
     /**
      * Build a skill entry: the {@code SKILL.md} URI, its frontmatter and the complete list of its
-     * files with their digests and sizes ({@code SKILL.md} included).
+     * files with their digests and sizes ({@code SKILL.md} included), or {@code "dynamic"} for a
+     * skill that re-exposes a consumed MCP skill, whose content is the upstream's.
      */
     static ObjectNode skillEntry(ObjectMapper mapper, SkillManifest manifest) {
         ObjectNode entry = mapper.createObjectNode();
         entry.put("uri", manifest.uri());
         entry.set("frontmatter", mapper.valueToTree(manifest.frontmatter()));
+        if (manifest.dynamic()) {
+            entry.put("resources", "dynamic");
+            return entry;
+        }
         ArrayNode resources = entry.putArray("resources");
         for (SkillManifest.SkillFile file : manifest.files()) {
             ObjectNode resource = resources.addObject();

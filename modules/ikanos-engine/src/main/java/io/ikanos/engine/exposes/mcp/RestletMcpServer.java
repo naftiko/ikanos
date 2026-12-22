@@ -174,12 +174,20 @@ final class RestletMcpServer {
         // key, as McpRequestState does, so a round can be answered by another replica
         server.setRequestStateKey(requestStateKey(adapter.getCapability().getSealingKey()));
         server.getInterceptors().add(authorization(dispatcher));
-        // Ikanos never publishes resource updates: a listen stream doesn't offer them
-        // (restlet-framework-java#1751), and server/discover says resources.subscribe false
-        server.setResourceSubscriptions(false);
-        server.getInterceptors().add(asTheDefaultServerAdvertises());
+        // Ikanos publishes no change of its own: only those of the consumed MCP servers it
+        // re-exposes, relayed (UpstreamChange), so a listen stream offers those alone, and
+        // server/discover advertises them alone
+        ReExposedItems relayed = adapter.getReExposedItems();
+        java.util.Set<String> relayedUris = relayed.relayedUris();
+        boolean toolsChange = relayed.relaysTools(null);
+        boolean resourcesChange = relayed.relaysResources(null);
+        boolean promptsChange = relayed.relaysPrompts(null);
+        server.setResourceSubscriptions(!relayedUris.isEmpty());
+        server.getInterceptors().add(asTheDefaultServerAdvertises(!relayedUris.isEmpty(),
+                toolsChange, resourcesChange, promptsChange));
         server.getInterceptors().add(logLevelMustBeALevel());
-        server.setSubscriptionRestriction(withoutResourceUpdates());
+        server.setSubscriptionRestriction(relayedOnly(relayedUris, toolsChange, resourcesChange,
+                promptsChange, (http, uri) -> mayRead(dispatcher, http, uri)));
         // What the endpoint URL asks, read on every request: Restlet answers tools/list itself,
         // so the tag filter is a tool filter there
         ToolSearchCatalog catalog = adapter.getToolSearchCatalog();
@@ -211,9 +219,8 @@ final class RestletMcpServer {
         // declares completions. Each prompt and template gets one, so a known one without
         // completions gets an empty list; the authorization interceptor checks the requirement
         // of the prompt or template the ref names (ProtocolDispatcher#requirementsFor).
-        McpAsyncCompletionHandler completions =
-                CompletionCompleteHandler.servesCompletions(adapter.getMcpServerSpec())
-                        ? completionHandler(dispatcher, mapper) : null;
+        McpAsyncCompletionHandler completions = adapter.servesCompletions()
+                ? completionHandler(dispatcher, mapper) : null;
         // Resources, templates and prompts, listed from the JSON Ikanos's list handlers write,
         // and read or rendered by its handlers: Ikanos picks which resource serves a URI
         McpCallHandler reads = dispatcher.getMethodHandler(ResourcesReadHandler.METHOD_NAME);
@@ -614,29 +621,92 @@ final class RestletMcpServer {
     }
 
     /**
-     * Honours none of the {@code subscriptions/listen} fields MCP defines: Ikanos never sends
-     * resource updates, and its lists of tools, resources and prompts never change after start,
-     * so the acknowledgment must not promise them (MCP 2026-07-28: it reflects the subset the
-     * server agreed to honour). Extension fields, such as the tasks stream, stay.
+     * Honours none of the {@code subscriptions/listen} fields MCP defines: for an adapter that
+     * relays no change of a consumed MCP server ({@link #relayedOnly}).
      */
     static io.modelcontextprotocol.modern.server.SubscriptionRestriction withoutResourceUpdates() {
-        return (context, requested, honoured) -> Mono.just(honoured
-                .with(McpSchema.SubscriptionFilter.RESOURCE_SUBSCRIPTIONS, null)
-                .with(McpSchema.SubscriptionFilter.TOOLS_LIST_CHANGED, null)
-                .with(McpSchema.SubscriptionFilter.RESOURCES_LIST_CHANGED, null)
-                .with(McpSchema.SubscriptionFilter.PROMPTS_LIST_CHANGED, null));
+        return relayedOnly(java.util.Set.of(), false, false, false, (http, uri) -> false);
+    }
+
+    /**
+     * Whether the caller of {@code http} may read {@code uri}, as the authorization interceptor
+     * would let a {@code resources/read} of it through ({@link #authorization}): so a caller
+     * learns of the updates of a resource only when it may read the resource. Over stdio, with no
+     * HTTP request, it may.
+     */
+    static boolean mayRead(ProtocolDispatcher dispatcher, Request http, String uri) {
+        if (http == null) {
+            return true;
+        }
+        JsonNode read = envelope(null, ResourcesReadHandler.METHOD_NAME, Map.of("uri", uri));
+        if (AccessControl.isAnonymous(http)) {
+            return dispatcher.allowsAnonymous(read, http);
+        }
+        for (AuthorizationSpec requirement : dispatcher.requirementsFor(read, http)) {
+            if (!AccessControl.allows(requirement, http)) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    /**
+     * Honours, of the {@code subscriptions/listen} fields MCP defines, only the changes Ikanos
+     * relays from the consumed MCP servers it re-exposes ({@link ReExposedItems}): the updates of
+     * the resources of {@code uris}, and the list changes of tools, resources or prompts when it
+     * relays them. Its own lists never change after start, and it publishes no update of its own,
+     * so the acknowledgment must not promise more (MCP 2026-07-28: it reflects the subset the
+     * server agreed to honour). Of the resources, only those the caller may read
+     * ({@code mayRead}, given the HTTP request of the stream, or {@code null} over stdio) are
+     * honoured. Extension fields, such as the tasks stream, stay.
+     */
+    static io.modelcontextprotocol.modern.server.SubscriptionRestriction relayedOnly(
+            java.util.Set<String> uris, boolean tools, boolean resources, boolean prompts,
+            BiPredicate<Request, String> mayRead) {
+        return (context, requested, honoured) -> {
+            Request http = context.transportContext()
+                    .get(McpProtocol.CONTEXT_KEY) instanceof McpRequestContext restlet
+                            ? restlet.transportRequest().orElse(null) : null;
+            List<String> kept = honoured.resourceSubscriptionsOrEmpty().stream()
+                    .filter(uri -> uris.contains(uri) && mayRead.test(http, uri)).toList();
+            return Mono.just(honoured
+                    .with(McpSchema.SubscriptionFilter.RESOURCE_SUBSCRIPTIONS,
+                            kept.isEmpty() ? null : kept)
+                    .with(McpSchema.SubscriptionFilter.TOOLS_LIST_CHANGED,
+                            tools && honoured.wantsToolsListChanged() ? Boolean.TRUE : null)
+                    .with(McpSchema.SubscriptionFilter.RESOURCES_LIST_CHANGED,
+                            resources && honoured.wantsResourcesListChanged() ? Boolean.TRUE
+                                    : null)
+                    .with(McpSchema.SubscriptionFilter.PROMPTS_LIST_CHANGED,
+                            prompts && honoured.wantsPromptsListChanged() ? Boolean.TRUE : null));
+        };
+    }
+
+    /** {@link #asTheDefaultServerAdvertises(boolean, boolean, boolean, boolean)}, relaying nothing. */
+    static McpInterceptor asTheDefaultServerAdvertises() {
+        return asTheDefaultServerAdvertises(false, false, false, false);
     }
 
     /**
      * Advertises only what Ikanos does on {@code server/discover}: Restlet adds
-     * {@code listChanged} to tools, resources and prompts, which Ikanos never notifies, as its
-     * lists are fixed at start, and has no switch for it. With resource subscriptions turned off,
-     * Restlet 3.0.0-m4 still writes {@code subscribe: false}, where Ikanos leaves the field out.
+     * {@code listChanged} to tools, resources and prompts, which Ikanos notifies only when it
+     * relays the list changes of a consumed MCP server it re-exposes ({@link ReExposedItems}), as
+     * its own lists are fixed at start, and has no switch for it. With resource subscriptions
+     * turned off, Restlet 3.0.0-m4 still writes {@code subscribe: false}, where Ikanos leaves the
+     * field out; it is {@code true} when Ikanos relays the updates of a subscribed resource.
      * The SDK lists the modern version only in {@code supportedVersions}, where Restlet's
      * {@code -32022} also names the legacy one its edge serves: the list is
      * {@link ProtocolDispatcher#SERVED_PROTOCOL_VERSIONS}, as the server card's.
+     *
+     * @param subscribe whether resource updates are relayed
+     * @param tools whether the list changes of tools are relayed
+     * @param resources whether the list changes of resources are relayed
+     * @param prompts whether the list changes of prompts are relayed
      */
-    static McpInterceptor asTheDefaultServerAdvertises() {
+    static McpInterceptor asTheDefaultServerAdvertises(boolean subscribe, boolean tools,
+            boolean resources, boolean prompts) {
+        Map<String, Boolean> listChanged = Map.of("tools", tools, "resources", resources,
+                "prompts", prompts);
         return (message, context, chain) -> chain.proceed(message, context).map(response -> {
             if (message instanceof JsonRpc.JSONRPCRequest request
                     && "server/discover".equals(request.method()) && response.error() == null
@@ -654,6 +724,12 @@ final class RestletMcpServer {
                     if (result.path("capabilities").path(feature) instanceof ObjectNode advertised) {
                         changed |= advertised.remove("listChanged") != null;
                         changed |= advertised.remove("subscribe") != null;
+                        if (listChanged.get(feature)) {
+                            advertised.put("listChanged", true);
+                        }
+                        if (subscribe && "resources".equals(feature)) {
+                            advertised.put("subscribe", true);
+                        }
                     }
                 }
                 if (result instanceof ObjectNode fields) {

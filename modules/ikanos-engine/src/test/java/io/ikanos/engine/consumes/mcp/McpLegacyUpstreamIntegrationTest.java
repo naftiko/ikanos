@@ -134,6 +134,12 @@ class McpLegacyUpstreamIntegrationTest {
                     "structuredContent":{"total":42}}""";
             case "resources/read" -> {
                 String uri = rpc.path("params").path("uri").asString();
+                if (uri.equals("skill://invoicing/SKILL.md")) {
+                    yield """
+                            "result":{"contents":[{"uri":"skill://invoicing/SKILL.md",\
+                            "mimeType":"text/markdown","text":"---\\nname: invoicing\\n\
+                            metadata:\\n  version: \\"1.2\\"\\n---\\n\\n# Invoicing\\n"}]}""";
+                }
                 yield uri.equals("invoices://1") ? """
                         "result":{"contents":[{"uri":"invoices://1","mimeType":"application/json",\
                         "text":"{\\"id\\":\\"1\\"}"}]}""" : """
@@ -164,6 +170,12 @@ class McpLegacyUpstreamIntegrationTest {
     }
 
     private McpClientAdapter start(String protocolVersion, String token) throws Exception {
+        return start(protocolVersion, token, "");
+    }
+
+    /** @param more more blocks of the consumed adapter, at the indent of a block */
+    private McpClientAdapter start(String protocolVersion, String token, String more)
+            throws Exception {
         adapter = new McpClientAdapter(null, (McpClientSpec) YAML.readValue("""
                 type: mcp
                 namespace: old
@@ -189,7 +201,7 @@ class McpLegacyUpstreamIntegrationTest {
                     description: Greets someone
                     arguments:
                       name: { description: Who, required: true }
-                """.formatted(port, protocolVersion, token), ClientSpec.class));
+                """.formatted(port, protocolVersion, token) + more, ClientSpec.class));
         adapter.start();
         return adapter;
     }
@@ -365,5 +377,55 @@ class McpLegacyUpstreamIntegrationTest {
             String id = line.substring(0, line.indexOf(' '));
             assertEquals(id + " Bearer token-" + id, line);
         }
+    }
+
+    @Test
+    void fetchShouldGiveTheSkillDocumentOnALegacyUpstream() throws Exception {
+        start("auto", "old-token", """
+                skills:
+                  invoicing:
+                    description: How to invoice
+                    pin: "1.2"
+                """);
+
+        JsonNode document = adapter.prepare("invoicing", Map.of()).invoke().document();
+
+        assertEquals("invoicing", document.path("name").asString(), document.toString());
+        assertEquals("1.2", document.path("version").asString(), document.toString());
+        assertTrue(document.path("markdown").asString().contains("# Invoicing"),
+                document.toString());
+    }
+
+    @Test
+    void startShouldFailNamingTheRevisionWhenAResourceSubscribesOnALegacyUpstream() {
+        adapter = new McpClientAdapter(null, (McpClientSpec) YAML.readValue("""
+                type: mcp
+                namespace: old
+                endpoint: http://localhost:%d/mcp
+                discovery: verify
+                resources:
+                  status:
+                    uri: invoices://1
+                    description: The first invoice
+                    subscribe: true
+                """.formatted(port), ClientSpec.class));
+
+        IllegalStateException error = assertThrows(IllegalStateException.class,
+                () -> adapter.start());
+
+        assertTrue(error.getMessage().contains("resource 'status' subscribes"),
+                error.getMessage());
+        assertTrue(error.getMessage().contains("2025-11-25"), error.getMessage());
+    }
+
+    @Test
+    void completeShouldBeRefusedNamingTheRevisionOnALegacyUpstream() throws Exception {
+        start("auto");
+
+        IllegalStateException error = assertThrows(IllegalStateException.class,
+                () -> adapter.complete("greet", "name", "A", Map.of()));
+
+        assertTrue(error.getMessage().contains("2025-11-25"), error.getMessage());
+        assertTrue(requests("completion/complete").isEmpty(), seen.toString());
     }
 }

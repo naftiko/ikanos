@@ -1,7 +1,8 @@
 # Polychro fixture — consumed MCP rules MUST NOT FIRE:
 #   HTTPS to a remote host, plain HTTP only to loopback (with and without a port),
 #   an endpoint taken whole from a binding, a server card over HTTPS, and every consumed tool
-#   declares hints. A safe flow may read a consumed MCP resource and get a consumed MCP prompt.
+#   declares hints. A safe flow may read a consumed MCP resource, get a consumed MCP prompt,
+#   and fetch a consumed MCP skill.
 ikanos: "1.0.0-beta12"
 info:
   title: "Consumed MCP rules — compliant"
@@ -75,6 +76,10 @@ capability:
             id:
               description: The invoice id
               required: true
+      skills:
+        invoicing:
+          description: How to handle invoices
+          pin: "2.1.0"
   aggregates:
     - title: invoice flows
       namespace: invoices
@@ -93,6 +98,14 @@ capability:
             - name: prompt
               type: call
               what: card-billing.summarize-invoice
+        invoicing-guide:
+          description: Safe flow fetching a consumed MCP skill
+          semantics:
+            safe: true
+          steps:
+            - name: guide
+              type: call
+              what: card-billing.invoicing
   exposes:
     - type: mcp
       namespace: billing-mcp

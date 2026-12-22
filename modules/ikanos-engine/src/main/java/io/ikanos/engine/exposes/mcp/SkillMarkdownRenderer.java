@@ -33,8 +33,10 @@ import tools.jackson.dataformat.yaml.YAMLWriteFeature;
  *
  * <p>Rendering is deterministic (stable key order, LF line endings, no line splitting), so the
  * digest is stable across restarts and operating systems.</p>
+ *
+ * <p>{@link #parseAuthored} also reads the {@code SKILL.md} of a consumed MCP skill.</p>
  */
-final class SkillMarkdownRenderer {
+public final class SkillMarkdownRenderer {
 
     /** Prefix of extra frontmatter fields mirrored in the {@code SKILL.md} resource {@code _meta}. */
     static final String META_PREFIX = "io.modelcontextprotocol.skills/";
@@ -49,7 +51,7 @@ final class SkillMarkdownRenderer {
     private SkillMarkdownRenderer() {}
 
     /** An authored {@code SKILL.md} split into its frontmatter (or {@code null}) and body. */
-    record Authored(Map<String, Object> frontmatter, String body) {
+    public record Authored(Map<String, Object> frontmatter, String body) {
     }
 
     /**
@@ -117,7 +119,7 @@ final class SkillMarkdownRenderer {
      * {@code ---} fenced block at the top is all body, with a {@code null} frontmatter. A fenced
      * block that is not a YAML mapping is dropped, also with a {@code null} frontmatter.
      */
-    static Authored parseAuthored(String content) {
+    public static Authored parseAuthored(String content) {
         String text = normalize(content);
         if (text.startsWith("﻿")) {
             text = text.substring(1);
