@@ -19,11 +19,13 @@ import java.util.Map;
 import java.util.ServiceLoader;
 import java.util.Set;
 import io.ikanos.Capability;
+import io.ikanos.engine.consumes.file.FileClientAdapter;
 import io.ikanos.engine.consumes.http.HttpClientAdapter;
 import io.ikanos.engine.consumes.mcp.McpClientAdapter;
 import io.ikanos.engine.consumes.sql.SqlClientAdapter;
 import io.ikanos.engine.consumes.tunnel.Tunnel;
 import io.ikanos.spec.consumes.ClientSpec;
+import io.ikanos.spec.consumes.file.FileClientSpec;
 import io.ikanos.spec.consumes.http.HttpClientSpec;
 import io.ikanos.spec.consumes.mcp.McpClientSpec;
 import io.ikanos.spec.consumes.sql.SqlClientSpec;
@@ -32,7 +34,7 @@ import io.ikanos.spec.consumes.sql.SqlClientSpec;
  * Registry of {@link ClientAdapterFactory} instances, keyed by {@code consumes} {@code type}.
  *
  * <p>Replaces the literal {@code "http".equals(type)} branch that used to live in
- * {@link Capability}. The core {@code http}, {@code mcp} and {@code sql} factories are registered
+ * {@link Capability}. The core {@code http}, {@code mcp}, {@code sql} and {@code file} factories are registered
  * statically, so they never depend on service discovery. Optional factories are
  * discovered once with {@link ServiceLoader}, following the {@code ikanos-tunnel-ziti} precedent.
  * </p>
@@ -81,6 +83,20 @@ public final class ClientAdapterRegistry {
         }
     };
 
+    /** Built-in factory for {@code type: file} (#74). Tunnels do not apply to local files. */
+    static final ClientAdapterFactory FILE = new ClientAdapterFactory() {
+        @Override
+        public String type() {
+            return FileClientSpec.TYPE;
+        }
+
+        @Override
+        public ClientAdapter create(Capability capability, ClientSpec spec,
+                Map<String, Tunnel> tunnels) {
+            return new FileClientAdapter(capability, (FileClientSpec) spec);
+        }
+    };
+
     /** Runtime modules of the core consumes types whose adapters are not built in. */
     static final Map<String, String> MODULES = Map.of("grpc", "ikanos-client-grpc",
             "graphql", "ikanos-client-graphql", "smithy", "ikanos-client-smithy");
@@ -94,6 +110,7 @@ public final class ClientAdapterRegistry {
         map.put(HTTP.type(), HTTP);
         map.put(MCP.type(), MCP);
         map.put(SQL.type(), SQL);
+        map.put(FILE.type(), FILE);
         for (ClientAdapterFactory factory : discovered) {
             String type = factory.type();
             if (type == null || type.isBlank()) {

@@ -417,14 +417,19 @@ public class HttpConsumedResult implements ConsumedResult, RestletBackedResult {
     /**
      * A stream that fails once more than {@code maxBytes} were read from it: an upstream that
      * sends more than it advertised, or advertises nothing, cannot get past the cap while its body
-     * is streamed on.
+     * is streamed on. The {@code file} adapter streams a binary file through it too (#74), so a
+     * file that grows while it is sent cannot get past the cap either.
      */
-    static final class CappedInputStream extends FilterInputStream {
+    public static final class CappedInputStream extends FilterInputStream {
 
         private final long maxBytes;
         private long total;
 
-        CappedInputStream(InputStream in, long maxBytes) {
+        /**
+         * @param in       the stream to read
+         * @param maxBytes the cap in bytes
+         */
+        public CappedInputStream(InputStream in, long maxBytes) {
             super(in);
             this.maxBytes = maxBytes;
         }
