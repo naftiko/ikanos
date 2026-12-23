@@ -3,47 +3,64 @@
  *
  * Reports the unescaped Mustache tags of an authored document (#1461): `{{{x}}}` and `{{&x}}`,
  * and `<%&x%>` (or the like) after a delimiter change such as `{{=<% %>=}}`, which this function
- * follows as JMustache does. Ikanos turns Mustache's HTML escaping off and encodes values itself
- * where they go (JSON string content, form fields, path segments), in a value formatter that
- * JMustache applies to every tag form alike, so an unescaped tag renders exactly as `{{x}}`: it
- * sends nothing raw and only reads as if it did. Flows submitted through code mode (`run-flow`)
- * refuse it.
+ * follows as JMustache does. `{{x}}` is the one form every template site of the engine reads:
  *
- * Every string of the document is read as a template, wherever it is: the engine renders
- * templates in many fields (consumed URIs, headers, parameters and bodies, credentials, step
- * `with` values, lookups, MCP content, bindings...). Free-text fields that are never rendered are
- * skipped: `description`, `title`, `summary` and `label`, and so is a SQL `statement`, whose
- * tags `ikanos-sql-placeholders-bound` reports (the engine refuses them). Literal braces written before a
- * section, inverted-section, close or comment tag (`{"a":{{{#x}}...`) are not tags (#848).
+ *   - where a template is rendered by JMustache (URIs, headers, parameters, text and JSON
+ *     template bodies, credentials, step `with` values, lookups...), Ikanos turns HTML escaping
+ *     off and encodes values itself where they go (JSON string content, form fields, path
+ *     segments), in a value formatter JMustache applies to every tag form, so an unescaped tag
+ *     renders as `{{x}}` and only reads as if it sent the value raw;
+ *   - other sites match `{{x}}` themselves and take no other form: a structured JSON body
+ *     (`data` as a YAML object) sends `"{{x}}"` with the value's JSON type, or leaves the member
+ *     out when the value is absent, but `"{{{x}}}"` as a string; MCP prompt templates keep the
+ *     extra braces of `{{{x}}}` and do not substitute `{{&x}}`; a placeholder of a JSONPath
+ *     mapping filter, a REST path or a whole-value binds reference is `{{x}}` only.
  *
- * One result per string, at that string, naming each tag and its escaped form.
+ * Flows submitted through code mode (`run-flow`) refuse unescaped tags and delimiter changes.
+ *
+ * Every string value and object key of the document is read, so a template site added to the
+ * specification is covered. Free text of the specification is skipped (`description`, `title`,
+ * `summary`, `label`, `example`, `examples`), and so is a SQL `statement`, whose tags
+ * `ikanos-sql-placeholders-bound` reports (the engine refuses them), but not under a key that
+ * holds data sent as written (`with`, `data`, `body`, `value`, `template`, `arguments`): a
+ * `with: {summary: ...}` argument is checked. Literal braces written before a section,
+ * inverted-section, close or comment tag (`{"a":{{{#x}}...`) are not tags (#848).
+ *
+ * One result per string or key, at it, naming each tag and its escaped form.
  */
-const SKIPPED_KEYS = new Set(["description", "title", "summary", "label", "statement"]);
+const SKIPPED_KEYS = new Set(["description", "title", "summary", "label", "example", "examples",
+  "statement"]);
+const DATA_KEYS = new Set(["with", "data", "body", "value", "template", "arguments"]);
 
 export default function unescapedTags(targetVal) {
   const results = [];
-  walk(targetVal, [], results);
+  walk(targetVal, [], false, results);
   return results;
 }
 
-function walk(node, path, results) {
+function walk(node, path, inData, results) {
   if (typeof node === "string") {
-    const tags = unescaped(node);
-    if (tags.length > 0) {
-      results.push({ message: message(tags), path });
-    }
+    report(node, path, results);
     return;
   }
   if (Array.isArray(node)) {
-    node.forEach((item, index) => walk(item, [...path, index], results));
+    node.forEach((item, index) => walk(item, [...path, index], inData, results));
     return;
   }
   if (node !== null && typeof node === "object") {
     for (const [key, value] of Object.entries(node)) {
-      if (!SKIPPED_KEYS.has(key)) {
-        walk(value, [...path, key], results);
+      report(key, [...path, key], results);
+      if (inData || !SKIPPED_KEYS.has(key)) {
+        walk(value, [...path, key], inData || DATA_KEYS.has(key), results);
       }
     }
+  }
+}
+
+function report(text, path, results) {
+  const tags = unescaped(text);
+  if (tags.length > 0) {
+    results.push({ message: message(tags), path });
   }
 }
 
@@ -105,10 +122,12 @@ function unescaped(text) {
 
 function message(tags) {
   const forms = tags.map((tag) => "write " + tag.escaped + " for " + tag.written);
-  return "Unescaped Mustache tag: " + unique(forms).join("; ") + ". Ikanos encodes values"
-    + " itself where they go (JSON strings, form fields, path segments), whatever the tag form,"
-    + " so an unescaped tag renders exactly as the escaped one and only reads as if it sent the"
-    + " value raw. Flows submitted through code mode (run-flow) refuse it.";
+  return "Unescaped Mustache tag: " + unique(forms).join("; ") + ". The escaped form is the one"
+    + " every template site reads: where JMustache renders the template, Ikanos encodes values"
+    + " itself whatever the tag form, so an unescaped tag renders the same and only reads as if"
+    + " it sent the value raw; elsewhere it is not a placeholder (a structured JSON body sends"
+    + " it as a string, an MCP prompt keeps the extra braces). Flows submitted through code"
+    + " mode (run-flow) refuse it.";
 }
 
 function unique(values) {

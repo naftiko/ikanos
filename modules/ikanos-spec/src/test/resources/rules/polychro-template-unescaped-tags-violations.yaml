@@ -1,9 +1,12 @@
-# Polychro fixture — ikanos-template-unescaped-tag MUST FIRE (#1461), five times:
+# Polychro fixture — ikanos-template-unescaped-tag MUST FIRE (#1461), eight times:
 #   - consumes[0].baseUri: {{&HOST}}
 #   - the JSON body of create: {{{name}}} (and a literal brace before a section, not reported)
 #   - the X-Trace header of create: {{ & trace }}
 #   - the with value of the notify tool step: <%&step.id%> after a delimiter change
 #   - the lookupValue of the find tool step: {{{ id }}}
+#   - the with argument named summary of the notify tool step: {{{subject}}} (a data key, so
+#     checked although summary is skipped as free text elsewhere)
+#   - the structured JSON body of tag: the value {{{n}}} and the key {{&k}}
 # The descriptions and the SQL statement use unescaped tags too, but are not checked.
 ikanos: "1.0.0-beta12"
 info:
@@ -30,6 +33,13 @@ capability:
                 data: '{"name":"{{{name}}}","tags":{{{#tags}}"t":"{{tags}}"{{/tags}}}}'
             list:
               method: "GET"
+            tag:
+              method: "POST"
+              body:
+                type: "json"
+                data:
+                  count: "{{{n}}}"
+                  "{{&k}}": 1
     - type: "sql"
       namespace: "db"
       description: "Database."
@@ -50,6 +60,7 @@ capability:
               call: "crm.create"
               with:
                 text: "{{=<% %>=}}Contact <%&step.id%> created"
+                summary: "{{{subject}}}"
         find:
           description: "Find a contact."
           steps:
