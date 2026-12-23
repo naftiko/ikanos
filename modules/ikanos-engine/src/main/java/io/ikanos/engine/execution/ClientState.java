@@ -36,6 +36,7 @@ import io.ikanos.durable.store.ClientEntry;
 import io.ikanos.durable.store.ClientLease;
 import io.ikanos.durable.store.ClientStateStore;
 import io.ikanos.engine.util.AesGcm;
+import io.ikanos.spec.exposes.control.DurabilitySpec;
 import io.ikanos.spec.util.IkanosMappers;
 import tools.jackson.core.JacksonException;
 import tools.jackson.databind.JsonNode;
@@ -135,11 +136,25 @@ public final class ClientState {
      * durability is {@code none}, or there is no capability.
      */
     public static ClientState of(Capability capability, String namespace) {
+        return of(capability, namespace, true);
+    }
+
+    /**
+     * As {@link #of}, but {@code null} under {@code memory} too: for what is large and only worth
+     * keeping when it outlives the process or is shared (answers, reads, listings), since the
+     * {@code memory} store is unbounded and the caller's own in-process copy is bounded.
+     */
+    public static ClientState outOfProcess(Capability capability, String namespace) {
+        return of(capability, namespace, false);
+    }
+
+    private static ClientState of(Capability capability, String namespace, boolean inMemory) {
         if (capability == null || namespace == null) {
             return null;
         }
         Durability durability = capability.getDurability();
-        if (durability == null || durability.clients() == null) {
+        if (durability == null || durability.clients() == null
+                || (!inMemory && DurabilitySpec.MODE_MEMORY.equals(durability.mode()))) {
             return null;
         }
         return new ClientState(durability.clients(), namespace, capability.getSealingKey(),

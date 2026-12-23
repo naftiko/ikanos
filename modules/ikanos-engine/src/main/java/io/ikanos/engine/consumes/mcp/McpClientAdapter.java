@@ -190,7 +190,7 @@ public class McpClientAdapter extends ClientAdapter {
                 : readCard(spec.getNamespace(), client, cardUrl);
         this.endpoint = endpointOf(spec, card, cardUrl, bindings);
         this.transport = transport(capability, spec, card, bindings);
-        this.state = ClientState.of(capability, spec.getNamespace());
+        this.state = ClientState.outOfProcess(capability, spec.getNamespace());
     }
 
     /**
