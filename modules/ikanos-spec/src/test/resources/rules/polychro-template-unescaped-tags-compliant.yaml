@@ -2,7 +2,7 @@
 #   escaped tags only, spaced or not; literal braces before a section, inverted-section and
 #   close tag (#848); a delimiter change whose tags are escaped; text that holds braces but no
 #   tag; structured JSON body data with escaped placeholders in values and keys; and unescaped
-#   tags in a description and in examples, which are never rendered.
+#   tags in descriptions (a prompt argument's included) and in examples, never rendered.
 ikanos: "1.0.0-beta12"
 info:
   title: "Escaped tags"
@@ -52,3 +52,10 @@ capability:
               with:
                 text: "{{=<% %>=}}{{{literal}}} <%step.id%>"
                 json: '{"a":{"b":1}}'
+      prompts:
+        greet:
+          description: "Greet."
+          arguments:
+            name:
+              title: "Name, as {{{name}}}"
+              description: "Who to greet, written {{&name}} nowhere."
