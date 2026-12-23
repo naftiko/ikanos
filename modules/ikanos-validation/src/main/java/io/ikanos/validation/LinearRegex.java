@@ -481,14 +481,16 @@ public final class LinearRegex {
      * {@code null}, known without compiling it: re2j takes long to refuse a short pattern whose
      * repeats add up past its own limit. Each atom (a character, an escape, a class, a group)
      * compiles to an instruction at least, a group to the sum of its atoms, alternatives
-     * included, and a counted repeat ({@code {n}}, {@code {n,}}, {@code {n,m}}) to its largest
-     * number of copies of its atom ({@code {0}} to none), so the sum is a lower bound.
+     * included, and to one at least when empty, plus two for its capture when it captures, and
+     * a counted repeat ({@code {n}}, {@code {n,}}, {@code {n,m}}) to its largest number of
+     * copies of its atom, and to one at least ({@code {0}} compiles to an empty match), so the
+     * sum is a lower bound.
      */
     static String findRepeatError(String regex) {
         int n = regex.length();
-        // The lower bound of each open group, innermost last
+        // The lower bound of each open group and whether it captures, innermost last
         Deque<long[]> groups = new ArrayDeque<>();
-        groups.push(new long[] {0});
+        groups.push(new long[] {0, 0});
         // The lower bound of the last atom of the innermost group, for a repeat that follows
         long last = 0;
         for (int i = 0; i < n; i++) {
@@ -524,7 +526,8 @@ public final class LinearRegex {
                 }
                 i = Math.min(j, n);
             } else if (c == '(') {
-                if (regex.startsWith("(?", i)) {
+                boolean capturing = !regex.startsWith("(?", i);
+                if (!capturing) {
                     int j = i + 2;
                     while (j < n && (Character.isLetter(regex.charAt(j))
                             || regex.charAt(j) == '-')) {
@@ -536,16 +539,20 @@ public final class LinearRegex {
                         continue;
                     }
                     if (j < n && regex.charAt(j) == '<') {
+                        // A named group captures
+                        capturing = true;
                         int close = regex.indexOf('>', j);
                         j = close < 0 ? n : close;
                     }
                     i = Math.min(j, n);
                 }
-                groups.push(new long[] {0});
+                groups.push(new long[] {0, capturing ? 1 : 0});
                 last = 0;
                 continue;
             } else if (c == ')' && groups.size() > 1) {
-                atom = groups.pop()[0];
+                long[] group = groups.pop();
+                // An empty group compiles to a no-op, a capture to two instructions more
+                atom = Math.max(1, group[0]) + 2 * group[1];
             } else if (c == '|') {
                 last = 0;
                 continue;
@@ -558,7 +565,8 @@ public final class LinearRegex {
                     String top = repeat.group(2) != null && !repeat.group(2).isEmpty()
                             ? repeat.group(2) : repeat.group(1);
                     long count = top.length() > 6 ? MAX_INSTRUCTIONS + 1L : Long.parseLong(top);
-                    long copies = Math.min(MAX_INSTRUCTIONS + 1L, count * last);
+                    // {0} compiles to an empty match: one instruction still
+                    long copies = Math.max(1, Math.min(MAX_INSTRUCTIONS + 1L, count * last));
                     long[] group = groups.peek();
                     group[0] += copies - last;
                     last = copies;
