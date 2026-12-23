@@ -60,7 +60,7 @@ import tools.jackson.databind.node.ObjectNode;
  * {@code exposes/<namespace>}, sealed), shared by the replicas, written off the call path; a
  * store that fails means no caching, not a fall back to memory. Under {@code none} or
  * {@code memory}, whose store is unbounded, in this
- * process, serialized, at most {@link #MAX_MEMORY_BYTES} in all, the least recently used out
+ * process, serialized, at most {@link #MAX_MEMORY_BYTES} for this adapter, the least recently used out
  * first. An answer larger than {@link #MAX_ANSWER_BYTES} is not kept.</p>
  */
 public final class McpResponseCache {
