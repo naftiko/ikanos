@@ -58,7 +58,7 @@ An MCP server that offers the Events extension lists its event types with `event
 
 ## Versions
 
-SEP-3415 puts no version on the wire: an event type evolves additively, and a breaking change ends its subscriptions with an `Unsupported` error whose `data.reason` is `schema_changed`. Ikanos keeps the contract's version in the `x-ikanos-contract` extension of the message (`ref`, `kind`, `version`, or `source` for a direct route), and `ikanos validate --baseline` checks it against the previous release. `ikanos export asyncapi` reads the file without its imports: an event whose contract lives in an imported aggregate gets an open payload and no `kind` or `version`, with a warning; the control port's `GET /events/asyncapi` has them resolved.
+SEP-3415 puts no version on the wire: an event type evolves additively, and a breaking change ends its subscriptions with an `Unsupported` error whose `data.reason` is `schema_changed`. Ikanos keeps the contract's version in the `x-ikanos-contract` extension of the message (`ref`, `kind`, `version`, or `source` for a direct route), and `ikanos validate --baseline` checks it against the previous release. `ikanos export asyncapi` reads the file without its imports: an event whose contract lives in an imported aggregate gets an open payload and no `kind`, and a `version` only when the exposed event declares one, with a warning; the control port's `GET /events/asyncapi` has them resolved.
 
 ## Example
 

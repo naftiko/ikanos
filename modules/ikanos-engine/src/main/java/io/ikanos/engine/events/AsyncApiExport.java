@@ -116,7 +116,8 @@ public final class AsyncApiExport {
      * Warnings for the exposed events of {@code spec} (of the MCP adapter of namespace
      * {@code adapter} only, when given) whose {@code ref} names a contract the document does not
      * declare, such as one of an imported aggregate that the engine resolves at load time: their
-     * message has an open payload and no contract kind or version.
+     * message has an open payload and no contract kind, and a version only when the exposed event
+     * declares one.
      */
     public static List<String> unresolved(IkanosSpec spec, String adapter) {
         Map<String, EventContractSpec> contracts = contracts(spec);
@@ -130,7 +131,8 @@ public final class AsyncApiExport {
                 if (event.getRef() != null && !contracts.containsKey(event.getRef())) {
                     warnings.add("exposed event '" + mcp.getNamespace() + "." + key
                             + "' serves contract '" + event.getRef() + "', which is not declared"
-                            + " in the document: its payload is exported as an open object");
+                            + " in the document: its payload is exported as an open object, without the"
+                            + " contract's kind or version");
                 }
             });
         }
