@@ -40,8 +40,24 @@ public interface SubscriptionStore {
     /** The subscription {@code id}, expired or not. */
     Optional<StoredSubscription> get(String id);
 
-    /** Creates or replaces the subscription of its identifier; its lease, if any, stays. */
+    /**
+     * Creates or replaces the subscription of its identifier; its lease, if any, stays. So does its
+     * stored cursor, when it has one and the subscription replaced has the same creation time: a
+     * refresh writes back the cursor it read, which the replica delivering the subscription may
+     * have moved since ({@link #updateCursor}). A subscription made again under the same
+     * identifier, with another creation time, takes the cursor given.
+     */
     void put(StoredSubscription subscription);
+
+    /**
+     * Saves the delivery cursor of subscription {@code id} alone, in one conditional write, so
+     * that a refresh stored meanwhile keeps its expiry and value. Nothing is saved when the
+     * subscription is gone, or when another owner holds its lease, expired or not: that owner
+     * took the subscription over and saves its own cursor.
+     *
+     * @return whether the cursor was saved
+     */
+    boolean updateCursor(String id, String owner, String cursor);
 
     /**
      * Removes a subscription and its lease.
@@ -101,6 +117,11 @@ public interface SubscriptionStore {
 
             @Override
             public boolean claim(String id, String owner, Duration leaseFor) {
+                throw new UnsupportedOperationException(reason);
+            }
+
+            @Override
+            public boolean updateCursor(String id, String owner, String cursor) {
                 throw new UnsupportedOperationException(reason);
             }
 
