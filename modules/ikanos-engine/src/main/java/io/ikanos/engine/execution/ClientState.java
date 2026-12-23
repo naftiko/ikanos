@@ -79,10 +79,11 @@ public final class ClientState {
     private static final ObjectMapper JSON = IkanosMappers.json();
     /**
      * The most writes {@link #writeLater} has in flight at once, in this process: past it a
-     * write is dropped (it is best effort), so a slow store never piles up memory or takes the
-     * connections the journal needs.
+     * write is dropped (it is best effort), so a slow store never piles up memory, and these
+     * writes hold at most this many connections: well under the PostgreSQL pool's default 10,
+     * leaving the rest to the journal.
      */
-    static final int MAX_WRITES_IN_FLIGHT = 64;
+    static final int MAX_WRITES_IN_FLIGHT = 4;
 
     private static final java.util.concurrent.Semaphore WRITES =
             new java.util.concurrent.Semaphore(MAX_WRITES_IN_FLIGHT);
