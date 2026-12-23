@@ -161,7 +161,9 @@ public final class McpResponseCache {
             return null;
         }
         StringBuilder key = new StringBuilder(specDigest).append('\n')
-                .append(McpRequestState.digest(method, name, arguments)).append('\n')
+                .append(McpRequestState.digest(method, name, arguments == null
+                        || arguments.isNull() ? JSON.createObjectNode() : arguments))
+                .append('\n')
                 .append(McpCallContext.principal()).append('\n');
         Map<String, Object> claims = CallerClaims.currentValidatedClaims();
         if (claims != null) {

@@ -457,8 +457,9 @@ public final class RestletUpstreamTransport {
         if (!id.equals(keptSession)) {
             tools.jackson.databind.node.ObjectNode entry = JSON.createObjectNode();
             entry.put("id", id);
-            store.write(SESSION_KEY, entry, SESSION_TTL);
-            keptSession = id;
+            if (store.write(SESSION_KEY, entry, SESSION_TTL)) {
+                keptSession = id;
+            }
         }
         return true;
     }
