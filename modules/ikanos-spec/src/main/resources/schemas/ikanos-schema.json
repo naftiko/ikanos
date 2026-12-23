@@ -2137,6 +2137,19 @@
       },
       "additionalProperties": false
     },
+    "McpCache": {
+      "type": "object",
+      "description": "The server-side response cache of an exposed MCP tool or resource. An answer is kept under the method, the tool name or resource URI, the full arguments and the caller's identity: the owner the adapter's authentication names (issuer and subject, client id, or forwarded identity) plus a digest of the caller's validated token claims, so one caller never reads another's answer. Callers that send no credential share one cache only on an adapter without `authentication`; on an adapter with one, such a caller is never served from the cache. The cache sits behind the `authorization` check, which runs on every request, a hit included. Never cached: an `isError` result, a task-augmented call, a call that may ask its caller (elicitation, sampling, roots) or that presents a `requestState`, a tool that takes a file, and a call that may be answered with a download link. With a `durability` mode, answers are kept in its store, sealed with `durability.sealingKey` and shared by its replicas (under `local`, a `sealingKey` is required); with none, in a bounded in-process cache. An answer is served as it was returned, its `ttlMs` included.",
+      "properties": {
+        "ttl": {
+          "$ref": "#/$defs/IsoDuration",
+          "not": { "pattern": "^P(0+D)?(T(0+H)?(0+M)?(0+(\\.0+)?S)?)?$" },
+          "description": "How long an answer is kept, as a positive ISO 8601 duration (for example `PT5M`; `PT0S` is refused)."
+        }
+      },
+      "required": ["ttl"],
+      "additionalProperties": false
+    },
     "McpFileDownloads": {
       "type": "object",
       "description": "**Experimental.** Download targets for binary tool results. Limits of hosted links: a link is served only by the replica that issued it, so replicas behind a load balancer need session affinity; files wait in one bounded in-memory store per process (at most 1/8 of the heap and 256 MiB, a quarter of its bytes and of its files per caller, where a caller is the `oauth2` subject or client, or the forwarded identity (`trust: forwarded`); with no authentication, `bearer`, `basic` or a query `apikey`, all callers of the adapter share one quarter, and a result larger than the quarter is always returned inline), and a result that does not fit is returned inline; and a client resends only the `Authorization` header and the query string of the MCP address, so links are issued with no `authentication`, `bearer`, `basic`, `oauth2` or an `apikey` in the query, and results stay inline behind an `apikey` in another header or `digest`.",
@@ -2418,6 +2431,10 @@
         "authorization": {
           "$ref": "#/$defs/Authorization",
           "description": "Who may call this tool (`tools/call`): `access: anonymous` for a caller without a credential (with `authentication.required: false` on the adapter), or what the caller's validated token must carry: scopes, or claims such as roles and groups. Replaces the adapter's `authorization`. The tool stays listed in `tools/list` for every caller; a call whose token does not meet it gets `403` with `insufficient_scope` and the required scopes, together with the scopes the token already holds that the adapter or another tool requires, so the client can ask its authorization server for a token that carries them without losing the others. Scopes and claims need `authentication: oauth2` on the adapter."
+        },
+        "cache": {
+          "$ref": "#/$defs/McpCache",
+          "description": "Keep this tool's answers for `cache.ttl` and serve them again to the same caller for the same arguments, without running the tool. Off when not declared. See `McpCache` for what is never cached."
         },
         "outputParameters": true
       },
@@ -3073,6 +3090,10 @@
         "authorization": {
           "$ref": "#/$defs/Authorization",
           "description": "Who may read this resource (`resources/read`): `access: anonymous` for a caller without a credential (with `authentication.required: false` on the adapter), or what the caller's validated token must carry: scopes, or claims such as roles and groups. Replaces the adapter's `authorization`. The resource stays listed in `resources/list` for every caller. Scopes and claims need `authentication: oauth2` on the adapter."
+        },
+        "cache": {
+          "$ref": "#/$defs/McpCache",
+          "description": "Keep this resource's reads for `cache.ttl` and serve them again to the same caller for the same URI, without reading it again. Off when not declared. Unrelated to `ttlMs`, which tells clients how long they may keep a read. See `McpCache` for what is never cached."
         },
         "completions": {
           "type": "object",

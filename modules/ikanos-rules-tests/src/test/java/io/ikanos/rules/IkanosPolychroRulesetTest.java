@@ -2963,6 +2963,12 @@ public class IkanosPolychroRulesetTest {
     }
 
     @Test
+    public void localSealingKeyRuleShouldFireWhenAnExposedToolCachesItsAnswers() {
+        assertRuleFires("rules/polychro-durability-local-cache.yaml",
+            "ikanos-local-client-state-requires-sealing-key");
+    }
+
+    @Test
     public void localSealingKeyRuleShouldNotFireWithoutClientState() {
         String output = lintFixture("rules/polychro-durability-local.yaml").output();
         assertTrue(!output.contains("ikanos-local-client-state-requires-sealing-key"),

@@ -25,8 +25,9 @@
  *                       `sealingKey`, so each replica would draw its own key and
  *                       could not open the state another replica sealed;
  *   - "local-sealing-key": the `local` mode declares no `sealingKey` while a
- *                       consumed MCP adapter or `oauth2` authentication keeps
- *                       client state in the store, which a random key would
+ *                       consumed MCP adapter, an `oauth2` authentication or an
+ *                       exposed MCP tool or resource with `cache` keeps state
+ *                       in the store, which a random key would
  *                       leave unreadable after a restart;
  *   - "mode-store-type": `durability.store.type` is declared and is not the
  *                       store of the mode (`memory` for `memory`, `h2` for
@@ -163,12 +164,31 @@ function checkLocalSealingKey(capability, control) {
       keeping.push("'" + adapter.namespace + "'");
     }
   }
-  if (keeping.length === 0) {
+  const caching = [];
+  for (const e of entries(capability.exposes)) {
+    const adapter = e.value;
+    if (!adapter || typeof adapter !== "object" || adapter.type !== "mcp") {
+      continue;
+    }
+    const declares = (block) => entries(block).some((item) => item.value
+      && typeof item.value === "object" && item.value.cache !== undefined);
+    if (declares(adapter.tools) || declares(adapter.resources)) {
+      caching.push("'" + (adapter.namespace || adapter.port) + "'");
+    }
+  }
+  if (keeping.length === 0 && caching.length === 0) {
     return [];
   }
+  const who = [];
+  if (keeping.length > 0) {
+    who.push("consumes " + keeping.join(", "));
+  }
+  if (caching.length > 0) {
+    who.push("exposes " + caching.join(", ") + " (cache)");
+  }
   return [{
-    message: "The local durability mode needs durability.sealingKey: consumes "
-      + keeping.join(", ") + " keep their state in the store, sealed, and a random key "
+    message: "The local durability mode needs durability.sealingKey: " + who.join(" and ")
+      + " keep their state in the store, sealed, and a random key "
       + "would leave it unreadable after a restart.",
     path: control.path.concat("durability"),
   }];

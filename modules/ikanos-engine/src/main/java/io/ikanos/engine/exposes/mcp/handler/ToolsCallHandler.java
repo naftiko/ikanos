@@ -59,6 +59,7 @@ import io.ikanos.engine.exposes.mcp.McpCallContext;
 import io.ikanos.engine.exposes.mcp.files.McpFileUploads;
 import io.ikanos.engine.exposes.mcp.files.McpFiles;
 import io.ikanos.engine.exposes.mcp.McpRequestState;
+import io.ikanos.engine.exposes.mcp.McpResponseCache;
 import io.ikanos.validation.FileInputs;
 
 /**
@@ -194,9 +195,23 @@ public class ToolsCallHandler extends McpCallHandler {
             // Files extension: only a call answered here may return download targets, never a
             // task, whose result may be read long after its link has expired
             boolean downloads = capabilities.acceptsDownloads();
-            return inRounds(idNode, params, "Tool '" + toolName + "'", toolName,
+            // Response cache: behind the authorization check, which ran for this request; a
+            // retry that carries answers belongs to its own round trip
+            String cacheKey = params.hasNonNull("requestState") || params.has("inputResponses")
+                    ? null : cacheKey(toolName, argumentsNode, downloads);
+            if (cacheKey != null) {
+                java.util.Optional<ObjectNode> kept = adapter.getResponseCache().get(cacheKey);
+                if (kept.isPresent()) {
+                    return new HandlerSuccessResult(kept.get());
+                }
+            }
+            HandlerResult outcome = inRounds(idNode, params, "Tool '" + toolName + "'", toolName,
                     argumentsNode, () -> McpFiles.withDownloads(downloads,
                             () -> callTool(toolName, arguments)));
+            if (outcome instanceof HandlerSuccessResult success) {
+                keep(cacheKey, toolName, success.result());
+            }
+            return outcome;
         } catch (IllegalArgumentException e) {
             // An unknown tool, or a request the server can't take before the tool runs: a
             // protocol error. A bad argument the tool raises is a tool result (callTool).
@@ -561,6 +576,33 @@ public class ToolsCallHandler extends McpCallHandler {
         return shown;
     }
 
+    /**
+     * The response cache key of a call of {@code toolName} by the current caller, or
+     * {@code null} when the call is not served from the cache nor kept in it: the tool declares
+     * no {@code cache}; it may ask its caller (elicitation, sampling, roots), whose answers the
+     * key does not hold; it takes a file; or the call may be answered with a download link,
+     * which serves its file once.
+     */
+    String cacheKey(String toolName, JsonNode arguments, boolean downloads) {
+        McpResponseCache cache = adapter.getResponseCache();
+        if (cache == null || adapter.toolCacheTtl(toolName) == null || mayAsk(toolName)
+                || !askModes(toolName).isEmpty() || adapter.takesFiles(toolName)
+                || (downloads && adapter.getFileDownloads() != null)) {
+            return null;
+        }
+        return cache.keyFor(METHOD_NAME, toolName, arguments);
+    }
+
+    /** Keeps a complete answer that is no error under {@code key}, unless it is {@code null}. */
+    private void keep(String key, String toolName, ObjectNode result) {
+        if (key == null || result == null || result.path("isError").asBoolean(false)
+                || !McpResultType.COMPLETE.wireValue()
+                        .equals(result.path(McpResultType.FIELD).asString(""))) {
+            return;
+        }
+        adapter.getResponseCache().put(key, result, adapter.toolCacheTtl(toolName));
+    }
+
     /** One call of the call meta-tool; every failure is a tool error for that call only. */
     @SuppressWarnings("unchecked")
     private ObjectNode callOne(ToolSearchCatalog catalog, String name, JsonNode toolArguments) {
@@ -594,6 +636,13 @@ public class ToolsCallHandler extends McpCallHandler {
             return toolError("arguments must be an object.");
         }
         TelemetryBootstrap.get().getMetrics().recordToolSearchCall(catalog.namespace());
+        String cacheKey = cacheKey(name, toolArguments, false);
+        if (cacheKey != null) {
+            java.util.Optional<ObjectNode> kept = adapter.getResponseCache().get(cacheKey);
+            if (kept.isPresent()) {
+                return kept.get();
+            }
+        }
         try {
             Map<String, Object> callArguments = toolArguments != null && toolArguments.isObject()
                     ? MAPPER.treeToValue(toolArguments, Map.class)
@@ -602,6 +651,7 @@ public class ToolsCallHandler extends McpCallHandler {
                     adapter.getToolHandler().handleToolCall(name, callArguments);
             ObjectNode result = MAPPER.valueToTree(toolResult);
             result.put("resultType", "complete");
+            keep(cacheKey, name, result);
             return result;
         } catch (IllegalArgumentException e) {
             Context.getCurrentLogger().log(Level.FINE, "Invalid arguments for " + name, e);

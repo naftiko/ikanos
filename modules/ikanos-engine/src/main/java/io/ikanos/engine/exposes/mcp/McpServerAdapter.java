@@ -133,6 +133,8 @@ public class McpServerAdapter extends ServerAdapter {
     private final McpTaskService taskService;
     private final McpRequestState requestState;
     private final McpFileDownloads fileDownloads;
+    /** The answers of the tools and resources that declare {@code cache}, or {@code null}. */
+    private final McpResponseCache responseCache;
 
     /** Out-of-band uploads through presigned URLs, or {@code null} when no tool takes them. */
     private final McpFileUploads fileUploads;
@@ -162,6 +164,7 @@ public class McpServerAdapter extends ServerAdapter {
 
         // Files extension (experimental): only when the exposes block declares files
         this.fileDownloads = McpFileDownloads.of(serverSpec, Clock.systemUTC());
+        this.responseCache = McpResponseCache.of(capability, serverSpec);
         this.maxInlineBytes = serverSpec.getFiles() != null
                 ? BinarySize.parse(serverSpec.getFiles().uploadsOrDefault()
                         .maxInlineBytesOrDefault())
@@ -796,6 +799,32 @@ public class McpServerAdapter extends ServerAdapter {
     public AuthorizationSpec promptRequirementFor(String name) {
         return AccessControl.effectiveForPrompt(getMcpServerSpec(),
                 promptHandler != null ? promptHandler.find(name) : null);
+    }
+
+    /** @return the response cache of the adapter, or {@code null} when nothing declares one */
+    public McpResponseCache getResponseCache() {
+        return responseCache;
+    }
+
+    /**
+     * How long the answers of the tool {@code toolName} are kept ({@code cache.ttl}), or
+     * {@code null} when it declares no {@code cache}, or there is no such tool.
+     */
+    public java.time.Duration toolCacheTtl(String toolName) {
+        McpServerToolSpec tool = toolName == null ? null
+                : getMcpServerSpec().getTools().get(toolName);
+        return tool == null ? null
+                : McpResponseCache.ttlOf(tool.getCache(), "tool '" + toolName + "'");
+    }
+
+    /**
+     * How long the reads of the resource {@code uri} names are kept ({@code cache.ttl}), or
+     * {@code null} when it declares no {@code cache}, or no resource serves {@code uri}.
+     */
+    public java.time.Duration resourceCacheTtl(String uri) {
+        McpServerResourceSpec resource = resourceHandler.find(uri);
+        return resource == null ? null
+                : McpResponseCache.ttlOf(resource.getCache(), "resource '" + uri + "'");
     }
 
     public ResourceHandler getResourceHandler() {

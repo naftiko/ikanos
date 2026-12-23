@@ -20,6 +20,7 @@ import io.ikanos.engine.consumes.Freshness;
 import io.ikanos.engine.consumes.mcp.InsufficientScopeException;
 import io.ikanos.engine.consumes.oauth2.TokenUnavailableException;
 import io.ikanos.engine.exposes.mcp.McpErrors;
+import io.ikanos.engine.exposes.mcp.McpResponseCache;
 import io.ikanos.engine.exposes.mcp.McpServerAdapter;
 import io.ikanos.engine.exposes.mcp.ResourceHandler;
 import io.ikanos.engine.exposes.mcp.model.HandlerFailureResult;
@@ -65,6 +66,14 @@ public class ResourcesReadHandler extends McpCallHandler {
         }
 
         try {
+            // Response cache: behind the authorization check, which ran for this request
+            String cacheKey = cacheKey(params, uri);
+            if (cacheKey != null) {
+                java.util.Optional<ObjectNode> kept = adapter.getResponseCache().get(cacheKey);
+                if (kept.isPresent()) {
+                    return new HandlerSuccessResult(kept.get());
+                }
+            }
             // A resource with steps may ask for input: multi round-trip, as for tools
             HandlerResult outcome = inRounds(idNode, params, "Resource '" + uri + "'", uri, null,
                     () -> {
@@ -81,6 +90,11 @@ public class ResourcesReadHandler extends McpCallHandler {
                 // The content depends on what this caller answered, which the URI does not carry,
                 // and a requestState is bound to its caller: neither may be reused
                 CacheHints.UNCACHEABLE.writeTo(success.result());
+            } else if (cacheKey != null && outcome instanceof HandlerSuccessResult success
+                    && McpResultType.COMPLETE.wireValue().equals(
+                            success.result().path(McpResultType.FIELD).asString(""))) {
+                adapter.getResponseCache().put(cacheKey, success.result(),
+                        adapter.resourceCacheTtl(uri));
             }
             return outcome;
         } catch (OperationStepExecutor.StepFailedException e) {
@@ -118,6 +132,22 @@ public class ResourcesReadHandler extends McpCallHandler {
         TokenUnavailableException unavailable = TokenUnavailableException.find(error);
         return unavailable == null ? null : new HandlerFailureResult(INTERNAL_ERROR,
                 McpErrors.tokenUnavailable(idNode, label, unavailable));
+    }
+
+    /**
+     * The response cache key of a read of {@code uri} by the current caller, or {@code null}
+     * when it is not served from the cache nor kept in it: the resource declares no
+     * {@code cache}, may ask its caller, or the read carries answers ({@code requestState},
+     * {@code inputResponses}). A skill is never cached.
+     */
+    String cacheKey(JsonNode params, String uri) {
+        McpResponseCache cache = adapter.getResponseCache();
+        if (cache == null || params.hasNonNull("requestState") || params.has("inputResponses")
+                || adapter.servesSkill(uri) || adapter.resourceCacheTtl(uri) == null
+                || mayAsk(uri) || !askModes(uri).isEmpty()) {
+            return null;
+        }
+        return cache.keyFor(METHOD_NAME, uri, null);
     }
 
     /** Whether this read asks for input, or completes with answers the caller gave. */

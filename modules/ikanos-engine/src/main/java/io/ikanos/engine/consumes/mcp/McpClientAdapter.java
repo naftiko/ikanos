@@ -139,6 +139,11 @@ public class McpClientAdapter extends ClientAdapter {
      * keyed by URI: a later read of the same URI within that time is answered from here.
      */
     private final Map<String, KeptRead> reads = new ConcurrentHashMap<>();
+    /**
+     * The store the reads are also kept in under a durability mode, sealed, so every replica and
+     * the next start share them; {@code null} under none.
+     */
+    private volatile ClientState state;
 
     public McpClientAdapter(Capability capability, McpClientSpec spec) {
         this(capability, spec, newClient(spec));
@@ -185,6 +190,17 @@ public class McpClientAdapter extends ClientAdapter {
                 : readCard(spec.getNamespace(), client, cardUrl);
         this.endpoint = endpointOf(spec, card, cardUrl, bindings);
         this.transport = transport(capability, spec, card, bindings);
+        this.state = ClientState.of(capability, spec.getNamespace());
+    }
+
+    /**
+     * Keeps what this adapter keeps of its upstream (resource reads, tool listing, legacy
+     * session) in {@code state}, as a durability mode does; {@code null} for memory only. For the
+     * tests: the adapter takes its capability's on its own.
+     */
+    void keepIn(ClientState state) {
+        this.state = state;
+        transport.keepIn(state);
     }
 
     /**
@@ -645,8 +661,8 @@ public class McpClientAdapter extends ClientAdapter {
         // A journaled run reads through its journal, which restores what it read on a restart,
         // maybe long ago: neither the reads kept nor the journal's content mix with the other
         boolean journaled = io.ikanos.engine.execution.DurableScope.isJournaled();
-        KeptRead kept = journaled ? null : reads.get(uri);
-        if (kept != null && kept.expiresAt() > now) {
+        KeptRead kept = journaled ? null : keptRead(uri, now);
+        if (kept != null) {
             return McpReadResult.resource(view, kept.result(), kept.receivedAt());
         }
         JsonNode result = new UpstreamRead(this, transport, UpstreamMethods.RESOURCES_READ, name,
@@ -657,12 +673,49 @@ public class McpClientAdapter extends ClientAdapter {
         return McpReadResult.resource(view, result, now);
     }
 
+    /**
+     * The read of {@code uri} kept and still fresh, or {@code null}: kept in memory, else in the
+     * durability store, where another replica, or this one before a restart, may have kept it.
+     */
+    private KeptRead keptRead(String uri, long now) {
+        KeptRead kept = reads.get(uri);
+        if (kept != null && kept.expiresAt() > now) {
+            return kept;
+        }
+        ClientState store = state;
+        if (store == null) {
+            return null;
+        }
+        return store.read(readKey(uri))
+                .map(ClientState.Entry::value)
+                .filter(entry -> entry.path("expiresAt").asLong(0) > now
+                        && entry.path("uri").asString("").equals(uri))
+                .map(entry -> new KeptRead(entry.get("result"),
+                        entry.path("receivedAt").asLong(), entry.path("expiresAt").asLong()))
+                .orElse(null);
+    }
+
+    /** The store key of the read of {@code uri}: a digest, as a URI may be long. */
+    static String readKey(String uri) {
+        return "mcp/resource-read/" + io.ikanos.engine.util.Digests.sha256Hex(uri);
+    }
+
     /** Keeps a read the upstream says is public and fresh for a while, within the bound. */
     private void keep(String uri, JsonNode result, long receivedAt) {
         long ttlMs = result.path("ttlMs").asLong(0);
         if (ttlMs <= 0 || !"public".equals(result.path("cacheScope").asString(null))) {
             reads.remove(uri);
             return;
+        }
+        ClientState store = state;
+        if (store != null) {
+            // Off the call path: this call has its answer, the store is for later ones
+            ObjectNode entry = JSON.createObjectNode();
+            entry.put("uri", uri);
+            entry.put("receivedAt", receivedAt);
+            entry.put("expiresAt", receivedAt + ttlMs);
+            entry.set("result", result);
+            store.writeLater(readKey(uri), entry, java.time.Duration.ofMillis(ttlMs));
         }
         if (reads.size() >= MAX_KEPT_READS) {
             reads.values().removeIf(read -> read.expiresAt() <= receivedAt);
