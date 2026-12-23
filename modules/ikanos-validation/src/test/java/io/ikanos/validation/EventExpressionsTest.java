@@ -75,6 +75,24 @@ class EventExpressionsTest {
     }
 
     @Test
+    void checkShouldAcceptADeclaredFieldComparedWithNull() {
+        assertNull(error("data.newStatus != null && data.newStatus.startsWith('dep')",
+                Result.BOOLEAN, envelope()));
+        assertNull(error("data.berth.code == null", Result.BOOLEAN, envelope()));
+        Map<String, EventPayloadParameterSpec> fields = new LinkedHashMap<>();
+        fields.put("ok", new EventPayloadParameterSpec("boolean"));
+        Scope scope = new Scope();
+        scope.envelopeRoots(scope.data(fields));
+        assertNull(error("data.ok != null && data.ok", Result.BOOLEAN, scope));
+    }
+
+    @Test
+    void checkShouldKeepADeclaredStringFieldAValidKey() {
+        assertNull(error("data.imo", Result.KEY, envelope()));
+        assertNull(error("data.imo + '-' + data.newStatus", Result.KEY, envelope()));
+    }
+
+    @Test
     void checkShouldReadNestedObjectsAndListItems() {
         assertNull(error("data.berth.code == 'B4' && data.crew.exists(c, c.startsWith('A'))",
                 Result.BOOLEAN, envelope()));
