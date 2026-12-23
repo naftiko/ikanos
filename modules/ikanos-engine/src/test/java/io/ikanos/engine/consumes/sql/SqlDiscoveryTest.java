@@ -352,7 +352,7 @@ class SqlDiscoveryTest {
                 spec(url, "verify", BY_ID), SqlStatement.Dialect.STANDARD).get("by-id")));
 
         org.mockito.InOrder order = org.mockito.Mockito.inOrder(statement);
-        order.verify(statement).setNull(1, java.sql.Types.BIGINT);
+        order.verify(statement).setNull(1, java.sql.Types.INTEGER);
         order.verify(statement).setNull(2, java.sql.Types.VARCHAR);
         order.verify(statement).getMetaData();
     }
