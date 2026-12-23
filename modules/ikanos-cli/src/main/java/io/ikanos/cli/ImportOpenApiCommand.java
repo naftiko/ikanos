@@ -13,7 +13,6 @@
  */
 package io.ikanos.cli;
 
-import java.io.IOException;
 import java.net.URI;
 import java.nio.file.FileSystemNotFoundException;
 import java.nio.file.Files;
@@ -74,7 +73,7 @@ public class ImportOpenApiCommand implements Callable<Integer> {
      * swagger-parser does, and as YAML otherwise. A remote URL, and the files the document
      * references through {@code $ref}, are left to the parser.
      */
-    static void checkLocalSource(String source) throws IOException {
+    static void checkLocalSource(String source) {
         Path file;
         try {
             file = source.regionMatches(true, 0, "file:", 0, 5) ? Path.of(URI.create(source))
@@ -85,13 +84,8 @@ public class ImportOpenApiCommand implements Callable<Integer> {
         if (!Files.isRegularFile(file)) {
             return;
         }
-        long size = Files.size(file);
-        if (size > ContractFiles.MAX_CONTRACT_BYTES) {
-            throw new IllegalArgumentException(source + ": the document is " + size
-                    + " bytes, over the " + ContractFiles.MAX_CONTRACT_BYTES
-                    + "-byte limit for a consumed contract");
-        }
-        byte[] content = Files.readAllBytes(file);
+        // At most the size cap of a consumed contract, never read past it
+        byte[] content = ContractFiles.read(file, source);
         if (SpecDocuments.looksLikeJson(content)) {
             SpecDocuments.checkJson(content, source, ContractFiles.MAX_CONTRACT_BYTES);
         } else {

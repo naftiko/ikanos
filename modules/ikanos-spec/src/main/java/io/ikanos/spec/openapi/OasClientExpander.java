@@ -33,7 +33,6 @@ import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 import org.snakeyaml.engine.v2.api.LoadSettings;
 import tools.jackson.core.JsonParser;
-import tools.jackson.core.JsonToken;
 import tools.jackson.core.json.JsonWriteFeature;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.json.JsonMapper;
@@ -428,43 +427,25 @@ public final class OasClientExpander {
             SpecDocuments.checkJson(content, "the contract", ContractFiles.MAX_CONTRACT_BYTES);
             return JsonMapper.builder().build().readTree(content);
         }
+        // Size, nesting, aliases and well-formedness, refused without quoting the document;
+        // swagger-parser expands aliases with no bound, so nested ones could exhaust the heap
+        SpecDocuments.check(content, "the contract", ContractFiles.MAX_CONTRACT_BYTES);
         YAMLFactory factory = YAMLFactory.builder().loadSettings(LoadSettings.builder()
                 .setCodePointLimit(MAX_YAML_CODE_POINTS).build()).build();
         YAMLMapper mapper = YAMLMapper.builder(factory).build();
-        rejectAliasesAndTags(mapper, content);
+        rejectTags(mapper, content);
         return mapper.readTree(content);
     }
 
     /**
-     * Refuses a YAML alias: swagger-parser expands aliases with no bound, so nested ones can
-     * exhaust the heap, and Ikanos documents do not support them either ({@code SpecDocuments}).
-     * Also refuses a nesting deeper than the limit of every Ikanos document.
+     * Refuses a YAML tag: it makes the two YAML readers disagree on a value, as
+     * {@code '$ref: !!binary ...'} is binary to this check and its base64 text, a path, to
+     * swagger-parser.
      */
-    private static void rejectAliasesAndTags(YAMLMapper mapper, byte[] content) {
+    private static void rejectTags(YAMLMapper mapper, byte[] content) {
         try (JsonParser parser = mapper.createParser(content)) {
-            int depth = 0;
-            JsonToken token;
-            while ((token = parser.nextToken()) != null) {
-                if (token == JsonToken.START_OBJECT || token == JsonToken.START_ARRAY) {
-                    if (++depth > SpecDocuments.MAX_NESTING_DEPTH) {
-                        throw new IllegalArgumentException("the contract nests mappings and"
-                                + " lists deeper than " + SpecDocuments.MAX_NESTING_DEPTH
-                                + " levels, at line " + parser.currentTokenLocation().getLineNr());
-                    }
-                } else if (token == JsonToken.END_OBJECT || token == JsonToken.END_ARRAY) {
-                    depth--;
-                }
-                if (!(parser instanceof YAMLParser yaml)) {
-                    continue;
-                }
-                if (yaml.isCurrentAlias()) {
-                    throw new IllegalArgumentException("YAML alias '*" + parser.getString()
-                            + "' at line " + parser.currentTokenLocation().getLineNr()
-                            + " is not supported: repeat the anchored content instead");
-                }
-                // A tag makes the two YAML readers disagree on a value: '$ref: !!binary ...'
-                // is binary to this check and its base64 text, a path, to swagger-parser
-                String tag = yaml.getRawTag();
+            while (parser.nextToken() != null) {
+                String tag = parser instanceof YAMLParser yaml ? yaml.getRawTag() : null;
                 if (tag != null) {
                     throw new IllegalArgumentException("YAML tag '" + tag + "' at line "
                             + parser.currentTokenLocation().getLineNr()

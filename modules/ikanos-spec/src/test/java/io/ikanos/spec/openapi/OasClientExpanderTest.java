@@ -292,11 +292,25 @@ class OasClientExpanderTest {
     void readTreeShouldRefuseAYamlContractNestedDeeperThanTheLimit() {
         String yaml = "openapi: 3.0.3\nx: " + "[".repeat(100) + "]".repeat(100) + "\n";
 
-        IllegalArgumentException error = assertThrows(IllegalArgumentException.class,
+        tools.jackson.core.exc.StreamReadException error = assertThrows(
+                tools.jackson.core.exc.StreamReadException.class,
                 () -> OasClientExpander.readTree(yaml.getBytes(StandardCharsets.UTF_8)));
 
-        assertTrue(error.getMessage().contains("deeper than 100 levels, at line 2"),
-                error.getMessage());
+        assertTrue(error.getMessage().contains("deeper than 100 levels, the limit for an Ikanos"
+                + " document (line: 2"), error.getMessage());
+    }
+
+    @Test
+    void readTreeShouldNameAMalformedYamlContractWithoutQuotingIt() {
+        String yaml = "openapi: 3.0.3\ninfo:\n  title: \"s3cr3t-title\n";
+
+        tools.jackson.core.exc.StreamReadException error = assertThrows(
+                tools.jackson.core.exc.StreamReadException.class,
+                () -> OasClientExpander.readTree(yaml.getBytes(StandardCharsets.UTF_8)));
+
+        assertTrue(error.getMessage().startsWith("the contract: the document is not well-formed"
+                + " YAML"), error.getMessage());
+        assertFalse(error.getMessage().contains("s3cr3t"), error.getMessage());
     }
 
     @Test
