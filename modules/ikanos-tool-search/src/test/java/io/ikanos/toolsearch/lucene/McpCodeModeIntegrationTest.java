@@ -22,6 +22,9 @@ import java.net.ServerSocket;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
@@ -43,7 +46,6 @@ import io.ikanos.engine.exposes.CallerClaims;
 import io.ikanos.engine.exposes.control.CodeModeResource;
 import io.ikanos.engine.exposes.mcp.McpServerAdapter;
 import io.ikanos.engine.exposes.mcp.ProtocolDispatcher;
-import io.ikanos.engine.exposes.mcp.codemode.CodeMode;
 import io.ikanos.spec.IkanosSpec;
 import io.ikanos.spec.util.IkanosMappers;
 import io.ikanos.spec.util.VersionHelper;
@@ -62,6 +64,11 @@ class McpCodeModeIntegrationTest {
 
     private Component upstream;
     private final AtomicInteger notifications = new AtomicInteger();
+    private final AtomicInteger upstreamCalls = new AtomicInteger();
+    /** Counted down when the upstream receives the call for the ship {@code slow}. */
+    private final CountDownLatch slowEntered = new CountDownLatch(1);
+    /** Holds the answer to the ship {@code slow} until counted down. */
+    private final CountDownLatch slowReleased = new CountDownLatch(1);
     private final List<String> notified = new ArrayList<>();
     private int upstreamPort;
 
@@ -79,6 +86,15 @@ class McpCodeModeIntegrationTest {
                     @Override
                     public void handle(Request request, Response response) {
                         String path = request.getResourceRef().getPath();
+                        upstreamCalls.incrementAndGet();
+                        if (path.equals("/v1/ships/slow")) {
+                            slowEntered.countDown();
+                            try {
+                                slowReleased.await(30, TimeUnit.SECONDS);
+                            } catch (InterruptedException e) {
+                                Thread.currentThread().interrupt();
+                            }
+                        }
                         if (Method.POST.equals(request.getMethod())) {
                             notifications.incrementAndGet();
                             synchronized (notified) {
@@ -110,6 +126,7 @@ class McpCodeModeIntegrationTest {
 
     @AfterEach
     void stopUpstream() throws Exception {
+        slowReleased.countDown();
         upstream.stop();
     }
 
@@ -389,6 +406,32 @@ class McpCodeModeIntegrationTest {
         JsonNode result = call(capabilityIn("code"), "run-flow",
                 run("steps:\n  - {name: s, type: call, what: fleet-api.list-ships}\n"));
         assertTrue(result.path("isError").asBoolean(), result::toString);
+        // A call names a tool of this endpoint, never {namespace}.{name}
+        boolean refusedName = false;
+        for (JsonNode problem : result.path("structuredContent").path("problems")) {
+            refusedName |= "steps[0].what".equals(problem.path("path").asString())
+                    && "not-allowed".equals(problem.path("code").asString());
+        }
+        assertTrue(refusedName, result::toString);
+        assertEquals(0, upstreamCalls.get());
+    }
+
+    @Test
+    void runFlowShouldPointItsFlowDescriptionAtARenamedSchemaTool() throws Exception {
+        Capability capability = capability(
+                yaml("code\n        schemaToolName: describe-tools", CONTROL, ""));
+        JsonNode runFlow = null;
+        for (JsonNode tool : request(capability, "tools/list", JSON.createObjectNode(), false)
+                .path("result").path("tools")) {
+            if ("run-flow".equals(tool.path("name").asString())) {
+                runFlow = tool;
+            }
+        }
+        assertNotNull(runFlow);
+        String description = runFlow.path("inputSchema").path("properties").path("flow")
+                .path("description").asString();
+        assertTrue(description.contains("describe-tools"), description);
+        assertFalse(description.contains("get-schema"), description);
     }
 
     @Test
@@ -509,31 +552,38 @@ class McpCodeModeIntegrationTest {
     void runFlowShouldCountAnAcceptRefusedForTooManyRunsAgainstTheHourlyLimit()
             throws Exception {
         Capability capability = capability(
-                yaml("code\n        maxRunsPerHour: 3\n        maxRunsInProgress: 1", CONTROL, ""));
+                yaml("code\n        maxRunsPerHour: 4\n        maxRunsInProgress: 1", CONTROL, ""));
         ObjectNode first = JSON.createObjectNode();
         first.put("name", "run-flow");
         first.set("arguments", run(NOTIFY_FLOW));
         String state = request(capability, "tools/call", first, true).path("result")
                 .path("requestState").asString();
-        CodeMode codeMode = mcp(capability).getCodeMode();
-        String principal = CodeModeAccess.<Map<String, long[]>>field(codeMode, "hourly")
-                .keySet().iterator().next();
-        Map<String, Integer> inProgress = CodeModeAccess.field(codeMode, "inProgress");
-        // The caller's one slot is taken: an accept is refused, and counted
-        inProgress.put(principal, 1);
-        for (int i = 0; i < 2; i++) {
-            ObjectNode retry = JSON.createObjectNode();
-            retry.put("name", "run-flow");
-            retry.set("arguments", run(NOTIFY_FLOW));
-            retry.put("requestState", state);
-            retry.putObject("inputResponses").putObject("approve-flow").put("action", "accept")
-                    .putObject("content").put("approve", true);
-            JsonNode refused = request(capability, "tools/call", retry, true).path("result");
-            assertEquals("too-many-runs",
-                    refused.path("structuredContent").path("code").asString(), refused::toString);
+        // The caller's one slot is taken by a run that waits on its upstream
+        CompletableFuture<JsonNode> slow = CompletableFuture.supplyAsync(() -> call(capability,
+                "run-flow", run("steps:\n  - {name: s, type: call, what: get-ship,"
+                        + " with: {id: slow}}\n")));
+        assertTrue(slowEntered.await(30, TimeUnit.SECONDS), "the slow run never started");
+        try {
+            for (int i = 0; i < 2; i++) {
+                // An accept is refused for too many runs in progress, and counted
+                ObjectNode retry = JSON.createObjectNode();
+                retry.put("name", "run-flow");
+                retry.set("arguments", run(NOTIFY_FLOW));
+                retry.put("requestState", state);
+                retry.putObject("inputResponses").putObject("approve-flow")
+                        .put("action", "accept").putObject("content").put("approve", true);
+                JsonNode refused = request(capability, "tools/call", retry, true)
+                        .path("result");
+                assertTrue(refused.path("structuredContent").path("message").asString()
+                        .contains("already runs"), refused::toString);
+            }
+        } finally {
+            slowReleased.countDown();
         }
-        inProgress.remove(principal);
+        JsonNode slowResult = slow.get(30, TimeUnit.SECONDS);
+        assertFalse(slowResult.path("isError").asBoolean(), slowResult::toString);
 
+        // The round, the slow run and the two refused accepts used the four runs of the hour
         JsonNode result = call(capability, "run-flow", run(CREW_FLOW));
         assertTrue(result.path("structuredContent").path("message").asString()
                 .contains("in the last hour"), result::toString);
@@ -777,16 +827,5 @@ class McpCodeModeIntegrationTest {
     void capabilityShouldFailToLoadCodeModeWithAnonymousAccess() {
         String yaml = yaml("code", CONTROL, "        authorization: { access: anonymous }");
         assertThrows(IllegalArgumentException.class, () -> capability(yaml));
-    }
-
-    /** Reads a private field of {@link CodeMode}, to hold a caller's run slot. */
-    private static final class CodeModeAccess {
-
-        @SuppressWarnings("unchecked")
-        static <T> T field(CodeMode codeMode, String name) throws ReflectiveOperationException {
-            java.lang.reflect.Field field = CodeMode.class.getDeclaredField(name);
-            field.setAccessible(true);
-            return (T) field.get(codeMode);
-        }
     }
 }
