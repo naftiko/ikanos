@@ -55,6 +55,20 @@ class ConverterRegexTest {
     }
 
     @Test
+    void jsonPathFindShouldFailAsALimitWhenTheMatchesOfOneEvaluationTakeTooLong() {
+        ObjectNode root = JsonNodeFactory.instance.objectNode();
+        ArrayNode items = root.putArray("items");
+        // Each match is within its own limit; together they are not
+        for (int i = 0; i < 30; i++) {
+            items.addObject().put("name", "a".repeat(3_000));
+        }
+        JsonPathLimitException error = assertTimeoutPreemptively(Duration.ofSeconds(60),
+                () -> assertThrows(JsonPathLimitException.class, () -> Converter.jsonPathFind(
+                        root, "$.items[?(@.name =~ /(?:a?){200}/)].name")));
+        assertTrue(error.getMessage().contains("one evaluation"), error.getMessage());
+    }
+
+    @Test
     void jsonPathFindShouldResolveNothingForAPatternRe2jDoesNotCompile() {
         ObjectNode root = JsonNodeFactory.instance.objectNode();
         root.putArray("items").addObject().put("name", "aa");

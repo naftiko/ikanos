@@ -639,7 +639,8 @@ public class Converter {
                         + "' reads more than " + limits.maxNodes() + " nodes");
             }
         }
-        try {
+        // The regular expression matches of this evaluation share one budget (#1462)
+        try (LinearRegex.Budget budget = LinearRegex.budget()) {
             // append changes the array it reads: a copy keeps the caller's document as it was
             com.jayway.jsonpath.DocumentContext context = bounded(limits, named)
                     .parse(functions.appends() && root != null ? root.deepCopy() : root);

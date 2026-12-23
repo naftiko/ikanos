@@ -55,9 +55,10 @@ import com.jayway.jsonpath.internal.filter.ValueNodes;
  * {@code (?:(?:a?){100}){50}} make large from a short text), and when Java, which Jayway parses
  * it with first, and RE2 read it differently ({@link #findDrift}). An output mapping with such a
  * pattern fails the load: {@link JsonPaths#findCompileError} reads the patterns of the compiled
- * path through {@link #findError(Object)}. At call time, a value longer than
- * {@link #MAX_WORK} divided by the pattern's size fails the evaluation with a
- * {@link LimitException}.</p>
+ * path through {@link #findError(Object)}. At call time, each match is charged its pattern's
+ * instructions times the characters of its value: past {@link #MAX_WORK} for one match, or
+ * {@link #MAX_EVALUATION_WORK} for all the matches of one evaluation ({@link #budget()}), the
+ * evaluation fails with a {@link LimitException}.</p>
  *
  * <p>The table is Jayway's, so the swap holds for the whole JVM: an application that embeds the
  * engine runs its own {@code =~} on re2j too.</p>
@@ -77,40 +78,99 @@ public final class LinearRegex {
 
     /**
      * Most instructions a pattern compiles to on re2j. The time of a match grows with the value
-     * and with the threads the program keeps alive, up to its size: at this size, a value of a
-     * thousand characters takes milliseconds whatever the pattern. Real patterns compile to tens.
+     * and with the threads the program keeps alive, up to its size, so each match is charged
+     * both ({@link #MAX_WORK}). Real patterns compile to tens.
      */
     static final int MAX_INSTRUCTIONS = 500;
 
     /**
-     * Most work one match may take, counted as the pattern's instructions times the characters
-     * of the value: a value of a megabyte for a pattern of ten instructions.
+     * Longest pattern compiled: re2j takes long to refuse a short pattern whose repeats nest
+     * past its size limit, so the text is bounded and its repeats counted first
+     * ({@link #findRepeatError}).
      */
-    static final long MAX_WORK = 10_000_000L;
+    static final int MAX_PATTERN_LENGTH = 1000;
+
+    /**
+     * Most work one match may take, counted as the pattern's instructions times the characters
+     * of the value: a value of 200,000 characters for a pattern of ten instructions, of 4,000
+     * for one of 500. At this size, a match takes well under a second whatever the pattern.
+     */
+    static final long MAX_WORK = 2_000_000L;
+
+    /**
+     * Most work all the matches of one evaluation may take, counted as {@link #MAX_WORK} is:
+     * a filter over a large answer matches each of its elements.
+     */
+    static final long MAX_EVALUATION_WORK = 20_000_000L;
 
     private record Key(String regex, int flags) {
+    }
+
+    /** The work left to the evaluation running on this thread, when one is open. */
+    private static final ThreadLocal<long[]> BUDGET = new ThreadLocal<>();
+
+    /**
+     * Opens a budget of {@link #MAX_EVALUATION_WORK} for the evaluation about to run on this
+     * thread, until the returned budget is closed: every match it runs is charged to it.
+     */
+    public static Budget budget() {
+        long[] previous = BUDGET.get();
+        BUDGET.set(new long[] {MAX_EVALUATION_WORK});
+        return new Budget(previous);
+    }
+
+    /** The budget of one evaluation; closing it restores the one before. */
+    public static final class Budget implements AutoCloseable {
+
+        private final long[] previous;
+
+        private Budget(long[] previous) {
+            this.previous = previous;
+        }
+
+        @Override
+        public void close() {
+            if (previous == null) {
+                BUDGET.remove();
+            } else {
+                BUDGET.set(previous);
+            }
+        }
     }
 
     /** A pattern compiled on re2j, with the number of instructions of its program. */
     record Compiled(com.google.re2j.Pattern pattern, int size) {
 
         /**
-         * Whether the whole {@code value} matches.
+         * Whether the whole {@code value} matches, charged to this thread's budget when one is
+         * open.
          *
-         * @throws LimitException when the value is too long for the pattern's size
+         * @throws LimitException when the value is too long for the pattern's size, or the
+         *         evaluation's budget is spent
          */
         boolean matches(String value) {
-            if ((long) size * value.length() > MAX_WORK) {
+            long work = (long) size * value.length();
+            if (work > MAX_WORK) {
                 throw new LimitException("a value of " + value.length() + " characters is too"
                         + " long for a regular expression (=~) of " + size + " instructions: at"
                         + " most " + MAX_WORK + " characters times instructions");
+            }
+            long[] budget = BUDGET.get();
+            if (budget != null) {
+                budget[0] -= work;
+                if (budget[0] < 0) {
+                    throw new LimitException("the regular expression (=~) matches of one"
+                            + " evaluation take more than " + MAX_EVALUATION_WORK
+                            + " characters times instructions");
+                }
             }
             return pattern.matches(value);
         }
     }
 
     /**
-     * A match that would take more than {@link #MAX_WORK}. Not an {@code InvalidPathException},
+     * A match past {@link #MAX_WORK} or {@link #MAX_EVALUATION_WORK}. Not an
+     * {@code InvalidPathException},
      * which Jayway reads in a filter as no match: the evaluation fails, and the engine fails
      * the call as it does for its other JSONPath limits.
      */
@@ -123,7 +183,8 @@ public final class LinearRegex {
         }
     }
 
-    private static final Map<Key, Compiled> CACHE = new ConcurrentHashMap<>();
+    /** Each pattern compiled, or the reason it was refused, so a refusal is not paid twice. */
+    private static final Map<Key, Object> CACHE = new ConcurrentHashMap<>();
 
     /** The Java pattern Jayway compiles for a pattern node, at parse time. */
     private static final Field COMPILED_PATTERN;
@@ -291,9 +352,39 @@ public final class LinearRegex {
      */
     static Compiled compile(String regex, int flags) {
         Key key = new Key(regex, flags);
-        Compiled cached = CACHE.get(key);
-        if (cached != null) {
-            return cached;
+        Object cached = CACHE.get(key);
+        if (cached instanceof Compiled compiled) {
+            return compiled;
+        }
+        if (cached instanceof String refusal) {
+            throw new IllegalArgumentException(refusal);
+        }
+        Compiled compiled;
+        try {
+            compiled = compileUncached(regex, flags);
+        } catch (IllegalArgumentException e) {
+            remember(key, e.getMessage());
+            throw e;
+        }
+        remember(key, compiled);
+        return compiled;
+    }
+
+    private static void remember(Key key, Object outcome) {
+        if (CACHE.size() >= MAX_CACHED) {
+            CACHE.clear();
+        }
+        CACHE.put(key, outcome);
+    }
+
+    private static Compiled compileUncached(String regex, int flags) {
+        if (regex.length() > MAX_PATTERN_LENGTH) {
+            throw new IllegalArgumentException("a regular expression (=~) is at most "
+                    + MAX_PATTERN_LENGTH + " characters long");
+        }
+        String repeats = findRepeatError(regex);
+        if (repeats != null) {
+            throw new IllegalArgumentException(repeats);
         }
         if ((flags & UNSUPPORTED_FLAGS) != 0) {
             throw new IllegalArgumentException("a regular expression (=~) takes the flags i, m"
@@ -331,13 +422,89 @@ public final class LinearRegex {
                     + ": write shorter bounded repeats, such as {1,50} rather than {1,1000},"
                     + " and do not nest them");
         }
-        Compiled compiled = new Compiled(pattern, size);
-        if (CACHE.size() >= MAX_CACHED) {
-            CACHE.clear();
-        }
-        CACHE.put(key, compiled);
-        return compiled;
+        return new Compiled(pattern, size);
     }
+
+    /**
+     * Why the counted repeats of {@code regex} nest past {@link #MAX_INSTRUCTIONS}, or
+     * {@code null}: each of {@code n} nested copies compiles to an instruction at least, so the
+     * product of the counts ({@code {n}}, {@code {n,}}, {@code {n,m}} count as their largest
+     * number) bounds the program from below, and is known without compiling it.
+     */
+    static String findRepeatError(String regex) {
+        int n = regex.length();
+        // The product of the repeats of each open group, innermost last
+        Deque<long[]> groups = new ArrayDeque<>();
+        groups.push(new long[] {1, 1});
+        // The repeat of the last atom closed, a group's own product included
+        long lastAtom = 1;
+        boolean inClass = false;
+        for (int i = 0; i < n; i++) {
+            char c = regex.charAt(i);
+            if (c == '\\') {
+                if (i + 1 < n && regex.charAt(i + 1) == 'Q') {
+                    int end = regex.indexOf("\\E", i + 2);
+                    i = end < 0 ? n : end + 1;
+                } else {
+                    i++;
+                }
+                lastAtom = 1;
+            } else if (inClass) {
+                if (c == ']') {
+                    inClass = false;
+                }
+            } else if (c == '[') {
+                inClass = true;
+                if (i + 1 < n && regex.charAt(i + 1) == '^') {
+                    i++;
+                }
+                if (i + 1 < n && regex.charAt(i + 1) == ']') {
+                    i++;
+                }
+                lastAtom = 1;
+            } else if (c == '(') {
+                // [largest product inside the group, unused]
+                groups.push(new long[] {1, 1});
+                lastAtom = 1;
+            } else if (c == ')' && groups.size() > 1) {
+                lastAtom = groups.pop()[0];
+            } else if (c == '{') {
+                java.util.regex.Matcher repeat = REPEAT.matcher(regex).region(i, n);
+                if (repeat.lookingAt()) {
+                    String top = repeat.group(2) != null && !repeat.group(2).isEmpty()
+                            ? repeat.group(2) : repeat.group(1);
+                    long count = top.length() > 6 ? Long.MAX_VALUE / 4 : Long.parseLong(top);
+                    long product = Math.min(Long.MAX_VALUE / 4, Math.max(1, count) * lastAtom);
+                    if (product > MAX_INSTRUCTIONS) {
+                        return "a regular expression (=~) compiles to at most "
+                                + MAX_INSTRUCTIONS + " instructions of RE2, and its repeats"
+                                + " nest to " + (product >= Long.MAX_VALUE / 4 ? "more"
+                                        : String.valueOf(product))
+                                + " copies: write shorter bounded repeats, such as {1,50}"
+                                + " rather than {1,1000}, and do not nest them";
+                    }
+                    long[] group = groups.peek();
+                    group[0] = Math.max(group[0], product);
+                    lastAtom = product;
+                    i = repeat.end() - 1;
+                    continue;
+                }
+                lastAtom = 1;
+            } else {
+                lastAtom = 1;
+            }
+            if (c != ')' || groups.isEmpty()) {
+                continue;
+            }
+            long[] group = groups.peek();
+            group[0] = Math.max(group[0], lastAtom);
+        }
+        return null;
+    }
+
+    /** A counted repeat: {@code {n}}, {@code {n,}} or {@code {n,m}}. */
+    private static final java.util.regex.Pattern REPEAT =
+            java.util.regex.Pattern.compile("\\{(\\d+)(?:,(\\d*))?\\}");
 
     /** The number of instructions of the program re2j compiled {@code pattern} to. */
     static int sizeOf(com.google.re2j.Pattern pattern) {

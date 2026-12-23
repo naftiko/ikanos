@@ -166,6 +166,43 @@ class LinearRegexTest {
     }
 
     @Test
+    void matchesShouldFailWhenTheMatchesOfOneEvaluationSpendItsBudget() {
+        LinearRegex.Compiled compiled = LinearRegex.compile("(?:a?){100}", 0);
+        String value = "a".repeat((int) (LinearRegex.MAX_WORK / compiled.size()));
+        long matches = LinearRegex.MAX_EVALUATION_WORK / ((long) compiled.size() * value.length());
+        try (LinearRegex.Budget budget = LinearRegex.budget()) {
+            for (long i = 0; i < matches; i++) {
+                compiled.matches(value);
+            }
+            assertThrows(LinearRegex.LimitException.class, () -> compiled.matches(value));
+        }
+        // Closed, the budget no longer counts: this match is within its own limit
+        compiled.matches(value);
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"(?:a{1000}){1000}", "(?:(?:a{100}){100}){100}",
+        "(?:[^\\n]{1000}){1000}", "(?:a{30}){30}", "((a){2,30}b){1,20}", "a{501}"})
+    void findRepeatErrorShouldRefuseRepeatsThatNestPastTheInstructionLimit(String regex) {
+        assertNotNull(LinearRegex.findRepeatError(regex), regex);
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"a{500}", "(?:a{20}){20}", "(?:ab){1,50}(?:cd){1,50}",
+        "[{1000}]x", "\\{1000\\}", "\\Q{1000}\\E", "(a{10})(b{40})"})
+    void findRepeatErrorShouldAcceptRepeatsWithinTheInstructionLimit(String regex) {
+        assertNull(LinearRegex.findRepeatError(regex), regex);
+    }
+
+    @Test
+    void findErrorShouldRefuseALongPatternAndRememberARefusal() {
+        assertNotNull(LinearRegex.findError("a".repeat(LinearRegex.MAX_PATTERN_LENGTH + 1), 0));
+        String first = LinearRegex.findError("(?:(?:a{100}){100}){100}", 0);
+        assertNotNull(first);
+        assertEquals(first, LinearRegex.findError("(?:(?:a{100}){100}){100}", 0));
+    }
+
+    @Test
     void findErrorShouldRefuseACompiledPathTooLargeToWalk() {
         List<Object> objects = java.util.stream.IntStream.rangeClosed(0, LinearRegex.MAX_VISITED)
                 .mapToObj(i -> new Object()).toList();
