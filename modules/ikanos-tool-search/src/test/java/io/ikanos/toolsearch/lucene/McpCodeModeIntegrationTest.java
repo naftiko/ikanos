@@ -406,6 +406,7 @@ class McpCodeModeIntegrationTest {
                   - {target: names, value: "$.fleet.names[*]"}
                 """));
         assertTrue(both.path("isError").asBoolean(), both::toString);
+        assertTrue(both.toString().contains("more than 1 values"), both::toString);
     }
 
     @Test
