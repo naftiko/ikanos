@@ -18,7 +18,6 @@ import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
-import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.Paths;
@@ -33,7 +32,7 @@ import io.ikanos.spec.openapi.OasExportResult;
 import io.ikanos.spec.openapi.OasYamlWriter;
 import io.ikanos.spec.util.IkanosMappers;
 import io.ikanos.spec.util.VersionHelper;
-import io.ikanos.spec.util.YamlAliases;
+import io.ikanos.spec.util.SpecDocuments;
 import io.swagger.v3.oas.models.SpecVersion;
 
 /**
@@ -197,7 +196,7 @@ class RestDefinitionsIntegrationTest {
     /** Loads a capability the way the engine does, definitions and refs resolved. */
     private static IkanosSpec load(String yaml) throws Exception {
         IkanosSpec spec = IkanosMappers.yaml().readValue(
-                YamlAliases.reject(yaml.getBytes(StandardCharsets.UTF_8)), IkanosSpec.class);
+                SpecDocuments.check(yaml, "capability.yml"), IkanosSpec.class);
         new Capability(spec, TUTORIAL_DIR.toString());
         return spec;
     }

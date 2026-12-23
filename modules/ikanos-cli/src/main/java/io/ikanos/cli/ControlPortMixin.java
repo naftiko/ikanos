@@ -24,6 +24,7 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.io.IOException;
 import io.ikanos.spec.util.IkanosMappers;
+import io.ikanos.spec.util.SpecDocuments;
 
 /**
  * Shared options for CLI commands that connect to a running control port. Discovery cascade:
@@ -110,7 +111,7 @@ public class ControlPortMixin {
             ObjectMapper mapper = IkanosMappers.lenientYaml();
             for (Path path : stream) {
                 try {
-                    IkanosSpec spec = mapper.readValue(path.toFile(), IkanosSpec.class);
+                    IkanosSpec spec = mapper.readValue(SpecDocuments.read(path), IkanosSpec.class);
                     if (spec.getCapability() != null && spec.getCapability().getExposes() != null) {
                         for (ServerSpec server : spec.getCapability().getExposes()) {
                             if (server instanceof ControlServerSpec control && control.getPort() > 0) {
@@ -118,8 +119,8 @@ public class ControlPortMixin {
                             }
                         }
                     }
-                } catch (JacksonException ignored) {
-                    // Not a valid Ikanos YAML — skip
+                } catch (JacksonException | IOException ignored) {
+                    // Not a valid Ikanos YAML, or over the limits of one — skip
                 }
             }
         } catch (IOException ignored) {

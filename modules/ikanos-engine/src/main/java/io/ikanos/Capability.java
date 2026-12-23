@@ -15,7 +15,6 @@ package io.ikanos;
 
 import java.io.File;
 import java.io.InputStream;
-import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
@@ -86,7 +85,7 @@ import io.ikanos.spec.exposes.rest.RestServerSpec;
 import io.ikanos.spec.exposes.mcp.McpServerSpec;
 import io.ikanos.spec.exposes.ServerSpec;
 import io.ikanos.spec.util.IkanosMappers;
-import io.ikanos.spec.util.YamlAliases;
+import io.ikanos.spec.util.SpecDocuments;
 import io.ikanos.engine.execution.Durability;
 import io.ikanos.engine.exposes.mcp.McpRequestState;
 import io.ikanos.engine.util.Resolver;
@@ -727,7 +726,7 @@ public class Capability {
                             "Classpath resource not found: " + resourcePath);
                 }
                 ObjectMapper mapper = IkanosMappers.lenientYaml();
-                this.spec = mapper.readValue(YamlAliases.reject(is.readAllBytes()), IkanosSpec.class);
+                this.spec = mapper.readValue(SpecDocuments.read(is, resourcePath), IkanosSpec.class);
                 this.capabilityDir = null;
             } catch (IllegalArgumentException e) {
                 throw e;
@@ -746,7 +745,7 @@ public class Capability {
             }
             try {
                 ObjectMapper mapper = IkanosMappers.lenientYaml();
-                this.spec = mapper.readValue(YamlAliases.reject(Files.readAllBytes(yamlPath)),
+                this.spec = mapper.readValue(SpecDocuments.read(yamlPath),
                         IkanosSpec.class);
                 this.capabilityDir = file.getParent();
             } catch (Exception e) {

@@ -13,6 +13,8 @@
  */
 package io.ikanos.cli;
 
+import java.net.URI;
+import java.nio.file.FileSystemNotFoundException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.Paths;
@@ -34,6 +36,8 @@ import tools.jackson.dataformat.yaml.YAMLWriteFeature;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import io.ikanos.spec.util.IkanosMappers;
+import io.ikanos.spec.util.SpecDocuments;
+import io.ikanos.spec.consumes.ContractFiles;
 
 @Command(
     name = "openapi",
@@ -62,9 +66,37 @@ public class ImportOpenApiCommand implements Callable<Integer> {
         return "./" + namespace + "-consumes." + ext;
     }
 
+    /**
+     * Refuses a local OpenAPI document, given as a path or a {@code file:} URL, that breaks the
+     * limits of a consumed contract (size, nesting, YAML aliases) before swagger-parser, which
+     * expands aliases with no bound, reads it. It is read as JSON when it starts like JSON, as
+     * swagger-parser does, and as YAML otherwise. A remote URL, and the files the document
+     * references through {@code $ref}, are left to the parser.
+     */
+    static void checkLocalSource(String source) {
+        Path file;
+        try {
+            file = source.regionMatches(true, 0, "file:", 0, 5) ? Path.of(URI.create(source))
+                    : Paths.get(source);
+        } catch (IllegalArgumentException | FileSystemNotFoundException e) {
+            return;
+        }
+        if (!Files.isRegularFile(file)) {
+            return;
+        }
+        // At most the size cap of a consumed contract, never read past it
+        byte[] content = ContractFiles.read(file, source);
+        if (SpecDocuments.looksLikeJson(content)) {
+            SpecDocuments.checkJson(content, source, ContractFiles.MAX_CONTRACT_BYTES);
+        } else {
+            SpecDocuments.check(content, source, ContractFiles.MAX_CONTRACT_BYTES);
+        }
+    }
+
     @Override
     public Integer call() {
         try {
+            checkLocalSource(source);
             // Parse the OpenAPI document (supports Swagger 2.0 and OAS 3.x)
             SwaggerParseResult parseResult = new OpenAPIParser().readLocation(source, null, null);
 

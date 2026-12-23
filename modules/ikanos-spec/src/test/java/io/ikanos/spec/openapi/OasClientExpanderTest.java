@@ -17,6 +17,7 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertInstanceOf;
 import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
@@ -285,6 +286,42 @@ class OasClientExpanderTest {
         JsonNode tree = OasClientExpander.readTree(yaml.getBytes(StandardCharsets.UTF_8));
 
         assertEquals(250_000, tree.path("items").size());
+    }
+
+    @Test
+    void readTreeShouldRefuseAYamlContractNestedDeeperThanTheLimit() {
+        String yaml = "openapi: 3.0.3\nx: " + "[".repeat(100) + "]".repeat(100) + "\n";
+
+        tools.jackson.core.exc.StreamReadException error = assertThrows(
+                tools.jackson.core.exc.StreamReadException.class,
+                () -> OasClientExpander.readTree(yaml.getBytes(StandardCharsets.UTF_8)));
+
+        assertTrue(error.getMessage().contains("deeper than 100 levels, the limit for an Ikanos"
+                + " document (line: 2"), error.getMessage());
+    }
+
+    @Test
+    void readTreeShouldNameAMalformedYamlContractWithoutQuotingIt() {
+        String yaml = "openapi: 3.0.3\ninfo:\n  title: \"s3cr3t-title\n";
+
+        tools.jackson.core.exc.StreamReadException error = assertThrows(
+                tools.jackson.core.exc.StreamReadException.class,
+                () -> OasClientExpander.readTree(yaml.getBytes(StandardCharsets.UTF_8)));
+
+        assertTrue(error.getMessage().startsWith("the contract: the document is not well-formed"
+                + " YAML"), error.getMessage());
+        assertFalse(error.getMessage().contains("s3cr3t"), error.getMessage());
+    }
+
+    @Test
+    void readTreeShouldRefuseAJsonContractNestedDeeperThanTheLimit() {
+        String json = "{\"openapi\":\"3.0.3\",\"x\":" + "[".repeat(100) + "]".repeat(100) + "}";
+
+        tools.jackson.core.exc.StreamReadException error = assertThrows(
+                tools.jackson.core.exc.StreamReadException.class,
+                () -> OasClientExpander.readTree(json.getBytes(StandardCharsets.UTF_8)));
+
+        assertTrue(error.getMessage().contains("deeper than 100 levels"), error.getMessage());
     }
 
     @Test

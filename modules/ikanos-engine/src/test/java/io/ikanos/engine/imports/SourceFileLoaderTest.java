@@ -59,6 +59,29 @@ class SourceFileLoaderTest {
     }
 
     @Test
+    void loadShouldRefuseAnImportedFileNestedTooDeep() throws Exception {
+        Path file = tempDir.resolve("deep.consumes.yml");
+        Files.writeString(file, "ikanos: \"" + schemaVersion + "\"\nx: " + "[".repeat(100)
+                + "]".repeat(100) + "\n");
+
+        IOException error = assertThrows(IOException.class, () -> loader.load(file));
+
+        assertTrue(error.getMessage().contains("deeper than 100 levels"), error.getMessage());
+        assertTrue(error.getMessage().contains("deep.consumes.yml"), error.getMessage());
+    }
+
+    @Test
+    void loadShouldRefuseAnImportedFileThatUsesAYamlAlias() throws Exception {
+        Path file = tempDir.resolve("alias.consumes.yml");
+        Files.writeString(file, "ikanos: &v \"" + schemaVersion + "\"\nother: *v\n");
+
+        IOException error = assertThrows(IOException.class, () -> loader.load(file));
+
+        assertTrue(error.getMessage().contains("YAML alias '*v' is not supported"),
+                error.getMessage());
+    }
+
+    @Test
     void loadShouldParseStandaloneConsumesFile() throws Exception {
         String yaml = """
                 ikanos: "%s"

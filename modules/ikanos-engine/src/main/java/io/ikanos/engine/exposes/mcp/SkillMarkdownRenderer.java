@@ -18,6 +18,7 @@ import java.util.Map;
 
 import io.ikanos.spec.exposes.mcp.McpServerSkillSpec;
 import io.ikanos.spec.util.IkanosMappers;
+import io.ikanos.spec.util.SpecDocuments;
 import tools.jackson.core.type.TypeReference;
 import tools.jackson.dataformat.yaml.YAMLMapper;
 import tools.jackson.dataformat.yaml.YAMLWriteFeature;
@@ -135,7 +136,8 @@ final class SkillMarkdownRenderer {
         Map<String, Object> frontmatter;
         try {
             frontmatter = yaml.isBlank() ? Map.of()
-                    : YAML.readValue(yaml, new TypeReference<Map<String, Object>>() {});
+                    : YAML.readValue(SpecDocuments.check(yaml, "SKILL.md frontmatter"),
+                            new TypeReference<Map<String, Object>>() {});
         } catch (RuntimeException e) {
             frontmatter = null;
         }

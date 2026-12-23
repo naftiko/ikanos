@@ -136,6 +136,15 @@ class SkillMarkdownRendererTest {
     }
 
     @Test
+    void parseAuthoredShouldDropFrontmatterThatUsesAYamlAlias() {
+        SkillMarkdownRenderer.Authored authored = SkillMarkdownRenderer.parseAuthored(
+                "---\nname: &n fleet-ops\ntitle: *n\n---\n\n# Fleet operations\n");
+
+        assertThat(authored.frontmatter()).isNull();
+        assertThat(authored.body()).isEqualTo("\n# Fleet operations\n");
+    }
+
+    @Test
     void parseAuthoredShouldTreatUnterminatedFenceAsBody() {
         SkillMarkdownRenderer.Authored authored =
                 SkillMarkdownRenderer.parseAuthored("---\nname: fleet-ops\n# Fleet operations\n");

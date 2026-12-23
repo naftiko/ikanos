@@ -29,6 +29,7 @@ import org.junit.jupiter.params.provider.ValueSource;
 import tools.jackson.databind.JsonNode;
 import io.ikanos.spec.util.IkanosMappers;
 import io.ikanos.spec.util.OperationStepForEachSpec;
+import io.ikanos.spec.util.SpecDocuments;
 import io.ikanos.validation.SubmittedFlowValidator.Limits;
 import io.ikanos.validation.SubmittedFlowValidator.Problem;
 import io.ikanos.validation.SubmittedFlowValidator.Result;
@@ -121,6 +122,49 @@ class SubmittedFlowValidatorTest {
     void validateShouldRefuseANestingDeeperThanTheParserBound() {
         String deep = "steps: " + "[".repeat(40) + "]".repeat(40) + "\n";
         assertEquals(SubmittedFlowValidator.INVALID_DOCUMENT, onlyProblem(validate(deep)).code());
+    }
+
+    /** Limits a caller of the validator may pass, above the limits of every Ikanos document. */
+    private static final Limits UNBOUNDED = new Limits(Integer.MAX_VALUE, 50, 1000, 4, 100, 50);
+
+    @Test
+    void validateShouldRefuseTheBillionLaughs() {
+        StringBuilder bomb = new StringBuilder("a: &a [\"lol\",\"lol\",\"lol\"]\n");
+        for (char level = 'b'; level <= 'j'; level++) {
+            bomb.append(level).append(": &").append(level).append(" [")
+                    .append(("*" + (char) (level - 1) + ",").repeat(9))
+                    .append('*').append((char) (level - 1)).append("]\n");
+        }
+        bomb.append("steps:\n  - {name: s, type: call, what: notify, with: {x: \"{{j}}\"}}\n");
+
+        Problem problem = onlyProblem(SubmittedFlowValidator.validate(bomb.toString(), UNBOUNDED,
+                CATALOG));
+
+        assertEquals(SubmittedFlowValidator.INVALID_DOCUMENT, problem.code());
+        assertFalse(problem.message().contains("lol"), problem.message());
+    }
+
+    @Test
+    void validateShouldKeepTheNestingLimitOfEveryIkanosDocument() {
+        String deep = "steps: " + "[".repeat(SpecDocuments.MAX_NESTING_DEPTH)
+                + "]".repeat(SpecDocuments.MAX_NESTING_DEPTH) + "\n";
+
+        Problem problem = onlyProblem(SubmittedFlowValidator.validate(deep, UNBOUNDED, CATALOG));
+
+        assertEquals(SubmittedFlowValidator.INVALID_DOCUMENT, problem.code());
+        assertTrue(problem.message().contains("more than " + SpecDocuments.MAX_NESTING_DEPTH
+                + " levels"), problem.message());
+    }
+
+    @Test
+    void validateShouldKeepTheSizeLimitOfEveryIkanosDocument() {
+        String large = "steps: []\n#" + "x".repeat(SpecDocuments.MAX_DOCUMENT_BYTES) + "\n";
+
+        Problem problem = onlyProblem(SubmittedFlowValidator.validate(large, UNBOUNDED, CATALOG));
+
+        assertEquals(SubmittedFlowValidator.FLOW_TOO_LARGE, problem.code());
+        assertTrue(problem.message().endsWith("at most " + SpecDocuments.MAX_DOCUMENT_BYTES
+                + " are accepted"), problem.message());
     }
 
     @ParameterizedTest

@@ -28,7 +28,7 @@ import io.ikanos.Capability;
 import io.ikanos.spec.IkanosSpec;
 import io.ikanos.spec.util.IkanosMappers;
 import io.ikanos.spec.util.VersionHelper;
-import io.ikanos.spec.util.YamlAliases;
+import io.ikanos.spec.util.SpecDocuments;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
 import tools.jackson.databind.node.ObjectNode;
@@ -495,7 +495,7 @@ class McpDefinitionsIntegrationTest {
     /** The outputs of each MCP tool once the capability is loaded, mappings included. */
     private static String expandedOutputs(String yaml) throws Exception {
         IkanosSpec spec = IkanosMappers.yaml().readValue(
-                YamlAliases.reject(yaml.getBytes(java.nio.charset.StandardCharsets.UTF_8)),
+                SpecDocuments.check(yaml, "capability.yml"),
                 IkanosSpec.class);
         new Capability(spec, null);
         StringBuilder outputs = new StringBuilder();
@@ -603,7 +603,7 @@ class McpDefinitionsIntegrationTest {
 
     private McpServerAdapter load(String yaml, String capabilityDir) throws Exception {
         IkanosSpec spec = IkanosMappers.yaml().readValue(
-                YamlAliases.reject(yaml.getBytes(java.nio.charset.StandardCharsets.UTF_8)),
+                SpecDocuments.check(yaml, "capability.yml"),
                 IkanosSpec.class);
         Capability capability = new Capability(spec, capabilityDir);
         return (McpServerAdapter) capability.getServerAdapters().stream()
