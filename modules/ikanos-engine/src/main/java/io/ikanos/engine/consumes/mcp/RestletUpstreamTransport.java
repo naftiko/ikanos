@@ -49,8 +49,8 @@ import tools.jackson.databind.node.ObjectNode;
  * revisions ({@code legacy}, {@code 2025-11-25} and earlier, with an {@code initialize} handshake
  * and the session the server opens), or whichever the server speaks ({@code auto}: Restlet probes
  * {@code server/discover} and falls back to the handshake, remembering the era of the endpoint
- * until the process ends). A legacy session is kept by this transport; under a durability mode its
- * id is also kept in the store, one per consumed adapter, never per caller ({@link #SESSION_KEY}),
+ * until the process ends). A legacy session is kept by this transport; under durability {@code local}
+ * or {@code distributed} its id is also kept in the store, one per consumed adapter, never per caller ({@link #SESSION_KEY}),
  * and offered when the client starts again, after a crash or on another replica: the upstream that
  * refuses it, or answers later that it expired, gets a new one. A session this transport opened
  * is ended by Restlet when it stops, so a graceful stop drops it from the store too.</p>
@@ -167,7 +167,7 @@ public final class RestletUpstreamTransport {
     /** How long a legacy session id is kept in the store, unless the upstream drops it first. */
     static final Duration SESSION_TTL = Duration.ofHours(24);
 
-    /** Where the legacy session id is kept under a durability mode; {@code null} under none. */
+    /** Where the legacy session id is kept under {@code local} or {@code distributed}, or null. */
     private volatile io.ikanos.engine.execution.ClientState sessions;
     /**
      * The stored session id the client was started with, which Restlet sends but never renews,
@@ -246,8 +246,8 @@ public final class RestletUpstreamTransport {
 
     /**
      * Keeps what is read of the upstream, its tool listing ({@link UpstreamMethods#keepIn}) and
-     * its legacy session id, in the durability store. Called once by the adapter, under a
-     * durability mode.
+     * its legacy session id, in the durability store. Called once by the adapter, under
+     * durability {@code local} or {@code distributed}.
      *
      * @return this transport
      */
