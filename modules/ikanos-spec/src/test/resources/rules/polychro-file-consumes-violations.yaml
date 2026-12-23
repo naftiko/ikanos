@@ -1,0 +1,32 @@
+# Spectral fixture — consumed files (consumes type file, #74).
+# MUST FIRE:
+#   - ikanos-file-location-literal, once: a placeholder in the location
+#   - ikanos-file-binary-format-schema, once: a protobuf read without outputSchema
+# MUST NOT FIRE:
+#   - ikanos-file-binary-format-schema on an avro read with outputSchema, nor on a
+#       protobuf write, which writes the bytes it is given
+ikanos: "1.0.0-beta12"
+info:
+  title: "Consumed file rules — violations"
+  description: "Fixture with a placeholder location and a protobuf read without its schema."
+capability:
+  consumes:
+    - type: file
+      namespace: catalog
+      description: "Catalog files, under a location that holds a placeholder."
+      location: "file:///data/{{tenant}}"
+      resources:
+        events:
+          path: "events.pb"
+          operations:
+            read-events:
+              outputRawFormat: protobuf
+            read-archive:
+              outputRawFormat: avro
+              outputSchema: "schemas/events.avsc"
+            save-events:
+              action: write
+              outputRawFormat: protobuf
+              body:
+                type: binary
+                data: "{{content}}"
