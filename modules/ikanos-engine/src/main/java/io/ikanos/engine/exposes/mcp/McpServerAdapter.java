@@ -836,10 +836,11 @@ public class McpServerAdapter extends ServerAdapter {
                 .entrySet()) {
             String uri = resource.getValue().getUri();
             if (resource.getValue().getCache() != null && uri != null
-                    && (resourceMayElicit(uri) || !resourceElicitationModes(uri).isEmpty())) {
+                    && (servesSkill(uri) || resourceMayElicit(uri)
+                            || !resourceElicitationModes(uri).isEmpty())) {
                 LOGGER.log(Level.WARNING, () -> "MCP adapter '" + serverSpec.getNamespace()
                         + "': resource '" + resource.getKey() + "' declares cache, but is never"
-                        + " cached: it may ask its caller");
+                        + " cached: it serves a skill or may ask its caller");
             }
         }
     }

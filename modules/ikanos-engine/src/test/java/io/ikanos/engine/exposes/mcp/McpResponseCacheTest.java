@@ -238,6 +238,35 @@ class McpResponseCacheTest {
     }
 
     @Test
+    void storedAnswerShouldLiveAtMostADay() throws Exception {
+        Stores stores = MemoryStoreProvider.openStores(Clock.systemUTC());
+        McpResponseCache cache = new McpResponseCache(ClientState.over(stores.clients(),
+                "exposes/harbor", McpRequestState.randomKey(), "pod-a"), false, "spec", clock);
+        String entry = cache.keyFor("tools/call", "list-ports", null);
+        cache.put(entry, answer("ports"), Duration.ofDays(365)).get(5, TimeUnit.SECONDS);
+
+        clock.advance(Duration.ofHours(25));
+
+        assertTrue(cache.get(entry).isEmpty());
+    }
+
+    @Test
+    void memoryShouldCountEachAnswerWithItsKey() {
+        McpResponseCache cache = new McpResponseCache(null, false, "spec", clock);
+        String first = cache.keyFor("tools/call", "t", null);
+        cache.put(first, answer(""), Duration.ofMinutes(1));
+        // Tiny answers: without their keys and bookkeeping counted, far more would fit
+        int count = McpResponseCache.MAX_MEMORY_BYTES
+                / (McpResponseCache.ENTRY_OVERHEAD + 2 * first.length()) + 1;
+        for (int i = 0; i < count; i++) {
+            cache.put(String.format("%0" + first.length() + "d", i), answer(""),
+                    Duration.ofMinutes(1));
+        }
+
+        assertTrue(cache.get(first).isEmpty());
+    }
+
+    @Test
     void ttlOfShouldRefuseAZeroOrInvalidDuration() {
         assertThrows(IllegalArgumentException.class,
                 () -> McpResponseCache.ttlOf(new McpCacheSpec("PT0S"), "tool 't'"));
