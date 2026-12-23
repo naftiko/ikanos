@@ -633,6 +633,42 @@ class SubmittedFlowValidatorTest {
     }
 
     @Test
+    void validateShouldCapAForEachLimitWhenItDoesNotFitALong() {
+        // 2^64 + 5: a long conversion would wrap it to 5
+        Result result = validate("""
+                steps:
+                  - {name: all, type: call, what: list-ships}
+                  - {name: each, type: forEach, items: all.ships, limit: 18446744073709551621,
+                     do: {name: one, type: lookup, index: all, match: id, lookupValue: $.x,
+                          outputParameters: [id]}}
+                """);
+        assertTrue(result.accepted(), () -> result.problems().toString());
+        assertEquals(100, ((OperationStepForEachSpec) result.flow().unit().getSteps()
+                .get("each")).getLimit());
+    }
+
+    @Test
+    void validateShouldRefuseTwoUnnamedThenSteps() {
+        // Both run as 'then': one output would overwrite the other
+        assertEquals(SubmittedFlowValidator.DUPLICATE_NAME, onlyProblem(validate("""
+                inputParameters: [{name: id, type: string}]
+                steps:
+                  - {name: a, type: choice, if: "id == 'x'", then: {type: call, what: notify}}
+                  - {name: b, type: choice, if: "id == 'y'", then: {type: call, what: notify}}
+                """)).code());
+    }
+
+    @Test
+    void validateShouldRefuseAStepNamedLikeAnUnnamedLoopBody() {
+        assertEquals(SubmittedFlowValidator.DUPLICATE_NAME, onlyProblem(validate("""
+                steps:
+                  - {name: do, type: call, what: list-ships}
+                  - {name: each, type: forEach, items: "[1]", limit: 3,
+                     do: {type: call, what: get-ship}}
+                """)).code());
+    }
+
+    @Test
     void validateShouldGiveAForEachWithoutLimitTheLoopLimit() {
         Result result = SubmittedFlowValidator.validate("""
                 steps:
@@ -648,7 +684,7 @@ class SubmittedFlowValidatorTest {
     @Test
     void planShouldAskApprovalForAToolThatNeedsIt() {
         Result result = validate("steps:\n  - {name: p, type: call, what: purge}\n");
-        assertEquals(List.of("calls purge, which may change or delete data"),
+        assertEquals(List.of("calls purge, which needs your approval"),
                 result.flow().approvals());
     }
 

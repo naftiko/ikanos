@@ -46,6 +46,7 @@ import io.ikanos.spec.exposes.mcp.McpCodeModeSpec;
 import io.ikanos.spec.exposes.mcp.McpServerToolSpec;
 import io.ikanos.spec.util.IkanosMappers;
 import io.ikanos.spec.util.IkanosMetaSchemaFactory;
+import io.ikanos.spec.util.OperationStepChoiceSpec;
 import io.ikanos.spec.util.OperationStepForEachSpec;
 import io.ikanos.spec.util.OperationStepSpec;
 
@@ -56,8 +57,9 @@ import io.ikanos.spec.util.OperationStepSpec;
  * key and a bounded depth), allowlist ({@code schemas/submitted-flow-schema.json} of
  * {@code ikanos-spec}), references (unique step names; every {@code call} names a tool the
  * {@link ToolCatalog} offers this caller), expressions (guards, JSONPaths and templates compile,
- * read only the flow's inputs and earlier step outputs, and use none of the features refused to
- * submitted flows), cost (steps, depth, tracks and worst-case tool calls within the
+ * read only names the flow declares: its inputs, its steps and its loop items, wherever they
+ * are, and use none of the features refused to submitted flows; a name read before its step
+ * runs, or outside its loop, renders empty), cost (steps, depth, tracks and worst-case tool calls within the
  * {@link Limits}), then the plan: the tools that need approval and the source-to-sink paths.
  *
  * <p>The gate before these stages (the flag, the mode, the caller's identity) and the caller's
@@ -487,18 +489,23 @@ public final class SubmittedFlowValidator {
 
         private void namesOf(JsonNode step, String path) {
             JsonNode name = step.get("name");
-            if (name != null) {
-                String n = name.asString();
+            // An unnamed then, else or do step runs under the name of its key, as the spec
+            // classes name it: two of them, or one beside a step of that name, would collide
+            String n = name != null ? name.asString() : defaultName(path);
+            if (n != null) {
+                String at = name != null ? path + ".name" : path;
+                String unnamed = name != null ? "" : " (an unnamed step runs as '" + n
+                        + "': give it a name)";
                 if (RESERVED_NAMES.contains(n)) {
-                    problems.add(new Problem(path + ".name", DUPLICATE_NAME, "'" + n
+                    problems.add(new Problem(at, DUPLICATE_NAME, "'" + n
                             + "' is a name the engine reserves; name the step otherwise"));
                 } else if (inputs.contains(n)) {
-                    problems.add(new Problem(path + ".name", DUPLICATE_NAME, "step '" + n
-                            + "' has the name of an input"));
+                    problems.add(new Problem(at, DUPLICATE_NAME, "step '" + n
+                            + "' has the name of an input" + unnamed));
                 } else if (!stepNames.add(n)) {
-                    problems.add(new Problem(path + ".name", DUPLICATE_NAME,
+                    problems.add(new Problem(at, DUPLICATE_NAME,
                             "step name '" + n + "' is used twice; every step of a submitted"
-                                    + " flow needs a name of its own"));
+                                    + " flow needs a name of its own" + unnamed));
                 }
             }
             if ("forEach".equals(step.path("type").asString())) {
@@ -516,6 +523,21 @@ public final class SubmittedFlowValidator {
                 }
             }
             children(step, path, this::namesOf);
+        }
+
+        /**
+         * The name the spec classes give an unnamed step at {@code path}: the key of a
+         * {@code then}, {@code else} or {@code do} step, none for a step of a list, which the
+         * allowlist requires to carry a name.
+         */
+        static String defaultName(String path) {
+            for (String key : List.of(OperationStepChoiceSpec.DEFAULT_THEN,
+                    OperationStepChoiceSpec.DEFAULT_ELSE, OperationStepForEachSpec.DEFAULT_DO)) {
+                if (path.endsWith("." + key)) {
+                    return key;
+                }
+            }
+            return null;
         }
 
         /** Checks each call, lookup and end step, and records the call sites. */
@@ -818,7 +840,7 @@ public final class SubmittedFlowValidator {
             List<String> reasons = new ArrayList<>();
             for (Tool tool : called.values()) {
                 if (tool.needsApproval()) {
-                    reasons.add("calls " + tool.name() + ", which may change or delete data");
+                    reasons.add("calls " + tool.name() + ", which needs your approval");
                 }
             }
             Set<String> paths = new LinkedHashSet<>();
@@ -898,8 +920,11 @@ public final class SubmittedFlowValidator {
     private static void capLoop(OperationStepSpec step, int maxLoopItems) {
         if (step instanceof OperationStepForEachSpec forEach) {
             Object limit = forEach.getLimit();
-            // Clamped as a long: an int conversion of a large limit wraps to a small one
-            long declared = limit instanceof Number n ? n.longValue() : maxLoopItems;
+            // Clamped as a long: an int conversion of a large limit wraps to a small one, and a
+            // limit past a long (a BigInteger) counts as the cap, as the cost stage counts it
+            long declared = !(limit instanceof Number n) ? maxLoopItems
+                    : n instanceof java.math.BigInteger big && big.bitLength() > 63
+                            ? maxLoopItems : n.longValue();
             forEach.setLimit((int) Math.max(0, Math.min(declared, maxLoopItems)));
         }
         if (step instanceof io.ikanos.spec.util.NestedSteps nested) {
