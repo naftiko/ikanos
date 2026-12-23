@@ -29,8 +29,10 @@ import java.util.Set;
  * its expiry so that expired ones can be dropped.</p>
  *
  * <p><b>Delivery lease.</b> One replica at a time delivers a subscription: {@link #claim} takes or
- * renews a time-bound lease on it, which another replica can take only once it expired. A store
- * of a single process grants every claim.</p>
+ * renews a time-bound lease on it, which another replica can take only once it expired, or once
+ * its owner gave it up with a lease of no length. A store only one process opens at a time
+ * still keeps the leases: the engine claims there under one owner name for every process, so a
+ * process started after a crash takes them back at once.</p>
  */
 public interface SubscriptionStore {
 
