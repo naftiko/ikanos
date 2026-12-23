@@ -274,6 +274,14 @@ public final class ClientState {
         return Math.max(1, (pausedUntil - System.nanoTime() + 999_999_999L) / 1_000_000_000L);
     }
 
+    /**
+     * A store key naming {@code value}: an HMAC-SHA256 under the sealing key, in hex, as keys are
+     * stored in clear and a value (a URI, a caller and their arguments) may be guessable.
+     */
+    public String keyDigest(String value) {
+        return io.ikanos.engine.util.Digests.hmacSha256Hex(key, "client-state-key\n" + value);
+    }
+
     /** The consumed adapter's namespace. */
     public String namespace() {
         return namespace;

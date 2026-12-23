@@ -451,17 +451,19 @@ final class UpstreamMethods {
         if (store == null) {
             return;
         }
+        // The stored copy lives at most as long as the store keeps a listing, however rewritten
+        long storedUntil = now + Math.min(ttlMs, McpClientAdapter.MAX_STORED_READ_TTL.toMillis());
         Map<String, JsonNode> changes = new LinkedHashMap<>();
         listed.forEach((tool, definition) -> {
             ObjectNode entry = JSON.createObjectNode();
             entry.set("tool", result(definition));
-            entry.put("expiresAt", expiresAt);
+            entry.put("expiresAt", storedUntil);
             changes.put(tool, entry);
         });
         if (!listed.containsKey(name)) {
             ObjectNode entry = JSON.createObjectNode();
             entry.putNull("tool");
-            entry.put("expiresAt", expiresAt);
+            entry.put("expiresAt", storedUntil);
             changes.put(name, entry);
         }
         storeListing(store, now, changes, true);

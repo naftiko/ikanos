@@ -419,7 +419,8 @@ class McpClientResourcesPromptsIntegrationTest {
         String upstream = ((McpClientAdapter) consumer.getClientAdapters().get(0))
                 .upstreamNamespace();
         while (consumer.getDurability().clients()
-                .get(upstream, McpClientAdapter.readKey("invoices://INV-8")).isEmpty()) {
+                .get(upstream, McpClientAdapter.readKey(io.ikanos.engine.execution.ClientState
+                        .of(consumer, upstream), "invoices://INV-8")).isEmpty()) {
             assertTrue(System.nanoTime() < deadline, "the read is never stored");
             Thread.sleep(10);
         }

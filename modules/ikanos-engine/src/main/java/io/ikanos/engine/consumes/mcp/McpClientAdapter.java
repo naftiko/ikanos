@@ -714,7 +714,7 @@ public class McpClientAdapter extends ClientAdapter {
         if (store == null) {
             return null;
         }
-        KeptRead stored = store.read(readKey(uri))
+        KeptRead stored = store.read(readKey(store, uri))
                 .map(ClientState.Entry::value)
                 .filter(entry -> entry.path("expiresAt").asLong(0) > now
                         && entry.path("uri").asString("").equals(uri))
@@ -728,9 +728,12 @@ public class McpClientAdapter extends ClientAdapter {
         return stored;
     }
 
-    /** The store key of the read of {@code uri}: a digest, as a URI may be long. */
-    static String readKey(String uri) {
-        return "mcp/resource-read/" + io.ikanos.engine.util.Digests.sha256Hex(uri);
+    /**
+     * The store key of the read of {@code uri}: a keyed digest, as a URI may be long and the key
+     * is stored in clear.
+     */
+    static String readKey(ClientState store, String uri) {
+        return "mcp/resource-read/" + store.keyDigest(uri);
     }
 
     /** Keeps a read the upstream says is public and fresh for a while, within the bound. */
@@ -750,7 +753,7 @@ public class McpClientAdapter extends ClientAdapter {
             entry.put("receivedAt", receivedAt);
             entry.put("expiresAt", receivedAt + storedMs);
             entry.set("result", result);
-            store.writeLater(readKey(uri), entry, java.time.Duration.ofMillis(storedMs));
+            store.writeLater(readKey(store, uri), entry, java.time.Duration.ofMillis(storedMs));
         }
         if (reads.size() >= MAX_KEPT_READS) {
             reads.values().removeIf(read -> read.expiresAt() <= receivedAt);
