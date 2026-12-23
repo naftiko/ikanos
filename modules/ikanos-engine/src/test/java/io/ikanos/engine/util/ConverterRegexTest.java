@@ -65,7 +65,7 @@ class ConverterRegexTest {
         JsonPathLimitException error = assertTimeoutPreemptively(Duration.ofSeconds(60),
                 () -> assertThrows(JsonPathLimitException.class, () -> Converter.jsonPathFind(
                         root, "$.items[?(@.name =~ /(?:a?){200}/)].name")));
-        assertTrue(error.getMessage().contains("one evaluation"), error.getMessage());
+        assertTrue(error.getMessage().contains("budget of 20000000"), error.getMessage());
     }
 
     @Test

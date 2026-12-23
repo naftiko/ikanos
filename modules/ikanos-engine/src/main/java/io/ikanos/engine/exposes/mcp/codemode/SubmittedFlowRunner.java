@@ -30,6 +30,7 @@ import io.ikanos.engine.util.StepExecutionContext;
 import io.ikanos.spec.exposes.mcp.McpServerToolSpec;
 import io.ikanos.spec.util.IkanosMappers;
 import io.ikanos.spec.util.OperationStepCallSpec;
+import io.ikanos.validation.LinearRegex;
 import io.ikanos.validation.SubmittedFlow;
 
 /**
@@ -48,6 +49,12 @@ final class SubmittedFlowRunner extends OperationStepExecutor {
 
     /** The most sub-expressions one guard of a submitted flow may evaluate. */
     static final long GUARD_EVALUATION_LIMIT = 10_000;
+
+    /**
+     * The work, in characters times instructions, all the regular expression matches of one
+     * run may take ({@code LinearRegex}): half what one evaluation of an authored mapping may.
+     */
+    static final long REGEX_WORK = 10_000_000L;
 
     private final String namespace;
     private final SubmittedFlowToolInvoker invoker;
@@ -74,6 +81,14 @@ final class SubmittedFlowRunner extends OperationStepExecutor {
      * @throws RunFailedException when a step fails
      */
     JsonNode run(SubmittedFlow flow, JsonNode inputs) {
+        // The regular expression matches of the whole run, parallel tracks included, share one
+        // budget, smaller than an authored mapping's per evaluation (#1462)
+        try (LinearRegex.Budget regex = LinearRegex.budget(REGEX_WORK)) {
+            return runWithin(flow, inputs);
+        }
+    }
+
+    private JsonNode runWithin(SubmittedFlow flow, JsonNode inputs) {
         McpServerToolSpec unit = flow.unit();
         Map<String, Object> parameters = new LinkedHashMap<>();
         if (inputs != null && inputs.isObject()) {

@@ -25,7 +25,7 @@
  * quoted string, after a filter opens (`[?`), starts a regular expression, as Jayway reads it.
  * Each finding is reported once per pattern, at the string that holds it. The engine also
  * refuses a pattern that compiles to more than 500 RE2 instructions (long or nested bounded
- * repeats, such as `a{1000}` or `(?:a?{100}){50}`), which this function does not compute.
+ * repeats, such as `a{1000}` or `(?:(?:a?){100}){50}`), which this function does not compute.
  */
 const ESCAPE_LETTERS = "aftnrvxdDsSwWbBAzpPQE";
 const INLINE_FLAGS = "ims";
@@ -149,6 +149,15 @@ function re2Refusal(pattern, flags) {
             return "property class \\" + next + "{" + name[1] + "}";
           }
         }
+      }
+      // \x{2014}, \p{L}: the braces are part of the escape, not a repeat
+      if ((next === "x" || next === "p" || next === "P") && pattern[i + 2] === "{") {
+        const close = pattern.indexOf("}", i + 3);
+        if (close < 0) {
+          return null;
+        }
+        i = close;
+        continue;
       }
       i++;
       continue;
