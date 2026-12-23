@@ -1,0 +1,52 @@
+ikanos: 1.0.0-beta12
+info:
+  title: Mock MCP resources
+  description: MCP resources that read as mocks from static output values (#1542)
+  tags:
+  - Test
+  - Mock
+  created: '2026-12-23'
+  modified: '2026-12-23'
+capability:
+  exposes:
+  - type: mcp
+    address: localhost
+    port: 9212
+    namespace: shipyard-resources
+    description: Mock MCP resources.
+    tools:
+      ping:
+        description: Answers that the server is up.
+        outputParameters:
+          ok:
+            type: boolean
+            value: true
+    resources:
+      fleet-status:
+        title: Fleet status
+        uri: fleet://status
+        description: Status of the fleet.
+        mimeType: application/json
+        outputParameters:
+          active:
+            type: number
+            value: 12
+          ports:
+            type: array
+            value:
+            - NOOSL
+            - NLRTM
+      ship:
+        title: Ship
+        uri: fleet://ships/{imo}
+        description: A ship by IMO number.
+        outputParameters:
+          imo:
+            type: string
+            value: '{{imo}}'
+          name:
+            type: string
+            value: Northern Star
+          inService:
+            type: boolean
+            value: "true"

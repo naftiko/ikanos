@@ -173,6 +173,42 @@ class StaticValueSchemaValidationTest {
     }
 
     @Test
+    void validateShouldAcceptAMockMcpResource() throws Exception {
+        assertAccepted(mcpResource(""));
+    }
+
+    @Test
+    void validateShouldRejectMockOutputsOnAnMcpResourceWithACall() throws Exception {
+        List<Error> errors = schema.validate(document(mcpResource(
+                "call: \"registry.get-ship\"\n")));
+        assertTrue(errors.stream().anyMatch(e -> String.valueOf(e.getInstanceLocation())
+                .startsWith("$.capability.exposes[0].resources.fleet-status")),
+                "#1542: mock outputs belong to a resource with no call; got: " + errors);
+    }
+
+    private static String mcpResource(String extra) {
+        return """
+                exposes:
+                  - type: "mcp"
+                    namespace: "tools"
+                    port: 3001
+                    tools:
+                      ping:
+                        description: "Ping."
+                        outputParameters:
+                          ok: { type: "boolean", value: true }
+                    resources:
+                      fleet-status:
+                        title: "Fleet status"
+                        uri: "fleet://status"
+                        description: "Status of the fleet."
+                        outputParameters:
+                          active: { type: "number", value: 12 }
+                          ports: { type: "array", value: ["NOOSL"] }
+                """ + extra.indent(8);
+    }
+
+    @Test
     void deserializationShouldKeepTypedValuesThroughARoundTrip() throws Exception {
         OutputParameterSpec spec = IkanosMappers.yaml().readValue("""
                 name: "legs"
