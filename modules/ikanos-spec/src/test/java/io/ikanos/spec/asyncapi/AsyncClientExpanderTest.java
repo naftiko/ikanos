@@ -377,6 +377,6 @@ class AsyncClientExpanderTest {
         ClientSpec before = spec.getCapability().getConsumes().get(0);
         assertTrue(AsyncClientExpander.expandAll(spec, folder).errors().isEmpty());
         assertSame(before, spec.getCapability().getConsumes().get(0));
-        assertEquals("place-order", AsyncClientExpander.kebab("placeOrder"));
+        assertEquals("place-order", AsyncImportConverter.kebab("placeOrder"));
     }
 }
