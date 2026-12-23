@@ -195,7 +195,7 @@ class SpecDocumentsTest {
         StreamReadException error = assertThrows(StreamReadException.class,
                 () -> SpecDocuments.read(Path.of("/dev/zero")));
 
-        assertTrue(error.getMessage().startsWith("/dev/zero: the document is larger than"),
+        assertTrue(error.getMessage().startsWith("/dev/zero: the document is more than"),
                 error.getMessage());
     }
 
@@ -207,7 +207,7 @@ class SpecDocumentsTest {
         StreamReadException error = assertThrows(StreamReadException.class,
                 () -> SpecDocuments.read(in, "/large.yml"));
 
-        assertTrue(error.getMessage().startsWith("/large.yml: the document is larger than"),
+        assertTrue(error.getMessage().startsWith("/large.yml: the document is more than"),
                 error.getMessage());
     }
 
