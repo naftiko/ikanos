@@ -303,6 +303,12 @@ public class Converter {
      */
     public static JsonNode convertDelimitedToJson(Reader reader, char defaultSeparator,
             DelimitedSpec options) throws IOException {
+        return readDelimited(reader, defaultSeparator, options, Integer.MAX_VALUE);
+    }
+
+    /** The first {@code maxRows} rows of delimited text, as {@link #convertDelimitedToJson}. */
+    private static ArrayNode readDelimited(Reader reader, char defaultSeparator,
+            DelimitedSpec options, int maxRows) throws IOException {
         DelimitedSpec dialect = options != null ? options : new DelimitedSpec();
         char separator = oneCharacter("separator", dialect.getSeparator(), defaultSeparator);
         String quoteOption = dialect.getQuote();
@@ -349,7 +355,7 @@ public class Converter {
         ArrayNode arr = MAPPER.createArrayNode();
         String nullValue = dialect.getNullValue();
         try (MappingIterator<JsonNode> it = csv.readValues(new StringReader(text))) {
-            while (it.hasNext()) {
+            while (arr.size() < maxRows && it.hasNext()) {
                 arr.add(nullValue != null ? withNulls(it.next(), nullValue) : it.next());
             }
         } catch (JacksonException e) {
@@ -551,8 +557,8 @@ public class Converter {
         headerOnly.setSkipLines(dialect.getSkipLines());
         headerOnly.setTrim(dialect.getTrim());
         headerOnly.setHeader(false);
-        JsonNode rows = convertDelimitedToJson(new StringReader(text), defaultSeparator,
-                headerOnly);
+        // The first record only: the text may end in the middle of a later one
+        JsonNode rows = readDelimited(new StringReader(text), defaultSeparator, headerOnly, 1);
         List<String> names = new ArrayList<>();
         if (rows.size() > 0) {
             rows.get(0).forEach(name -> names.add(name.asString()));

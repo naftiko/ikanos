@@ -204,4 +204,13 @@ class ConverterDelimitedTest {
 
         assertEquals(1, doc.get("a").asInt());
     }
+
+    @Test
+    void readDelimitedHeaderShouldReadTheFirstRecordWhenTheTextEndsInAQuotedValue()
+            throws Exception {
+        List<String> header = Converter.readDelimitedHeader("sku,name\nA-1,\"cut in the mi",
+                ',', null);
+
+        assertEquals(List.of("sku", "name"), header);
+    }
 }

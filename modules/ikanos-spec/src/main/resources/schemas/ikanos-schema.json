@@ -4348,7 +4348,8 @@
         "path": {
           "type": "string",
           "minLength": 1,
-          "description": "Path relative to `location`, with `/` between directories, such as `products-{{region}}.csv` or `exports`. A `{{name}}` placeholder takes the call parameter of the same name, as in an HTTP resource path; a value that holds `/`, `\\` or `..` is refused, so a caller names one file, never a directory."
+          "description": "Path relative to `location`, with `/` between directories, such as `products-{{region}}.csv` or `exports`. A `{{name}}` placeholder takes the call parameter of the same name, as in an HTTP resource path; a value that holds `/`, `\\` or `..` is refused, so a caller names one file, never a directory. Each segment of the rendered path, placeholder values included, may hold only ASCII letters, digits, `.`, `_` and `-`.",
+          "pattern": "^([a-zA-Z0-9._-]|\\{\\{[^}]+\\}\\}|/)+$"
         },
         "inputParameters": {
           "type": "object",
@@ -4424,7 +4425,7 @@
             "append"
           ],
           "default": "read",
-          "description": "`read` (default): the content of one file, parsed by `outputRawFormat`. `list`: the files of a directory, as an array of `{name, path, size, mediaType, modified}`, `path` relative to `location` (a flow can pass it to a `read`). `write`: create or replace a file with `body`, atomically. `append`: add `body` to the end of a file, creating it when absent; a delimited file gets rows without a second header. Missing parent directories are created under `location`."
+          "description": "`read` (default): the content of one file, parsed by `outputRawFormat`. `list`: the files of a directory, as an array of `{name, path, size, mediaType, modified}`, `path` relative to `location`; a flow passes an entry's `name` to a `read` whose path is `<directory>/{{name}}`, since a placeholder value cannot hold `/`. `write`: create or replace a file with `body`, atomically. `append`: add `body` to the end of a file, creating it when absent; a delimited file gets rows without a second header. Missing parent directories are created under `location`."
         },
         "glob": {
           "type": "string",

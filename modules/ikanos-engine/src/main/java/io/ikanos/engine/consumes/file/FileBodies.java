@@ -210,10 +210,7 @@ final class FileBodies {
                 case "psv" -> '|';
                 default -> ',';
             };
-            int end = head.lastIndexOf('\n');
-            String header = existing <= prefix.length || end < 0 ? head
-                    : head.substring(0, end + 1);
-            List<String> columns = Converter.readDelimitedHeader(header, separator, delimited);
+            List<String> columns = Converter.readDelimitedHeader(head, separator, delimited);
             String text = Converter.convertJsonToDelimited(document, separator, delimited,
                     columns, false);
             return newline ? text : "\n" + text;

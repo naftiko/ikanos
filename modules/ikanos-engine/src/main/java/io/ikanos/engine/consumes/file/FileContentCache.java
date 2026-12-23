@@ -59,6 +59,7 @@ final class FileContentCache {
     private final long maxBytes;
     private final LinkedHashMap<Key, Entry> entries = new LinkedHashMap<>(16, 0.75f, true);
     private long bytes;
+    private long generation;
 
     FileContentCache() {
         this(MAX_ENTRIES, MAX_BYTES);
@@ -72,6 +73,26 @@ final class FileContentCache {
     /** @return the entry, or {@code null} */
     synchronized Entry get(Key key) {
         return entries.get(key);
+    }
+
+    /**
+     * @return a count of the invalidations so far: a read takes it before reading the file and
+     *         hands it to {@link #put(Key, Entry, long)}
+     */
+    synchronized long generation() {
+        return generation;
+    }
+
+    /**
+     * Keep an entry read when the cache was at {@code readGeneration}, unless an invalidation
+     * happened since: a write may have changed the file after it was read, and the stale content
+     * must not come back.
+     */
+    synchronized void put(Key key, Entry entry, long readGeneration) {
+        if (readGeneration != generation) {
+            return;
+        }
+        put(key, entry);
     }
 
     /** Keep an entry, dropping the least recently used ones past the bounds. */
@@ -95,6 +116,7 @@ final class FileContentCache {
 
     /** Drop every entry of a file, for every operation: it was written or is gone. */
     synchronized void invalidate(Path file) {
+        generation++;
         Iterator<Map.Entry<Key, Entry>> it = entries.entrySet().iterator();
         while (it.hasNext()) {
             Map.Entry<Key, Entry> entry = it.next();
