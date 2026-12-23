@@ -1,0 +1,65 @@
+# Polychro fixture — ikanos-template-unescaped-tag MUST FIRE (#1461), five times:
+#   - consumes[0].baseUri: {{&HOST}}
+#   - the JSON body of create: {{{name}}} (and a literal brace before a section, not reported)
+#   - the X-Trace header of create: {{ & trace }}
+#   - the with value of the notify tool step: <%&step.id%> after a delimiter change
+#   - the lookupValue of the find tool step: {{{ id }}}
+# The descriptions and the SQL statement use unescaped tags too, but are not checked.
+ikanos: "1.0.0-beta12"
+info:
+  title: "Unescaped tags"
+  description: "Capability whose templates use {{{x}}} and {{&x}}."
+capability:
+  consumes:
+    - type: "http"
+      namespace: "crm"
+      description: "CRM API, {{{not}}} a template."
+      baseUri: "https://{{&HOST}}/v1"
+      resources:
+        contacts:
+          path: "/contacts"
+          operations:
+            create:
+              method: "POST"
+              inputParameters:
+                - name: "X-Trace"
+                  in: "header"
+                  value: "{{ & trace }}"
+              body:
+                type: "json"
+                data: '{"name":"{{{name}}}","tags":{{{#tags}}"t":"{{tags}}"{{/tags}}}}'
+            list:
+              method: "GET"
+    - type: "sql"
+      namespace: "db"
+      description: "Database."
+      procedures:
+        find:
+          statement: "SELECT * FROM t WHERE id = {{{id}}}"
+  exposes:
+    - type: "mcp"
+      namespace: "crm-tools"
+      port: 3001
+      description: "CRM tools."
+      tools:
+        notify:
+          description: "Notify."
+          steps:
+            - name: "send"
+              type: "call"
+              call: "crm.create"
+              with:
+                text: "{{=<% %>=}}Contact <%&step.id%> created"
+        find:
+          description: "Find a contact."
+          steps:
+            - name: "all"
+              type: "call"
+              call: "crm.list"
+            - name: "match"
+              type: "lookup"
+              index: "all"
+              match: "id"
+              lookupValue: "{{{ id }}}"
+              outputParameters:
+                - "name"

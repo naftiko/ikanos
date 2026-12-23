@@ -1,0 +1,40 @@
+# Polychro fixture — ikanos-template-unescaped-tag MUST NOT FIRE (#1461):
+#   escaped tags only, spaced or not; literal braces before a section, inverted-section and
+#   close tag (#848); a delimiter change whose tags are escaped; text that holds braces but no
+#   tag; and an unescaped tag in a description, which is never rendered.
+ikanos: "1.0.0-beta12"
+info:
+  title: "Escaped tags"
+  description: "Capability whose templates use {{x}} only; {{{x}}} would be reported."
+capability:
+  consumes:
+    - type: "http"
+      namespace: "crm"
+      description: "CRM API."
+      baseUri: "https://{{HOST}}/v1"
+      resources:
+        contacts:
+          path: "/contacts/{{ id }}"
+          operations:
+            update:
+              method: "PUT"
+              body:
+                type: "json"
+                data: '{"name":"{{name}}","tags":{{{#tags}}"t":"{{tags}}"{{/tags}}},"x":{{{{^y}}1{{/y}}}'
+            list:
+              method: "GET"
+  exposes:
+    - type: "mcp"
+      namespace: "crm-tools"
+      port: 3001
+      description: "CRM tools."
+      tools:
+        notify:
+          description: "Notify."
+          steps:
+            - name: "send"
+              type: "call"
+              call: "crm.update"
+              with:
+                text: "{{=<% %>=}}{{{literal}}} <%step.id%>"
+                json: '{"a":{"b":1}}'

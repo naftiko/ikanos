@@ -3415,6 +3415,53 @@ public class IkanosPolychroRulesetTest {
         assertFalse(result.output().contains("ikanos-code-mode-"), result.output());
     }
 
+    // ────────────────────────────────────────────────────────────────
+    // Unescaped template tags (#1461)
+    // ────────────────────────────────────────────────────────────────
+
+    private static final String UNESCAPED_TAGS_VIOLATIONS =
+        "rules/polychro-template-unescaped-tags-violations.yaml";
+
+    @Test
+    public void unescapedTagRuleShouldWarnOnEveryRenderedStringWithAnUnescapedTag() {
+        LintResult result = lintFixture(UNESCAPED_TAGS_VIOLATIONS);
+        String output = result.output();
+        assertEquals(5, findings(result, "ikanos-template-unescaped-tag"), output);
+        assertTrue(output.lines().allMatch(line -> !line.contains("ikanos-template-unescaped-tag")
+            || line.contains("  warn  ")), output);
+        assertReportsAt(UNESCAPED_TAGS_VIOLATIONS, "ikanos-template-unescaped-tag",
+            "$.capability.consumes[0].baseUri");
+        assertReportsAt(UNESCAPED_TAGS_VIOLATIONS, "ikanos-template-unescaped-tag",
+            "$.capability.consumes[0].resources.contacts.operations.create.body.data");
+        assertReportsAt(UNESCAPED_TAGS_VIOLATIONS, "ikanos-template-unescaped-tag",
+            "$.capability.consumes[0].resources.contacts.operations.create.inputParameters[0]"
+                + ".value");
+        assertReportsAt(UNESCAPED_TAGS_VIOLATIONS, "ikanos-template-unescaped-tag",
+            "$.capability.exposes[0].tools.notify.steps[0].with.text");
+        assertReportsAt(UNESCAPED_TAGS_VIOLATIONS, "ikanos-template-unescaped-tag",
+            "$.capability.exposes[0].tools.find.steps[1].lookupValue");
+    }
+
+    @Test
+    public void unescapedTagRuleShouldNameTheEscapedFormOfEachTag() {
+        String output = lintFixture(UNESCAPED_TAGS_VIOLATIONS).output();
+        assertTrue(output.contains("write {{HOST}} for {{&HOST}}"), output);
+        assertTrue(output.contains("write {{name}} for {{{name}}}"), output);
+        assertTrue(output.contains("write {{trace}} for {{ & trace }}"), output);
+        assertTrue(output.contains("write <%step.id%> for <%&step.id%>"), output);
+        assertTrue(output.contains("write {{id}} for {{{ id }}}"), output);
+        assertTrue(output.contains("renders exactly as the escaped one"), output);
+        // The literal brace before the section of the same body is no tag (#848)
+        assertFalse(output.contains("{{#tags}}"), output);
+    }
+
+    @Test
+    public void unescapedTagRuleShouldNotFireOnTheCompliantFixture() {
+        LintResult result = lintFixtureAtSeverity(
+            "rules/polychro-template-unescaped-tags-compliant.yaml", "info");
+        assertFalse(result.output().contains("ikanos-template-unescaped-tag"), result.output());
+    }
+
     /**
      * Lint a fixture file under {@code src/test/resources/}, failing on findings at
      * {@code severity} or above.
