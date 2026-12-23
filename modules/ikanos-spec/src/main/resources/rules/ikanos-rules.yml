@@ -617,8 +617,9 @@ rules:
       (`\p{IsLatin}`, `\p{Alpha}`, ...), no repeat count above 1000, inline flags
       other than `i`, `m` and `s`, and no `x` or `U` flag after the closing slash.
       Constructs Java and RE2 read differently are refused too: `\0` and a
-      backslash before a digit, `\v`, and `&&` or an unescaped `[` in a character
-      class. The engine refuses a capability with such a pattern at load, and also
+      backslash before a digit, `\v`, `&&` or an unescaped `[` in a character
+      class, and a counted repeat right after an inline flag group (`a(?i){2}`).
+      The engine refuses a capability with such a pattern at load, and also
       a pattern that compiles to more than 500 RE2 instructions (long or nested
       bounded repeats such as `a{1000}`), which this rule does not compute: rewrite
       it in syntax both Java and RE2 read (Jayway parses the pattern with Java

@@ -19,7 +19,9 @@
  *   - what Java, which Jayway parses the pattern with first, and RE2 read differently: `\0`
  *     and a backslash before any digit (octal escapes or backreferences), `\v` (vertical
  *     whitespace in Java, the vertical tab in RE2), `&&` or an unescaped `[` in a character
- *     class (an intersection or a union in Java; text or a POSIX class in RE2).
+ *     class (an intersection or a union in Java; text or a POSIX class in RE2), and a
+ *     counted repeat right after an inline flag group (`a(?i){2}`: nothing repeated in Java,
+ *     the atom before in RE2).
  *
  * Every string of the document that starts with `$` is read as a JSONPath: a slash outside a
  * quoted string, after a filter opens (`[?`), starts a regular expression, as Jayway reads it.
@@ -200,6 +202,10 @@ function re2Refusal(pattern, flags) {
           if (flag !== "-" && !INLINE_FLAGS.includes(flag)) {
             return "inline flag " + flag;
           }
+        }
+        if (inline[0].endsWith(")") && /^\{\d+(,\d*)?\}/.test(rest.slice(inline[0].length))) {
+          return "a counted repeat right after an inline flag group, which repeats nothing in"
+            + " Java and the atom before it in RE2";
         }
       }
       continue;
