@@ -17,7 +17,8 @@ import com.fasterxml.jackson.annotation.JsonProperty;
 
 /**
  * Limits on JSONPath evaluations ({@code mapping} of an output, {@code $.step.path} values, a
- * REST input's {@code value} over the request body), configured on the control adapter (#1462).
+ * REST input's {@code value} over the request body, the JSONPaths a flow's {@code upload} reads
+ * from its presign and verify answers), configured on the control adapter (#1462).
  *
  * <p>A mapping is evaluated over values upstreams or callers send: a deep scan ({@code ..}) or a filter
  * walks the whole document, however large. One evaluation may read at most {@code maxNodes}

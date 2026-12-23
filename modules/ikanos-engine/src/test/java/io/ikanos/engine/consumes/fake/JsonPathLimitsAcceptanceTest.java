@@ -50,8 +50,14 @@ class JsonPathLimitsAcceptanceTest {
                       operations:
                         list-items:
                           outputParameters: []
+                        list-projected:
+                          outputParameters:
+                            - name: ids
+                              type: array
+                              mapping: $..id
                       responses:
                         list-items: '{"items":[{"id":1},{"id":2},{"id":3}]}'
+                        list-projected: '{"items":[{"id":1},{"id":2},{"id":3}]}'
                   aggregates:
                     - namespace: catalog
                       flows:
@@ -64,6 +70,20 @@ class JsonPathLimitsAcceptanceTest {
                           mappings:
                             - target: ids
                               value: $.list..id
+                          outputParameters:
+                            ids:
+                              type: array
+                              items:
+                                type: number
+                        projected:
+                          description: The ids of the items, projected by the operation
+                          steps:
+                            - name: list
+                              type: call
+                              what: shop.list-projected
+                          mappings:
+                            - target: ids
+                              value: $.list.ids
                           outputParameters:
                             ids:
                               type: array
@@ -87,6 +107,9 @@ class JsonPathLimitsAcceptanceTest {
                         flow-ids:
                           description: The ids of the items, through a flow
                           ref: catalog.ids
+                        projected-ids:
+                          description: The ids of the items, projected by the operation
+                          ref: catalog.projected
                 """.formatted(IKANOS) + management;
     }
 
@@ -162,6 +185,18 @@ class JsonPathLimitsAcceptanceTest {
         McpSchema.CallToolResult result = call(capability(yaml(control(
                 "          maxResults: 3"))), "flow-ids");
         assertFalse(Boolean.TRUE.equals(result.isError()), String.valueOf(result));
+    }
+
+    @Test
+    void aConsumedOutputProjectionShouldRunWithinTheDefaultsAndFailPastTheResultLimit()
+            throws Exception {
+        McpSchema.CallToolResult within = call(capability(yaml("")), "projected-ids");
+        assertFalse(Boolean.TRUE.equals(within.isError()), String.valueOf(within));
+        assertTrue(text(within).contains("3"), text(within));
+
+        McpSchema.CallToolResult past = call(capability(yaml(control(
+                "          maxResults: 2"))), "projected-ids");
+        assertTrue(Boolean.TRUE.equals(past.isError()), String.valueOf(past));
     }
 
     @Test
