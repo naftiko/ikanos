@@ -206,21 +206,18 @@ public class McpClientAdapter extends ClientAdapter {
     /**
      * The store namespace of what is kept of the upstream (reads, tool listing, legacy session):
      * the adapter's, bound to the endpoint, so an adapter moved to another upstream under the
-     * same namespace never offers the old one's session nor serves its reads or listing. Only
-     * the scheme, host, port and path go in the digest: never a user information or query, where
-     * a bound secret may sit, as the namespace is stored in clear.
+     * same namespace never offers the old one's session nor serves its reads or listing. The
+     * whole endpoint goes in, under an HMAC keyed by the sealing key, as the namespace is stored
+     * in clear and the endpoint may hold a bound secret; without a key (no store, or the tests),
+     * a plain digest.
      */
     String upstreamNamespace() {
-        String origin;
-        try {
-            java.net.URI uri = java.net.URI.create(endpoint);
-            origin = uri.getScheme() + "://" + uri.getHost() + ":" + uri.getPort()
-                    + uri.getRawPath();
-        } catch (IllegalArgumentException e) {
-            origin = "";
-        }
-        return getSpec().getNamespace() + "/upstream/"
-                + io.ikanos.engine.util.Digests.sha256Hex(origin).substring(0, 16);
+        javax.crypto.SecretKey key = getCapability() != null
+                ? getCapability().getSealingKey() : null;
+        String digest = key != null
+                ? io.ikanos.engine.util.Digests.hmacSha256Hex(key, "mcp-upstream\n" + endpoint)
+                : io.ikanos.engine.util.Digests.sha256Hex(endpoint);
+        return getSpec().getNamespace() + "/upstream/" + digest.substring(0, 16);
     }
 
     /**

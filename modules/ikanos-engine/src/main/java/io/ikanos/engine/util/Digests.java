@@ -33,4 +33,18 @@ public final class Digests {
             throw new IllegalStateException("SHA-256 is required of every Java platform", e);
         }
     }
+
+    /**
+     * The HMAC-SHA256 of {@code value}'s UTF-8 bytes under {@code key}'s bytes, in lowercase hex:
+     * a name that cannot be guessed back to a low-entropy value without the key.
+     */
+    public static String hmacSha256Hex(javax.crypto.SecretKey key, String value) {
+        try {
+            javax.crypto.Mac mac = javax.crypto.Mac.getInstance("HmacSHA256");
+            mac.init(new javax.crypto.spec.SecretKeySpec(key.getEncoded(), "HmacSHA256"));
+            return HexFormat.of().formatHex(mac.doFinal(value.getBytes(StandardCharsets.UTF_8)));
+        } catch (NoSuchAlgorithmException | java.security.InvalidKeyException e) {
+            throw new IllegalStateException("HmacSHA256 is required of every Java platform", e);
+        }
+    }
 }

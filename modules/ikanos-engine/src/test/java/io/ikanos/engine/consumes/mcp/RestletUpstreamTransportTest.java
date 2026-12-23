@@ -514,6 +514,16 @@ class RestletUpstreamTransportTest {
         assertTrue(first.startsWith("billing/upstream/"), first);
         assertFalse(first.equals(second));
         assertEquals(first, new McpClientAdapter(null, spec(18081)).upstreamNamespace());
+        // A query, or a host java.net.URI cannot parse (an underscore), tells them apart too
+        assertFalse(upstream("http://localhost:18081/mcp?tenant=a")
+                .equals(upstream("http://localhost:18081/mcp?tenant=b")));
+        assertFalse(upstream("http://svc_a:8080/mcp").equals(upstream("http://svc_b:9090/mcp")));
+    }
+
+    private static String upstream(String endpoint) throws Exception {
+        McpClientSpec spec = spec(18081);
+        spec.setEndpoint(endpoint);
+        return new McpClientAdapter(null, spec).upstreamNamespace();
     }
 
     static void awaitStored(io.ikanos.durable.store.Stores stores, String namespace, String key)
