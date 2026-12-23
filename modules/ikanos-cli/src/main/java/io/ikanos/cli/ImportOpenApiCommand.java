@@ -13,6 +13,9 @@
  */
 package io.ikanos.cli;
 
+import java.io.IOException;
+import java.net.URI;
+import java.nio.file.FileSystemNotFoundException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.Paths;
@@ -65,15 +68,18 @@ public class ImportOpenApiCommand implements Callable<Integer> {
     }
 
     /**
-     * Refuses a local OpenAPI document that breaks the limits of a consumed contract (size,
-     * nesting, YAML aliases) before swagger-parser, which expands aliases with no bound, reads
-     * it. A URL is left to the parser.
+     * Refuses a local OpenAPI document, given as a path or a {@code file:} URL, that breaks the
+     * limits of a consumed contract (size, nesting, YAML aliases) before swagger-parser, which
+     * expands aliases with no bound, reads it. It is read as JSON when it starts like JSON, as
+     * swagger-parser does, and as YAML otherwise. A remote URL, and the files the document
+     * references through {@code $ref}, are left to the parser.
      */
-    static void checkLocalSource(String source) throws java.io.IOException {
+    static void checkLocalSource(String source) throws IOException {
         Path file;
         try {
-            file = Paths.get(source);
-        } catch (java.nio.file.InvalidPathException e) {
+            file = source.regionMatches(true, 0, "file:", 0, 5) ? Path.of(URI.create(source))
+                    : Paths.get(source);
+        } catch (IllegalArgumentException | FileSystemNotFoundException e) {
             return;
         }
         if (!Files.isRegularFile(file)) {
@@ -86,7 +92,7 @@ public class ImportOpenApiCommand implements Callable<Integer> {
                     + "-byte limit for a consumed contract");
         }
         byte[] content = Files.readAllBytes(file);
-        if (source.toLowerCase(java.util.Locale.ROOT).endsWith(".json")) {
+        if (SpecDocuments.looksLikeJson(content)) {
             SpecDocuments.checkJson(content, source, ContractFiles.MAX_CONTRACT_BYTES);
         } else {
             SpecDocuments.check(content, source, ContractFiles.MAX_CONTRACT_BYTES);

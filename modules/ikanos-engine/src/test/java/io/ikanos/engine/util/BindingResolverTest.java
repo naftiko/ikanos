@@ -199,6 +199,25 @@ public class BindingResolverTest {
     }
 
     @Test
+    public void resolveFileBindingShouldNotQuoteAMalformedFile() throws Exception {
+        Path yamlFile = Files.writeString(tempDir.resolve("broken.yaml"),
+                "a: 1\nAPI_KEY: \"s3cr3t-value\n");
+        Path jsonFile = Files.writeString(tempDir.resolve("broken.json"),
+                "{\"API_KEY\": s3cr3t}");
+
+        for (Path file : List.of(yamlFile, jsonFile)) {
+            tools.jackson.core.exc.StreamReadException error = assertThrows(
+                    tools.jackson.core.exc.StreamReadException.class,
+                    () -> new BindingResolver().resolveFileBinding(
+                            fileBind(file, Map.of("API_KEY", "API_KEY"))));
+
+            assertTrue(error.getMessage().startsWith(file + ": the document is not well-formed"),
+                    error.getMessage());
+            assertFalse(error.getMessage().contains("s3cr3t"), error.getMessage());
+        }
+    }
+
+    @Test
     public void resolveRuntimeBindingShouldUseExecutionContextVariables() throws Exception {
         BindingResolver resolver = new BindingResolver();
 

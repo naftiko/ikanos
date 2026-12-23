@@ -464,6 +464,23 @@ public class ImportOpenApiCommandTest {
     }
 
     @Test
+    void checkLocalSourceShouldCheckAFileUrl() throws Exception {
+        Path oasFile = tempDir.resolve("bomb.yaml");
+        Files.writeString(oasFile, "openapi: 3.0.3\nx: &a [1, 2]\ny: [*a, *a]\n");
+
+        assertThrows(tools.jackson.core.exc.StreamReadException.class,
+                () -> ImportOpenApiCommand.checkLocalSource(oasFile.toUri().toString()));
+    }
+
+    @Test
+    void checkLocalSourceShouldReadJsonIndentedWithTabsWhateverItsExtension() throws Exception {
+        Path oasFile = tempDir.resolve("api.yaml");
+        Files.writeString(oasFile, "{\n\t\"openapi\": \"3.0.3\",\n\t\"paths\": {}\n}\n");
+
+        ImportOpenApiCommand.checkLocalSource(oasFile.toString());
+    }
+
+    @Test
     void checkLocalSourceShouldLeaveAUrlToTheParser() throws Exception {
         ImportOpenApiCommand.checkLocalSource("https://petstore.example/openapi.yaml");
     }

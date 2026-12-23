@@ -424,15 +424,7 @@ public final class OasClientExpander {
      * parser's default of 3 Mi code points.
      */
     static JsonNode readTree(byte[] content) {
-        int i = 0;
-        if (content.length >= 3 && (content[0] & 0xFF) == 0xEF && (content[1] & 0xFF) == 0xBB
-                && (content[2] & 0xFF) == 0xBF) {
-            i = 3;
-        }
-        while (i < content.length && Character.isWhitespace(content[i])) {
-            i++;
-        }
-        if (i < content.length && (content[i] == '{' || content[i] == '[')) {
+        if (SpecDocuments.looksLikeJson(content)) {
             SpecDocuments.checkJson(content, "the contract", ContractFiles.MAX_CONTRACT_BYTES);
             return JsonMapper.builder().build().readTree(content);
         }
