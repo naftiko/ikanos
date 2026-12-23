@@ -65,8 +65,17 @@ import tools.jackson.databind.node.ObjectNode;
  */
 public final class McpResponseCache {
 
-    /** The most bytes of answers kept in process, under durability {@code none}. */
+    /**
+     * The most bytes of answers kept in process, under durability {@code none} or
+     * {@code memory}, each counted with its key and bookkeeping ({@link #ENTRY_OVERHEAD}).
+     */
     static final int MAX_MEMORY_BYTES = 32 * 1024 * 1024;
+
+    /** The bytes counted for each answer kept in process beyond its own and its key's. */
+    static final int ENTRY_OVERHEAD = 160;
+
+    /** The longest an answer lives in the store, whatever its {@code ttl}. */
+    static final Duration MAX_STORED_TTL = Duration.ofHours(24);
 
     /** The largest answer kept, serialized. */
     static final int MAX_ANSWER_BYTES = 1024 * 1024;
@@ -214,21 +223,28 @@ public final class McpResponseCache {
             remember(key, new Kept(bytes, expiresAt));
             return CompletableFuture.completedFuture(true);
         }
+        // Bounded in life: callers may pick the arguments, and each pair is an entry
+        Duration stored = ttl.compareTo(MAX_STORED_TTL) > 0 ? MAX_STORED_TTL : ttl;
         ObjectNode entry = JSON.createObjectNode();
-        entry.put("expiresAt", expiresAt);
+        entry.put("expiresAt", clock.millis() + stored.toMillis());
         entry.set("answer", answer.deepCopy());
-        return state.writeLater(key, entry, ttl);
+        return state.writeLater(key, entry, stored);
+    }
+
+    /** The bytes an answer kept in process counts for: its own, its key's and the rest. */
+    private static long weight(String key, Kept kept) {
+        return kept.answer().length + 2L * key.length() + ENTRY_OVERHEAD;
     }
 
     /** Keeps an answer in process, the least recently used ones out until it fits. */
     private void remember(String key, Kept kept) {
         synchronized (memory) {
             Kept previous = memory.put(key, kept);
-            memoryBytes += kept.answer().length
-                    - (previous != null ? previous.answer().length : 0);
-            Iterator<Kept> eldest = memory.values().iterator();
+            memoryBytes += weight(key, kept) - (previous != null ? weight(key, previous) : 0);
+            Iterator<Map.Entry<String, Kept>> eldest = memory.entrySet().iterator();
             while (memoryBytes > MAX_MEMORY_BYTES && eldest.hasNext()) {
-                memoryBytes -= eldest.next().answer().length;
+                Map.Entry<String, Kept> next = eldest.next();
+                memoryBytes -= weight(next.getKey(), next.getValue());
                 eldest.remove();
             }
         }
