@@ -534,10 +534,11 @@ class SubmittedFlowValidatorTest {
     }
 
     @ParameterizedTest
-    @ValueSource(strings = {"$.fleet.ships[?(@.name =~ /(a+)+$/)]", "$..ships..name",
+    @ValueSource(strings = {"$.fleet.ships[?(@.name =~ /a++/)]", "$..ships..name",
         "$.fleet.ships[?(@.id == {{x}})]", "$.fleet[?(", "",
         "$.it's[?(@.x =~ /a/)]", "$.it's..a..b", "$.a'b{{x}}",
-        "$.fleet.ships[?(@.name == 'a =~ b')]"})
+        "$.fleet.ships[?(@.name =~ /(?=a)a/)]",
+        "$.fleet.ships[?(@.name =~ /a/x)]", "$.fleet.ships[?(@.name =~ /a..b..c/)]"})
     void validateShouldRefuseAMappingWithARefusedFeature(String mapping) {
         Problem problem = onlyProblem(validate("""
                 steps:
@@ -547,6 +548,57 @@ class SubmittedFlowValidatorTest {
                 """.formatted(mapping)));
         assertTrue(Set.of(SubmittedFlowValidator.INVALID_MAPPING,
                 SubmittedFlowValidator.NOT_ALLOWED).contains(problem.code()), problem::toString);
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"$.fleet.ships[?(@.name =~ /(a+)+$/)].id",
+        "$.fleet.ships[?(@.name =~ /ab.*/i)]", "$.fleet.ships[?(@.name=~/a\\/b/)]",
+        "$.fleet.ships[?(@.name =~ /it's \"x\" [a-z]+@example\\.com/ && @.id > 1)]",
+        "$.fleet.ships[?(@.tags =~ /blue|red/ms)]", "$.fleet.ships[?(@.name == 'a =~ b')]"})
+    void validateShouldAcceptAMappingWithARegularExpressionRe2jCompiles(String mapping) {
+        Result result = validate("""
+                steps:
+                  - {name: fleet, type: call, what: list-ships}
+                mappings:
+                  - {target: out, value: %s}
+                """.formatted(JSON_STRING.apply(mapping)));
+        assertTrue(result.accepted(), () -> result.problems().toString());
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"$.fleet.ships[?(@.name =~ alice)]", "$.fleet.ships[?(@.name =~ /alice)]",
+        "$.fleet.ships[?(@.name =~ 'alice')]", "$.fleet.ships[?(@.name == /alice/)]",
+        "$.fleet.ships[?(/alice/ =~ @.name)]", "$.fleet.ships[?(@.name =~ /a/ alice)]",
+        "$.fleet.ships[?(@.name =~ /a/iq)]"})
+    void findSubmittedErrorShouldRefuseARegularExpressionOutsideItsPlace(String mapping) {
+        assertNotNull(JsonPaths.findSubmittedError(mapping), mapping);
+    }
+
+    @Test
+    void parameterizedShouldRedactThePatternOfARegularExpressionAndKeepItsFlags() {
+        String mapping = "$.fleet.ships[?(@.name =~ /alice@example\\.com|it's/i"
+                + " && @.id == 'bob')].id";
+        Result result = validate("""
+                steps:
+                  - {name: fleet, type: call, what: list-ships}
+                  - {name: pick, type: lookup, index: fleet, match: id,
+                     lookupValue: %s, outputParameters: [id]}
+                mappings:
+                  - {target: out, value: %s}
+                """.formatted(JSON_STRING.apply(mapping), JSON_STRING.apply(mapping)));
+        assertTrue(result.accepted(), () -> result.problems().toString());
+        String parameterized = result.flow().parameterized().toString();
+        assertFalse(parameterized.contains("alice"), parameterized);
+        assertFalse(parameterized.contains("bob"), parameterized);
+        assertTrue(parameterized.contains("=~ /<value>/i && @.id == '<value>'"), parameterized);
+    }
+
+    @Test
+    void withoutQuotedShouldRedactAnUnclosedRegularExpressionToItsEnd() {
+        assertEquals("$.a[?(@.n =~ /<value>/", JsonPaths.withoutQuoted("$.a[?(@.n =~ /alice",
+                "<value>"));
+        assertEquals("$.a[?(@.n == '<value>')]", JsonPaths.withoutQuoted(
+                "$.a[?(@.n == 'x =~ /alice')]", "<value>"));
     }
 
     @Test

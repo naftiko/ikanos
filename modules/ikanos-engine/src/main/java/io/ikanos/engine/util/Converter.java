@@ -74,6 +74,7 @@ import org.jsoup.nodes.Element;
 import org.jsoup.select.Elements;
 import io.ikanos.spec.util.IkanosMappers;
 import io.ikanos.validation.JsonPaths;
+import io.ikanos.validation.LinearRegex;
 
 /**
  * Utility class for converting between different data formats (XML, YAML, CSV, Protocol Buffer,
@@ -97,6 +98,11 @@ public class Converter {
     private static final Configuration JSON_PATH = Configuration.builder()
             .jsonProvider(new Jackson3JsonNodeJsonProvider(MAPPER))
             .mappingProvider(new Jackson3MappingProvider(MAPPER)).build();
+
+    static {
+        // A filter's =~ runs on re2j, in linear time, before the first read (#1462)
+        LinearRegex.ensureInstalled();
+    }
 
     /**
      * Upper bound on a single {@code colspan}/{@code rowspan}, so that an oversized attribute cannot

@@ -45,6 +45,35 @@ class OutputMappingValidatorTest {
     }
 
     @Test
+    void findErrorsShouldRejectAMappingWhosePatternRe2jDoesNotCompile() throws Exception {
+        IkanosSpec spec = tool("""
+                outputParameters:
+                  - type: array
+                    mapping: '$.invoices[?(@.number =~ /(\\d)\\1/)]'
+                    items: { type: object }
+                """, "");
+
+        List<String> errors = OutputMappingValidator.findErrors(spec);
+
+        assertEquals(1, errors.size(), errors::toString);
+        assertTrue(errors.get(0).startsWith("MCP adapter 'billing', tool 'find-invoice': mapping"
+                + " '$.invoices[?(@.number =~ /(\\d)\\1/)]' is not a valid JSONPath: a regular"
+                + " expression (=~) runs on RE2"), errors::toString);
+    }
+
+    @Test
+    void findErrorsShouldAcceptAMappingWithAPatternRe2jCompiles() throws Exception {
+        IkanosSpec spec = tool("""
+                outputParameters:
+                  - type: array
+                    mapping: '$.invoices[?(@.number =~ /(a+)+$/i)]'
+                    items: { type: object }
+                """, "");
+
+        assertEquals(List.of(), OutputMappingValidator.findErrors(spec));
+    }
+
+    @Test
     void findErrorsShouldRejectAMappingThatDoesNotCompile() throws Exception {
         IkanosSpec spec = tool("""
                 outputParameters:
