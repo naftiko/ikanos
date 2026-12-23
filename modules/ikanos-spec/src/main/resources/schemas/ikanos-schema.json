@@ -2144,7 +2144,7 @@
         "ttl": {
           "$ref": "#/$defs/IsoDuration",
           "not": { "pattern": "^P(0+D)?(T(0+H)?(0+M)?(0+(\\.0+)?S)?)?$" },
-          "description": "How long an answer is kept, as a positive ISO 8601 duration (for example `PT5M`; `PT0S` is refused)."
+          "description": "How long an answer is kept, as a positive ISO 8601 duration (for example `PT5M`; `PT0S` is refused); one over a year is cut to a year."
         }
       },
       "required": ["ttl"],
