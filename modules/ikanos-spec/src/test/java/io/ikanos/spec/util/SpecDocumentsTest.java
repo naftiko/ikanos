@@ -127,6 +127,29 @@ class SpecDocumentsTest {
     }
 
     @Test
+    void checkShouldNameAMalformedDocumentWithoutQuotingIt() {
+        StreamReadException yaml = assertThrows(StreamReadException.class,
+                () -> SpecDocuments.check(yaml("a: 1\ntoken: \"s3cr3t-value\n"), "a.yml"));
+        StreamReadException json = assertThrows(StreamReadException.class,
+                () -> SpecDocuments.checkJson(yaml("{\"token\": s3cr3t}"), "a.json"));
+
+        assertTrue(yaml.getMessage().startsWith("a.yml: the document is not well-formed YAML"
+                + " (line: "), yaml.getMessage());
+        assertTrue(json.getMessage().startsWith("a.json: the document is not well-formed JSON"
+                + " (line: 1"), json.getMessage());
+        assertFalse(yaml.getMessage().contains("s3cr3t"), yaml.getMessage());
+        assertFalse(json.getMessage().contains("s3cr3t"), json.getMessage());
+    }
+
+    @Test
+    void looksLikeJsonShouldSkipAByteOrderMarkAndWhiteSpace() {
+        assertTrue(SpecDocuments.looksLikeJson(yaml("\uFEFF \n\t{\"a\": 1}")));
+        assertTrue(SpecDocuments.looksLikeJson(yaml("[1]")));
+        assertFalse(SpecDocuments.looksLikeJson(yaml("a: {b: 1}")));
+        assertFalse(SpecDocuments.looksLikeJson(yaml("  ")));
+    }
+
+    @Test
     void checkJsonShouldReadJsonIndentedWithTabs() {
         byte[] content = yaml("{\n\t\"a\": [\n\t\t1\n\t]\n}\n");
 

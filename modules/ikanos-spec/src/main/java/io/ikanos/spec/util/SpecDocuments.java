@@ -19,6 +19,7 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import org.snakeyaml.engine.v2.api.LoadSettings;
+import tools.jackson.core.JacksonException;
 import tools.jackson.core.JsonParser;
 import tools.jackson.core.JsonToken;
 import tools.jackson.core.ObjectReadContext;
@@ -190,11 +191,30 @@ public final class SpecDocuments {
                 .build().createParser(ObjectReadContext.empty(), content), content, source);
     }
 
+    /**
+     * Whether a document starts like JSON, past a byte order mark and white space: such a
+     * document is read with a JSON parser, since JSON indented with tabs is not YAML.
+     *
+     * @param content the document
+     * @return whether its first character is <code>{</code> or <code>[</code>
+     */
+    public static boolean looksLikeJson(byte[] content) {
+        int i = 0;
+        if (content.length >= 3 && (content[0] & 0xFF) == 0xEF && (content[1] & 0xFF) == 0xBB
+                && (content[2] & 0xFF) == 0xBF) {
+            i = 3;
+        }
+        while (i < content.length && Character.isWhitespace(content[i])) {
+            i++;
+        }
+        return i < content.length && (content[i] == '{' || content[i] == '[');
+    }
+
     private static byte[] scan(JsonParser opened, byte[] content, String source) {
         try (JsonParser parser = opened) {
             int depth = 0;
             JsonToken token;
-            while ((token = parser.nextToken()) != null) {
+            while ((token = next(parser, source)) != null) {
                 if (parser instanceof YAMLParser yaml && yaml.isCurrentAlias()) {
                     throw refused(parser, source + ": YAML alias '*" + parser.getString()
                             + "' is not supported: Ikanos does not resolve anchors and aliases,"
@@ -212,6 +232,23 @@ public final class SpecDocuments {
             }
         }
         return content;
+    }
+
+    /**
+     * The next token, or a refusal that names the document and where it stops being well-formed
+     * without the parser's message, which quotes the offending line (a secret in a file binding,
+     * for one) whatever {@code INCLUDE_SOURCE_IN_LOCATION} says.
+     */
+    private static JsonToken next(JsonParser parser, String source) {
+        try {
+            return parser.nextToken();
+        } catch (JacksonException e) {
+            TokenStreamLocation at = e.getLocation();
+            throw new StreamReadException(source + ": the document is not well-formed "
+                    + (parser instanceof YAMLParser ? "YAML" : "JSON")
+                    + (at != null && at.getLineNr() > 0 ? " (line: " + at.getLineNr()
+                            + ", column: " + at.getColumnNr() + ")" : ""));
+        }
     }
 
     /**
