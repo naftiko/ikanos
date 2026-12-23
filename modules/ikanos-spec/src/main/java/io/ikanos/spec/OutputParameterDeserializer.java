@@ -57,17 +57,23 @@ public class OutputParameterDeserializer extends ValueDeserializer<OutputParamet
         }
 
         if (node.has("value")) {
-            String rawValue = node.get("value").asString();
-            String trimmedValue = rawValue != null ? rawValue.trim() : "";
+            JsonNode valueNode = node.get("value");
+            if (valueNode.isString()) {
+                String rawValue = valueNode.asString();
+                String trimmedValue = rawValue.trim();
 
-            // ConsumedOutputParameter uses "value" for JsonPath extraction (name + value
-            // starting with $). Aggregate mock functions also use name + value, but with
-            // static/template strings — those must stay in setValue().
-            if (node.has("name") && trimmedValue.startsWith("$") && !node.has("mapping")) {
-                spec.setMapping(rawValue);
-                spec.setMappingFromValue(true);
+                // ConsumedOutputParameter uses "value" for JsonPath extraction (name + value
+                // starting with $). Aggregate mock functions also use name + value, but with
+                // static/template strings — those must stay in setValue().
+                if (node.has("name") && trimmedValue.startsWith("$") && !node.has("mapping")) {
+                    spec.setMapping(rawValue);
+                    spec.setMappingFromValue(true);
+                } else {
+                    spec.setValue(rawValue);
+                }
             } else {
-                spec.setValue(rawValue);
+                // A static value of any other JSON type keeps its type (#1541)
+                spec.setValueNode(valueNode);
             }
         }
 

@@ -21,6 +21,7 @@ import com.fasterxml.jackson.annotation.JsonProperty;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.annotation.JsonDeserialize;
 import tools.jackson.databind.annotation.JsonSerialize;
+import tools.jackson.databind.node.JsonNodeFactory;
 import io.ikanos.spec.util.StructureSpec;
 
 /**
@@ -36,10 +37,11 @@ public class OutputParameterSpec extends StructureSpec<OutputParameterSpec> {
     private volatile String mapping;
 
     /**
-     * Static value for mock responses. When provided, the runtime uses this value
-     * as-is instead of resolving via mapping from an external API response.
+     * Static value, as declared: any JSON (a string, a number, a boolean, an object or an array).
+     * When provided, the runtime answers it, typed, instead of resolving a mapping against an
+     * upstream response (#1541).
      */
-    private volatile String value;
+    private volatile JsonNode value;
 
     /**
      * Which match of {@link #getMapping() mapping} is the value (#1104): {@code all},
@@ -116,12 +118,44 @@ public class OutputParameterSpec extends StructureSpec<OutputParameterSpec> {
         this.mapping = mapping;
     }
 
+    /**
+     * The static value as text: a string as it is, any other JSON as its JSON text. Use
+     * {@link #getValueNode()} for the typed value.
+     *
+     * @return the text of the static value, or {@code null} when the output declares none
+     */
     public String getValue() {
+        JsonNode current = value;
+        if (current == null) {
+            return null;
+        }
+        return current.isString() ? current.asString() : current.toString();
+    }
+
+    /**
+     * Set a static string value.
+     *
+     * @param value the value, or {@code null} for none
+     */
+    public void setValue(String value) {
+        this.value = value != null ? JsonNodeFactory.instance.stringNode(value) : null;
+    }
+
+    /**
+     * @return the static value as declared, typed, or {@code null} when the output declares none
+     */
+    public JsonNode getValueNode() {
         return value;
     }
 
-    public void setValue(String value) {
-        this.value = value;
+    /**
+     * Set the static value as declared (#1541): any JSON. A JSON {@code null} is no value.
+     *
+     * @param value the value, or {@code null} for none
+     */
+    public void setValueNode(JsonNode value) {
+        this.value = value == null || value.isNull() || value.isMissingNode() ? null
+                : value.deepCopy();
     }
 
     public String getSelect() {

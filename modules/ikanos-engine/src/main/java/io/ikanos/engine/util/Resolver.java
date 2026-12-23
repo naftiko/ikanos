@@ -919,12 +919,11 @@ public class Resolver extends Templates {
 
         String type = spec.getType();
 
-        // value takes precedence — used for static/mock values
-        if (spec.getValue() != null) {
-            String resolved = resolveMustacheTemplate(spec.getValue(), parameters);
-            JsonNode text = mapper.getNodeFactory().stringNode(resolved);
-            budget.charge(text);
-            return text;
+        // value takes precedence — used for static/mock values, typed (#1541)
+        if (spec.getValueNode() != null) {
+            JsonNode answer = staticValue(spec, mapper, parameters);
+            budget.charge(answer);
+            return answer;
         }
 
         if ("array".equalsIgnoreCase(type)) {
@@ -1239,13 +1238,107 @@ public class Resolver extends Templates {
 
         for (OutputParameterSpec param : outputParameters) {
             JsonNode paramValue = buildMockValue(param, mapper, parameters);
-            if (paramValue != null && !(paramValue instanceof NullNode)) {
+            if (keepsMockKey(param, paramValue)) {
                 String fieldName = param.getName() != null ? param.getName() : "value";
-                result.set(fieldName, paramValue);
+                result.set(fieldName, paramValue == null ? NullNode.instance : paramValue);
             }
         }
 
         return result.size() > 0 ? result : null;
+    }
+
+    /**
+     * The answer of an output's static {@code value} (#1541): the value as declared, any JSON,
+     * with Mustache resolved in every string leaf against {@code parameters}, then read as the
+     * output's declared type.
+     *
+     * <ul>
+     *   <li>A string that is exactly one tag ({@code "{{imo}}"}) takes the input's value and
+     *       type; a tag in a longer string is text. An input the tag names that is absent renders
+     *       as a tag in a longer string does, as before typed values.</li>
+     *   <li>A string on a {@code number} or {@code boolean} output is read as one
+     *       ({@code "42"} answers {@code 42}), and a number or a boolean on a {@code string}
+     *       output as its text, as {@link #coerceToDeclaredType} reads a mapped value: one that
+     *       does not convert answers {@code null}.</li>
+     *   <li>Object members and array items are resolved too, but not coerced: an object or an
+     *       array output takes its whole answer from its {@code value}.</li>
+     * </ul>
+     *
+     * @param param      the output, with a static value
+     * @param mapper     Jackson mapper
+     * @param parameters inputs for Mustache resolution (may be null)
+     * @return the typed answer, {@link NullNode} when the output declares no static value
+     */
+    public static JsonNode staticValue(OutputParameterSpec param, ObjectMapper mapper,
+            Map<String, Object> parameters) {
+        if (param == null || param.getValueNode() == null) {
+            return NullNode.instance;
+        }
+        JsonNode resolved = resolveStaticNode(param.getValueNode(), mapper, parameters);
+        return coerceToDeclaredType(param, resolved, mapper);
+    }
+
+    /**
+     * Resolve Mustache in every string leaf of a static value, keeping its structure: object
+     * keys are kept as written.
+     */
+    static JsonNode resolveStaticNode(JsonNode node, ObjectMapper mapper,
+            Map<String, Object> parameters) {
+        if (node == null) {
+            return NullNode.instance;
+        }
+        if (node.isString()) {
+            String text = node.asString();
+            if (!text.contains("{{")) {
+                return node;
+            }
+            Object value = resolveValue(text, parameters);
+            if (value == null) {
+                // A whole tag whose input is absent renders as text, as it always has
+                return mapper.getNodeFactory().stringNode(
+                        resolveMustacheTemplate(text, parameters));
+            }
+            if (value instanceof String string) {
+                return mapper.getNodeFactory().stringNode(string);
+            }
+            if ((value instanceof Double d && !Double.isFinite(d))
+                    || (value instanceof Float f && !Float.isFinite(f))) {
+                return NullNode.instance;
+            }
+            if (value instanceof Character c) {
+                return mapper.getNodeFactory().stringNode(c.toString());
+            }
+            return mapper.valueToTree(value);
+        }
+        if (node.isObject()) {
+            ObjectNode out = mapper.createObjectNode();
+            for (var member : node.properties()) {
+                out.set(member.getKey(), resolveStaticNode(member.getValue(), mapper,
+                        parameters));
+            }
+            return out;
+        }
+        if (node.isArray()) {
+            ArrayNode out = mapper.createArrayNode();
+            for (JsonNode item : node) {
+                out.add(resolveStaticNode(item, mapper, parameters));
+            }
+            return out;
+        }
+        return node;
+    }
+
+    /**
+     * Whether a mock keeps {@code param}'s key (or, for array {@code items}, its one item):
+     * when it has an answer, or when it declares a static {@code value} that answers
+     * {@code null} (one that does not convert to the declared type), so the key is there with
+     * {@code null} as in call mode and in a live projection.
+     */
+    private static boolean keepsMockKey(OutputParameterSpec param, JsonNode value) {
+        if (value != null && !(value instanceof NullNode)) {
+            return true;
+        }
+        return param != null && param.getValueNode() != null;
     }
 
     /**
@@ -1263,9 +1356,8 @@ public class Resolver extends Templates {
             return NullNode.instance;
         }
 
-        if (param.getValue() != null) {
-            String resolved = resolveMustacheTemplate(param.getValue(), parameters);
-            return mapper.getNodeFactory().stringNode(resolved);
+        if (param.getValueNode() != null) {
+            return staticValue(param, mapper, parameters);
         }
 
         String type = param.getType();
@@ -1275,8 +1367,8 @@ public class Resolver extends Templates {
             OutputParameterSpec items = param.getItems();
             if (items != null) {
                 JsonNode itemValue = buildMockValue(items, mapper, parameters);
-                if (itemValue != null && !(itemValue instanceof NullNode)) {
-                    arrayNode.add(itemValue);
+                if (keepsMockKey(items, itemValue)) {
+                    arrayNode.add(itemValue == null ? NullNode.instance : itemValue);
                 }
             }
             return arrayNode;
@@ -1287,9 +1379,9 @@ public class Resolver extends Templates {
             if (param.getProperties() != null) {
                 for (OutputParameterSpec prop : param.getProperties()) {
                     JsonNode propValue = buildMockValue(prop, mapper, parameters);
-                    if (propValue != null && !(propValue instanceof NullNode)) {
+                    if (keepsMockKey(prop, propValue)) {
                         String propName = prop.getName() != null ? prop.getName() : "property";
-                        objectNode.set(propName, propValue);
+                        objectNode.set(propName, propValue == null ? NullNode.instance : propValue);
                     }
                 }
             }
