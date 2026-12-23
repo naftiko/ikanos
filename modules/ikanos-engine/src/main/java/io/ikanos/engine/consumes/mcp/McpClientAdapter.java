@@ -140,6 +140,9 @@ public class McpClientAdapter extends ClientAdapter {
     private final Client client;
     /** {@code endpoint} after binding resolution; never resolved from call parameters. */
     private final String endpoint;
+
+    /** The declared credential with the binding values it names, for {@link #upstreamNamespace}. */
+    private final String credential;
     /** The transport to the upstream, on Restlet's MCP client: started and stopped with the adapter. */
     private final RestletUpstreamTransport transport;
     private final Map<String, Schema> outputSchemas = new ConcurrentHashMap<>();
@@ -199,8 +202,32 @@ public class McpClientAdapter extends ClientAdapter {
         McpServerCards.Card card = cardUrl == null ? null
                 : readCard(spec.getNamespace(), client, cardUrl);
         this.endpoint = endpointOf(spec, card, cardUrl, bindings);
+        this.credential = credentialOf(spec, bindings);
         this.transport = transport(capability, spec, card, bindings);
         this.state = ClientState.outOfProcess(capability, upstreamNamespace());
+    }
+
+    /**
+     * The declared authentication, serialized, with the value of each binding it names in
+     * {@code {{...}}}, sorted: what tells one credential from another, never sent anywhere.
+     */
+    private static String credentialOf(McpClientSpec spec, Map<String, Object> bindings) {
+        if (spec.getAuthentication() == null) {
+            return "";
+        }
+        String declared = JSON.writeValueAsString(spec.getAuthentication());
+        java.util.TreeSet<String> names = new java.util.TreeSet<>();
+        java.util.regex.Matcher named = java.util.regex.Pattern
+                .compile("\\{\\{\\s*([^}\\s]+)\\s*}}").matcher(declared);
+        while (named.find()) {
+            names.add(named.group(1));
+        }
+        StringBuilder credential = new StringBuilder(declared);
+        for (String name : names) {
+            credential.append('\n').append(name).append('=')
+                    .append(bindings != null ? bindings.get(name) : null);
+        }
+        return credential.toString();
     }
 
     /**
@@ -209,14 +236,16 @@ public class McpClientAdapter extends ClientAdapter {
      * same namespace never offers the old one's session nor serves its reads or listing. The
      * whole endpoint goes in, under an HMAC keyed by the sealing key, as the namespace is stored
      * in clear and the endpoint may hold a bound secret; without a key (no store, or the tests),
-     * a plain digest.
+     * a plain digest. The credential goes in too, so a rotated one, or another capability's on
+     * the same store, never shares a session or listing opened under another.
      */
     String upstreamNamespace() {
         javax.crypto.SecretKey key = getCapability() != null
                 ? getCapability().getSealingKey() : null;
         String digest = key != null
-                ? io.ikanos.engine.util.Digests.hmacSha256Hex(key, "mcp-upstream\n" + endpoint)
-                : io.ikanos.engine.util.Digests.sha256Hex(endpoint);
+                ? io.ikanos.engine.util.Digests.hmacSha256Hex(key,
+                        "mcp-upstream\n" + endpoint + "\n" + credential)
+                : io.ikanos.engine.util.Digests.sha256Hex(endpoint + "\n" + credential);
         return getSpec().getNamespace() + "/upstream/" + digest.substring(0, 16);
     }
 
