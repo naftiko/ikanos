@@ -81,7 +81,11 @@ public final class McpResponseCache {
     static final int MAX_ANSWER_BYTES = 1024 * 1024;
 
     /** The claims that change with each token of the same caller, left out of the key. */
-    static final Set<String> TOKEN_CLAIMS = Set.of("exp", "iat", "nbf", "jti", "auth_time");
+    static final Set<String> TOKEN_CLAIMS = Set.of("exp", "iat", "nbf", "jti", "auth_time",
+            "nonce", "at_hash", "c_hash", "uti", "aio", "rh");
+
+    /** The longest {@code ttl} honored: a longer one is cut to it. */
+    static final Duration MAX_TTL = Duration.ofDays(365);
 
     private static final ObjectMapper JSON = IkanosMappers.json();
 
@@ -154,7 +158,7 @@ public final class McpResponseCache {
             throw new IllegalArgumentException("The cache.ttl of " + what
                     + " must be a positive ISO 8601 duration, such as PT5M");
         }
-        return ttl;
+        return ttl.compareTo(MAX_TTL) > 0 ? MAX_TTL : ttl;
     }
 
     /**
@@ -191,6 +195,11 @@ public final class McpResponseCache {
             Kept kept;
             synchronized (memory) {
                 kept = memory.get(key);
+                if (kept != null && kept.expiresAt() <= now) {
+                    // Dead: out at once, rather than first in line to stay
+                    memory.remove(key);
+                    memoryBytes -= weight(key, kept);
+                }
             }
             if (kept == null || kept.expiresAt() <= now) {
                 return Optional.empty();

@@ -267,6 +267,12 @@ class McpResponseCacheTest {
     }
 
     @Test
+    void ttlOfShouldCutAVeryLongDurationToAYear() {
+        assertEquals(McpResponseCache.MAX_TTL,
+                McpResponseCache.ttlOf(new McpCacheSpec("P200000000000D"), "tool 't'"));
+    }
+
+    @Test
     void ttlOfShouldRefuseAZeroOrInvalidDuration() {
         assertThrows(IllegalArgumentException.class,
                 () -> McpResponseCache.ttlOf(new McpCacheSpec("PT0S"), "tool 't'"));
