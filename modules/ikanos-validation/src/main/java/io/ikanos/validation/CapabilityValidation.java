@@ -77,12 +77,25 @@ public final class CapabilityValidation {
      * @param errors the reasons the document is refused, in the order {@code ikanos validate}
      *        prints them; empty when it is valid
      * @param warnings what does not refuse the document but should be looked at
+     * @param mocked the consumed operations whose outputs are all static values, which send no
+     *        request ({@code namespace.operation}, #1543)
      */
-    public record Report(List<Problem> errors, List<String> warnings) {
+    public record Report(List<Problem> errors, List<String> warnings, List<String> mocked) {
 
         public Report {
             errors = List.copyOf(errors);
             warnings = List.copyOf(warnings);
+            mocked = List.copyOf(mocked);
+        }
+
+        /**
+         * A report without mocked operations.
+         *
+         * @param errors the reasons the document is refused
+         * @param warnings what should be looked at
+         */
+        public Report(List<Problem> errors, List<String> warnings) {
+            this(errors, warnings, List.of());
         }
 
         /** @return {@code true} when the document has no error */
@@ -271,6 +284,8 @@ public final class CapabilityValidation {
                 warnings.addAll(OutputMappingValidator.findWarnings(spec));
             }
             warnings.addAll(StepGuardValidator.findWarnings(spec));
+            // A static output with a tag in an operation that is called is a constant (#1543)
+            warnings.addAll(MockedOperations.findWarnings(spec));
         }
 
         List<Problem> problems = new ArrayList<>();
@@ -303,7 +318,7 @@ public final class CapabilityValidation {
         add(problems, "Invalid authorization: ", authorizationErrors);
         add(problems, "Invalid input example: ", exampleErrors);
         add(problems, "Invalid body $onlyIf: ", bodyConditionErrors);
-        return new Report(problems, warnings);
+        return new Report(problems, warnings, MockedOperations.find(spec));
     }
 
     private static void add(List<Problem> problems, String prefix, List<String> messages) {

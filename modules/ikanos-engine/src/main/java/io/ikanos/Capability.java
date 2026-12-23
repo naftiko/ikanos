@@ -34,6 +34,7 @@ import io.ikanos.engine.aggregates.AggregateRefResolver;
 import io.ikanos.engine.aggregates.FlowCallValidator;
 import io.ikanos.engine.execution.McpOnlyStepValidator;
 import io.ikanos.engine.execution.RequestKeyValidator;
+import io.ikanos.validation.MockedOperations;
 import io.ikanos.validation.OutputMappingValidator;
 import io.ikanos.validation.DefinitionsExpander;
 import io.ikanos.spec.openapi.OasClientExpander;
@@ -438,6 +439,10 @@ public class Capability {
         }
 
         this.clientAdapters.set(clientList);
+        // A mocked consumed operation sends no request: say so once per operation (#1543)
+        for (String mocked : MockedOperations.find(spec)) {
+            Context.getCurrentLogger().log(Level.WARNING, MockedOperations.warning(mocked));
+        }
         this.serverAdapters.set(serverList);
     }
 

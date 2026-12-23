@@ -37,6 +37,7 @@ import io.ikanos.validation.CallerRoot;
 import io.ikanos.validation.InputDefaults;
 import io.ikanos.engine.util.Resolver;
 import io.ikanos.spec.InputParameterSpec;
+import io.ikanos.spec.OperationSpec;
 import io.ikanos.spec.consumes.http.HttpClientOperationSpec;
 import io.ikanos.spec.consumes.http.HttpClientResourceSpec;
 import io.ikanos.spec.consumes.http.ConsumedMtlsAuthenticationSpec;
@@ -280,6 +281,11 @@ public class HttpClientAdapter extends ClientAdapter {
     @Override
     public boolean declaresOperation(String operationName) {
         return getOperationSpec(operationName) != null;
+    }
+
+    @Override
+    public OperationSpec operationSpec(String operationName) {
+        return getOperationSpec(operationName);
     }
 
     /**
