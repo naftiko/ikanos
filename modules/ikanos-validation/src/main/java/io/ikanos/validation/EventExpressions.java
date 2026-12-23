@@ -29,7 +29,6 @@ import dev.cel.common.CelValidationResult;
 import dev.cel.common.types.CelKind;
 import dev.cel.common.types.CelType;
 import dev.cel.common.types.CelTypeProvider;
-import dev.cel.common.types.ListType;
 import dev.cel.common.types.MapType;
 import dev.cel.common.types.NullableType;
 import dev.cel.common.types.SimpleType;
@@ -58,7 +57,9 @@ import io.ikanos.spec.events.EventPayloadParameterSpec;
  *
  * <p>A declared field is read with a dot ({@code data.status}), and may be compared with
  * {@code null}; the index form ({@code data['status']}) is refused, as on any CEL struct. A
- * payload without declared fields is a map and reads either way.</p>
+ * payload without declared fields is a map and reads either way. The fields of a nested object
+ * with {@code properties} are checked like the payload's; an array, and an object without
+ * {@code properties}, are read as anything.</p>
  */
 public final class EventExpressions {
 
@@ -185,10 +186,10 @@ public final class EventExpressions {
                 // Nullable, as a guard over the run-time values may test a field against null
                 case "string" -> NullableType.create(SimpleType.STRING);
                 case "boolean" -> NullableType.create(SimpleType.BOOL);
+                // Without declared properties, and for an array, dyn: CEL compares neither a
+                // map nor a list with null, which a guard over the run-time values may do
                 case "object" -> field.getProperties() == null || field.getProperties().isEmpty()
-                        ? DYN_MAP : struct(field.getProperties());
-                case "array" -> ListType.create(field.getItems() == null ? SimpleType.DYN
-                        : typeOf(field.getItems()));
+                        ? SimpleType.DYN : struct(field.getProperties());
                 // A number arrives as an integer or a double, which CEL keeps apart
                 default -> SimpleType.DYN;
             };

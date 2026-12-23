@@ -87,6 +87,17 @@ class EventExpressionsTest {
     }
 
     @Test
+    void checkShouldAcceptAnArrayOrAnObjectWithoutPropertiesComparedWithNull() {
+        assertNull(error("data.crew != null && size(data.crew) > 0", Result.BOOLEAN,
+                envelope()));
+        Map<String, EventPayloadParameterSpec> fields = new LinkedHashMap<>();
+        fields.put("meta", new EventPayloadParameterSpec("object"));
+        Scope scope = new Scope();
+        scope.envelopeRoots(scope.data(fields));
+        assertNull(error("data.meta != null && data.meta.any == 1", Result.BOOLEAN, scope));
+    }
+
+    @Test
     void checkShouldKeepADeclaredStringFieldAValidKey() {
         assertNull(error("data.imo", Result.KEY, envelope()));
         assertNull(error("data.imo + '-' + data.newStatus", Result.KEY, envelope()));
