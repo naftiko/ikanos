@@ -15,7 +15,6 @@ package io.ikanos.validation;
 
 import java.io.IOException;
 import java.io.InputStream;
-import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.LinkedHashSet;
@@ -33,7 +32,7 @@ import io.ikanos.spec.util.IkanosMetaSchemaFactory;
 import io.ikanos.spec.util.OperationStepElicitSpec;
 import io.ikanos.spec.util.OperationStepMapDeserializer;
 import io.ikanos.spec.util.RemovedDisplayKeyHandler;
-import io.ikanos.spec.util.YamlAliases;
+import io.ikanos.spec.util.SpecDocuments;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.node.ObjectNode;
 
@@ -109,7 +108,7 @@ public final class CapabilityValidation {
             throw new IllegalArgumentException(
                     "Unsupported file format. Only .yaml and .yml are supported.");
         }
-        return IkanosMappers.yaml().readTree(YamlAliases.reject(Files.readAllBytes(file)));
+        return IkanosMappers.yaml().readTree(SpecDocuments.read(file));
     }
 
     /**

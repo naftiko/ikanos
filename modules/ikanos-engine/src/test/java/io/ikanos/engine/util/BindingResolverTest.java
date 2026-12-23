@@ -171,6 +171,34 @@ public class BindingResolverTest {
     }
 
     @Test
+    public void resolveFileBindingShouldRefuseAYamlFileThatUsesAnAlias() throws Exception {
+        Path yamlFile = tempDir.resolve("alias.yaml");
+        Files.writeString(yamlFile, "API_KEY: &k s3cr3t\nOTHER: *k\n");
+
+        tools.jackson.core.exc.StreamReadException error = assertThrows(
+                tools.jackson.core.exc.StreamReadException.class,
+                () -> new BindingResolver().resolveFileBinding(
+                        fileBind(yamlFile, Map.of("API_KEY", "API_KEY"))));
+
+        assertTrue(error.getMessage().startsWith(yamlFile + ": YAML alias '*k'"),
+                error.getMessage());
+        assertFalse(error.getMessage().contains("s3cr3t"), error.getMessage());
+    }
+
+    @Test
+    public void resolveFileBindingShouldRefuseAJsonFileNestedTooDeep() throws Exception {
+        Path jsonFile = tempDir.resolve("deep.json");
+        Files.writeString(jsonFile, "{\"API_KEY\":" + "[".repeat(100) + "]".repeat(100) + "}");
+
+        tools.jackson.core.exc.StreamReadException error = assertThrows(
+                tools.jackson.core.exc.StreamReadException.class,
+                () -> new BindingResolver().resolveFileBinding(
+                        fileBind(jsonFile, Map.of("API_KEY", "API_KEY"))));
+
+        assertTrue(error.getMessage().contains("deeper than 100 levels"), error.getMessage());
+    }
+
+    @Test
     public void resolveRuntimeBindingShouldUseExecutionContextVariables() throws Exception {
         BindingResolver resolver = new BindingResolver();
 

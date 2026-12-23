@@ -24,6 +24,7 @@ import java.util.Locale;
 import java.util.concurrent.Callable;
 import java.util.stream.Stream;
 import io.ikanos.spec.util.IkanosMappers;
+import io.ikanos.spec.util.SpecDocuments;
 import picocli.CommandLine.Command;
 import picocli.CommandLine.Model.CommandSpec;
 import picocli.CommandLine.Option;
@@ -127,9 +128,13 @@ public class MigrateCommand implements Callable<Integer> {
     }
 
     static String migrate(Path file, String text) {
-        return file.getFileName().toString().toLowerCase(Locale.ROOT).endsWith(".json")
-                ? StepsMigrator.migrateJson(text)
-                : StepsMigrator.migrateYaml(text);
+        // Within the limits of every Ikanos document, or skipped as one that cannot be read
+        if (file.getFileName().toString().toLowerCase(Locale.ROOT).endsWith(".json")) {
+            SpecDocuments.checkJson(text.getBytes(StandardCharsets.UTF_8), file.toString());
+            return StepsMigrator.migrateJson(text);
+        }
+        SpecDocuments.check(text, file.toString());
+        return StepsMigrator.migrateYaml(text);
     }
 
     /** The {@code steps} still in the earlier form once {@code migrated} is read back. */

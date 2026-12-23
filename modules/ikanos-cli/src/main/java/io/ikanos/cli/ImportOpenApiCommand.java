@@ -34,6 +34,8 @@ import tools.jackson.dataformat.yaml.YAMLWriteFeature;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import io.ikanos.spec.util.IkanosMappers;
+import io.ikanos.spec.util.SpecDocuments;
+import io.ikanos.spec.consumes.ContractFiles;
 
 @Command(
     name = "openapi",
@@ -62,9 +64,39 @@ public class ImportOpenApiCommand implements Callable<Integer> {
         return "./" + namespace + "-consumes." + ext;
     }
 
+    /**
+     * Refuses a local OpenAPI document that breaks the limits of a consumed contract (size,
+     * nesting, YAML aliases) before swagger-parser, which expands aliases with no bound, reads
+     * it. A URL is left to the parser.
+     */
+    static void checkLocalSource(String source) throws java.io.IOException {
+        Path file;
+        try {
+            file = Paths.get(source);
+        } catch (java.nio.file.InvalidPathException e) {
+            return;
+        }
+        if (!Files.isRegularFile(file)) {
+            return;
+        }
+        long size = Files.size(file);
+        if (size > ContractFiles.MAX_CONTRACT_BYTES) {
+            throw new IllegalArgumentException(source + ": the document is " + size
+                    + " bytes, over the " + ContractFiles.MAX_CONTRACT_BYTES
+                    + "-byte limit for a consumed contract");
+        }
+        byte[] content = Files.readAllBytes(file);
+        if (source.toLowerCase(java.util.Locale.ROOT).endsWith(".json")) {
+            SpecDocuments.checkJson(content, source, ContractFiles.MAX_CONTRACT_BYTES);
+        } else {
+            SpecDocuments.check(content, source, ContractFiles.MAX_CONTRACT_BYTES);
+        }
+    }
+
     @Override
     public Integer call() {
         try {
+            checkLocalSource(source);
             // Parse the OpenAPI document (supports Swagger 2.0 and OAS 3.x)
             SwaggerParseResult parseResult = new OpenAPIParser().readLocation(source, null, null);
 
