@@ -154,9 +154,11 @@ final class WebhookServerAdapter extends ServerAdapter {
             try {
                 delivery = runtime.deliver(envelopes, false);
             } catch (IllegalArgumentException e) {
-                // The event does not fit a trigger, such as a key that gives no value
+                // The event does not fit a trigger, such as a key that gives no value. The
+                // detail names flows and expressions: logged, never sent upstream
+                LOGGER.log(Level.FINE, "Webhook delivery to '" + namespace + "' refused", e);
                 reject(response, namespace, Status.valueOf(422), "invalid",
-                        e.getMessage());
+                        "The event fits no flow it triggers");
                 return;
             } catch (RuntimeException e) {
                 LOGGER.log(Level.WARNING, "A webhook delivery to '" + namespace

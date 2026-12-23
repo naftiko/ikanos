@@ -90,13 +90,15 @@ final class FlowTrigger {
 
     /**
      * The idempotency key of the event for this flow: {@code key}, a CEL expression over the
-     * envelope, or the event ID.
+     * envelope, or the event ID, after the event's name when the trigger names several events,
+     * whose upstreams may give the same IDs.
      *
      * @throws IllegalArgumentException when {@code key} gives nothing
      */
     String key(EventEnvelope event) {
         if (spec.getKey() == null) {
-            return event.eventId();
+            return spec.getEventNames().size() > 1 ? event.name() + "\n" + event.eventId()
+                    : event.eventId();
         }
         Object value = StepGuard.value("The key of the trigger of flow '" + ref + "'",
                 spec.getKey(), event.guardParameters(), evaluationLimit);

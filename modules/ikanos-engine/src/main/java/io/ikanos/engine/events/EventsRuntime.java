@@ -22,6 +22,7 @@ import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.locks.Condition;
 import java.util.concurrent.locks.ReentrantLock;
 import java.util.logging.Level;
@@ -103,6 +104,8 @@ public final class EventsRuntime {
     private final Condition appended = appendLock.newCondition();
     private volatile boolean stopping;
     private volatile Thread follower;
+    private volatile Thread registering;
+    private final AtomicBoolean storesClosed = new AtomicBoolean();
 
     private EventsRuntime(JournaledRunner runner, EventLog log, Stores ownStores, Clock clock,
             Map<String, EventContractSpec> contractSpecs, Map<String, List<FlowTrigger>> triggers,
@@ -333,6 +336,20 @@ public final class EventsRuntime {
      * own, and registers the endpoints upstream.
      */
     public void start() throws Exception {
+        try {
+            startAll();
+        } catch (Exception | Error e) {
+            // What already runs (the follower, the takeover sweep, an endpoint) stops with it
+            try {
+                stop();
+            } catch (Exception stopping) {
+                e.addSuppressed(stopping);
+            }
+            throw e;
+        }
+    }
+
+    private void startAll() throws Exception {
         int resumed = executions.resume();
         if (resumed > 0) {
             LOGGER.log(Level.INFO, () -> "Resumed " + resumed + " flow(s) started by events");
@@ -351,7 +368,7 @@ public final class EventsRuntime {
             webhook.start();
         }
         if (!registrars.isEmpty()) {
-            Thread.ofVirtual().name("ikanos-webhooks-register").start(() -> {
+            registering = Thread.ofVirtual().name("ikanos-webhooks-register").start(() -> {
                 for (WebhookRegistrar registrar : registrars) {
                     if (!stopping) {
                         registrar.run(runner);
@@ -372,11 +389,14 @@ public final class EventsRuntime {
         for (WebhookServerAdapter webhook : webhooks) {
             webhook.stop();
         }
-        Thread following = follower;
-        if (following != null) {
-            following.interrupt();
+        // The follower and the registrar end before the flows drain and the stores close
+        for (Thread thread : new Thread[] {follower, registering}) {
+            if (thread == null) {
+                continue;
+            }
+            thread.interrupt();
             try {
-                following.join(FOLLOW_RETRY.toMillis());
+                thread.join(FOLLOW_RETRY.toMillis());
             } catch (InterruptedException e) {
                 Thread.currentThread().interrupt();
             }
@@ -390,7 +410,8 @@ public final class EventsRuntime {
     }
 
     private void closeStores() {
-        if (ownStores != null) {
+        // Once, as a failed start already stopped the runtime
+        if (ownStores != null && storesClosed.compareAndSet(false, true)) {
             ownStores.close();
         }
     }
