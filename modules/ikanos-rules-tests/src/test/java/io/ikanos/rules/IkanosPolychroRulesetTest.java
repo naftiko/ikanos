@@ -2042,6 +2042,34 @@ public class IkanosPolychroRulesetTest {
     }
 
     // ────────────────────────────────────────────────────────────────
+    // Consumed file rules (#74)
+    // ────────────────────────────────────────────────────────────────
+
+    @Test
+    public void fileLocationLiteralRuleShouldFireForAPlaceholderInTheLocation() {
+        LintResult result = lintFixture("rules/polychro-file-consumes-violations.yaml");
+        assertEquals(1, findings(result, "ikanos-file-location-literal"),
+            "Expected ikanos-file-location-literal on file:///data/{{tenant}}.\n"
+                + result.output());
+    }
+
+    @Test
+    public void fileBinaryFormatSchemaRuleShouldFireForAProtobufReadWithoutSchema() {
+        LintResult result = lintFixture("rules/polychro-file-consumes-violations.yaml");
+        assertEquals(1, findings(result, "ikanos-file-binary-format-schema"),
+            "Expected ikanos-file-binary-format-schema on the protobuf read only.\n"
+                + result.output());
+    }
+
+    @Test
+    public void fileRulesShouldNotFireForACompliantFileAdapter() {
+        LintResult result = lintFixture("rules/polychro-file-consumes-compliant.yaml");
+        assertEquals(0, findings(result, "ikanos-file-location-literal")
+                + findings(result, "ikanos-file-binary-format-schema"),
+            "Expected no consumed file finding.\n" + result.output());
+    }
+
+    // ────────────────────────────────────────────────────────────────
     // Flow composition rules (#794)
     // ────────────────────────────────────────────────────────────────
 

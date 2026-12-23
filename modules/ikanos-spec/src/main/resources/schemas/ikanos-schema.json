@@ -4460,7 +4460,7 @@
             "markdown",
             "binary"
           ],
-          "description": "Format of the file, parsed as by `ConsumedHttpOperation.outputRawFormat`, so a capability can switch between `http` and `file` without changing its output parameters. When absent, the extension decides: `.json`; `.xml`; `.yaml`, `.yml`; `.csv`; `.tsv`, `.tab`; `.psv`; `.html`, `.htm`; `.md`, `.markdown`; `.pb`, `.binpb` (`protobuf`); `.avro`; any other extension is `binary`. For a `write` or an `append`, the format the `body` is written in. Ignored by `list`."
+          "description": "Format of the file, parsed as by `ConsumedHttpOperation.outputRawFormat`, so a capability can switch between `http` and `file` without changing its output parameters. When absent, the extension decides: `.json`; `.xml`; `.yaml`, `.yml`; `.csv`; `.tsv`, `.tab`; `.psv`; `.html`, `.htm`; `.md`, `.markdown`; `.pb`, `.binpb` (`protobuf`); `.avro`; any other extension is `binary`. For a `write` or an `append`, the format the `body` is written in. Not allowed on `list`."
         },
         "outputMediaType": {
           "type": "string",
