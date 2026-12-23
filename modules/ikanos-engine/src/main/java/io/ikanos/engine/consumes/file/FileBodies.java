@@ -221,7 +221,8 @@ final class FileBodies {
             Charset charset, Path appendTo, long existing) throws IOException {
         boolean rows = appendTo != null && existing > 0 && ROW_FORMATS.contains(format);
         byte[] prefix = rows ? readPrefix(appendTo) : null;
-        boolean newline = rows && endsWithNewline(appendTo, existing);
+        boolean newline = rows && endsWithNewline(appendTo, existing,
+                appendEncoding(charset, appendTo));
         try {
             if (!rows) {
                 return Converter.convertJsonToText(format, document, delimited);
@@ -248,11 +249,20 @@ final class FileBodies {
         }
     }
 
-    private static boolean endsWithNewline(Path file, long size) throws IOException {
+    /** Whether a file ends with a line break, as {@code encoding} writes one. */
+    private static boolean endsWithNewline(Path file, long size, Charset encoding)
+            throws IOException {
+        byte[] newline = TextDecoding.encode("\n", encoding);
+        if (size < newline.length) {
+            return false;
+        }
         try (var channel = Files.newByteChannel(file)) {
-            channel.position(size - 1);
-            java.nio.ByteBuffer last = java.nio.ByteBuffer.allocate(1);
-            return channel.read(last) == 1 && last.get(0) == '\n';
+            channel.position(size - newline.length);
+            java.nio.ByteBuffer last = java.nio.ByteBuffer.allocate(newline.length);
+            while (last.hasRemaining() && channel.read(last) > 0) {
+                // read the whole tail
+            }
+            return !last.hasRemaining() && java.util.Arrays.equals(last.array(), newline);
         }
     }
 }

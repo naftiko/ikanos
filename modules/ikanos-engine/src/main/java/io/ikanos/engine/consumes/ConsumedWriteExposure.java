@@ -47,8 +47,9 @@ import io.ikanos.spec.util.OperationStepSpec;
  * {@code OPTIONS}, {@code TRACE}), or a flow whose {@code semantics} say {@code safe: true}.
  *
  * <p>Which operation writes is asked of the client adapter that owns the namespace
- * ({@link ClientAdapter#isWriteOperation}): SQL procedures declared {@code readOnly: false}, and
- * the operations of the contract-described adapters ({@code grpc}, {@code graphql},
+ * ({@link ClientAdapter#isWriteOperation}): SQL procedures declared {@code readOnly: false}, the
+ * {@code write} and {@code append} operations of the file adapter, and the operations of the
+ * contract-described adapters ({@code grpc}, {@code graphql},
  * {@code smithy}), whose {@code readOnly} may come from their contract, so {@link #validate}
  * runs once the client adapters exist. The MCP adapter also checks SQL writes from the spec
  * while it is built ({@code SqlWriteExposure}).</p>
