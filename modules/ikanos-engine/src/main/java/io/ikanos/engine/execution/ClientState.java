@@ -32,6 +32,7 @@ import java.util.logging.Level;
 import java.util.logging.Logger;
 import javax.crypto.SecretKey;
 import io.ikanos.Capability;
+import io.ikanos.durable.store.ClientEntry;
 import io.ikanos.durable.store.ClientLease;
 import io.ikanos.durable.store.ClientStateStore;
 import io.ikanos.engine.util.AesGcm;
@@ -66,6 +67,12 @@ public final class ClientState {
 
     /** The most reads kept in the cache at once. */
     static final int MAX_CACHED = 256;
+
+    /**
+     * The largest sealed entry kept in the cache: a larger one, such as a cached answer, is read
+     * from the store each time, so the cache holds at most {@link #MAX_CACHED} times this.
+     */
+    static final int MAX_CACHED_BYTES = 64 * 1024;
 
     private static final Logger LOGGER = Logger.getLogger(ClientState.class.getName());
     private static final ObjectMapper JSON = IkanosMappers.json();
@@ -178,15 +185,18 @@ public final class ClientState {
             return Optional.empty();
         }
         Entry entry;
+        int size;
         try {
-            entry = store.get(namespace, key).map(found -> open(key, found.value(),
-                    found.version())).orElse(null);
+            Optional<ClientEntry> found = store.get(namespace, key);
+            entry = found.map(stored -> open(key, stored.value(), stored.version()))
+                    .orElse(null);
+            size = found.map(stored -> stored.value().length).orElse(0);
             succeeded();
         } catch (RuntimeException e) {
             failed("read", e);
             return Optional.empty();
         }
-        remember(key, entry);
+        remember(key, entry, size);
         return Optional.ofNullable(entry);
     }
 
@@ -202,9 +212,10 @@ public final class ClientState {
             return false;
         }
         try {
-            long version = store.put(namespace, key, seal(key, value), ttl);
+            byte[] sealed = seal(key, value);
+            long version = store.put(namespace, key, sealed, ttl);
             succeeded();
-            remember(key, new Entry(value, version));
+            remember(key, new Entry(value, version), sealed.length);
             return true;
         } catch (RuntimeException e) {
             failed("write", e);
@@ -254,11 +265,12 @@ public final class ClientState {
             return false;
         }
         try {
+            byte[] sealed = seal(key, value);
             OptionalLong version = store.compareAndSet(namespace, key, expectedVersion,
-                    seal(key, value), ttl);
+                    sealed, ttl);
             succeeded();
             if (version.isPresent()) {
-                remember(key, new Entry(value, version.getAsLong()));
+                remember(key, new Entry(value, version.getAsLong()), sealed.length);
                 return true;
             }
             cache.remove(key);
@@ -376,7 +388,11 @@ public final class ClientState {
         }
     }
 
-    private void remember(String key, Entry entry) {
+    private void remember(String key, Entry entry, int size) {
+        if (size > MAX_CACHED_BYTES) {
+            cache.remove(key);
+            return;
+        }
         if (cache.size() >= MAX_CACHED && !cache.containsKey(key)) {
             cache.clear();
         }

@@ -102,6 +102,22 @@ class ClientStateTest {
     }
 
     @Test
+    void readShouldNotKeepALargeEntryInTheCache() {
+        ClientState crm = new ClientState(stores.clients(), "crm", key, "pod-a",
+                Clock.fixed(java.time.Instant.parse("2026-12-22T08:00:00Z"),
+                        java.time.ZoneOffset.UTC));
+        String large = "x".repeat(ClientState.MAX_CACHED_BYTES);
+        crm.write("answer", json("{\"v\":1,\"pad\":\"" + large + "\"}"), null);
+        ClientState other = ClientState.over(stores.clients(), "crm", key, "pod-b");
+        other.write("answer", json("{\"v\":2,\"pad\":\"" + large + "\"}"), null);
+
+        // Too large to keep: read from the store, even within the moment
+        assertEquals(2, crm.read("answer").orElseThrow().value().path("v").asInt());
+        other.write("answer", json("{\"v\":3,\"pad\":\"" + large + "\"}"), null);
+        assertEquals(3, crm.read("answer").orElseThrow().value().path("v").asInt());
+    }
+
+    @Test
     void compareAndSetShouldWriteFromTheVersionRead() {
         assertTrue(crm.compareAndSet("token", ClientStateStore.ABSENT, json("{\"v\":1}"), null));
         long version = crm.readFresh("token").orElseThrow().version();
