@@ -427,7 +427,13 @@ final class UpstreamMethods {
         ObjectNode entry = JSON.createObjectNode();
         ObjectNode listed = entry.putObject("tools");
         tools.forEach(listed::set);
-        java.time.Duration ttl = java.time.Duration.ofMillis(last - now);
+        // Bounded in life and size, as reads are: the upstream picks the ttl and the tools
+        java.time.Duration ttl = java.time.Duration.ofMillis(Math.min(last - now,
+                McpClientAdapter.MAX_STORED_READ_TTL.toMillis()));
+        if (JSON.writeValueAsBytes(entry).length > McpClientAdapter.MAX_STORED_READ_BYTES) {
+            store.delete(LISTING_KEY);
+            return;
+        }
         if (later) {
             store.writeLater(LISTING_KEY, entry, ttl);
         } else {
