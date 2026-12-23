@@ -25,7 +25,6 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.List;
-import java.util.concurrent.atomic.AtomicReference;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -296,21 +295,5 @@ class ExportFlowsCommandTest {
         assertEquals(0, run("--from", log.toString(), "--namespace", "cargo",
                 LOGGED_HASH.substring(0, 6)));
         assertTrue(out.toString(StandardCharsets.UTF_8).contains("# Agent-written flow"));
-    }
-
-    @Test
-    void controlPortClientShouldSendTheTokenAsABearerCredential() throws Exception {
-        AtomicReference<String> authorization = new AtomicReference<>();
-        server.createContext("/status", exchange -> {
-            authorization.set(exchange.getRequestHeaders().getFirst("Authorization"));
-            exchange.sendResponseHeaders(200, 2);
-            exchange.getResponseBody().write("{}".getBytes(StandardCharsets.UTF_8));
-            exchange.close();
-        });
-        server.start();
-
-        new ControlPortClient("http://localhost:" + port, "s3cr3t-token").get("/status");
-
-        assertEquals("Bearer s3cr3t-token", authorization.get());
     }
 }

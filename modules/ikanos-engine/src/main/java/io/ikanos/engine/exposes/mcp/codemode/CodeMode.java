@@ -936,8 +936,10 @@ public final class CodeMode {
             span.setAttribute("ikanos.code_mode.flow_hash", parameterizedHash);
             span.setAttribute("ikanos.code_mode.subject", principal);
             span.setAttribute("ikanos.code_mode.plan", JSON.writeValueAsString(plan));
-            flag.flows().record(namespace, parameterizedHash, parameterized,
-                    List.copyOf(flow.tools().keySet()), principal);
+            if (flag.recordsFlows()) {
+                flag.flows().record(namespace, parameterizedHash, parameterized,
+                        List.copyOf(flow.tools().keySet()), principal);
+            }
             span.setAttribute("ikanos.code_mode.flow", parameterized.length() > MAX_SPAN_FLOW
                     ? parameterized.substring(0, MAX_SPAN_FLOW) : parameterized);
             ObjectNode result;
