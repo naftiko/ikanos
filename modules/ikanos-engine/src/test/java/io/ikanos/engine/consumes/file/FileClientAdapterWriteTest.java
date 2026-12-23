@@ -233,6 +233,39 @@ class FileClientAdapterWriteTest {
     }
 
     @Test
+    void writeShouldLeaveNoDirectoryBehindWhenItIsRefused() throws Exception {
+        FileClientAdapter adapter = adapter("exports/2026/note.txt", """
+                action: write
+                maxSize: 4B
+                body: "too long"
+                """, "action: read");
+
+        assertEquals(413, call(adapter, "put", Map.of()).status());
+
+        assertFalse(Files.exists(root.resolve("exports")));
+    }
+
+    @Test
+    void writeShouldWriteThroughALinkToAFileUnderTheLocation() throws Exception {
+        Path target = root.resolve("v2.txt");
+        Files.writeString(target, "old");
+        try {
+            Files.createSymbolicLink(root.resolve("current.txt"), target);
+        } catch (UnsupportedOperationException | java.io.IOException e) {
+            assumeTrue(false, "symbolic links are not available here");
+        }
+        FileClientAdapter adapter = adapter("current.txt", """
+                action: write
+                body: "new"
+                """, "action: read");
+
+        assertEquals(200, call(adapter, "put", Map.of()).status());
+
+        assertTrue(Files.isSymbolicLink(root.resolve("current.txt")));
+        assertEquals("new", Files.readString(target));
+    }
+
+    @Test
     void writeShouldAnswer404WhenTheLocationDoesNotExist() throws Exception {
         FileClientAdapter adapter = adapter("note.txt", """
                 action: write
@@ -322,6 +355,58 @@ class FileClientAdapterWriteTest {
         call(adapter, "put", Map.of("line", "b"));
 
         assertEquals("a\nb\n", Files.readString(root.resolve("log.txt"), StandardCharsets.UTF_8));
+    }
+
+    @Test
+    void appendShouldKeepTheByteOrderOfAUtf16File() throws Exception {
+        Path log = root.resolve("log.txt");
+        Files.write(log, "a\n".getBytes(StandardCharsets.UTF_16LE));
+        byte[] marked = new byte[2 + (int) Files.size(log)];
+        marked[0] = (byte) 0xFF;
+        marked[1] = (byte) 0xFE;
+        System.arraycopy(Files.readAllBytes(log), 0, marked, 2, marked.length - 2);
+        Files.write(log, marked);
+        FileClientAdapter adapter = adapter("log.txt", """
+                action: append
+                charset: UTF-16
+                body:
+                  type: text
+                  data: "{{line}}\\n"
+                """, "action: read");
+
+        call(adapter, "put", Map.of("line", "b"));
+
+        byte[] text = "a\nb\n".getBytes(StandardCharsets.UTF_16LE);
+        byte[] expected = new byte[2 + text.length];
+        expected[0] = (byte) 0xFF;
+        expected[1] = (byte) 0xFE;
+        System.arraycopy(text, 0, expected, 2, text.length);
+        assertArrayEquals(expected, Files.readAllBytes(log));
+    }
+
+    @Test
+    void appendShouldQuoteAFirstValueThatStartsWithTheCommentCharacter() throws Exception {
+        Files.writeString(root.resolve("orders.csv"), "sku,qty\nA-1,1\n");
+        FileClientAdapter adapter = adapter("orders.csv", """
+                action: append
+                delimited:
+                  comment: "#"
+                body:
+                  type: json
+                  data:
+                    sku: "#2"
+                    qty: 2
+                """, """
+                action: read
+                delimited:
+                  comment: "#"
+                """);
+
+        call(adapter, "put", Map.of());
+
+        JsonNode rows = call(adapter, "get", Map.of()).document();
+        assertEquals(2, rows.size());
+        assertEquals("#2", rows.get(1).get("sku").asString());
     }
 
     @Test

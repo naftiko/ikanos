@@ -1,0 +1,77 @@
+ikanos: 1.0.0-beta12
+info:
+  title: Question after a file append under none
+  description: >-
+    Negative fixture: under the none mode, one flow appends an order to a
+    file, then asks for a confirmation. The answer replays the steps, so the
+    append would run again. A second flow reads a file before asking, which
+    is harmless.
+    MUST FIRE ikanos-elicit-after-unsafe-requires-durability once, on the
+    first flow's question.
+capability:
+  consumes:
+  - type: file
+    namespace: order-files
+    description: Order files on a mounted volume.
+    location: file:///./data/orders
+    resources:
+      orders:
+        path: orders.csv
+        operations:
+          read-orders:
+            description: Reads the order log.
+          append-order:
+            action: append
+            description: Records one order.
+            body:
+              type: json
+              data:
+                id: "{{id}}"
+  aggregates:
+  - title: order flows
+    namespace: orders
+    flows:
+      append-then-confirm:
+        description: Records an order, then asks for a confirmation
+        inputParameters:
+          id: { type: string, description: Order id }
+        steps:
+          - name: record
+            type: call
+            what: order-files.append-order
+            with:
+              id: orders.id
+          - name: confirm
+            type: elicit
+            message: Confirm the order
+            fields:
+              confirmed:
+                type: boolean
+      read-then-confirm:
+        description: Reads the orders, then asks for a confirmation
+        inputParameters:
+          id: { type: string, description: Order id }
+        steps:
+          - name: read
+            type: call
+            what: order-files.read-orders
+          - name: confirm
+            type: elicit
+            message: Confirm the order
+            fields:
+              confirmed:
+                type: boolean
+  exposes:
+  - type: mcp
+    address: localhost
+    port: 9319
+    namespace: orders-mcp
+    description: Order tools
+    tools:
+      append-then-confirm:
+        description: Record an order, then confirm
+        ref: orders.append-then-confirm
+        hints: { readOnly: false }
+      read-then-confirm:
+        description: Read the orders, then confirm
+        ref: orders.read-then-confirm

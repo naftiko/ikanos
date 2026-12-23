@@ -13,7 +13,8 @@
  *                       target is not read-only. Without a journal, an answer
  *                       replays the steps from the start, so that call would run
  *                       again. A target is read-only when it is a consumed HTTP
- *                       operation with a safe method (RFC 9110), a consumed MCP
+ *                       operation with a safe method (RFC 9110), a consumed file
+ *                       `read` or `list`, a consumed MCP
  *                       tool with `hints.readOnly: true`, or a flow declaring
  *                       `semantics.safe: true`. Targets in an imported namespace
  *                       are out of reach of a single-document lint and skipped;
@@ -330,6 +331,14 @@ function buildSafety(capability) {
       // A statement reads unless it declares readOnly: false; a stored procedure must declare it
       for (const p of entries(consumed.procedures)) {
         safe.set(consumed.namespace + "." + p.key, !(p.value && p.value.readOnly === false));
+      }
+    } else if (consumed.type === "file") {
+      // A file read or list (#74) changes nothing; a write or an append does
+      for (const r of entries(consumed.resources)) {
+        for (const o of entries(r.value && r.value.operations)) {
+          const action = o.value && typeof o.value.action === "string" ? o.value.action : "read";
+          safe.set(consumed.namespace + "." + o.key, action === "read" || action === "list");
+        }
       }
     } else {
       for (const r of entries(consumed.resources)) {

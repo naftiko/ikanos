@@ -187,12 +187,34 @@ final class FileBodies {
         if (text == null) {
             text = serialize(body.document(), format, delimited, encoding, appendTo, existing);
         }
+        if (appendTo != null && existing > 0) {
+            encoding = appendEncoding(encoding, appendTo);
+        }
         try {
             return TextDecoding.encode(text, encoding);
         } catch (IllegalArgumentException e) {
             throw new BodyException("The body holds a character " + encoding.name()
                     + " cannot encode", e);
         }
+    }
+
+    /**
+     * The character set of text appended to a file that holds something. The UTF-16 encoder
+     * writes a byte-order mark before its text: appended, that mark would land in the middle of
+     * the file, in big-endian order whatever the order of the file. The text is written in the
+     * order of the file's own mark instead (big-endian without one), with no mark.
+     */
+    static Charset appendEncoding(Charset charset, Path file) throws IOException {
+        if (!StandardCharsets.UTF_16.equals(charset)) {
+            return charset;
+        }
+        byte[] mark;
+        try (InputStream in = Files.newInputStream(file)) {
+            mark = in.readNBytes(2);
+        }
+        boolean littleEndian = mark.length == 2 && (mark[0] & 0xFF) == 0xFF
+                && (mark[1] & 0xFF) == 0xFE;
+        return littleEndian ? StandardCharsets.UTF_16LE : StandardCharsets.UTF_16BE;
     }
 
     private static String serialize(JsonNode document, String format, DelimitedSpec delimited,
