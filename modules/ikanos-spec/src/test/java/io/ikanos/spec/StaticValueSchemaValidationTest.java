@@ -209,6 +209,86 @@ class StaticValueSchemaValidationTest {
     }
 
     @Test
+    void validateShouldAcceptStaticConsumedOutputs() throws Exception {
+        assertAccepted("""
+                consumes:
+                  - type: "http"
+                    namespace: "registry"
+                    baseUri: "https://registry.example.test"
+                    resources:
+                      ships:
+                        path: "/ships"
+                        operations:
+                          get-ship:
+                            method: "GET"
+                            outputParameters:
+                              name: { type: "string", value: "Northern Star" }
+                              imo: { type: "string", value: "{{imo}}" }
+                              tonnage: { type: "number", value: 51200 }
+                              crew:
+                                type: "array"
+                                value: [{ name: "Ana Silva", role: "master" }]
+                exposes:
+                  - type: "mcp"
+                    namespace: "tools"
+                    port: 3001
+                    tools:
+                      get-ship:
+                        description: "Get a ship."
+                        call: "registry.get-ship"
+                """);
+    }
+
+    @Test
+    void validateShouldRejectANullValueOnAConsumedOutput() throws Exception {
+        // the engine reads a null value as no value: the operation would no longer be mocked
+        List<Error> errors = schema.validate(document("""
+                consumes:
+                  - type: "http"
+                    namespace: "registry"
+                    baseUri: "https://registry.example.test"
+                    resources:
+                      ships:
+                        path: "/ships"
+                        operations:
+                          get-ship:
+                            method: "GET"
+                            outputParameters:
+                              name: { type: "string", value: "Northern Star" }
+                              flag: { type: "string", value: null }
+                exposes:
+                  - type: "mcp"
+                    namespace: "tools"
+                    port: 3001
+                    tools:
+                      get-ship:
+                        description: "Get a ship."
+                        call: "registry.get-ship"
+                """));
+        assertTrue(errors.stream().anyMatch(e -> String.valueOf(e.getInstanceLocation())
+                .startsWith("$.capability.consumes[0].resources.ships.operations.get-ship")),
+                "a null value is no value; got: " + errors);
+    }
+
+    @Test
+    void validateShouldRejectANullValueOnAMockOutput() throws Exception {
+        List<Error> errors = schema.validate(document("""
+                exposes:
+                  - type: "mcp"
+                    namespace: "tools"
+                    port: 3001
+                    tools:
+                      get-ship:
+                        description: "Get a ship."
+                        outputParameters:
+                          name: { type: "string", value: null }
+                """));
+        assertTrue(errors.stream().anyMatch(e -> String.valueOf(e.getInstanceLocation())
+                .startsWith("$.capability.exposes[0].tools.get-ship")),
+                "a null value is no value; got: " + errors);
+    }
+
+    @Test
     void deserializationShouldKeepTypedValuesThroughARoundTrip() throws Exception {
         OutputParameterSpec spec = IkanosMappers.yaml().readValue("""
                 name: "legs"

@@ -87,6 +87,8 @@ public class TelemetryBootstrap {
     public static final AttributeKey<String> ATTR_HTTP_URL = AttributeKey.stringKey("url.full");
     public static final AttributeKey<Long> ATTR_HTTP_STATUS_CODE = AttributeKey.longKey("http.response.status_code");
     public static final AttributeKey<String> ATTR_AGGREGATE_REF = AttributeKey.stringKey("ikanos.aggregate.ref");
+    /** {@code true} on the client span of a mocked consumed operation: no request (#1543). */
+    public static final AttributeKey<Boolean> ATTR_MOCK = AttributeKey.booleanKey("ikanos.mock");
     /** The calling agent, following the OpenTelemetry GenAI semantic conventions (issue #483). */
     public static final AttributeKey<String> ATTR_AGENT_ID = AttributeKey.stringKey("gen_ai.agent.id");
     /** How the agent id was obtained: {@code forwarded} (asserted) or {@code verified} (token). */

@@ -39,6 +39,7 @@ import io.ikanos.engine.consumes.ClientAdapter;
 import io.ikanos.engine.consumes.ConsumedInvocation;
 import io.ikanos.engine.consumes.ConsumedOperationView;
 import io.ikanos.engine.consumes.ConsumedResult;
+import io.ikanos.engine.consumes.StaticInvocation;
 import io.ikanos.engine.consumes.http.StandardRequestHeaders;
 import io.ikanos.engine.execution.ClientRequests;
 import io.ikanos.engine.execution.Elicitation;
@@ -59,6 +60,7 @@ import io.ikanos.engine.observability.TelemetryBootstrap;
 import io.ikanos.engine.scripting.ScriptStepExecutor;
 import io.ikanos.engine.step.StepHandlerRegistry;
 import io.ikanos.spec.InputParameterSpec;
+import io.ikanos.spec.OperationSpec;
 import io.ikanos.spec.OutputParameterSpec;
 import io.ikanos.spec.exposes.ServerCallSpec;
 import io.ikanos.spec.exposes.control.ScriptingManagementSpec;
@@ -1123,6 +1125,12 @@ public class OperationStepExecutor {
         if (capability.getClientAdapters() != null) {
             for (ClientAdapter adapter : capability.getClientAdapters()) {
                 if (clientNamespace != null && clientNamespace.equals(adapter.getNamespace())) {
+                    // A mocked operation answers its static outputs before anything is
+                    // prepared: no request, no connection, no credential (#1543)
+                    OperationSpec declared = adapter.operationSpec(clientOpName);
+                    if (declared != null && declared.isMocked()) {
+                        return new StaticInvocation(clientNamespace, declared, parameters);
+                    }
                     ConsumedInvocation invocation = adapter.prepare(clientOpName, parameters);
                     if (invocation == null) {
                         throw new IllegalArgumentException("Consumed namespace '"

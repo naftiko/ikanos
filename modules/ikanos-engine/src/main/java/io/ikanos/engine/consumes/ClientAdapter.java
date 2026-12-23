@@ -25,6 +25,7 @@ import com.samskivert.mustache.Mustache;
 import io.ikanos.Capability;
 import io.ikanos.engine.Adapter;
 import io.ikanos.engine.util.Resolver;
+import io.ikanos.spec.OperationSpec;
 import io.ikanos.spec.consumes.ClientSpec;
 
 /**
@@ -265,6 +266,22 @@ public abstract class ClientAdapter extends Adapter {
      */
     public boolean declaresOperation(String operationName) {
         return true;
+    }
+
+    /**
+     * The declaration of an operation, read before anything is prepared: a mocked operation
+     * ({@link OperationSpec#isMocked()}) is answered from its static outputs without reaching
+     * {@link #prepare(String, Map)}, so no request is built, no connection opened and no
+     * credential resolved (#1543).
+     *
+     * <p>The default returns {@code null}: an adapter that cannot look an operation up is always
+     * called.</p>
+     *
+     * @param operationName the operation name as written after the namespace in {@code call:}
+     * @return the operation, or {@code null} when it is unknown
+     */
+    public OperationSpec operationSpec(String operationName) {
+        return null;
     }
 
     /**

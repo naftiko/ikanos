@@ -165,4 +165,17 @@ public class OperationSpec {
         outputParameters.clear();
         if (params != null) outputParameters.addAll(params);
     }
+
+    /**
+     * Whether the operation is mocked (#1543): it declares output parameters and every one is a
+     * static value, none a JSONPath. A call to it sends no request: it answers those values.
+     * An operation with no output parameters, or with at least one JSONPath, is called.
+     *
+     * @return {@code true} for a mocked operation
+     */
+    @JsonIgnore
+    public boolean isMocked() {
+        return !outputParameters.isEmpty()
+                && outputParameters.stream().allMatch(OutputParameterSpec::isStatic);
+    }
 }

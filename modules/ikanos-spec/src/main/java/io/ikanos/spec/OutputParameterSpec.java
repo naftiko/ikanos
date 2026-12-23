@@ -119,6 +119,32 @@ public class OutputParameterSpec extends StructureSpec<OutputParameterSpec> {
     }
 
     /**
+     * Whether a named output's string {@code value} is a JSONPath rather than a static value
+     * (#1543): it starts with {@code $.} or {@code $[}, or is {@code $}, leading and trailing
+     * blanks aside. Any other string ({@code Northern Star}, {@code {{imo}}}, {@code $9.99}) is
+     * static.
+     *
+     * @param value the value as written, may be null
+     * @return whether it is a JSONPath
+     */
+    public static boolean isJsonPath(String value) {
+        if (value == null) {
+            return false;
+        }
+        String trimmed = value.trim();
+        return "$".equals(trimmed) || trimmed.startsWith("$.") || trimmed.startsWith("$[");
+    }
+
+    /**
+     * Whether the output answers a static value rather than a mapping.
+     *
+     * @return {@code true} when it declares a static value and no mapping
+     */
+    public boolean isStatic() {
+        return value != null && mapping == null;
+    }
+
+    /**
      * The static value as text: a string as it is, any other JSON as its JSON text. Use
      * {@link #getValueNode()} for the typed value.
      *
