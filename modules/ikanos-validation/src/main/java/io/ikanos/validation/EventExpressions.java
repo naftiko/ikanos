@@ -31,6 +31,7 @@ import dev.cel.common.types.CelType;
 import dev.cel.common.types.CelTypeProvider;
 import dev.cel.common.types.ListType;
 import dev.cel.common.types.MapType;
+import dev.cel.common.types.NullableType;
 import dev.cel.common.types.SimpleType;
 import dev.cel.common.types.StructType;
 import dev.cel.compiler.CelCompilerBuilder;
@@ -54,6 +55,10 @@ import io.ikanos.spec.events.EventPayloadParameterSpec;
  * ({@code data.newStatuss}) or a string compared with a number ({@code data.newStatus > 3}) fails
  * the load. The types are for this check only: at run time the expression is evaluated as a
  * guard is, over the values the event holds.</p>
+ *
+ * <p>A declared field is read with a dot ({@code data.status}), and may be compared with
+ * {@code null}; the index form ({@code data['status']}) is refused, as on any CEL struct. A
+ * payload without declared fields is a map and reads either way.</p>
  */
 public final class EventExpressions {
 
@@ -177,8 +182,9 @@ public final class EventExpressions {
                 return SimpleType.DYN;
             }
             return switch (field.getType()) {
-                case "string" -> SimpleType.STRING;
-                case "boolean" -> SimpleType.BOOL;
+                // Nullable, as a guard over the run-time values may test a field against null
+                case "string" -> NullableType.create(SimpleType.STRING);
+                case "boolean" -> NullableType.create(SimpleType.BOOL);
                 case "object" -> field.getProperties() == null || field.getProperties().isEmpty()
                         ? DYN_MAP : struct(field.getProperties());
                 case "array" -> ListType.create(field.getItems() == null ? SimpleType.DYN

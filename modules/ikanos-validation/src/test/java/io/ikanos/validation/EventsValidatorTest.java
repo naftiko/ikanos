@@ -493,6 +493,49 @@ class EventsValidatorTest {
     }
 
     @Test
+    void findUnboundVariablesShouldRefuseAWholeBindNamespace() {
+        String yaml = document().replace("[\"{{hooks.REGISTRY_WEBHOOK_SECRET}}\"]",
+                "[\"{{hooks}}\"]");
+        Map<String, Object> bindings = Map.of("REGISTRY_HOOK_URL", "https://hooks.example/r",
+                "hooks", Map.of("REGISTRY_WEBHOOK_SECRET", "whsec_x"));
+        List<String> errors = EventsValidator.findUnboundVariables(spec(yaml), bindings);
+        assertOneError(errors, "verification secret 1 uses hooks, a whole bind namespace");
+        assertFalse(errors.get(0).contains("whsec"));
+    }
+
+    @Test
+    void checkShouldTolerateEventsOfAnImportedAggregateOrAdapter() {
+        // ikanos validate reads the document without resolving its imports: the events of an
+        // imported namespace are not visible, and the engine checks them once resolved
+        String yaml = document()
+                .replace("""
+                          aggregates:
+                        """, """
+                          aggregates:
+                            - import: fleet
+                              from: ./fleet.aggregates.yml
+                        """)
+                .replace("""
+                          consumes:
+                        """, """
+                          consumes:
+                            - import: harbour
+                              from: ./harbour.consumes.yml
+                        """)
+                .replace("ref: voyages.ship-departed", "ref: fleet.ship-departed")
+                .replace("source: registry.ship-status-changed", "source: harbour.berthed")
+                .replace("event: voyages.ship-departed\n                              match",
+                        "event: fleet.ship-departed\n                              match")
+                .replace("event: voyages.ship-departed\n                              with",
+                        "event: fleet.ship-departed\n                              with");
+        assertTrue(yaml.contains("import: fleet") && yaml.contains("import: harbour"), yaml);
+        assertEquals(List.of(), errors(yaml));
+        // A namespace that is neither declared nor imported is still refused
+        assertOneError(errors(yaml.replace("ref: fleet.ship-departed",
+                "ref: armada.ship-departed")), "'armada.ship-departed'");
+    }
+
+    @Test
     void validateShouldThrowNamingEachError() {
         IkanosSpec spec = spec(document().replace("data.imo == args.imo", "data.x == args.imo"));
         IllegalArgumentException error = assertThrows(IllegalArgumentException.class,

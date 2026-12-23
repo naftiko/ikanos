@@ -26,7 +26,9 @@ import io.ikanos.spec.IkanosSpec;
 import io.ikanos.spec.InputParameterSpec;
 import io.ikanos.spec.aggregates.AggregateFlowSpec;
 import io.ikanos.spec.aggregates.AggregateSpec;
+import io.ikanos.spec.aggregates.ImportedAggregateSpec;
 import io.ikanos.spec.consumes.ClientSpec;
+import io.ikanos.spec.consumes.http.ImportedConsumesHttpSpec;
 import io.ikanos.spec.consumes.mcp.McpClientSpec;
 import io.ikanos.spec.events.EventContractSpec;
 import io.ikanos.spec.events.EventDeliverySpec;
@@ -95,10 +97,23 @@ public final class EventsValidator {
     }
 
     /** The sources and contracts of a capability, by {@code namespace.name}. */
-    private record Index(Map<String, Source> sources, Map<String, EventContractSpec> contracts) {
+    /**
+     * @param imported the namespaces of the aggregates and consumed adapters still imported from
+     *        another file, whose events this check cannot see: {@code ikanos validate} reads the
+     *        document without resolving its imports, while the engine resolves them first
+     */
+    private record Index(Map<String, Source> sources, Map<String, EventContractSpec> contracts,
+            Set<String> imported) {
 
         boolean exists(String event) {
-            return sources.containsKey(event) || contracts.containsKey(event);
+            return sources.containsKey(event) || contracts.containsKey(event)
+                    || isImported(event);
+        }
+
+        /** Whether the event names a namespace imported from another file, not seen here. */
+        boolean isImported(String event) {
+            int dot = event.indexOf('.');
+            return dot > 0 && imported.contains(event.substring(0, dot));
         }
 
         /** The payload fields of an event, or {@code null} when it is unknown. */
@@ -306,19 +321,31 @@ public final class EventsValidator {
             return;
         }
         // The message names the variables only, never a value: a secret may be bound
-        List<String> missing = Templates.unresolvedVariables(template,
-                bindings != null ? bindings : Map.of());
+        Map<String, Object> values = bindings != null ? bindings : Map.of();
+        List<String> missing = Templates.unresolvedVariables(template, values);
         if (!missing.isEmpty()) {
             errors.add(where + " uses " + String.join(", ", missing) + ", which no key of"
                     + " capability.binds gives: it renders from the bindings alone.");
+        }
+        // A whole bind namespace would render every value it holds (#942): name one key
+        List<String> namespaces = Templates.namespaceVariables(template, values);
+        if (!namespaces.isEmpty()) {
+            errors.add(where + " uses " + String.join(", ", namespaces) + ", a whole bind"
+                    + " namespace rather than one of its keys: name a key, such as"
+                    + " {{namespace.KEY}}.");
         }
     }
 
     private static Index index(IkanosSpec spec) {
         Map<String, Source> sources = new LinkedHashMap<>();
         Map<String, EventContractSpec> contracts = new LinkedHashMap<>();
+        Set<String> imported = new LinkedHashSet<>();
         if (spec.getCapability().getConsumes() != null) {
             for (ClientSpec client : spec.getCapability().getConsumes()) {
+                if (client instanceof ImportedConsumesHttpSpec) {
+                    addImported(imported, client::getNamespace);
+                    continue;
+                }
                 for (Map.Entry<String, EventSourceSpec> source : client.getEvents().entrySet()) {
                     sources.put(client.getNamespace() + "." + source.getKey(),
                             new Source(client, source.getValue()));
@@ -327,6 +354,10 @@ public final class EventsValidator {
         }
         if (spec.getCapability().getAggregates() != null) {
             for (AggregateSpec aggregate : spec.getCapability().getAggregates().values()) {
+                if (aggregate instanceof ImportedAggregateSpec imports) {
+                    addImported(imported, imports::getEffectiveNamespace);
+                    continue;
+                }
                 for (Map.Entry<String, EventContractSpec> contract
                         : aggregate.getEvents().entrySet()) {
                     contracts.put(aggregate.getNamespace() + "." + contract.getKey(),
@@ -334,7 +365,16 @@ public final class EventsValidator {
                 }
             }
         }
-        return new Index(sources, contracts);
+        return new Index(sources, contracts, imported);
+    }
+
+    private static void addImported(Set<String> imported,
+            java.util.function.Supplier<String> namespace) {
+        try {
+            imported.add(namespace.get());
+        } catch (IllegalStateException e) {
+            // An import whose namespace is not read yet: nothing to tolerate under its name
+        }
     }
 
     // ---------------------------------------------------------------------------------------
@@ -476,12 +516,12 @@ public final class EventsValidator {
             String stepWhere = "step '" + step.getName() + "' of " + where;
             if (step instanceof OperationStepEmitSpec emit && emit.getEvent() != null) {
                 EventContractSpec contract = index.contracts().get(emit.getEvent());
-                if (contract == null) {
+                if (contract != null) {
+                    emitFields(findings, stepWhere, emit, contract);
+                } else if (!index.isImported(emit.getEvent())) {
                     findings.errors().add("The emit " + stepWhere + " names '" + emit.getEvent()
                             + "', which is not an event contract of an aggregate: only contracts"
                             + " are emitted.");
-                } else {
-                    emitFields(findings, stepWhere, emit, contract);
                 }
             } else if (step instanceof OperationStepAwaitSpec await) {
                 awaits = true;
@@ -638,7 +678,8 @@ public final class EventsValidator {
         String where = "MCP event '" + event.getName() + "' of adapter '" + server + "'";
         Map<String, EventPayloadParameterSpec> payload = null;
         if (event.getRef() != null) {
-            if (!index.contracts().containsKey(event.getRef())) {
+            if (!index.contracts().containsKey(event.getRef())
+                    && !index.isImported(event.getRef())) {
                 findings.errors().add("The ref of " + where + " is '" + event.getRef()
                         + "', which is not an event contract of an aggregate.");
             } else {
@@ -646,7 +687,8 @@ public final class EventsValidator {
             }
         }
         if (event.getSource() != null) {
-            if (!index.sources().containsKey(event.getSource())) {
+            if (!index.sources().containsKey(event.getSource())
+                    && !index.isImported(event.getSource())) {
                 findings.errors().add("The source of " + where + " is '" + event.getSource()
                         + "', which is not an event source of a consumed adapter.");
             } else {
