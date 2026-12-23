@@ -43,7 +43,7 @@ import org.restlet.representation.StringRepresentation;
 import org.restlet.resource.Finder;
 import io.ikanos.Capability;
 import io.ikanos.engine.exposes.CallerClaims;
-import io.ikanos.engine.exposes.control.CodeModeFlowsResource;
+import io.ikanos.engine.exposes.control.ControlServerAdapter;
 import io.ikanos.engine.exposes.control.CodeModeResource;
 import io.ikanos.engine.exposes.mcp.McpServerAdapter;
 import io.ikanos.engine.exposes.mcp.ProtocolDispatcher;
@@ -805,15 +805,16 @@ class McpCodeModeIntegrationTest {
         assertEquals(Status.CLIENT_ERROR_NOT_FOUND, flows(capability, "0".repeat(64)).getStatus());
     }
 
+    /** GETs the flows, or one, through the routes the control port attaches. */
     private static Response flows(Capability capability, String hash) {
-        Context context = new Context();
-        context.getAttributes().put("capability", capability);
-        Request request = new Request(Method.GET, "http://localhost/code-mode/flows");
-        if (hash != null) {
-            request.getAttributes().put("hash", hash);
-        }
+        ControlServerAdapter control = capability.getServerAdapters().stream()
+                .filter(ControlServerAdapter.class::isInstance)
+                .map(ControlServerAdapter.class::cast).findFirst().orElseThrow();
+        Request request = new Request(Method.GET,
+                "http://localhost/code-mode/flows" + (hash != null ? "/" + hash : ""));
+        request.getResourceRef().setBaseRef("http://localhost");
         Response response = new Response(request);
-        new Finder(context, CodeModeFlowsResource.class).handle(request, response);
+        control.getRouter().handle(request, response);
         return response;
     }
 

@@ -122,6 +122,19 @@ public class ControlIntegrationTest {
     }
 
     @Test
+    public void routerShouldNotAttachCodeModeRoutesWhenCodeModeIsNotDeclared() {
+        ControlServerAdapter adapter = (ControlServerAdapter) capability.getServerAdapters().get(0);
+        Set<String> patterns = adapter.getRouter().getRoutes().stream()
+                .filter(TemplateRoute.class::isInstance)
+                .map(route -> ((TemplateRoute) route).getTemplate().getPattern())
+                .collect(Collectors.toSet());
+
+        assertFalse(patterns.contains("/code-mode"), patterns::toString);
+        assertFalse(patterns.contains("/code-mode/flows"), patterns::toString);
+        assertFalse(patterns.contains("/code-mode/flows/{hash}"), patterns::toString);
+    }
+
+    @Test
     public void routerShouldNotAttachMetricsOrTracesWhenObservabilityDisabled() throws Exception {
         ObjectMapper mapper = IkanosMappers.lenientYaml();
         IkanosSpec spec = mapper.readValue(
