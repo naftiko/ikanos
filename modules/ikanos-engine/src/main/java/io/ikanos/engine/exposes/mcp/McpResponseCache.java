@@ -116,7 +116,7 @@ public final class McpResponseCache {
             return null;
         }
         return new McpResponseCache(
-                ClientState.of(capability, "exposes/" + server.getNamespace()),
+                ClientState.outOfProcess(capability, "exposes/" + server.getNamespace()),
                 server.getAuthentication() != null,
                 capability != null ? capability.getSpecDigest() : null, Clock.systemUTC());
     }

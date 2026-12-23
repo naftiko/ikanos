@@ -151,15 +151,20 @@ class McpResponseCacheIntegrationTest {
      * next call is answered from it.
      */
     @Test
-    void callShouldBeAnsweredFromTheDurabilityStore() throws Exception {
+    void callShouldBeAnsweredFromTheDurabilityStore(@org.junit.jupiter.api.io.TempDir
+            java.nio.file.Path store) throws Exception {
         String yaml = capability(upstreamPort).replace("port: 9097", "port: 9096")
                 .replace("  consumes:\n", """
                   - type: control
                     port: 9095
                     durability:
-                      mode: memory
+                      mode: local
+                      store:
+                        path: "%s"
+                      sealingKey: "%s"
                   consumes:
-                """);
+                """.formatted(store.resolve("durable").toString().replace('\\', '/'),
+                        java.util.Base64.getEncoder().encodeToString(new byte[16])));
         Capability durable = new Capability(IkanosMappers.lenientYaml().readValue(yaml,
                 IkanosSpec.class));
         McpServerAdapter stored = (McpServerAdapter) durable.getServerAdapters().stream()
@@ -176,6 +181,35 @@ class McpResponseCacheIntegrationTest {
             assertThat(HITS.get()).isEqualTo(1);
         } finally {
             durable.stop();
+        }
+    }
+
+    /**
+     * Under {@code memory} the answers stay in the bounded in-process cache: the memory store is
+     * unbounded, and a single process gains nothing from it.
+     */
+    @Test
+    void callShouldNotGoToTheMemoryStore() throws Exception {
+        String yaml = capability(upstreamPort).replace("port: 9097", "port: 19094")
+                .replace("  consumes:\n", """
+                  - type: control
+                    port: 19093
+                    durability:
+                      mode: memory
+                  consumes:
+                """);
+        Capability memory = new Capability(IkanosMappers.lenientYaml().readValue(yaml,
+                IkanosSpec.class));
+        McpServerAdapter kept = (McpServerAdapter) memory.getServerAdapters().stream()
+                .filter(McpServerAdapter.class::isInstance).findFirst().orElseThrow();
+        try {
+            dispatch(kept, "counted");
+            dispatch(kept, "counted");
+
+            assertThat(HITS.get()).isEqualTo(1);
+            assertThat(storeHolds(memory)).isFalse();
+        } finally {
+            memory.stop();
         }
     }
 
