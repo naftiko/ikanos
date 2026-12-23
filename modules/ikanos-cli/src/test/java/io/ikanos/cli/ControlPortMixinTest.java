@@ -185,6 +185,30 @@ public class ControlPortMixinTest {
     }
 
     @Test
+    void discoverPortFromYamlShouldSkipACapabilityThatUsesAYamlAlias() throws Exception {
+        ControlPortMixin mixin = new ControlPortMixin();
+
+        Files.writeString(tempDir.resolve("alias.yaml"), """
+                ikanos: "%s"
+                info: &info
+                  title: Test
+                other: *info
+                capability:
+                  exposes:
+                    - type: control
+                      port: 9199
+                """.formatted(IKANOS));
+
+        String originalDir = System.getProperty("user.dir");
+        try {
+            System.setProperty("user.dir", tempDir.toString());
+            assertEquals(-1, mixin.discoverPortFromYaml());
+        } finally {
+            System.setProperty("user.dir", originalDir);
+        }
+    }
+
+    @Test
     void padRightShouldPadShorterStrings() {
         assertEquals("abc     ", ControlPortMixin.padRight("abc", 8));
     }

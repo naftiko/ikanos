@@ -33,6 +33,7 @@ import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 import org.snakeyaml.engine.v2.api.LoadSettings;
 import tools.jackson.core.JsonParser;
+import tools.jackson.core.JsonToken;
 import tools.jackson.core.json.JsonWriteFeature;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.json.JsonMapper;
@@ -52,6 +53,7 @@ import io.ikanos.spec.consumes.http.HttpClientResourceSpec;
 import io.ikanos.spec.consumes.http.HttpClientSpec;
 import io.ikanos.spec.consumes.oas.OasClientSpec;
 import io.ikanos.spec.consumes.oas.OasOperationSpec;
+import io.ikanos.spec.util.SpecDocuments;
 import io.swagger.parser.OpenAPIParser;
 import io.swagger.v3.oas.models.OpenAPI;
 import io.swagger.v3.oas.models.Operation;
@@ -431,6 +433,7 @@ public final class OasClientExpander {
             i++;
         }
         if (i < content.length && (content[i] == '{' || content[i] == '[')) {
+            SpecDocuments.checkJson(content, "the contract", ContractFiles.MAX_CONTRACT_BYTES);
             return JsonMapper.builder().build().readTree(content);
         }
         YAMLFactory factory = YAMLFactory.builder().loadSettings(LoadSettings.builder()
@@ -442,11 +445,23 @@ public final class OasClientExpander {
 
     /**
      * Refuses a YAML alias: swagger-parser expands aliases with no bound, so nested ones can
-     * exhaust the heap, and Ikanos documents do not support them either ({@code YamlAliases}).
+     * exhaust the heap, and Ikanos documents do not support them either ({@code SpecDocuments}).
+     * Also refuses a nesting deeper than the limit of every Ikanos document.
      */
     private static void rejectAliasesAndTags(YAMLMapper mapper, byte[] content) {
         try (JsonParser parser = mapper.createParser(content)) {
-            while (parser.nextToken() != null) {
+            int depth = 0;
+            JsonToken token;
+            while ((token = parser.nextToken()) != null) {
+                if (token == JsonToken.START_OBJECT || token == JsonToken.START_ARRAY) {
+                    if (++depth > SpecDocuments.MAX_NESTING_DEPTH) {
+                        throw new IllegalArgumentException("the contract nests mappings and"
+                                + " lists deeper than " + SpecDocuments.MAX_NESTING_DEPTH
+                                + " levels, at line " + parser.currentTokenLocation().getLineNr());
+                    }
+                } else if (token == JsonToken.END_OBJECT || token == JsonToken.END_ARRAY) {
+                    depth--;
+                }
                 if (!(parser instanceof YAMLParser yaml)) {
                     continue;
                 }

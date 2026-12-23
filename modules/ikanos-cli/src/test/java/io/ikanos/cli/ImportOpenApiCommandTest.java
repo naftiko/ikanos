@@ -435,6 +435,39 @@ public class ImportOpenApiCommandTest {
         assertEquals(1, exitCode);
       }
 
+    @Test
+    void checkLocalSourceShouldRefuseAYamlAliasBeforeTheParserExpandsIt() throws Exception {
+        Path oasFile = tempDir.resolve("bomb.yaml");
+        Files.writeString(oasFile, "openapi: 3.0.3\nx: &a [1, 2]\ny: [*a, *a]\n");
+
+        tools.jackson.core.exc.StreamReadException error = assertThrows(
+                tools.jackson.core.exc.StreamReadException.class,
+                () -> ImportOpenApiCommand.checkLocalSource(oasFile.toString()));
+
+        assertTrue(error.getMessage().startsWith(oasFile + ": YAML alias '*a'"),
+                error.getMessage());
+        assertEquals(1, new CommandLine(new Cli()).execute("import", "openapi",
+                oasFile.toString(), "-o", tempDir.resolve("out.yml").toString()));
+    }
+
+    @Test
+    void checkLocalSourceShouldRefuseAJsonDocumentNestedTooDeep() throws Exception {
+        Path oasFile = tempDir.resolve("deep.json");
+        Files.writeString(oasFile, "{\"openapi\":\"3.0.3\",\"x\":" + "[".repeat(100)
+                + "]".repeat(100) + "}");
+
+        tools.jackson.core.exc.StreamReadException error = assertThrows(
+                tools.jackson.core.exc.StreamReadException.class,
+                () -> ImportOpenApiCommand.checkLocalSource(oasFile.toString()));
+
+        assertTrue(error.getMessage().contains("deeper than 100 levels"), error.getMessage());
+    }
+
+    @Test
+    void checkLocalSourceShouldLeaveAUrlToTheParser() throws Exception {
+        ImportOpenApiCommand.checkLocalSource("https://petstore.example/openapi.yaml");
+    }
+
       @Test
       void importShouldWriteDefaultOutputPathWhenOutputNotProvided() throws Exception {
         Path oasFile = tempDir.resolve("default-output.yaml");

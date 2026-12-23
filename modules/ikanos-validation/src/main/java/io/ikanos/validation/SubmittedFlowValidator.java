@@ -49,6 +49,7 @@ import io.ikanos.spec.util.IkanosMetaSchemaFactory;
 import io.ikanos.spec.util.OperationStepChoiceSpec;
 import io.ikanos.spec.util.OperationStepForEachSpec;
 import io.ikanos.spec.util.OperationStepSpec;
+import io.ikanos.spec.util.SpecDocuments;
 
 /**
  * Validates a flow submitted through declarative code mode ({@code run-flow}), which is untrusted
@@ -227,15 +228,17 @@ public final class SubmittedFlowValidator {
             return Result.refused("flow", INVALID_DOCUMENT, "flow is required: a YAML document"
                     + " with steps, and optionally inputParameters and mappings");
         }
-        // Size, before anything reads the text
-        if (text.length() > limits.maxFlowSize()) {
+        // Size, before anything reads the text, within the limit of every Ikanos document
+        int maxFlowSize = Math.min(limits.maxFlowSize(), SpecDocuments.MAX_DOCUMENT_BYTES);
+        if (text.length() > maxFlowSize) {
             return Result.refused("flow", FLOW_TOO_LARGE, "flow is " + text.length()
-                    + " characters long; at most " + limits.maxFlowSize() + " are accepted");
+                    + " characters long; at most " + maxFlowSize + " are accepted");
         }
-        // Parse
+        // Parse, within the nesting limit of every Ikanos document
         JsonNode tree;
         try {
-            tree = parse(text, limits.maxDepth() * 4 + 8);
+            tree = parse(text, Math.min(limits.maxDepth() * 4 + 8,
+                    SpecDocuments.MAX_NESTING_DEPTH));
         } catch (IllegalArgumentException e) {
             return Result.refused("flow", INVALID_DOCUMENT, e.getMessage());
         }

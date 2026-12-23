@@ -113,6 +113,20 @@ public class MigrateCommandTest {
     }
 
     @Test
+    public void callShouldSkipAYamlFileOverTheLimitsOfAnIkanosDocument() throws Exception {
+        Path deep = Files.writeString(tempDir.resolve("a.yml"),
+                "x: " + "[".repeat(100) + "]".repeat(100) + "\n" + STEP_MAP);
+        Path file = Files.writeString(tempDir.resolve("b.yml"), STEP_MAP);
+
+        int exitCode = run(tempDir.toString());
+
+        assertEquals(0, exitCode, err.toString());
+        assertTrue(err.toString().contains("Skipped " + deep), err.toString());
+        assertTrue(err.toString().contains("deeper than 100 levels"), err.toString());
+        assertEquals(STEP_LIST, Files.readString(file));
+    }
+
+    @Test
     public void callShouldReportAFlowStyleStepMapItCannotRewriteAndExitWithTwo()
             throws Exception {
         Path file = Files.writeString(tempDir.resolve("a.yml"),

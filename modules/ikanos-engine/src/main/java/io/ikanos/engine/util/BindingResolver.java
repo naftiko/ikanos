@@ -28,6 +28,7 @@ import io.ikanos.spec.util.BindingSpec;
 import io.ikanos.spec.util.BindingKeysSpec;
 import io.ikanos.spec.util.ExecutionContext;
 import io.ikanos.spec.util.IkanosMappers;
+import io.ikanos.spec.util.SpecDocuments;
 
 /**
  * Resolver for bindings that supports both file-based and runtime-based injection. File-based
@@ -205,17 +206,16 @@ public class BindingResolver {
                 throw new IOException("File not found: " + filePath);
             }
 
-            String content = Files.readString(filePath);
-
-            // Detect format by file extension
+            // Detect format by file extension, and read within the limits of an Ikanos document
             if (uriString.endsWith(".yaml") || uriString.endsWith(".yml")) {
-                Object parsed = yamlMapper.readValue(content, Object.class);
+                Object parsed = yamlMapper.readValue(SpecDocuments.read(filePath), Object.class);
                 if (parsed instanceof Map) {
                     return (Map<String, Object>) parsed;
                 }
                 throw new IOException("YAML file does not contain a map at root level");
             } else { // JSON by default
-                Object parsed = jsonMapper.readValue(content, Object.class);
+                Object parsed = jsonMapper.readValue(SpecDocuments.readJson(filePath),
+                        Object.class);
                 if (parsed instanceof Map) {
                     return (Map<String, Object>) parsed;
                 }
