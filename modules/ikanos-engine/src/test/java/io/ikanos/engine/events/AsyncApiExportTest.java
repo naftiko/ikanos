@@ -151,6 +151,32 @@ class AsyncApiExportTest {
         assertTrue(warnings.get(0).contains("imported.ship-departed"), warnings.toString());
         assertEquals("imported.ship-departed", contract.path("ref").asString());
         assertTrue(contract.path("kind").isMissingNode(), contract.toString());
+        assertTrue(contract.path("version").isMissingNode(), contract.toString());
         assertTrue(AsyncApiExport.unresolved(spec(""), null).isEmpty());
+    }
+
+    @Test
+    void buildShouldKeepTheExposedEventsOwnVersionWhenItsContractIsImported() {
+        IkanosSpec spec = IkanosMappers.yaml().readValue("""
+                ikanos: "%s"
+                info:
+                  title: Voyages
+                  description: Voyages of the fleet
+                capability:
+                  exposes:
+                    - type: mcp
+                      namespace: shipyard
+                      port: 3001
+                      events:
+                        departures:
+                          ref: imported.ship-departed
+                          version: "3.0"
+                """.formatted(IKANOS), IkanosSpec.class);
+
+        JsonNode contract = AsyncApiExport.build(spec, null).path("components").path("messages")
+                .path("shipyard.departures").path("x-ikanos-contract");
+
+        assertEquals("3.0", contract.path("version").asString(), contract.toString());
+        assertTrue(contract.path("kind").isMissingNode(), contract.toString());
     }
 }
