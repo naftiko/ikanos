@@ -41,8 +41,8 @@ import java.util.Map;
  *       by {@code Resolver#shapeStepOutput} against the declared (named) output parameters.</li>
  * </ul>
  *
- * <p>Mock tools (no {@code call}, no {@code steps}) are not described: mock values are always
- * emitted as strings regardless of the declared type, so a typed schema would not match.</p>
+ * <p>Mock tools (no {@code call}, no {@code steps}) are not described: their result is the text of
+ * the JSON their static values build, with no structured content.</p>
  *
  * <p>In both modes the runtime <em>shapes</em> the result from the declaration and coerces leaf
  * values to their declared type ({@code Resolver#coerceToDeclaredType}), so the schema describes
@@ -53,7 +53,7 @@ import java.util.Map;
  *       {@code required};</li>
  *   <li>arrays with {@code items} advertise their {@code items} schema;</li>
  *   <li>call-mode {@code values} maps advertise {@code additionalProperties};</li>
- *   <li>a call-mode nested static {@code value} is always emitted as a string.</li>
+ *   <li>a call-mode nested static {@code value} is emitted as its declared type (#1541).</li>
  * </ul>
  * <p>Values stay nullable ({@code ["<type>", "null"]}): {@code required} guarantees the key, not
  * a non-null value. Array elements built from object {@code items} are never {@code null} in call
@@ -240,8 +240,12 @@ final class McpToolOutputSchema {
         Map<String, Object> schema = new LinkedHashMap<>();
 
         if (source == Source.CALL && param.getValue() != null) {
-            // Static values are resolved as Mustache templates and always emitted as text.
-            schema.put("type", "string");
+            // A static value is answered as its declared type, or null when it does not convert
+            // (Resolver#staticValue); an object or array takes its whole answer from it (#1541)
+            String type = jsonType(param.getType());
+            if (type != null) {
+                schema.put("type", List.of(type, "null"));
+            }
             putDescription(schema, param);
             return schema;
         }

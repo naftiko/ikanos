@@ -480,8 +480,7 @@
           ]
         },
         "value": {
-          "type": "string",
-          "description": "Static value injected at runtime. When provided, takes precedence over mapping."
+          "description": "Static value returned at runtime, any JSON, typed as for a mock output (`MockOutputParameter`). When provided, takes precedence over mapping."
         }
       },
       "required": [
@@ -613,6 +612,11 @@
               "required": [
                 "mapping"
               ]
+            },
+            {
+              "required": [
+                "value"
+              ]
             }
           ]
         }
@@ -637,8 +641,17 @@
               "$ref": "#/$defs/MappedOutputParameter"
             }
           },
-          "required": [
-            "items"
+          "anyOf": [
+            {
+              "required": [
+                "items"
+              ]
+            },
+            {
+              "required": [
+                "value"
+              ]
+            }
           ]
         }
       ],
@@ -877,19 +890,20 @@
     },
     "MockOutputParameter": {
       "type": "object",
-      "description": "Named output parameter with a static or template value for mock mode (no call or steps). The value field supports Mustache templates resolved against input parameters at runtime.",
+      "description": "Named output parameter with a static value for mock mode (no call or steps). The value is any JSON and keeps its type; Mustache in its strings is resolved against the input parameters at runtime.",
       "properties": {
         "type": {
           "type": "string",
           "enum": [
             "string",
             "number",
-            "boolean"
+            "boolean",
+            "object",
+            "array"
           ]
         },
         "value": {
-          "type": "string",
-          "description": "Static value or Mustache template resolved against input parameters at runtime."
+          "description": "The static answer, any JSON: a string, a number, a boolean, an object or an array (with every item). An object or array output takes its whole answer here. A string that is exactly one Mustache tag (`\"{{imo}}\"`) takes the input's value and type; a tag inside a longer string is text, and Mustache applies to every string inside an object or array. A string on a `number` or `boolean` output is returned as a number or a boolean (`\"42\"` returns `42`); one that does not convert returns `null`."
         }
       },
       "required": [
