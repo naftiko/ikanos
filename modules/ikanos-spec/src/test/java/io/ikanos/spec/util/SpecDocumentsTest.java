@@ -25,6 +25,8 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.stream.Stream;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.condition.EnabledOnOs;
+import org.junit.jupiter.api.condition.OS;
 import org.junit.jupiter.api.io.TempDir;
 import tools.jackson.core.exc.StreamReadException;
 
@@ -184,6 +186,17 @@ class SpecDocumentsTest {
                 () -> SpecDocuments.read(file));
 
         assertTrue(error.getMessage().startsWith(file + ": the document is"), error.getMessage());
+    }
+
+    @Test
+    @EnabledOnOs({OS.LINUX, OS.MAC})
+    void readShouldStopReadingAFileThatReportsNoSize() {
+        // a device reports a size of 0 and never ends
+        StreamReadException error = assertThrows(StreamReadException.class,
+                () -> SpecDocuments.read(Path.of("/dev/zero")));
+
+        assertTrue(error.getMessage().startsWith("/dev/zero: the document is larger than"),
+                error.getMessage());
     }
 
     @Test

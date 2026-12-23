@@ -69,12 +69,7 @@ public final class SpecDocuments {
      * @throws StreamReadException when the document breaks a limit
      */
     public static byte[] read(Path file) throws IOException {
-        String source = file.toString();
-        long size = Files.size(file);
-        if (size > MAX_DOCUMENT_BYTES) {
-            throw tooLarge(source, size, MAX_DOCUMENT_BYTES);
-        }
-        return check(Files.readAllBytes(file), source);
+        return check(readWithinSize(file), file.toString());
     }
 
     /**
@@ -87,12 +82,28 @@ public final class SpecDocuments {
      * @throws StreamReadException when the document breaks a limit
      */
     public static byte[] readJson(Path file) throws IOException {
+        return checkJson(readWithinSize(file), file.toString());
+    }
+
+    /**
+     * Reads a file up to the size limit, without checking its content: refused from its size
+     * when it reports one over the limit, and otherwise read at most one byte past the limit,
+     * since a device or a pipe reports a size of 0 whatever it holds.
+     *
+     * @param file the document
+     * @return its content
+     * @throws IOException when the file cannot be read
+     * @throws StreamReadException when the document is larger than {@link #MAX_DOCUMENT_BYTES}
+     */
+    public static byte[] readWithinSize(Path file) throws IOException {
         String source = file.toString();
         long size = Files.size(file);
         if (size > MAX_DOCUMENT_BYTES) {
             throw tooLarge(source, size, MAX_DOCUMENT_BYTES);
         }
-        return checkJson(Files.readAllBytes(file), source);
+        try (InputStream in = Files.newInputStream(file)) {
+            return readWithinSize(in, source);
+        }
     }
 
     /**
@@ -105,12 +116,16 @@ public final class SpecDocuments {
      * @throws StreamReadException when the document breaks a limit
      */
     public static byte[] read(InputStream in, String source) throws IOException {
+        return check(readWithinSize(in, source), source);
+    }
+
+    private static byte[] readWithinSize(InputStream in, String source) throws IOException {
         byte[] content = in.readNBytes(MAX_DOCUMENT_BYTES + 1);
         if (content.length > MAX_DOCUMENT_BYTES) {
             throw new StreamReadException(source + ": the document is larger than "
                     + MAX_DOCUMENT_BYTES + " bytes, the limit for an Ikanos document");
         }
-        return check(content, source);
+        return content;
     }
 
     /**
