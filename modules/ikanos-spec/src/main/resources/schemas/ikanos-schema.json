@@ -5554,12 +5554,12 @@
         "key": {
           "type": "string",
           "minLength": 1,
-          "description": "CEL expression over the envelope that gives the idempotency key, instead of `eventId`."
+          "description": "CEL expression over the envelope that gives the idempotency key, instead of `eventId` (preceded by the event's `name` when `events` lists several, whose upstreams may give the same IDs)."
         },
         "keyTtlMs": {
           "type": "integer",
           "minimum": 1,
-          "description": "How long a key is kept to drop duplicates, in milliseconds: 72 hours by default for webhook sources, and 24 hours after the checkpoint passes the event for polled sources."
+          "description": "How long a key is kept to drop duplicates, in milliseconds: 72 hours by default for webhook sources, 24 hours for aggregate contracts, and 24 hours after the checkpoint passes the event for polled sources. A contract event is also replayed from the event log only within it: one older than its key when the capability starts again starts no flow, since its key would no longer be recognized."
         },
         "ordered": {
           "type": "string",

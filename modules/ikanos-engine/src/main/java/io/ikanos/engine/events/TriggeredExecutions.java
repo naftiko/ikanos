@@ -188,12 +188,37 @@ final class TriggeredExecutions {
         String base = baseId(trigger.ref(), key);
         for (int generation = 1; generation <= MAX_GENERATIONS; generation++) {
             ExecutionId id = new ExecutionId(generation == 1 ? base : base + "~" + generation);
-            if (runner.start(ExecutionRequest.of(id, input), ENTRY_PREFIX + trigger.ref(),
-                    Map.of(TRIGGER, trigger.ref()))) {
+            // A repeat of an execution fully recorded is decided without its lock: while the
+            // flow runs, its run holds the lock (and, on a shared store, the lease), so a start
+            // would wait for the flow to end, or fail on another replica, rather than drop the
+            // repeat
+            Optional<ExecutionRecord> recorded = runner.record(id);
+            if (recorded.isPresent() && runner.input(id).isPresent()) {
+                if (recorded.get().createdAt().plus(ttl).isAfter(clock.instant())) {
+                    return false;
+                }
+                continue;
+            }
+            boolean started;
+            boolean busy = false;
+            try {
+                started = runner.start(ExecutionRequest.of(id, input),
+                        ENTRY_PREFIX + trigger.ref(), Map.of(TRIGGER, trigger.ref()));
+            } catch (ExecutionBusyException e) {
+                // Another replica holds it: decided below from what it recorded
+                started = false;
+                busy = true;
+            }
+            if (started) {
                 submit(id, trigger);
                 return true;
             }
             Optional<ExecutionRecord> record = runner.record(id);
+            if (record.isEmpty() && busy) {
+                // Leased by another replica's start that has not indexed it yet
+                throw new IllegalStateException("The start of flow '" + trigger.ref()
+                        + "' for this event is in progress elsewhere; try again later");
+            }
             if (record.isEmpty()) {
                 // Removed since, by retention: its key is no longer kept, and the next
                 // generation starts
@@ -330,8 +355,11 @@ final class TriggeredExecutions {
         }
         FlowTrigger trigger = triggers.get(record.labels().get(TRIGGER));
         if (runner.input(id).isEmpty()) {
-            runner.fail(id, new Failure(INCOMPLETE,
-                    "The execution was not fully recorded before the process stopped"));
+            // Decided again under the execution's lock: a delivery accepted since the listeners
+            // opened may be recording its envelope right now, and is not failed once it has
+            runner.failIf(id, ExecutionStatus.RUNNING, view -> runner.input(id).isEmpty(),
+                    new Failure(INCOMPLETE,
+                            "The execution was not fully recorded before the process stopped"));
             return false;
         }
         if (trigger == null || !record.specDigest().equals(runner.specDigest())) {

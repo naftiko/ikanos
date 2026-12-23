@@ -42,10 +42,16 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
 import java.lang.reflect.Field;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
 import java.util.Map;
 
 import io.ikanos.Capability;
+import io.ikanos.durable.Command;
 import io.ikanos.durable.ExecutionId;
+import io.ikanos.durable.ExecutionRequest;
+import io.ikanos.durable.core.JournaledRunner;
 import io.ikanos.durable.store.ExecutionRecord;
 import io.ikanos.durable.store.ExecutionStatus;
 import io.ikanos.durable.store.Stores;
@@ -289,6 +295,47 @@ class EventsIntegrationTest {
         assertEquals(500, deliver(port, "msg-9", departure("d-9", "IMO9", "departed"), true)
                 .statusCode());
         Thread.sleep(700);
+        assertEquals(0, count(events(), "voyages.ship-departed"));
+    }
+
+    @Test
+    void webhookShouldDropARedeliveryWhileTheFlowStillRuns() throws Exception {
+        int port = freePort();
+        capability = load(durability("memory", null), port);
+        capability.start();
+        JournaledRunner runner = capability.getDurability().runner();
+        ExecutionId id = new ExecutionId(TriggeredExecutions.baseId(
+                "voyages.record-departure", "d-7"));
+        assertTrue(runner.start(ExecutionRequest.of(id, Map.of()),
+                "event:voyages.record-departure", Map.of("trigger", "voyages.record-departure")));
+        // The flow of the first delivery runs: its run holds the execution's lock
+        CountDownLatch running = new CountDownLatch(1);
+        CountDownLatch release = new CountDownLatch(1);
+        Thread flow = Thread.ofVirtual().start(() -> runner.run(ExecutionRequest.of(id, null),
+                view -> view.outcome(TriggeredExecutions.FLOW).isEmpty()
+                        ? List.of(new Command.ScheduleAction(TriggeredExecutions.FLOW, "flow",
+                                null))
+                        : List.of(new Command.Complete(null)),
+                request -> {
+                    running.countDown();
+                    release.await();
+                    return null;
+                }));
+        try {
+            assertTrue(running.await(10, TimeUnit.SECONDS));
+            CompletableFuture<HttpResponse<String>> answer = CompletableFuture.supplyAsync(() -> {
+                try {
+                    return deliver(port, "msg-7", departure("d-7", "IMO7", "departed"), true);
+                } catch (Exception e) {
+                    throw new IllegalStateException(e);
+                }
+            });
+            // Acknowledged as a repeat at once, not held until the flow ends
+            assertEquals(204, answer.get(10, TimeUnit.SECONDS).statusCode());
+        } finally {
+            release.countDown();
+            flow.join(Duration.ofSeconds(10));
+        }
         assertEquals(0, count(events(), "voyages.ship-departed"));
     }
 
