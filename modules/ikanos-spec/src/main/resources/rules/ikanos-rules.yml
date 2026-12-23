@@ -2211,16 +2211,22 @@ rules:
   ikanos-template-unescaped-tag:
     message: "{{error}}"
     description: >
-      An unescaped Mustache tag (`{{{x}}}`, `{{&x}}`, or `<%&x%>` after a delimiter
-      change such as `{{=<% %>=}}`) reads as if it sent the value raw, into a JSON
-      body or a URI. It does not: Ikanos turns Mustache's HTML escaping off and
-      encodes values itself where they go (JSON string content, form fields, path
-      segments), whatever the tag form, so the tag renders exactly as `{{x}}`. Write
-      the escaped form, which says what happens and which flows submitted through
-      code mode (`run-flow`) require: they refuse unescaped tags and delimiter
-      changes. Every string of the document is checked, except `description`,
-      `title`, `summary` and `label`, and SQL `statement`s, whose tags
-      `ikanos-sql-placeholders-bound` reports.
+      Write `{{x}}`, the one placeholder form every template site of Ikanos reads,
+      not an unescaped tag (`{{{x}}}`, `{{&x}}`, or `<%&x%>` after a delimiter
+      change such as `{{=<% %>=}}`). Where JMustache renders the template (URIs,
+      headers, parameters, text and JSON template bodies, credentials, step `with`
+      values, lookups), Ikanos turns HTML escaping off and encodes values itself
+      where they go (JSON string content, form fields, path segments), whatever the
+      tag form: an unescaped tag renders as `{{x}}` and only reads as if it sent the
+      value raw. Other sites match `{{x}}` only: a structured JSON body (`data` as a
+      YAML object) sends `"{{x}}"` with the value's JSON type, or leaves the member
+      out when the value is absent, but `"{{{x}}}"` as a string; an MCP prompt keeps
+      the extra braces of `{{{x}}}` and does not substitute `{{&x}}`. Flows
+      submitted through code mode (`run-flow`) refuse unescaped tags and delimiter
+      changes. Every string and key of the document is checked, except free text
+      (`description`, `title`, `summary`, `label`, `example`, `examples`) and SQL
+      `statement`s, whose tags `ikanos-sql-placeholders-bound` reports; under
+      `with`, `data`, `body`, `value`, `template` or `arguments` nothing is skipped.
     severity: warn
     recommended: true
     given: "$"

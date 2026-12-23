@@ -3426,7 +3426,7 @@ public class IkanosPolychroRulesetTest {
     public void unescapedTagRuleShouldWarnOnEveryRenderedStringWithAnUnescapedTag() {
         LintResult result = lintFixture(UNESCAPED_TAGS_VIOLATIONS);
         String output = result.output();
-        assertEquals(5, findings(result, "ikanos-template-unescaped-tag"), output);
+        assertEquals(8, findings(result, "ikanos-template-unescaped-tag"), output);
         assertTrue(output.lines().allMatch(line -> !line.contains("ikanos-template-unescaped-tag")
             || line.contains("  warn  ")), output);
         assertReportsAt(UNESCAPED_TAGS_VIOLATIONS, "ikanos-template-unescaped-tag",
@@ -3440,6 +3440,13 @@ public class IkanosPolychroRulesetTest {
             "$.capability.exposes[0].tools.notify.steps[0].with.text");
         assertReportsAt(UNESCAPED_TAGS_VIOLATIONS, "ikanos-template-unescaped-tag",
             "$.capability.exposes[0].tools.find.steps[1].lookupValue");
+        // A with argument named like free text is data: checked
+        assertReportsAt(UNESCAPED_TAGS_VIOLATIONS, "ikanos-template-unescaped-tag",
+            "$.capability.exposes[0].tools.notify.steps[0].with.summary");
+        // A structured JSON body reads "{{x}}" only: value and key
+        assertReportsAt(UNESCAPED_TAGS_VIOLATIONS, "ikanos-template-unescaped-tag",
+            "$.capability.consumes[0].resources.contacts.operations.tag.body.data.count");
+        assertTrue(output.contains("write {{k}} for {{&k}}"), output);
     }
 
     @Test
@@ -3450,7 +3457,7 @@ public class IkanosPolychroRulesetTest {
         assertTrue(output.contains("write {{trace}} for {{ & trace }}"), output);
         assertTrue(output.contains("write <%step.id%> for <%&step.id%>"), output);
         assertTrue(output.contains("write {{id}} for {{{ id }}}"), output);
-        assertTrue(output.contains("renders exactly as the escaped one"), output);
+        assertTrue(output.contains("a structured JSON body sends it as a string"), output);
         // The literal brace before the section of the same body is no tag (#848)
         assertFalse(output.contains("{{#tags}}"), output);
     }
