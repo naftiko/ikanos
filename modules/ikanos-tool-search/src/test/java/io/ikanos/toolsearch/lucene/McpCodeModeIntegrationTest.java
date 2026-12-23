@@ -387,6 +387,12 @@ class McpCodeModeIntegrationTest {
                 codeMode.jsonPathLimits().maxNodes(), "the lower of the two");
         JsonNode result = call(capability, "run-flow", run(CREW_FLOW));
         assertTrue(result.path("isError").asBoolean(), result::toString);
+        // The control port shows the limits runs apply
+        JsonNode limits = JSON.readTree(control(capability, Method.GET, null).getEntity()
+                .getText()).path("endpoints").path(0).path("limits");
+        assertEquals(1, limits.path("maxJsonPathResults").asInt(), limits::toString);
+        assertEquals(McpCodeModeSpec.DEFAULT_MAX_JSON_PATH_NODES,
+                limits.path("maxJsonPathNodes").asInt(), limits::toString);
     }
 
     @Test

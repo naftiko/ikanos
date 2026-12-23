@@ -224,6 +224,51 @@ public class ResourceRestletTest {
   }
 
   @Test
+  public void handleShouldReturnBadRequestWhenABodyInputPassesTheJsonPathLimits()
+      throws Exception {
+    Capability capability = capabilityFromYaml("""
+                ikanos: "%s"
+                capability:
+                  exposes:
+                    - type: "rest"
+                      address: "localhost"
+                      port: 0
+                      namespace: "test"
+                      resources:
+                        - path: "/users"
+                          operations:
+                            - method: "POST"
+                              name: "create"
+                              inputParameters:
+                                - name: "ids"
+                                  in: "body"
+                                  type: array
+                                  value: "$.items[*].id"
+                    - type: "control"
+                      address: "localhost"
+                      port: 0
+                      management:
+                        jsonPath:
+                          maxResults: 2
+                  consumes: []
+                """.formatted(schemaVersion));
+    RestServerSpec serverSpec = (RestServerSpec) capability.getServerAdapters().get(0)
+        .getSpec();
+    ResourceRestlet restlet = new ResourceRestlet(capability, serverSpec,
+        serverSpec.getResources().values().iterator().next());
+
+    Request request = new Request(Method.POST, "http://localhost/users");
+    request.setEntity("{\"items\":[{\"id\":1},{\"id\":2},{\"id\":3}]}",
+        MediaType.APPLICATION_JSON);
+    Response response = new Response(request);
+
+    restlet.handle(request, response);
+
+    assertEquals(Status.CLIENT_ERROR_BAD_REQUEST, response.getStatus(),
+        "A body too large for its JSONPath is the caller's error, not a server error");
+  }
+
+  @Test
   public void mapOutputParametersShouldFailPastTheJsonPathLimitsOfTheControlPort()
       throws Exception {
     Capability capability = capabilityFromYaml(minimalCapabilityYaml().replace("  consumes: []",
