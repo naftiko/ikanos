@@ -483,7 +483,8 @@ public final class LinearRegex {
      * compiles to an instruction at least, a group to the sum of its atoms, alternatives
      * included, and to one at least when empty, plus two for its capture when it captures, and
      * a counted repeat ({@code {n}}, {@code {n,}}, {@code {n,m}}) to its largest number of
-     * copies of its atom, and to one at least ({@code {0}} compiles to an empty match), so the
+     * copies of its atom, and to one at least ({@code {0}} compiles to an empty match, and
+     * {@code {0,}} to a star over the atom); an empty {@code \Q\E} counts as nothing. So the
      * sum is a lower bound.
      */
     static String findRepeatError(String regex) {
@@ -501,6 +502,11 @@ public final class LinearRegex {
                 if (next == 'Q') {
                     int close = regex.indexOf("\\E", i + 2);
                     int stop = close < 0 ? n : close;
+                    if (stop == i + 2) {
+                        // An empty \Q\E is nothing: a repeat after it applies to the atom before
+                        i = close < 0 ? n : close + 1;
+                        continue;
+                    }
                     // Each quoted character is a literal; the last one takes a repeat
                     atom = Math.max(1, stop - (i + 2));
                     groups.peek()[0] += atom - 1;
@@ -565,6 +571,10 @@ public final class LinearRegex {
                     String top = repeat.group(2) != null && !repeat.group(2).isEmpty()
                             ? repeat.group(2) : repeat.group(1);
                     long count = top.length() > 6 ? MAX_INSTRUCTIONS + 1L : Long.parseLong(top);
+                    if (repeat.group(2) != null && repeat.group(2).isEmpty()) {
+                        // {n,} is n copies then a star, and {0,} a star: one copy at least
+                        count = Math.max(1, count);
+                    }
                     // {0} compiles to an empty match: one instruction still
                     long copies = Math.max(1, Math.min(MAX_INSTRUCTIONS + 1L, count * last));
                     long[] group = groups.peek();
