@@ -521,6 +521,11 @@ class RestletUpstreamTransportTest {
         // Another credential at the same endpoint: a rotated one, or another capability's
         assertFalse(new McpClientAdapter(null, spec(18081, "token-a")).upstreamNamespace()
                 .equals(new McpClientAdapter(null, spec(18081, "token-b")).upstreamNamespace()));
+        // A credential read from a bind namespace: its value counts, not only its name
+        McpClientSpec vault = spec(18081, "{{vault.TOKEN}}");
+        assertFalse(McpClientAdapter.credentialOf(vault, java.util.Map.of("vault",
+                java.util.Map.of("TOKEN", "a"))).equals(McpClientAdapter.credentialOf(vault,
+                        java.util.Map.of("vault", java.util.Map.of("TOKEN", "b")))));
     }
 
     private static String upstream(String endpoint) throws Exception {
