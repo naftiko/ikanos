@@ -3055,6 +3055,15 @@ public class IkanosPolychroRulesetTest {
     }
 
     @Test
+    public void flowCallSemanticsRuleShouldReadFileActionsAsTheirHttpEquivalents() {
+        // #74: read and list are safe, append is not even idempotent
+        LintResult result = lintFixture("rules/polychro-file-client-semantics.yaml");
+        assertEquals(1, findings(result, "ikanos-flow-call-semantics-conservative"),
+            result.output());
+        assertTrue(result.output().contains("record-order"), result.output());
+    }
+
+    @Test
     public void flowCallSemanticsRuleShouldLeaveConsumedOasCallToEngine() {
         // #1417: the method of an oas operation is in the contract file, out of reach of a rule
         LintResult result = lintFixture("rules/polychro-oas-client-compliant.yaml");
