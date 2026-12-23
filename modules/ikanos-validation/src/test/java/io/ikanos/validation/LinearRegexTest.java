@@ -18,6 +18,7 @@ import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertInstanceOf;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTimeoutPreemptively;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -180,16 +181,53 @@ class LinearRegexTest {
         compiled.matches(value);
     }
 
+    @Test
+    void matchesShouldChargeEveryBudgetOpenAroundIt() {
+        LinearRegex.Compiled compiled = LinearRegex.compile("a", 0);
+        try (LinearRegex.Budget run = LinearRegex.budget(10L * compiled.size())) {
+            try (LinearRegex.Budget evaluation = LinearRegex.budget()) {
+                compiled.matches("a".repeat(8));
+            }
+            assertSame(run, LinearRegex.current());
+            // The inner evaluation spent 8 of the run's 10
+            try (LinearRegex.Budget evaluation = LinearRegex.budget()) {
+                assertThrows(LinearRegex.LimitException.class,
+                        () -> compiled.matches("a".repeat(3)));
+            }
+        }
+        assertNull(LinearRegex.current());
+    }
+
+    @Test
+    void withinShouldCarryABudgetToAnotherThread() throws Exception {
+        LinearRegex.Compiled compiled = LinearRegex.compile("a", 0);
+        try (LinearRegex.Budget run = LinearRegex.budget(10L * compiled.size())) {
+            LinearRegex.Budget carried = LinearRegex.current();
+            Thread track = new Thread(() -> {
+                try (LinearRegex.Budget view = LinearRegex.within(carried)) {
+                    compiled.matches("a".repeat(8));
+                }
+                assertNull(LinearRegex.current());
+            });
+            track.start();
+            track.join();
+            // The track spent 8 of the run's 10 on its own thread
+            assertThrows(LinearRegex.LimitException.class, () -> compiled.matches("a".repeat(3)));
+        }
+    }
+
     @ParameterizedTest
     @ValueSource(strings = {"(?:a{1000}){1000}", "(?:(?:a{100}){100}){100}",
-        "(?:[^\\n]{1000}){1000}", "(?:a{30}){30}", "((a){2,30}b){1,20}", "a{501}"})
+        "(?:[^\\n]{1000}){1000}", "(?:a{30}){30}", "((a){2,30}b){1,20}", "a{501}",
+        "a{300}a{300}", "(?:a{1,300}|a{1,300})", "(?:x{300}){1}y{300}"})
     void findRepeatErrorShouldRefuseRepeatsThatNestPastTheInstructionLimit(String regex) {
         assertNotNull(LinearRegex.findRepeatError(regex), regex);
     }
 
     @ParameterizedTest
     @ValueSource(strings = {"a{500}", "(?:a{20}){20}", "(?:ab){1,50}(?:cd){1,50}",
-        "[{1000}]x", "\\{1000\\}", "\\Q{1000}\\E", "(a{10})(b{40})"})
+        "[{1000}]x", "\\{1000\\}", "\\Q{1000}\\E", "(a{10})(b{40})",
+        "\\x{2014}", "(?:\\x{41}b){20}", "(?:(?:a{30}){20}){0}", "\\p{L}{100}", "(?<n>a{100})"})
     void findRepeatErrorShouldAcceptRepeatsWithinTheInstructionLimit(String regex) {
         assertNull(LinearRegex.findRepeatError(regex), regex);
     }

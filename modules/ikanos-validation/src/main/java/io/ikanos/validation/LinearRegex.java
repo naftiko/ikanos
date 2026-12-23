@@ -25,6 +25,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.atomic.AtomicLong;
 import com.google.re2j.PatternSyntaxException;
 import com.jayway.jsonpath.JsonPathException;
 import com.jayway.jsonpath.Predicate.PredicateContext;
@@ -57,8 +58,9 @@ import com.jayway.jsonpath.internal.filter.ValueNodes;
  * pattern fails the load: {@link JsonPaths#findCompileError} reads the patterns of the compiled
  * path through {@link #findError(Object)}. At call time, each match is charged its pattern's
  * instructions times the characters of its value: past {@link #MAX_WORK} for one match, or
- * {@link #MAX_EVALUATION_WORK} for all the matches of one evaluation ({@link #budget()}), the
- * evaluation fails with a {@link LimitException}.</p>
+ * {@link #MAX_EVALUATION_WORK} for all the matches of one evaluation ({@link #budget()}), or the
+ * budget of a whole run of a submitted flow ({@link #budget(long)}), the evaluation fails with a
+ * {@link LimitException}.</p>
  *
  * <p>The table is Jayway's, so the swap holds for the whole JVM: an application that embeds the
  * engine runs its own {@code =~} on re2j too.</p>
@@ -106,34 +108,91 @@ public final class LinearRegex {
     private record Key(String regex, int flags) {
     }
 
-    /** The work left to the evaluation running on this thread, when one is open. */
-    private static final ThreadLocal<long[]> BUDGET = new ThreadLocal<>();
+    /** The innermost budget open on this thread, when one is. */
+    private static final ThreadLocal<Budget> CURRENT = new ThreadLocal<>();
 
     /**
      * Opens a budget of {@link #MAX_EVALUATION_WORK} for the evaluation about to run on this
-     * thread, until the returned budget is closed: every match it runs is charged to it.
+     * thread, until the returned budget is closed: every match it runs is charged to it, and to
+     * each budget open around it.
      */
     public static Budget budget() {
-        long[] previous = BUDGET.get();
-        BUDGET.set(new long[] {MAX_EVALUATION_WORK});
-        return new Budget(previous);
+        return budget(MAX_EVALUATION_WORK);
     }
 
-    /** The budget of one evaluation; closing it restores the one before. */
+    /**
+     * Opens a budget of {@code work} on this thread, inside the one open, until the returned
+     * budget is closed: a flow submitted through code mode opens one for its whole run, which
+     * {@link #within} carries to the threads of its parallel tracks.
+     *
+     * @param work the characters times instructions its matches may take
+     */
+    public static Budget budget(long work) {
+        Budget outer = CURRENT.get();
+        Budget opened = new Budget(new AtomicLong(work), work, outer, outer);
+        CURRENT.set(opened);
+        return opened;
+    }
+
+    /** The budget open on this thread, to carry to another one, or {@code null}. */
+    public static Budget current() {
+        return CURRENT.get();
+    }
+
+    /**
+     * Makes {@code carried}, a budget open on another thread, the one of this thread until the
+     * returned budget is closed: matches here are charged to the same work left.
+     *
+     * @param carried the budget {@link #current()} returned on the other thread, or
+     *        {@code null}, which leaves this thread without one
+     */
+    public static Budget within(Budget carried) {
+        Budget previous = CURRENT.get();
+        Budget view = carried == null ? null
+                : new Budget(carried.left, carried.size, carried.outer, previous);
+        if (view == null) {
+            CURRENT.remove();
+            return new Budget(null, 0, null, previous);
+        }
+        CURRENT.set(view);
+        return view;
+    }
+
+    /** Charges {@code work} to every budget open on this thread, innermost first. */
+    static void charge(long work) {
+        for (Budget budget = CURRENT.get(); budget != null; budget = budget.outer) {
+            if (budget.left != null && budget.left.addAndGet(-work) < 0) {
+                throw new LimitException("the regular expression (=~) matches take more than"
+                        + " their budget of " + budget.size + " characters times"
+                        + " instructions");
+            }
+        }
+    }
+
+    /**
+     * Work its matches may still take; closing it makes the budget that was open before it the
+     * current one again.
+     */
     public static final class Budget implements AutoCloseable {
 
-        private final long[] previous;
+        private final AtomicLong left;
+        private final long size;
+        private final Budget outer;
+        private final Budget previous;
 
-        private Budget(long[] previous) {
+        private Budget(AtomicLong left, long size, Budget outer, Budget previous) {
+            this.left = left;
+            this.size = size;
+            this.outer = outer;
             this.previous = previous;
         }
 
         @Override
         public void close() {
             if (previous == null) {
-                BUDGET.remove();
+                CURRENT.remove();
             } else {
-                BUDGET.set(previous);
+                CURRENT.set(previous);
             }
         }
     }
@@ -155,15 +214,7 @@ public final class LinearRegex {
                         + " long for a regular expression (=~) of " + size + " instructions: at"
                         + " most " + MAX_WORK + " characters times instructions");
             }
-            long[] budget = BUDGET.get();
-            if (budget != null) {
-                budget[0] -= work;
-                if (budget[0] < 0) {
-                    throw new LimitException("the regular expression (=~) matches of one"
-                            + " evaluation take more than " + MAX_EVALUATION_WORK
-                            + " characters times instructions");
-                }
-            }
+            charge(work);
             return pattern.matches(value);
         }
     }
@@ -426,80 +477,114 @@ public final class LinearRegex {
     }
 
     /**
-     * Why the counted repeats of {@code regex} nest past {@link #MAX_INSTRUCTIONS}, or
-     * {@code null}: each of {@code n} nested copies compiles to an instruction at least, so the
-     * product of the counts ({@code {n}}, {@code {n,}}, {@code {n,m}} count as their largest
-     * number) bounds the program from below, and is known without compiling it.
+     * Why {@code regex} surely compiles to more than {@link #MAX_INSTRUCTIONS} instructions, or
+     * {@code null}, known without compiling it: re2j takes long to refuse a short pattern whose
+     * repeats add up past its own limit. Each atom (a character, an escape, a class, a group)
+     * compiles to an instruction at least, a group to the sum of its atoms, alternatives
+     * included, and a counted repeat ({@code {n}}, {@code {n,}}, {@code {n,m}}) to its largest
+     * number of copies of its atom ({@code {0}} to none), so the sum is a lower bound.
      */
     static String findRepeatError(String regex) {
         int n = regex.length();
-        // The product of the repeats of each open group, innermost last
+        // The lower bound of each open group, innermost last
         Deque<long[]> groups = new ArrayDeque<>();
-        groups.push(new long[] {1, 1});
-        // The repeat of the last atom closed, a group's own product included
-        long lastAtom = 1;
-        boolean inClass = false;
+        groups.push(new long[] {0});
+        // The lower bound of the last atom of the innermost group, for a repeat that follows
+        long last = 0;
         for (int i = 0; i < n; i++) {
             char c = regex.charAt(i);
+            long atom = 1;
             if (c == '\\') {
-                if (i + 1 < n && regex.charAt(i + 1) == 'Q') {
-                    int end = regex.indexOf("\\E", i + 2);
-                    i = end < 0 ? n : end + 1;
+                char next = i + 1 < n ? regex.charAt(i + 1) : 0;
+                if (next == 'Q') {
+                    int close = regex.indexOf("\\E", i + 2);
+                    int stop = close < 0 ? n : close;
+                    // Each quoted character is a literal; the last one takes a repeat
+                    atom = Math.max(1, stop - (i + 2));
+                    groups.peek()[0] += atom - 1;
+                    atom = 1;
+                    i = close < 0 ? n : close + 1;
+                } else if ((next == 'x' || next == 'p' || next == 'P') && i + 2 < n
+                        && regex.charAt(i + 2) == '{') {
+                    int close = regex.indexOf('}', i + 3);
+                    i = close < 0 ? n : close;
                 } else {
                     i++;
                 }
-                lastAtom = 1;
-            } else if (inClass) {
-                if (c == ']') {
-                    inClass = false;
-                }
             } else if (c == '[') {
-                inClass = true;
-                if (i + 1 < n && regex.charAt(i + 1) == '^') {
-                    i++;
+                int j = i + 1;
+                if (j < n && regex.charAt(j) == '^') {
+                    j++;
                 }
-                if (i + 1 < n && regex.charAt(i + 1) == ']') {
-                    i++;
+                if (j < n && regex.charAt(j) == ']') {
+                    j++;
                 }
-                lastAtom = 1;
+                while (j < n && regex.charAt(j) != ']') {
+                    j += regex.charAt(j) == '\\' ? 2 : 1;
+                }
+                i = Math.min(j, n);
             } else if (c == '(') {
-                // [largest product inside the group, unused]
-                groups.push(new long[] {1, 1});
-                lastAtom = 1;
+                if (regex.startsWith("(?", i)) {
+                    int j = i + 2;
+                    while (j < n && (Character.isLetter(regex.charAt(j))
+                            || regex.charAt(j) == '-')) {
+                        j++;
+                    }
+                    if (j < n && regex.charAt(j) == ')') {
+                        // Flags only: no atom
+                        i = j;
+                        continue;
+                    }
+                    if (j < n && regex.charAt(j) == '<') {
+                        int close = regex.indexOf('>', j);
+                        j = close < 0 ? n : close;
+                    }
+                    i = Math.min(j, n);
+                }
+                groups.push(new long[] {0});
+                last = 0;
+                continue;
             } else if (c == ')' && groups.size() > 1) {
-                lastAtom = groups.pop()[0];
+                atom = groups.pop()[0];
+            } else if (c == '|') {
+                last = 0;
+                continue;
+            } else if (c == '*' || c == '+' || c == '?') {
+                // Neither adds copies of the atom: the lower bound stays
+                continue;
             } else if (c == '{') {
                 java.util.regex.Matcher repeat = REPEAT.matcher(regex).region(i, n);
                 if (repeat.lookingAt()) {
                     String top = repeat.group(2) != null && !repeat.group(2).isEmpty()
                             ? repeat.group(2) : repeat.group(1);
-                    long count = top.length() > 6 ? Long.MAX_VALUE / 4 : Long.parseLong(top);
-                    long product = Math.min(Long.MAX_VALUE / 4, Math.max(1, count) * lastAtom);
-                    if (product > MAX_INSTRUCTIONS) {
-                        return "a regular expression (=~) compiles to at most "
-                                + MAX_INSTRUCTIONS + " instructions of RE2, and its repeats"
-                                + " nest to " + (product >= Long.MAX_VALUE / 4 ? "more"
-                                        : String.valueOf(product))
-                                + " copies: write shorter bounded repeats, such as {1,50}"
-                                + " rather than {1,1000}, and do not nest them";
-                    }
+                    long count = top.length() > 6 ? MAX_INSTRUCTIONS + 1L : Long.parseLong(top);
+                    long copies = Math.min(MAX_INSTRUCTIONS + 1L, count * last);
                     long[] group = groups.peek();
-                    group[0] = Math.max(group[0], product);
-                    lastAtom = product;
+                    group[0] += copies - last;
+                    last = copies;
                     i = repeat.end() - 1;
                     continue;
                 }
-                lastAtom = 1;
-            } else {
-                lastAtom = 1;
             }
-            if (c != ')' || groups.isEmpty()) {
-                continue;
-            }
-            long[] group = groups.peek();
-            group[0] = Math.max(group[0], lastAtom);
+            groups.peek()[0] += atom;
+            last = atom;
         }
-        return null;
+        // Checked at the end: a later {0} takes back what its atom added
+        return tooLarge(groups);
+    }
+
+    /** The refusal when the groups add up past {@link #MAX_INSTRUCTIONS}, or {@code null}. */
+    private static String tooLarge(Deque<long[]> groups) {
+        long total = 0;
+        for (long[] group : groups) {
+            total += group[0];
+        }
+        if (total <= MAX_INSTRUCTIONS) {
+            return null;
+        }
+        return "a regular expression (=~) compiles to at most " + MAX_INSTRUCTIONS
+                + " instructions of RE2, and this one to more: write shorter bounded repeats,"
+                + " such as {1,50} rather than {1,1000}, and do not nest them";
     }
 
     /** A counted repeat: {@code {n}}, {@code {n,}} or {@code {n,m}}. */
