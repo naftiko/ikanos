@@ -28,6 +28,7 @@ import java.nio.file.PathMatcher;
 import java.nio.file.StandardCopyOption;
 import java.nio.file.StandardOpenOption;
 import java.nio.file.attribute.BasicFileAttributes;
+import java.nio.file.attribute.PosixFileAttributeView;
 import java.time.Duration;
 import java.time.format.DateTimeParseException;
 import java.util.ArrayList;
@@ -37,6 +38,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.UUID;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import tools.jackson.databind.JsonNode;
@@ -84,6 +86,13 @@ public class FileClientAdapter extends ClientAdapter {
 
     /** How many times a read retries a file whose size or modified time changed under it. */
     static final int STABLE_READ_ATTEMPTS = 3;
+
+    /** The characters of a resource path outside its placeholders, as SafePathResolver allows. */
+    private static final java.util.regex.Pattern STATIC_PATH =
+            java.util.regex.Pattern.compile("^[a-zA-Z0-9._/-]+$");
+
+    /** The suffix of the temporary file of a write, which a {@code list} leaves out. */
+    static final String TEMP_SUFFIX = ".ikanos-tmp";
 
     /** How long a read waits before it checks again a file that is being written. */
     static final long STABLE_READ_WAIT_MS = 50;
@@ -255,6 +264,12 @@ public class FileClientAdapter extends ClientAdapter {
             throw new IllegalArgumentException(where + ": unknown action '" + action + "'");
         } else if (op.getGlob() != null) {
             throw new IllegalArgumentException(where + ": glob applies to action: list only");
+        }
+        String path = operation.resource().getPath();
+        if (path == null || !STATIC_PATH.matcher(path.replaceAll("\\{\\{[^}]+\\}\\}", "x"))
+                .matches()) {
+            throw new IllegalArgumentException(where + ": path '" + path + "' may hold only"
+                    + " ASCII letters, digits, '.', '_', '-', '/' and {{placeholders}}");
         }
         String declaredFormat = op.getOutputRawFormat();
         if (declaredFormat != null && !FORMATS.contains(declaredFormat.toLowerCase())) {
@@ -436,6 +451,13 @@ public class FileClientAdapter extends ClientAdapter {
                 }
                 Path realRoot = root.toRealPath();
                 createParents(realRoot, file.getParent());
+                if (Files.isSymbolicLink(file) && (!Files.exists(file)
+                        || !file.toRealPath().startsWith(realRoot))) {
+                    // A link to nowhere would make an append create its target, maybe outside
+                    return FileConsumedResult.failure(view, 409,
+                            "The path is a link that does not lead to a file under the location",
+                            null);
+                }
                 BasicFileAttributes existing = attributes(file);
                 if (existing != null && (!existing.isRegularFile()
                         || !file.toRealPath().startsWith(realRoot))) {
@@ -486,11 +508,22 @@ public class FileClientAdapter extends ClientAdapter {
         Files.createDirectories(parent);
     }
 
-    /** Replace a file with {@code bytes} through a temporary file and an atomic move. */
+    /**
+     * Replace a file with {@code bytes} through a temporary file and an atomic move. The temporary
+     * file is created with the default permissions of the directory (not the owner-only ones of
+     * {@link Files#createTempFile}), then given those of the file it replaces, so a write does
+     * not take a shared file away from the other readers of the volume.
+     */
     static void replace(Path file, byte[] bytes) throws IOException {
-        Path temp = Files.createTempFile(file.getParent(), "." + file.getFileName(), ".tmp");
+        Path temp = file.resolveSibling("." + file.getFileName() + "." + UUID.randomUUID()
+                + TEMP_SUFFIX);
         try {
-            Files.write(temp, bytes);
+            Files.write(temp, bytes, StandardOpenOption.CREATE_NEW, StandardOpenOption.WRITE);
+            PosixFileAttributeView posix = Files.getFileAttributeView(file,
+                    PosixFileAttributeView.class);
+            if (posix != null && Files.exists(file)) {
+                Files.setPosixFilePermissions(temp, posix.readAttributes().permissions());
+            }
             try {
                 Files.move(temp, file, StandardCopyOption.ATOMIC_MOVE,
                         StandardCopyOption.REPLACE_EXISTING);
@@ -536,11 +569,12 @@ public class FileClientAdapter extends ClientAdapter {
             if (!FileFormats.isParsed(format)) {
                 return FileConsumedResult.binary(view, mediaType, file);
             }
+            long generation = cache.generation();
             StableRead read = readStable(file, attributes, operation.maxSize());
             if (read == null) {
                 return FileConsumedResult.failure(view, 503, "The file is being written", null);
             }
-            if (read.attributes().size() > operation.maxSize()) {
+            if (read.bytes() == null || read.attributes().size() > operation.maxSize()) {
                 return tooLarge(view, operation, relativePath, read.attributes().size());
             }
             FileConsumedResult result = parse(operation, view, mediaType, read.bytes(),
@@ -551,7 +585,7 @@ public class FileClientAdapter extends ClientAdapter {
                         : null;
                 cache.put(key, new FileContentCache.Entry(result.parsedText(), result.raw(),
                         document, mediaType, read.attributes().size(),
-                        read.attributes().lastModifiedTime(), System.nanoTime()));
+                        read.attributes().lastModifiedTime(), System.nanoTime()), generation);
             }
             return result;
         } catch (NoSuchFileException e) {
@@ -589,7 +623,10 @@ public class FileClientAdapter extends ClientAdapter {
         }
     }
 
-    /** The bytes of a file and its attributes once they no longer changed while it was read. */
+    /**
+     * The bytes of a file and its attributes once they no longer changed while it was read; no
+     * bytes when the file grew past {@code maxSize}.
+     */
     record StableRead(byte[] bytes, BasicFileAttributes attributes) {
     }
 
@@ -602,7 +639,10 @@ public class FileClientAdapter extends ClientAdapter {
             throws IOException {
         BasicFileAttributes start = before;
         for (int attempt = 0; attempt < STABLE_READ_ATTEMPTS; attempt++) {
-            byte[] bytes = readBytes(file, Math.max(maxSize, start.size()));
+            if (start.size() > maxSize) {
+                return new StableRead(null, start);
+            }
+            byte[] bytes = readBytes(file, maxSize);
             BasicFileAttributes after = Files.readAttributes(file, BasicFileAttributes.class);
             if (after.size() == start.size() && after.size() == bytes.length
                     && after.lastModifiedTime().equals(start.lastModifiedTime())) {
@@ -641,7 +681,8 @@ public class FileClientAdapter extends ClientAdapter {
             try (DirectoryStream<Path> entries = Files.newDirectoryStream(directory)) {
                 for (Path entry : entries) {
                     Path name = entry.getFileName();
-                    if (matcher != null && !matcher.matches(name)) {
+                    if ((matcher != null && !matcher.matches(name))
+                            || name.toString().endsWith(TEMP_SUFFIX)) {
                         continue;
                     }
                     BasicFileAttributes attributes = attributes(entry);
@@ -703,14 +744,14 @@ public class FileClientAdapter extends ClientAdapter {
         }
     }
 
-    /** Read a whole file, failing past {@code maxSize} if it grew since it was measured. */
+    /**
+     * Read a whole file, at most {@code maxSize + 1} bytes: a file that grew past
+     * {@code maxSize} since it was measured yields one byte more than its measured size, which
+     * {@link #readStable} sees as a change.
+     */
     static byte[] readBytes(Path file, long maxSize) throws IOException {
         try (InputStream in = Files.newInputStream(file)) {
-            byte[] bytes = in.readNBytes((int) Math.min(Integer.MAX_VALUE - 8, maxSize + 1));
-            if (bytes.length > maxSize) {
-                throw new IOException("The file grew past maxSize while it was read");
-            }
-            return bytes;
+            return in.readNBytes((int) Math.min(Integer.MAX_VALUE - 8, maxSize + 1));
         }
     }
 

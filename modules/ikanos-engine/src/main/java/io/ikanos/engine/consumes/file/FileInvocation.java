@@ -30,8 +30,9 @@ import io.opentelemetry.api.trace.StatusCode;
  * until {@link #invoke()}.
  *
  * <p>The client span is named after the action ({@code READ}, {@code LIST}, {@code WRITE},
- * {@code APPEND}) and the adapter's {@code location}, and carries the path relative to it, never
- * the absolute path or the content.</p>
+ * {@code APPEND}) and targets the adapter's {@code location}, as written in the capability; its
+ * attributes carry the path relative to it, never the resolved absolute path, nor the
+ * content.</p>
  */
 final class FileInvocation extends ConsumedInvocation {
 

@@ -17,6 +17,7 @@ import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.junit.jupiter.api.Assumptions.assumeTrue;
 
 import java.nio.charset.Charset;
@@ -28,9 +29,12 @@ import java.util.Map;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 import tools.jackson.databind.JsonNode;
+import io.ikanos.Capability;
 import io.ikanos.engine.consumes.ConsumedResult;
+import io.ikanos.spec.IkanosSpec;
 import io.ikanos.spec.consumes.file.FileClientSpec;
 import io.ikanos.spec.util.IkanosMappers;
+import io.ikanos.spec.util.VersionHelper;
 
 /**
  * The {@code write} and {@code append} actions of the file adapter (#74): each text format is
@@ -388,5 +392,90 @@ class FileClientAdapterWriteTest {
     void constructorShouldRefuseAWriteWithoutABody() {
         assertThrows(IllegalArgumentException.class,
                 () -> adapter("items.txt", "action: write", "action: read"));
+    }
+
+    @Test
+    void appendShouldRefuseALinkThatLeadsNowhere(@TempDir Path outside) throws Exception {
+        Path target = outside.resolve("created.csv");
+        try {
+            Files.createSymbolicLink(root.resolve("orders.csv"), target);
+        } catch (UnsupportedOperationException | java.io.IOException e) {
+            assumeTrue(false, "symbolic links are not available here");
+        }
+        FileClientAdapter adapter = adapter("orders.csv", """
+                action: append
+                body: "x"
+                """, "action: read");
+
+        ConsumedResult result = call(adapter, "put", Map.of());
+
+        assertEquals(409, result.status());
+        assertFalse(Files.exists(target));
+    }
+
+    @Test
+    void writeShouldKeepThePermissionsOfTheFileItReplaces() throws Exception {
+        Path note = root.resolve("note.txt");
+        Files.writeString(note, "old");
+        assumeTrue(Files.getFileAttributeView(note,
+                java.nio.file.attribute.PosixFileAttributeView.class) != null,
+                "POSIX permissions are not available here");
+        var shared = java.nio.file.attribute.PosixFilePermissions.fromString("rw-r--r--");
+        Files.setPosixFilePermissions(note, shared);
+        FileClientAdapter adapter = adapter("note.txt", """
+                action: write
+                body: "new"
+                """, "action: read");
+
+        call(adapter, "put", Map.of());
+
+        assertEquals(shared, Files.getPosixFilePermissions(note));
+    }
+
+    @Test
+    void constructorShouldRefuseAPathWithCharactersAFileNameCannotHold() {
+        assertThrows(IllegalArgumentException.class, () -> adapter("Sales Report.csv", """
+                action: write
+                body: "x"
+                """, "action: read"));
+    }
+
+    @Test
+    void capabilityShouldRefuseAReadOnlyToolThatReachesAnAppend() throws Exception {
+        String yaml = """
+                ikanos: "%s"
+                capability:
+                  consumes:
+                    - type: file
+                      namespace: files
+                      location: "%s"
+                      resources:
+                        log:
+                          path: "log.txt"
+                          operations:
+                            add-line:
+                              action: append
+                              body: "{{line}}"
+                  exposes:
+                    - type: mcp
+                      port: 0
+                      namespace: files-mcp
+                      tools:
+                        add-line:
+                          description: "Add a line"
+                          hints:
+                            readOnly: true
+                          inputParameters:
+                            line:
+                              type: string
+                              description: "The line"
+                          call: files.add-line
+                """.formatted(VersionHelper.getSchemaVersion(), root.toUri());
+        IkanosSpec spec = IkanosMappers.lenientYaml().readValue(yaml, IkanosSpec.class);
+
+        Exception refused = assertThrows(Exception.class, () -> new Capability(spec));
+
+        assertTrue(String.valueOf(refused.getMessage()).contains("add-line"),
+                refused.getMessage());
     }
 }

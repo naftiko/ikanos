@@ -264,4 +264,28 @@ class FileClientAdapterListCacheTest {
         assertEquals(0, cache.size());
         assertEquals(0, cache.bytes());
     }
+
+    @Test
+    void listShouldLeaveOutTheTemporaryFileOfAWriteInProgress() throws Exception {
+        Path exports = Files.createDirectory(root.resolve("exports"));
+        Files.writeString(exports.resolve("a.xml"), "<a/>");
+        Files.writeString(exports.resolve(".a.xml.1234" + FileClientAdapter.TEMP_SUFFIX), "<");
+
+        JsonNode listing = call(adapter("", "exports", "action: list")).document();
+
+        assertEquals(1, listing.size(), listing.toString());
+    }
+
+    @Test
+    void putShouldIgnoreAReadThatAnInvalidationOvertook() {
+        FileContentCache cache = new FileContentCache();
+        FileContentCache.Key key = new FileContentCache.Key(root.resolve("a.json"), "op");
+        long generation = cache.generation();
+        cache.invalidate(root.resolve("a.json"));
+
+        cache.put(key, new FileContentCache.Entry("{}", null, null, "application/json", 2,
+                FileTime.fromMillis(0), 0), generation);
+
+        assertNull(cache.get(key));
+    }
 }
