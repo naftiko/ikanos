@@ -15,6 +15,7 @@ package io.ikanos.cli;
 
 import java.io.IOException;
 import java.io.PrintWriter;
+import java.nio.ByteBuffer;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -81,10 +82,15 @@ public class MigrateCommand implements Callable<Integer> {
         int failed = 0;
         for (Path file : files) {
             try {
-                String text = Files.readString(file, StandardCharsets.UTF_8);
+                String text;
                 String migrated;
                 List<String> left;
                 try {
+                    // Read up to the size limit of an Ikanos document, never past it, and
+                    // fail on bytes that are not UTF-8 rather than rewrite them
+                    text = StandardCharsets.UTF_8.newDecoder()
+                            .decode(ByteBuffer.wrap(SpecDocuments.readWithinSize(file)))
+                            .toString();
                     migrated = migrate(file, text);
                     // A form the text rewrite does not handle (a flow-style 'steps: {...}', a
                     // step written as a '{...}' map over several lines) is reported, not passed
