@@ -124,14 +124,4 @@ public final class RunBudget {
                     "The flow ran out of time.");
         }
     }
-
-    /** @return the tool calls made so far */
-    int toolCalls() {
-        return toolCalls.get();
-    }
-
-    /** @return the steps executed so far */
-    int steps() {
-        return steps.get();
-    }
 }

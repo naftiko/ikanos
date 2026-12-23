@@ -99,7 +99,7 @@ final class SubmittedFlowRunner extends OperationStepExecutor {
             if (stopped != null) {
                 throw stopped;
             }
-            throw new RunFailedException(null, null, "The flow's mappings failed: "
+            throw new RunFailedException(null, "The flow's mappings failed: "
                     + e.getMessage());
         }
         if (mapped == null) {
@@ -163,20 +163,14 @@ final class SubmittedFlowRunner extends OperationStepExecutor {
         private static final long serialVersionUID = 1L;
 
         private final String stepName;
-        private final String toolName;
 
-        RunFailedException(String stepName, String toolName, String message) {
+        RunFailedException(String stepName, String message) {
             super(message);
             this.stepName = stepName;
-            this.toolName = toolName;
         }
 
         String stepName() {
             return stepName;
-        }
-
-        String toolName() {
-            return toolName;
         }
 
         /**
@@ -195,14 +189,14 @@ final class SubmittedFlowRunner extends OperationStepExecutor {
                                 : failed.getStatusCode() > 0
                                         ? " with status " + failed.getStatusCode()
                                         : "");
-                return new RunFailedException(step, null, message);
+                return new RunFailedException(step, message);
             }
             if (e instanceof IllegalArgumentException) {
-                return new RunFailedException(null, null, "The flow could not run: "
+                return new RunFailedException(null, "The flow could not run: "
                         + String.valueOf(e.getMessage()).replace(GUARD_LIMIT_SETTING,
                                 GUARD_LIMIT_OF_CODE_MODE));
             }
-            return new RunFailedException(null, null, "The flow failed: "
+            return new RunFailedException(null, "The flow failed: "
                     + rootMessage(e).replace(GUARD_LIMIT_SETTING, GUARD_LIMIT_OF_CODE_MODE));
         }
 

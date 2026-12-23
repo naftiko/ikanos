@@ -148,13 +148,11 @@ final class ToolCallInvocation extends ConsumedInvocation {
     static final class ToolResult implements ConsumedResult {
 
         private final String toolName;
-        private final JsonNode result;
         private final boolean error;
         private final JsonNode document;
 
         ToolResult(String toolName, JsonNode result, boolean error) {
             this.toolName = toolName;
-            this.result = result;
             this.error = error;
             this.document = documentOf(result);
         }
@@ -238,11 +236,6 @@ final class ToolCallInvocation extends ConsumedInvocation {
         @Override
         public ConsumedOperationView operation() {
             return view(toolName);
-        }
-
-        /** @return the tool result as the invoker returned it */
-        JsonNode raw() {
-            return result;
         }
     }
 }

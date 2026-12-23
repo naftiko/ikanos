@@ -27,10 +27,12 @@ import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.function.Function;
 import java.util.function.Predicate;
+import java.util.logging.Level;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import io.ikanos.engine.exposes.AccessControl;
 import io.ikanos.engine.exposes.CallerClaims;
+import io.ikanos.engine.exposes.ErrorReference;
 import io.ikanos.engine.exposes.mcp.McpToolJson;
 import io.ikanos.engine.exposes.mcp.files.UploadClaims;
 import io.ikanos.engine.exposes.mcp.search.ToolSearchCatalog;
@@ -326,22 +328,12 @@ public final class CodeMode {
                 || spec.runToolNameOrDefault().equals(name);
     }
 
-    /** @return whether {@code name} is the run meta-tool */
-    public boolean isRunTool(String name) {
-        return spec.runToolNameOrDefault().equals(name);
-    }
-
     /**
      * @return the authorization a call of a meta-tool requires: {@code codeMode.authorization},
      *         else the endpoint's; {@code null} for any authenticated caller
      */
     public AuthorizationSpec requirement() {
         return requirement;
-    }
-
-    /** @return the flag this endpoint obeys */
-    public CodeModeFlag flag() {
-        return flag;
     }
 
     /** @return the namespace of the endpoint */
@@ -479,8 +471,12 @@ public final class CodeMode {
             names = search.search(new ToolSearchQuery(query, Set.of(), false, limit), Set.of(),
                     allowed::containsKey);
         } catch (ToolSearchUnavailableException e) {
-            LOGGER.error("Code mode search failed on '{}'", namespace, e);
-            return toolError("Tool search is unavailable on this endpoint.");
+            // As the deferred search answers it: the reference matches the log line
+            Span.current().setAttribute(TelemetryBootstrap.ATTR_TOOL_SEARCH_UNAVAILABLE, true);
+            String ref = ErrorReference.record(Level.SEVERE,
+                    "Code mode tool search is unavailable on '" + namespace + "'", e);
+            return toolError(ErrorReference.withReference(
+                    "Tool search is unavailable on this endpoint.", ref));
         }
         ObjectNode structured = JSON.createObjectNode();
         ArrayNode tools = structured.putArray("tools");
@@ -1015,7 +1011,8 @@ public final class CodeMode {
     private McpSchema.Tool runTool(Collection<Candidate> callable) {
         Map<String, Object> properties = new LinkedHashMap<>();
         properties.put("flow", Map.of("type", "string", "description", "The flow, in YAML:"
-                + " steps, mappings and inputParameters, as get-schema's grammar describes."));
+                + " steps, mappings and inputParameters, as " + spec.schemaToolNameOrDefault()
+                + "'s grammar describes."));
         properties.put("inputs", Map.of("type", "object", "description",
                 "The values of the flow's inputParameters."));
         properties.put("dryRun", Map.of("type", "boolean", "description",
