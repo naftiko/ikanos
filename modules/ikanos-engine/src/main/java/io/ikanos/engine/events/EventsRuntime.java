@@ -25,6 +25,7 @@ import java.util.Map;
 import java.util.Set;
 import java.util.TreeSet;
 import java.util.UUID;
+import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.Executors;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.TimeUnit;
@@ -226,6 +227,9 @@ public final class EventsRuntime {
     private Set<String> awaitingFlows = Set.of();
     /** Reads the stored webhook subscriptions for operators, when a store keeps them. */
     private volatile StoredSubscriptions storedSubscriptions;
+    /** The subscription stores of every adapter serving events, whose leases stop gives up. */
+    private final List<StoredSubscriptions> allStoredSubscriptions =
+            new CopyOnWriteArrayList<>();
     private volatile Instant lastPurge;
     /** Purges and counts the backlog, apart from the watcher so a slow store never delays it. */
     private volatile ScheduledExecutorService housekeeping;
@@ -504,6 +508,7 @@ public final class EventsRuntime {
                 stored.onBroken(broken -> endBroken(events, broken));
                 events.setSubscriptions(stored);
                 storedSubscriptions = stored;
+                allStoredSubscriptions.add(stored);
             }
             events.getAllowedCallbackOrigins().addAll(origins);
             served.add(adapter);
@@ -1292,11 +1297,18 @@ public final class EventsRuntime {
             LOGGER.log(Level.WARNING, () -> cutShort + " flow(s) started by events still running"
                     + " after " + DRAIN_TIMEOUT.toSeconds() + " s; the next start resumes them");
         }
-        StoredSubscriptions stored = storedSubscriptions;
-        if (stored != null) {
+        closeStores();
+    }
+
+    /**
+     * Gives up the webhook subscription leases of every adapter serving events, so another
+     * replica takes them on its next recovery pass: called once the MCP servers stopped, so no
+     * pump, recovery pass or refresh here takes one again, and before the store closes.
+     */
+    public void releaseSubscriptionLeases() {
+        for (StoredSubscriptions stored : allStoredSubscriptions) {
             stored.release();
         }
-        closeStores();
     }
 
     /**
