@@ -15,8 +15,10 @@
  *                  a target that is not. A flow's effective semantics is the
  *                  conjunction of its own declaration and those of every target
  *                  it calls: another flow (its effective semantics), a consumed
- *                  MCP tool (its local `hints`), or a consumed HTTP operation
- *                  (its method, per RFC 9110). A target without a declaration
+ *                  MCP tool (its local `hints`), a consumed HTTP operation
+ *                  (its method, per RFC 9110), or a consumed file operation
+ *                  (read and list safe, write idempotent, append neither).
+ *                  A target without a declaration
  *                  counts as neither safe nor idempotent. A target in an
  *                  imported consumes namespace (`import:` / `as:`) is skipped:
  *                  its operations live in another document, out of reach of a
@@ -31,6 +33,7 @@
  * Call targets are split on the first dot: consumed MCP tools are keyed by
  * their upstream name, which may contain dots.
  */
+const FILE_ACTION_METHODS = { read: "GET", list: "GET", write: "PUT", append: "POST" };
 const SAFE_METHODS = new Set(["GET", "HEAD", "OPTIONS"]);
 const IDEMPOTENT_METHODS = new Set(["GET", "HEAD", "OPTIONS", "PUT", "DELETE"]);
 
@@ -178,6 +181,18 @@ function buildModel(capability) {
       for (const t of entries(consumed.tools)) {
         mcpTools.set(consumed.namespace + "." + t.key,
           t.value && typeof t.value.hints === "object" ? t.value.hints : null);
+      }
+    } else if (consumed.type === "file") {
+      // File operations (#74) count as the HTTP method with the same semantics: read and list
+      // as GET, write (create or replace) as PUT, append as POST
+      for (const r of entries(consumed.resources)) {
+        for (const o of entries(r.value && r.value.operations)) {
+          const action = o.value && typeof o.value.action === "string" ? o.value.action : "read";
+          const method = FILE_ACTION_METHODS[action];
+          if (method) {
+            httpOperations.set(consumed.namespace + "." + o.key, method);
+          }
+        }
       }
     } else if (consumed.type === "http") {
       for (const r of entries(consumed.resources)) {
