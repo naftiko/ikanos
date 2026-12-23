@@ -14,6 +14,7 @@
 package io.ikanos.embedded;
 
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.IdentityHashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -102,10 +103,27 @@ public final class EmbeddedCodeMode implements AutoCloseable {
      * @throws IllegalArgumentException when the claims carry no {@code sub}
      */
     public List<EmbeddedTool> tools(Map<String, Object> claims) {
-        return toolsAs(claims != null ? Map.copyOf(claims) : null);
+        return toolsAs(copy(claims));
     }
 
-    private List<EmbeddedTool> toolsAs(Map<String, Object> claims) {
+    /**
+     * A copy without the claims whose value is null, which carry nothing and which
+     * {@link Map#copyOf}, as the caller root copies them, refuses.
+     */
+    static Map<String, Object> copy(Map<String, Object> claims) {
+        if (claims == null) {
+            return null;
+        }
+        Map<String, Object> copy = new LinkedHashMap<>();
+        claims.forEach((name, value) -> {
+            if (value != null) {
+                copy.put(name, value);
+            }
+        });
+        return Collections.unmodifiableMap(copy);
+    }
+
+    List<EmbeddedTool> toolsAs(Map<String, Object> claims) {
         Map<String, Object> caller = claims != null ? CallerClaims.of(claims) : null;
         Object subject = claims != null ? claims.get("sub") : null;
         if (claims != null && (subject == null || subject.toString().isBlank())) {
@@ -137,7 +155,7 @@ public final class EmbeddedCodeMode implements AutoCloseable {
     }
 
     /** Calls a meta-tool, as the caller. */
-    private McpSchema.CallToolResult call(Map<String, Object> caller, String principal,
+    McpSchema.CallToolResult call(Map<String, Object> caller, String principal,
             String toolName, Map<String, Object> arguments) {
         ObjectNode params = JSON.createObjectNode();
         params.set("arguments", JSON.valueToTree(arguments));
@@ -267,11 +285,12 @@ public final class EmbeddedCodeMode implements AutoCloseable {
          *        refuses it; {@code access: anonymous} is met. The caller
          *        of {@link EmbeddedCodeMode#tools()}; {@link EmbeddedCodeMode#tools(Map)} gives
          *        the meta-tools of another caller. Claims must carry a {@code sub}: a build
-         *        without one fails with {@link IllegalArgumentException}
+         *        without one fails with {@link IllegalArgumentException}. A claim whose value
+         *        is {@code null} is left out
          * @return this builder
          */
         public Builder caller(Map<String, Object> claims) {
-            this.claims = claims != null ? Map.copyOf(claims) : null;
+            this.claims = copy(claims);
             return this;
         }
 
