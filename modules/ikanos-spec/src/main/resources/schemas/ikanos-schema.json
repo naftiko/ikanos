@@ -4651,7 +4651,7 @@
             "integer",
             "boolean"
           ],
-          "description": "Type of the value. Without `sqlType`, `integer`, `number` and `boolean` values given as text are converted before binding."
+          "description": "Type of the value. Without `sqlType`, an `integer` is bound as `INTEGER` (as `BIGINT` when the value does not fit in 32 bits), a `number` as `NUMERIC` and a `boolean` as `BOOLEAN`; values given as text are converted first. Set `sqlType: BIGINT` to bind every value of an input as `BIGINT`."
         },
         "description": {
           "type": "string"
