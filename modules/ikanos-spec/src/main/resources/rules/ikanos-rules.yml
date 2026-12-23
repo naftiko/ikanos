@@ -75,6 +75,7 @@ functions:
   - mcp-embedded-resource-asks
   - mcp-resource-ref
   - code-mode
+  - unescaped-tags
 
 rules:
 
@@ -2206,6 +2207,25 @@ rules:
       function: pattern
       functionOptions:
         notMatch: "eval\\("
+
+  ikanos-template-unescaped-tag:
+    message: "{{error}}"
+    description: >
+      An unescaped Mustache tag (`{{{x}}}`, `{{&x}}`, or `<%&x%>` after a delimiter
+      change such as `{{=<% %>=}}`) reads as if it sent the value raw, into a JSON
+      body or a URI. It does not: Ikanos turns Mustache's HTML escaping off and
+      encodes values itself where they go (JSON string content, form fields, path
+      segments), whatever the tag form, so the tag renders exactly as `{{x}}`. Write
+      the escaped form, which says what happens and which flows submitted through
+      code mode (`run-flow`) require: they refuse unescaped tags and delimiter
+      changes. Every string of the document is checked, except `description`,
+      `title`, `summary` and `label`, and SQL `statement`s, whose tags
+      `ikanos-sql-placeholders-bound` reports.
+    severity: warn
+    recommended: true
+    given: "$"
+    then:
+      function: unescaped-tags
 
   ikanos-baseuri-not-example:
     message: "The `consumes.baseUri` should not point to example.com."
