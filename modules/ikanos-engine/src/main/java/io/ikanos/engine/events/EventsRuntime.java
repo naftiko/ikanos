@@ -478,7 +478,7 @@ public final class EventsRuntime {
                 : Set.of(McpEventMode.POLL, McpEventMode.PUSH);
         SubscriptionStore store = durable ? durability.subscriptions() : null;
         boolean keyed = capability.hasDeclaredSealingKey();
-        String owner = UUID.randomUUID().toString();
+        String owner = subscriptionOwner(durability.isShared());
         for (Served adapter : adapters) {
             McpEvents events = adapter.adapter().getEvents();
             Map<String, StoredSubscriptions.Schemas> schemas = new LinkedHashMap<>();
@@ -1292,7 +1292,21 @@ public final class EventsRuntime {
             LOGGER.log(Level.WARNING, () -> cutShort + " flow(s) started by events still running"
                     + " after " + DRAIN_TIMEOUT.toSeconds() + " s; the next start resumes them");
         }
+        StoredSubscriptions stored = storedSubscriptions;
+        if (stored != null) {
+            stored.release();
+        }
         closeStores();
+    }
+
+    /**
+     * The owner of the webhook subscription leases this process takes: its own under a store
+     * several replicas share, else one name for every process, since only one opens the store
+     * at a time, so a process started after a crash takes its leases back at once instead of
+     * waiting for them to expire.
+     */
+    static String subscriptionOwner(boolean shared) {
+        return shared ? UUID.randomUUID().toString() : "local";
     }
 
     private void closeStores() {

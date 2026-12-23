@@ -277,6 +277,24 @@ public final class StoredSubscriptions implements McpEventSubscriptionStore {
         }
     }
 
+    /**
+     * Gives up the delivery leases this replica holds, as it stops: a lease of no length, which
+     * another replica takes on its next recovery pass instead of once the lease expired. A store
+     * failure leaves the rest to expire.
+     */
+    void release() {
+        for (String id : List.copyOf(leasedAt.keySet())) {
+            try {
+                store.claim(id, owner, Duration.ZERO);
+                leasedAt.remove(id);
+            } catch (RuntimeException e) {
+                LOGGER.log(Level.FINE, e, () -> "The delivery lease of event subscription '" + id
+                        + "' is left to expire");
+                return;
+            }
+        }
+    }
+
     /** Takes or renews the delivery lease of a subscription, and notes when, if held. */
     private boolean lease(String id) {
         Instant asked = clock.instant();

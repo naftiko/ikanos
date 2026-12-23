@@ -399,6 +399,28 @@ class EventServingTest {
     }
 
     @Test
+    void releaseShouldLetAnotherReplicaTakeTheSubscriptionAtOnce() throws Exception {
+        MutableClock clock = new MutableClock(Instant.parse("2026-12-21T08:00:00Z"));
+        Stores shared = MemoryStoreProvider.openStores(clock);
+        SecretKey key = key();
+        StoredSubscriptions a = replicaOn(shared, key, "a", clock);
+        StoredSubscriptions b = replicaOn(shared, key, "b", clock);
+        a.put(subscription("s-1")).block();
+
+        a.release();
+
+        assertTrue(b.claim("s-1").block(), "taken over on b's next pass, not a lease later");
+        shared.close();
+    }
+
+    @Test
+    void subscriptionOwnerShouldBeTheSameForEveryProcessOfAnUnsharedStore() {
+        assertEquals(EventsRuntime.subscriptionOwner(false), EventsRuntime.subscriptionOwner(false));
+        assertFalse(EventsRuntime.subscriptionOwner(true)
+                .equals(EventsRuntime.subscriptionOwner(true)));
+    }
+
+    @Test
     void claimShouldAnswerYesForASubscriptionNotStoredYet() throws Exception {
         MutableClock clock = new MutableClock(Instant.parse("2026-12-21T08:00:00Z"));
         StoredSubscriptions a = replicaOn(stores, key(), "a", clock);
@@ -445,7 +467,7 @@ class EventServingTest {
         Duration pass = Duration.ofSeconds(90);
         Instant at = held;
         boolean delivering = true;
-        while (delivering) {
+        while (delivering && at.isBefore(held.plus(StoredSubscriptions.LEASE))) {
             at = at.plus(pass);
             clock.now = at;
             try {
