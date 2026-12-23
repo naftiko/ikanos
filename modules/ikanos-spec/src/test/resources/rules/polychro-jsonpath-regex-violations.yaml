@@ -1,0 +1,53 @@
+ikanos: 1.0.0-beta12
+info:
+  title: JSONPath regular expressions violations
+  description: Negative fixture for the rule on =~ patterns RE2 does not compile
+  tags:
+  - test
+capability:
+  consumes:
+  - type: http
+    namespace: lago
+    description: Lago API
+    baseUri: https://api.example.com
+    resources:
+      invoices:
+        description: Invoices
+        path: /invoices
+        operations:
+          list-invoices:
+            method: GET
+            outputParameters:
+            - name: paired-id
+              type: string
+              value: '$.invoices[?(@.number =~ /(\d+)-\1/)].id'
+  exposes:
+  - type: mcp
+    namespace: billing
+    address: localhost
+    port: 3000
+    tools:
+      find-customer:
+        description: The invoices of real customers
+        call: lago.list-invoices
+        outputParameters:
+        - type: array
+          mapping: '$.invoices[?(@.customer =~ /(?!test).*/i)]'
+          items:
+            type: object
+      find-number:
+        description: The invoice numbers
+        call: lago.list-invoices
+        outputParameters:
+        - type: array
+          mapping: '$.invoices[?(@.number =~ /INV\d++\Z/)].number'
+          items:
+            type: string
+      find-note:
+        description: The invoices with a note
+        call: lago.list-invoices
+        outputParameters:
+        - type: array
+          mapping: '$.invoices[?(@.note =~ / a b /x)]'
+          items:
+            type: object

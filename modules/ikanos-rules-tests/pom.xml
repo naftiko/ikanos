@@ -58,6 +58,12 @@
             <artifactId>junit-jupiter</artifactId>
             <scope>test</scope>
         </dependency>
+        <!-- The engine's =~ runs on re2j: the jsonpath-regex rule is checked against it -->
+        <dependency>
+            <groupId>com.google.re2j</groupId>
+            <artifactId>re2j</artifactId>
+            <scope>test</scope>
+        </dependency>
     </dependencies>
 
     <!--
