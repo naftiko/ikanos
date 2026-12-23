@@ -3415,6 +3415,81 @@ public class IkanosPolychroRulesetTest {
         assertFalse(result.output().contains("ikanos-code-mode-"), result.output());
     }
 
+    // ────────────────────────────────────────────────────────────────
+    // JSONPath regular expressions on RE2 (#1462)
+    // ────────────────────────────────────────────────────────────────
+
+    private static final String JSONPATH_REGEX_VIOLATIONS =
+        "rules/polychro-jsonpath-regex-violations.yaml";
+
+    @Test
+    public void jsonpathRegexRuleShouldFailOnEachPatternRe2DoesNotCompile() {
+        assertRuleFires(JSONPATH_REGEX_VIOLATIONS, "ikanos-jsonpath-regex-linear");
+        LintResult result = lintFixture(JSONPATH_REGEX_VIOLATIONS);
+        assertEquals(4, findings(result, "ikanos-jsonpath-regex-linear"), result.output());
+        assertTrue(result.output().contains("backreference \\1"), result.output());
+        assertTrue(result.output().contains("lookaround (?!"), result.output());
+        assertTrue(result.output().contains("possessive quantifier"), result.output());
+        assertTrue(result.output().contains("flag x"), result.output());
+        assertReportsAt(JSONPATH_REGEX_VIOLATIONS, "ikanos-jsonpath-regex-linear",
+            "$.capability.consumes[0].resources.invoices.operations.list-invoices"
+                + ".outputParameters[0].value");
+        assertReportsAt(JSONPATH_REGEX_VIOLATIONS, "ikanos-jsonpath-regex-linear",
+            "$.capability.exposes[0].tools.find-note.outputParameters[0].mapping");
+    }
+
+    @Test
+    public void jsonpathRegexRuleShouldNotFireOnTheCompliantFixture() {
+        LintResult result = lintFixtureAtSeverity("rules/polychro-jsonpath-regex-compliant.yaml",
+            "info");
+        assertFalse(result.output().contains("ikanos-jsonpath-regex-linear"), result.output());
+    }
+
+    /**
+     * Patterns that compile on java.util.regex, where Jayway parses them first: the rule must
+     * report exactly those re2j, which runs them, refuses.
+     */
+    private static final List<String> JAVA_PATTERNS = List.of("ab.*", "(a+)+$", "(?i)abc",
+        "(?<name>a)", "[[:alpha:]]+", "\\p{L}+", "\\p{Lu}", "\\d{3}-\\d{4}", "a{1000}",
+        "a{2,1000}", "a{3,}", "\\Qa.b(?=\\E", "\\/", "^a|b$", "\\x41\\x{42}", "\\0101",
+        "[\\d-z]", "[]a]", "[^]a]", "a*?", "a+?", "a{2}?", "(?-i:a)", "(?is:a)", "(?U)a", "\\v",
+        "\\z", "\\A", "\\b", "[(?=]", "[a+]+", "\\++", "(a)\\1", "(?=a)a", "(?!b)a",
+        "(?<=a)b", "(?<!a)b", "(?>a)", "a*+", "a++", "a?+", "a{2}+", "a{1,2}+", "\\Z", "\\G",
+        "\\R", "\\h", "\\H", "\\X", "\\e", "\\cA", "\\u0041", "\\N{LATIN SMALL LETTER A}",
+        "\\p{IsLatin}", "\\p{InGreek}", "\\p{javaLowerCase}", "\\p{Alpha}", "a{1001}",
+        "a{2,1001}", "(?x)a", "(?u)a", "(?d)a", "\\8", "[\\h]", "(?<n>a)\\k<n>");
+
+    @Test
+    public void jsonpathRegexRuleShouldReportExactlyThePatternsRe2jRefuses() throws IOException {
+        StringBuilder document = new StringBuilder("ikanos: 1.0.0-beta12\npatterns:\n");
+        for (String pattern : JAVA_PATTERNS) {
+            java.util.regex.Pattern.compile(pattern);
+            document.append("- '$.a[?(@.n =~ /").append(pattern)
+                .append("/)]'\n");
+        }
+        Path file = Files.createTempFile("ikanos-jsonpath-regex-", ".yml");
+        try {
+            Files.writeString(file, document.toString(), StandardCharsets.UTF_8);
+            String output = lint(file.toString()).output();
+            for (int i = 0; i < JAVA_PATTERNS.size(); i++) {
+                String pattern = JAVA_PATTERNS.get(i);
+                boolean refused;
+                try {
+                    com.google.re2j.Pattern.compile(pattern);
+                    refused = false;
+                } catch (com.google.re2j.PatternSyntaxException e) {
+                    refused = true;
+                }
+                String at = "$.patterns[" + i + "]  ";
+                boolean reported = output.lines().anyMatch(line -> line.startsWith(at)
+                    && line.contains("ikanos-jsonpath-regex-linear"));
+                assertEquals(refused, reported, pattern + "\n" + output);
+            }
+        } finally {
+            Files.deleteIfExists(file);
+        }
+    }
+
     /**
      * Lint a fixture file under {@code src/test/resources/}, failing on findings at
      * {@code severity} or above.
