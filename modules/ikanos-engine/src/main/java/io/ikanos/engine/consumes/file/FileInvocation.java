@@ -44,15 +44,17 @@ final class FileInvocation extends ConsumedInvocation {
     private final String relativePath;
     private final ConsumedOperationView view;
     private final Map<String, Object> parameters;
+    private final FileBodies.Body body;
 
     FileInvocation(FileClientAdapter adapter, FileClientAdapter.Operation operation, Path file,
-            String relativePath, Map<String, Object> parameters) {
+            String relativePath, Map<String, Object> parameters, FileBodies.Body body) {
         this.adapter = adapter;
         this.operation = operation;
         this.file = file;
         this.relativePath = relativePath;
         this.view = operation.view(relativePath);
         this.parameters = parameters;
+        this.body = body;
     }
 
     /** @return the resolved file or directory (for tests) */
@@ -86,7 +88,7 @@ final class FileInvocation extends ConsumedInvocation {
         Span span = Span.current();
         span.setAttribute(OtelNullSafety.nonNullStringKey(ATTR_FILE_ACTION), operation.action());
         span.setAttribute(OtelNullSafety.nonNullStringKey(ATTR_FILE_PATH), relativePath);
-        return adapter.execute(operation, view, file, relativePath, parameters);
+        return adapter.execute(operation, view, file, relativePath, body);
     }
 
     /**

@@ -18,12 +18,15 @@ import java.io.IOException;
 import java.io.InputStream;
 import java.nio.charset.Charset;
 import java.nio.charset.StandardCharsets;
+import java.nio.file.AtomicMoveNotSupportedException;
 import java.nio.file.DirectoryStream;
 import java.nio.file.FileSystems;
 import java.nio.file.Files;
 import java.nio.file.NoSuchFileException;
 import java.nio.file.Path;
 import java.nio.file.PathMatcher;
+import java.nio.file.StandardCopyOption;
+import java.nio.file.StandardOpenOption;
 import java.nio.file.attribute.BasicFileAttributes;
 import java.time.Duration;
 import java.time.format.DateTimeParseException;
@@ -68,7 +71,9 @@ import io.ikanos.validation.BinarySize;
  * through {@link SafePathResolver}, which refuses a path or a symbolic link that leaves it. A read
  * parses the file with the shared {@link Converter}, so each {@code outputRawFormat} yields the
  * same JSON as over HTTP, and keeps the result in a {@link FileContentCache} as the
- * {@code cache.refresh} policy says. A list reads one directory.</p>
+ * {@code cache.refresh} policy says. A list reads one directory. A write replaces a file
+ * atomically and an append adds to it, with a body rendered by {@link FileBodies}; neither ever
+ * deletes a file.</p>
  */
 public class FileClientAdapter extends ClientAdapter {
 
@@ -95,6 +100,12 @@ public class FileClientAdapter extends ClientAdapter {
     private final FileContentCache cache = new FileContentCache();
 
     /**
+     * The locks that keep two writes of this replica to the same file apart, picked by the hash
+     * of the path: a fixed set, so that no lock is ever created or dropped while one is held.
+     */
+    private final Object[] writeLocks = newLocks(64);
+
+    /**
      * One declared operation, with what the load resolved once: its resource, size cap and
      * character set.
      */
@@ -106,13 +117,18 @@ public class FileClientAdapter extends ClientAdapter {
         }
 
         /**
-         * The format of the file at {@code relativePath}: declared, else by its extension; a
-         * listing is a JSON document.
+         * The format of the answer of a call on {@code relativePath}: that of the file for a
+         * read; a listing, and the {@code {path, size}} answer of a write, are JSON documents.
          */
         String format(String relativePath) {
-            if (FileOperationSpec.LIST.equals(action())) {
+            if (!FileOperationSpec.READ.equals(action())) {
                 return "json";
             }
+            return fileFormat(relativePath);
+        }
+
+        /** The format of the file at {@code relativePath}: declared, else by its extension. */
+        String fileFormat(String relativePath) {
             return FileFormats.of(spec.getOutputRawFormat(), relativePath);
         }
 
@@ -128,6 +144,10 @@ public class FileClientAdapter extends ClientAdapter {
         if (spec.getLocation() == null || !spec.getLocation().startsWith("file:///")) {
             throw new IllegalArgumentException("consumes '" + namespace
                     + "': location must be a file:/// URI");
+        }
+        if (spec.getLocation().contains("{{")) {
+            throw new IllegalArgumentException("consumes '" + namespace
+                    + "': location is read as written; write the directory, not a placeholder");
         }
         this.location = spec.getLocation();
         try {
@@ -164,6 +184,14 @@ public class FileClientAdapter extends ClientAdapter {
             }
         }
         this.operations = Map.copyOf(declared);
+    }
+
+    private static Object[] newLocks(int count) {
+        Object[] locks = new Object[count];
+        for (int i = 0; i < count; i++) {
+            locks[i] = new Object();
+        }
+        return locks;
     }
 
     private static long parseSize(String namespace, String field, String size) {
@@ -223,7 +251,7 @@ public class FileClientAdapter extends ClientAdapter {
                             + "' is not a valid pattern", e);
                 }
             }
-        } else if (!FileOperationSpec.READ.equals(action)) {
+        } else if (!FileOperationSpec.READ.equals(action) && !op.isWrite()) {
             throw new IllegalArgumentException(where + ": unknown action '" + action + "'");
         } else if (op.getGlob() != null) {
             throw new IllegalArgumentException(where + ": glob applies to action: list only");
@@ -233,8 +261,14 @@ public class FileClientAdapter extends ClientAdapter {
             throw new IllegalArgumentException(where + ": unknown outputRawFormat '"
                     + declaredFormat + "'");
         }
-        String format = operation.format(operation.resource().getPath());
-        if (FileFormats.isBinaryEncoded(format)
+        String format = operation.fileFormat(operation.resource().getPath());
+        if (op.isWrite()) {
+            FileBodies.check(where, action, format, op.getBody());
+        } else if (op.getBody() != null) {
+            throw new IllegalArgumentException(where + ": body applies to action: write and"
+                    + " append only");
+        }
+        if (FileOperationSpec.READ.equals(action) && FileFormats.isBinaryEncoded(format)
                 && (op.getOutputSchema() == null || op.getOutputSchema().isBlank())) {
             throw new IllegalArgumentException(where + ": " + format
                     + " needs outputSchema, the schema file of the content");
@@ -308,7 +342,17 @@ public class FileClientAdapter extends ClientAdapter {
             throw new IllegalArgumentException("The path of operation '" + operationName
                     + "' is not allowed: " + e.getMessage(), e);
         }
-        return new FileInvocation(this, operation, file, relative, values);
+        FileBodies.Body body = operation.spec().isWrite()
+                ? FileBodies.render(operationName, operation.spec().getBody(), values)
+                : null;
+        return new FileInvocation(this, operation, file, relative, values, body);
+    }
+
+    /** A {@code write} or {@code append} changes a file; {@code read} and {@code list} do not. */
+    @Override
+    public boolean isWriteOperation(String operationName) {
+        Operation operation = operations.get(operationName);
+        return operation != null && operation.spec().isWrite();
     }
 
     /** A placeholder value, refused when it could name another directory. */
@@ -344,7 +388,7 @@ public class FileClientAdapter extends ClientAdapter {
             }
             FileInvocation invocation = prepare(operation.name(), Map.of());
             FileConsumedResult result = execute(operation, invocation.operation(),
-                    invocation.file(), invocation.relativePath(), Map.of());
+                    invocation.file(), invocation.relativePath(), null);
             if (!result.isSuccessful()) {
                 logger.info("consumes '{}' could not preload {}: {}", getNamespace(), path,
                         result.reason());
@@ -359,11 +403,103 @@ public class FileClientAdapter extends ClientAdapter {
 
     /** Run one prepared operation. */
     FileConsumedResult execute(Operation operation, ConsumedOperationView view, Path file,
-            String relativePath, Map<String, Object> parameters) {
-        if (FileOperationSpec.LIST.equals(operation.action())) {
-            return list(operation, view, file, relativePath);
+            String relativePath, FileBodies.Body body) {
+        return switch (operation.action()) {
+            case FileOperationSpec.LIST -> list(operation, view, file, relativePath);
+            case FileOperationSpec.WRITE, FileOperationSpec.APPEND ->
+                write(operation, view, file, relativePath, body);
+            default -> read(operation, view, file, relativePath);
+        };
+    }
+
+    /**
+     * Write or append the body to one file, under a lock per file so that two calls of this
+     * replica never interleave. A {@code write} goes to a temporary file in the same directory,
+     * then replaces the file in one atomic move, so a reader never sees half of it; an
+     * {@code append} adds to the end, and a {@code json} body on a delimited file adds rows in
+     * the column order of its header, without a second header. Missing directories are created,
+     * under the location only. The file's cache entry is dropped.
+     *
+     * @return {@code {path, size}}, or 413 when the file would be larger than {@code maxSize},
+     *         404 when the location does not exist
+     */
+    FileConsumedResult write(Operation operation, ConsumedOperationView view, Path file,
+            String relativePath, FileBodies.Body body) {
+        boolean append = FileOperationSpec.APPEND.equals(operation.action());
+        String format = operation.fileFormat(relativePath);
+        Object lock = writeLocks[Math.floorMod(file.hashCode(), writeLocks.length)];
+        try {
+            synchronized (lock) {
+                if (!Files.isDirectory(root)) {
+                    return FileConsumedResult.failure(view, 404,
+                            "The location of the file does not exist", null);
+                }
+                Path realRoot = root.toRealPath();
+                createParents(realRoot, file.getParent());
+                BasicFileAttributes existing = attributes(file);
+                if (existing != null && (!existing.isRegularFile()
+                        || !file.toRealPath().startsWith(realRoot))) {
+                    return FileConsumedResult.failure(view, 409,
+                            "The path names something other than a file", null);
+                }
+                long before = append && existing != null ? existing.size() : 0;
+                byte[] bytes = FileBodies.bytes(body, format, view.delimited(),
+                        operation.charset(), append ? file : null, before);
+                long size = before + bytes.length;
+                if (size > operation.maxSize()) {
+                    return FileConsumedResult.failure(view, 413,
+                            "The file would be larger than maxSize", null);
+                }
+                if (append) {
+                    Files.write(file, bytes, StandardOpenOption.CREATE,
+                            StandardOpenOption.APPEND, StandardOpenOption.WRITE);
+                } else {
+                    replace(file, bytes);
+                }
+                cache.invalidate(file);
+                ObjectNode written = IkanosMappers.json().createObjectNode();
+                written.put("path", relativePath);
+                written.put("size", Files.size(file));
+                return FileConsumedResult.document(view, written);
+            }
+        } catch (FileBodies.BodyException e) {
+            return FileConsumedResult.failure(view, 400, e.getMessage(), e);
+        } catch (IOException e) {
+            logger.warn("Cannot {} {} of consumes '{}': {}", operation.action(), relativePath,
+                    getNamespace(), e.getMessage());
+            return FileConsumedResult.failure(view, 502, "The file cannot be written", e);
         }
-        return read(operation, view, file, relativePath);
+    }
+
+    /**
+     * Create the missing directories above a file, refusing when the nearest one that exists is
+     * not under the location: a link must not lead a write outside it.
+     */
+    static void createParents(Path realRoot, Path parent) throws IOException {
+        Path existing = parent;
+        while (existing != null && !Files.exists(existing)) {
+            existing = existing.getParent();
+        }
+        if (existing == null || !existing.toRealPath().startsWith(realRoot)) {
+            throw new IOException("The directory of the file is not under the location");
+        }
+        Files.createDirectories(parent);
+    }
+
+    /** Replace a file with {@code bytes} through a temporary file and an atomic move. */
+    static void replace(Path file, byte[] bytes) throws IOException {
+        Path temp = Files.createTempFile(file.getParent(), "." + file.getFileName(), ".tmp");
+        try {
+            Files.write(temp, bytes);
+            try {
+                Files.move(temp, file, StandardCopyOption.ATOMIC_MOVE,
+                        StandardCopyOption.REPLACE_EXISTING);
+            } catch (AtomicMoveNotSupportedException e) {
+                Files.move(temp, file, StandardCopyOption.REPLACE_EXISTING);
+            }
+        } finally {
+            Files.deleteIfExists(temp);
+        }
     }
 
     /**
