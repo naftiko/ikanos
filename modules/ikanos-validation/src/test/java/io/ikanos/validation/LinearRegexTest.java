@@ -229,7 +229,8 @@ class LinearRegexTest {
         "(?:[^\\n]{1000}){1000}", "(?:a{30}){30}", "((a){2,30}b){1,20}", "a{501}",
         "a{300}a{300}", "(?:a{1,300}|a{1,300})", "(?:x{300}){1}y{300}",
         "(?:(?:(?:(?:(){10}){10}){10}){10}){10}", "(?:(?:(?:(?:(?:){10}){10}){10}){10}){10}",
-        "(?:(?:(?:(?:a{0}){10}){10}){10}){10}", "(?:(?:(?:(?:|){10}){10}){10}){10}"})
+        "(?:(?:(?:(?:a{0}){10}){10}){10}){10}", "(?:(?:(?:(?:|){10}){10}){10}){10}",
+        "(?:(?:a{1000}){100}){0,}", "(?:(?:(?:a{60})\\Q\\E{60})\\Q\\E{60})"})
     void findRepeatErrorShouldRefuseRepeatsThatNestPastTheInstructionLimit(String regex) {
         assertNotNull(LinearRegex.findRepeatError(regex), regex);
     }
@@ -237,7 +238,8 @@ class LinearRegexTest {
     @ParameterizedTest
     @ValueSource(strings = {"a{500}", "(?:a{20}){20}", "(?:ab){1,50}(?:cd){1,50}",
         "[{1000}]x", "\\{1000\\}", "\\Q{1000}\\E", "(a{10})(b{40})",
-        "\\x{2014}", "(?:\\x{41}b){20}", "(?:(?:a{30}){20}){0}", "\\p{L}{100}", "(?<n>a{100})"})
+        "\\x{2014}", "(?:\\x{41}b){20}", "(?:(?:a{30}){20}){0}", "\\p{L}{100}", "(?<n>a{100})",
+        "\\Q\\E", "a{0,}", "x\\Q\\E{3}", "\\Qabc\\E{0,}"})
     void findRepeatErrorShouldAcceptRepeatsWithinTheInstructionLimit(String regex) {
         assertNull(LinearRegex.findRepeatError(regex), regex);
     }
