@@ -50,8 +50,9 @@ import tools.jackson.databind.node.ObjectNode;
  * <p>The events a trigger keeps for one key (the value of {@code correlate} or
  * {@code groupBy}) are its <em>buffer</em>: the entries of the durability store's
  * {@link SignalInbox} under {@code buffer:<flow digest>:<key digest>}, one per event, at the
- * path {@code e/<digest of the event's key>} (the trigger's {@code key}, the event ID by
- * default), so a repeat of an event the buffer holds is dropped, and each holding the envelope
+ * path {@code e/<digest of the event's key>} (the trigger's {@code key}; by default the event ID,
+ * or the event name and ID when the trigger names several events), so a repeat of an event the
+ * buffer holds is dropped, and each holding the envelope
  * and the time the engine received it. The buffer outlives the process under {@code local} and
  * is shared under {@code distributed}. An event leaves the buffer once acknowledged: when a start
  * took it, or a correlation discarded it.</p>
