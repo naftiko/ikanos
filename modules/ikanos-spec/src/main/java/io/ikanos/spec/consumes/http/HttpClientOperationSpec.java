@@ -27,6 +27,7 @@ import tools.jackson.databind.annotation.JsonDeserialize;
 import io.ikanos.spec.InputParameterMapDeserializer;
 import io.ikanos.spec.InputParameterSpec;
 import io.ikanos.spec.OperationSpec;
+import io.ikanos.spec.consumes.DelimitedSpec;
 
 /**
  * HTTP Operation Specification Element.
@@ -70,6 +71,18 @@ public class HttpClientOperationSpec extends OperationSpec {
      * §4.7 / §5.1.
      */
     private final AtomicReference<String> maxBinarySize = new AtomicReference<>();
+
+    /**
+     * The dialect of a {@code csv}, {@code tsv} or {@code psv} answer (#74), shared with the
+     * {@code file} adapter through the converter.
+     */
+    private final AtomicReference<DelimitedSpec> delimited = new AtomicReference<>();
+
+    /**
+     * The character set of a text answer, which replaces the upstream {@code Content-Type} one
+     * (#74). A UTF-16 byte-order mark still selects UTF-16.
+     */
+    private final AtomicReference<String> charset = new AtomicReference<>();
 
     /** The {@code inputParameters} as declared, before the query parameter names are added. */
     private final AtomicReference<Map<String, InputParameterSpec>> declaredInputParameters =
@@ -127,6 +140,26 @@ public class HttpClientOperationSpec extends OperationSpec {
 
     public void setMaxBinarySize(String maxBinarySize) {
         this.maxBinarySize.set(maxBinarySize);
+    }
+
+    /** @return the dialect of a delimited answer, or {@code null} for the format's own */
+    @JsonInclude(JsonInclude.Include.NON_NULL)
+    public DelimitedSpec getDelimited() {
+        return delimited.get();
+    }
+
+    public void setDelimited(DelimitedSpec delimited) {
+        this.delimited.set(delimited);
+    }
+
+    /** @return the character set of a text answer, or {@code null} for the upstream's */
+    @JsonInclude(JsonInclude.Include.NON_NULL)
+    public String getCharset() {
+        return charset.get();
+    }
+
+    public void setCharset(String charset) {
+        this.charset.set(charset);
     }
 
     /**

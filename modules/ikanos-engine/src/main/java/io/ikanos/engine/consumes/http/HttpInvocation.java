@@ -52,7 +52,9 @@ public class HttpInvocation extends ConsumedInvocation {
         this.response = new Response(request);
         this.operation = ConsumedOperationView.of(operationSpec,
                 operationSpec != null ? operationSpec.getOutputMediaType() : null,
-                operationSpec != null ? operationSpec.getMaxBinarySize() : null);
+                operationSpec != null ? operationSpec.getMaxBinarySize() : null,
+                operationSpec != null ? operationSpec.getDelimited() : null,
+                operationSpec != null ? operationSpec.getCharset() : null);
     }
 
     /** @return the adapter that prepared this call */

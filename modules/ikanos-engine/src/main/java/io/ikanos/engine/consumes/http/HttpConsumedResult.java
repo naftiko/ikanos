@@ -36,6 +36,7 @@ import io.ikanos.engine.consumes.Outcome;
 import io.ikanos.engine.consumes.RestletBackedResult;
 import io.ikanos.engine.util.ConversionFormat;
 import io.ikanos.engine.util.Converter;
+import io.ikanos.engine.util.TextDecoding;
 import io.ikanos.engine.util.OperationStepExecutor.BinarySizeExceededException;
 import io.ikanos.spec.consumes.http.HttpClientOperationSpec;
 
@@ -91,7 +92,8 @@ public class HttpConsumedResult implements ConsumedResult, RestletBackedResult {
         this.operationSpec = operationSpec;
         this.operation = operationSpec != null
                 ? ConsumedOperationView.of(operationSpec, operationSpec.getOutputMediaType(),
-                        operationSpec.getMaxBinarySize())
+                        operationSpec.getMaxBinarySize(), operationSpec.getDelimited(),
+                        operationSpec.getCharset())
                 : ConsumedOperationView.NONE;
         this.response = response;
     }
@@ -233,12 +235,28 @@ public class HttpConsumedResult implements ConsumedResult, RestletBackedResult {
             textRead = true;
             return null;
         }
-        text = entity.getText();
+        text = decodedText(entity);
         if (!(entity instanceof StringRepresentation)) {
             response.setEntity(new StringRepresentation(text, entity.getMediaType()));
         }
         textRead = true;
         return text;
+    }
+
+    /**
+     * The text of the entity. With a declared {@code charset} (#74), its bytes are decoded with it,
+     * whatever the upstream {@code Content-Type} says, a UTF-16 byte-order mark still winning;
+     * otherwise as the entity's own character set gives it.
+     */
+    private String decodedText(Representation entity) throws IOException {
+        java.nio.charset.Charset declared = TextDecoding.charset(operation.charset());
+        if (declared == null) {
+            return entity.getText();
+        }
+        try (InputStream in = entity.getStream()) {
+            return in == null ? null
+                    : TextDecoding.decode(in.readAllBytes(), declared, declared);
+        }
     }
 
     /**
@@ -265,7 +283,7 @@ public class HttpConsumedResult implements ConsumedResult, RestletBackedResult {
             String body = text();
             document = body == null || body.isEmpty()
                     ? null
-                    : Converter.convertToJson(format, schema, body);
+                    : Converter.convertToJson(format, schema, body, operation.delimited());
         }
         documentRead = true;
         return document;
