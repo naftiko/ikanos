@@ -3440,9 +3440,10 @@ public class IkanosPolychroRulesetTest {
             "$.capability.exposes[0].tools.notify.steps[0].with.text");
         assertReportsAt(UNESCAPED_TAGS_VIOLATIONS, "ikanos-template-unescaped-tag",
             "$.capability.exposes[0].tools.find.steps[1].lookupValue");
-        // A with argument named like free text is data: checked
+        // A free-text key whose value is an object (a tool named title) is read
         assertReportsAt(UNESCAPED_TAGS_VIOLATIONS, "ikanos-template-unescaped-tag",
             "$.capability.exposes[0].tools.title.steps[0].with.text");
+        // A with argument named like free text is data: checked
         assertReportsAt(UNESCAPED_TAGS_VIOLATIONS, "ikanos-template-unescaped-tag",
             "$.capability.exposes[0].tools.notify.steps[0].with.title");
         // A structured JSON body: its values and its keys are templates
