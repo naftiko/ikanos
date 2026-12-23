@@ -149,7 +149,7 @@ class LinearRegexTest {
 
     @ParameterizedTest
     @ValueSource(strings = {"[[:alpha:]]", "[a-z&&[^e]]", "[a[b]]", "\\0101", "\\12", "\\v",
-        "(?U)\\w", "(?iU:a)"})
+        "(?U)\\w", "(?iU:a)", "xa(?i){2}", "ab(?s){0}", "(?:ab)(?-m){0,3}"})
     void findErrorShouldRefuseAPatternJavaAndRe2ReadDifferently(String regex) {
         // Both engines compile each, to different matches
         java.util.regex.Pattern.compile(regex);
