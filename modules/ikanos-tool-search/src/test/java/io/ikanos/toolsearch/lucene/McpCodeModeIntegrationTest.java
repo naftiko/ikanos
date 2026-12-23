@@ -47,7 +47,9 @@ import io.ikanos.engine.exposes.control.ControlServerAdapter;
 import io.ikanos.engine.exposes.control.CodeModeResource;
 import io.ikanos.engine.exposes.mcp.McpServerAdapter;
 import io.ikanos.engine.exposes.mcp.ProtocolDispatcher;
+import io.ikanos.engine.exposes.mcp.codemode.CodeMode;
 import io.ikanos.spec.IkanosSpec;
+import io.ikanos.spec.exposes.mcp.McpCodeModeSpec;
 import io.ikanos.spec.util.IkanosMappers;
 import io.ikanos.spec.util.VersionHelper;
 import tools.jackson.databind.JsonNode;
@@ -357,6 +359,34 @@ class McpCodeModeIntegrationTest {
         JsonNode mapped = result.path("structuredContent").path("result");
         assertEquals("Aurora", mapped.path("names").get(0).asString(), result::toString);
         assertEquals(2, mapped.path("crews").size(), result::toString);
+    }
+
+    @Test
+    void runFlowShouldFailAFlowWhoseMappingReturnsPastTheJsonPathLimitOfCodeMode()
+            throws Exception {
+        Capability capability = capability(yaml("code\n        maxJsonPathResults: 1", CONTROL,
+                ""));
+        assertEquals(1, mcp(capability).getCodeMode().jsonPathLimits().maxResults());
+        JsonNode result = call(capability, "run-flow", run(CREW_FLOW));
+        assertTrue(result.path("isError").asBoolean(), result::toString);
+        assertTrue(result.toString().contains("more than 1 values"), result::toString);
+    }
+
+    @Test
+    void codeModeShouldLowerItsJsonPathLimitsToTheEnginesWhereTheEnginesAreLower()
+            throws Exception {
+        Capability capability = capability(yaml("code", CONTROL.replace("""
+                          enabled: true
+                """, """
+                          enabled: true
+                        jsonPath: { maxNodes: 2000000, maxResults: 1 }
+                """), ""));
+        CodeMode codeMode = mcp(capability).getCodeMode();
+        assertEquals(1, codeMode.jsonPathLimits().maxResults());
+        assertEquals(McpCodeModeSpec.DEFAULT_MAX_JSON_PATH_NODES,
+                codeMode.jsonPathLimits().maxNodes(), "the lower of the two");
+        JsonNode result = call(capability, "run-flow", run(CREW_FLOW));
+        assertTrue(result.path("isError").asBoolean(), result::toString);
     }
 
     @Test

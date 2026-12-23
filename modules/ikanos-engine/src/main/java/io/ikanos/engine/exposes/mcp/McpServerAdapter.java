@@ -302,7 +302,7 @@ public class McpServerAdapter extends ServerAdapter {
                 (name, arguments) -> io.ikanos.engine.exposes.mcp.handler.ToolsCallHandler
                         .callTool(this, name, arguments),
                 bindings != null ? bindings : Map.of(),
-                ToolSearchProviders.find());
+                ToolSearchProviders.find(), getCapability().getJsonPathLimits());
     }
 
     /** @return code mode on this endpoint, or {@code null} when it does not declare it on */

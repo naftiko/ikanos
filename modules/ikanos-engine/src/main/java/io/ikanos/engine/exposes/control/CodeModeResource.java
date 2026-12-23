@@ -107,6 +107,9 @@ public class CodeModeResource extends ServerResource {
                 limits.put("maxResultSize", spec.maxResultSizeOrDefault());
                 limits.put("maxRunsInProgress", spec.maxRunsInProgressOrDefault());
                 limits.put("maxRunsPerHour", spec.maxRunsPerHourOrDefault());
+                // As runs apply them: within the engine's management.jsonPath
+                limits.put("maxJsonPathNodes", codeMode.jsonPathLimits().maxNodes());
+                limits.put("maxJsonPathResults", codeMode.jsonPathLimits().maxResults());
             }
         }
         return root;

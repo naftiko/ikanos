@@ -202,6 +202,17 @@ class EmbeddedCodeModeTest {
     }
 
     @Test
+    void runFlowShouldFailAFlowWhoseMappingReturnsPastTheJsonPathLimitOfItsLimits()
+            throws IOException {
+        EmbeddedCodeMode codeMode = EmbeddedCodeMode.builder().catalog(catalog())
+                .limits(CodeModeLimits.defaults().withMaxJsonPathResults(1)).build();
+        ToolOutcome outcome = tool(codeMode, "run-flow").call(Map.of("flow", SHIP_NAMES));
+        assertInstanceOf(ToolOutcome.VisibleError.class, outcome, outcome::toString);
+        assertTrue(structured(outcome).toString().contains("more than 1 values"),
+                structured(outcome)::toString);
+    }
+
+    @Test
     void runFlowShouldRefuseAFlowThatNeedsApprovalWhenTheHarnessTakesNone() throws IOException {
         EmbeddedCodeMode codeMode = EmbeddedCodeMode.builder().catalog(catalog()).build();
         ToolOutcome outcome = tool(codeMode, "run-flow").call(Map.of("flow", NOTIFY));
@@ -290,6 +301,12 @@ class EmbeddedCodeModeTest {
         assertEquals(McpCodeModeSpec.DEFAULT_MAX_TOOL_CALLS, limits.maxToolCalls());
         assertEquals(McpCodeModeSpec.DEFAULT_TIMEOUT_MS, limits.timeoutMs());
         assertEquals(7, limits.withMaxSteps(7).maxSteps());
+        assertEquals(McpCodeModeSpec.DEFAULT_MAX_JSON_PATH_NODES, limits.maxJsonPathNodes());
+        assertEquals(McpCodeModeSpec.DEFAULT_MAX_JSON_PATH_RESULTS, limits.maxJsonPathResults());
+        McpCodeModeSpec spec = limits.withMaxJsonPathNodes(500).withMaxJsonPathResults(5)
+                .toSpec();
+        assertEquals(500, spec.maxJsonPathNodesOrDefault());
+        assertEquals(5, spec.maxJsonPathResultsOrDefault());
     }
 
     @Test
@@ -298,6 +315,10 @@ class EmbeddedCodeModeTest {
                 () -> CodeModeLimits.defaults().withMaxToolCalls(0));
         assertThrows(IllegalArgumentException.class,
                 () -> CodeModeLimits.defaults().withMaxParallelTracks(17));
+        assertThrows(IllegalArgumentException.class,
+                () -> CodeModeLimits.defaults().withMaxJsonPathNodes(1_000_001));
+        assertThrows(IllegalArgumentException.class,
+                () -> CodeModeLimits.defaults().withMaxJsonPathResults(0));
     }
 
     @Test

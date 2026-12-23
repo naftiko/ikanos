@@ -25,6 +25,7 @@ import io.ikanos.engine.execution.NodeRunner;
 import io.ikanos.engine.execution.StepNode;
 import io.ikanos.engine.execution.StepRun;
 import io.ikanos.engine.step.StepHandlerRegistry;
+import io.ikanos.engine.util.JsonPathLimits;
 import io.ikanos.engine.util.OperationStepExecutor;
 import io.ikanos.engine.util.StepExecutionContext;
 import io.ikanos.spec.exposes.mcp.McpServerToolSpec;
@@ -53,15 +54,21 @@ final class SubmittedFlowRunner extends OperationStepExecutor {
     private final SubmittedFlowToolInvoker invoker;
     private final RunBudget budget;
     private final long maxResultBytes;
+    private final JsonPathLimits jsonPathLimits;
     private final Map<String, String> toolErrors = new ConcurrentHashMap<>();
 
+    /**
+     * @param jsonPathLimits the limits of each JSONPath evaluation of the flow, its mappings
+     *        included; the tools it calls evaluate their own mappings within the engine's
+     */
     SubmittedFlowRunner(String namespace, SubmittedFlowToolInvoker invoker, RunBudget budget,
-            long maxResultBytes) {
+            long maxResultBytes, JsonPathLimits jsonPathLimits) {
         super(null, null);
         this.namespace = namespace;
         this.invoker = invoker;
         this.budget = budget;
         this.maxResultBytes = maxResultBytes;
+        this.jsonPathLimits = jsonPathLimits;
     }
 
     /**
@@ -149,6 +156,12 @@ final class SubmittedFlowRunner extends OperationStepExecutor {
                 return Math.min(steps.guardEvaluationLimit(), GUARD_EVALUATION_LIMIT);
             }
         };
+    }
+
+    /** The JSONPath limits of code mode, which the steps and mappings of the flow run within. */
+    @Override
+    public JsonPathLimits jsonPathLimits() {
+        return jsonPathLimits;
     }
 
     /** Guards and success criteria alike: at most {@value #GUARD_EVALUATION_LIMIT}. */

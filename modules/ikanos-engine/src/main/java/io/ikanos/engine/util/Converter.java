@@ -537,7 +537,8 @@ public class Converter {
      */
     static JsonNode jsonPathFind(JsonNode root, String mapping, boolean retryWithBrackets,
             String authored) {
-        return jsonPathFind(root, mapping, retryWithBrackets, authored, JsonPathLimits.DEFAULT);
+        return jsonPathFind(root, mapping, retryWithBrackets, authored,
+                JsonPathLimits.current());
     }
 
     /**

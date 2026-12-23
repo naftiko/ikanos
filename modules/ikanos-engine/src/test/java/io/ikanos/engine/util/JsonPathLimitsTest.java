@@ -25,6 +25,7 @@ import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.node.ArrayNode;
 import tools.jackson.databind.node.JsonNodeFactory;
 import tools.jackson.databind.node.ObjectNode;
+import io.ikanos.spec.exposes.control.JsonPathManagementSpec;
 
 /**
  * Every JSONPath evaluation reads a bounded number of nodes and returns a bounded number of
@@ -250,5 +251,51 @@ class JsonPathLimitsTest {
         assertEquals(2, Converter.FunctionArguments.of("$.a.concat($.b, $.c)")
                 .pathArguments());
         assertFalse(Converter.FunctionArguments.of("$.a[*].length()").perElement());
+    }
+
+    @Test
+    void ofShouldReadTheControlPortSettingsAndKeepTheDefaultsWithoutThem() {
+        assertEquals(JsonPathLimits.DEFAULT, JsonPathLimits.of(null));
+        JsonPathManagementSpec spec = new JsonPathManagementSpec();
+        assertEquals(JsonPathLimits.DEFAULT, JsonPathLimits.of(spec));
+        spec.setMaxNodes(500);
+        spec.setMaxResults(5);
+        assertEquals(new JsonPathLimits(500, 5), JsonPathLimits.of(spec));
+    }
+
+    @Test
+    void ofShouldRefuseALimitThatIsNotPositive() {
+        JsonPathManagementSpec spec = new JsonPathManagementSpec();
+        spec.setMaxNodes(0);
+        IllegalArgumentException error = assertThrows(IllegalArgumentException.class,
+                () -> JsonPathLimits.of(spec));
+        assertTrue(error.getMessage().contains("management.jsonPath"), error.getMessage());
+    }
+
+    @Test
+    void withinShouldLowerEachLimitToTheCapWhereTheCapIsLower() {
+        JsonPathLimits limits = new JsonPathLimits(100_000, 10_000);
+        assertEquals(limits, limits.within(JsonPathLimits.DEFAULT));
+        assertEquals(new JsonPathLimits(50_000, 10_000),
+                limits.within(new JsonPathLimits(50_000, 50_000)));
+        assertEquals(new JsonPathLimits(100_000, 20),
+                limits.within(new JsonPathLimits(5_000_000, 20)));
+    }
+
+    @Test
+    void bindShouldApplyToEveryEvaluationOnTheThreadAndRestoreTheLimitsBefore() {
+        JsonNode root = document(200);
+        assertEquals(JsonPathLimits.DEFAULT, JsonPathLimits.current());
+        try (JsonPathLimits.Scope outer = JsonPathLimits.bind(new JsonPathLimits(1_000_000,
+                500))) {
+            assertEquals(200, Converter.jsonPathFind(root, "$.items[*].id").size());
+            try (JsonPathLimits.Scope inner = JsonPathLimits.bind(new JsonPathLimits(1_000_000,
+                    100))) {
+                assertThrows(JsonPathLimitException.class,
+                        () -> Converter.jsonPathFind(root, "$.items[*].id"));
+            }
+            assertEquals(500, JsonPathLimits.current().maxResults());
+        }
+        assertEquals(JsonPathLimits.DEFAULT, JsonPathLimits.current());
     }
 }
