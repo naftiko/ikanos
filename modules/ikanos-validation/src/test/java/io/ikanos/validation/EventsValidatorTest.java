@@ -533,6 +533,11 @@ class EventsValidatorTest {
         // A namespace that is neither declared nor imported is still refused
         assertOneError(errors(yaml.replace("ref: fleet.ship-departed",
                 "ref: armada.ship-departed")), "'armada.ship-departed'");
+        // An imported adapter gives no contract, and an imported aggregate no source
+        assertOneError(errors(yaml.replace("ref: fleet.ship-departed",
+                "ref: harbour.berthed")), "not an event contract of an aggregate");
+        assertOneError(errors(yaml.replace("source: harbour.berthed",
+                "source: fleet.ship-departed")), "not an event source of a consumed adapter");
     }
 
     @Test
