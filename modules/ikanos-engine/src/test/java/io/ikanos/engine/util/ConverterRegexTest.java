@@ -14,6 +14,7 @@
 package io.ikanos.engine.util;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTimeoutPreemptively;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -42,6 +43,15 @@ class ConverterRegexTest {
         assertTrue(found.isArray(), found::toString);
         assertEquals(1, found.size(), found::toString);
         assertEquals(2, found.get(0).asInt());
+    }
+
+    @Test
+    void jsonPathFindShouldFailAsALimitWhenAValueIsTooLongForThePattern() {
+        ObjectNode root = JsonNodeFactory.instance.objectNode();
+        root.putArray("items").addObject().put("name", "a".repeat(30_000));
+        JsonPathLimitException error = assertThrows(JsonPathLimitException.class,
+                () -> Converter.jsonPathFind(root, "$.items[?(@.name =~ /(?:a?){200}/)].name"));
+        assertTrue(error.getMessage().contains("(?:a?){200}"), error.getMessage());
     }
 
     @Test

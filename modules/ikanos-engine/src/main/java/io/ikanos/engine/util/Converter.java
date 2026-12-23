@@ -572,6 +572,8 @@ public class Converter {
             return MissingNode.getInstance();
         } catch (JsonPathLimitException e) {
             throw e;
+        } catch (LinearRegex.LimitException e) {
+            throw regexLimit(named, e);
         } catch (Exception e) {
             // If the path contains properties with spaces, try to fix it by converting to bracket
             // notation
@@ -586,6 +588,8 @@ public class Converter {
                         return MissingNode.getInstance();
                     } catch (JsonPathLimitException e2) {
                         throw e2;
+                    } catch (LinearRegex.LimitException e2) {
+                        throw regexLimit(named, e2);
                     } catch (Exception e2) {
                         warnOnce(fixedMapping, e2);
                         return MissingNode.getInstance();
@@ -601,6 +605,14 @@ public class Converter {
             }
             return MissingNode.getInstance();
         }
+    }
+
+    /**
+     * A value too long for a filter's regular expression fails the call as the other limits of
+     * an evaluation do (#1462), naming the mapping as authored.
+     */
+    private static JsonPathLimitException regexLimit(String named, LinearRegex.LimitException e) {
+        return new JsonPathLimitException("JSONPath mapping '" + named + "': " + e.getMessage());
     }
 
     /**

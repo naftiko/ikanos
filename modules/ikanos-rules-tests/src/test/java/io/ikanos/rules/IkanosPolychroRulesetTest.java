@@ -3447,7 +3447,8 @@ public class IkanosPolychroRulesetTest {
 
     /**
      * Patterns that compile on java.util.regex, where Jayway parses them first: the rule must
-     * report exactly those re2j, which runs them, refuses.
+     * report exactly those re2j, which runs them, refuses, and those the two read differently.
+     * The size limit of the engine (500 instructions) is left to the engine.
      */
     private static final List<String> JAVA_PATTERNS = List.of("ab.*", "(a+)+$", "(?i)abc",
         "(?<name>a)", "[[:alpha:]]+", "\\p{L}+", "\\p{Lu}", "\\d{3}-\\d{4}", "a{1000}",
@@ -3457,11 +3458,19 @@ public class IkanosPolychroRulesetTest {
         "(?<=a)b", "(?<!a)b", "(?>a)", "a*+", "a++", "a?+", "a{2}+", "a{1,2}+", "\\Z", "\\G",
         "\\R", "\\h", "\\H", "\\X", "\\e", "\\cA", "\\u0041", "\\N{LATIN SMALL LETTER A}",
         "\\p{IsLatin}", "\\p{InGreek}", "\\p{javaLowerCase}", "\\p{Alpha}", "a{1001}",
-        "a{2,1001}", "(?x)a", "(?u)a", "(?d)a", "\\8", "[\\h]", "(?<n>a)\\k<n>");
+        "a{2,1001}", "(?x)a", "(?u)a", "(?d)a", "\\8", "[\\h]", "(?<n>a)\\k<n>",
+        "[a-z&&[^e]]", "[a[b]]", "\\01");
+
+    /**
+     * Patterns re2j compiles but reads differently from Java, which the engine refuses too
+     * ({@code LinearRegex.findDrift}).
+     */
+    private static final java.util.Set<String> DRIFT_PATTERNS = java.util.Set.of(
+        "[[:alpha:]]+", "\\0101", "\\01", "\\v", "(?U)a", "[a-z&&[^e]]", "[a[b]]");
 
     @Test
     public void jsonpathRegexRuleShouldReportExactlyThePatternsRe2jRefuses() throws IOException {
-        StringBuilder document = new StringBuilder("ikanos: 1.0.0-beta12\npatterns:\n");
+        StringBuilder document = new StringBuilder("patterns:\n");
         for (String pattern : JAVA_PATTERNS) {
             java.util.regex.Pattern.compile(pattern);
             document.append("- '$.a[?(@.n =~ /").append(pattern)
@@ -3473,10 +3482,9 @@ public class IkanosPolychroRulesetTest {
             String output = lint(file.toString()).output();
             for (int i = 0; i < JAVA_PATTERNS.size(); i++) {
                 String pattern = JAVA_PATTERNS.get(i);
-                boolean refused;
+                boolean refused = DRIFT_PATTERNS.contains(pattern);
                 try {
                     com.google.re2j.Pattern.compile(pattern);
-                    refused = false;
                 } catch (com.google.re2j.PatternSyntaxException e) {
                     refused = true;
                 }

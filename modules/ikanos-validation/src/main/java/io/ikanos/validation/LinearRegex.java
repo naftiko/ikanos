@@ -48,10 +48,19 @@ import com.jayway.jsonpath.internal.filter.ValueNodes;
  * class expects it, in another Jayway version, the class fails to initialize, so the engine
  * fails at startup rather than run {@code =~} on a backtracking engine.</p>
  *
- * <p>A pattern re2j does not compile (backreferences, lookarounds, possessive quantifiers,
- * atomic groups, Java-only escapes, the {@code x} and {@code U} flags) fails the load:
- * {@link JsonPaths#findCompileError} reads the patterns of the compiled path through
- * {@link #findError(Object)}.</p>
+ * <p>A pattern is refused when re2j does not compile it (backreferences, lookarounds,
+ * possessive quantifiers, atomic groups, Java-only escapes, the {@code x} and {@code U} flags),
+ * when it compiles to more than {@link #MAX_INSTRUCTIONS} instructions (re2j's time is linear in
+ * the value, but also grows with the program, which nested repeats such as
+ * {@code (?:(?:a?){100}){50}} make large from a short text), and when Java, which Jayway parses
+ * it with first, and RE2 read it differently ({@link #findDrift}). An output mapping with such a
+ * pattern fails the load: {@link JsonPaths#findCompileError} reads the patterns of the compiled
+ * path through {@link #findError(Object)}. At call time, a value longer than
+ * {@link #MAX_WORK} divided by the pattern's size fails the evaluation with a
+ * {@link LimitException}.</p>
+ *
+ * <p>The table is Jayway's, so the swap holds for the whole JVM: an application that embeds the
+ * engine runs its own {@code =~} on re2j too.</p>
  */
 public final class LinearRegex {
 
@@ -66,16 +75,72 @@ public final class LinearRegex {
     /** Most objects of a compiled path {@link #findError(Object)} visits. */
     static final int MAX_VISITED = 100_000;
 
+    /**
+     * Most instructions a pattern compiles to on re2j. The time of a match grows with the value
+     * and with the threads the program keeps alive, up to its size: at this size, a value of a
+     * thousand characters takes milliseconds whatever the pattern. Real patterns compile to tens.
+     */
+    static final int MAX_INSTRUCTIONS = 500;
+
+    /**
+     * Most work one match may take, counted as the pattern's instructions times the characters
+     * of the value: a value of a megabyte for a pattern of ten instructions.
+     */
+    static final long MAX_WORK = 10_000_000L;
+
     private record Key(String regex, int flags) {
     }
 
-    private static final Map<Key, com.google.re2j.Pattern> CACHE = new ConcurrentHashMap<>();
+    /** A pattern compiled on re2j, with the number of instructions of its program. */
+    record Compiled(com.google.re2j.Pattern pattern, int size) {
+
+        /**
+         * Whether the whole {@code value} matches.
+         *
+         * @throws LimitException when the value is too long for the pattern's size
+         */
+        boolean matches(String value) {
+            if ((long) size * value.length() > MAX_WORK) {
+                throw new LimitException("a value of " + value.length() + " characters is too"
+                        + " long for a regular expression (=~) of " + size + " instructions: at"
+                        + " most " + MAX_WORK + " characters times instructions");
+            }
+            return pattern.matches(value);
+        }
+    }
+
+    /**
+     * A match that would take more than {@link #MAX_WORK}. Not an {@code InvalidPathException},
+     * which Jayway reads in a filter as no match: the evaluation fails, and the engine fails
+     * the call as it does for its other JSONPath limits.
+     */
+    public static final class LimitException extends JsonPathException {
+
+        private static final long serialVersionUID = 1L;
+
+        LimitException(String message) {
+            super(message);
+        }
+    }
+
+    private static final Map<Key, Compiled> CACHE = new ConcurrentHashMap<>();
 
     /** The Java pattern Jayway compiles for a pattern node, at parse time. */
     private static final Field COMPILED_PATTERN;
 
+    /** re2j's program of a pattern: {@code Pattern.re2}, {@code RE2.prog}, its size. */
+    private static final Field RE2;
+    private static final Field PROG;
+    private static final Field INST_SIZE;
+
     static {
         try {
+            RE2 = com.google.re2j.Pattern.class.getDeclaredField("re2");
+            RE2.setAccessible(true);
+            PROG = RE2.getType().getDeclaredField("prog");
+            PROG.setAccessible(true);
+            INST_SIZE = PROG.getType().getDeclaredField("instSize");
+            INST_SIZE.setAccessible(true);
             COMPILED_PATTERN = ValueNodes.PatternNode.class.getDeclaredField("compiledPattern");
             COMPILED_PATTERN.setAccessible(true);
             Field table = EvaluatorFactory.class.getDeclaredField("evaluators");
@@ -86,8 +151,8 @@ public final class LinearRegex {
             evaluators.put(RelationalOperator.REGEX, new Re2jEvaluator());
         } catch (ReflectiveOperationException | RuntimeException e) {
             throw new IllegalStateException("Cannot run JSONPath regular expressions (=~) on"
-                    + " re2j: this version of json-path keeps its evaluators elsewhere (#1462)",
-                    e);
+                    + " re2j: this version of json-path or re2j keeps its internals elsewhere"
+                    + " (#1462)", e);
         }
         if (!(EvaluatorFactory.createEvaluator(RelationalOperator.REGEX)
                 instanceof Re2jEvaluator)) {
@@ -119,6 +184,8 @@ public final class LinearRegex {
             return null;
         } catch (IllegalArgumentException e) {
             return e.getMessage();
+        } catch (StackOverflowError e) {
+            return "a regular expression (=~) nests too deeply";
         }
     }
 
@@ -131,7 +198,11 @@ public final class LinearRegex {
      * @param compiled a {@code JsonPath} or one of its parts
      */
     static String findError(Object compiled) {
-        for (java.util.regex.Pattern pattern : patternsOf(compiled)) {
+        List<java.util.regex.Pattern> patterns = patternsOf(compiled);
+        if (patterns == null) {
+            return "the JSONPath is too large to check its regular expressions (=~)";
+        }
+        for (java.util.regex.Pattern pattern : patterns) {
             String error = findError(pattern.pattern(), pattern.flags());
             if (error != null) {
                 return error;
@@ -140,13 +211,19 @@ public final class LinearRegex {
         return null;
     }
 
-    /** The Java patterns reachable from {@code root} through Jayway's own objects. */
+    /**
+     * The Java patterns reachable from {@code root} through Jayway's own objects, or
+     * {@code null} past {@link #MAX_VISITED} objects.
+     */
     static List<java.util.regex.Pattern> patternsOf(Object root) {
         List<java.util.regex.Pattern> found = new ArrayList<>();
         Set<Object> seen = Collections.newSetFromMap(new IdentityHashMap<>());
         Deque<Object> todo = new ArrayDeque<>();
         todo.push(root);
-        while (!todo.isEmpty() && seen.size() < MAX_VISITED) {
+        while (!todo.isEmpty()) {
+            if (seen.size() >= MAX_VISITED) {
+                return null;
+            }
             Object next = todo.pop();
             if (next == null || !seen.add(next)) {
                 continue;
@@ -210,17 +287,18 @@ public final class LinearRegex {
      * and {@code s} as such; {@code d} and {@code u} change nothing (re2j ends a line at
      * {@code \n} only and folds case over Unicode); {@code x} and {@code U} are refused.
      *
-     * @throws IllegalArgumentException with the reason, when re2j refuses it
+     * @throws IllegalArgumentException with the reason, when it is refused
      */
-    static com.google.re2j.Pattern compile(String regex, int flags) {
+    static Compiled compile(String regex, int flags) {
         Key key = new Key(regex, flags);
-        com.google.re2j.Pattern cached = CACHE.get(key);
+        Compiled cached = CACHE.get(key);
         if (cached != null) {
             return cached;
         }
         if ((flags & UNSUPPORTED_FLAGS) != 0) {
-            throw new IllegalArgumentException("a regular expression (=~) takes the flags i, m,"
-                    + " s, d and u only: x and U have no linear-time equivalent");
+            throw new IllegalArgumentException("a regular expression (=~) takes the flags i, m"
+                    + " and s (d and u are accepted and change nothing): x and U have no"
+                    + " linear-time equivalent");
         }
         int re2jFlags = 0;
         if ((flags & java.util.regex.Pattern.CASE_INSENSITIVE) != 0) {
@@ -232,15 +310,28 @@ public final class LinearRegex {
         if ((flags & java.util.regex.Pattern.DOTALL) != 0) {
             re2jFlags |= com.google.re2j.Pattern.DOTALL;
         }
-        com.google.re2j.Pattern compiled;
+        com.google.re2j.Pattern pattern;
         try {
-            compiled = com.google.re2j.Pattern.compile(regex, re2jFlags);
+            pattern = com.google.re2j.Pattern.compile(regex, re2jFlags);
         } catch (PatternSyntaxException e) {
             throw new IllegalArgumentException("a regular expression (=~) runs on RE2, in linear"
                     + " time, which has no backreferences, lookarounds, possessive quantifiers,"
                     + " atomic groups or Java-only escapes: "
                     + e.getMessage().replaceFirst("^error parsing regexp: ", ""), e);
         }
+        String drift = findDrift(regex);
+        if (drift != null) {
+            throw new IllegalArgumentException("a regular expression (=~) must read the same in"
+                    + " Java, which parses it first, and in RE2, which runs it: " + drift);
+        }
+        int size = sizeOf(pattern);
+        if (size > MAX_INSTRUCTIONS) {
+            throw new IllegalArgumentException("a regular expression (=~) compiles to at most "
+                    + MAX_INSTRUCTIONS + " instructions of RE2, and this one to " + size
+                    + ": write shorter bounded repeats, such as {1,50} rather than {1,1000},"
+                    + " and do not nest them");
+        }
+        Compiled compiled = new Compiled(pattern, size);
         if (CACHE.size() >= MAX_CACHED) {
             CACHE.clear();
         }
@@ -248,8 +339,83 @@ public final class LinearRegex {
         return compiled;
     }
 
+    /** The number of instructions of the program re2j compiled {@code pattern} to. */
+    static int sizeOf(com.google.re2j.Pattern pattern) {
+        try {
+            return INST_SIZE.getInt(PROG.get(RE2.get(pattern)));
+        } catch (IllegalAccessException e) {
+            throw new IllegalStateException(e);
+        }
+    }
+
+    /**
+     * Why Java and RE2 read {@code regex} differently, or {@code null}: both compile it, but
+     * a filter would match other values than the author meant. Refused: {@code \0} (Java reads
+     * up to three octal digits after it, RE2 two), a backslash followed by a digit from 1 to 9
+     * (a backreference in Java, an octal escape in RE2), {@code \v} (vertical whitespace in
+     * Java, the vertical tab in RE2), {@code &&} or an unescaped {@code [} in a character class
+     * (an intersection or a union in Java, literal text or a POSIX class such as
+     * {@code [:alpha:]} in RE2), and the inline flag {@code U} (Unicode classes in Java,
+     * ungreedy in RE2).
+     */
+    static String findDrift(String regex) {
+        boolean inClass = false;
+        int n = regex.length();
+        for (int i = 0; i < n; i++) {
+            char c = regex.charAt(i);
+            if (c == '\\') {
+                char next = i + 1 < n ? regex.charAt(i + 1) : 0;
+                if (next == 'Q') {
+                    int end = regex.indexOf("\\E", i + 2);
+                    if (end < 0) {
+                        return null;
+                    }
+                    i = end + 1;
+                } else if (next >= '0' && next <= '9') {
+                    return "\\" + next + " is an octal escape or a backreference: write a"
+                            + " character as \\x{41}";
+                } else if (next == 'v') {
+                    return "\\v is vertical whitespace in Java and the vertical tab in RE2:"
+                            + " write \\x0B or [\\n\\x0B\\f\\r]";
+                } else {
+                    i++;
+                }
+            } else if (inClass) {
+                if (c == ']') {
+                    inClass = false;
+                } else if (c == '[') {
+                    return "[ in a character class is a union in Java and a POSIX class or"
+                            + " text in RE2: escape it as \\[";
+                } else if (c == '&' && i + 1 < n && regex.charAt(i + 1) == '&') {
+                    return "&& in a character class is an intersection in Java and text in"
+                            + " RE2";
+                }
+            } else if (c == '[') {
+                inClass = true;
+                // A ] right after [ or [^ is a literal
+                if (i + 1 < n && regex.charAt(i + 1) == '^') {
+                    i++;
+                }
+                if (i + 1 < n && regex.charAt(i + 1) == ']') {
+                    i++;
+                }
+            } else if (c == '(' && regex.startsWith("(?", i)) {
+                int j = i + 2;
+                while (j < n && (Character.isLetter(regex.charAt(j))
+                        || regex.charAt(j) == '-')) {
+                    if (regex.charAt(j) == 'U') {
+                        return "the inline flag U means Unicode classes in Java and ungreedy"
+                                + " in RE2";
+                    }
+                    j++;
+                }
+            }
+        }
+        return null;
+    }
+
     /** The pattern of a pattern node, compiled on re2j. */
-    static com.google.re2j.Pattern compile(ValueNodes.PatternNode node) {
+    static Compiled compile(ValueNodes.PatternNode node) {
         java.util.regex.Pattern java;
         try {
             java = (java.util.regex.Pattern) COMPILED_PATTERN.get(node);
@@ -284,7 +450,7 @@ public final class LinearRegex {
 
         private static boolean test(ValueNodes.PatternNode node, ValueNode input,
                 PredicateContext ctx) {
-            com.google.re2j.Pattern pattern = compile(node);
+            Compiled pattern = compile(node);
             if (input.isValueListNode()) {
                 return matchesAny(pattern, input);
             }
@@ -294,7 +460,7 @@ public final class LinearRegex {
             return pattern.matches(textOf(input));
         }
 
-        private static boolean matchesAny(com.google.re2j.Pattern pattern, ValueNode list) {
+        private static boolean matchesAny(Compiled pattern, ValueNode list) {
             if (!list.isValueListNode()) {
                 return false;
             }

@@ -132,12 +132,57 @@ class LinearRegexTest {
         java.util.regex.Pattern.compile(regex);
         String error = LinearRegex.findError(regex, 0);
         assertNotNull(error, regex);
-        assertTrue(error.contains("linear time"), error);
+        assertTrue(error.contains("linear time") || error.contains("instructions"), error);
     }
 
     @ParameterizedTest
-    @ValueSource(strings = {"ab.*", "(a+)+$", "(?i)abc", "(?<name>a)", "[[:alpha:]]+", "\\p{L}+",
-        "\\d{3}-\\d{4}", "a{1000}", "\\Qa.b\\E", "\\/", "^a|b$", "\\x41\\x{42}"})
+    @ValueSource(strings = {"a{1000}", "(?:(?:a?){100}){50}", "(?:(?:a?){1000}){120}",
+        "[a-z]{1,400}"})
+    void findErrorShouldRefuseAPatternThatCompilesToTooManyInstructions(String regex) {
+        java.util.regex.Pattern.compile(regex);
+        String error = LinearRegex.findError(regex, 0);
+        assertNotNull(error, regex);
+        assertTrue(error.contains("at most " + LinearRegex.MAX_INSTRUCTIONS + " instructions"),
+                error);
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"[[:alpha:]]", "[a-z&&[^e]]", "[a[b]]", "\\0101", "\\12", "\\v",
+        "(?U)\\w", "(?iU:a)"})
+    void findErrorShouldRefuseAPatternJavaAndRe2ReadDifferently(String regex) {
+        // Both engines compile each, to different matches
+        java.util.regex.Pattern.compile(regex);
+        String error = LinearRegex.findError(regex, 0);
+        assertNotNull(error, regex);
+        assertTrue(error.contains("read the same"), error);
+    }
+
+    @Test
+    void matchesShouldFailWhenTheValueIsTooLongForThePatternSize() {
+        LinearRegex.Compiled compiled = LinearRegex.compile("(?:a?){100}", 0);
+        String value = "a".repeat((int) (LinearRegex.MAX_WORK / compiled.size()) + 1);
+        assertThrows(LinearRegex.LimitException.class, () -> compiled.matches(value));
+        assertTrue(compiled.matches("a".repeat(50)));
+    }
+
+    @Test
+    void findErrorShouldRefuseACompiledPathTooLargeToWalk() {
+        List<Object> objects = java.util.stream.IntStream.rangeClosed(0, LinearRegex.MAX_VISITED)
+                .mapToObj(i -> new Object()).toList();
+        assertNull(LinearRegex.patternsOf(objects));
+        assertNotNull(LinearRegex.findError((Object) objects));
+    }
+
+    @Test
+    void evaluateShouldMatchAPatternThatEndsWithAnEscapedBackslash() {
+        String json = "{\"items\":[{\"n\":\"a\\\\\"},{\"n\":\"a/\"}]}";
+        assertEquals(List.of("a\\"), read(json, "$.items[?(@.n =~ /a\\\\/)].n"));
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"ab.*", "(a+)+$", "(?i)abc", "(?<name>a)", "[a-z]+", "\\p{L}+",
+        "\\d{3}-\\d{4}", "a{3,5}", "[a-z]{1,50}", "\\Qa.b\\E", "\\/", "^a|b$", "\\x41\\x{42}",
+        "\\\\1", "[\\[a]", "(?is-m:a)"})
     void findErrorShouldAcceptAPatternRe2jCompiles(String regex) {
         assertNull(LinearRegex.findError(regex, 0), regex);
     }
@@ -188,6 +233,6 @@ class LinearRegexTest {
         for (int i = 0; i < LinearRegex.MAX_CACHED + 10; i++) {
             LinearRegex.compile("a" + i, 0);
         }
-        assertEquals("a1", LinearRegex.compile("a1", 0).pattern());
+        assertEquals("a1", LinearRegex.compile("a1", 0).pattern().pattern());
     }
 }

@@ -599,6 +599,11 @@ class SubmittedFlowValidatorTest {
                 "<value>"));
         assertEquals("$.a[?(@.n == '<value>')]", JsonPaths.withoutQuoted(
                 "$.a[?(@.n == 'x =~ /alice')]", "<value>"));
+        // A pattern that ends with an escaped backslash closes at the next slash
+        assertEquals("$.a[?(@.n =~ /<value>/ && @.m == '<value>')]", JsonPaths.withoutQuoted(
+                "$.a[?(@.n =~ /alice\\\\/ && @.m == 'x/y')]", "<value>"));
+        assertEquals(null,
+                JsonPaths.findForeignText("$.a[?(@.n =~ /alice\\\\/ && @.m == 'x/y')]"));
     }
 
     @Test

@@ -48,6 +48,6 @@ capability:
         call: lago.list-invoices
         outputParameters:
         - type: array
-          mapping: '$.invoices[?(@.note =~ /(?i)a b|[\p{L}]{2,1000}/s)]'
+          mapping: '$.invoices[?(@.note =~ /(?i)a b|[\p{L}]{2,50}/s)]'
           items:
             type: object
