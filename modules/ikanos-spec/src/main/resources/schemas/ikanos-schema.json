@@ -28,6 +28,9 @@
             "$ref": "#/$defs/ConsumesSql"
           },
           {
+            "$ref": "#/$defs/ConsumesFile"
+          },
+          {
             "$ref": "#/$defs/ConsumesGrpc"
           },
           {
@@ -45,7 +48,7 @@
         ]
       },
       "minItems": 1,
-      "description": "Root section of a standalone consumes file. Each entry is an inline `ConsumesHttp` (`type: http`), an inline `ConsumesMcp` (`type: mcp`), an inline `ConsumesSql` (`type: sql`), `ConsumesGrpc` (`type: grpc`), `ConsumesGraphql` (`type: graphql`), `ConsumesSmithy` (`type: smithy`), `ConsumesOas` (`type: oas`), or an `ImportEntry` (with a `from` URI). Not allowed in a capability document: use `capability.consumes`."
+      "description": "Root section of a standalone consumes file. Each entry is an inline `ConsumesHttp` (`type: http`), an inline `ConsumesMcp` (`type: mcp`), an inline `ConsumesSql` (`type: sql`), an inline `ConsumesFile` (`type: file`), `ConsumesGrpc` (`type: grpc`), `ConsumesGraphql` (`type: graphql`), `ConsumesSmithy` (`type: smithy`), `ConsumesOas` (`type: oas`), or an `ImportEntry` (with a `from` URI). Not allowed in a capability document: use `capability.consumes`."
     },
     "exposes": {
       "type": "array",
@@ -1289,7 +1292,7 @@
         },
         "consumes": {
           "type": "array",
-          "description": "Consumed client adapters. Inline `ConsumesHttp`, `ConsumesMcp`, `ConsumesSql`, `ConsumesGrpc`, `ConsumesGraphql`, `ConsumesSmithy` or `ConsumesOas` entries, or `ImportEntry` references to a shared consumes file.",
+          "description": "Consumed client adapters. Inline `ConsumesHttp`, `ConsumesMcp`, `ConsumesSql`, `ConsumesFile`, `ConsumesGrpc`, `ConsumesGraphql`, `ConsumesSmithy` or `ConsumesOas` entries, or `ImportEntry` references to a shared consumes file.",
           "items": {
             "oneOf": [
               {
@@ -1300,6 +1303,9 @@
               },
               {
                 "$ref": "#/$defs/ConsumesSql"
+              },
+              {
+                "$ref": "#/$defs/ConsumesFile"
               },
               {
                 "$ref": "#/$defs/ConsumesGrpc"
@@ -4227,6 +4233,354 @@
         ]
       },
       "additionalProperties": false
+    },
+    "ConsumesFile": {
+      "type": "object",
+      "description": "Inline file adapter: local or mounted files under one root directory, used as a data source. Its operations read a file, list a directory, write or append to a file, and are called like consumed HTTP operations, from a unit's `call:` or a step's `what:` (`namespace.operation`).\n\n**When to use** \u2014 Files exported to a mounted volume (CSV, XML, JSON, HTML, PDF...) that must back an MCP tool, a REST operation or a flow step, without an HTTP file server in front of them.\n**Execution model** \u2014 Every path resolves under `location`: `..`, absolute paths and symbolic links that leave it are refused, and so is a path placeholder value that holds `/`, `\\` or `..`. A read parses the file with the same converter as the HTTP adapter, so each `outputRawFormat` gives the same JSON as over HTTP; without `outputRawFormat`, the file extension decides. Parsed content is cached per replica (see `cache`); binary content is never cached. A missing file answers `404`; a file that does not parse, or above `maxSize`, `502`; a write that would leave a file above `maxSize` `413`. The adapter never deletes a file.\n**See also** \u2014 `ConsumesHttp`, `McpResource` (`location`, to serve a directory as MCP resources as is).",
+      "properties": {
+        "namespace": {
+          "$ref": "#/$defs/IdentifierKebab",
+          "description": "Unique adapter identifier (kebab-case). Used as the call target, `namespace.operation`, in a unit's `call:` or a step's `what:`."
+        },
+        "type": {
+          "type": "string",
+          "const": "file"
+        },
+        "description": {
+          "type": "string",
+          "description": "What the files hold and where they come from, such as a nightly export. Agents use this to decide which adapter to call."
+        },
+        "location": {
+          "type": "string",
+          "pattern": "^file:///",
+          "description": "`file:///` URI of the root directory, resolved as for MCP static resources: an absolute URI (`file:///srv/exports`) names the directory directly; a relative one (`file:///./data/catalog`) is resolved against the working directory of the Ikanos process."
+        },
+        "maxSize": {
+          "$ref": "#/$defs/BinarySize",
+          "description": "Largest file an operation reads or leaves after a write, counted in bytes before decoding. An operation's own `maxSize` replaces it. Default: `10MiB`."
+        },
+        "cache": {
+          "$ref": "#/$defs/FileCache"
+        },
+        "resources": {
+          "type": "object",
+          "propertyNames": {
+            "$ref": "#/$defs/IdentifierKebab"
+          },
+          "additionalProperties": {
+            "$ref": "#/$defs/ConsumedFileResource"
+          },
+          "description": "Files and directories under `location`, keyed by resource name.",
+          "minProperties": 1
+        }
+      },
+      "required": [
+        "namespace",
+        "type",
+        "location",
+        "resources"
+      ],
+      "additionalProperties": false
+    },
+    "FileCache": {
+      "type": "object",
+      "description": "When a file adapter reads a file again instead of answering from its cache of parsed content. The cache is per replica and bounded in entries and bytes; binary content is never cached, and a write drops the entry of the file it changes.",
+      "properties": {
+        "refresh": {
+          "type": "string",
+          "enum": [
+            "onChange",
+            "ttl",
+            "onLoad",
+            "never"
+          ],
+          "default": "onChange",
+          "description": "`onChange` (default): read again when the file's modified time or size differs from the cached entry, checked on each call; a file still being written is read once its size is stable between two checks. `ttl`: read again once the cached content is older than `ttl`, for network mounts where metadata checks are costly. `onLoad`: read once, when the capability loads (a file whose path has placeholders, on its first call), for reference data baked into the image. `never`: read on every call, nothing is cached."
+        },
+        "ttl": {
+          "$ref": "#/$defs/IsoDuration",
+          "description": "How long cached content is used, with `refresh: ttl`, such as `PT5M`."
+        }
+      },
+      "if": {
+        "properties": {
+          "refresh": {
+            "const": "ttl"
+          }
+        },
+        "required": [
+          "refresh"
+        ]
+      },
+      "then": {
+        "required": [
+          "ttl"
+        ]
+      },
+      "else": {
+        "not": {
+          "required": [
+            "ttl"
+          ]
+        }
+      },
+      "additionalProperties": false
+    },
+    "ConsumedFileResource": {
+      "type": "object",
+      "description": "A file, or a directory for `list`, under the `location` of a `ConsumesFile`.",
+      "properties": {
+        "title": {
+          "type": "string",
+          "description": "Human-readable title for editors and documentation. Does not affect runtime behavior."
+        },
+        "tags": {
+          "type": "array",
+          "description": "Arbitrary string tags for filtering and discovery.",
+          "items": {
+            "type": "string"
+          }
+        },
+        "description": {
+          "type": "string",
+          "description": "What this file or directory holds."
+        },
+        "path": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Path relative to `location`, with `/` between directories, such as `products-{{region}}.csv` or `exports`. A `{{name}}` placeholder takes the call parameter of the same name, as in an HTTP resource path; a value that holds `/`, `\\` or `..` is refused, so a caller names one file, never a directory."
+        },
+        "inputParameters": {
+          "type": "object",
+          "propertyNames": {
+            "pattern": "^[a-zA-Z0-9-_*]+$"
+          },
+          "additionalProperties": {
+            "$ref": "#/$defs/ConsumedFileInputParameter"
+          },
+          "description": "Resource-level path parameters shared by all operations, keyed by parameter name."
+        },
+        "operations": {
+          "type": "object",
+          "propertyNames": {
+            "$ref": "#/$defs/IdentifierKebab"
+          },
+          "additionalProperties": {
+            "$ref": "#/$defs/ConsumedFileOperation"
+          },
+          "description": "Operations on this file or directory, keyed by operation name.",
+          "minProperties": 1
+        }
+      },
+      "required": [
+        "path",
+        "operations"
+      ],
+      "additionalProperties": false
+    },
+    "ConsumedFileInputParameter": {
+      "type": "object",
+      "description": "A path parameter of a file resource. A `{{name}}` placeholder of the path already takes the call parameter of the same name: declare one only to give it a `value`. Query, header and the other HTTP locations do not exist for a file.",
+      "properties": {
+        "in": {
+          "type": "string",
+          "const": "path"
+        },
+        "value": {
+          "type": "string",
+          "description": "Value of the parameter, a static value or a Mustache template resolved from the call parameters."
+        }
+      },
+      "required": [
+        "in"
+      ],
+      "additionalProperties": false
+    },
+    "ConsumedFileOperation": {
+      "type": "object",
+      "description": "An operation on a file or a directory of a `ConsumesFile`. `read` and `list` are safe, idempotent and cacheable; `write` is idempotent but not safe; `append` is neither: a read-only MCP tool, an MCP resource, a REST operation with a safe method, or a flow with `semantics.safe: true` cannot reach a `write` or an `append`.",
+      "properties": {
+        "title": {
+          "type": "string",
+          "description": "Human-readable title for editors and documentation. Does not affect runtime behavior."
+        },
+        "tags": {
+          "type": "array",
+          "description": "Arbitrary string tags for filtering and discovery.",
+          "items": {
+            "type": "string"
+          }
+        },
+        "description": {
+          "type": "string",
+          "description": "Used to provide *meaningful* information about the operation. Remember, in a world of agents, context is king."
+        },
+        "action": {
+          "type": "string",
+          "enum": [
+            "read",
+            "list",
+            "write",
+            "append"
+          ],
+          "default": "read",
+          "description": "`read` (default): the content of one file, parsed by `outputRawFormat`. `list`: the files of a directory, as an array of `{name, path, size, mediaType, modified}`, `path` relative to `location` (a flow can pass it to a `read`). `write`: create or replace a file with `body`, atomically. `append`: add `body` to the end of a file, creating it when absent; a delimited file gets rows without a second header. Missing parent directories are created under `location`."
+        },
+        "glob": {
+          "type": "string",
+          "minLength": 1,
+          "description": "File name pattern of a `list`, such as `*.xml` or `report-*.{csv,tsv}`, matched against names in the directory. Default: every file. Only for `list`."
+        },
+        "maxSize": {
+          "$ref": "#/$defs/BinarySize",
+          "description": "Largest file this operation reads or leaves after a write, replacing the adapter's `maxSize`."
+        },
+        "inputParameters": {
+          "type": "object",
+          "propertyNames": {
+            "pattern": "^[a-zA-Z0-9-_*]+$"
+          },
+          "additionalProperties": {
+            "$ref": "#/$defs/ConsumedFileInputParameter"
+          },
+          "description": "Operation path parameters, keyed by parameter name."
+        },
+        "outputRawFormat": {
+          "type": "string",
+          "enum": [
+            "json",
+            "xml",
+            "avro",
+            "protobuf",
+            "csv",
+            "tsv",
+            "psv",
+            "yaml",
+            "html",
+            "markdown",
+            "binary"
+          ],
+          "description": "Format of the file, parsed as by `ConsumedHttpOperation.outputRawFormat`, so a capability can switch between `http` and `file` without changing its output parameters. When absent, the extension decides: `.json`; `.xml`; `.yaml`, `.yml`; `.csv`; `.tsv`, `.tab`; `.psv`; `.html`, `.htm`; `.md`, `.markdown`; `.pb`, `.binpb` (`protobuf`); `.avro`; any other extension is `binary`. For a `write` or an `append`, the format the `body` is written in. Ignored by `list`."
+        },
+        "outputMediaType": {
+          "type": "string",
+          "description": "Media type of the content, as on `ConsumedHttpOperation`. For `binary`, the default is guessed from the file extension, else `application/octet-stream`."
+        },
+        "maxBinarySize": {
+          "$ref": "#/$defs/BinarySize",
+          "description": "Per-operation override of the exposing adapter's `maxBinarySize`, as on `ConsumedHttpOperation`. Only meaningful for `binary`."
+        },
+        "outputSchema": {
+          "type": "string",
+          "description": "Format-specific schema or selector, as on `ConsumedHttpOperation`: the `.proto` or `.avsc` file for `protobuf` and `avro` (required for them), a CSS selector for `html`, a heading prefix for `markdown`."
+        },
+        "delimited": {
+          "$ref": "#/$defs/DelimitedOptions",
+          "description": "Dialect of a `csv`, `tsv` or `psv` file, read and written. Ignored for the other formats."
+        },
+        "charset": {
+          "$ref": "#/$defs/Charset",
+          "description": "Character set of a text file, read and written. Default: UTF-8. A UTF-16 byte-order mark selects UTF-16 on a read."
+        },
+        "outputParameters": {
+          "type": "object",
+          "additionalProperties": {
+            "$ref": "#/$defs/ConsumedOutputParameter"
+          },
+          "description": "Values extracted with JsonPath from the parsed content, as on `ConsumedHttpOperation`."
+        },
+        "body": {
+          "$ref": "#/$defs/FileRequestBody",
+          "description": "Content a `write` or an `append` puts in the file, required for them and refused otherwise."
+        }
+      },
+      "allOf": [
+        {
+          "if": {
+            "properties": {
+              "action": {
+                "enum": [
+                  "write",
+                  "append"
+                ]
+              }
+            },
+            "required": [
+              "action"
+            ]
+          },
+          "then": {
+            "required": [
+              "body"
+            ]
+          },
+          "else": {
+            "not": {
+              "required": [
+                "body"
+              ]
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "action": {
+                "const": "list"
+              }
+            },
+            "required": [
+              "action"
+            ]
+          },
+          "then": {
+            "not": {
+              "anyOf": [
+                {
+                  "required": [
+                    "outputRawFormat"
+                  ]
+                },
+                {
+                  "required": [
+                    "delimited"
+                  ]
+                },
+                {
+                  "required": [
+                    "charset"
+                  ]
+                }
+              ]
+            }
+          },
+          "else": {
+            "not": {
+              "required": [
+                "glob"
+              ]
+            }
+          }
+        }
+      ],
+      "additionalProperties": false
+    },
+    "FileRequestBody": {
+      "description": "Content a file `write` or `append` puts in the file, in the HTTP request body forms that make sense for a file:\n- `json` \u2192 `data` written in the file's format: JSON, YAML, XML, or rows of a `csv`, `tsv` or `psv` file (an object per row, or one object); refused for `html`, `markdown`, `protobuf` and `avro`\n- `text` / `xml` / `sparql` \u2192 the rendered string, as is\n- `binary` \u2192 the decoded bytes of a base64 value (a file input's `data`)\n- raw string \u2192 the rendered string, as is\nForm bodies (`formUrlEncoded`, `multipartForm`) are refused.",
+      "oneOf": [
+        {
+          "$ref": "#/$defs/RequestBodyJson"
+        },
+        {
+          "$ref": "#/$defs/RequestBodyText"
+        },
+        {
+          "$ref": "#/$defs/RequestBodyBinary"
+        },
+        {
+          "$ref": "#/$defs/RequestBodyRaw"
+        }
+      ]
     },
     "DelimitedOptions": {
       "type": "object",
