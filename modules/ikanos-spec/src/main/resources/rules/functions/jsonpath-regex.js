@@ -9,21 +9,26 @@
  *   - a lookahead or lookbehind (`(?=`, `(?!`, `(?<=`, `(?<!`), an atomic group (`(?>`) or a
  *     comment group (`(?#`);
  *   - a possessive quantifier (`a*+`, `a++`, `a?+`, `a{2}+`);
- *   - an inline flag other than `i`, `m`, `s` and `U` (`(?x)`, `(?u)`, `(?d)`);
+ *   - an inline flag other than `i`, `m` and `s` (`(?x)`, `(?u)`, `(?d)`, and `(?U)`, which
+ *     means Unicode classes in Java and ungreedy in RE2);
  *   - an escape Java has and RE2 does not (`\Z`, `\G`, `\R`, `\h`, `\X`, `\e`, `\cA`, `\uFFFF`,
  *     `\N{...}`, ...), and a Java property class (`\p{IsLatin}`, `\p{InGreek}`,
  *     `\p{javaLowerCase}`, `\p{Alpha}`, ...);
  *   - a repeat count above 1000 (`a{1001}`);
- *   - the flags `x` and `U` after the closing slash (`/a/x`).
+ *   - the flags `x` and `U` after the closing slash (`/a/x`);
+ *   - what Java, which Jayway parses the pattern with first, and RE2 read differently: `\0`
+ *     and a backslash before any digit (octal escapes or backreferences), `\v` (vertical
+ *     whitespace in Java, the vertical tab in RE2), `&&` or an unescaped `[` in a character
+ *     class (an intersection or a union in Java; text or a POSIX class in RE2).
  *
  * Every string of the document that starts with `$` is read as a JSONPath: a slash outside a
  * quoted string, after a filter opens (`[?`), starts a regular expression, as Jayway reads it.
  * Each finding is reported once per pattern, at the string that holds it. The engine also
- * refuses a pattern whose repetitions nest past RE2's size limit, which this function does not
- * compute.
+ * refuses a pattern that compiles to more than 500 RE2 instructions (long or nested bounded
+ * repeats, such as `a{1000}` or `(?:a?{100}){50}`), which this function does not compute.
  */
 const ESCAPE_LETTERS = "aftnrvxdDsSwWbBAzpPQE";
-const INLINE_FLAGS = "imsU";
+const INLINE_FLAGS = "ims";
 const JAVA_POSIX = new Set(["Lower", "Upper", "ASCII", "Alpha", "Digit", "Alnum", "Punct",
   "Graph", "Print", "Blank", "Cntrl", "XDigit", "Space"]);
 const REGEX_FLAGS = "dimsuxU";
@@ -128,6 +133,12 @@ function re2Refusal(pattern, flags) {
       if (next >= "1" && next <= "9") {
         return "backreference \\" + next;
       }
+      if (next === "0") {
+        return "octal escape \\0, which Java and RE2 read differently";
+      }
+      if (next === "v") {
+        return "\\v, vertical whitespace in Java and the vertical tab in RE2";
+      }
       if (/[A-Za-z]/.test(next)) {
         if (!ESCAPE_LETTERS.includes(next)) {
           return "escape \\" + next;
@@ -145,6 +156,10 @@ function re2Refusal(pattern, flags) {
     if (inClass) {
       if (c === "]") {
         inClass = false;
+      } else if (c === "[") {
+        return "[ in a character class, a union in Java and a POSIX class or text in RE2";
+      } else if (c === "&" && pattern[i + 1] === "&") {
+        return "&& in a character class, an intersection in Java and text in RE2";
       }
       continue;
     }

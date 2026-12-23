@@ -54,12 +54,15 @@ public final class JsonPaths {
         JsonPath compiled;
         try {
             compiled = JsonPath.compile(m);
+        } catch (StackOverflowError e) {
+            // Jayway and java.util.regex parse nested parentheses recursively
+            return "the JSONPath nests too deeply";
         } catch (Exception e) {
             String fixed = retryWithBrackets ? fixJsonPathWithSpaces(m) : m;
             if (!fixed.equals(m)) {
                 try {
                     return LinearRegex.findError(JsonPath.compile(fixed));
-                } catch (Exception e2) {
+                } catch (Exception | StackOverflowError e2) {
                     // Report the error of the expression as written
                 }
             }

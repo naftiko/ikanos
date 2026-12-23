@@ -615,8 +615,12 @@ rules:
       groups (`(?>`), possessive quantifiers (`a++`), Java-only escapes (`\Z`,
       `\G`, `\R`, `\h`, `\X`, `\uFFFF`, ...) or Java property classes
       (`\p{IsLatin}`, `\p{Alpha}`, ...), no repeat count above 1000, inline flags
-      other than `i`, `m`, `s` and `U`, and no `x` or `U` flag after the closing
-      slash. The engine refuses a capability with such a pattern at load: rewrite
+      other than `i`, `m` and `s`, and no `x` or `U` flag after the closing slash.
+      Constructs Java and RE2 read differently are refused too: `\0` and a
+      backslash before a digit, `\v`, and `&&` or an unescaped `[` in a character
+      class. The engine refuses a capability with such a pattern at load, and also
+      a pattern that compiles to more than 500 RE2 instructions (long or nested
+      bounded repeats such as `a{1000}`), which this rule does not compute: rewrite
       it in syntax both Java and RE2 read (Jayway parses the pattern with Java
       first), such as `\z` for `\Z`, or a general category (`\p{L}`) or a range
       for a script class. Every string that starts with `$` is read as a JSONPath.
