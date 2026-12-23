@@ -168,6 +168,16 @@ final class FileConsumedResult implements ConsumedResult, RestletBackedResult {
         return document;
     }
 
+    /** @return the decoded text of a text file, as read, or {@code null} (for the cache) */
+    String parsedText() {
+        return text;
+    }
+
+    /** @return the bytes of a Protobuf or Avro file, or {@code null} (for the cache) */
+    byte[] raw() {
+        return raw;
+    }
+
     /** The document is built here, from the file, not converted back from text. */
     @Override
     public boolean nativeDocument() {

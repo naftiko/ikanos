@@ -18,10 +18,17 @@ import java.io.IOException;
 import java.io.InputStream;
 import java.nio.charset.Charset;
 import java.nio.charset.StandardCharsets;
+import java.nio.file.DirectoryStream;
+import java.nio.file.FileSystems;
 import java.nio.file.Files;
 import java.nio.file.NoSuchFileException;
 import java.nio.file.Path;
+import java.nio.file.PathMatcher;
+import java.nio.file.attribute.BasicFileAttributes;
+import java.time.Duration;
+import java.time.format.DateTimeParseException;
 import java.util.ArrayList;
+import java.util.Comparator;
 import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -30,6 +37,8 @@ import java.util.Set;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.node.ArrayNode;
+import tools.jackson.databind.node.ObjectNode;
 import io.ikanos.Capability;
 import io.ikanos.engine.consumes.ClientAdapter;
 import io.ikanos.engine.consumes.ConsumedOperationView;
@@ -42,9 +51,11 @@ import io.ikanos.engine.util.TextDecoding;
 import io.ikanos.spec.InputParameterSpec;
 import io.ikanos.spec.OutputParameterSpec;
 import io.ikanos.spec.consumes.DelimitedSpec;
+import io.ikanos.spec.consumes.file.FileCacheSpec;
 import io.ikanos.spec.consumes.file.FileClientSpec;
 import io.ikanos.spec.consumes.file.FileOperationSpec;
 import io.ikanos.spec.consumes.file.FileResourceSpec;
+import io.ikanos.spec.util.IkanosMappers;
 import io.ikanos.validation.BinarySize;
 
 /**
@@ -56,11 +67,21 @@ import io.ikanos.validation.BinarySize;
  * value that holds {@code /}, {@code \} or {@code ..}, then resolves it under {@code location}
  * through {@link SafePathResolver}, which refuses a path or a symbolic link that leaves it. A read
  * parses the file with the shared {@link Converter}, so each {@code outputRawFormat} yields the
- * same JSON as over HTTP.</p>
+ * same JSON as over HTTP, and keeps the result in a {@link FileContentCache} as the
+ * {@code cache.refresh} policy says. A list reads one directory.</p>
  */
 public class FileClientAdapter extends ClientAdapter {
 
     private static final Logger logger = LoggerFactory.getLogger(FileClientAdapter.class);
+
+    /** Most files a {@code list} returns: a larger directory fails the call. */
+    static final int MAX_LISTED_FILES = 10_000;
+
+    /** How many times a read retries a file whose size or modified time changed under it. */
+    static final int STABLE_READ_ATTEMPTS = 3;
+
+    /** How long a read waits before it checks again a file that is being written. */
+    static final long STABLE_READ_WAIT_MS = 50;
 
     /** The formats a file operation may declare: the HTTP ones. */
     private static final Set<String> FORMATS = Set.of("json", "xml", "avro", "protobuf", "csv",
@@ -69,6 +90,9 @@ public class FileClientAdapter extends ClientAdapter {
     private final String location;
     private final Path root;
     private final Map<String, Operation> operations;
+    private final String refresh;
+    private final Duration ttl;
+    private final FileContentCache cache = new FileContentCache();
 
     /**
      * One declared operation, with what the load resolved once: its resource, size cap and
@@ -81,8 +105,14 @@ public class FileClientAdapter extends ClientAdapter {
             return spec.effectiveAction();
         }
 
-        /** The format of the file at {@code relativePath}: declared, else by its extension. */
+        /**
+         * The format of the file at {@code relativePath}: declared, else by its extension; a
+         * listing is a JSON document.
+         */
         String format(String relativePath) {
+            if (FileOperationSpec.LIST.equals(action())) {
+                return "json";
+            }
             return FileFormats.of(spec.getOutputRawFormat(), relativePath);
         }
 
@@ -107,6 +137,10 @@ public class FileClientAdapter extends ClientAdapter {
                     + "': location is not a valid file:/// URI", e);
         }
         long adapterMax = parseSize(namespace, "maxSize", spec.getMaxSize());
+        FileCacheSpec cacheSpec = spec.getCache();
+        this.refresh = cacheSpec != null && cacheSpec.getRefresh() != null
+                ? cacheSpec.getRefresh() : FileCacheSpec.ON_CHANGE;
+        this.ttl = parseTtl(namespace, refresh, cacheSpec != null ? cacheSpec.getTtl() : null);
         Map<String, Operation> declared = new LinkedHashMap<>();
         for (FileResourceSpec resource : spec.getResources().values()) {
             for (Map.Entry<String, FileOperationSpec> entry : resource.getOperations().entrySet()) {
@@ -144,12 +178,55 @@ public class FileClientAdapter extends ClientAdapter {
         }
     }
 
+    /** The {@code ttl} of a {@code ttl} policy; refuses an unknown policy or a missing ttl. */
+    static Duration parseTtl(String namespace, String refresh, String ttl) {
+        String where = "consumes '" + namespace + "' cache";
+        switch (refresh) {
+            case FileCacheSpec.ON_CHANGE, FileCacheSpec.ON_LOAD, FileCacheSpec.NEVER -> {
+                if (ttl != null) {
+                    throw new IllegalArgumentException(where + ": ttl applies to refresh: ttl"
+                            + " only");
+                }
+                return null;
+            }
+            case FileCacheSpec.TTL -> {
+                if (ttl == null || ttl.isBlank()) {
+                    throw new IllegalArgumentException(where + ": refresh: ttl needs a ttl,"
+                            + " such as PT5M");
+                }
+                try {
+                    Duration parsed = Duration.parse(ttl.trim());
+                    if (parsed.isNegative() || parsed.isZero()) {
+                        throw new IllegalArgumentException(where + ": ttl must be positive");
+                    }
+                    return parsed;
+                } catch (DateTimeParseException e) {
+                    throw new IllegalArgumentException(where + ": ttl is not an ISO 8601"
+                            + " duration such as PT5M", e);
+                }
+            }
+            default -> throw new IllegalArgumentException(where + ": unknown refresh '"
+                    + refresh + "'");
+        }
+    }
+
     /** Refuses at load what a call would fail on: an unknown action, format or schema. */
     static void check(String where, Operation operation) {
         FileOperationSpec op = operation.spec();
         String action = op.effectiveAction();
-        if (!FileOperationSpec.READ.equals(action)) {
+        if (FileOperationSpec.LIST.equals(action)) {
+            if (op.getGlob() != null) {
+                try {
+                    FileSystems.getDefault().getPathMatcher("glob:" + op.getGlob());
+                } catch (RuntimeException e) {
+                    throw new IllegalArgumentException(where + ": glob '" + op.getGlob()
+                            + "' is not a valid pattern", e);
+                }
+            }
+        } else if (!FileOperationSpec.READ.equals(action)) {
             throw new IllegalArgumentException(where + ": unknown action '" + action + "'");
+        } else if (op.getGlob() != null) {
+            throw new IllegalArgumentException(where + ": glob applies to action: list only");
         }
         String declaredFormat = op.getOutputRawFormat();
         if (declaredFormat != null && !FORMATS.contains(declaredFormat.toLowerCase())) {
@@ -186,18 +263,6 @@ public class FileClientAdapter extends ClientAdapter {
     /** @return the root directory, absolute and normalized */
     Path root() {
         return root;
-    }
-
-    /** Nothing to open: a call reads its file when it runs. */
-    @Override
-    public void start() throws Exception {
-        // no connection to open
-    }
-
-    /** Nothing to close. */
-    @Override
-    public void stop() throws Exception {
-        // no connection to close
     }
 
     @Override
@@ -256,38 +321,221 @@ public class FileClientAdapter extends ClientAdapter {
         return value;
     }
 
+    /** @return the cache (for tests) */
+    FileContentCache cache() {
+        return cache;
+    }
+
+    /**
+     * With {@code refresh: onLoad}, read once every file a read operation names without a
+     * placeholder, so that calls answer from the cache. A file that cannot be read yet is left
+     * for its first call.
+     */
+    @Override
+    public void start() throws Exception {
+        if (!FileCacheSpec.ON_LOAD.equals(refresh)) {
+            return;
+        }
+        for (Operation operation : operations.values()) {
+            String path = operation.resource().getPath();
+            if (!FileOperationSpec.READ.equals(operation.action()) || path.contains("{{")
+                    || !FileFormats.isParsed(operation.format(path))) {
+                continue;
+            }
+            FileInvocation invocation = prepare(operation.name(), Map.of());
+            FileConsumedResult result = execute(operation, invocation.operation(),
+                    invocation.file(), invocation.relativePath(), Map.of());
+            if (!result.isSuccessful()) {
+                logger.info("consumes '{}' could not preload {}: {}", getNamespace(), path,
+                        result.reason());
+            }
+        }
+    }
+
+    @Override
+    public void stop() throws Exception {
+        cache.clear();
+    }
+
     /** Run one prepared operation. */
     FileConsumedResult execute(Operation operation, ConsumedOperationView view, Path file,
             String relativePath, Map<String, Object> parameters) {
+        if (FileOperationSpec.LIST.equals(operation.action())) {
+            return list(operation, view, file, relativePath);
+        }
         return read(operation, view, file, relativePath);
     }
 
-    /** Read one file and parse it as its format says. */
+    /**
+     * Read one file, from the cache when the refresh policy allows it, and parse it as its format
+     * says. A binary file is never cached: only its size is checked here, its bytes are read when
+     * an exposer streams them.
+     */
     FileConsumedResult read(Operation operation, ConsumedOperationView view, Path file,
             String relativePath) {
         String format = view.outputRawFormat();
         String mediaType = FileFormats.mediaType(view.outputMediaType(), format, relativePath);
+        FileContentCache.Key key = new FileContentCache.Key(file, operation.name());
         try {
-            if (!Files.isRegularFile(file)) {
+            boolean cached = FileFormats.isParsed(format)
+                    && !FileCacheSpec.NEVER.equals(refresh);
+            FileContentCache.Entry entry = cached ? cache.get(key) : null;
+            if (entry != null && (FileCacheSpec.ON_LOAD.equals(refresh)
+                    || (FileCacheSpec.TTL.equals(refresh)
+                            && System.nanoTime() - entry.loadedAtNanos() < ttl.toNanos()))) {
+                return fromCache(view, entry);
+            }
+            BasicFileAttributes attributes = attributes(file);
+            if (attributes == null || !attributes.isRegularFile()) {
+                cache.invalidate(file);
                 return notFound(view, relativePath);
             }
-            long size = Files.size(file);
-            if (size > operation.maxSize()) {
-                return FileConsumedResult.failure(view, 502, "The file is larger than maxSize",
-                        new IOException(relativePath + " has " + size + " bytes, more than "
-                                + operation.maxSize()));
+            if (entry != null && FileCacheSpec.ON_CHANGE.equals(refresh)
+                    && entry.matches(attributes.size(), attributes.lastModifiedTime())) {
+                return fromCache(view, entry);
+            }
+            if (attributes.size() > operation.maxSize()) {
+                return tooLarge(view, operation, relativePath, attributes.size());
             }
             if (!FileFormats.isParsed(format)) {
                 return FileConsumedResult.binary(view, mediaType, file);
             }
-            byte[] bytes = readBytes(file, operation.maxSize());
-            return parse(operation, view, mediaType, bytes, relativePath);
+            StableRead read = readStable(file, attributes, operation.maxSize());
+            if (read == null) {
+                return FileConsumedResult.failure(view, 503, "The file is being written", null);
+            }
+            if (read.attributes().size() > operation.maxSize()) {
+                return tooLarge(view, operation, relativePath, read.attributes().size());
+            }
+            FileConsumedResult result = parse(operation, view, mediaType, read.bytes(),
+                    relativePath);
+            if (cached && result.isSuccessful()) {
+                // The caller may change its document: the cache keeps a copy of its own
+                JsonNode document = result.document() != null ? result.document().deepCopy()
+                        : null;
+                cache.put(key, new FileContentCache.Entry(result.parsedText(), result.raw(),
+                        document, mediaType, read.attributes().size(),
+                        read.attributes().lastModifiedTime(), System.nanoTime()));
+            }
+            return result;
         } catch (NoSuchFileException e) {
+            cache.invalidate(file);
             return notFound(view, relativePath);
         } catch (IOException e) {
             logger.warn("Cannot read {} of consumes '{}': {}", relativePath, getNamespace(),
                     e.getMessage());
             return FileConsumedResult.failure(view, 502, "The file cannot be read", e);
+        }
+    }
+
+    /** An answer from the cache, with its own copy of the document. */
+    private static FileConsumedResult fromCache(ConsumedOperationView view,
+            FileContentCache.Entry entry) {
+        JsonNode document = entry.document() != null ? entry.document().deepCopy() : null;
+        return entry.raw() != null
+                ? FileConsumedResult.decoded(view, entry.mediaType(), entry.raw(), document)
+                : FileConsumedResult.parsed(view, entry.mediaType(), entry.text(), document);
+    }
+
+    private static FileConsumedResult tooLarge(ConsumedOperationView view, Operation operation,
+            String relativePath, long size) {
+        return FileConsumedResult.failure(view, 502, "The file is larger than maxSize",
+                new IOException(relativePath + " has " + size + " bytes, more than "
+                        + operation.maxSize()));
+    }
+
+    /** The attributes of a file, following links, or {@code null} when there is none. */
+    private static BasicFileAttributes attributes(Path file) throws IOException {
+        try {
+            return Files.readAttributes(file, BasicFileAttributes.class);
+        } catch (NoSuchFileException e) {
+            return null;
+        }
+    }
+
+    /** The bytes of a file and its attributes once they no longer changed while it was read. */
+    record StableRead(byte[] bytes, BasicFileAttributes attributes) {
+    }
+
+    /**
+     * Read a file whose size and modified time are the same before and after the read, so that a
+     * file being written is never parsed half done. A file that keeps changing is retried a few
+     * times, then given up on ({@code null}).
+     */
+    static StableRead readStable(Path file, BasicFileAttributes before, long maxSize)
+            throws IOException {
+        BasicFileAttributes start = before;
+        for (int attempt = 0; attempt < STABLE_READ_ATTEMPTS; attempt++) {
+            byte[] bytes = readBytes(file, Math.max(maxSize, start.size()));
+            BasicFileAttributes after = Files.readAttributes(file, BasicFileAttributes.class);
+            if (after.size() == start.size() && after.size() == bytes.length
+                    && after.lastModifiedTime().equals(start.lastModifiedTime())) {
+                return new StableRead(bytes, after);
+            }
+            try {
+                Thread.sleep(STABLE_READ_WAIT_MS);
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+                throw new IOException("Interrupted while the file was being written", e);
+            }
+            start = Files.readAttributes(file, BasicFileAttributes.class);
+        }
+        return null;
+    }
+
+    /**
+     * List the files of one directory, matching {@code glob} when declared: an array of
+     * {@code {name, path, size, mediaType, modified}}, sorted by name, {@code path} relative to
+     * the location. Subdirectories, and links that leave the location, are left out.
+     */
+    FileConsumedResult list(Operation operation, ConsumedOperationView view, Path directory,
+            String relativePath) {
+        String glob = operation.spec().getGlob();
+        PathMatcher matcher = glob != null
+                ? FileSystems.getDefault().getPathMatcher("glob:" + glob) : null;
+        try {
+            if (!Files.isDirectory(directory)) {
+                return FileConsumedResult.failure(view, 404,
+                        "Directory not found: " + relativePath, null);
+            }
+            Path realRoot = root.toRealPath();
+            String prefix = relativePath.equals(".") || relativePath.isEmpty() ? ""
+                    : relativePath.replaceAll("/+$", "") + "/";
+            List<ObjectNode> files = new ArrayList<>();
+            try (DirectoryStream<Path> entries = Files.newDirectoryStream(directory)) {
+                for (Path entry : entries) {
+                    Path name = entry.getFileName();
+                    if (matcher != null && !matcher.matches(name)) {
+                        continue;
+                    }
+                    BasicFileAttributes attributes = attributes(entry);
+                    if (attributes == null || !attributes.isRegularFile()
+                            || !entry.toRealPath().startsWith(realRoot)) {
+                        continue;
+                    }
+                    if (files.size() == MAX_LISTED_FILES) {
+                        return FileConsumedResult.failure(view, 502,
+                                "The directory holds more than " + MAX_LISTED_FILES
+                                        + " matching files",
+                                null);
+                    }
+                    ObjectNode file = IkanosMappers.json().createObjectNode();
+                    file.put("name", name.toString());
+                    file.put("path", prefix + name);
+                    file.put("size", attributes.size());
+                    file.put("mediaType", FileFormats.guessMediaType(name.toString()));
+                    file.put("modified", attributes.lastModifiedTime().toInstant().toString());
+                    files.add(file);
+                }
+            }
+            files.sort(Comparator.comparing(node -> node.get("name").asString()));
+            ArrayNode listing = IkanosMappers.json().createArrayNode();
+            files.forEach(listing::add);
+            return FileConsumedResult.document(view, listing);
+        } catch (IOException e) {
+            logger.warn("Cannot list {} of consumes '{}': {}", relativePath, getNamespace(),
+                    e.getMessage());
+            return FileConsumedResult.failure(view, 502, "The directory cannot be read", e);
         }
     }
 
