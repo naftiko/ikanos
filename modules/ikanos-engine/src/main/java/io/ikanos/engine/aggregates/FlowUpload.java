@@ -44,6 +44,7 @@ import io.ikanos.engine.exposes.CallerClaims;
 import io.ikanos.engine.util.Converter;
 import io.ikanos.validation.FileInputs;
 import io.ikanos.engine.util.FileSignatures;
+import io.ikanos.engine.util.JsonPathLimits;
 import io.ikanos.engine.util.OperationStepExecutor;
 import io.ikanos.spec.InputParameterSpec;
 import io.ikanos.spec.aggregates.FlowUploadSpec;
@@ -188,7 +189,10 @@ public final class FlowUpload {
                         + "' failed with status " + (result != null ? result.status() : 0));
                 throw refused(input, "could not be given an upload target");
             }
-            return targetOf(result.document(), spec.getPresign(), input, notAfter);
+            try (JsonPathLimits.Scope limits = JsonPathLimits.bind(
+                    stepExecutor.jsonPathLimits())) {
+                return targetOf(result.document(), spec.getPresign(), input, notAfter);
+            }
         } finally {
             if (result != null) {
                 result.release();
@@ -207,7 +211,10 @@ public final class FlowUpload {
         ConsumedResult result = run(spec.getVerify(), arguments, input.getName(), file,
                 "verify");
         try {
-            checkAnswer(result, spec.getVerify(), input, size);
+            try (JsonPathLimits.Scope limits = JsonPathLimits.bind(
+                    stepExecutor.jsonPathLimits())) {
+                checkAnswer(result, spec.getVerify(), input, size);
+            }
         } finally {
             if (result != null) {
                 result.release();

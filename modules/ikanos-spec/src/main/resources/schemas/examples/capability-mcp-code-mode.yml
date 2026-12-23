@@ -45,6 +45,8 @@ capability:
           access: authenticated
         maxToolCalls: 20
         maxLoopItems: 50
+        maxJsonPathNodes: 50000
+        maxJsonPathResults: 5000
       tools:
         list-ships:
           description: "List the ships of the fleet with their status."
@@ -67,5 +69,8 @@ capability:
         type: "bearer"
         token: "{{secrets.CONTROL_TOKEN}}"
       management:
+        jsonPath:
+          maxNodes: 500000
+          maxResults: 50000
         codeMode:
           enabled: true

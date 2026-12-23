@@ -2383,6 +2383,20 @@
           "maximum": 100000,
           "default": 600,
           "description": "Most runs one caller may start on this endpoint per hour."
+        },
+        "maxJsonPathNodes": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 1000000,
+          "default": 100000,
+          "description": "Most nodes one JSONPath evaluation of a submitted flow may read (its mappings and its `$.step.path` values), counting each property, array element, and key or element a deep scan, wildcard or filter goes through. Lowered to `management.jsonPath.maxNodes` on the control port when that is lower. A run past it fails. The tools a flow calls evaluate their own mappings within `management.jsonPath`."
+        },
+        "maxJsonPathResults": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 100000,
+          "default": 10000,
+          "description": "Most values one JSONPath evaluation of a submitted flow may return. Lowered to `management.jsonPath.maxResults` on the control port when that is lower. A run past it fails."
         }
       },
       "additionalProperties": false
@@ -6498,6 +6512,9 @@
         "guards": {
           "$ref": "#/$defs/GuardManagementSpec"
         },
+        "jsonPath": {
+          "$ref": "#/$defs/JsonPathManagementSpec"
+        },
         "codeMode": {
           "$ref": "#/$defs/CodeModeManagementSpec"
         }
@@ -6550,6 +6567,27 @@
           "minimum": 1,
           "default": 100000,
           "description": "Maximum number of sub-expressions one evaluation of a guard may evaluate, counting each iteration of a macro, the items of each list or map that `in`, `==`, `!=` or `+` walks (an `in` over a list costs its length, and `in`, `==` and `!=` count the nested values of what they compare too), the length of each string or bytes value that any function or operator reads, such as `size`, `bytes`, `contains` or a comparison (one item per 256 characters), and for `matches` the length of the string times the size of the pattern's compiled program (one item per 256 characters and instructions, at least one per 16 characters), so a long string or a large object read inside a macro is bounded too. A guard that exceeds it fails its step with an error naming the step. Overrides the engine default (100,000)."
+        }
+      },
+      "additionalProperties": false
+    },
+    "JsonPathManagementSpec": {
+      "type": "object",
+      "description": "Limits on each JSONPath evaluation: the `mapping` of an output and a `$.step.path` value of a step mapping. A mapping reads values upstreams return, and a deep scan (`..`) or a filter walks the whole document, however large. Every capability runs within these limits, their defaults when the control port does not set them; flows submitted through code mode (`run-flow`) run within the lower limits of `codeMode` on their MCP adapter, never above these.",
+      "properties": {
+        "maxNodes": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 2147483647,
+          "default": 1000000,
+          "description": "Most nodes one evaluation may read, counting each property and array element it reads, each key or element a deep scan, wildcard or filter goes through, the nodes of each value a filter compares, and the whole document once per path argument of a function such as `concat($.x)`. An evaluation past it fails the call, rather than reading a truncated scan as a missing value."
+        },
+        "maxResults": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 2147483647,
+          "default": 100000,
+          "description": "Most values one evaluation may return. An evaluation past it fails the call."
         }
       },
       "additionalProperties": false

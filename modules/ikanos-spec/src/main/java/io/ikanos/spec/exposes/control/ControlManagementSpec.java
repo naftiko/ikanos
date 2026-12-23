@@ -39,6 +39,7 @@ public class ControlManagementSpec {
     private final AtomicReference<ScriptingManagementSpec> scripting = new AtomicReference<>();
     private final AtomicReference<FlowManagementSpec> flows = new AtomicReference<>();
     private final AtomicReference<GuardManagementSpec> guards = new AtomicReference<>();
+    private final AtomicReference<JsonPathManagementSpec> jsonPath = new AtomicReference<>();
     private final AtomicReference<CodeModeManagementSpec> codeMode = new AtomicReference<>();
 
     public boolean isHealth() {
@@ -118,6 +119,16 @@ public class ControlManagementSpec {
 
     public void setGuards(GuardManagementSpec guards) {
         this.guards.set(guards);
+    }
+
+    /** @return the JSONPath evaluation limits, or {@code null} when not configured */
+    @JsonInclude(JsonInclude.Include.NON_NULL)
+    public JsonPathManagementSpec getJsonPath() {
+        return jsonPath.get();
+    }
+
+    public void setJsonPath(JsonPathManagementSpec jsonPath) {
+        this.jsonPath.set(jsonPath);
     }
 
     @JsonInclude(JsonInclude.Include.NON_NULL)

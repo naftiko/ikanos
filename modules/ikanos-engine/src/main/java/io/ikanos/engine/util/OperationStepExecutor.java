@@ -345,6 +345,15 @@ public class OperationStepExecutor {
     }
 
     /**
+     * The limits of each JSONPath evaluation of these steps and their mappings (#1462): the
+     * capability's {@code management.jsonPath}, {@link JsonPathLimits#DEFAULT} without one. A
+     * subclass may lower them, as the runner of submitted flows does.
+     */
+    public JsonPathLimits jsonPathLimits() {
+        return capability != null ? capability.getJsonPathLimits() : JsonPathLimits.DEFAULT;
+    }
+
+    /**
      * The runner of the steps of a unit, and of the tracks of its parallel steps: each guard is
      * bounded by the capability's {@code management.guards.evaluationLimit}. A subclass may wrap
      * it, as the runner of submitted flows does to check its budget before each step.
@@ -951,6 +960,14 @@ public class OperationStepExecutor {
         if (outputParameters == null || outputParameters.isEmpty()) {
             return rawOutput;
         }
+        try (JsonPathLimits.Scope limits = JsonPathLimits.bind(jsonPathLimits())) {
+            return projectStepOutput(outputParameters, rawOutput);
+        }
+    }
+
+    /** The projection of {@link #resolveStepOutput}, within the bound JSONPath limits. */
+    private JsonNode projectStepOutput(List<OutputParameterSpec> outputParameters,
+            JsonNode rawOutput) {
 
         // When the raw output is an array, augment each element with projected fields
         // instead of applying the mapping to the array root (which would collapse it).
@@ -1342,7 +1359,8 @@ public class OperationStepExecutor {
             return null;
         }
 
-        JsonNode resolved = Converter.jsonPathFind(stepOutput, "$" + path.substring(stepNameEnd));
+        JsonNode resolved = Converter.jsonPathFind(stepOutput, "$" + path.substring(stepNameEnd),
+                true, null, jsonPathLimits());
         if (resolved == null) {
             return NullNode.instance;
         }
@@ -1454,7 +1472,7 @@ public class OperationStepExecutor {
         boolean selective = false;
         for (OutputParameterSpec outputParam : outputParameters) {
             JsonNode mapped;
-            try {
+            try (JsonPathLimits.Scope limits = JsonPathLimits.bind(jsonPathLimits())) {
                 // Charged as each value is placed, so it fails before the result grows past
                 // the bound
                 mapped = Resolver.resolveExposedOutputMappings(outputParam, root, mapper,
