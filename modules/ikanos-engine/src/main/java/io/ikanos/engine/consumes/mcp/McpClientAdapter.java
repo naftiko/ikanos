@@ -123,10 +123,13 @@ public class McpClientAdapter extends ClientAdapter {
     /** The most resource reads kept at once ({@link #reads}). */
     static final int MAX_KEPT_READS = 256;
 
-    /** The largest read kept in the durability store: a larger one is kept in memory only. */
+    /**
+     * The largest read, or tool listing, kept in the durability store: a larger one is kept in
+     * memory only.
+     */
     static final int MAX_STORED_READ_BYTES = 1024 * 1024;
 
-    /** The longest a read lives in the durability store, whatever the upstream's ttl. */
+    /** The longest a read, or tool listing, lives in the durability store, whatever its ttl. */
     static final java.time.Duration MAX_STORED_READ_TTL = java.time.Duration.ofHours(24);
 
     /** A resource read kept: its result, when it came and when it stops being fresh. */
