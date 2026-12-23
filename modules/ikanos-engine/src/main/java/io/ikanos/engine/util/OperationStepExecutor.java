@@ -438,6 +438,15 @@ public class OperationStepExecutor {
                     } catch (StandardRequestHeaders.InvalidPreconditionException e) {
                         // Bad input raised inside a called flow stays bad input (#1001)
                         throw e;
+                    } catch (OutputSelectionException e) {
+                        // A select: single step output inside a called flow that matched no
+                        // element, or several, answers the selection error, as it does when the
+                        // unit runs that step itself (#1463)
+                        if (invocation instanceof FlowInvocation) {
+                            throw e;
+                        }
+                        throw new IllegalStateException(
+                                "Error while handling a consumed call", e);
                     } catch (IllegalArgumentException e) {
                         // A called flow prepares its own calls inside invoke(), so a missing or
                         // invalid argument there is the caller's bad input, as it is when this
