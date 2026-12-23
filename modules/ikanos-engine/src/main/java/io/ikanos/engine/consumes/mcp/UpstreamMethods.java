@@ -468,7 +468,9 @@ final class UpstreamMethods {
         if (store != null) {
             Map<String, JsonNode> changes = new LinkedHashMap<>();
             changes.put(name, null);
-            // At once: the call lists again right after, and must not read the dropped one
+            // At once: the call lists again right after, and must not read the dropped one. A
+            // listing still being written can land after and bring it back: the next call then
+            // meets the same header mismatch and drops it again, at the cost of one listing.
             storeListing(store, System.currentTimeMillis(), changes, false);
         }
     }
