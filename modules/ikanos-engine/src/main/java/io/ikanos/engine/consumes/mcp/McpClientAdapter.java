@@ -200,7 +200,17 @@ public class McpClientAdapter extends ClientAdapter {
                 : readCard(spec.getNamespace(), client, cardUrl);
         this.endpoint = endpointOf(spec, card, cardUrl, bindings);
         this.transport = transport(capability, spec, card, bindings);
-        this.state = ClientState.outOfProcess(capability, spec.getNamespace());
+        this.state = ClientState.outOfProcess(capability, upstreamNamespace());
+    }
+
+    /**
+     * The store namespace of what is kept of the upstream (reads, tool listing, legacy session):
+     * the adapter's, bound to the endpoint, so an adapter moved to another upstream under the
+     * same namespace never offers the old one's session nor serves its reads or listing.
+     */
+    String upstreamNamespace() {
+        return getSpec().getNamespace() + "/upstream/"
+                + io.ikanos.engine.util.Digests.sha256Hex(endpoint).substring(0, 16);
     }
 
     /**
@@ -290,7 +300,7 @@ public class McpClientAdapter extends ClientAdapter {
         return new RestletUpstreamTransport(client, spec.getNamespace(), endpoint,
                 spec.getAuthentication(), ConsumedAuthentication.withBindings(null, bindings),
                 tokens, RESTLET_REQUEST_TIMEOUT, protocol(spec, card))
-                .keepIn(ClientState.outOfProcess(capability, spec.getNamespace()));
+                .keepIn(ClientState.outOfProcess(capability, upstreamNamespace()));
     }
 
     /**

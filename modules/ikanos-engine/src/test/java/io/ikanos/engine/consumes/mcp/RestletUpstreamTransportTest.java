@@ -505,6 +505,17 @@ class RestletUpstreamTransportTest {
     }
 
     /** Waits, up to 5 s, until the store holds the entry {@code key} of {@code namespace}. */
+    @org.junit.jupiter.api.Test
+    void upstreamStateShouldBeBoundToTheEndpoint() throws Exception {
+        // Moved to another upstream under the same namespace: none of the old one's state applies
+        String first = new McpClientAdapter(null, spec(18081)).upstreamNamespace();
+        String second = new McpClientAdapter(null, spec(18082)).upstreamNamespace();
+
+        assertTrue(first.startsWith("billing/upstream/"), first);
+        assertFalse(first.equals(second));
+        assertEquals(first, new McpClientAdapter(null, spec(18081)).upstreamNamespace());
+    }
+
     static void awaitStored(io.ikanos.durable.store.Stores stores, String namespace, String key)
             throws InterruptedException {
         long deadline = System.nanoTime() + java.util.concurrent.TimeUnit.SECONDS.toNanos(5);

@@ -416,8 +416,10 @@ class McpClientResourcesPromptsIntegrationTest {
         read("mine://INV-8");
         // Written off the call path: wait until the store has it before the restart
         long deadline = System.nanoTime() + 5_000_000_000L;
+        String upstream = ((McpClientAdapter) consumer.getClientAdapters().get(0))
+                .upstreamNamespace();
         while (consumer.getDurability().clients()
-                .get("billing", McpClientAdapter.readKey("invoices://INV-8")).isEmpty()) {
+                .get(upstream, McpClientAdapter.readKey("invoices://INV-8")).isEmpty()) {
             assertTrue(System.nanoTime() < deadline, "the read is never stored");
             Thread.sleep(10);
         }
