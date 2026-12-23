@@ -425,7 +425,7 @@ public final class ClientState {
             return new Entry(JSON.readTree(AesGcm.open(this.key, aad(key), sealed, 0)), version);
         } catch (GeneralSecurityException | JacksonException e) {
             // Names the entry only: never a value.
-            LOGGER.fine("consumes '" + namespace + "': the stored entry '" + key + "' cannot be "
+            LOGGER.fine("client state '" + namespace + "': the stored entry '" + key + "' cannot be "
                     + "opened with this sealing key, and reads as absent");
             return null;
         }
@@ -460,8 +460,8 @@ public final class ClientState {
             pausedUntil = until == 0 ? 1 : until;
         }
         Level level = failing.getAndSet(true) ? Level.FINE : Level.WARNING;
-        LOGGER.log(level, "consumes '" + namespace + "': the durability store failed a client "
-                + "state " + operation + " (" + e.getClass().getSimpleName() + "); this replica "
-                + "carries on with what it keeps in memory");
+        LOGGER.log(level, "client state '" + namespace + "': the durability store failed a "
+                + operation + " (" + e.getClass().getSimpleName() + "); this replica carries on "
+                + "without it, with what it keeps in memory if anything");
     }
 }
