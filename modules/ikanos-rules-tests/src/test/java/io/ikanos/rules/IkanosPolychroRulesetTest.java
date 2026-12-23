@@ -3459,14 +3459,15 @@ public class IkanosPolychroRulesetTest {
         "\\R", "\\h", "\\H", "\\X", "\\e", "\\cA", "\\u0041", "\\N{LATIN SMALL LETTER A}",
         "\\p{IsLatin}", "\\p{InGreek}", "\\p{javaLowerCase}", "\\p{Alpha}", "a{1001}",
         "a{2,1001}", "(?x)a", "(?u)a", "(?d)a", "\\8", "[\\h]", "(?<n>a)\\k<n>",
-        "[a-z&&[^e]]", "[a[b]]", "\\01");
+        "[a-z&&[^e]]", "[a[b]]", "\\01", "xa(?i){2}", "(?i)a{2}", "(?i:ab){2}");
 
     /**
      * Patterns re2j compiles but reads differently from Java, which the engine refuses too
      * ({@code LinearRegex.findDrift}).
      */
     private static final java.util.Set<String> DRIFT_PATTERNS = java.util.Set.of(
-        "[[:alpha:]]+", "\\0101", "\\01", "\\v", "(?U)a", "[a-z&&[^e]]", "[a[b]]");
+        "[[:alpha:]]+", "\\0101", "\\01", "\\v", "(?U)a", "[a-z&&[^e]]", "[a[b]]",
+        "xa(?i){2}");
 
     @Test
     public void jsonpathRegexRuleShouldReportExactlyThePatternsRe2jRefuses() throws IOException {
