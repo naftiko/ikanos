@@ -16,10 +16,10 @@ package io.ikanos.spec.exposes.control;
 import com.fasterxml.jackson.annotation.JsonProperty;
 
 /**
- * Limits on JSONPath evaluations ({@code mapping} of an output, {@code $.step.path} values),
- * configured on the control adapter (#1462).
+ * Limits on JSONPath evaluations ({@code mapping} of an output, {@code $.step.path} values, a
+ * REST input's {@code value} over the request body), configured on the control adapter (#1462).
  *
- * <p>A mapping is evaluated over values upstreams return: a deep scan ({@code ..}) or a filter
+ * <p>A mapping is evaluated over values upstreams or callers send: a deep scan ({@code ..}) or a filter
  * walks the whole document, however large. One evaluation may read at most {@code maxNodes}
  * nodes and return at most {@code maxResults} values; past either, the call fails. Flows that
  * agents submit through code mode ({@code run-flow}) run under the lower limits of the MCP

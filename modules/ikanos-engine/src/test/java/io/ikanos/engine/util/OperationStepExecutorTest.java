@@ -244,6 +244,39 @@ public class OperationStepExecutorTest {
         assertNotNull(params, "Map must not be null when body is malformed JSON");
     }
 
+    /** A server-level body input that reads the three ids of the body with a JSONPath. */
+    private static Map<String, Object> resolveIds(OperationStepExecutor executor) {
+        Request request = new Request(Method.POST, "http://localhost/test");
+        request.setEntity("{\"items\":[{\"id\":1},{\"id\":2},{\"id\":3}]}",
+                MediaType.APPLICATION_JSON);
+        RestServerSpec serverSpec = new RestServerSpec();
+        serverSpec.setNamespace("test");
+        io.ikanos.spec.InputParameterSpec ids = new io.ikanos.spec.InputParameterSpec();
+        ids.setName("ids");
+        ids.setIn("body");
+        ids.setValue("$.items[*].id");
+        serverSpec.setInputParameters(Map.of("ids", ids));
+        return executor.resolveInputParametersFromRequest(request, serverSpec, null, null);
+    }
+
+    @Test
+    public void resolveInputParametersFromRequestShouldReadABodyJsonPathWithinTheDefaults() {
+        assertEquals(List.of(1, 2, 3), resolveIds(new OperationStepExecutor(null)).get("ids"));
+    }
+
+    @Test
+    public void resolveInputParametersFromRequestShouldFailPastTheJsonPathLimitsOfTheExecutor() {
+        OperationStepExecutor executor = new OperationStepExecutor(null) {
+            @Override
+            public JsonPathLimits jsonPathLimits() {
+                return new JsonPathLimits(1_000_000, 2);
+            }
+        };
+        assertThrows(JsonPathLimitException.class, () -> resolveIds(executor),
+                "a scan past the limits fails the call rather than reading as absent");
+        assertEquals(JsonPathLimits.DEFAULT, JsonPathLimits.current(), "the scope is closed");
+    }
+
     @Test
     public void mergeWithShouldTreatNamespaceRefAsLiteralWhenNamespaceIsNull() {
         Map<String, Object> target = new HashMap<>();

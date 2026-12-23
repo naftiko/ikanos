@@ -170,10 +170,21 @@ public class OperationStepExecutor {
      * RestServerResourceSpec, RestServerOperationSpec)}, plus the inputs a {@code ref} operation
      * inherits from its aggregate flow, already placed in the request
      * ({@link io.ikanos.spec.aggregates.RefInputs#forRestOperation}). They are resolved last.
+     * An input whose {@code value} is a JSONPath reads the caller's body within
+     * {@link #jsonPathLimits()}.
      */
     public Map<String, Object> resolveInputParametersFromRequest(Request request,
             RestServerSpec serverSpec, RestServerResourceSpec resourceSpec,
             RestServerOperationSpec serverOp, List<InputParameterSpec> inheritedInputs) {
+        try (JsonPathLimits.Scope limits = JsonPathLimits.bind(jsonPathLimits())) {
+            return resolveInputs(request, serverSpec, resourceSpec, serverOp, inheritedInputs);
+        }
+    }
+
+    /** The inputs of {@link #resolveInputParametersFromRequest}, within the bound limits. */
+    private Map<String, Object> resolveInputs(Request request, RestServerSpec serverSpec,
+            RestServerResourceSpec resourceSpec, RestServerOperationSpec serverOp,
+            List<InputParameterSpec> inheritedInputs) {
         Map<String, Object> params = new HashMap<>();
         JsonNode tmpRoot = null;
 

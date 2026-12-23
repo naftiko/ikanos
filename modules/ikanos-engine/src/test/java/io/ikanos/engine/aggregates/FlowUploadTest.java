@@ -36,6 +36,8 @@ import io.ikanos.spec.aggregates.UploadPresignSpec;
 import io.ikanos.spec.aggregates.UploadVerifySpec;
 import io.ikanos.spec.util.IkanosMappers;
 import tools.jackson.databind.JsonNode;
+import io.ikanos.engine.util.JsonPathLimitException;
+import io.ikanos.engine.util.JsonPathLimits;
 import tools.jackson.databind.ObjectMapper;
 
 class FlowUploadTest {
@@ -75,6 +77,23 @@ class FlowUploadTest {
         assertEquals("https://bucket.example.org/o/1?sig=x", target.url());
         assertEquals(Map.of("Content-Type", "application/pdf"), target.headers());
         assertEquals(Instant.parse("2026-11-27T10:00:00Z"), target.expiresAt());
+    }
+
+    @Test
+    void targetOfShouldReadTheAnswerWithinTheBoundJsonPathLimits() throws Exception {
+        JsonNode answer = answer("""
+                {"uploadUrl": "https://bucket.example.org/o/1?sig=x", "extra": [1, 2, 3]}
+                """);
+        UploadPresignSpec presign = new UploadPresignSpec();
+        presign.setCall("storage.create-upload-url");
+        presign.setUrl("$..uploadUrl");
+        try (JsonPathLimits.Scope limits = JsonPathLimits.bind(new JsonPathLimits(2, 10))) {
+            assertThrows(JsonPathLimitException.class,
+                    () -> FlowUpload.targetOf(answer, presign, "scan", FAR));
+        }
+        // Within the defaults the scan runs, and its list is no URL
+        assertThrows(FileInputs.InvalidFileException.class,
+                () -> FlowUpload.targetOf(answer, presign, "scan", FAR));
     }
 
     @Test

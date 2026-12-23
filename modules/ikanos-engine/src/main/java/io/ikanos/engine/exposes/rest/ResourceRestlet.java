@@ -1402,8 +1402,7 @@ public class ResourceRestlet extends Restlet {
                 ObjectMapper mapper = MAPPER;
                 JsonNode mapped;
                 try (JsonPathLimits.Scope limits = JsonPathLimits.bind(
-                        capability != null ? capability.getJsonPathLimits()
-                                : JsonPathLimits.DEFAULT)) {
+                        stepExecutor.jsonPathLimits())) {
                     // Charged as each value is placed, past the bound the call fails
                     mapped = Resolver.resolveExposedOutputMappings(outputParameter, root,
                             mapper, inputParameters);
