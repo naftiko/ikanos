@@ -425,7 +425,7 @@ class EventServingTest {
         clock.now = clock.now.plus(StoredSubscriptions.LEASE)
                 .minus(StoredSubscriptions.CLAIM_MARGIN).minusSeconds(60);
         assertFalse(a.claim("s-1").block(),
-                "stops a recovery period before another replica may take the lease");
+                "stops two recovery periods before another replica may take the lease");
         shared.close();
     }
 
@@ -440,7 +440,8 @@ class EventServingTest {
         a.put(subscription("s-1")).block();
         down[0] = true;
         // Restlet's passes start a minute after the previous one ends; each claim blocks until
-        // the failing store gives up, here 30 seconds
+        // the failing store gives up, here 30 seconds. Only the claim is replayed: Restlet m5
+        // reads the subscription first on a pass and keeps the pump when that read fails
         Duration pass = Duration.ofSeconds(90);
         Instant at = held;
         boolean delivering = true;
