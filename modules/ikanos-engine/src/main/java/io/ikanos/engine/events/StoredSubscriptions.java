@@ -69,7 +69,12 @@ import tools.jackson.databind.node.ObjectNode;
  * over once the lease expired; listing ({@link #list}) takes no lease. When the store fails, a
  * claim fails too, which keeps a running delivery, until a lease has gone by, less two recovery
  * periods ({@link #CLAIM_MARGIN}), since this replica last held the lease: the claim then says
- * no, so the delivery stops before another replica may take the subscription over.</p>
+ * no, so the delivery stops before another replica may take the subscription over. Restlet
+ * 3.0.0-m5 reads the subscription ({@link #get}) before that claim on a recovery pass and keeps
+ * the pump when the read fails, so a replica cut off from the store keeps delivering through the
+ * outage, and alongside the new holder until its first pass once reconnected (at least once,
+ * never losing an acknowledged event): Restlet asking the claim even when the read fails would
+ * close it.</p>
  *
  * <p>The delivery cursor is kept apart from the sealed value ({@link #updateCursor}), saved alone
  * by the replica holding the lease, so that a refresh another replica stores meanwhile keeps its
