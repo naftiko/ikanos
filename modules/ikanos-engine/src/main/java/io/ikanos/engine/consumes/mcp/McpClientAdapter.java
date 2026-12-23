@@ -149,8 +149,9 @@ public class McpClientAdapter extends ClientAdapter {
      */
     private final Map<String, KeptRead> reads = new ConcurrentHashMap<>();
     /**
-     * The store the reads are also kept in under a durability mode, sealed, so every replica and
-     * the next start share them; {@code null} under none.
+     * The store the reads are also kept in under durability {@code local} or {@code distributed},
+     * sealed, so every replica and the next start share them; {@code null} under {@code none} or
+     * {@code memory}.
      */
     private volatile ClientState state;
 
@@ -204,7 +205,8 @@ public class McpClientAdapter extends ClientAdapter {
 
     /**
      * Keeps what this adapter keeps of its upstream (resource reads, tool listing, legacy
-     * session) in {@code state}, as a durability mode does; {@code null} for memory only. For the
+     * session) in {@code state}, as durability {@code local} or {@code distributed} does; {@code null} for
+     * memory only. For the
      * tests: the adapter takes its capability's on its own.
      */
     void keepIn(ClientState state) {

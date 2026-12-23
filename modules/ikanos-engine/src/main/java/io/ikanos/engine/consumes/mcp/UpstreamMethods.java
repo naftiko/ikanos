@@ -93,13 +93,13 @@ final class UpstreamMethods {
      * a tool that gained or changed an {@code x-mcp-header} annotation since is called with the
      * headers it now asks for.
      *
-     * <p>Under a durability mode they are also kept in the durability store ({@link #state}),
+     * <p>Under durability {@code local} or {@code distributed} they are also kept in the durability store ({@link #state}),
      * sealed, as one entry ({@link #LISTING_KEY}: each definition with its own end), written off
      * the call path (#1512), so every replica and the next start share one listing.</p>
      */
     private final Map<String, Kept> definitions = new ConcurrentHashMap<>();
 
-    /** The store the definitions are kept in under a durability mode; {@code null} under none. */
+    /** The store of the definitions under {@code local} or {@code distributed}, or null. */
     private volatile ClientState state;
 
     UpstreamMethods(RestletUpstreamTransport transport) {

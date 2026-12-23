@@ -147,7 +147,7 @@ class McpResponseCacheIntegrationTest {
     }
 
     /**
-     * Under a durability mode the answers go to its store, off the call path: once written, the
+     * Under durability {@code local} the answers go to its store, off the call path: once written, the
      * next call is answered from it.
      */
     @Test

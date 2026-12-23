@@ -469,7 +469,7 @@ class RestletUpstreamTransportTest {
     }
 
     /**
-     * Under a durability mode, the definitions are kept in the store (#1506): another replica, or
+     * Under durability {@code local} or {@code distributed}, the definitions are kept in the store (#1506): another replica, or
      * the next start, reads them there instead of listing the tools again.
      */
     @Test
