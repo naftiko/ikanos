@@ -238,6 +238,7 @@ class McpClientAppsIntegrationTest {
 
         assertTrue(error.getMessage().contains("forecast-view"), error.getMessage());
     }
+
     @Test
     void loadShouldRefuseAUiTemplateThatCallsAConsumedResource() {
         IllegalStateException error = assertThrows(IllegalStateException.class,
