@@ -379,9 +379,11 @@ final class UpstreamMethods {
             Kept kept = new Kept(tool == null || tool.isNull() ? null : McpJsonDefaults.getMapper()
                     .convertValue(JSON.treeToValue(tool, Map.class), McpSchema.Tool.class),
                     entry.getValue().path("expiresAt").asLong());
-            definitions.put(entry.getKey(), kept);
+            // A fresher definition this process listed since wins over the stored one
+            definitions.merge(entry.getKey(), kept,
+                    (mine, stored) -> stored.expiresAt() > mine.expiresAt() ? stored : mine);
             if (entry.getKey().equals(name)) {
-                found = kept;
+                found = definitions.get(name);
             }
         }
         return found;

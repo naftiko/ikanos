@@ -47,6 +47,7 @@ import java.util.ArrayList;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.logging.Level;
@@ -200,7 +201,7 @@ public class ToolsCallHandler extends McpCallHandler {
             String cacheKey = params.hasNonNull("requestState") || params.has("inputResponses")
                     ? null : cacheKey(toolName, argumentsNode, downloads);
             if (cacheKey != null) {
-                java.util.Optional<ObjectNode> kept = adapter.getResponseCache().get(cacheKey);
+                Optional<ObjectNode> kept = adapter.getResponseCache().get(cacheKey);
                 if (kept.isPresent()) {
                     return new HandlerSuccessResult(kept.get());
                 }
@@ -580,13 +581,15 @@ public class ToolsCallHandler extends McpCallHandler {
      * The response cache key of a call of {@code toolName} by the current caller, or
      * {@code null} when the call is not served from the cache nor kept in it: the tool declares
      * no {@code cache}; it may ask its caller (elicitation, sampling, roots), whose answers the
-     * key does not hold; it takes a file; or the call may be answered with a download link,
-     * which serves its file once.
+     * key does not hold; it takes a file; it declares {@code download}, whose output names a
+     * file that may expire (a presigned URL) even when it is not sent as a download target; or
+     * the call may be answered with a download link, which serves its file once.
      */
     String cacheKey(String toolName, JsonNode arguments, boolean downloads) {
         McpResponseCache cache = adapter.getResponseCache();
         if (cache == null || adapter.toolCacheTtl(toolName) == null || mayAsk(toolName)
                 || !askModes(toolName).isEmpty() || adapter.takesFiles(toolName)
+                || adapter.declaresDownload(toolName)
                 || (downloads && adapter.getFileDownloads() != null)) {
             return null;
         }
@@ -638,7 +641,7 @@ public class ToolsCallHandler extends McpCallHandler {
         TelemetryBootstrap.get().getMetrics().recordToolSearchCall(catalog.namespace());
         String cacheKey = cacheKey(name, toolArguments, false);
         if (cacheKey != null) {
-            java.util.Optional<ObjectNode> kept = adapter.getResponseCache().get(cacheKey);
+            Optional<ObjectNode> kept = adapter.getResponseCache().get(cacheKey);
             if (kept.isPresent()) {
                 return kept.get();
             }

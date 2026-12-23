@@ -13,16 +13,13 @@
  */
 package io.ikanos.engine.exposes.mcp;
 
-import java.nio.charset.StandardCharsets;
 import java.security.GeneralSecurityException;
-import java.security.MessageDigest;
 import java.security.SecureRandom;
 import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.Base64;
-import java.util.HexFormat;
 import java.util.List;
 import java.util.Map;
 import java.util.TreeMap;
@@ -281,12 +278,7 @@ public final class McpRequestState {
     public static String digest(String method, String name, JsonNode arguments) {
         StringBuilder text = new StringBuilder(method).append('\n').append(name).append('\n');
         canonical(arguments, text);
-        try {
-            return HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256")
-                    .digest(text.toString().getBytes(StandardCharsets.UTF_8)));
-        } catch (GeneralSecurityException e) {
-            throw new IllegalStateException("SHA-256 is not available", e);
-        }
+        return io.ikanos.engine.util.Digests.sha256Hex(text.toString());
     }
 
     static void canonical(JsonNode node, StringBuilder out) {
