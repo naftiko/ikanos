@@ -344,7 +344,11 @@ public final class RestletUpstreamTransport {
                 return adapter;
             }
         }
+        // Stopped while it started: Restlet ends a session it opened, so no start may offer it
+        String opened = ownedSession == null ? adapter.getLegacySessionId() : null;
         adapter.stop();
+        dropSession(opened);
+        ownedSession = null;
         throw new McpClientException("The Restlet MCP client for " + endpoint
                 + " was stopped while it started");
     }
