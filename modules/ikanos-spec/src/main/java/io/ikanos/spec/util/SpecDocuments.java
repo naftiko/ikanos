@@ -122,8 +122,9 @@ public final class SpecDocuments {
     private static byte[] readWithinSize(InputStream in, String source) throws IOException {
         byte[] content = in.readNBytes(MAX_DOCUMENT_BYTES + 1);
         if (content.length > MAX_DOCUMENT_BYTES) {
-            throw new StreamReadException(source + ": the document is larger than "
-                    + MAX_DOCUMENT_BYTES + " bytes, the limit for an Ikanos document");
+            throw new StreamReadException(source + ": the document is more than "
+                    + MAX_DOCUMENT_BYTES + " bytes, over the " + MAX_DOCUMENT_BYTES
+                    + "-byte limit");
         }
         return content;
     }

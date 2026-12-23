@@ -228,7 +228,8 @@ public final class SubmittedFlowValidator {
             return Result.refused("flow", INVALID_DOCUMENT, "flow is required: a YAML document"
                     + " with steps, and optionally inputParameters and mappings");
         }
-        // Size, before anything reads the text, within the limit of every Ikanos document
+        // Size, before anything reads the text, within the limit of every Ikanos document,
+        // counted in characters, as the YAML parser counts its own limit in code points
         int maxFlowSize = Math.min(limits.maxFlowSize(), SpecDocuments.MAX_DOCUMENT_BYTES);
         if (text.length() > maxFlowSize) {
             return Result.refused("flow", FLOW_TOO_LARGE, "flow is " + text.length()
