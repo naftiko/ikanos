@@ -435,6 +435,8 @@ public class Converter {
                 ? null : oneCharacter("quote", quoteOption, '"');
         Character escape = dialect.getEscape() != null
                 ? oneCharacter("escape", dialect.getEscape(), '\\') : null;
+        Character comment = dialect.getComment() != null
+                ? oneCharacter("comment", dialect.getComment(), '#') : null;
         String nullValue = dialect.getNullValue() != null ? dialect.getNullValue() : "";
 
         List<JsonNode> list = new ArrayList<>();
@@ -466,7 +468,7 @@ public class Converter {
 
         StringBuilder out = new StringBuilder();
         if (header) {
-            appendRow(out, names, separator, quote, escape);
+            appendRow(out, names, separator, quote, escape, comment);
         }
         for (JsonNode row : list) {
             List<String> values = new ArrayList<>();
@@ -479,7 +481,7 @@ public class Converter {
             } else {
                 throw new IOException("A delimited row must be an object or an array");
             }
-            appendRow(out, values, separator, quote, escape);
+            appendRow(out, values, separator, quote, escape, comment);
         }
         return out.toString();
     }
@@ -494,11 +496,13 @@ public class Converter {
 
     /**
      * Append one row. A value that holds the separator, the quote, a line break or leading or
-     * trailing spaces is quoted, its quotes doubled (or escaped when an escape is declared).
-     * Without a quote character such a value cannot be written and fails.
+     * trailing spaces is quoted, its quotes doubled (or escaped when an escape is declared), and
+     * so is a first value that starts with the comment character, which a read would otherwise
+     * take for a comment line. Without a quote character such a value cannot be written and
+     * fails.
      */
     private static void appendRow(StringBuilder out, List<String> values, char separator,
-            Character quote, Character escape) throws IOException {
+            Character quote, Character escape, Character comment) throws IOException {
         for (int i = 0; i < values.size(); i++) {
             if (i > 0) {
                 out.append(separator);
@@ -508,12 +512,14 @@ public class Converter {
                     || value.indexOf('\r') >= 0 || (quote != null && value.indexOf(quote) >= 0)
                     || (escape != null && value.indexOf(escape) >= 0)
                     || (!value.isEmpty() && (value.charAt(0) == ' '
-                            || value.charAt(value.length() - 1) == ' '));
+                            || value.charAt(value.length() - 1) == ' '))
+                    || (i == 0 && comment != null && !value.isEmpty()
+                            && value.charAt(0) == comment);
             if (!special) {
                 out.append(value);
             } else if (quote == null) {
-                throw new IOException("A value holds the separator or a line break, and"
-                        + " delimited.quote is none");
+                throw new IOException("A value holds the separator, a line break or a leading"
+                        + " comment character, and delimited.quote is none");
             } else {
                 out.append(quote.charValue());
                 for (int c = 0; c < value.length(); c++) {

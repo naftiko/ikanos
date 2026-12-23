@@ -432,8 +432,9 @@ public class FileClientAdapter extends ClientAdapter {
      * replica never interleave. A {@code write} goes to a temporary file in the same directory,
      * then replaces the file in one atomic move, so a reader never sees half of it; an
      * {@code append} adds to the end, and a {@code json} body on a delimited file adds rows in
-     * the column order of its header, without a second header. Missing directories are created,
-     * under the location only. The file's cache entry is dropped.
+     * the column order of its header, without a second header. A symbolic link to a file under
+     * the location is written through, never replaced. Missing directories are created, under
+     * the location only, once the body is known to fit. The file's cache entry is dropped.
      *
      * @return {@code {path, size}}, or 413 when the file would be larger than {@code maxSize},
      *         404 when the location does not exist
@@ -450,7 +451,6 @@ public class FileClientAdapter extends ClientAdapter {
                             "The location of the file does not exist", null);
                 }
                 Path realRoot = root.toRealPath();
-                createParents(realRoot, file.getParent());
                 if (Files.isSymbolicLink(file) && (!Files.exists(file)
                         || !file.toRealPath().startsWith(realRoot))) {
                     // A link to nowhere would make an append create its target, maybe outside
@@ -472,11 +472,15 @@ public class FileClientAdapter extends ClientAdapter {
                     return FileConsumedResult.failure(view, 413,
                             "The file would be larger than maxSize", null);
                 }
+                // Only now that the write will happen: a refused one leaves no directory behind
+                createParents(realRoot, file.getParent());
                 if (append) {
                     Files.write(file, bytes, StandardOpenOption.CREATE,
                             StandardOpenOption.APPEND, StandardOpenOption.WRITE);
                 } else {
-                    replace(file, bytes);
+                    // A link to a file under the location is written through, as by an append,
+                    // not replaced by a regular file
+                    replace(existing != null ? file.toRealPath() : file, bytes);
                 }
                 cache.invalidate(file);
                 ObjectNode written = IkanosMappers.json().createObjectNode();
