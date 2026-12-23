@@ -1,0 +1,193 @@
+/**
+ * Copyright 2025-2026 Naftiko
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License"); you may not use this file except
+ * in compliance with the License. You may obtain a copy of the License at
+ *
+ * http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software distributed under the License
+ * is distributed on an "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express
+ * or implied. See the License for the specific language governing permissions and limitations under
+ * the License.
+ */
+package io.ikanos.validation;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertInstanceOf;
+import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTimeoutPreemptively;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+
+import java.time.Duration;
+import java.util.List;
+import org.junit.jupiter.api.BeforeAll;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
+import com.jayway.jsonpath.InvalidPathException;
+import com.jayway.jsonpath.JsonPath;
+import com.jayway.jsonpath.JsonPathException;
+import com.jayway.jsonpath.internal.filter.EvaluatorFactory;
+import com.jayway.jsonpath.internal.filter.RelationalOperator;
+
+class LinearRegexTest {
+
+    @BeforeAll
+    static void install() {
+        LinearRegex.ensureInstalled();
+    }
+
+    private static List<Object> read(String json, String path) {
+        return JsonPath.parse(json).read(path);
+    }
+
+    @Test
+    void ensureInstalledShouldPutTheRe2jEvaluatorInPlaceOfJaywayOne() {
+        assertInstanceOf(LinearRegex.Re2jEvaluator.class,
+                EvaluatorFactory.createEvaluator(RelationalOperator.REGEX));
+    }
+
+    @Test
+    void loadingJsonPathsShouldInstallTheRe2jEvaluator() {
+        JsonPaths.findCompileError("$.a");
+        assertInstanceOf(LinearRegex.Re2jEvaluator.class,
+                EvaluatorFactory.createEvaluator(RelationalOperator.REGEX));
+    }
+
+    @Test
+    void evaluateShouldAnswerACatastrophicPatternInLinearTime() {
+        // On java.util.regex, (a+)+$ over 'aaa…!' backtracks for longer than any test runs
+        String name = "a".repeat(50_000) + "!";
+        String json = "{\"items\":[{\"name\":\"" + name + "\"},{\"name\":\"aaa\"}]}";
+        List<Object> found = assertTimeoutPreemptively(Duration.ofSeconds(10),
+                () -> read(json, "$.items[?(@.name =~ /(a+)+$/)].name"));
+        assertEquals(List.of("aaa"), found);
+    }
+
+    @Test
+    void evaluateShouldMatchTheWholeValue() {
+        String json = "{\"items\":[{\"n\":\"abc\"},{\"n\":\"xabcx\"}]}";
+        assertEquals(List.of("abc"), read(json, "$.items[?(@.n =~ /abc/)].n"));
+        assertEquals(List.of("xabcx"), read(json, "$.items[?(@.n =~ /x.*/)].n"));
+    }
+
+    @Test
+    void evaluateShouldReadTheFlagsOfThePattern() {
+        String json = "{\"items\":[{\"n\":\"ABC\"},{\"n\":\"a\\nb\"}]}";
+        assertEquals(List.of("ABC"), read(json, "$.items[?(@.n =~ /abc/i)].n"));
+        assertEquals(List.of(), read(json, "$.items[?(@.n =~ /abc/)].n"));
+        assertEquals(List.of("a\nb"), read(json, "$.items[?(@.n =~ /a.b/s)].n"));
+        assertEquals(List.of(), read(json, "$.items[?(@.n =~ /a.b/)].n"));
+        assertEquals(List.of("a\nb"), read(json, "$.items[?(@.n =~ /(?m)a$\\nb/)].n"));
+    }
+
+    @Test
+    void evaluateShouldMatchAPatternOnEitherSide() {
+        String json = "{\"items\":[{\"n\":\"abc\"},{\"n\":\"xyz\"}]}";
+        assertEquals(List.of("abc"), read(json, "$.items[?(/a.c/ =~ @.n)].n"));
+    }
+
+    @Test
+    void evaluateShouldMatchAnArrayWhenOneOfItsElementsMatches() {
+        String json = "{\"items\":[{\"id\":1,\"tags\":[\"x\",\"blue\"]},{\"id\":2,\"tags\":[\"x\"]}]}";
+        assertEquals(List.of(1), read(json, "$.items[?(@.tags =~ /bl.*/)].id"));
+    }
+
+    @Test
+    void evaluateShouldMatchANumberOrABooleanAsItsText() {
+        String json = "{\"items\":[{\"id\":1,\"v\":42},{\"id\":2,\"v\":true},{\"id\":3,\"v\":7}]}";
+        assertEquals(List.of(1), read(json, "$.items[?(@.v =~ /4\\d/)].id"));
+        assertEquals(List.of(2), read(json, "$.items[?(@.v =~ /tr.e/)].id"));
+    }
+
+    @Test
+    void evaluateShouldMatchAnyOtherValueAsTheEmptyString() {
+        String json = "{\"items\":[{\"id\":1,\"v\":null},{\"id\":2,\"v\":{\"a\":1}},{\"id\":3,"
+                + "\"v\":\"x\"}]}";
+        assertEquals(List.of(1, 2), read(json, "$.items[?(@.v =~ /a*/)].id"));
+    }
+
+    @Test
+    void evaluateShouldNotMatchWhenNeitherSideIsAPattern() {
+        String json = "{\"items\":[{\"n\":\"abc\"}]}";
+        assertEquals(List.of(), read(json, "$.items[?(@.n =~ 'abc')].n"));
+    }
+
+    @Test
+    void evaluateShouldMatchAPatternWithAnEscapedSlash() {
+        String json = "{\"items\":[{\"n\":\"a/b\"}]}";
+        assertEquals(List.of("a/b"), read(json, "$.items[?(@.n =~ /a\\/b/)].n"));
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"(a)\\1", "(?=a)a", "(?!b)a", "(?<=a)b", "(?<!a)b", "(?>a)", "a*+",
+        "a++", "a{2}+", "\\Z", "\\G", "\\R", "\\h", "\\X", "\\e", "\\cA", "\\u0041",
+        "\\p{IsLatin}", "\\p{javaLowerCase}", "a{1001}", "(a{1000}){1000}", "(?x)a"})
+    void findErrorShouldRefuseAPatternRe2jDoesNotCompile(String regex) {
+        // Each compiles on java.util.regex
+        java.util.regex.Pattern.compile(regex);
+        String error = LinearRegex.findError(regex, 0);
+        assertNotNull(error, regex);
+        assertTrue(error.contains("linear time"), error);
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"ab.*", "(a+)+$", "(?i)abc", "(?<name>a)", "[[:alpha:]]+", "\\p{L}+",
+        "\\d{3}-\\d{4}", "a{1000}", "\\Qa.b\\E", "\\/", "^a|b$", "\\x41\\x{42}"})
+    void findErrorShouldAcceptAPatternRe2jCompiles(String regex) {
+        assertNull(LinearRegex.findError(regex, 0), regex);
+    }
+
+    @Test
+    void findErrorShouldRefuseTheFlagsRe2jDoesNotHave() {
+        assertNotNull(LinearRegex.findError("a", java.util.regex.Pattern.COMMENTS));
+        assertNotNull(LinearRegex.findError("a",
+                java.util.regex.Pattern.UNICODE_CHARACTER_CLASS));
+        assertNull(LinearRegex.findError("a", java.util.regex.Pattern.CASE_INSENSITIVE
+                | java.util.regex.Pattern.UNICODE_CASE | java.util.regex.Pattern.UNIX_LINES
+                | java.util.regex.Pattern.MULTILINE | java.util.regex.Pattern.DOTALL));
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"$.a[?(@.n =~ /(a)\\1/)]", "$.a[?(@.n =~ /a/x)]",
+        "$.a[?(@.n =~ /a/U)]", "$.a[?(@.x == 1 && @.n =~ /(?=a)a/)]",
+        "$.a[?(@.b[?(@.n =~ /a++/)])]", "$.a[?(/(?!a)b/ =~ @.n)]"})
+    void findCompileErrorShouldRefuseAMappingWhosePatternRe2jDoesNotCompile(String mapping) {
+        String error = JsonPaths.findCompileError(mapping);
+        assertNotNull(error, mapping);
+        assertTrue(error.contains("=~"), error);
+    }
+
+    @Test
+    void findCompileErrorShouldAcceptAMappingWithACatastrophicPattern() {
+        assertNull(JsonPaths.findCompileError("$.a[?(@.n =~ /(a+)+$/i)].n"));
+    }
+
+    @Test
+    void findCompileErrorShouldCheckThePatternOfTheBracketNotationRetry() {
+        assertNotNull(JsonPaths.findCompileError("$.order lines[?(@.n=~/(a)\\1/)]"));
+        assertNull(JsonPaths.findCompileError("$.order lines[?(@.n=~/a+/)]"));
+    }
+
+    @Test
+    void evaluateShouldRefuseAtCallTimeAPatternTheLoadWouldRefuse() {
+        String json = "{\"items\":[{\"n\":\"aa\"}]}";
+        // Not an InvalidPathException, which Jayway reads in a filter as no match
+        JsonPathException error = assertThrows(JsonPathException.class,
+                () -> read(json, "$.items[?(@.n =~ /(a)\\1/)]"));
+        assertFalse(error instanceof InvalidPathException, error::toString);
+        assertTrue(error.getMessage().contains("=~"), error.getMessage());
+    }
+
+    @Test
+    void compileShouldKeepAtMostTheCachedPatterns() {
+        for (int i = 0; i < LinearRegex.MAX_CACHED + 10; i++) {
+            LinearRegex.compile("a" + i, 0);
+        }
+        assertEquals("a1", LinearRegex.compile("a1", 0).pattern());
+    }
+}
