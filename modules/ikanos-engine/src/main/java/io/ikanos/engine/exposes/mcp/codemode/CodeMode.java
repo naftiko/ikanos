@@ -320,7 +320,8 @@ public final class CodeMode {
             throw new IllegalArgumentException(where + " replaces deferred tool search, which"
                     + " has its own search-tools: remove toolSearch.mode: deferred");
         }
-        checkMetaToolNames(endpoint, where);
+        checkMetaToolNames(endpoint, where, "Rename the tool, or set codeMode.searchToolName,"
+                + " schemaToolName or runToolName.");
         CodeMode codeMode = new CodeMode(endpoint, flag, clock, false, null);
         if (flag.isEnabled()) {
             LOGGER.warn("Code mode is on for the mcp adapter '{}' ({}): authenticated callers"
@@ -354,11 +355,13 @@ public final class CodeMode {
             throw new IllegalArgumentException(where + " needs a tool search provider: add the"
                     + " ikanos-tool-search module to the classpath");
         }
-        checkMetaToolNames(endpoint, where);
+        checkMetaToolNames(endpoint, where, "Rename the tool, or show the catalog's tools under"
+                + " a prefix: EmbeddedToolCatalog.Builder.toolNamePrefix.");
         return new CodeMode(endpoint, flag, Clock.systemUTC(), true, approver);
     }
 
-    private static void checkMetaToolNames(Endpoint endpoint, String where) {
+    /** @param remedy what the user can change, as the caller declares the names */
+    private static void checkMetaToolNames(Endpoint endpoint, String where, String remedy) {
         McpCodeModeSpec spec = endpoint.spec().getCodeMode();
         List<String> names = List.of(spec.searchToolNameOrDefault(),
                 spec.schemaToolNameOrDefault(), spec.runToolNameOrDefault());
@@ -368,9 +371,8 @@ public final class CodeMode {
         for (McpSchema.Tool tool : endpoint.tools()) {
             if (names.contains(tool.name())) {
                 throw new IllegalArgumentException("Tool '" + tool.name() + "' on '"
-                        + endpoint.namespace() + "' uses a meta-tool name of codeMode. Rename"
-                        + " the tool, or set codeMode.searchToolName, schemaToolName or"
-                        + " runToolName.");
+                        + endpoint.namespace() + "' uses a meta-tool name of code mode. "
+                        + remedy);
             }
         }
     }

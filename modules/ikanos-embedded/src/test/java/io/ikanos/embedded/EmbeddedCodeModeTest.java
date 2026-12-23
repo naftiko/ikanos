@@ -23,6 +23,7 @@ import java.io.IOException;
 import java.net.InetSocketAddress;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.atomic.AtomicInteger;
@@ -426,6 +427,36 @@ class EmbeddedCodeModeTest {
                 () -> codeMode.tools(Map.of("email", "alice@example.com")));
         assertThrows(IllegalArgumentException.class, () -> EmbeddedCodeMode.builder()
                 .catalog(catalog()).caller(Map.of("email", "alice@example.com")).build());
+    }
+
+    @Test
+    void toolsShouldAcceptAClaimWithANullValueBesideASubject() throws IOException {
+        Map<String, Object> claims = new HashMap<>();
+        claims.put("sub", "alice");
+        claims.put("email", null);
+        EmbeddedCodeMode codeMode = EmbeddedCodeMode.builder().catalog(catalog()).caller(claims)
+                .build();
+
+        ToolOutcome asBuilt = runFlow(codeMode.tools(), SHIP_NAMES);
+        ToolOutcome asOther = runFlow(codeMode.tools(claims), SHIP_NAMES);
+
+        assertInstanceOf(ToolOutcome.Success.class, asBuilt, asBuilt::toString);
+        assertInstanceOf(ToolOutcome.Success.class, asOther, asOther::toString);
+    }
+
+    @Test
+    void buildShouldNameTheCatalogRemedyWhenAToolTakesAMetaToolName() throws IOException {
+        catalog();
+        EmbeddedToolCatalog colliding = EmbeddedToolCatalog.builder().capabilities(capabilities)
+                .nameMapper((namespace, tool) -> "notify".equals(tool.name()) ? "run-flow"
+                        : tool.name())
+                .build();
+
+        IllegalArgumentException error = assertThrows(IllegalArgumentException.class,
+                () -> EmbeddedCodeMode.builder().catalog(colliding).build());
+
+        assertTrue(error.getMessage().contains("toolNamePrefix"), error::getMessage);
+        assertFalse(error.getMessage().contains("runToolName"), error::getMessage);
     }
 
     @Test
