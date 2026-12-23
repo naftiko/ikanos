@@ -54,6 +54,11 @@ public class EngineMetrics {
     private final LongCounter oauth2RefreshTokenRotations;
     private final LongCounter mtlsCalls;
     private final LongCounter webhookDeliveries;
+    private final LongCounter eventsReceived;
+    private final LongCounter eventsEmitted;
+    private final LongCounter eventFlows;
+    private final LongCounter eventDeadLetters;
+    private final LongCounter eventOverflows;
 
     EngineMetrics(Meter meter, boolean enabled) {
         this.enabled = enabled;
@@ -146,6 +151,61 @@ public class EngineMetrics {
                         + "(the executions could not be recorded)")
                 .build();
 
+        this.eventsReceived = meter.counterBuilder("ikanos.events.received")
+                .setDescription("Events of consumed sources and aggregate contracts handed to "
+                        + "their flows, by event name and outcome: started (a flow started or a "
+                        + "stateful trigger kept it), repeated (every start it asked was a repeat), "
+                        + "ignored (no trigger let it in, or a stateful trigger dropped it), "
+                        + "refused (no flow could start on it) or routed (no flow started on it, "
+                        + "but a wait took it or a direct route reads it)")
+                .build();
+
+        this.eventsEmitted = meter.counterBuilder("ikanos.events.emitted")
+                .setDescription("Events emit steps published, by contract")
+                .build();
+
+        this.eventFlows = meter.counterBuilder("ikanos.events.flows")
+                .setDescription("Runs of flows started by events, by flow and outcome: "
+                        + "completed, failed or parked (an await step waits)")
+                .build();
+
+        this.eventDeadLetters = meter.counterBuilder("ikanos.events.dead_letters")
+                .setDescription("Events kept as dead letters, by source or flow: a delivery that "
+                        + "did not fit its source, or a flow that failed after its last attempt")
+                .build();
+
+        this.eventOverflows = meter.counterBuilder("ikanos.events.overflows")
+                .setDescription("Events a stateful trigger dropped, or whose oldest it dropped, "
+                        + "past maxEvents, by flow")
+                .build();
+
+        // Read on each collection, from each capability's own snapshot (EventGauges)
+        meter.gaugeBuilder("ikanos.events.waits").ofLongs()
+                .setDescription("Open waits of await steps, by flow")
+                .buildWithCallback(gauge -> {
+                    if (enabled) {
+                        EventGauges.sources().forEach(source -> source.waits().forEach(
+                                (flow, count) -> gauge.record(count, flowAttributes(flow))));
+                    }
+                });
+        meter.gaugeBuilder("ikanos.events.buffered").ofLongs()
+                .setDescription("Events stateful triggers keep, pending, by flow; (stale) for "
+                        + "buffers no trigger keeps any more")
+                .buildWithCallback(gauge -> {
+                    if (enabled) {
+                        EventGauges.sources().forEach(source -> source.buffered().forEach(
+                                (flow, count) -> gauge.record(count, flowAttributes(flow))));
+                    }
+                });
+        meter.gaugeBuilder("ikanos.events.subscriptions").ofLongs()
+                .setDescription("Stored webhook subscriptions, by exposed event")
+                .buildWithCallback(gauge -> {
+                    if (enabled) {
+                        EventGauges.sources().forEach(source -> source.subscriptions().forEach(
+                                (name, count) -> gauge.record(count, nameAttributes(name))));
+                    }
+                });
+
         // Read on each collection: when the client certificate of each started consumed mtls
         // adapter expires, so an operator can alert before calls start failing (#379)
         meter.gaugeBuilder("ikanos.mtls.certificate.expiry.seconds")
@@ -193,6 +253,68 @@ public class EngineMetrics {
                 .put(nonNullStringKey(TelemetryBootstrap.ATTR_NAMESPACE), nonNull(namespace))
                 .put(stringKey("ikanos.webhook.outcome"), nonNull(outcome))
                 .build()));
+    }
+
+    /**
+     * Record one event handed to the flows it triggers.
+     *
+     * @param name the event name: a consumed source or an aggregate contract
+     * @param outcome {@code started}, {@code repeated}, {@code ignored}, {@code refused} or
+     *        {@code routed}
+     */
+    public void recordEventReceived(String name, String outcome) {
+        if (!enabled) return;
+        eventsReceived.add(1, nonNull(Attributes.builder()
+                .put(stringKey(ATTR_EVENT_NAME), nonNull(name))
+                .put(stringKey("ikanos.events.outcome"), nonNull(outcome))
+                .build()));
+    }
+
+    /** Record one event an {@code emit} step published under {@code contract}. */
+    public void recordEventEmitted(String contract) {
+        if (!enabled) return;
+        eventsEmitted.add(1, nameAttributes(contract));
+    }
+
+    /**
+     * Record one run of a flow started by an event.
+     *
+     * @param outcome {@code completed}, {@code failed} or {@code parked}
+     */
+    public void recordEventFlow(String flow, String outcome) {
+        if (!enabled) return;
+        eventFlows.add(1, nonNull(Attributes.builder()
+                .put(stringKey(ATTR_FLOW), nonNull(flow))
+                .put(stringKey("ikanos.events.outcome"), nonNull(outcome))
+                .build()));
+    }
+
+    /** Record one dead letter of {@code where}, a source or a flow. */
+    public void recordEventDeadLetter(String where) {
+        if (!enabled) return;
+        eventDeadLetters.add(1, nonNull(Attributes.builder()
+                .put(stringKey("ikanos.events.where"), nonNull(where)).build()));
+    }
+
+    /** Record one event a stateful trigger of {@code flow} dropped past {@code maxEvents}. */
+    public void recordEventOverflow(String flow) {
+        if (!enabled) return;
+        eventOverflows.add(1, flowAttributes(flow));
+    }
+
+    /** The attribute naming a flow ({@code namespace.flow}). */
+    static final String ATTR_FLOW = "ikanos.flow";
+
+    /** The attribute naming an event, a source or a contract. */
+    static final String ATTR_EVENT_NAME = "ikanos.event.name";
+
+    private static Attributes flowAttributes(String flow) {
+        return nonNull(Attributes.builder().put(stringKey(ATTR_FLOW), nonNull(flow)).build());
+    }
+
+    private static Attributes nameAttributes(String name) {
+        return nonNull(Attributes.builder().put(stringKey(ATTR_EVENT_NAME), nonNull(name))
+                .build());
     }
 
     /**

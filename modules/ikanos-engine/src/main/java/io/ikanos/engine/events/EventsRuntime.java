@@ -23,7 +23,11 @@ import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.TreeSet;
 import java.util.UUID;
+import java.util.concurrent.Executors;
+import java.util.concurrent.ScheduledExecutorService;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.concurrent.locks.Condition;
@@ -55,6 +59,7 @@ import io.ikanos.engine.consumes.mcp.McpClientAdapter;
 import io.ikanos.engine.exposes.ServerAdapter;
 import io.ikanos.engine.exposes.mcp.McpServerAdapter;
 import io.ikanos.engine.execution.Durability;
+import io.ikanos.engine.observability.EventGauges;
 import io.ikanos.engine.util.OperationStepExecutor;
 import io.ikanos.engine.util.Secrets;
 import io.ikanos.spec.util.IkanosMappers;
@@ -75,6 +80,7 @@ import io.ikanos.spec.exposes.mcp.McpServerSpec;
 import io.ikanos.spec.util.OperationStepAwaitSpec;
 import io.ikanos.spec.util.OperationStepSpec;
 import io.ikanos.validation.EventExpressions;
+import tools.jackson.databind.node.ArrayNode;
 import tools.jackson.databind.node.ObjectNode;
 
 /**
@@ -113,6 +119,22 @@ public final class EventsRuntime {
     /** How often the events retention no longer keeps are dropped. */
     static final Duration PRUNE_INTERVAL = Duration.ofMinutes(1);
 
+    /** How often ended waits and stale buffer entries are purged (plan item 25). */
+    static final Duration PURGE_INTERVAL = Duration.ofHours(1);
+
+    /** How long a wait that ended is kept after it was registered, before it is purged. */
+    static final Duration WAIT_RETENTION = Duration.ofDays(1);
+
+    /**
+     * How long an event a stateful trigger took (acknowledged) is kept, so a repeat of it is
+     * still dropped, and how long a buffer no trigger keeps any more stays after its latest
+     * event: as long as the durable log keeps events.
+     */
+    static final Duration BUFFER_RETENTION = Duration.ofDays(7);
+
+    /** The most waits or buffers one purge, or one count for the gauges, reads. */
+    static final int PURGE_LIMIT = 10_000;
+
     /**
      * How long the events of a durable log are kept: a poll or webhook cursor older than that
      * reads a gap ({@code truncated}).
@@ -148,12 +170,24 @@ public final class EventsRuntime {
     private final JournaledRunner runner;
     private final EventLog log;
     private final long followFrom;
+    /**
+     * The head of the log when the runtime was built: the events up to it were read by an
+     * earlier process already, so reading them again counts only the flows they start now.
+     */
+    private final long caughtUpAt;
     private final Stores ownStores;
     private final Clock clock;
     private final EventEmitter emitter;
     private final TriggeredExecutions executions;
     private final StatefulTriggers stateful;
+    /**
+     * The buffers of stateful triggers, listed and purged whenever there is a store, even when
+     * no trigger keeps state any more: a spec change leaves buffers behind.
+     */
+    private final StatefulTriggers buffers;
     private final AwaitedEvents awaits;
+    /** The waits in the store, whether or not a flow of this spec awaits, or {@code null}. */
+    private final AwaitedEvents waitStore;
     /** The events an {@code await} step waits for. */
     private final Set<String> awaited;
     private final DurableTimers timers;
@@ -182,6 +216,19 @@ public final class EventsRuntime {
 
     private final List<EventAccess> accesses = new ArrayList<>();
 
+    /** The counts and backlog operators see (plan item 25). */
+    private final EventOperations operations = new EventOperations();
+    /** The delivery type of each consumed source, by name. */
+    private Map<String, String> sourceTypes = Map.of();
+    /** The flows with an {@code await} step. */
+    private Set<String> awaitingFlows = Set.of();
+    /** Reads the stored webhook subscriptions for operators, when a store keeps them. */
+    private volatile StoredSubscriptions storedSubscriptions;
+    private volatile Instant lastPurge;
+    /** Purges and counts the backlog, apart from the watcher so a slow store never delays it. */
+    private volatile ScheduledExecutorService housekeeping;
+    private final Object purging = new Object();
+
     private EventsRuntime(JournaledRunner runner, Stores stores, EventLog log, Stores ownStores,
             Clock clock, Map<String, EventContractSpec> contractSpecs,
             Map<String, List<FlowTrigger>> triggers, Map<String, List<DirectRoute>> routes,
@@ -191,6 +238,7 @@ public final class EventsRuntime {
         this.log = log;
         // Taken now, before any adapter can deliver: what is appended later is followed
         this.followFrom = runner == null ? log.head() : 0L;
+        this.caughtUpAt = log.head();
         this.ownStores = ownStores;
         this.clock = clock;
         this.triggers = triggers;
@@ -207,7 +255,11 @@ public final class EventsRuntime {
                 : new AwaitedEvents(runner, stores.index(), clock, awaitSteps, limit,
                         executions::wake);
         this.stateful = kept == null || kept.isEmpty() ? null : kept;
+        this.buffers = kept;
         this.awaits = waits == null || waits.isEmpty() ? null : waits;
+        // Kept whenever there is a store, as for the buffers: the waits an earlier spec left
+        // are still listed and purged once no flow awaits any more
+        this.waitStore = waits;
         Set<String> names = new LinkedHashSet<>();
         awaitSteps.forEach(step -> names.addAll(step.getEventNames()));
         this.awaited = this.awaits == null ? Set.of() : Set.copyOf(names);
@@ -222,7 +274,11 @@ public final class EventsRuntime {
                 : new DurableTimers(stores.queue(), runner.owner(), handlers);
         if (this.stateful != null) {
             kept.useTimers(timers);
+            kept.onOverflow(operations::overflow);
         }
+        emitter.onEmit(operations::emitted);
+        deadLetters.onKept(operations::deadLetter);
+        executions.onRun(operations::flow);
         if (this.awaits != null) {
             waits.useTimers(timers);
         }
@@ -240,6 +296,8 @@ public final class EventsRuntime {
         Map<String, EventContractSpec> contractSpecs = new LinkedHashMap<>();
         Map<String, List<FlowTrigger>> triggers = new LinkedHashMap<>();
         List<OperationStepAwaitSpec> awaitSteps = new ArrayList<>();
+        Set<String> awaitingFlows = new LinkedHashSet<>();
+        Map<String, String> sourceTypes = new LinkedHashMap<>();
         long limit = capability.getGuardEvaluationLimit();
         for (AggregateSpec aggregate : spec.getCapability().getAggregates().values()) {
             aggregate.getEvents().forEach((key, contract) -> contractSpecs.put(
@@ -270,6 +328,7 @@ public final class EventsRuntime {
                                     + "'memory', or 'local' to keep the wait across a restart");
                         }
                         awaitSteps.add(await);
+                        awaitingFlows.add(aggregate.getNamespace() + "." + flowSpec.getName());
                     }
                 }
                 AggregateFlow flow = capability.findFlow(aggregate.getNamespace(),
@@ -314,6 +373,7 @@ public final class EventsRuntime {
                 }
                 EventDeliverySpec delivery = source.getValue().getDelivery();
                 String type = delivery == null ? null : delivery.getType();
+                sourceTypes.put(name, type);
                 if (EventDeliverySpec.POLL.equals(type) || EventDeliverySpec.MCP.equals(type)
                         || EventDeliverySpec.STREAM.equals(type)
                         || EventDeliverySpec.KAFKA.equals(type)) {
@@ -340,6 +400,8 @@ public final class EventsRuntime {
         EventsRuntime runtime = new EventsRuntime(durability.runner(), durability.stores(), log,
                 ownStores, Clock.systemUTC(), contractSpecs, triggers, routes, retries,
                 deadLettered, limit, awaitSteps);
+        runtime.sourceTypes = Map.copyOf(sourceTypes);
+        runtime.awaitingFlows = Set.copyOf(awaitingFlows);
         try {
             runtime.buildWebhooks(capability, withWebhooks, exposed, exposeAddress, limit);
             runtime.buildCheckSources(capability, durability, checked, limit);
@@ -428,8 +490,10 @@ public final class EventsRuntime {
             events.setAuthorizer(access);
             events.setPrincipalResolver(adapter.adapter()::eventPrincipal);
             if (store != null) {
-                events.setSubscriptions(new StoredSubscriptions(store,
-                        capability.getSealingKey(), keyed, owner, access));
+                StoredSubscriptions stored = new StoredSubscriptions(store,
+                        capability.getSealingKey(), keyed, owner, access);
+                events.setSubscriptions(stored);
+                storedSubscriptions = stored;
             }
             events.getAllowedCallbackOrigins().addAll(origins);
             served.add(adapter);
@@ -761,6 +825,219 @@ public final class EventsRuntime {
         return answer;
     }
 
+    /**
+     * Purges what the events no longer need (plan item 25): the waits of {@code await} steps
+     * that ended, registered more than {@link #WAIT_RETENTION} ago, and the buffer entries of
+     * stateful triggers past {@link #BUFFER_RETENTION} (events taken, and buffers no trigger
+     * keeps any more). Run every {@link #PURGE_INTERVAL}, and on demand from the control port.
+     *
+     * @return how many of each were removed: {@code {"waits": n, "bufferedEvents": m}}
+     */
+    public ObjectNode purge() {
+        Instant now = clock.instant();
+        return purge(now.minus(WAIT_RETENTION), now.minus(BUFFER_RETENTION));
+    }
+
+    /**
+     * Purges the ended waits registered before {@code waitsBefore}, and the buffer entries
+     * delivered before {@code buffersBefore}.
+     */
+    ObjectNode purge(Instant waitsBefore, Instant buffersBefore) {
+        synchronized (purging) {
+            return purgeOnce(waitsBefore, buffersBefore);
+        }
+    }
+
+    private ObjectNode purgeOnce(Instant waitsBefore, Instant buffersBefore) {
+        Instant now = clock.instant();
+        lastPurge = now;
+        int waits = 0;
+        long buffered = 0;
+        // Each apart, so one failing never keeps the other from running
+        if (waitStore != null) {
+            try {
+                waits = waitStore.purgeEnded(waitsBefore, PURGE_LIMIT);
+            } catch (RuntimeException e) {
+                LOGGER.log(Level.WARNING, "Purging the ended waits failed; the next purge tries"
+                        + " again", e);
+            }
+        }
+        if (buffers != null) {
+            try {
+                buffered = buffers.purge(buffersBefore, PURGE_LIMIT);
+            } catch (RuntimeException e) {
+                LOGGER.log(Level.WARNING, "Purging the buffered events failed; the next purge"
+                        + " tries again", e);
+            }
+        }
+        if (waits > 0 || buffered > 0) {
+            int purgedWaits = waits;
+            long purgedEvents = buffered;
+            LOGGER.log(Level.FINE, () -> "Purged " + purgedWaits + " ended wait(s) and "
+                    + purgedEvents + " buffered event(s)");
+        }
+        ObjectNode purged = IkanosMappers.json().createObjectNode();
+        purged.put("waits", waits);
+        purged.put("bufferedEvents", buffered);
+        purged.put("at", now.toString());
+        return purged;
+    }
+
+    /**
+     * Purges once {@link #PURGE_INTERVAL} passed since the last purge, then counts the backlog:
+     * run every {@link #PRUNE_INTERVAL} by the housekeeping thread.
+     */
+    void housekeep() {
+        try {
+            Instant last = lastPurge;
+            if (last == null || !clock.instant().isBefore(last.plus(PURGE_INTERVAL))) {
+                purge();
+            }
+            refreshBacklog();
+        } catch (RuntimeException e) {
+            // A scheduled task that throws is never run again
+            LOGGER.log(Level.WARNING, "Events housekeeping failed; trying again in "
+                    + PRUNE_INTERVAL.toSeconds() + " s", e);
+        }
+    }
+
+    /** Refreshes the backlog the gauges report: open waits, buffered events, subscriptions. */
+    void refreshBacklog() {
+        Map<String, Long> waits = new LinkedHashMap<>();
+        Map<String, Long> buffered = Map.of();
+        Map<String, Long> subscribed = new LinkedHashMap<>();
+        try {
+            if (awaits != null) {
+                for (String flow : awaitingFlows) {
+                    waits.put(flow, (long) awaits.count(flow, PURGE_LIMIT));
+                }
+            }
+            if (buffers != null) {
+                buffered = buffers.pendingByFlow(PURGE_LIMIT);
+            }
+            StoredSubscriptions stored = storedSubscriptions;
+            if (stored != null) {
+                for (Served adapter : served) {
+                    for (ServedEvent event : adapter.events()) {
+                        subscribed.put(event.name(), stored.count(event.name()));
+                    }
+                }
+            }
+        } catch (RuntimeException e) {
+            LOGGER.log(Level.FINE, "Counting the events backlog failed; the gauges keep the"
+                    + " previous counts", e);
+            return;
+        }
+        operations.backlog(waits, buffered, subscribed);
+    }
+
+    /**
+     * The event sources and contracts, as the control port lists them: each consumed source
+     * with its delivery type and kind, whether it is read, the flows, routes and waits it feeds,
+     * and what its events did since the capability started; each aggregate contract with the
+     * events emitted and the flows it starts.
+     */
+    public ObjectNode sourcesView() {
+        ObjectNode root = IkanosMappers.json().createObjectNode();
+        ArrayNode sources = root.putArray("sources");
+        sourceTypes.forEach((name, type) -> {
+            ObjectNode source = sources.addObject();
+            source.put("name", name);
+            source.put("delivery", type);
+            source.put("kind", EventDeliverySpec.WEBHOOK.equals(type)
+                    || EventDeliverySpec.STREAM.equals(type) ? "emit" : "check");
+            // A webhook is received on its adapter's endpoint; another source is read only when
+            // it starts a flow, feeds a route or ends a wait
+            source.put("read", EventDeliverySpec.WEBHOOK.equals(type)
+                    || checkSources.containsKey(name));
+            feeds(source, name);
+            source.put("deadLetters", operations.deadLettersOf(name));
+        });
+        ArrayNode contractViews = root.putArray("contracts");
+        for (String contract : new TreeSet<>(contracts)) {
+            ObjectNode view = contractViews.addObject();
+            view.put("name", contract);
+            view.put("emitted", operations.emittedOf(contract));
+            feeds(view, contract);
+        }
+        ArrayNode flows = root.putArray("flows");
+        Set<String> refs = new LinkedHashSet<>();
+        triggers.values().forEach(list -> list.forEach(trigger -> refs.add(trigger.ref())));
+        for (String ref : refs) {
+            ObjectNode flow = flows.addObject();
+            flow.put("name", ref);
+            flow.set("runs", operations.flowsOf(ref));
+            flow.put("overflows", operations.overflowsOf(ref));
+            flow.put("deadLetters", operations.deadLettersOf(ref));
+        }
+        return root;
+    }
+
+    /** What the events of {@code name} feed, and what they did. */
+    private void feeds(ObjectNode view, String name) {
+        ArrayNode flows = view.putArray("flows");
+        triggers.getOrDefault(name, List.of()).forEach(trigger -> flows.add(trigger.ref()));
+        ArrayNode routed = view.putArray("routes");
+        routes.getOrDefault(name, List.of()).forEach(route -> routed.add(route.name()));
+        view.put("awaited", awaited.contains(name));
+        view.set("received", operations.receivedOf(name));
+    }
+
+    /**
+     * The exposed events and their stored webhook subscriptions, without secrets. Webhook
+     * subscriptions are kept under {@code local} and {@code distributed} only.
+     */
+    public ObjectNode subscriptionsView() {
+        ObjectNode root = IkanosMappers.json().createObjectNode();
+        StoredSubscriptions stored = storedSubscriptions;
+        root.put("stored", stored != null);
+        ArrayNode events = root.putArray("events");
+        for (Served adapter : served) {
+            for (ServedEvent event : adapter.events()) {
+                ObjectNode view = events.addObject();
+                view.put("name", event.name());
+                view.put("adapter", adapter.adapter().getMcpServerSpec().getNamespace());
+                ArrayNode list = view.putArray("subscriptions");
+                if (stored != null) {
+                    stored.describe(event.name()).forEach(list::add);
+                }
+            }
+        }
+        return root;
+    }
+
+    /** At most {@code limit} open waits of {@code await} steps, the oldest first. */
+    public ObjectNode waitsView(int limit) {
+        ObjectNode root = IkanosMappers.json().createObjectNode();
+        ArrayNode list = root.putArray("waits");
+        if (waitStore != null) {
+            waitStore.list(limit).forEach(list::add);
+        }
+        return root;
+    }
+
+    /**
+     * A page of at most {@code limit} buffers of stateful triggers, by ID after {@code after}:
+     * the next page starts after the last ID of this one ({@code next}).
+     */
+    public ObjectNode buffersView(String after, int limit) {
+        ObjectNode root = IkanosMappers.json().createObjectNode();
+        ArrayNode list = root.putArray("buffers");
+        if (buffers != null) {
+            List<ObjectNode> page = buffers.list(after, limit);
+            page.forEach(list::add);
+            if (page.size() == limit) {
+                root.put("next", page.get(page.size() - 1).path("id").asString());
+            }
+        }
+        return root;
+    }
+
+    /** The counts and backlog of these events. */
+    EventOperations operations() {
+        return operations;
+    }
+
     /** The publisher of {@code emit} steps. */
     public EventEmitter emitter() {
         return emitter;
@@ -804,10 +1081,14 @@ public final class EventsRuntime {
         int repeated = 0;
         IllegalArgumentException refused = null;
         for (EventEnvelope event : events) {
+            int offered = 0;
             if (awaits != null) {
                 // Before the flows it starts: a wait it ends wakes an execution already parked
-                awaits.offer(event, clock.instant());
+                offered = awaits.offer(event, clock.instant());
             }
+            int eventStarted = 0;
+            int eventRepeated = 0;
+            boolean eventRefused = false;
             for (FlowTrigger trigger : triggers.getOrDefault(event.name(), List.of())) {
                 try {
                     if (!trigger.admits(event)) {
@@ -817,15 +1098,15 @@ public final class EventsRuntime {
                         // An event a stateful trigger kept counts as started; one it dropped
                         // (no key, past maxEvents, throttled) as neither
                         switch (stateful.offer(trigger, event)) {
-                            case TAKEN -> started++;
-                            case REPEATED -> repeated++;
+                            case TAKEN -> eventStarted++;
+                            case REPEATED -> eventRepeated++;
                             case DROPPED -> {
                             }
                         }
                     } else if (executions.start(trigger, event, checked)) {
-                        started++;
+                        eventStarted++;
                     } else {
-                        repeated++;
+                        eventRepeated++;
                     }
                 } catch (IllegalArgumentException e) {
                     // This flow cannot start on it, such as a key that gives no value: the
@@ -834,8 +1115,13 @@ public final class EventsRuntime {
                             + " event '" + event.eventId() + "' of '" + event.name() + "': "
                             + e.getMessage());
                     refused = refused == null ? e : refused;
+                    eventRefused = true;
                 }
             }
+            started += eventStarted;
+            repeated += eventRepeated;
+            operations.received(event.name(), outcome(eventStarted, eventRepeated, eventRefused,
+                    offered > 0 || routes.containsKey(event.name())), clock.instant());
         }
         // After the flows: a route whose steps fail answers the delivery 500, and its
         // redelivery finds the flows started (a repeat) and publishes the routed events again,
@@ -858,6 +1144,24 @@ public final class EventsRuntime {
     }
 
     /**
+     * What became of one event: the outcome its count is recorded under.
+     *
+     * @param routed whether a wait took it or a direct route reads it
+     */
+    static String outcome(int started, int repeated, boolean refused, boolean routed) {
+        if (started > 0) {
+            return EventOperations.STARTED;
+        }
+        if (repeated > 0) {
+            return EventOperations.REPEATED;
+        }
+        if (refused) {
+            return EventOperations.REFUSED;
+        }
+        return routed ? EventOperations.ROUTED : EventOperations.IGNORED;
+    }
+
+    /**
      * Resumes the flows a previous process left unfinished, starts following the log for the
      * events of aggregate contracts, opens the webhook endpoints that have a listener of their
      * own, and registers the endpoints upstream.
@@ -877,6 +1181,7 @@ public final class EventsRuntime {
     }
 
     private void startAll() throws Exception {
+        EventGauges.register(operations);
         int resumed = executions.resume();
         if (resumed > 0) {
             LOGGER.log(Level.INFO, () -> "Resumed " + resumed + " flow(s) started by events");
@@ -902,6 +1207,11 @@ public final class EventsRuntime {
                 .unstarted(this::watch);
         watcher.set(watching);
         watching.start();
+        ScheduledExecutorService keeping = Executors.newSingleThreadScheduledExecutor(
+                Thread.ofVirtual().name("ikanos-events-housekeeping").factory());
+        housekeeping = keeping;
+        keeping.scheduleWithFixedDelay(this::housekeep, 0, PRUNE_INTERVAL.toMillis(),
+                TimeUnit.MILLISECONDS);
         // A shared listener is started by the server host; an endpoint's own one here
         for (WebhookServerAdapter webhook : webhooks) {
             webhook.start();
@@ -925,6 +1235,11 @@ public final class EventsRuntime {
      */
     public void stop() throws Exception {
         stopping = true;
+        EventGauges.unregister(operations);
+        ScheduledExecutorService keeping = housekeeping;
+        if (keeping != null) {
+            keeping.shutdownNow();
+        }
         for (WebhookServerAdapter webhook : webhooks) {
             webhook.stop();
         }
@@ -950,6 +1265,13 @@ public final class EventsRuntime {
         synchronized (webSocketClients) {
             webSocketClients.forEach(WebSocketClient::stop);
             webSocketClients.clear();
+        }
+        if (keeping != null) {
+            try {
+                keeping.awaitTermination(FOLLOW_RETRY.toMillis(), TimeUnit.MILLISECONDS);
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+            }
         }
         if (timers != null) {
             // A timer being fired finishes; the next ones fire in the next process
@@ -1088,27 +1410,53 @@ public final class EventsRuntime {
             return;
         }
         Instant now = clock.instant();
+        int offered = 0;
         if (awaits != null) {
-            awaits.offer(event, logged.recordedAt());
+            offered = awaits.offer(event, logged.recordedAt());
         }
+        int started = 0;
+        int repeated = 0;
+        boolean refused = false;
+        boolean considered = false;
         for (FlowTrigger trigger : triggers.getOrDefault(event.name(), List.of())) {
             // Older than its key: a start would no longer be recognized as a repeat
             if (logged.recordedAt().plus(trigger.keyTtl(true)).isBefore(now)) {
                 continue;
             }
+            considered = true;
             try {
                 if (trigger.admits(event)) {
                     if (trigger.isStateful()) {
-                        stateful.offer(trigger, event);
+                        switch (stateful.offer(trigger, event)) {
+                            case TAKEN -> started++;
+                            case REPEATED -> repeated++;
+                            case DROPPED -> {
+                            }
+                        }
+                    } else if (executions.start(trigger, event, true)) {
+                        started++;
                     } else {
-                        executions.start(trigger, event, true);
+                        repeated++;
                     }
                 }
             } catch (IllegalArgumentException e) {
                 LOGGER.log(Level.WARNING, "Flow '" + trigger.ref() + "' does not start on event '"
                         + event.eventId() + "' of '" + event.name() + "': " + e.getMessage());
+                refused = true;
             }
         }
+        if (!considered && offered == 0) {
+            // Too old for every trigger, and no wait took it: nothing became of it now
+            return;
+        }
+        if (logged.sequence() <= caughtUpAt && started == 0) {
+            // Read again after a restart: an earlier process counted it already
+            return;
+        }
+        // Every replica follows the whole log: its count is the events it read, of which the
+        // starts another replica made already are repeats
+        operations.received(event.name(), outcome(started, repeated, refused, offered > 0),
+                logged.recordedAt());
     }
 
     private void await(Duration timeout) throws InterruptedException {

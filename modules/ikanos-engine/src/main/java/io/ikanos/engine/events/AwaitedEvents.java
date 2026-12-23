@@ -16,6 +16,7 @@ package io.ikanos.engine.events;
 import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
+import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
@@ -60,6 +61,8 @@ public final class AwaitedEvents {
     static final String LABEL = "await";
     /** The entry of a wait's execution record. */
     static final String ENTRY = "await";
+    /** The label of a wait naming the flow it belongs to, for operators. */
+    static final String FLOW_LABEL = "awaitFlow";
 
     private static final String WAIT_PREFIX = "await:";
 
@@ -143,10 +146,9 @@ public final class AwaitedEvents {
      */
     public JsonNode register(OperationStepAwaitSpec step, ExecutionId root, ExecutionId execution,
             NodePath arrival, Map<String, Object> parameters) {
-        boolean triggered = runner.record(root)
-                .map(record -> record.labels().containsKey(TriggeredExecutions.TRIGGER))
-                .orElse(false);
-        if (!triggered) {
+        String flow = runner.record(root)
+                .map(record -> record.labels().get(TriggeredExecutions.TRIGGER)).orElse(null);
+        if (flow == null) {
             throw new IllegalStateException("Step '" + step.getName() + "' awaits an event,"
                     + " which only a flow started by an event (on) does: this run was started"
                     + " otherwise, such as by a tool");
@@ -174,7 +176,7 @@ public final class AwaitedEvents {
         wait.put(DEADLINE, deadline.toEpochMilli());
         ExecutionId id = waitId(execution, arrival);
         runner.start(ExecutionRequest.of(id, wait), ENTRY,
-                Map.of(LABEL, TriggeredExecutions.digest(canonical(expected))));
+                Map.of(LABEL, TriggeredExecutions.digest(canonical(expected)), FLOW_LABEL, flow));
         timers.schedule(TIMER_KIND, id.value(), deadline);
         ObjectNode registered = MAPPER.createObjectNode();
         registered.put(DEADLINE, deadline.toString());
@@ -410,6 +412,61 @@ public final class AwaitedEvents {
             return "s:" + node.asString();
         }
         return "j:" + node;
+    }
+
+    /**
+     * At most {@code limit} open waits, the oldest first, as the control port lists them: the
+     * flow, the step, the events awaited, the match and the deadline, never the run's values.
+     */
+    List<ObjectNode> list(int limit) {
+        List<ObjectNode> waits = new ArrayList<>();
+        for (ExecutionRecord record : runner.listLabelled(ExecutionStatus.RUNNING, LABEL, null,
+                null, limit)) {
+            JsonNode wait = wait(record.executionId());
+            if (wait == null) {
+                continue;
+            }
+            ObjectNode view = MAPPER.createObjectNode();
+            view.put("id", record.executionId().value());
+            view.put("flow", record.labels().get(FLOW_LABEL));
+            view.put("execution", wait.path(ROOT).asString());
+            view.put("step", wait.path(STEP).asString());
+            view.set("events", wait.path(EVENTS).deepCopy());
+            view.put("match", wait.path(MATCH).asString());
+            view.put("registeredAt", record.createdAt().toString());
+            view.put("deadline", Instant.ofEpochMilli(wait.path(DEADLINE).asLong()).toString());
+            waits.add(view);
+        }
+        return waits;
+    }
+
+    /**
+     * The number of open waits of {@code flow}, counted up to {@code cap}: waits registered
+     * before their flow was labelled on them are not counted.
+     */
+    int count(String flow, int cap) {
+        return runner.listLabelled(ExecutionStatus.RUNNING, FLOW_LABEL, flow, null, cap).size();
+    }
+
+    /**
+     * Removes up to {@code limit} waits that ended (an event or the timeout came), registered
+     * before {@code before}: once ended, a wait only answers a late event or timer, which find
+     * nothing either way.
+     *
+     * @return how many were removed
+     */
+    int purgeEnded(Instant before, int limit) {
+        if (!index.deletes()) {
+            return 0;
+        }
+        int purged = 0;
+        for (ExecutionRecord record : runner.listLabelled(ExecutionStatus.COMPLETED, LABEL, null,
+                before, limit)) {
+            if (runner.purge(record.executionId())) {
+                purged++;
+            }
+        }
+        return purged;
     }
 
     /** The wait records a test can list. */

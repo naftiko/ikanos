@@ -13,7 +13,10 @@
  */
 package io.ikanos.durable.store;
 
+import java.time.Instant;
+import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import io.ikanos.durable.ExecutionId;
 import io.ikanos.durable.NodePath;
 
@@ -31,4 +34,54 @@ public interface SignalInbox {
 
     /** Marks the update for {@code path} as journaled by the execution. */
     void acknowledge(ExecutionId executionId, NodePath path);
+
+    /**
+     * The updates of one execution, counted, as an operator lists them.
+     *
+     * @param pending the updates not yet acknowledged
+     * @param acknowledged the updates acknowledged and still kept, which refuse a second delivery
+     *        to their path
+     * @param oldestPending when the oldest pending update was delivered, in store time, or
+     *        {@code null} when none is pending
+     * @param lastDelivered when the latest update was delivered, in store time
+     */
+    record Summary(ExecutionId executionId, long pending, long acknowledged,
+            Instant oldestPending, Instant lastDelivered) {
+
+        public Summary {
+            Objects.requireNonNull(executionId, "executionId");
+            Objects.requireNonNull(lastDelivered, "lastDelivered");
+        }
+    }
+
+    /**
+     * Up to {@code limit} executions whose ID starts with {@code prefix} and that hold an update,
+     * with their counts, ordered by ID, after {@code after} (exclusive) to read them a page at a
+     * time. The default lists none: a store that cannot list its inbox keeps every update.
+     *
+     * @param after the last ID of the previous page, or {@code null} for the first page
+     */
+    default List<Summary> summaries(String prefix, String after, int limit) {
+        return List.of();
+    }
+
+    /**
+     * Removes the acknowledged updates of the executions whose ID starts with {@code prefix},
+     * delivered strictly before {@code before} in store time: a path removed this way can be
+     * delivered again. The default removes none.
+     *
+     * @return how many were removed
+     */
+    default long purgeAcknowledged(String prefix, Instant before) {
+        return 0;
+    }
+
+    /**
+     * Removes every update of an execution, pending or acknowledged. The default removes none.
+     *
+     * @return how many were removed
+     */
+    default long clear(ExecutionId executionId) {
+        return 0;
+    }
 }
