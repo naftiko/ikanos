@@ -402,7 +402,7 @@ final class UpstreamMethods {
     }
 
     /**
-     * Writes the stored listing, off the call path: what is still fresh of it, with
+     * Writes the stored listing: what is still fresh of it (read on the call path), with
      * {@code changes} applied (a {@code null} value drops the tool), living as long as its
      * freshest definition; none left deletes it. {@code later} writes it off the call path, as a
      * listing kept is; a tool dropped is written at once. Two replicas that write at once may lose one

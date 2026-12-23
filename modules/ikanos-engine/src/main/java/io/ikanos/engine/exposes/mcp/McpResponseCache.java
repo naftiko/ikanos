@@ -56,9 +56,10 @@ import tools.jackson.databind.node.ObjectNode;
  * on every request, a hit included. What may not be cached (an error, a task, a call that asks)
  * is the handlers' to leave out.</p>
  *
- * <p>Under a durability mode the answers are kept in its store ({@link ClientState}, namespace
+ * <p>Under durability {@code local} or {@code distributed} the answers are kept in its store ({@link ClientState}, namespace
  * {@code exposes/<namespace>}, sealed), shared by the replicas, written off the call path; a
- * store that fails means no caching, not a fall back to memory. Under {@code none}, in this
+ * store that fails means no caching, not a fall back to memory. Under {@code none} or
+ * {@code memory}, whose store is unbounded, in this
  * process, serialized, at most {@link #MAX_MEMORY_BYTES} in all, the least recently used out
  * first. An answer larger than {@link #MAX_ANSWER_BYTES} is not kept.</p>
  */

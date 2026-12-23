@@ -123,6 +123,12 @@ public class McpClientAdapter extends ClientAdapter {
     /** The most resource reads kept at once ({@link #reads}). */
     static final int MAX_KEPT_READS = 256;
 
+    /** The largest read kept in the durability store: a larger one is kept in memory only. */
+    static final int MAX_STORED_READ_BYTES = 1024 * 1024;
+
+    /** The longest a read lives in the durability store, whatever the upstream's ttl. */
+    static final java.time.Duration MAX_STORED_READ_TTL = java.time.Duration.ofHours(24);
+
     /** A resource read kept: its result, when it came and when it stops being fresh. */
     private record KeptRead(tools.jackson.databind.JsonNode result, long receivedAt,
             long expiresAt) {
@@ -279,7 +285,7 @@ public class McpClientAdapter extends ClientAdapter {
         return new RestletUpstreamTransport(client, spec.getNamespace(), endpoint,
                 spec.getAuthentication(), ConsumedAuthentication.withBindings(null, bindings),
                 tokens, RESTLET_REQUEST_TIMEOUT, protocol(spec, card))
-                .keepIn(ClientState.of(capability, spec.getNamespace()));
+                .keepIn(ClientState.outOfProcess(capability, spec.getNamespace()));
     }
 
     /**
@@ -713,14 +719,16 @@ public class McpClientAdapter extends ClientAdapter {
             return;
         }
         ClientState store = state;
-        if (store != null) {
-            // Off the call path: this call has its answer, the store is for later ones
+        if (store != null && JSON.writeValueAsBytes(result).length <= MAX_STORED_READ_BYTES) {
+            // Off the call path: this call has its answer, the store is for later ones. Bounded
+            // in size and life, as callers may pick the URIs of a template and the upstream the ttl
+            long storedMs = Math.min(ttlMs, MAX_STORED_READ_TTL.toMillis());
             ObjectNode entry = JSON.createObjectNode();
             entry.put("uri", uri);
             entry.put("receivedAt", receivedAt);
-            entry.put("expiresAt", receivedAt + ttlMs);
+            entry.put("expiresAt", receivedAt + storedMs);
             entry.set("result", result);
-            store.writeLater(readKey(uri), entry, java.time.Duration.ofMillis(ttlMs));
+            store.writeLater(readKey(uri), entry, java.time.Duration.ofMillis(storedMs));
         }
         if (reads.size() >= MAX_KEPT_READS) {
             reads.values().removeIf(read -> read.expiresAt() <= receivedAt);
