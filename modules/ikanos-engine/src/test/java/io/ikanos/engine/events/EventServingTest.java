@@ -320,17 +320,17 @@ class EventServingTest {
     }
 
     @Test
-    void subscriptionsShouldBeListedOnlyByTheReplicaHoldingTheirLease() throws Exception {
+    void listShouldListEveryStoredSubscriptionWithoutTakingItsLease() throws Exception {
         EventAccess access = new EventAccess(List.of(served(List.of())), Clock.systemUTC());
         SecretKey key = key();
         StoredSubscriptions a = new StoredSubscriptions(stores.subscriptions(), key, true, "a", access);
         StoredSubscriptions b = new StoredSubscriptions(stores.subscriptions(), key, true, "b", access);
-        a.put(subscription("s-1")).block();
+        storeUnleased(a, subscription("s-1"));
 
-        assertEquals(1, a.list(NAME).collectList().block().size());
-        assertTrue(b.list(NAME).collectList().block().isEmpty());
-        // Another replica still reads it, as a refresh it serves does
-        assertEquals(subscription("s-1"), b.get("s-1").block());
+        // Restlet claims each one before delivering it: listing takes no lease
+        assertEquals(List.of(subscription("s-1")), b.list(NAME).collectList().block());
+        assertTrue(a.claim("s-1").block());
+        assertFalse(b.claim("s-1").block());
     }
 
     @Test
@@ -427,6 +427,35 @@ class EventServingTest {
         assertFalse(a.claim("s-1").block(),
                 "stops a recovery period before another replica may take the lease");
         shared.close();
+    }
+
+    @Test
+    void claimShouldAnswerNoBeforeTheLeaseEndsWhenRecoveryPassesRunLate() throws Exception {
+        Instant held = Instant.parse("2026-12-21T08:00:00Z");
+        MutableClock clock = new MutableClock(held);
+        boolean[] down = {false};
+        StoredSubscriptions a = new StoredSubscriptions(failingWhen(stores.subscriptions(), down),
+                key(), true, "a", new EventAccess(List.of(served(List.of())), clock));
+        a.setClock(clock);
+        a.put(subscription("s-1")).block();
+        down[0] = true;
+        // Restlet's passes start a minute after the previous one ends; each claim blocks until
+        // the failing store gives up, here 30 seconds
+        Duration pass = Duration.ofSeconds(90);
+        Instant at = held;
+        boolean delivering = true;
+        while (delivering) {
+            at = at.plus(pass);
+            clock.now = at;
+            try {
+                delivering = a.claim("s-1").block();
+            } catch (IllegalStateException e) {
+                // kept while the lease may still be held
+            }
+        }
+
+        assertTrue(at.isBefore(held.plus(StoredSubscriptions.LEASE)),
+                "stopped at " + at + ", before another replica may take the lease");
     }
 
     @Test
@@ -538,14 +567,14 @@ class EventServingTest {
     }
 
     @Test
-    void listShouldTellASubscriptionWhosePayloadLostAFieldWhenItTakesItOver() throws Exception {
+    void claimShouldTellASubscriptionWhosePayloadLostAFieldWhenItTakesItOver() throws Exception {
         SecretKey key = key();
         List<StoredSubscriptions.Broken> broken = new ArrayList<>();
         storeUnleased(replica(key, "a", WITH_IMO, broken), subscription("s-1"));
 
         StoredSubscriptions next = replica(key, "b", WITHOUT_BERTH, broken);
-        next.list(NAME).collectList().block();
-        next.list(NAME).collectList().block();
+        next.claim("s-1").block();
+        next.claim("s-1").block();
 
         assertEquals(1, broken.size(), "told once: " + broken);
         assertEquals("s-1", broken.get(0).id());
@@ -554,24 +583,24 @@ class EventServingTest {
     }
 
     @Test
-    void listShouldNotTellASubscriptionItCannotTakeOverYet() throws Exception {
+    void claimShouldNotTellASubscriptionItCannotTakeOverYet() throws Exception {
         SecretKey key = key();
         List<StoredSubscriptions.Broken> broken = new ArrayList<>();
         // Replica a still holds its lease, as for a few minutes after a restart
         replica(key, "a", WITH_IMO, broken).put(subscription("s-1")).block();
 
-        replica(key, "b", WITHOUT_BERTH, broken).list(NAME).collectList().block();
+        replica(key, "b", WITHOUT_BERTH, broken).claim("s-1").block();
 
         assertTrue(broken.isEmpty(), broken.toString());
     }
 
     @Test
-    void listShouldTellNothingWhenThePayloadOnlyGainedAField() throws Exception {
+    void claimShouldTellNothingWhenThePayloadOnlyGainedAField() throws Exception {
         SecretKey key = key();
         List<StoredSubscriptions.Broken> broken = new ArrayList<>();
         storeUnleased(replica(key, "a", WITH_IMO, broken), subscription("s-1"));
 
-        replica(key, "b", WITH_FLAG, broken).list(NAME).collectList().block();
+        replica(key, "b", WITH_FLAG, broken).claim("s-1").block();
 
         assertTrue(broken.isEmpty(), broken.toString());
     }
@@ -585,7 +614,7 @@ class EventServingTest {
         // The new process writes the cursor back under the new schemas
         StoredSubscriptions next = replica(key, "b", WITHOUT_BERTH, broken);
         next.put(next.get("s-1").block()).block();
-        next.list(NAME).collectList().block();
+        next.claim("s-1").block();
 
         assertEquals(1, broken.size(), broken.toString());
     }
@@ -605,20 +634,20 @@ class EventServingTest {
                 again.arguments(), again.url(), again.secret(), null, null, again.expiresAt(),
                 again.createdAt().plusSeconds(60), again.cursor())).block();
 
-        next.list(NAME).collectList().block();
+        next.claim("s-1").block();
 
         assertTrue(broken.isEmpty(), broken.toString());
     }
 
     @Test
-    void listShouldNotJudgeASubscriptionMadeBeforeSchemasWereSealed() throws Exception {
+    void claimShouldNotJudgeASubscriptionMadeBeforeSchemasWereSealed() throws Exception {
         SecretKey key = key();
         List<StoredSubscriptions.Broken> broken = new ArrayList<>();
         StoredSubscriptions unsealed = new StoredSubscriptions(stores.subscriptions(), key, true,
                 "a", new EventAccess(List.of(served(List.of())), Clock.systemUTC()));
         storeUnleased(unsealed, subscription("s-1"));
 
-        replica(key, "b", WITHOUT_BERTH, broken).list(NAME).collectList().block();
+        replica(key, "b", WITHOUT_BERTH, broken).claim("s-1").block();
 
         assertTrue(broken.isEmpty(), broken.toString());
     }
