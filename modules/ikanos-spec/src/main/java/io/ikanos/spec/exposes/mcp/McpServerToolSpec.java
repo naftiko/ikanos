@@ -66,6 +66,7 @@ public class McpServerToolSpec {
     private final AtomicReference<McpToolUiSpec> ui = new AtomicReference<>();
     private final AtomicReference<McpToolDownloadSpec> download = new AtomicReference<>();
     private final AtomicReference<AuthorizationSpec> authorization = new AtomicReference<>();
+    private final AtomicReference<McpCacheSpec> cache = new AtomicReference<>();
 
     @JsonInclude(JsonInclude.Include.NON_EMPTY)
     @JsonDeserialize(using = InputParameterMapDeserializer.class)
@@ -261,6 +262,11 @@ public class McpServerToolSpec {
     public void setAuthorization(AuthorizationSpec authorization) {
         this.authorization.set(authorization);
     }
+
+    /** @return the response cache of this tool ({@code cache}), or {@code null} when off */
+    @JsonInclude(JsonInclude.Include.NON_NULL)
+    public McpCacheSpec getCache() { return cache.get(); }
+    public void setCache(McpCacheSpec cache) { this.cache.set(cache); }
 
     @JsonInclude(JsonInclude.Include.NON_NULL)
     public String getRef() { return ref.get(); }

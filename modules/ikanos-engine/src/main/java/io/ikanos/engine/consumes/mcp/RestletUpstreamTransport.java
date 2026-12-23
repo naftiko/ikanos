@@ -49,8 +49,11 @@ import tools.jackson.databind.node.ObjectNode;
  * revisions ({@code legacy}, {@code 2025-11-25} and earlier, with an {@code initialize} handshake
  * and the session the server opens), or whichever the server speaks ({@code auto}: Restlet probes
  * {@code server/discover} and falls back to the handshake, remembering the era of the endpoint
- * until the process ends). A legacy session is kept by this transport, so by this Ikanos instance:
- * another replica opens its own.</p>
+ * until the process ends). A legacy session is kept by this transport; under a durability mode its
+ * id is also kept in the store, one per consumed adapter, never per caller ({@link #SESSION_KEY}),
+ * and offered when the client starts again, after a crash or on another replica: the upstream that
+ * refuses it, or answers later that it expired, gets a new one. A session this transport opened
+ * is ended by Restlet when it stops, so a graceful stop drops it from the store too.</p>
  *
  * <p>A call's credential, rendered from its own parameters, and the caller's trace context travel
  * with the call. In {@code 2026-07-28}, as a Reactor context ({@code contextWrite}), which Restlet
@@ -101,6 +104,8 @@ public final class RestletUpstreamTransport {
     static final int LEGACY_RESOURCE_NOT_FOUND = -32002;
 
     private static final ObjectMapper JSON = IkanosMappers.json();
+    private static final java.util.logging.Logger LOGGER =
+            java.util.logging.Logger.getLogger(RestletUpstreamTransport.class.getName());
 
     /** The largest message either way: the engine's 10 MiB cap, as the default transport's. */
     static final int MAX_MESSAGE_BYTES =
@@ -148,6 +153,20 @@ public final class RestletUpstreamTransport {
      * nothing would stop.
      */
     private boolean stopped = true;
+    /** The store entry of the upstream's legacy session: {@code id}. */
+    static final String SESSION_KEY = "mcp/legacy-session";
+
+    /** How long a legacy session id is kept in the store, unless the upstream drops it first. */
+    static final Duration SESSION_TTL = Duration.ofHours(24);
+
+    /** Where the legacy session id is kept under a durability mode; {@code null} under none. */
+    private volatile io.ikanos.engine.execution.ClientState sessions;
+    /**
+     * The stored session id the client was started with, which Restlet sends but never renews,
+     * or {@code null} when the client opened its own (or none).
+     */
+    private volatile String ownedSession;
+
     /** Sends the legacy calls one at a time: a legacy request carries no context of its call. */
     private final ReentrantLock legacyLock = new ReentrantLock();
     /** The legacy call in progress, which the request customizer reads, or {@code null}. */
@@ -216,13 +235,15 @@ public final class RestletUpstreamTransport {
     }
 
     /**
-     * Keeps what is read of the upstream, its tool definitions, in the durability store
-     * ({@link UpstreamMethods#keepIn}). Called once by the adapter, under a durability mode.
+     * Keeps what is read of the upstream, its tool listing ({@link UpstreamMethods#keepIn}) and
+     * its legacy session id, in the durability store. Called once by the adapter, under a
+     * durability mode.
      *
      * @return this transport
      */
     RestletUpstreamTransport keepIn(io.ikanos.engine.execution.ClientState state) {
         methods.keepIn(state);
+        this.sessions = state;
         return this;
     }
 
@@ -275,7 +296,7 @@ public final class RestletUpstreamTransport {
         }
         if (mine) {
             try {
-                attempt.complete(started(newAdapter(false), attempt));
+                attempt.complete(started(startClient(), attempt));
             } catch (RuntimeException | Error e) {
                 // Whatever ends the start ends the calls that joined it, never leaves them waiting
                 synchronized (this) {
@@ -347,12 +368,121 @@ public final class RestletUpstreamTransport {
      * started for a {@code 2026-07-28} upstream, so it speaks that revision.
      */
     private org.restlet.ext.mcp.McpClientAdapter newAdapter(boolean asking) {
+        return newAdapter(asking, null);
+    }
+
+    /**
+     * The client of the transport, started: offered the legacy session id the durability store
+     * keeps, if any, and else opening its own, which the store then keeps. A stored session the
+     * start fails with is dropped and the client starts once more without it: the upstream may
+     * have ended it, or refuse a second {@code initialize} on it.
+     */
+    private org.restlet.ext.mcp.McpClientAdapter startClient() {
+        String stored = storedSession();
+        if (stored != null) {
+            try {
+                org.restlet.ext.mcp.McpClientAdapter adapter = newAdapter(false, stored);
+                if (McpProtocol.MODERN_VERSION.equals(adapter.getNegotiatedVersion())) {
+                    // The upstream speaks 2026-07-28 now, which has no session
+                    dropSession(stored);
+                    ownedSession = null;
+                } else {
+                    ownedSession = stored;
+                }
+                return adapter;
+            } catch (McpClientException refused) {
+                LOGGER.fine(() -> "consumes '" + namespace + "': the upstream refused the kept"
+                        + " legacy session; opening a new one");
+                dropSession(stored);
+            }
+        }
+        ownedSession = null;
+        org.restlet.ext.mcp.McpClientAdapter adapter = newAdapter(false, null);
+        keepSession(adapter);
+        return adapter;
+    }
+
+    /** The legacy session id the durability store keeps, or {@code null}. */
+    private String storedSession() {
+        io.ikanos.engine.execution.ClientState store = sessions;
+        if (store == null || McpProtocol.MODERN_VERSION.equals(protocol)) {
+            return null;
+        }
+        return store.readFresh(SESSION_KEY).map(entry -> entry.value().path("id").asString(null))
+                .orElse(null);
+    }
+
+    /** Keeps the session a legacy upstream opened for {@code adapter} in the store. */
+    private void keepSession(org.restlet.ext.mcp.McpClientAdapter adapter) {
+        io.ikanos.engine.execution.ClientState store = sessions;
+        String id = adapter.getLegacySessionId();
+        if (store == null || id == null
+                || McpProtocol.MODERN_VERSION.equals(adapter.getNegotiatedVersion())) {
+            return;
+        }
+        tools.jackson.databind.node.ObjectNode entry = JSON.createObjectNode();
+        entry.put("id", id);
+        store.write(SESSION_KEY, entry, SESSION_TTL);
+    }
+
+    /** Drops {@code id} from the store, unless another session replaced it there. */
+    private void dropSession(String id) {
+        io.ikanos.engine.execution.ClientState store = sessions;
+        if (store != null && id != null && id.equals(store.readFresh(SESSION_KEY)
+                .map(entry -> entry.value().path("id").asString(null)).orElse(null))) {
+            store.delete(SESSION_KEY);
+        }
+    }
+
+    /**
+     * Whether {@code failure} says the stored session the client was started with expired:
+     * Restlet fails such a request rather than opening a new session, as it does for its own.
+     */
+    private static boolean sessionExpired(Throwable failure, String owned) {
+        String expired = "MCP session " + owned + " expired";
+        for (Throwable cause = failure; cause != null; cause = cause.getCause()) {
+            if (cause.getMessage() != null && cause.getMessage().contains(expired)) {
+                return true;
+            }
+            if (cause.getCause() == cause) {
+                break;
+            }
+        }
+        return false;
+    }
+
+    /**
+     * Drops the stored session that expired and the client started with it, so the next call
+     * starts a client that opens a new one.
+     */
+    private void renewSession(String owned) {
+        dropSession(owned);
+        org.restlet.ext.mcp.McpClientAdapter expired;
+        synchronized (this) {
+            if (!owned.equals(ownedSession) || restlet == null) {
+                return;
+            }
+            expired = restlet;
+            restlet = null;
+            modern = null;
+            tasks = null;
+            ownedSession = null;
+        }
+        // A session the client did not open is never deleted by it
+        expired.stop();
+    }
+
+    private org.restlet.ext.mcp.McpClientAdapter newAdapter(boolean asking, String session) {
         org.restlet.ext.mcp.McpClientAdapter adapter =
                 new org.restlet.ext.mcp.McpClientAdapter(connector(), endpoint);
         adapter.setProtocolVersion(asking ? McpProtocol.MODERN_VERSION : protocol);
         // A legacy server may open a session on initialize: kept, sent, renewed when it expires
         // and deleted at stop. No effect on a 2026-07-28 server
         adapter.setLegacySessions(true);
+        if (session != null) {
+            // A session kept in the durability store: sent, never renewed nor deleted by Restlet
+            adapter.setLegacySessionId(session);
+        }
         adapter.setRequestTimeout(timeout);
         // The engine's cap on a message, as the default transport's, not Restlet's 1 MiB
         adapter.setMaxMessageBytes(MAX_MESSAGE_BYTES);
@@ -456,7 +586,17 @@ public final class RestletUpstreamTransport {
         legacyLock.lock();
         try {
             legacyCall = state;
-            return call.get();
+            String owned = ownedSession;
+            try {
+                return call.get();
+            } catch (RuntimeException e) {
+                if (owned == null || !sessionExpired(e, owned)) {
+                    throw e;
+                }
+                // The upstream did not take the request: sent once more, on a new session
+                renewSession(owned);
+                return call.get();
+            }
         } finally {
             legacyCall = null;
             legacyLock.unlock();
@@ -594,7 +734,11 @@ public final class RestletUpstreamTransport {
             }
         }
         if (restlet != null) {
+            // Restlet ends a session the client opened when it stops: no other start may offer it
+            String opened = ownedSession == null ? restlet.getLegacySessionId() : null;
             restlet.stop();
+            dropSession(opened);
+            ownedSession = null;
             restlet = null;
             modern = null;
             tasks = null;

@@ -493,12 +493,26 @@ class RestletUpstreamTransportTest {
                             "billing", key, "pod-b"));
 
             taskCall(podA);
+            // The listing is written off the call path (#1512), as one entry
+            awaitStored(stores, "billing", UpstreamMethods.LISTING_KEY);
             taskCall(podB);
 
             assertEquals(1, listings(), seen.toString());
             assertTrue(podB.methods().keeps("get-invoice"));
         } finally {
             other.stop();
+        }
+    }
+
+    /** Waits, up to 5 s, until the store holds the entry {@code key} of {@code namespace}. */
+    static void awaitStored(io.ikanos.durable.store.Stores stores, String namespace, String key)
+            throws InterruptedException {
+        long deadline = System.nanoTime() + java.util.concurrent.TimeUnit.SECONDS.toNanos(5);
+        while (stores.clients().get(namespace, key).isEmpty()) {
+            if (System.nanoTime() > deadline) {
+                throw new AssertionError("no entry " + key + " stored");
+            }
+            Thread.sleep(10);
         }
     }
 

@@ -370,6 +370,33 @@ public class DurabilityTest {
     }
 
     @Test
+    void requireSealingKeyShouldRefuseLocalWithoutAKeyWhenAnExposedToolCaches()
+            throws Exception {
+        IkanosSpec spec = IkanosMappers.yaml().readValue("""
+                ikanos: "%s"
+                capability:
+                  consumes: []
+                  exposes:
+                    - type: mcp
+                      namespace: harbor
+                      port: 3001
+                      tools:
+                        list-ports:
+                          description: Ports
+                          outputParameters: []
+                          cache:
+                            ttl: PT5M
+                    - type: control
+                      port: 9090
+                """.formatted(VersionHelper.getSchemaVersion()), IkanosSpec.class);
+
+        IllegalArgumentException e = assertThrows(IllegalArgumentException.class,
+                () -> Durability.requireSealingKey(spec, local("tasks")));
+
+        assertTrue(e.getMessage().contains("exposes 'harbor' (cache)"), e.getMessage());
+    }
+
+    @Test
     void requireSealingKeyShouldLetLocalLoadWhenNoAdapterKeepsState() throws Exception {
         Durability.requireSealingKey(consuming(PLAIN_HTTP), local("tasks"));
     }

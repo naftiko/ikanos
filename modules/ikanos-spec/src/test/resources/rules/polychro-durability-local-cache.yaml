@@ -1,0 +1,36 @@
+ikanos: 1.0.0-beta12
+info:
+  title: Durability local with a response cache
+  description: Negative fixture declaring the local durability mode without a sealing key while an exposed MCP tool caches its answers
+capability:
+  aggregates:
+  - title: departure flows
+    namespace: departure
+    flows:
+      get-voyage:
+        description: Mock voyage lookup
+        outputParameters:
+          status:
+            type: string
+            value: planned
+  exposes:
+  - type: mcp
+    address: localhost
+    port: 9311
+    namespace: shipyard-ops
+    description: Shipyard operations
+    tools:
+      get-voyage:
+        description: Get a voyage
+        ref: departure.get-voyage
+        cache:
+          ttl: PT5M
+  - type: control
+    address: localhost
+    port: 9312
+    durability:
+      mode: local
+      store:
+        type: h2
+        path: ./data/shipyard-durable
+      retention: P7D

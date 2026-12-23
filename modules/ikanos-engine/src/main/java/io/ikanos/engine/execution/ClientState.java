@@ -22,7 +22,10 @@ import java.util.Objects;
 import java.util.Optional;
 import java.util.OptionalLong;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.Executor;
+import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.logging.Level;
@@ -66,6 +69,9 @@ public final class ClientState {
 
     private static final Logger LOGGER = Logger.getLogger(ClientState.class.getName());
     private static final ObjectMapper JSON = IkanosMappers.json();
+    /** Where {@link #writeLater} writes: a virtual thread per write. */
+    private static final Executor WRITER = Executors.newThreadPerTaskExecutor(
+            Thread.ofVirtual().name("ikanos-client-state-write-", 0).factory());
 
     /** An entry read: its value and the version a compare-and-set presents. */
     public record Entry(JsonNode value, long version) {
@@ -195,6 +201,18 @@ public final class ClientState {
             cache.remove(key);
             return false;
         }
+    }
+
+    /**
+     * Writes {@code value} under {@code key} as {@link #write} does, off the caller's thread: for
+     * what a call keeps for later calls, such as a listing or an answer, which the call itself
+     * has no reason to wait on the store for.
+     *
+     * @param ttl how long it lives, or {@code null} for ever
+     * @return the write, completed with whether the store kept it
+     */
+    public CompletableFuture<Boolean> writeLater(String key, JsonNode value, Duration ttl) {
+        return CompletableFuture.supplyAsync(() -> write(key, value, ttl), WRITER);
     }
 
     /**

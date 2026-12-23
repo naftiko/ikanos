@@ -35,6 +35,8 @@ import io.ikanos.spec.consumes.http.ConsumedOAuth2AuthenticationSpec;
 import io.ikanos.spec.consumes.mcp.McpClientSpec;
 import io.ikanos.spec.exposes.control.DurabilitySpec;
 import io.ikanos.spec.exposes.control.DurabilityStoreSpec;
+import io.ikanos.spec.exposes.ServerSpec;
+import io.ikanos.spec.exposes.mcp.McpServerSpec;
 import java.time.Duration;
 import java.time.format.DateTimeParseException;
 
@@ -380,8 +382,9 @@ public final class Durability implements AutoCloseable {
     /**
      * Refuses {@code local} without a declared {@code sealingKey} when the capability keeps client
      * state in the store, sealed: the access tokens of its consumed {@code oauth2} adapters, the
-     * upstream definitions of its consumed MCP adapters. A key drawn at random could not open them
-     * after a restart. A {@code local} capability with no such adapter loads as before;
+     * upstream listings, reads and sessions of its consumed MCP adapters, the answers of the
+     * exposed MCP tools and resources that declare {@code cache}. A key drawn at random could not
+     * open them after a restart. A {@code local} capability with no such adapter loads as before;
      * {@code distributed} needs a key in any case ({@link #fromSpec}).
      *
      * @throws IllegalArgumentException naming the adapters that keep state
@@ -399,11 +402,28 @@ public final class Durability implements AutoCloseable {
                 keeping.add("'" + client.getNamespace() + "'");
             }
         }
-        if (!keeping.isEmpty()) {
+        List<String> caching = new ArrayList<>();
+        for (ServerSpec server : spec.getCapability().getExposes()) {
+            if (server instanceof McpServerSpec mcp && (mcp.getTools().values().stream()
+                    .anyMatch(tool -> tool.getCache() != null)
+                    || mcp.getResources().values().stream()
+                            .anyMatch(resource -> resource.getCache() != null))) {
+                caching.add("'" + mcp.getNamespace() + "'");
+            }
+        }
+        if (!keeping.isEmpty() || !caching.isEmpty()) {
+            List<String> who = new ArrayList<>();
+            if (!keeping.isEmpty()) {
+                who.add("consumes " + String.join(", ", keeping));
+            }
+            if (!caching.isEmpty()) {
+                who.add("exposes " + String.join(", ", caching) + " (cache)");
+            }
             throw new IllegalArgumentException("Durability mode 'local' needs "
-                    + "durability.sealingKey: consumes " + String.join(", ", keeping)
-                    + " keep their state (access tokens, upstream definitions) in the store, "
-                    + "sealed, and a key drawn at random could not open it after a restart");
+                    + "durability.sealingKey: " + String.join(" and ", who)
+                    + " keep their state (access tokens, upstream definitions, cached answers) in"
+                    + " the store, sealed, and a key drawn at random could not open it after a"
+                    + " restart");
         }
     }
 
