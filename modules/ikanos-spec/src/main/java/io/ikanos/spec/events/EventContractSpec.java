@@ -33,6 +33,7 @@ public class EventContractSpec {
     private volatile String name;
     private volatile String description;
     private volatile String kind;
+    private volatile String version;
     private volatile Map<String, EventPayloadParameterSpec> outputParameters;
 
     /** @return the contract name, the key of the {@code events} map */
@@ -55,5 +56,18 @@ public class EventContractSpec {
     public void setOutputParameters(Map<String, EventPayloadParameterSpec> outputParameters) {
         this.outputParameters = outputParameters == null ? null
                 : Collections.unmodifiableMap(new LinkedHashMap<>(outputParameters));
+    }
+
+    /**
+     * The version of the contract (plan item 26), such as {@code 1.2}: never sent with the events;
+     * {@code ikanos validate --baseline} reads its major part to tell an announced breaking
+     * change from an accidental one.
+     */
+    public String getVersion() {
+        return version;
+    }
+
+    public void setVersion(String version) {
+        this.version = version;
     }
 }

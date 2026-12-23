@@ -15,6 +15,7 @@ package io.ikanos.cli;
 
 import java.util.concurrent.Callable;
 import picocli.CommandLine.Command;
+import picocli.CommandLine.Option;
 import picocli.CommandLine.Parameters;
 import tools.jackson.core.JacksonException;
 import tools.jackson.databind.JsonNode;
@@ -49,6 +50,11 @@ public class ValidateCommand implements Callable<Integer> {
 
     @Parameters(index = "1", description = "Version of the schema to use for validation (expected format: x.x). If not set this is the lastest.", defaultValue = "")
     private String schemaVersion;
+
+    @Option(names = "--baseline", description = "Path to the previous release of the capability:"
+            + " its event contracts and exposed events are checked for breaking changes"
+            + " (rule ikanos-event-contract-compatible)")
+    private String baseline;
     
     @Override
     public Integer call() {
@@ -73,6 +79,15 @@ public class ValidateCommand implements Callable<Integer> {
             CapabilityValidation.Report report =
                     CapabilityValidation.validate(dataNode, schemaNode,
                             fileToValidate.toAbsolutePath().getParent());
+            if (baseline != null && report.isValid()) {
+                Path baselineFile = Paths.get(baseline);
+                if (!Files.exists(baselineFile)) {
+                    System.err.println("Error: Baseline not found: " + baseline);
+                    return 1;
+                }
+                report = CapabilityValidation.withBaseline(report, loadFile(baselineFile.toFile()),
+                        dataNode);
+            }
 
             // Display validation result.
             if (report.isValid()) {

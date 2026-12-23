@@ -48,6 +48,7 @@ public class McpExposedEventSpec {
     private volatile String ref;
     private volatile String source;
     private volatile String description;
+    private volatile String version;
 
     @JsonInclude(JsonInclude.Include.NON_EMPTY)
     @JsonDeserialize(using = InputParameterMapDeserializer.class)
@@ -126,5 +127,18 @@ public class McpExposedEventSpec {
         if (steps == null) return;
         StepOrder.requireOrdered(steps);
         synchronized (this.steps) { this.steps.clear(); this.steps.putAll(steps); }
+    }
+
+    /**
+     * The version of the contract (plan item 26), such as {@code 1.2}: never sent with the events;
+     * {@code ikanos validate --baseline} reads its major part to tell an announced breaking
+     * change from an accidental one.
+     */
+    public String getVersion() {
+        return version;
+    }
+
+    public void setVersion(String version) {
+        this.version = version;
     }
 }
