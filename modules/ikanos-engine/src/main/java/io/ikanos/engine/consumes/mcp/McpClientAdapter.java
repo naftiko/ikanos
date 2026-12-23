@@ -211,21 +211,23 @@ public class McpClientAdapter extends ClientAdapter {
      * The declared authentication, serialized, with the value of each binding it names in
      * {@code {{...}}}, sorted: what tells one credential from another, never sent anywhere.
      */
-    private static String credentialOf(McpClientSpec spec, Map<String, Object> bindings) {
+    static String credentialOf(McpClientSpec spec, Map<String, Object> bindings) {
         if (spec.getAuthentication() == null) {
             return "";
         }
         String declared = JSON.writeValueAsString(spec.getAuthentication());
+        // The top-level names the templates read, as sealCredentials finds them: a bind
+        // namespace ({{vault.KEY}}) is one, its whole map then going in
         java.util.TreeSet<String> names = new java.util.TreeSet<>();
-        java.util.regex.Matcher named = java.util.regex.Pattern
-                .compile("\\{\\{\\s*([^}\\s]+)\\s*}}").matcher(declared);
-        while (named.find()) {
-            names.add(named.group(1));
+        for (String template : ConsumedAuthentication
+                .credentials(spec.getAuthentication(), "").values()) {
+            names.addAll(Resolver.referencedNames(template));
         }
         StringBuilder credential = new StringBuilder(declared);
         for (String name : names) {
-            credential.append('\n').append(name).append('=')
-                    .append(bindings != null ? bindings.get(name) : null);
+            Object value = bindings != null ? bindings.get(name) : null;
+            credential.append('\n').append(name).append('=').append(JSON.writeValueAsString(
+                    value instanceof Map<?, ?> map ? new java.util.TreeMap<>(map) : value));
         }
         return credential.toString();
     }
