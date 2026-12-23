@@ -336,6 +336,58 @@ class StepOutputProjectionAcceptanceTest {
     }
 
     @Test
+    void toolShouldAnswerTheSelectionErrorWhenAStepOfACalledFlowMatchesNothing()
+            throws Exception {
+        McpServerAdapter mcp = mcp("""
+                ikanos: "%s"
+                capability:
+                  consumes:
+                    - type: fake
+                      namespace: github
+                      operations:
+                        get-pull-request-files:
+                          outputParameters: []
+                      responses:
+                        get-pull-request-files: >-
+                          [{"filename":"a.java","status":"added"},
+                          {"filename":"b.java","status":"removed"}]
+                  aggregates:
+                    - namespace: pulls
+                      flows:
+                        renamed-file:
+                          description: The renamed file of a pull request
+                          steps:
+                            - name: files
+                              type: call
+                              what: github.get-pull-request-files
+                              outputParameters:
+                                - type: object
+                                  mapping: "$[?(@.status == 'renamed')]"
+                                  select: single
+                  exposes:
+                    - type: mcp
+                      address: localhost
+                      port: 0
+                      namespace: github-mcp
+                      description: Pull request tools
+                      tools:
+                        renamed-file:
+                          description: The renamed file of a pull request
+                          steps:
+                            - name: renamed
+                              type: call
+                              what: pulls.renamed-file
+                """.formatted(IKANOS));
+
+        McpSchema.CallToolResult result =
+                mcp.getToolHandler().handleToolCall("renamed-file", Map.of());
+
+        assertTrue(Boolean.TRUE.equals(result.isError()), String.valueOf(result));
+        assertEquals(new OutputSelectionException(0).getMessage(),
+                ((McpSchema.TextContent) result.content().get(0)).text());
+    }
+
+    @Test
     void toolShouldAnswerNullWhenAStepSelectionKeepsNothing() throws Exception {
         McpServerAdapter mcp = (McpServerAdapter) selecting("first").getServerAdapters().get(0);
 
