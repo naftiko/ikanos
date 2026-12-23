@@ -15,11 +15,13 @@ package io.ikanos.engine.consumes.mcp;
 
 import java.io.IOException;
 import java.util.Locale;
+import java.util.Map;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Function;
 import java.util.logging.Level;
 import org.restlet.Context;
+import org.slf4j.MDC;
 import io.ikanos.engine.execution.ExecutionLog;
 import io.ikanos.engine.execution.Progress;
 import io.ikanos.spec.util.IkanosMappers;
@@ -66,8 +68,9 @@ final class UpstreamRelay {
 
     /**
      * The log messages of one upstream request, read on the caller's thread when the request is
-     * sent: relayed to the caller of the exposed request when it asked for the call's log
-     * ({@link ExecutionLog#relayTarget()}), which counts them per namespace for the whole call;
+     * sent, with the caller's logger and log context (trace ID) for what it writes to the engine
+     * log from Restlet's thread: relayed to the caller of the exposed request when it asked for
+     * the call's log ({@link ExecutionLog#relayTarget()}), which counts them per namespace for the whole call;
      * otherwise written to the engine log, at most {@link #ENGINE_LOG_LIMIT} per request, then
      * one line at its end ({@link #finish()}) that says how many more were left out. Either way,
      * messages below the consumed adapter's {@code logging.level} are dropped, as an upstream may
@@ -78,6 +81,9 @@ final class UpstreamRelay {
         private final String namespace;
         private final ExecutionLog.Level floor;
         private final ExecutionLog.Listener caller;
+        /** The caller's logger and log context (trace ID), for the lines written off its thread. */
+        private final java.util.logging.Logger logger = Context.getCurrentLogger();
+        private final Map<String, String> logContext = MDC.getCopyOfContextMap();
         private final AtomicInteger written = new AtomicInteger();
         private final AtomicReference<ExecutionLog.Level> highestLeftOut = new AtomicReference<>();
 
@@ -97,7 +103,13 @@ final class UpstreamRelay {
             if (caller != null) {
                 caller.relayed(level, namespace, data);
             } else if (written.incrementAndGet() <= ENGINE_LOG_LIMIT) {
-                writeToEngineLog(namespace, level, data);
+                Map<String, String> previous = MDC.getCopyOfContextMap();
+                setLogContext(logContext);
+                try {
+                    writeToEngineLog(logger, namespace, level, data);
+                } finally {
+                    setLogContext(previous);
+                }
             } else {
                 highestLeftOut.accumulateAndGet(level,
                         (a, b) -> a == null || b.compareTo(a) > 0 ? b : a);
@@ -108,7 +120,7 @@ final class UpstreamRelay {
         void finish() {
             ExecutionLog.Level level = highestLeftOut.get();
             if (level != null) {
-                Context.getCurrentLogger().log(engineLevel(level), "consumes '" + namespace
+                logger.log(engineLevel(level), "consumes '" + namespace
                         + "': " + (written.get() - ENGINE_LOG_LIMIT) + " more upstream log"
                         + " messages of one request were not logged: at most "
                         + ENGINE_LOG_LIMIT + " are logged per request");
@@ -183,8 +195,13 @@ final class UpstreamRelay {
      * without splitting a surrogate pair.
      */
     static void writeToEngineLog(String namespace, ExecutionLog.Level level, JsonNode data) {
+        writeToEngineLog(Context.getCurrentLogger(), namespace, level, data);
+    }
+
+    /** {@link #writeToEngineLog(String, ExecutionLog.Level, JsonNode)} on a given logger. */
+    static void writeToEngineLog(java.util.logging.Logger logger, String namespace,
+            ExecutionLog.Level level, JsonNode data) {
         Level engine = engineLevel(level);
-        java.util.logging.Logger logger = Context.getCurrentLogger();
         if (!logger.isLoggable(engine)) {
             return;
         }
@@ -197,6 +214,15 @@ final class UpstreamRelay {
         }
         logger.log(engine, "consumes '" + namespace + "' upstream log (" + level.wireName()
                 + "): " + text);
+    }
+
+    /** Sets the log context of this thread, or clears it for {@code null}. */
+    private static void setLogContext(Map<String, String> context) {
+        if (context == null) {
+            MDC.clear();
+        } else {
+            MDC.setContextMap(context);
+        }
     }
 
     /** The engine log level of an MCP log level. */

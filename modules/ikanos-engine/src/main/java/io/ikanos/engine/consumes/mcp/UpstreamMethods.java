@@ -20,6 +20,7 @@ import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.function.Function;
+import java.util.function.Supplier;
 import org.restlet.ext.mcp.McpTask;
 import org.restlet.ext.mcp.McpTasksClient;
 import io.ikanos.engine.consumes.mcp.RestletUpstreamTransport.CallState;
@@ -246,7 +247,7 @@ final class UpstreamMethods {
      * is said as such. Any other {@code IllegalStateException}, such as a listing that timed out,
      * and a server's own error (the legacy SDK's {@code McpError}) go on as they are.
      */
-    private <T> T listing(String method, java.util.function.Supplier<T> list) {
+    private <T> T listing(String method, Supplier<T> list) {
         try {
             return list.get();
         } catch (IllegalStateException e) {

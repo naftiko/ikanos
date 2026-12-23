@@ -245,6 +245,23 @@ class UpstreamLogsTest {
         assertFalse(engineLog().get(1).getFormattedMessage().contains("\n"), engineLog().get(1).getFormattedMessage());
     }
 
+    /** A line written from Restlet's thread keeps the trace ID of the call it belongs to. */
+    @Test
+    void callShouldWriteTheEngineLogWithTheCallersLogContext() throws Exception {
+        startAdapter("logging: { level: info }");
+        logs = List.of(log("info", "\"traced\""));
+
+        org.slf4j.MDC.put("traceId", "trace-1");
+        try {
+            invoke();
+        } finally {
+            org.slf4j.MDC.remove("traceId");
+        }
+
+        assertEquals(1, engineLog().size(), engineLog().toString());
+        assertEquals("trace-1", engineLog().getFirst().getMDCPropertyMap().get("traceId"));
+    }
+
     /** A message outside any call, here on the start probe, goes to the engine log. */
     @Test
     void probeShouldWriteTheUpstreamsLogsToTheEngineLog() throws Exception {
