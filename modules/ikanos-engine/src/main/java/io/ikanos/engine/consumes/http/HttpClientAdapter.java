@@ -36,6 +36,7 @@ import io.ikanos.engine.observability.MtlsCertificates;
 import io.ikanos.validation.CallerRoot;
 import io.ikanos.validation.InputDefaults;
 import io.ikanos.engine.util.Resolver;
+import io.ikanos.engine.util.TextDecoding;
 import io.ikanos.spec.InputParameterSpec;
 import io.ikanos.spec.consumes.http.HttpClientOperationSpec;
 import io.ikanos.spec.consumes.http.HttpClientResourceSpec;
@@ -121,6 +122,7 @@ public class HttpClientAdapter extends ClientAdapter {
         super(capability, spec);
         this.baseUri = resolveBaseUri(spec.getNamespace(), spec.getBaseUri(),
                 capability != null ? capability.getBindings() : null);
+        checkCharsets(spec);
         Tunnel tunnel = selectTunnel(spec, tunnels);
         IkanosHttpClientHelper.ensureRegistered();
         Context restletContext = ConsumedAuthentication.clientContext(spec.getAuthentication());
@@ -143,6 +145,23 @@ public class HttpClientAdapter extends ClientAdapter {
                 ? new OAuth2TokenManager(spec.getNamespace(), oauth2,
                         capability != null ? capability.getBindings() : null, null, httpClient)
                 : null;
+    }
+
+    /**
+     * Refuses an operation {@code charset} this runtime does not know (#74), when the capability
+     * loads rather than on the first call.
+     */
+    static void checkCharsets(HttpClientSpec spec) {
+        for (HttpClientResourceSpec resource : spec.getResources().values()) {
+            for (HttpClientOperationSpec op : resource.getOperations().values()) {
+                try {
+                    TextDecoding.charset(op.getCharset());
+                } catch (IllegalArgumentException e) {
+                    throw new IllegalArgumentException("consumes '" + spec.getNamespace()
+                            + "' operation '" + op.getName() + "': " + e.getMessage(), e);
+                }
+            }
+        }
     }
 
     /**

@@ -17,6 +17,7 @@ import java.util.List;
 import io.ikanos.validation.BinarySize;
 import io.ikanos.spec.OperationSpec;
 import io.ikanos.spec.OutputParameterSpec;
+import io.ikanos.spec.consumes.DelimitedSpec;
 
 /**
  * Read-only, protocol-neutral view of a consumed operation's output declarations.
@@ -45,6 +46,22 @@ public interface ConsumedOperationView {
 
     /** @return the per-operation {@code maxBinarySize} sized string, or {@code null} */
     String maxBinarySize();
+
+    /**
+     * @return the declared {@code delimited} dialect of a {@code csv}, {@code tsv} or {@code psv}
+     *         body, or {@code null} for the format's own (#74)
+     */
+    default DelimitedSpec delimited() {
+        return null;
+    }
+
+    /**
+     * @return the declared {@code charset} of a text body, or {@code null} when none is declared
+     *         (#74)
+     */
+    default String charset() {
+        return null;
+    }
 
     /**
      * Whether the operation declares {@code outputRawFormat: binary}. Detection is declarative,
@@ -116,6 +133,22 @@ public interface ConsumedOperationView {
      */
     static ConsumedOperationView of(OperationSpec op, String outputMediaType,
             String maxBinarySize) {
+        return of(op, outputMediaType, maxBinarySize, null, null);
+    }
+
+    /**
+     * Build a view over a generic {@link OperationSpec} that also reads text the way the operation
+     * declares (#74).
+     *
+     * @param op              the operation spec; {@code null} yields {@link #NONE}
+     * @param outputMediaType the declared output media type, or {@code null}
+     * @param maxBinarySize   the declared per-operation cap, or {@code null}
+     * @param delimited       the declared delimited dialect, or {@code null}
+     * @param charset         the declared character set, or {@code null}
+     * @return the view
+     */
+    static ConsumedOperationView of(OperationSpec op, String outputMediaType,
+            String maxBinarySize, DelimitedSpec delimited, String charset) {
         if (op == null) {
             return NONE;
         }
@@ -149,6 +182,16 @@ public interface ConsumedOperationView {
             @Override
             public String maxBinarySize() {
                 return maxBinarySize;
+            }
+
+            @Override
+            public DelimitedSpec delimited() {
+                return delimited;
+            }
+
+            @Override
+            public String charset() {
+                return charset;
             }
         };
     }

@@ -4197,6 +4197,14 @@
           "type": "string",
           "description": "Format-specific schema or selector:\n- **avro / protobuf** \u2014 path to the schema file (required for these formats).\n- **html** \u2014 CSS selector to scope table extraction (e.g. `table.results`).\n- **markdown** \u2014 Heading prefix to filter sections (e.g. `## Results`).\n- Other formats \u2014 unused."
         },
+        "delimited": {
+          "$ref": "#/$defs/DelimitedOptions",
+          "description": "Dialect of a `csv`, `tsv` or `psv` answer: separator, quoting, header, skipped lines, comments, trimming and null values. Ignored for the other formats."
+        },
+        "charset": {
+          "$ref": "#/$defs/Charset",
+          "description": "Character set of a text answer, which replaces the one the upstream `Content-Type` gives (or the default when it gives none). A UTF-16 byte-order mark still selects UTF-16, and a UTF-8 one is dropped. Ignored for `binary`, `protobuf` and `avro`."
+        },
         "outputParameters": {
           "type": "object",
           "additionalProperties": {
@@ -4219,6 +4227,82 @@
         ]
       },
       "additionalProperties": false
+    },
+    "DelimitedOptions": {
+      "type": "object",
+      "description": "Dialect of a delimited (`csv`, `tsv`, `psv`) document, shared by the `http` and `file` adapters. Every option is optional: without the block, the first row names the columns, values are quoted with `\"` (a quote inside is doubled), nothing is a comment, values are kept as written and blank lines are skipped. Each row becomes an object keyed by column name, or an array of values when there is no header and no `columns`.",
+      "properties": {
+        "separator": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 1,
+          "description": "Column separator, one character, such as `;` for a semicolon CSV. Default: `,` for `csv`, a tab for `tsv`, `|` for `psv`."
+        },
+        "quote": {
+          "type": "string",
+          "description": "Quote character, one character, such as `'` for single-quoted exports, or `none` to read quotes as plain text. Default: `\"`.",
+          "anyOf": [
+            {
+              "minLength": 1,
+              "maxLength": 1
+            },
+            {
+              "const": "none"
+            }
+          ]
+        },
+        "escape": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 1,
+          "description": "Escape character inside quoted values, such as `\\` for backslash-escaped exports. Default: none, a quote inside a quoted value is doubled."
+        },
+        "header": {
+          "type": "boolean",
+          "description": "Whether the first row names the columns. Default: `true`, or `false` when `columns` are declared. `false` without `columns` reads each row as an array of values. `true` with `columns` skips the header row and names the columns with `columns`."
+        },
+        "columns": {
+          "type": "array",
+          "description": "Column names, in order, for a document without a header row (or to rename the columns of one with `header: true`).",
+          "items": {
+            "type": "string",
+            "minLength": 1
+          },
+          "minItems": 1,
+          "uniqueItems": true
+        },
+        "skipLines": {
+          "type": "integer",
+          "minimum": 0,
+          "description": "Number of lines to skip before the header row (or the first row), such as a title or a banner. Default: `0`."
+        },
+        "comment": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 1,
+          "description": "Character that starts a comment line, such as `#`: a line that starts with it outside a quoted value is skipped. Default: none."
+        },
+        "trim": {
+          "type": "boolean",
+          "default": false,
+          "description": "Whether spaces around unquoted values are dropped, for space-padded columns."
+        },
+        "nullValue": {
+          "type": "string",
+          "description": "Value read as JSON `null`, such as `NULL`, `\\N` or the empty string `\"\"`. Default: none, every value is a string."
+        },
+        "skipEmptyLines": {
+          "type": "boolean",
+          "default": true,
+          "description": "Whether blank lines are skipped. `false` reads a blank line as a row with one empty value."
+        }
+      },
+      "additionalProperties": false
+    },
+    "Charset": {
+      "type": "string",
+      "description": "Name of a character set, such as `UTF-8`, `ISO-8859-1` or `windows-1252`. A name the engine does not know fails the capability when it loads.",
+      "pattern": "^[A-Za-z0-9][A-Za-z0-9._:+-]*$"
     },
     "ConsumesMcp": {
       "type": "object",
