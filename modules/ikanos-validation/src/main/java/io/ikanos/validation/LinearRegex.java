@@ -625,8 +625,9 @@ public final class LinearRegex {
      * (a backreference in Java, an octal escape in RE2), {@code \v} (vertical whitespace in
      * Java, the vertical tab in RE2), {@code &&} or an unescaped {@code [} in a character class
      * (an intersection or a union in Java, literal text or a POSIX class such as
-     * {@code [:alpha:]} in RE2), and the inline flag {@code U} (Unicode classes in Java,
-     * ungreedy in RE2).
+     * {@code [:alpha:]} in RE2), the inline flag {@code U} (Unicode classes in Java,
+     * ungreedy in RE2), and a counted repeat right after an inline flag group, such as
+     * {@code a(?i){2}} (it repeats nothing in Java, the atom before in RE2).
      */
     static String findDrift(String regex) {
         boolean inClass = false;
@@ -678,6 +679,12 @@ public final class LinearRegex {
                                 + " in RE2";
                     }
                     j++;
+                }
+                if (j < n && regex.charAt(j) == ')'
+                        && REPEAT.matcher(regex).region(j + 1, n).lookingAt()) {
+                    return "a counted repeat right after an inline flag group repeats nothing"
+                            + " in Java and the atom before it in RE2: put the flags before the"
+                            + " atom, or the repeat right after it";
                 }
             }
         }
