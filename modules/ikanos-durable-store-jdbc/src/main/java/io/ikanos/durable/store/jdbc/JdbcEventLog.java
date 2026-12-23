@@ -171,7 +171,9 @@ final class JdbcEventLog implements EventLog {
                 for (String name : named) {
                     s.setString(index++, name);
                 }
-                s.setInt(index, limit + 1);
+                // One more than the limit says whether there is more; long, as the limit may be
+                // Integer.MAX_VALUE
+                s.setLong(index, (long) limit + 1);
                 try (ResultSet rs = s.executeQuery()) {
                     while (rs.next()) {
                         if (events.size() == limit) {
@@ -299,14 +301,25 @@ final class JdbcEventLog implements EventLog {
         if (through == 0) {
             return dropped;
         }
-        // The highest sequence dropped: a reader whose cursor is below it missed an event
-        try (PreparedStatement s = c.prepareStatement("SELECT through_sequence FROM"
-                + " event_log_pruned WHERE name = ?")) {
-            s.setString(1, name);
-            through = Math.max(through, single(s));
+        // The highest sequence dropped: a reader whose cursor is below it missed an event. It
+        // never goes down: on PostgreSQL two replicas may prune at once without their deletes
+        // meeting on a row lock, so the upsert keeps the greater value in one statement; H2
+        // prunes under its single connection, so it reads the stored value first
+        String upsert;
+        if (database.dialect().isShared()) {
+            upsert = "INSERT INTO event_log_pruned (name, through_sequence) VALUES (?, ?)"
+                    + " ON CONFLICT (name) DO UPDATE SET through_sequence ="
+                    + " GREATEST(event_log_pruned.through_sequence, EXCLUDED.through_sequence)";
+        } else {
+            try (PreparedStatement s = c.prepareStatement("SELECT through_sequence FROM"
+                    + " event_log_pruned WHERE name = ?")) {
+                s.setString(1, name);
+                through = Math.max(through, single(s));
+            }
+            upsert = database.dialect().upsert("event_log_pruned", List.of("name"), "name",
+                    "through_sequence");
         }
-        try (PreparedStatement s = c.prepareStatement(database.dialect().upsert(
-                "event_log_pruned", List.of("name"), "name", "through_sequence"))) {
+        try (PreparedStatement s = c.prepareStatement(upsert)) {
             s.setString(1, name);
             s.setLong(2, through);
             s.executeUpdate();

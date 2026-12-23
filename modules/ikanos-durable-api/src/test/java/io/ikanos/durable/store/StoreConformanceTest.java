@@ -522,6 +522,16 @@ public abstract class StoreConformanceTest {
     }
 
     @Test
+    void eventLogShouldAcceptTheLargestLimit() {
+        stores.events().append(List.of(event("e1", "a"), event("e2", "a")));
+
+        EventLog.Page all = stores.events().read(Set.of(), 0, Integer.MAX_VALUE);
+
+        assertEquals(List.of("e1", "e2"), ids(all));
+        assertFalse(all.hasMore());
+    }
+
+    @Test
     void eventLogShouldReadNothingFromAnEmptyLog() {
         EventLog.Page empty = stores.events().read(Set.of(), 0, 5);
 

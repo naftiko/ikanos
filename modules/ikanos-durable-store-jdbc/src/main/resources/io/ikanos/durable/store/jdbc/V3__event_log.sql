@@ -17,6 +17,8 @@ CREATE TABLE IF NOT EXISTS event_log (
     recorded_at TIMESTAMP(9) WITH TIME ZONE NOT NULL
 );
 CREATE INDEX IF NOT EXISTS event_log_by_name ON event_log (name, sequence);
+-- Retention selects each name's events by the time they were recorded.
+CREATE INDEX IF NOT EXISTS event_log_by_age ON event_log (name, recorded_at);
 
 -- The last sequence given: one row, the append lock.
 CREATE TABLE IF NOT EXISTS event_log_head (
