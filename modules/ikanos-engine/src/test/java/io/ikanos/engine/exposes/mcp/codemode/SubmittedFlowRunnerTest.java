@@ -13,6 +13,7 @@
  */
 package io.ikanos.engine.exposes.mcp.codemode;
 
+import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import java.util.Map;
@@ -29,5 +30,24 @@ class SubmittedFlowRunnerTest {
                 new IllegalStateException("step failed", cause), Map.of()).getMessage();
         assertFalse(message.contains("management.guards"), message);
         assertTrue(message.contains("the limit of code mode"), message);
+    }
+
+    @Test
+    void jsonPathLimitsShouldLowerADeclaredLimitAboveTheEnginesToTheEngines() {
+        io.ikanos.spec.exposes.mcp.McpCodeModeSpec spec =
+                new io.ikanos.spec.exposes.mcp.McpCodeModeSpec();
+        spec.setMaxJsonPathNodes(900_000);
+        spec.setMaxJsonPathResults(50);
+        io.ikanos.engine.util.JsonPathLimits engine =
+                new io.ikanos.engine.util.JsonPathLimits(200_000, 100_000);
+        assertEquals(new io.ikanos.engine.util.JsonPathLimits(200_000, 50),
+                CodeMode.jsonPathLimits(spec, engine, "fleet"));
+    }
+
+    @Test
+    void jsonPathLimitsShouldKeepTheDefaultsOfCodeModeWithinTheEngineDefaults() {
+        assertEquals(new io.ikanos.engine.util.JsonPathLimits(100_000, 10_000),
+                CodeMode.jsonPathLimits(new io.ikanos.spec.exposes.mcp.McpCodeModeSpec(),
+                        io.ikanos.engine.util.JsonPathLimits.DEFAULT, "fleet"));
     }
 }

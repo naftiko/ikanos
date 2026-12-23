@@ -26,6 +26,7 @@ import io.ikanos.engine.exposes.mcp.codemode.CodeMode;
 import io.ikanos.engine.exposes.mcp.codemode.CodeModeFlag;
 import io.ikanos.engine.exposes.mcp.codemode.SubmittedFlowToolInvoker;
 import io.ikanos.engine.exposes.mcp.search.ToolSearchProviders;
+import io.ikanos.engine.util.JsonPathLimits;
 import io.ikanos.spec.exposes.mcp.McpServerSpec;
 import io.ikanos.spec.exposes.mcp.McpServerToolSpec;
 import io.ikanos.spec.exposes.mcp.McpToolHintsSpec;
@@ -218,9 +219,12 @@ public final class EmbeddedCodeMode implements AutoCloseable {
             invokers.put(tool.exposedName(), (exposed, arguments) -> invoker.call(name,
                     arguments));
         }
-        // Every capability's values, even under one name: the scrubber removes values
+        // Every capability's values, even under one name: the scrubber removes values. The
+        // engine's JSONPath limits are the lowest of the capabilities whose tools a flow calls
         int index = 0;
+        JsonPathLimits jsonPathLimits = JsonPathLimits.DEFAULT;
         for (CodeMode.Endpoint source : sources.values()) {
+            jsonPathLimits = jsonPathLimits.within(source.jsonPathLimits());
             if (source.bindings() != null) {
                 for (Map.Entry<String, Object> binding : source.bindings().entrySet()) {
                     bindings.put(index + "/" + binding.getKey(), binding.getValue());
@@ -236,7 +240,7 @@ public final class EmbeddedCodeMode implements AutoCloseable {
                         throw new IllegalArgumentException("Unknown tool: " + name);
                     }
                     return invoker.call(name, arguments);
-                }, bindings, ToolSearchProviders.find());
+                }, bindings, ToolSearchProviders.find(), jsonPathLimits);
     }
 
     /** Builds an {@link EmbeddedCodeMode}. */

@@ -105,6 +105,22 @@ class McpCodeModeSpecTest {
                 mcp.getTools().get("list-ships").getCodeMode()));
         ControlServerSpec control = (ControlServerSpec) spec.getCapability().getExposes().get(1);
         assertTrue(control.getManagement().getCodeMode().startsEnabled(null));
+        assertEquals(50000, codeMode.maxJsonPathNodesOrDefault());
+        assertEquals(5000, codeMode.maxJsonPathResultsOrDefault());
+        assertEquals(500000, control.getManagement().getJsonPath().getMaxNodes());
+        assertEquals(50000, control.getManagement().getJsonPath().getMaxResults());
+    }
+
+    @Test
+    void schemaShouldRejectAJsonPathLimitOfCodeModeAboveTheEngineDefault() throws Exception {
+        String yaml = example().replace("maxJsonPathNodes: 50000", "maxJsonPathNodes: 1000001");
+        assertFalse(schema.validate(YAML.readTree(yaml)).isEmpty());
+    }
+
+    @Test
+    void schemaShouldRejectAJsonPathLimitThatIsNotPositive() throws Exception {
+        String yaml = example().replace("maxResults: 50000", "maxResults: 0");
+        assertFalse(schema.validate(YAML.readTree(yaml)).isEmpty());
     }
 
     @Test
@@ -115,6 +131,10 @@ class McpCodeModeSpecTest {
         assertEquals("search-tools", codeMode.searchToolNameOrDefault());
         assertEquals("get-schema", codeMode.schemaToolNameOrDefault());
         assertEquals("run-flow", codeMode.runToolNameOrDefault());
+        assertEquals(McpCodeModeSpec.DEFAULT_MAX_JSON_PATH_NODES,
+                codeMode.maxJsonPathNodesOrDefault());
+        assertEquals(McpCodeModeSpec.DEFAULT_MAX_JSON_PATH_RESULTS,
+                codeMode.maxJsonPathResultsOrDefault());
         assertTrue(McpToolCodeModeSpec.callable(null));
         assertEquals("both", McpToolCodeModeSpec.dataFlow(null));
         assertEquals("auto", McpToolCodeModeSpec.approval(null));

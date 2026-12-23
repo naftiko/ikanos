@@ -44,6 +44,8 @@ import io.ikanos.engine.observability.OtelRestletBridge;
 import io.ikanos.engine.observability.TelemetryBootstrap;
 import io.ikanos.validation.CallerClaimMissingException;
 import io.ikanos.engine.util.OperationStepExecutor;
+import io.ikanos.engine.util.JsonPathLimitException;
+import io.ikanos.engine.util.JsonPathLimits;
 import io.ikanos.engine.util.MappedOutputSize;
 import io.ikanos.engine.util.OutputSelection;
 import io.ikanos.engine.util.OutputSelectionException;
@@ -277,7 +279,8 @@ public class ResourceRestlet extends Restlet {
                     inputParameters = stepExecutor.resolveInputParametersFromRequest(request,
                             getServerSpec(), getResourceSpec(), serverOp,
                             getInheritedInputs(serverOp));
-                } catch (IllegalArgumentException e) {
+                } catch (IllegalArgumentException | JsonPathLimitException e) {
+                    // A body too large for an input's JSONPath is the caller's error too
                     sendError(response, Status.CLIENT_ERROR_BAD_REQUEST,
                             "Error resolving request parameters",
                             "Error resolving request parameters", e);
@@ -1400,7 +1403,8 @@ public class ResourceRestlet extends Restlet {
             if ("body".equalsIgnoreCase(inOrDefault(outputParameter))) {
                 ObjectMapper mapper = MAPPER;
                 JsonNode mapped;
-                try {
+                try (JsonPathLimits.Scope limits = JsonPathLimits.bind(
+                        stepExecutor.jsonPathLimits())) {
                     // Charged as each value is placed, past the bound the call fails
                     mapped = Resolver.resolveExposedOutputMappings(outputParameter, root,
                             mapper, inputParameters);

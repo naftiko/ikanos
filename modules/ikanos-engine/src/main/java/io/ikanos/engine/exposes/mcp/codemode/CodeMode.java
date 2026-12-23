@@ -42,6 +42,7 @@ import io.ikanos.engine.exposes.mcp.search.ToolSearchMode;
 import io.ikanos.engine.exposes.mcp.search.ToolSearchQuery;
 import io.ikanos.engine.exposes.mcp.search.ToolSearchUnavailableException;
 import io.ikanos.engine.observability.TelemetryBootstrap;
+import io.ikanos.engine.util.JsonPathLimits;
 import io.ikanos.spec.exposes.AuthorizationSpec;
 import io.ikanos.spec.exposes.mcp.McpCodeModeSpec;
 import io.ikanos.spec.exposes.mcp.McpServerSpec;
@@ -110,6 +111,7 @@ public final class CodeMode {
     private final UploadClaims approvals;
     private final boolean embedded;
     private final Approver approver;
+    private final JsonPathLimits jsonPathLimits;
     private final Map<String, Integer> inProgress = new ConcurrentHashMap<>();
     private final Map<String, long[]> hourly = new ConcurrentHashMap<>();
 
@@ -174,13 +176,16 @@ public final class CodeMode {
      * @param invoker the front door the runner calls tools through
      * @param bindings the capability's resolved binds, which the scrubber removes from answers
      * @param searchProvider the installed tool search provider
+     * @param jsonPathLimits the engine's limits of each JSONPath evaluation, which those of a
+     *        submitted flow never pass: the capability's {@code management.jsonPath}
      */
     public record Endpoint(String namespace, McpServerSpec spec, List<McpSchema.Tool> tools,
             Function<String, McpServerToolSpec> toolSpec,
             Function<McpServerToolSpec, McpToolHintsSpec> hints, Predicate<String> excluded,
             Function<String, AuthorizationSpec> toolRequirement,
             SubmittedFlowToolInvoker invoker, Map<String, Object> bindings,
-            java.util.Optional<ToolSearchIndexFactory> searchProvider) {
+            java.util.Optional<ToolSearchIndexFactory> searchProvider,
+            JsonPathLimits jsonPathLimits) {
     }
 
     /**
@@ -218,6 +223,7 @@ public final class CodeMode {
         this.approver = approver;
         this.namespace = endpoint.namespace();
         this.spec = server.getCodeMode();
+        this.jsonPathLimits = jsonPathLimits(spec, endpoint.jsonPathLimits(), namespace);
         this.codeOnly = McpCodeModeSpec.MODE_CODE.equals(spec.modeOrDefault());
         this.flag = flag;
         this.clock = clock;
@@ -410,6 +416,43 @@ public final class CodeMode {
     /** @return the endpoint's code mode declaration */
     public McpCodeModeSpec spec() {
         return spec;
+    }
+
+    /**
+     * @return the limits of each JSONPath evaluation of a submitted flow: {@code codeMode}'s
+     *         {@code maxJsonPathNodes} and {@code maxJsonPathResults}, each lowered to the
+     *         engine's where the engine's is lower
+     */
+    public JsonPathLimits jsonPathLimits() {
+        return jsonPathLimits;
+    }
+
+    /**
+     * The JSONPath limits of submitted flows: those {@code spec} declares, within
+     * {@code engine}'s. A declared limit above the engine's is lowered to it, and said once at
+     * load, so a run never reads more than an authored mapping may.
+     */
+    static JsonPathLimits jsonPathLimits(McpCodeModeSpec spec, JsonPathLimits engine,
+            String namespace) {
+        JsonPathLimits declared;
+        try {
+            declared = new JsonPathLimits(spec.maxJsonPathNodesOrDefault(),
+                    spec.maxJsonPathResultsOrDefault());
+        } catch (IllegalArgumentException e) {
+            throw new IllegalArgumentException("codeMode on the mcp adapter '" + namespace
+                    + "': maxJsonPathNodes and maxJsonPathResults must be positive", e);
+        }
+        JsonPathLimits cap = engine != null ? engine : JsonPathLimits.DEFAULT;
+        JsonPathLimits effective = declared.within(cap);
+        if ((spec.getMaxJsonPathNodes() != null && declared.maxNodes() > cap.maxNodes())
+                || (spec.getMaxJsonPathResults() != null
+                        && declared.maxResults() > cap.maxResults())) {
+            LOGGER.warn("codeMode on the mcp adapter '{}' declares JSONPath limits above the"
+                    + " engine's (management.jsonPath on the control port): submitted flows run"
+                    + " with {} nodes and {} values at most", namespace, effective.maxNodes(),
+                    effective.maxResults());
+        }
+        return effective;
     }
 
     /** @return the names of the tools a flow may call, whoever the caller */
@@ -1000,7 +1043,7 @@ public final class CodeMode {
         RunBudget budget = new RunBudget(steps, spec.maxToolCallsOrDefault(),
                 spec.maxToolResultSizeOrDefault(), spec.timeoutMsOrDefault(), flag);
         SubmittedFlowRunner runner = new SubmittedFlowRunner(namespace, asCaller, budget,
-                spec.maxResultSizeOrDefault());
+                spec.maxResultSizeOrDefault(), jsonPathLimits);
         JsonNode result = runner.run(flow, inputs);
         ObjectNode structured = JSON.createObjectNode();
         structured.set("result", result != null ? scrubber.scrub(result) : JSON.nullNode());
