@@ -551,6 +551,12 @@
                 <artifactId>json-path</artifactId>
                 <version>3.0.0</version>
             </dependency>
+            <!-- Linear-time regular expressions: JSONPath =~ filters run on it (#1462) -->
+            <dependency>
+                <groupId>com.google.re2j</groupId>
+                <artifactId>re2j</artifactId>
+                <version>1.9</version>
+            </dependency>
             <dependency>
                 <groupId>io.modelcontextprotocol.sdk</groupId>
                 <artifactId>mcp-core</artifactId>

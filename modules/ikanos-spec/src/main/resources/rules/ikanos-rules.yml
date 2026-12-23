@@ -67,6 +67,7 @@ functions:
   - mcp-server-card
   - mcp-files
   - output-mappings
+  - jsonpath-regex
   - step-names-unique
   - flow-steps-structure
   - mcp-prompt-steps
@@ -603,6 +604,32 @@ rules:
       function: output-mappings
       functionOptions:
         check: inputs
+
+  ikanos-jsonpath-regex-linear:
+    message: "{{error}}"
+    description: >
+      A JSONPath filter's `=~` runs on RE2 (re2j), a linear-time engine, in every
+      capability and in flows submitted through code mode, so that no pattern can
+      hang the engine on a crafted value (#1462). RE2 has no backreferences
+      (`\1`, `\k<name>`), lookarounds (`(?=`, `(?!`, `(?<=`, `(?<!`), atomic
+      groups (`(?>`), possessive quantifiers (`a++`), Java-only escapes (`\Z`,
+      `\G`, `\R`, `\h`, `\X`, `\uFFFF`, ...) or Java property classes
+      (`\p{IsLatin}`, `\p{Alpha}`, ...), no repeat count above 1000, inline flags
+      other than `i`, `m` and `s`, and no `x` or `U` flag after the closing slash.
+      Constructs Java and RE2 read differently are refused too: `\0` and a
+      backslash before a digit, `\v`, `&&` or an unescaped `[` in a character
+      class, and a counted repeat right after an inline flag group (`a(?i){2}`).
+      The engine refuses a capability with such a pattern at load, and also
+      a pattern that compiles to more than 500 RE2 instructions (long or nested
+      bounded repeats such as `a{1000}`), which this rule does not compute: rewrite
+      it in syntax both Java and RE2 read (Jayway parses the pattern with Java
+      first), such as `\z` for `\Z`, or a general category (`\p{L}`) or a range
+      for a script class. Every string that starts with `$` is read as a JSONPath.
+    severity: error
+    recommended: true
+    given: "$"
+    then:
+      function: jsonpath-regex
 
   ikanos-task-mode-requires-durability:
     message: "A flow in task mode needs a durability mode on the control port."
