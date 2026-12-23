@@ -385,6 +385,34 @@ class FileClientAdapterWriteTest {
     }
 
     @Test
+    void appendShouldAddRowsWithoutABlankLineWhenTheFileIsUtf16Le() throws Exception {
+        byte[] head = "sku,qty\nA-1,1\n".getBytes(StandardCharsets.UTF_16LE);
+        byte[] marked = new byte[2 + head.length];
+        marked[0] = (byte) 0xFF;
+        marked[1] = (byte) 0xFE;
+        System.arraycopy(head, 0, marked, 2, head.length);
+        Files.write(root.resolve("orders.csv"), marked);
+        FileClientAdapter adapter = adapter("orders.csv", """
+                action: append
+                charset: UTF-16
+                body:
+                  type: json
+                  data:
+                    sku: "B-2"
+                    qty: 2
+                """, "action: read");
+
+        call(adapter, "put", Map.of());
+
+        byte[] text = "sku,qty\nA-1,1\nB-2,2\n".getBytes(StandardCharsets.UTF_16LE);
+        byte[] expected = new byte[2 + text.length];
+        expected[0] = (byte) 0xFF;
+        expected[1] = (byte) 0xFE;
+        System.arraycopy(text, 0, expected, 2, text.length);
+        assertArrayEquals(expected, Files.readAllBytes(root.resolve("orders.csv")));
+    }
+
+    @Test
     void appendShouldQuoteAFirstValueThatStartsWithTheCommentCharacter() throws Exception {
         Files.writeString(root.resolve("orders.csv"), "sku,qty\nA-1,1\n");
         FileClientAdapter adapter = adapter("orders.csv", """
