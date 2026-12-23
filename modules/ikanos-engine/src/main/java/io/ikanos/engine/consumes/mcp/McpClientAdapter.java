@@ -206,11 +206,21 @@ public class McpClientAdapter extends ClientAdapter {
     /**
      * The store namespace of what is kept of the upstream (reads, tool listing, legacy session):
      * the adapter's, bound to the endpoint, so an adapter moved to another upstream under the
-     * same namespace never offers the old one's session nor serves its reads or listing.
+     * same namespace never offers the old one's session nor serves its reads or listing. Only
+     * the scheme, host, port and path go in the digest: never a user information or query, where
+     * a bound secret may sit, as the namespace is stored in clear.
      */
     String upstreamNamespace() {
+        String origin;
+        try {
+            java.net.URI uri = java.net.URI.create(endpoint);
+            origin = uri.getScheme() + "://" + uri.getHost() + ":" + uri.getPort()
+                    + uri.getRawPath();
+        } catch (IllegalArgumentException e) {
+            origin = "";
+        }
         return getSpec().getNamespace() + "/upstream/"
-                + io.ikanos.engine.util.Digests.sha256Hex(endpoint).substring(0, 16);
+                + io.ikanos.engine.util.Digests.sha256Hex(origin).substring(0, 16);
     }
 
     /**
