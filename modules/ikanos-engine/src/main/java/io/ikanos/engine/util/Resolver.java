@@ -319,6 +319,9 @@ public class Resolver extends Templates {
                     return null;
                 }
             }
+        } catch (JsonPathLimitException e) {
+            // A scan past the limits fails the call, rather than reading as an absent input
+            throw e;
         } catch (RuntimeException e) {
             logger.debug("Input parameter resolution failed, returning null", e);
             return null;

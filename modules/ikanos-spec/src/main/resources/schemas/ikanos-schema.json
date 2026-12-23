@@ -6573,7 +6573,7 @@
     },
     "JsonPathManagementSpec": {
       "type": "object",
-      "description": "Limits on each JSONPath evaluation: the `mapping` of an output and a `$.step.path` value of a step mapping. A mapping reads values upstreams return, and a deep scan (`..`) or a filter walks the whole document, however large. Every capability runs within these limits, their defaults when the control port does not set them; flows submitted through code mode (`run-flow`) run within the lower limits of `codeMode` on their MCP adapter, never above these.",
+      "description": "Limits on each JSONPath evaluation: the `mapping` of an output, a `$.step.path` value of a step mapping, and the `value` of a REST input that reads the request body. A mapping reads values upstreams or callers send, and a deep scan (`..`) or a filter walks the whole document, however large. Every capability runs within these limits, their defaults when the control port does not set them; flows submitted through code mode (`run-flow`) run within the lower limits of `codeMode` on their MCP adapter, never above these.",
       "properties": {
         "maxNodes": {
           "type": "integer",

@@ -295,8 +295,14 @@ public final class CodeModeLimits {
         spec.setMaxResultSize(maxResultSize);
         spec.setMaxRunsInProgress(maxRunsInProgress);
         spec.setMaxRunsPerHour(maxRunsPerHour);
-        spec.setMaxJsonPathNodes(maxJsonPathNodes);
-        spec.setMaxJsonPathResults(maxJsonPathResults);
+        // Left to their defaults unless set: a limit the harness never set is not said to pass
+        // the engine's when code mode lowers it to the capabilities' management.jsonPath
+        if (maxJsonPathNodes != McpCodeModeSpec.DEFAULT_MAX_JSON_PATH_NODES) {
+            spec.setMaxJsonPathNodes(maxJsonPathNodes);
+        }
+        if (maxJsonPathResults != McpCodeModeSpec.DEFAULT_MAX_JSON_PATH_RESULTS) {
+            spec.setMaxJsonPathResults(maxJsonPathResults);
+        }
         return spec;
     }
 
