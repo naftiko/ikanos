@@ -14,9 +14,15 @@
 package io.ikanos.engine.exposes.mcp.codemode;
 
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+import java.util.HashMap;
 import java.util.Map;
+import java.util.concurrent.atomic.AtomicReference;
 import org.junit.jupiter.api.Test;
+import io.ikanos.validation.LinearRegex;
+import tools.jackson.databind.node.JsonNodeFactory;
 
 class SubmittedFlowRunnerTest {
 
@@ -29,5 +35,23 @@ class SubmittedFlowRunnerTest {
                 new IllegalStateException("step failed", cause), Map.of()).getMessage();
         assertFalse(message.contains("management.guards"), message);
         assertTrue(message.contains("the limit of code mode"), message);
+    }
+
+    @Test
+    void toolCallShouldRunTheToolOutsideTheRegexBudgetOfTheRun() throws Exception {
+        AtomicReference<Object> seen = new AtomicReference<>("not called");
+        SubmittedFlowToolInvoker invoker = (toolName, arguments) -> {
+            seen.set(LinearRegex.current());
+            return JsonNodeFactory.instance.objectNode();
+        };
+        RunBudget budget = new RunBudget(3, 2, 1_000, 10_000, CodeModeFlag.on());
+        ToolCallInvocation call = new ToolCallInvocation("ns", "step", "tool", Map.of(),
+                invoker, budget, new HashMap<>());
+        try (LinearRegex.Budget run = LinearRegex.budget(SubmittedFlowRunner.REGEX_WORK)) {
+            call.doInvoke();
+            // The authored tool's mappings open their own budgets, not charged to the run's
+            assertNull(seen.get());
+            assertSame(run, LinearRegex.current());
+        }
     }
 }

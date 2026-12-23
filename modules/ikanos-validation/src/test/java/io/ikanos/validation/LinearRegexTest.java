@@ -203,14 +203,22 @@ class LinearRegexTest {
         LinearRegex.Compiled compiled = LinearRegex.compile("a", 0);
         try (LinearRegex.Budget run = LinearRegex.budget(10L * compiled.size())) {
             LinearRegex.Budget carried = LinearRegex.current();
+            java.util.concurrent.atomic.AtomicReference<Object> after =
+                    new java.util.concurrent.atomic.AtomicReference<>("not run");
             Thread track = new Thread(() -> {
-                try (LinearRegex.Budget view = LinearRegex.within(carried)) {
-                    compiled.matches("a".repeat(8));
+                try {
+                    try (LinearRegex.Budget view = LinearRegex.within(carried)) {
+                        compiled.matches("a".repeat(8));
+                    }
+                    after.set(LinearRegex.current());
+                } catch (Throwable e) {
+                    after.set(e);
                 }
-                assertNull(LinearRegex.current());
             });
             track.start();
             track.join();
+            // Closed, the view leaves nothing on the track's thread
+            assertNull(after.get());
             // The track spent 8 of the run's 10 on its own thread
             assertThrows(LinearRegex.LimitException.class, () -> compiled.matches("a".repeat(3)));
         }
@@ -219,7 +227,9 @@ class LinearRegexTest {
     @ParameterizedTest
     @ValueSource(strings = {"(?:a{1000}){1000}", "(?:(?:a{100}){100}){100}",
         "(?:[^\\n]{1000}){1000}", "(?:a{30}){30}", "((a){2,30}b){1,20}", "a{501}",
-        "a{300}a{300}", "(?:a{1,300}|a{1,300})", "(?:x{300}){1}y{300}"})
+        "a{300}a{300}", "(?:a{1,300}|a{1,300})", "(?:x{300}){1}y{300}",
+        "(?:(?:(?:(?:(){10}){10}){10}){10}){10}", "(?:(?:(?:(?:(?:){10}){10}){10}){10}){10}",
+        "(?:(?:(?:(?:a{0}){10}){10}){10}){10}", "(?:(?:(?:(?:|){10}){10}){10}){10}"})
     void findRepeatErrorShouldRefuseRepeatsThatNestPastTheInstructionLimit(String regex) {
         assertNotNull(LinearRegex.findRepeatError(regex), regex);
     }
