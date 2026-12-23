@@ -185,7 +185,9 @@ public final class McpResponseCache {
             kept.keySet().removeAll(TOKEN_CLAIMS);
             McpRequestState.canonical(JSON.valueToTree(kept), key);
         }
-        return "response/" + Digests.sha256Hex(key.toString());
+        // Keyed under the store, whose keys are stored in clear; plain in process
+        return "response/" + (state != null ? state.keyDigest(key.toString())
+                : Digests.sha256Hex(key.toString()));
     }
 
     /** The answer kept under {@code key}, a copy, or empty when none is kept or it expired. */
