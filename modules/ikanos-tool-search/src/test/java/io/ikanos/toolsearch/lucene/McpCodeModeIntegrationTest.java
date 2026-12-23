@@ -373,6 +373,42 @@ class McpCodeModeIntegrationTest {
     }
 
     @Test
+    void runFlowShouldLetTheToolsItCallsMapWithinTheEnginesJsonPathLimits() throws Exception {
+        // list-ships maps both names (two values), past code mode's limit of one value
+        Capability capability = capability(yaml("code\n        maxJsonPathResults: 1", CONTROL,
+                "").replace("""
+                          call: fleet-api.list-ships
+                """, """
+                          call: fleet-api.list-ships
+                          outputParameters:
+                            - type: object
+                              properties:
+                                names:
+                                  type: array
+                                  mapping: "$.ships[*].name"
+                                  items: { type: string }
+                """));
+        JsonNode result = call(capability, "run-flow", run("""
+                steps:
+                  - {name: fleet, type: call, what: list-ships}
+                mappings:
+                  - {target: first, value: "$.fleet.names[0]"}
+                """));
+        assertFalse(result.path("isError").asBoolean(), result::toString);
+        assertEquals("Aurora", result.path("structuredContent").path("result").path("first")
+                .asString(), result::toString);
+
+        // The flow's own mapping of both names runs within code mode's limit
+        JsonNode both = call(capability, "run-flow", run("""
+                steps:
+                  - {name: fleet, type: call, what: list-ships}
+                mappings:
+                  - {target: names, value: "$.fleet.names[*]"}
+                """));
+        assertTrue(both.path("isError").asBoolean(), both::toString);
+    }
+
+    @Test
     void codeModeShouldLowerItsJsonPathLimitsToTheEnginesWhereTheEnginesAreLower()
             throws Exception {
         Capability capability = capability(yaml("code", CONTROL.replace("""
