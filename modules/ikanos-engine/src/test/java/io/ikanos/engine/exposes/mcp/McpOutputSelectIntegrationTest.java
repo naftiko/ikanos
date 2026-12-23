@@ -241,6 +241,16 @@ public class McpOutputSelectIntegrationTest {
     }
 
     @Test
+    void handleToolCallShouldAnswerTheLimitWhenAFlowMappingReturnsTooManyValues() {
+        // A ref tool answers the limit with its message, as a call-mode tool does (#1462)
+        JsonNode result = callTool("all-numbers-flow", "MANY");
+
+        assertTrue(result.path("isError").asBoolean(), result::toString);
+        assertTrue(result.path("content").get(0).path("text").asString()
+                .contains("returns more than"), result::toString);
+    }
+
+    @Test
     void capabilityShouldRefuseAPlaceholderOutsideAFilter() {
         String yaml = capabilityYaml(1).replace("$.invoices[?(@.number == {{invoice_number}})]",
                 "$.invoices.{{invoice_number}}");
@@ -308,6 +318,16 @@ public class McpOutputSelectIntegrationTest {
                             - type: object
                               mapping: "$.invoices[?(@.number == {{invoice_number}})]"
                               select: single
+                        all-numbers:
+                          description: "Return the number of every invoice found."
+                          inputParameters:
+                            invoice_number: { type: string, description: "Invoice number." }
+                          call: lago.list-invoices
+                          with:
+                            search_term: "{{invoice_number}}"
+                          outputParameters:
+                            - type: object
+                              mapping: "$.invoices[*].number"
                   exposes:
                     - type: mcp
                       port: 0
@@ -353,6 +373,9 @@ public class McpOutputSelectIntegrationTest {
                         find-invoice-flow:
                           description: "Find an invoice by its number, through the billing flow."
                           ref: billing.find-invoice
+                        all-numbers-flow:
+                          description: "Return the number of every invoice, through the billing flow."
+                          ref: billing.all-numbers
                       resources:
                         invoice:
                           uri: "lago://invoices/{number}"
