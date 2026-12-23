@@ -54,7 +54,27 @@ final class MemorySubscriptionStore implements SubscriptionStore {
 
     @Override
     public synchronized void put(StoredSubscription subscription) {
+        StoredSubscription stored = subscriptions.get(subscription.id());
+        if (stored != null && stored.cursor() != null
+                && stored.createdAt().equals(subscription.createdAt())) {
+            // The cursor saved apart stays: the one given was read before it moved
+            subscription = new StoredSubscription(subscription.id(), subscription.name(),
+                    subscription.value(), subscription.expiresAt(), subscription.createdAt(),
+                    stored.cursor());
+        }
         subscriptions.put(subscription.id(), subscription);
+    }
+
+    @Override
+    public synchronized boolean updateCursor(String id, String owner, String cursor) {
+        StoredSubscription stored = subscriptions.get(id);
+        Lease held = leases.get(id);
+        if (stored == null || held != null && !held.owner().equals(owner)) {
+            return false;
+        }
+        subscriptions.put(id, new StoredSubscription(id, stored.name(), stored.value(),
+                stored.expiresAt(), stored.createdAt(), cursor));
+        return true;
     }
 
     @Override

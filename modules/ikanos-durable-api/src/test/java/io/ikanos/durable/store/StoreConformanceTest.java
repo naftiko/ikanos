@@ -16,6 +16,7 @@ package io.ikanos.durable.store;
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.junit.jupiter.api.Assumptions.assumeTrue;
@@ -856,6 +857,60 @@ public abstract class StoreConformanceTest {
         assertTrue(stores.subscriptions().claim("s1", "pod-b", Duration.ofSeconds(30)));
         assertFalse(stores.subscriptions().claim("s1", "pod-a", Duration.ofSeconds(30)));
         assertFalse(stores.subscriptions().claim("unknown", "pod-a", Duration.ofSeconds(30)));
+    }
+
+    @Test
+    void subscriptionsShouldSaveTheCursorAloneForTheLeaseOwner() {
+        stores.subscriptions().put(subscription("s1", "a.one", NOW.plusSeconds(60)));
+        assertTrue(stores.subscriptions().claim("s1", "pod-a", Duration.ofSeconds(30)));
+
+        assertTrue(stores.subscriptions().updateCursor("s1", "pod-a", "c.9"));
+
+        StoredSubscription saved = stores.subscriptions().get("s1").orElseThrow();
+        assertEquals(new StoredSubscription("s1", "a.one", new byte[] {2, 7},
+                NOW.plusSeconds(60), NOW, "c.9"), saved);
+    }
+
+    @Test
+    void subscriptionsShouldNotSaveTheCursorOfAnotherOwnersLease() {
+        stores.subscriptions().put(subscription("s1", "a.one", null));
+        assertTrue(stores.subscriptions().claim("s1", "pod-a", Duration.ofSeconds(30)));
+        clock.advance(Duration.ofSeconds(31));
+        assertFalse(stores.subscriptions().updateCursor("s1", "pod-b", "c.9"),
+                "An expired lease still names the owner that saves the cursor");
+        assertNull(stores.subscriptions().get("s1").orElseThrow().cursor());
+    }
+
+    @Test
+    void subscriptionsShouldSaveNoCursorForAnUnknownSubscription() {
+        assertFalse(stores.subscriptions().updateCursor("unknown", "pod-a", "c.9"));
+        assertTrue(stores.subscriptions().get("unknown").isEmpty());
+    }
+
+    @Test
+    void subscriptionsShouldKeepASavedCursorWhenARefreshWritesBackTheOneItRead() {
+        stores.subscriptions().put(new StoredSubscription("s1", "a.one", new byte[] {1},
+                NOW.plusSeconds(60), NOW, "c.1"));
+        stores.subscriptions().updateCursor("s1", "pod-a", "c.9");
+
+        StoredSubscription refreshed = new StoredSubscription("s1", "a.one", new byte[] {2},
+                NOW.plusSeconds(3600), NOW, "c.1");
+        stores.subscriptions().put(refreshed);
+
+        assertEquals(new StoredSubscription("s1", "a.one", new byte[] {2}, NOW.plusSeconds(3600),
+                NOW, "c.9"), stores.subscriptions().get("s1").orElseThrow());
+    }
+
+    @Test
+    void subscriptionsShouldTakeTheCursorOfOneMadeAgainUnderTheSameId() {
+        stores.subscriptions().put(new StoredSubscription("s1", "a.one", new byte[] {1}, null,
+                NOW, "c.1"));
+        stores.subscriptions().updateCursor("s1", "pod-a", "c.9");
+
+        stores.subscriptions().put(new StoredSubscription("s1", "a.one", new byte[] {2}, null,
+                NOW.plusSeconds(5), "c.20"));
+
+        assertEquals("c.20", stores.subscriptions().get("s1").orElseThrow().cursor());
     }
 
     @Test
