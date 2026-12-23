@@ -42,6 +42,7 @@ import io.ikanos.validation.BinarySize;
 import io.ikanos.validation.FileInputs;
 import io.ikanos.validation.InputDefaults;
 import io.ikanos.spec.exposes.mcp.McpFileUploadsSpec;
+import io.ikanos.engine.util.JsonPathLimitException;
 import io.ikanos.engine.util.OperationStepExecutor;
 import io.ikanos.engine.util.OutputSelection;
 import io.ikanos.engine.util.OutputSelectionException;
@@ -499,6 +500,9 @@ public class ToolHandler {
             throw e;
         } catch (OperationStepExecutor.StepFailedException e) {
             return stepFailedResult(e, "Step failed for tool '" + toolName + "'");
+        } catch (JsonPathLimitException e) {
+            // A step mapping read or returned too much (#1462), as on the call path below
+            return textResult(e.getMessage(), true);
         } catch (Exception e) {
             return errorResult("Error during consumed call",
                     "Error during consumed call for tool '" + toolName + "'", e);
@@ -776,6 +780,10 @@ public class ToolHandler {
         } catch (OutputSelectionException e) {
             // A select: single output of the flow matched no element, or several (#1104)
             return textResult(e.getMessage(), true);
+        } catch (JsonPathLimitException e) {
+            // A mapping of the flow read or returned too much (#1462): its message names the
+            // mapping as authored, never the caller's values
+            return textResult(e.getMessage(), true);
         } catch (Exception e) {
             return errorResult("Error during aggregate function call",
                     "Error during aggregate function call for tool '" + toolName + "'", e);
@@ -922,7 +930,7 @@ public class ToolHandler {
                             : null;
         } catch (OutputSelectionException e) {
             return textResult(e.getMessage(), true);
-        } catch (io.ikanos.engine.util.JsonPathLimitException e) {
+        } catch (JsonPathLimitException e) {
             // A mapping that reads or returns too much (#1462): an error result, as a flow
             // tool answers it, never a protocol error. The message names the mapping as authored
             return textResult(e.getMessage(), true);
@@ -942,7 +950,7 @@ public class ToolHandler {
             operationOutput = !ownOutput && directCall
                     ? stepExecutor.mapOperationOutput(found)
                     : null;
-        } catch (io.ikanos.engine.util.JsonPathLimitException e) {
+        } catch (JsonPathLimitException e) {
             return textResult(e.getMessage(), true);
         }
         if (operationOutput != null) {
