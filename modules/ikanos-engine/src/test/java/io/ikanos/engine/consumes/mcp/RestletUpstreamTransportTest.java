@@ -518,6 +518,9 @@ class RestletUpstreamTransportTest {
         assertFalse(upstream("http://localhost:18081/mcp?tenant=a")
                 .equals(upstream("http://localhost:18081/mcp?tenant=b")));
         assertFalse(upstream("http://svc_a:8080/mcp").equals(upstream("http://svc_b:9090/mcp")));
+        // Another credential at the same endpoint: a rotated one, or another capability's
+        assertFalse(new McpClientAdapter(null, spec(18081, "token-a")).upstreamNamespace()
+                .equals(new McpClientAdapter(null, spec(18081, "token-b")).upstreamNamespace()));
     }
 
     private static String upstream(String endpoint) throws Exception {
