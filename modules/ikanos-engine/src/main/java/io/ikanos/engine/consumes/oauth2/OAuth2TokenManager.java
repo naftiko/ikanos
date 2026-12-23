@@ -539,7 +539,6 @@ public final class OAuth2TokenManager {
         }
     }
 
-
     /**
      * Called with {@link #lock} held. While the current token has not expired, a failed or
      * backed-off renewal keeps serving it: an outage of the token endpoint during the refresh

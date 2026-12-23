@@ -245,6 +245,9 @@ public class McpServerAdapter extends ServerAdapter {
         if (guestWarning != null) {
             LOGGER.log(Level.WARNING, guestWarning);
         }
+        if (responseCache != null) {
+            warnAboutCaches(serverSpec);
+        }
 
         // A prompt's step values must not share a name with what its caller sends (#1307)
         PromptSteps.requireDistinctNames(serverSpec.getPrompts().values());
@@ -799,6 +802,53 @@ public class McpServerAdapter extends ServerAdapter {
     public AuthorizationSpec promptRequirementFor(String name) {
         return AccessControl.effectiveForPrompt(getMcpServerSpec(),
                 promptHandler != null ? promptHandler.find(name) : null);
+    }
+
+    /**
+     * Warns, once at load, about a {@code cache} that will skip a write (a tool whose resolved
+     * hints are neither {@code readOnly} nor {@code idempotent}: a second call within the ttl
+     * does not run it) or that never applies (an entry that may ask its caller, a tool that takes
+     * a file or declares {@code download}).
+     */
+    private void warnAboutCaches(McpServerSpec serverSpec) {
+        for (McpServerToolSpec tool : serverSpec.getTools().values()) {
+            if (tool.getCache() == null) {
+                continue;
+            }
+            String name = tool.getName();
+            if (mayElicit(name) || !elicitationModes(name).isEmpty() || takesFiles(name)
+                    || declaresDownload(name)) {
+                LOGGER.log(Level.WARNING, () -> "MCP adapter '" + serverSpec.getNamespace()
+                        + "': tool '" + name + "' declares cache, but is never cached: it may"
+                        + " ask its caller, takes a file or declares download");
+                continue;
+            }
+            McpToolHintsSpec hints = serverSpec.resolveToolHints(tool);
+            if (hints == null || !(Boolean.TRUE.equals(hints.getReadOnly())
+                    || Boolean.TRUE.equals(hints.getIdempotent()))) {
+                LOGGER.log(Level.WARNING, () -> "MCP adapter '" + serverSpec.getNamespace()
+                        + "': tool '" + name + "' declares cache but is neither readOnly nor"
+                        + " idempotent: a repeated call within cache.ttl is answered without"
+                        + " running it");
+            }
+        }
+        for (Map.Entry<String, McpServerResourceSpec> resource : serverSpec.getResources()
+                .entrySet()) {
+            String uri = resource.getValue().getUri();
+            if (resource.getValue().getCache() != null && uri != null
+                    && (resourceMayElicit(uri) || !resourceElicitationModes(uri).isEmpty())) {
+                LOGGER.log(Level.WARNING, () -> "MCP adapter '" + serverSpec.getNamespace()
+                        + "': resource '" + resource.getKey() + "' declares cache, but is never"
+                        + " cached: it may ask its caller");
+            }
+        }
+    }
+
+    /** Whether the tool {@code toolName} declares {@code download} (files extension). */
+    public boolean declaresDownload(String toolName) {
+        McpServerToolSpec tool = toolName == null ? null
+                : getMcpServerSpec().getTools().get(toolName);
+        return tool != null && tool.getDownload() != null;
     }
 
     /** @return the response cache of the adapter, or {@code null} when nothing declares one */

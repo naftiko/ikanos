@@ -84,7 +84,7 @@ class McpResponseCacheTest {
 
     @Test
     void getShouldServeTheKeptAnswerUntilItsTtlEnds() {
-        McpResponseCache cache = new McpResponseCache(null, false, clock);
+        McpResponseCache cache = new McpResponseCache(null, false, "spec", clock);
         String key = cache.keyFor("tools/call", "list-ports", arguments("{\"region\":\"eu\"}"));
         cache.put(key, answer("ports"), Duration.ofMinutes(5));
 
@@ -96,7 +96,7 @@ class McpResponseCacheTest {
 
     @Test
     void getShouldReturnACopyThatTheCallerMayChange() {
-        McpResponseCache cache = new McpResponseCache(null, false, clock);
+        McpResponseCache cache = new McpResponseCache(null, false, "spec", clock);
         String key = cache.keyFor("tools/call", "list-ports", null);
         cache.put(key, answer("ports"), Duration.ofMinutes(5));
 
@@ -107,7 +107,7 @@ class McpResponseCacheTest {
 
     @Test
     void keyForShouldNotDependOnTheOrderOfTheArguments() {
-        McpResponseCache cache = new McpResponseCache(null, false, clock);
+        McpResponseCache cache = new McpResponseCache(null, false, "spec", clock);
 
         assertEquals(cache.keyFor("tools/call", "t", arguments("{\"a\":1,\"b\":{\"c\":2,\"d\":3}}")),
                 cache.keyFor("tools/call", "t", arguments("{\"b\":{\"d\":3,\"c\":2},\"a\":1}")));
@@ -115,7 +115,7 @@ class McpResponseCacheTest {
 
     @Test
     void keyForShouldDifferForOtherArgumentsNamesOrMethods() {
-        McpResponseCache cache = new McpResponseCache(null, false, clock);
+        McpResponseCache cache = new McpResponseCache(null, false, "spec", clock);
         String key = cache.keyFor("tools/call", "t", arguments("{\"a\":1}"));
 
         assertNotEquals(key, cache.keyFor("tools/call", "t", arguments("{\"a\":2}")));
@@ -125,7 +125,7 @@ class McpResponseCacheTest {
 
     @Test
     void keyForShouldDifferForAnotherCaller() {
-        McpResponseCache cache = new McpResponseCache(null, true, clock);
+        McpResponseCache cache = new McpResponseCache(null, true, "spec", clock);
         String alice = asCaller("mcp:harbor:sub:https://idp:alice", Map.of("sub", "alice"),
                 () -> cache.keyFor("tools/call", "t", null));
         String bob = asCaller("mcp:harbor:sub:https://idp:bob", Map.of("sub", "bob"),
@@ -136,7 +136,7 @@ class McpResponseCacheTest {
 
     @Test
     void keyForShouldDifferWhenTheSameCallerCarriesOtherClaims() {
-        McpResponseCache cache = new McpResponseCache(null, true, clock);
+        McpResponseCache cache = new McpResponseCache(null, true, "spec", clock);
         String reader = asCaller("owner", Map.of("sub", "alice", "role", "reader"),
                 () -> cache.keyFor("tools/call", "t", null));
         String admin = asCaller("owner", Map.of("sub", "alice", "role", "admin"),
@@ -147,7 +147,7 @@ class McpResponseCacheTest {
 
     @Test
     void keyForShouldIgnoreTheClaimsThatChangeWithEachToken() {
-        McpResponseCache cache = new McpResponseCache(null, true, clock);
+        McpResponseCache cache = new McpResponseCache(null, true, "spec", clock);
         String first = asCaller("owner", Map.of("sub", "alice", "exp", 1, "iat", 0, "jti", "a"),
                 () -> cache.keyFor("tools/call", "t", null));
         String next = asCaller("owner", Map.of("sub", "alice", "exp", 2, "iat", 1, "jti", "b"),
@@ -158,7 +158,7 @@ class McpResponseCacheTest {
 
     @Test
     void keyForShouldRefuseACallerWithoutCredentialOnAnAdapterThatAuthenticates() {
-        McpResponseCache cache = new McpResponseCache(null, true, clock);
+        McpResponseCache cache = new McpResponseCache(null, true, "spec", clock);
 
         assertNull(CallerClaims.runAs(null, true,
                 () -> cache.keyFor("tools/call", "t", null)));
@@ -166,7 +166,7 @@ class McpResponseCacheTest {
 
     @Test
     void keyForShouldShareOnePartitionWithoutAuthentication() {
-        McpResponseCache cache = new McpResponseCache(null, false, clock);
+        McpResponseCache cache = new McpResponseCache(null, false, "spec", clock);
 
         assertEquals(cache.keyFor("tools/call", "t", null), CallerClaims.runAs(null, true,
                 () -> cache.keyFor("tools/call", "t", null)));
@@ -174,7 +174,7 @@ class McpResponseCacheTest {
 
     @Test
     void putShouldNotKeepAnAnswerLargerThanTheBound() {
-        McpResponseCache cache = new McpResponseCache(null, false, clock);
+        McpResponseCache cache = new McpResponseCache(null, false, "spec", clock);
         String key = cache.keyFor("tools/call", "t", null);
 
         boolean kept = cache.put(key, answer("x".repeat(McpResponseCache.MAX_ANSWER_BYTES)),
@@ -184,14 +184,27 @@ class McpResponseCacheTest {
     }
 
     @Test
-    void putShouldForgetTheLeastRecentlyUsedAnswerBeyondTheBound() {
-        McpResponseCache cache = new McpResponseCache(null, false, clock);
-        for (int i = 0; i <= McpResponseCache.MAX_ENTRIES; i++) {
-            cache.put("k" + i, answer("a" + i), Duration.ofMinutes(1));
+    void putShouldForgetTheLeastRecentlyUsedAnswersBeyondTheMemoryBound() {
+        McpResponseCache cache = new McpResponseCache(null, false, "spec", clock);
+        String large = "x".repeat(600 * 1024);
+        int count = McpResponseCache.MAX_MEMORY_BYTES / (600 * 1024) + 2;
+        for (int i = 0; i < count; i++) {
+            cache.put("k" + i, answer(large), Duration.ofMinutes(1));
+            // Read the first one again, so the second is the least recently used
+            cache.get("k0");
         }
 
-        assertTrue(cache.get("k0").isEmpty());
-        assertTrue(cache.get("k" + McpResponseCache.MAX_ENTRIES).isPresent());
+        assertTrue(cache.get("k0").isPresent());
+        assertTrue(cache.get("k1").isEmpty());
+        assertTrue(cache.get("k" + (count - 1)).isPresent());
+    }
+
+    @Test
+    void keyForShouldDifferForAnotherSpec() {
+        assertNotEquals(new McpResponseCache(null, false, "spec-1", clock)
+                .keyFor("tools/call", "t", null),
+                new McpResponseCache(null, false, "spec-2", clock)
+                        .keyFor("tools/call", "t", null));
     }
 
     @Test
@@ -199,9 +212,9 @@ class McpResponseCacheTest {
         Stores stores = MemoryStoreProvider.openStores(Clock.systemUTC());
         javax.crypto.SecretKey key = McpRequestState.randomKey();
         McpResponseCache podA = new McpResponseCache(
-                ClientState.over(stores.clients(), "exposes/harbor", key, "pod-a"), false, clock);
+                ClientState.over(stores.clients(), "exposes/harbor", key, "pod-a"), false, "spec", clock);
         McpResponseCache podB = new McpResponseCache(
-                ClientState.over(stores.clients(), "exposes/harbor", key, "pod-b"), false, clock);
+                ClientState.over(stores.clients(), "exposes/harbor", key, "pod-b"), false, "spec", clock);
         String entry = podA.keyFor("tools/call", "list-ports", null);
 
         assertTrue(podA.put(entry, answer("ports"), Duration.ofMinutes(5))
@@ -215,7 +228,7 @@ class McpResponseCacheTest {
     void getShouldNotServeAStoredAnswerPastItsOwnEnd() throws Exception {
         Stores stores = MemoryStoreProvider.openStores(Clock.systemUTC());
         McpResponseCache cache = new McpResponseCache(ClientState.over(stores.clients(),
-                "exposes/harbor", McpRequestState.randomKey(), "pod-a"), false, clock);
+                "exposes/harbor", McpRequestState.randomKey(), "pod-a"), false, "spec", clock);
         String entry = cache.keyFor("tools/call", "list-ports", null);
         cache.put(entry, answer("ports"), Duration.ofMinutes(5)).get(5, TimeUnit.SECONDS);
 

@@ -13,11 +13,10 @@
  */
 package io.ikanos.engine.exposes.mcp;
 
-import io.ikanos.engine.util.Digests;
 import java.time.Clock;
 import java.time.Duration;
 import java.time.format.DateTimeParseException;
-import java.util.Collections;
+import java.util.Iterator;
 import java.util.LinkedHashMap;
 import java.util.Map;
 import java.util.Optional;
@@ -27,6 +26,7 @@ import java.util.concurrent.CompletableFuture;
 import io.ikanos.Capability;
 import io.ikanos.engine.exposes.CallerClaims;
 import io.ikanos.engine.execution.ClientState;
+import io.ikanos.engine.util.Digests;
 import io.ikanos.spec.exposes.mcp.McpCacheSpec;
 import io.ikanos.spec.exposes.mcp.McpServerResourceSpec;
 import io.ikanos.spec.exposes.mcp.McpServerSpec;
@@ -41,29 +41,31 @@ import tools.jackson.databind.node.ObjectNode;
  * declare {@code cache}, kept for its {@code ttl} and served again to the same caller for the same
  * arguments (FastMCP's {@code ResponseCachingMiddleware}).
  *
- * <p>An answer is kept under a digest of the method, the tool name or resource URI, the full
- * arguments and the caller: the owner the authentication names ({@link McpCallContext#principal},
- * which holds the issuer and subject, client id or forwarded identity) and a digest of the
- * caller's validated token claims, the ones that change with every token left out, so a tool that
- * reads a claim never serves another token's answer. A caller let through without a credential
- * ({@code access: anonymous}) on an adapter with {@code authentication} gets no key, so is never
- * served from the cache; on an adapter without one, every caller is the same anonymous one.
- * Callers that the adapter's {@code bearer}, {@code basic} or {@code apikey} lets through share
- * that one credential, so one partition.</p>
+ * <p>An answer is kept under a digest of the capability's spec digest (so a changed spec never
+ * serves an answer of the previous one), the method, the tool name or resource URI, the full
+ * arguments ({@link McpRequestState#digest}, which sorts object members) and the caller: the
+ * owner the authentication names ({@link McpCallContext#principal}, which holds the issuer and
+ * subject, client id or forwarded identity) and its validated token claims, the ones that change
+ * with every token left out, so a tool that reads a claim never serves another token's answer. A
+ * caller let through without a credential ({@code access: anonymous}) on an adapter with
+ * {@code authentication} gets no key, so is never served from the cache; on an adapter without
+ * one, every caller is the same anonymous one. Callers that the adapter's {@code bearer},
+ * {@code basic} or {@code apikey} lets through share that one credential, so one partition.</p>
  *
  * <p>Access is not checked here: the cache sits behind the {@code authorization} check, which runs
  * on every request, a hit included. What may not be cached (an error, a task, a call that asks)
  * is the handlers' to leave out.</p>
  *
  * <p>Under a durability mode the answers are kept in its store ({@link ClientState}, namespace
- * {@code exposes/<namespace>}, sealed), shared by the replicas, written off the call path; under
- * {@code none}, in this process, at most {@link #MAX_ENTRIES} of them. An answer larger than
- * {@link #MAX_ANSWER_BYTES} is not kept.</p>
+ * {@code exposes/<namespace>}, sealed), shared by the replicas, written off the call path; a
+ * store that fails means no caching, not a fall back to memory. Under {@code none}, in this
+ * process, serialized, at most {@link #MAX_MEMORY_BYTES} in all, the least recently used out
+ * first. An answer larger than {@link #MAX_ANSWER_BYTES} is not kept.</p>
  */
 public final class McpResponseCache {
 
-    /** The most answers kept in process, under durability {@code none}. */
-    static final int MAX_ENTRIES = 1024;
+    /** The most bytes of answers kept in process, under durability {@code none}. */
+    static final int MAX_MEMORY_BYTES = 32 * 1024 * 1024;
 
     /** The largest answer kept, serialized. */
     static final int MAX_ANSWER_BYTES = 1024 * 1024;
@@ -73,26 +75,23 @@ public final class McpResponseCache {
 
     private static final ObjectMapper JSON = IkanosMappers.json();
 
-    /** An answer kept, until {@code expiresAt} (epoch millis). */
-    private record Kept(ObjectNode answer, long expiresAt) {
+    /** An answer kept, serialized, until {@code expiresAt} (epoch millis). */
+    private record Kept(byte[] answer, long expiresAt) {
     }
 
     private final ClientState state;
     private final boolean authenticated;
+    private final String specDigest;
     private final Clock clock;
-    private final Map<String, Kept> memory = Collections.synchronizedMap(
-            new LinkedHashMap<>(16, 0.75f, true) {
-                private static final long serialVersionUID = 1L;
+    /** The answers kept in process, in access order; guarded by itself. */
+    private final LinkedHashMap<String, Kept> memory = new LinkedHashMap<>(16, 0.75f, true);
+    /** The bytes {@link #memory} holds; guarded by {@link #memory}. */
+    private long memoryBytes;
 
-                @Override
-                protected boolean removeEldestEntry(Map.Entry<String, Kept> eldest) {
-                    return size() > MAX_ENTRIES;
-                }
-            });
-
-    McpResponseCache(ClientState state, boolean authenticated, Clock clock) {
+    McpResponseCache(ClientState state, boolean authenticated, String specDigest, Clock clock) {
         this.state = state;
         this.authenticated = authenticated;
+        this.specDigest = specDigest == null ? "" : specDigest;
         this.clock = clock;
     }
 
@@ -118,7 +117,8 @@ public final class McpResponseCache {
         }
         return new McpResponseCache(
                 ClientState.of(capability, "exposes/" + server.getNamespace()),
-                server.getAuthentication() != null, Clock.systemUTC());
+                server.getAuthentication() != null,
+                capability != null ? capability.getSpecDigest() : null, Clock.systemUTC());
     }
 
     /**
@@ -160,30 +160,30 @@ public final class McpResponseCache {
         if (authenticated && CallerClaims.isAnonymous()) {
             return null;
         }
-        ObjectNode key = JSON.createObjectNode();
-        key.put("method", method);
-        key.put("name", name);
-        key.set("arguments", arguments == null || arguments.isNull()
-                ? JSON.createObjectNode() : arguments);
-        key.put("caller", McpCallContext.principal());
+        StringBuilder key = new StringBuilder(specDigest).append('\n')
+                .append(McpRequestState.digest(method, name, arguments)).append('\n')
+                .append(McpCallContext.principal()).append('\n');
         Map<String, Object> claims = CallerClaims.currentValidatedClaims();
         if (claims != null) {
             Map<String, Object> kept = new TreeMap<>(claims);
             kept.keySet().removeAll(TOKEN_CLAIMS);
-            key.set("claims", JSON.valueToTree(kept));
+            McpRequestState.canonical(JSON.valueToTree(kept), key);
         }
-        return "response/" + Digests.sha256Hex(canonical(key));
+        return "response/" + Digests.sha256Hex(key.toString());
     }
 
     /** The answer kept under {@code key}, a copy, or empty when none is kept or it expired. */
     public Optional<ObjectNode> get(String key) {
         long now = clock.millis();
         if (state == null) {
-            Kept kept = memory.get(key);
+            Kept kept;
+            synchronized (memory) {
+                kept = memory.get(key);
+            }
             if (kept == null || kept.expiresAt() <= now) {
                 return Optional.empty();
             }
-            return Optional.of(kept.answer().deepCopy());
+            return Optional.of((ObjectNode) JSON.readTree(kept.answer()));
         }
         // The store judges the expiry too; the entry's own end keeps the store's short
         // in-process cache from serving it longer
@@ -198,15 +198,17 @@ public final class McpResponseCache {
      * Keeps {@code answer} under {@code key} for {@code ttl}, unless it is larger than
      * {@link #MAX_ANSWER_BYTES}.
      *
-     * @return the write, done when the store has it (at once under {@code none})
+     * @return the write, done when the store has it (at once under {@code none}), with whether
+     *         it was kept
      */
     public CompletableFuture<Boolean> put(String key, ObjectNode answer, Duration ttl) {
-        if (JSON.writeValueAsBytes(answer).length > MAX_ANSWER_BYTES) {
+        byte[] bytes = JSON.writeValueAsBytes(answer);
+        if (bytes.length > MAX_ANSWER_BYTES) {
             return CompletableFuture.completedFuture(false);
         }
         long expiresAt = clock.millis() + ttl.toMillis();
         if (state == null) {
-            memory.put(key, new Kept(answer.deepCopy(), expiresAt));
+            remember(key, new Kept(bytes, expiresAt));
             return CompletableFuture.completedFuture(true);
         }
         ObjectNode entry = JSON.createObjectNode();
@@ -215,25 +217,17 @@ public final class McpResponseCache {
         return state.writeLater(key, entry, ttl);
     }
 
-    /** {@code node} as JSON with its object members in name order, at every depth. */
-    static String canonical(JsonNode node) {
-        return JSON.writeValueAsString(sorted(node));
-    }
-
-    private static JsonNode sorted(JsonNode node) {
-        if (node.isObject()) {
-            ObjectNode sorted = JSON.createObjectNode();
-            Map<String, JsonNode> members = new TreeMap<>();
-            node.properties().forEach(entry -> members.put(entry.getKey(), entry.getValue()));
-            members.forEach((name, value) -> sorted.set(name, sorted(value)));
-            return sorted;
+    /** Keeps an answer in process, the least recently used ones out until it fits. */
+    private void remember(String key, Kept kept) {
+        synchronized (memory) {
+            Kept previous = memory.put(key, kept);
+            memoryBytes += kept.answer().length
+                    - (previous != null ? previous.answer().length : 0);
+            Iterator<Kept> eldest = memory.values().iterator();
+            while (memoryBytes > MAX_MEMORY_BYTES && eldest.hasNext()) {
+                memoryBytes -= eldest.next().answer().length;
+                eldest.remove();
+            }
         }
-        if (node.isArray()) {
-            tools.jackson.databind.node.ArrayNode sorted = JSON.createArrayNode();
-            node.forEach(item -> sorted.add(sorted(item)));
-            return sorted;
-        }
-        return node;
     }
-
 }

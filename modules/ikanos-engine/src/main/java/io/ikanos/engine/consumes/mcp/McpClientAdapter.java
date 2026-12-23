@@ -686,13 +686,18 @@ public class McpClientAdapter extends ClientAdapter {
         if (store == null) {
             return null;
         }
-        return store.read(readKey(uri))
+        KeptRead stored = store.read(readKey(uri))
                 .map(ClientState.Entry::value)
                 .filter(entry -> entry.path("expiresAt").asLong(0) > now
                         && entry.path("uri").asString("").equals(uri))
                 .map(entry -> new KeptRead(entry.get("result"),
                         entry.path("receivedAt").asLong(), entry.path("expiresAt").asLong()))
                 .orElse(null);
+        if (stored != null && (reads.size() < MAX_KEPT_READS || reads.containsKey(uri))) {
+            // Kept in memory too, so the next reads of this process skip the store
+            reads.put(uri, stored);
+        }
+        return stored;
     }
 
     /** The store key of the read of {@code uri}: a digest, as a URI may be long. */

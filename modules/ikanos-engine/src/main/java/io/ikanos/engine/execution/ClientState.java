@@ -69,6 +69,16 @@ public final class ClientState {
 
     private static final Logger LOGGER = Logger.getLogger(ClientState.class.getName());
     private static final ObjectMapper JSON = IkanosMappers.json();
+    /**
+     * The most writes {@link #writeLater} has in flight at once, in this process: past it a
+     * write is dropped (it is best effort), so a slow store never piles up memory or takes the
+     * connections the journal needs.
+     */
+    static final int MAX_WRITES_IN_FLIGHT = 64;
+
+    private static final java.util.concurrent.Semaphore WRITES =
+            new java.util.concurrent.Semaphore(MAX_WRITES_IN_FLIGHT);
+
     /** Where {@link #writeLater} writes: a virtual thread per write. */
     private static final Executor WRITER = Executors.newThreadPerTaskExecutor(
             Thread.ofVirtual().name("ikanos-client-state-write-", 0).factory());
@@ -206,13 +216,29 @@ public final class ClientState {
     /**
      * Writes {@code value} under {@code key} as {@link #write} does, off the caller's thread: for
      * what a call keeps for later calls, such as a listing or an answer, which the call itself
-     * has no reason to wait on the store for.
+     * has no reason to wait on the store for. Dropped, as a failed write is, when
+     * {@link #MAX_WRITES_IN_FLIGHT} writes are already in flight.
      *
      * @param ttl how long it lives, or {@code null} for ever
      * @return the write, completed with whether the store kept it
      */
     public CompletableFuture<Boolean> writeLater(String key, JsonNode value, Duration ttl) {
-        return CompletableFuture.supplyAsync(() -> write(key, value, ttl), WRITER);
+        if (!WRITES.tryAcquire()) {
+            cache.remove(key);
+            return CompletableFuture.completedFuture(false);
+        }
+        try {
+            return CompletableFuture.supplyAsync(() -> {
+                try {
+                    return write(key, value, ttl);
+                } finally {
+                    WRITES.release();
+                }
+            }, WRITER);
+        } catch (RuntimeException e) {
+            WRITES.release();
+            throw e;
+        }
     }
 
     /**

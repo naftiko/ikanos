@@ -35,6 +35,7 @@ import io.ikanos.engine.exposes.mcp.model.McpResultType;
 import org.restlet.Context;
 
 import java.util.List;
+import java.util.Optional;
 import java.util.logging.Level;
 
 import static io.ikanos.engine.exposes.mcp.model.JsonRpcError.INTERNAL_ERROR;
@@ -69,7 +70,7 @@ public class ResourcesReadHandler extends McpCallHandler {
             // Response cache: behind the authorization check, which ran for this request
             String cacheKey = cacheKey(params, uri);
             if (cacheKey != null) {
-                java.util.Optional<ObjectNode> kept = adapter.getResponseCache().get(cacheKey);
+                Optional<ObjectNode> kept = adapter.getResponseCache().get(cacheKey);
                 if (kept.isPresent()) {
                     return new HandlerSuccessResult(kept.get());
                 }

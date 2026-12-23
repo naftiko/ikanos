@@ -49,6 +49,7 @@ class McpResponseCacheIntegrationTest {
 
     private static final AtomicInteger HITS = new AtomicInteger();
     private static Component upstream;
+    private static int upstreamPort;
     private static McpServerAdapter adapter;
 
     @BeforeAll
@@ -57,6 +58,7 @@ class McpResponseCacheIntegrationTest {
         try (ServerSocket socket = new ServerSocket(0)) {
             port = socket.getLocalPort();
         }
+        upstreamPort = port;
         upstream = upstream(port);
         upstream.start();
         IkanosSpec spec = IkanosMappers.lenientYaml().readValue(capability(port),
@@ -142,6 +144,61 @@ class McpResponseCacheIntegrationTest {
                 (McpServerAdapter) new Capability(spec).getServerAdapters().get(0);
 
         assertThat(plain.getResponseCache()).isNull();
+    }
+
+    /**
+     * Under a durability mode the answers go to its store, off the call path: once written, the
+     * next call is answered from it.
+     */
+    @Test
+    void callShouldBeAnsweredFromTheDurabilityStore() throws Exception {
+        String yaml = capability(upstreamPort).replace("port: 9097", "port: 9096")
+                .replace("  consumes:\n", """
+                  - type: control
+                    port: 9095
+                    durability:
+                      mode: memory
+                  consumes:
+                """);
+        Capability durable = new Capability(IkanosMappers.lenientYaml().readValue(yaml,
+                IkanosSpec.class));
+        McpServerAdapter stored = (McpServerAdapter) durable.getServerAdapters().stream()
+                .filter(McpServerAdapter.class::isInstance).findFirst().orElseThrow();
+        try {
+            dispatch(stored, "counted");
+            long deadline = System.nanoTime() + 5_000_000_000L;
+            while (!storeHolds(durable)) {
+                assertThat(System.nanoTime()).isLessThan(deadline);
+                Thread.sleep(10);
+            }
+            dispatch(stored, "counted");
+
+            assertThat(HITS.get()).isEqualTo(1);
+        } finally {
+            durable.stop();
+        }
+    }
+
+    /** Whether the store of {@code capability} holds an answer of the adapter {@code cached}. */
+    private static boolean storeHolds(Capability capability) {
+        McpServerAdapter mcp = (McpServerAdapter) capability.getServerAdapters().stream()
+                .filter(McpServerAdapter.class::isInstance).findFirst().orElseThrow();
+        // The dispatcher names the caller as the adapter's anonymous owner, or none at all
+        for (String principal : java.util.List.of(McpCallContext.ANONYMOUS,
+                AgentIdentityResolver.anonymousOwner("cached"))) {
+            String key = McpCallContext.as(principal, () -> mcp.getResponseCache()
+                    .keyFor("tools/call", "counted", JSON.createObjectNode()));
+            if (capability.getDurability().clients().get("exposes/cached", key).isPresent()) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private static JsonNode dispatch(McpServerAdapter target, String tool) {
+        ObjectNode params = JSON.createObjectNode().put("name", tool);
+        params.putObject("arguments");
+        return McpCacheHintsIntegrationTest.dispatch(target, "tools/call", params);
     }
 
     private static JsonNode call(String tool) {
