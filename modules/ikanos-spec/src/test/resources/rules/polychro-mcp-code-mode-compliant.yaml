@@ -2,7 +2,10 @@
 #   code mode in a document not tagged for production, with codeMode.authorization, an
 #   authenticated control port that carries the flag, and tools whose hints decide (their own,
 #   a flow's safe semantics, or the adapter's), or that decide with codeMode.approval or are
-#   not callable. Adapter legacy keeps code mode off, so its tool without hints is not checked.
+#   not callable. Tools without hints that code mode never offers are skipped (#1526): app-only,
+#   task mode, taking a file (its own input or its flow's), and asking for input in its steps,
+#   through a flow it calls, through a singleton call to such a flow, or through a consumed MCP
+#   tool with mayElicit: true. Adapter legacy keeps code mode off, so its tool without hints is not checked.
 ikanos: "1.0.0-beta12"
 info:
   title: "Code mode compliant"
@@ -31,6 +34,14 @@ capability:
               method: "GET"
             run:
               method: "POST"
+    - type: "mcp"
+      namespace: "ops-agent"
+      description: "Operations agent, which may ask its caller to confirm."
+      endpoint: "https://agent.ops.internal.test/mcp"
+      tools:
+        rollback:
+          description: "Roll a deployment back."
+          mayElicit: true
   aggregates:
     - title: "Status"
       namespace: "status"
@@ -40,6 +51,40 @@ capability:
           semantics:
             safe: true
           call: "ops-api.read"
+    - title: "Maintenance"
+      namespace: "maintenance"
+      flows:
+        confirm:
+          description: "Ask the caller to confirm."
+          steps:
+            - name: "ask"
+              type: "elicit"
+              message: "Proceed?"
+              fields:
+                ok:
+                  type: "boolean"
+        confirmed-restart:
+          description: "Restart a service once the caller confirms."
+          steps:
+            - name: "check"
+              type: "call"
+              what: "maintenance.confirm"
+            - name: "go"
+              type: "call"
+              what: "ops-api.run"
+        drain:
+          description: "Drain the traffic of a service, as a long-running task."
+          semantics:
+            interaction:
+              mode: "task"
+          call: "ops-api.run"
+        import-runbook:
+          description: "Import a runbook."
+          inputParameters:
+            runbook:
+              type: "file"
+              description: "The runbook to import."
+          call: "ops-api.run"
   exposes:
     - type: "mcp"
       namespace: "ops"
@@ -50,6 +95,7 @@ capability:
         token: "{{secrets.MCP_TOKEN}}"
       hints:
         openWorld: false
+      files: {}
       codeMode:
         mode: "hybrid"
         authorization:
@@ -90,6 +136,38 @@ capability:
             - name: "workspace"
               type: "roots"
               requestKey: "client_roots"
+        restart-confirmed:
+          description: "Restart a service once confirmed: asks through the flow it calls."
+          ref: "maintenance.confirmed-restart"
+        confirm-then-run:
+          description: "Confirm, then run: asks through its singleton call."
+          call: "maintenance.confirm"
+        roll-back:
+          description: "Roll a deployment back: asks through a consumed MCP tool."
+          steps:
+            - name: "rollback"
+              type: "call"
+              what: "ops-agent.rollback"
+        drain-traffic:
+          description: "Drain the traffic of a service: a task-mode tool."
+          ref: "maintenance.drain"
+        import-runbook:
+          description: "Import a runbook: takes a file through its flow."
+          ref: "maintenance.import-runbook"
+        upload-config:
+          description: "Upload a configuration file: takes a file of its own."
+          inputParameters:
+            config:
+              type: "file"
+              description: "The configuration file."
+          call: "ops-api.run"
+        status-card:
+          description: "Show the status card: an app-only tool."
+          ui:
+            resourceUri: "ui://ops/status/index.html"
+            visibility:
+              - "app"
+          call: "ops-api.read"
     - type: "mcp"
       namespace: "legacy"
       port: 3002
