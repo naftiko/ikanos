@@ -27,6 +27,8 @@ import io.ikanos.durable.Command;
 import io.ikanos.durable.ExecutionView;
 import io.ikanos.durable.Failure;
 import io.ikanos.durable.Interpreter;
+import io.ikanos.durable.NodePath;
+import io.ikanos.spec.util.OperationStepAwaitSpec;
 
 import io.ikanos.validation.StepGuard;
 /**
@@ -141,6 +143,13 @@ public final class StepInterpreter implements Interpreter {
                 if (node.kind() != StepNode.Kind.SKIP) {
                     break;
                 }
+            } else if (node.kind() == StepNode.Kind.AWAIT) {
+                if (!run.isEvaluated(node.path())) {
+                    List<Command> waiting = awaitEvent(node, view);
+                    if (waiting != null) {
+                        return waiting;
+                    }
+                }
             } else if (node.kind() == StepNode.Kind.LOOKUP) {
                 if (!run.isEvaluated(node.path())) {
                     try {
@@ -180,6 +189,52 @@ public final class StepInterpreter implements Interpreter {
             }
         }
         return asked.isEmpty() ? List.of(new Command.Complete(null)) : asked;
+    }
+
+    /**
+     * An {@code await} step: registers its wait (an action, recorded once), then waits for what
+     * arrives at {@link #arrival} of its path, the event or the timeout, whichever came first.
+     *
+     * @return the commands that end the round, or {@code null} once the step's output is set
+     */
+    private List<Command> awaitEvent(StepNode node, ExecutionView view) {
+        Optional<ActionOutcome> registered = view.outcome(node.path());
+        if (registered.isEmpty()) {
+            return List.of(new Command.ScheduleAction(node.path(), node, null));
+        }
+        if (registered.get() instanceof ActionOutcome.Failed failed) {
+            return List.of(new Command.Fail(failed.failure()));
+        }
+        NodePath arrival = arrival(node.path());
+        Optional<Object> arrived = view.update(arrival);
+        if (arrived.isEmpty()) {
+            return List.of(new Command.AwaitUpdate(arrival, node));
+        }
+        JsonNode output = AWAIT_MAPPER.valueToTree(arrived.get());
+        OperationStepAwaitSpec step = (OperationStepAwaitSpec) node.step();
+        if (output.path(TIMED_OUT).asBoolean(false) && !step.continuesOnTimeout()) {
+            IllegalStateException e = new IllegalStateException("Step '" + step.getName()
+                    + "' waited " + step.getTimeoutMs() + " ms for " + String.join(" or ",
+                            step.getEventNames()) + " and timed out: declare onTimeout:"
+                    + " continue to go on with " + step.getName() + ".timedOut");
+            run.fail(e);
+            return List.of(new Command.Fail(new Failure(AWAIT_TIMEOUT, e.getMessage())));
+        }
+        run.restoreOutput(step.getName(), output, false);
+        run.markEvaluated(node.path());
+        return null;
+    }
+
+    /** The failure class of an {@code await} step that timed out under {@code onTimeout: fail}. */
+    public static final String AWAIT_TIMEOUT = "AwaitTimeout";
+    /** The output field of an {@code await} step that tells whether it timed out. */
+    public static final String TIMED_OUT = "timedOut";
+    private static final tools.jackson.databind.ObjectMapper AWAIT_MAPPER =
+            io.ikanos.spec.util.IkanosMappers.json();
+
+    /** Where what an {@code await} step waits for is delivered: the event or its timeout. */
+    public static NodePath arrival(NodePath step) {
+        return step.child("arrival");
     }
 
     /**

@@ -5942,7 +5942,7 @@
       "unevaluatedProperties": false
     },
     "OperationStepAwait": {
-      "description": "Suspends the flow until a matching event arrives, or until `timeoutMs` passes. Its output is `{event, timedOut}`: on expiry `timedOut` is true and later steps branch with `onlyIf` (`wait_berth.timedOut`). Always journaled. Declared and validated only: this engine does not run MCP Events yet, and refuses to load a capability that uses them (`ikanos validate` accepts it).\n\n**Example**:\n```yaml\n- name: wait-berth\n  type: await\n  event: port-authority.berth-assigned\n  match: \"event.data.imo == imo\"\n  timeoutMs: 7200000\n```",
+      "description": "Suspends the flow until a matching event arrives, or until `timeoutMs` passes. Its output is `{event, timedOut}`: on arrival `timedOut` is false and `event` is the arriving envelope; on expiry the flow fails, or with `onTimeout: continue` the step ends with `timedOut: true` and later steps branch with `onlyIf` (`wait_berth.timedOut`). A top-level step of a flow with `on:` (not `ordered`, and called by no other flow), under durability `memory`, `local` or `distributed` (`local` to keep the wait across a restart). `match` must hold a top-level `==` between a field of `event` and a value known when the step starts, through which an arriving event finds its waits. Always journaled. `lookbackMs` is declared and validated only: the engine refuses to load a capability that uses it (`ikanos validate` accepts it).\n\n**Example**:\n```yaml\n- name: wait-berth\n  type: await\n  event: port-authority.berth-assigned\n  match: \"event.data.imo == imo\"\n  timeoutMs: 7200000\n```",
       "allOf": [
         {
           "$ref": "#/$defs/OperationStepBase"
@@ -5980,7 +5980,16 @@
             "timeoutMs": {
               "type": "integer",
               "minimum": 1,
-              "description": "How long to wait, in milliseconds, before the step ends with `timedOut: true`."
+              "description": "How long to wait, in milliseconds, before the step times out (`onTimeout`)."
+            },
+            "onTimeout": {
+              "type": "string",
+              "enum": [
+                "fail",
+                "continue"
+              ],
+              "default": "fail",
+              "description": "What the step does once `timeoutMs` passed with no matching event: `fail` (the default) fails the flow, `continue` ends the step with `timedOut: true` and goes on, so later steps branch with `onlyIf` (`wait_berth.timedOut`)."
             }
           },
           "required": [

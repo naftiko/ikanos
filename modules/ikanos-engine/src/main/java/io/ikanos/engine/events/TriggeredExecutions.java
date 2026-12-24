@@ -563,7 +563,7 @@ final class TriggeredExecutions {
                 ? freeLanes(runner.listUnowned(ExecutionStatus.RUNNING, TRIGGER, RESUME_LIMIT))
                 : runner.listLabelled(ExecutionStatus.RUNNING, TRIGGER, null, null,
                         RESUME_LIMIT);
-        int resumed = 0;
+        int resumed = wakeArrived();
         for (ExecutionRecord record : unfinished) {
             try {
                 if (restart(record)) {
@@ -730,6 +730,7 @@ final class TriggeredExecutions {
 
     private void submit(ExecutionId id, FlowTrigger trigger, String lane) {
         FutureTask<Void> task = new FutureTask<>(() -> {
+            DurableScope.Parked parked = null;
             try {
                 RetryPolicy policy = runner.input(id).map(JsonNode.class::cast)
                         .map(input -> input.path(EVENT).path(io.ikanos.validation.EventExpressions.NAME).asString(""))
@@ -741,8 +742,13 @@ final class TriggeredExecutions {
                 if (lane != null) {
                     yieldLane(id, lane);
                 }
+            } catch (DurableScope.Parked e) {
+                parked = e;
             } finally {
                 running.remove(id);
+            }
+            if (parked != null) {
+                park(id, parked.steps(), trigger, lane);
             }
             return null;
         });
@@ -755,9 +761,77 @@ final class TriggeredExecutions {
         }
     }
 
+    /**
+     * Parks an execution whose steps wait for an event: {@code SUSPENDED}, so no resume or
+     * takeover runs it again until an event or a timeout wakes it. Something that arrived while
+     * it was being parked, whose wake found it still running, runs it again at once.
+     */
+    private void park(ExecutionId id, ExecutionId steps, FlowTrigger trigger, String lane) {
+        if (!runner.compareAndSetStatus(id, ExecutionStatus.RUNNING,
+                ExecutionStatus.SUSPENDED)) {
+            return;
+        }
+        if (runner.hasPendingUpdates(steps) && runner.compareAndSetStatus(id,
+                ExecutionStatus.SUSPENDED, ExecutionStatus.RUNNING)) {
+            submit(id, trigger, lane);
+        }
+    }
+
+    /**
+     * Wakes a parked execution once something arrived for its steps: runs it again, on this
+     * replica, unless it is not parked (still being parked, which then sees what arrived, or
+     * already woken).
+     *
+     * @return whether it was woken here
+     */
+    boolean wake(ExecutionId id) {
+        if (runner == null || draining.get() || !runner.compareAndSetStatus(id,
+                ExecutionStatus.SUSPENDED, ExecutionStatus.RUNNING)) {
+            // Stopping: left parked, the next start finds what arrived (wakeArrived)
+            return false;
+        }
+        Optional<ExecutionRecord> record = runner.record(id);
+        if (record.isEmpty()) {
+            return false;
+        }
+        try {
+            return restart(record.get());
+        } catch (ExecutionBusyException e) {
+            return false;
+        }
+    }
+
+    /**
+     * Wakes the parked executions something arrived for that were not woken, as when a process
+     * stopped between delivering an event to a wait and waking its execution. A wait marks the
+     * flow's execution before it delivers to its steps (AwaitedEvents#resolve), so the parked
+     * executions with an update are those: a store that sees its inbox from its index filters
+     * them before the limit, however many others are parked; another lists them all and each
+     * is checked here.
+     *
+     * @return the number woken
+     */
+    int wakeArrived() {
+        if (runner == null || draining.get()) {
+            return 0;
+        }
+        int woken = 0;
+        for (ExecutionRecord parked : runner.listUnownedWithUpdates(ExecutionStatus.SUSPENDED,
+                TRIGGER, RESUME_LIMIT)) {
+            if (runner.hasPendingUpdates(parked.executionId()) && wake(parked.executionId())) {
+                woken++;
+            }
+        }
+        return woken;
+    }
+
     private Object execute(ExecutionId id, FlowTrigger trigger, RetryPolicy policy, int attempt)
             throws Exception {
-        if (!backoff(policy, attempt)) {
+        // An attempt run again, as when its flow wakes from an await, waited its delay already:
+        // its steps' execution exists from its first run
+        boolean started = attempt > 1
+                && runner.status(DurableScope.steps(id, attempt)).isPresent();
+        if (!started && !backoff(policy, attempt)) {
             // Stopping: no outcome is journaled, the next process runs this attempt
             throw new DurableScope.Stopped();
         }
