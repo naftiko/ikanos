@@ -198,6 +198,8 @@ public final class CapabilityValidation {
         OasClientExpander.Result oas = spec != null
                 ? OasClientExpander.expandAll(spec, directory)
                 : new OasClientExpander.Result(List.of(), List.of());
+        // A body's $inputs becomes the members it stands for, as at load (#1511)
+        ConsumedTemplateValidator.expandBodyInputs(spec);
         List<String> templateErrors = spec != null
                 ? ConsumedTemplateValidator.findErrors(spec) : List.of();
         List<String> queryParameterErrors = spec != null

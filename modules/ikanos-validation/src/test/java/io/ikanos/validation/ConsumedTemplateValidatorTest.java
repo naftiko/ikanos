@@ -19,8 +19,10 @@ import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import java.util.List;
+import java.util.Map;
 import org.junit.jupiter.api.Test;
 import io.ikanos.spec.IkanosSpec;
+import io.ikanos.spec.consumes.http.HttpClientSpec;
 import io.ikanos.spec.util.IkanosMappers;
 import io.ikanos.spec.util.VersionHelper;
 
@@ -283,6 +285,40 @@ public class ConsumedTemplateValidatorTest {
     @Test
     void validateShouldAcceptNullSpec() {
         assertDoesNotThrow(() -> ConsumedTemplateValidator.validate(null));
+    }
+
+    @Test
+    void expandBodyInputsShouldReplaceMarkerByTheMembersItStandsFor() throws Exception {
+        IkanosSpec spec = spec("""
+                              body:
+                                type: "json"
+                                data:
+                                  invoice: { $inputs: [status, note] }
+                """, "/items");
+
+        ConsumedTemplateValidator.expandBodyInputs(spec);
+
+        assertEquals(Map.of("invoice", Map.of("status", "{{status}}", "note", "{{note}}")),
+                ((Map<?, ?>) bodyOf(spec)).get("data"));
+    }
+
+    @Test
+    void expandBodyInputsShouldLeaveFormFieldsForTheMarkerCheck() throws Exception {
+        IkanosSpec spec = spec("""
+                              body:
+                                type: "formUrlEncoded"
+                                data:
+                                  $inputs: [status]
+                """, "/items");
+
+        ConsumedTemplateValidator.expandBodyInputs(spec);
+
+        assertEquals(1, ConsumedTemplateValidator.findErrors(spec).size());
+    }
+
+    private static Object bodyOf(IkanosSpec spec) {
+        HttpClientSpec http = (HttpClientSpec) spec.getCapability().getConsumes().get(0);
+        return http.getResources().get("items").getOperations().get("create").getBody();
     }
 
     private static IkanosSpec spec(String operationYaml, String path) throws Exception {

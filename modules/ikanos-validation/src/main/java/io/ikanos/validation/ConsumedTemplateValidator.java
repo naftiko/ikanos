@@ -82,6 +82,48 @@ public final class ConsumedTemplateValidator {
         return errors;
     }
 
+    /**
+     * Expands the {@code $inputs} markers of every consumed HTTP operation's structured JSON body
+     * into the {@code name: "{{name}}"} members they stand for (#1511), once, when the
+     * capability loads and in {@code ikanos validate}: right after the consumed OpenAPI adapters
+     * are expanded, which pass an operation's own {@code body} through as written, and before
+     * every check that reads the bodies. A misused {@code $inputs} is kept, and
+     * {@link #findErrors} reports it.
+     *
+     * @param spec the capability spec, may be null
+     */
+    public static void expandBodyInputs(IkanosSpec spec) {
+        for (ClientSpec client : clients(spec)) {
+            if (!(client instanceof HttpClientSpec http) || http.getResources() == null) {
+                continue;
+            }
+            for (HttpClientResourceSpec resource : http.getResources().values()) {
+                if (resource.getOperations() == null) {
+                    continue;
+                }
+                for (HttpClientOperationSpec operation : resource.getOperations().values()) {
+                    if (!(operation.getBody() instanceof Map<?, ?> body)) {
+                        continue;
+                    }
+                    String type = String.valueOf(body.containsKey("type") ? body.get("type")
+                            : "json");
+                    if (!"json".equalsIgnoreCase(type)) {
+                        // Markers apply to JSON data only; checkBodyMarkers refuses them in a
+                        // form, and multipart parts hold none
+                        continue;
+                    }
+                    Object data = body.get("data");
+                    Object expanded = JsonBodyMarkers.expandInputs(data);
+                    if (expanded != data) {
+                        Map<Object, Object> copy = new java.util.LinkedHashMap<>(body);
+                        copy.put("data", expanded);
+                        operation.setBody(copy);
+                    }
+                }
+            }
+        }
+    }
+
     private static List<ClientSpec> clients(IkanosSpec spec) {
         List<ClientSpec> clients = new ArrayList<>();
         if (spec == null) {
