@@ -14,8 +14,8 @@
 #
 # Starts the DICOMweb gateway (ikanos-e2e-orthanc: Orthanc with its DICOMweb plugin, basic auth
 # with a password generated here), then stores two synthetic instances through Orthanc's own REST
-# API (/tools/create-dicom), one per patient, with fixed UIDs that run.sh checks (Force: true, or
-# Orthanc refuses to take UIDs from the request and generates its own). Every tag is made
+# API (/tools/create-dicom), one per patient, with fixed UIDs that run.sh checks (Force: true: without it
+# Orthanc refuses to overwrite the UIDs it generates and rejects the request with a 400). Every tag is made
 # up and the pixel data is an 8x8 gradient: no real patient data. Writes the credentials where the
 # capability's binds read them (a file the workflow mounts at /app/shared). run.sh stops Orthanc.
 #
