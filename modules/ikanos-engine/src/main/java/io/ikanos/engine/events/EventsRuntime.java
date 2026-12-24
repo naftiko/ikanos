@@ -206,6 +206,8 @@ public final class EventsRuntime {
     private final AtomicReference<SourceCheckpoints> sourceCheckpoints = new AtomicReference<>();
     /** The schedules callers create at run time ({@code schedulable}), or {@code null}. */
     private volatile AgentSchedules agentSchedules;
+    /** The store's schedules, when it keeps any: purged even once no flow takes schedules. */
+    private final io.ikanos.durable.store.ScheduleStore scheduleStore;
     private final List<WebSocketClient> webSocketClients =
             java.util.Collections.synchronizedList(new ArrayList<>());
     private final DeadLetters deadLetters;
@@ -248,6 +250,8 @@ public final class EventsRuntime {
         this.followFrom = runner == null ? log.head() : 0L;
         this.caughtUpAt = log.head();
         this.ownStores = ownStores;
+        this.scheduleStore = stores == null || stores.schedules().features().isEmpty() ? null
+                : stores.schedules();
         this.clock = clock;
         this.triggers = triggers;
         this.contracts = Set.copyOf(contractSpecs.keySet());
@@ -1052,6 +1056,16 @@ public final class EventsRuntime {
             try {
                 // The schedules callers created on a flow that takes them no more
                 expired = created.purge();
+            } catch (RuntimeException e) {
+                LOGGER.log(Level.WARNING, "Purging the expired schedules failed; the next purge"
+                        + " tries again", e);
+            }
+        } else if (scheduleStore != null) {
+            try {
+                // No flow takes schedules any more: those callers created earlier go once
+                // they expired, as nothing reads them
+                expired = scheduleStore.purgeExpired(now.minus(AgentSchedules.PURGE_AFTER),
+                        Set.of());
             } catch (RuntimeException e) {
                 LOGGER.log(Level.WARNING, "Purging the expired schedules failed; the next purge"
                         + " tries again", e);

@@ -94,6 +94,9 @@ public final class AgentSchedules {
     static final int MAX_ZONE_CHANGES = 200;
     static final Duration ZONE_CHANGE_WINDOW = Duration.ofHours(3);
 
+    /** The schedules set aside at once at most; past it, the oldest is tried again sooner. */
+    static final int MAX_ASIDE = 10_000;
+
     /** How long a schedule that cannot be read waits before it is tried again. */
     static final Duration UNREADABLE_RETRY = Duration.ofHours(1);
 
@@ -214,6 +217,15 @@ public final class AgentSchedules {
     private final Starter starter;
     private volatile AccessCheck access = schedule -> true;
     private volatile Map<String, Long> active = Map.of();
+    /** The schedules this process cannot read, and until when it leaves each alone. */
+    private final Map<String, Instant> aside = new LinkedHashMap<>() {
+        private static final long serialVersionUID = 1L;
+
+        @Override
+        protected boolean removeEldestEntry(Map.Entry<String, Instant> eldest) {
+            return size() > MAX_ASIDE;
+        }
+    };
 
     AgentSchedules(ScheduleStore store, PayloadCodec codec, SecretKey key, Clock clock,
             Collection<Target> targets, Starter starter) {
@@ -398,11 +410,14 @@ public final class AgentSchedules {
             java.time.zone.ZoneOffsetTransition change = rules.nextTransition(now);
             for (int i = 0; change != null && !change.getInstant().isAfter(expiresAt)
                     && i < MAX_ZONE_CHANGES; i++) {
-                Instant from = change.getInstant().minus(ZONE_CHANGE_WINDOW);
+                // A pair the change brings nearer starts at most the interval before it
+                Duration around = Duration.ofMillis(Math.max(minInterval,
+                        ZONE_CHANGE_WINDOW.toMillis()));
+                Instant from = change.getInstant().minus(around);
                 Instant near = times.next(from.isBefore(now) ? now : from).orElse(null);
-                if (near != null && !near.isAfter(change.getInstant().plus(ZONE_CHANGE_WINDOW))) {
+                if (near != null && !near.isAfter(change.getInstant().plus(around))) {
                     requireInterval(times, near, min(expiresAt,
-                            change.getInstant().plus(ZONE_CHANGE_WINDOW)), minInterval);
+                            change.getInstant().plus(around)), minInterval);
                 }
                 change = rules.nextTransition(change.getInstant());
             }
@@ -680,7 +695,10 @@ public final class AgentSchedules {
      */
     Duration fireDue() {
         Instant now = clock.instant();
-        List<StoredSchedule> due = store.due(targets.keySet(), now, BATCH);
+        Set<String> skipped = setAside(now);
+        // Those set aside stay due in the store: read past them, so they hold nothing up
+        List<StoredSchedule> due = store.due(targets.keySet(), now, BATCH + skipped.size())
+                .stream().filter(schedule -> !skipped.contains(schedule.id())).toList();
         for (StoredSchedule schedule : due) {
             if (Thread.currentThread().isInterrupted()) {
                 return Duration.ZERO;
@@ -704,12 +722,17 @@ public final class AgentSchedules {
             return RECHECK;
         }
         Duration wait = Duration.between(clock.instant(), earliest.get());
-        return wait.isNegative() ? Duration.ZERO : wait.compareTo(RECHECK) > 0 ? RECHECK : wait;
+        if (wait.isNegative()) {
+            // Due already: one that came due meanwhile, read at once, or one set aside
+            return setAside(clock.instant()).isEmpty() ? Duration.ZERO : RECHECK;
+        }
+        return wait.compareTo(RECHECK) > 0 ? RECHECK : wait;
     }
 
     /**
      * Sets aside a schedule this replica cannot read, such as a zone its time zone data does
-     * not know: tried again in {@link #UNREADABLE_RETRY}, or removed when it expires before.
+     * not know: it is left as it is in the store, and not looked at again by this process for
+     * {@link #UNREADABLE_RETRY}, so that it fires its own times once it reads.
      */
     private void unreadable(StoredSchedule schedule, Instant now, RuntimeException cause) {
         LOGGER.log(Level.WARNING, cause, () -> "Schedule '" + schedule.id() + "' of flow '"
@@ -718,14 +741,16 @@ public final class AgentSchedules {
         skip(schedule.flow(), REFUSED);
         audit("fired", schedule, "scheduledAt=" + schedule.nextAt() + " status=" + SKIPPED
                 + REFUSED);
-        Instant retry = now.plus(UNREADABLE_RETRY);
-        if (retry.isAfter(schedule.expiresAt())) {
-            if (store.delete(schedule.id())) {
-                audit("expired", schedule, "expiresAt=" + schedule.expiresAt());
-            }
-        } else {
-            store.advance(schedule.id(), schedule.nextAt(), retry, schedule.lastAt(),
-                    SKIPPED + REFUSED);
+        synchronized (aside) {
+            aside.put(schedule.id(), now.plus(UNREADABLE_RETRY));
+        }
+    }
+
+    /** The schedules set aside that are still to be left alone at {@code now}. */
+    private Set<String> setAside(Instant now) {
+        synchronized (aside) {
+            aside.values().removeIf(until -> !until.isAfter(now));
+            return Set.copyOf(aside.keySet());
         }
     }
 
