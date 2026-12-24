@@ -111,7 +111,14 @@ class EventsSchemaValidationTest {
         assertEquals(60_000L, polled.getOnFailure().getRetry().getMaxDelayMs());
         assertEquals("store", polled.getOnFailure().getDeadLetter());
 
+        EventSourceSpec streamed = registry.getEvents().get("ship-moved");
+        assertEquals("stream", streamed.getDelivery().getType());
+        assertEquals("websocket", streamed.getDelivery().getProtocol());
+        assertEquals("$.data.imo", streamed.getKey());
+        assertTrue(streamed.getDelivery().getSubscribe().contains("{{cursor}}"));
+
         AggregateSpec voyages = spec.getCapability().getAggregates().get("voyages");
+        assertEquals("key", voyages.getFlows().get("track-ship").getOn().getOrdered());
         assertEquals("derived", voyages.getEvents().get("departure-cleared").getKind());
         AggregateFlowSpec record = voyages.getFlows().get("record-departure");
         assertEquals(List.of("registry.ship-status-changed"), record.getOn().getEventNames());
@@ -153,6 +160,28 @@ class EventsSchemaValidationTest {
                 "ship-registered", "onFailure").put("deadLetter", "queue")).isEmpty());
         assertFalse(errorsAfter(capability -> at(capability, "consumes", "0", "events",
                 "ship-registered", "onFailure").remove("deadLetter")).isEmpty());
+    }
+
+    @Test
+    void schemaShouldRefuseAStreamWithoutProtocolOrCall() throws Exception {
+        assertFalse(errorsAfter(capability -> at(capability, "consumes", "0", "events",
+                "ship-moved", "delivery").remove("protocol")).isEmpty());
+        assertFalse(errorsAfter(capability -> at(capability, "consumes", "0", "events",
+                "ship-moved", "delivery").remove("call")).isEmpty());
+        assertFalse(errorsAfter(capability -> at(capability, "consumes", "0", "events",
+                "ship-moved", "delivery").put("protocol", "graphql-ws")).isEmpty());
+    }
+
+    @Test
+    void schemaShouldRefuseAStreamSourceWithoutEventId() throws Exception {
+        assertFalse(errorsAfter(capability -> at(capability, "consumes", "0", "events",
+                "ship-moved").remove("eventId")).isEmpty());
+    }
+
+    @Test
+    void schemaShouldRefuseAnUnknownOrdering() throws Exception {
+        assertFalse(errorsAfter(capability -> at(capability, "aggregates", "0", "flows",
+                "track-ship", "on").put("ordered", "time")).isEmpty());
     }
 
     @Test

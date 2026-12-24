@@ -5140,7 +5140,7 @@
     },
     "ConsumedEventSource": {
       "type": "object",
-      "description": "An event source: a fact an upstream reports, how its deliveries arrive (`delivery`), and how each one maps to the envelope `{eventId, name, timestamp, data}` of SEP-3415. This engine runs the sources delivered by `webhook`, `poll` and `mcp`. With `onFailure`, a flow an event starts is tried again when it fails, and an event that still fails, or whose payload does not fit the source, is kept as a dead letter.\n\n**Example**:\n```yaml\nevents:\n  ship-status-changed:\n    delivery:\n      type: webhook\n      match: \"headers['x-registry-event'] == 'ship.status-changed'\"\n    eventId: \"$.body.delivery_id\"\n    timestamp: \"$.body.changed_at\"\n    outputParameters:\n      imo: { type: string, mapping: \"$.body.imo_number\" }\n```",
+      "description": "An event source: a fact an upstream reports, how its deliveries arrive (`delivery`), and how each one maps to the envelope `{eventId, name, timestamp, data}` of SEP-3415. This engine runs the sources delivered by `webhook`, `poll`, `mcp` and `stream`. `key` gives each event an ordering key, on which a trigger with `on.ordered: key` runs one execution at a time. With `onFailure`, a flow an event starts is tried again when it fails, and an event that still fails, or whose payload does not fit the source, is kept as a dead letter.\n\n**Example**:\n```yaml\nevents:\n  ship-status-changed:\n    delivery:\n      type: webhook\n      match: \"headers['x-registry-event'] == 'ship.status-changed'\"\n    eventId: \"$.body.delivery_id\"\n    timestamp: \"$.body.changed_at\"\n    outputParameters:\n      imo: { type: string, mapping: \"$.body.imo_number\" }\n```",
       "properties": {
         "description": {
           "type": "string",
@@ -5152,12 +5152,17 @@
         "eventId": {
           "type": "string",
           "minLength": 1,
-          "description": "The event's unique ID, used to deduplicate deliveries. A value starting with `$` is a JSONPath over the delivery (`$.body.delivery_id`); anything else is a CEL expression that composes one from several fields (`body.repo + ':' + headers['x-delivery']`), whose names are the top-level fields of the delivery that a JSONPath reads: `headers` (a map of strings) and `body` (the parsed JSON body) for a webhook delivery, `item` (the polled item) for a poll delivery, and `eventId`, `name`, `timestamp` and `data` (the upstream envelope) for an `mcp` delivery. Required for a `webhook` or `poll` delivery: there is no fallback to a hash of the payload. An `mcp` delivery defaults to the upstream `eventId`."
+          "description": "The event's unique ID, used to deduplicate deliveries. A value starting with `$` is a JSONPath over the delivery (`$.body.delivery_id`); anything else is a CEL expression that composes one from several fields (`body.repo + ':' + headers['x-delivery']`), whose names are the top-level fields of the delivery that a JSONPath reads: `headers` (a map of strings) and `body` (the parsed JSON body) for a webhook delivery, `item` (the polled item) for a poll delivery, `eventId`, `name`, `timestamp` and `data` (the upstream envelope) for an `mcp` delivery, and `id`, `event` and `data` (the SSE event ID and type, and the message, parsed as JSON when it is JSON) for a `stream` delivery. Required for a `webhook`, `poll` or `stream` delivery: there is no fallback to a hash of the payload. An `mcp` delivery defaults to the upstream `eventId`."
         },
         "timestamp": {
           "type": "string",
           "pattern": "^[$]",
           "description": "JSONPath over the delivery to the time of the event as the upstream reports it (ISO 8601, or epoch seconds or milliseconds); the upstream envelope's `timestamp` for an `mcp` delivery, and the receipt time otherwise, when absent."
+        },
+        "key": {
+          "type": "string",
+          "minLength": 1,
+          "description": "The event's ordering key, such as the ship or the order it is about: a JSONPath over the delivery when it starts with `$`, else a CEL expression over the same names as `eventId`. A trigger with `on.ordered: key` runs one execution at a time per key, in the order the events arrived; an event whose key gives no value shares the empty key with the others that give none."
         },
         "outputParameters": {
           "type": "object",
@@ -5167,7 +5172,7 @@
           "additionalProperties": {
             "$ref": "#/$defs/EventSourceParameter"
           },
-          "description": "The typed payload of the event (`data`), keyed by field name, each read from the delivery by its `mapping`. Without it, the payload is the webhook body, the polled item, or the upstream envelope's `data`."
+          "description": "The typed payload of the event (`data`), keyed by field name, each read from the delivery by its `mapping`. Without it, the payload is the webhook body, the polled item, the upstream envelope's `data`, or the stream message's `data`."
         },
         "onFailure": {
           "$ref": "#/$defs/EventSourceOnFailure"
@@ -5185,7 +5190,8 @@
                   "type": {
                     "enum": [
                       "webhook",
-                      "poll"
+                      "poll",
+                      "stream"
                     ]
                   }
                 },
@@ -5208,7 +5214,7 @@
       "additionalProperties": false
     },
     "ConsumedEventDelivery": {
-      "description": "How the deliveries of an event source arrive, by `type`: `webhook` (the upstream sends them to the adapter's `webhooks` endpoint), `poll` (Ikanos calls an operation of the adapter on a schedule and reads new items from a cursor) or `mcp` (an event of an upstream MCP server, on a consumed `mcp` adapter). One replica at a time polls a `poll` or `mcp` source, under a lease kept in the durability store.",
+      "description": "How the deliveries of an event source arrive, by `type`: `webhook` (the upstream sends them to the adapter's `webhooks` endpoint), `poll` (Ikanos calls an operation of the adapter on a schedule and reads new items from a cursor), `mcp` (an event of an upstream MCP server, on a consumed `mcp` adapter) or `stream` (a Server-Sent Events or WebSocket stream the upstream keeps open, on an `http` or `oas` adapter). One replica at a time reads a `poll`, `mcp` or `stream` source, under a lease kept in the durability store.",
       "oneOf": [
         {
           "type": "object",
@@ -5291,6 +5297,53 @@
           "required": [
             "type",
             "event"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "type": {
+              "const": "stream"
+            },
+            "protocol": {
+              "type": "string",
+              "enum": [
+                "sse",
+                "websocket"
+              ],
+              "description": "`sse`: the operation answers `text/event-stream`, each event one delivery `{id, event, data}`. `websocket`: the operation's URL is opened as a WebSocket (`http` as `ws`, `https` as `wss`), with its headers and authentication on the handshake, each text message one delivery `{data}`."
+            },
+            "call": {
+              "type": "string",
+              "pattern": "^[a-zA-Z0-9-]+\\.[a-zA-Z0-9-_.]+$",
+              "description": "The operation of this adapter that opens the stream, as `namespace.operation`: its URL, headers and authentication are those of each connection."
+            },
+            "with": {
+              "$ref": "#/$defs/WithInjector",
+              "description": "The inputs of the operation; `{{cursor}}` is the checkpointed resume point, empty before any."
+            },
+            "match": {
+              "type": "string",
+              "minLength": 1,
+              "description": "A condition read like `onlyIf` over the delivery's `id`, `event` and `data`, such as `event == 'ship.departed'`: the messages it does not hold for are skipped. Every message is a delivery when absent."
+            },
+            "cursor": {
+              "type": "string",
+              "pattern": "^[$]",
+              "description": "JSONPath over the delivery to the resume point, checkpointed at most once a second and when the stream ends, never past a delivery whose flows are not recorded, and passed to the next connection as `{{cursor}}`. For `sse`, the event ID (`$.id`) by default, which a reconnection also sends as `Last-Event-ID`. A stream without one starts from now after a restart, and the events sent meanwhile are lost to the flows."
+            },
+            "subscribe": {
+              "type": "string",
+              "minLength": 1,
+              "description": "For `websocket`: the text sent on each new session before reading, such as a subscription message, a Mustache template whose `{{cursor}}` is the checkpoint, which may also use the keys of `with` and the capability's bindings."
+            }
+          },
+          "description": "A stream the upstream keeps open, read by one replica at a time from the checkpointed cursor. A stream that ends after some messages is opened again a second later; one that fails or ends before any message counts as a failed read, read again after 1 s doubling up to 5 minutes. An `sse` stream that drops is first opened again by the reader itself, after 1 s doubling, up to three times in a row. Each message (an SSE event, a WebSocket text message) that `match` holds for is one delivery.",
+          "required": [
+            "type",
+            "protocol",
+            "call"
           ],
           "additionalProperties": false
         }
@@ -5582,7 +5635,7 @@
     },
     "FlowTrigger": {
       "type": "object",
-      "description": "Starts one execution of the flow per triggering event: a consumed source (`namespace.source`) or an aggregate contract (`namespace.contract`). `with` binds the envelope `{eventId, name, timestamp, data}` to the flow's inputs, so the flow stays callable by `ref` from a tool. A duplicate event, by `key` (the `eventId` by default), is dropped within `keyTtlMs`. This engine refuses to load a trigger with `ordered` for now (`ikanos validate` accepts it).\n\n**Example**:\n```yaml\non:\n  event: registry.ship-status-changed\n  when: \"data.newStatus == 'departed'\"\n  with: { imo: \"$.data.imo\" }\n```",
+      "description": "Starts one execution of the flow per triggering event: a consumed source (`namespace.source`) or an aggregate contract (`namespace.contract`). `with` binds the envelope `{eventId, name, timestamp, data}` to the flow's inputs, so the flow stays callable by `ref` from a tool. A duplicate event, by `key` (the `eventId` by default), is dropped within `keyTtlMs`. With `ordered`, the executions of one key run one at a time.\n\n**Example**:\n```yaml\non:\n  event: registry.ship-status-changed\n  when: \"data.newStatus == 'departed'\"\n  with: { imo: \"$.data.imo\" }\n```",
       "properties": {
         "event": {
           "type": "string",
@@ -5620,7 +5673,7 @@
         "keyTtlMs": {
           "type": "integer",
           "minimum": 1,
-          "description": "How long a key is kept to drop duplicates, in milliseconds: 72 hours by default for webhook sources, 24 hours for aggregate contracts, and 24 hours after the checkpoint passes the event for polled sources. A contract event is also replayed from the event log only within it: one older than its key when the capability starts again starts no flow, since its key would no longer be recognized."
+          "description": "How long a key is kept to drop duplicates, in milliseconds: 72 hours by default for webhook and stream sources, 24 hours for aggregate contracts, and 24 hours after the checkpoint passes the event for polled sources. A contract event is also replayed from the event log only within it: one older than its key when the capability starts again starts no flow, since its key would no longer be recognized."
         },
         "ordered": {
           "type": "string",
@@ -5628,7 +5681,7 @@
             "key",
             "partition"
           ],
-          "description": "Runs one execution at a time per key or per partition of the source. Unordered by default."
+          "description": "Runs one execution at a time, in the order the events arrived: per ordering key of the source (`key`: the source's `key`, the record key of a Kafka source), or per partition of a Kafka source (`partition`). An execution that fails and is tried again holds the next ones of its key until it ends. Unordered by default."
         }
       },
       "oneOf": [

@@ -31,6 +31,9 @@
  *   - "event-past-tense-name": a contract whose name does not end in a past participle;
  *   - "event-kind-trigger": a `projection` contract published by no window trigger, or a
  *                       `derived` one published by no correlating flow or `await`.
+ *   - "event-ordered-source": a trigger with `on.ordered` on an event that carries no ordering
+ *                       key (`key`: a consumed source without `key`) or no partition
+ *                       (`partition`: a source that is not a Kafka one), or on a contract.
  *
  * Messages never quote a secret's value.
  */
@@ -77,6 +80,8 @@ export default function events(document, options) {
     contracts(document, (name, contract, path) => checkPastTense(name, path, results));
   } else if (check === "event-kind-trigger") {
     checkKindTrigger(document, results);
+  } else if (check === "event-ordered-source") {
+    checkOrderedSource(document, results);
   } else if (check === "webhook-secret-binds") {
     webhooks(document, (hooks, path) => secrets(hooks).forEach((secret, index) => {
       if (typeof secret === "string" && secret.replace(TAG, "").trim() !== "") {
@@ -596,5 +601,55 @@ function checkKindTrigger(document, results) {
         path: path.concat("kind"),
       });
     }
+  });
+}
+
+/** The consumed sources, by `namespace.key`. */
+function sourcesByName(document) {
+  const sources = {};
+  consumed(document, (adapter, path) => entries(adapter.events).forEach(({ key, value }) => {
+    if (isObject(value) && typeof adapter.namespace === "string") {
+      sources[adapter.namespace + "." + key] = value;
+    }
+  }));
+  return sources;
+}
+
+function checkOrderedSource(document, results) {
+  const sources = sourcesByName(document);
+  const contracts = new Set();
+  aggregates(document, (aggregate) => entries(aggregate.events)
+    .forEach(({ key }) => contracts.add(aggregate.namespace + "." + key)));
+  namedFlows(document, (flowName, flow, path) => {
+    const on = flow.on;
+    if (!isObject(on) || (on.ordered !== "key" && on.ordered !== "partition")) {
+      return;
+    }
+    triggerEvents(on).forEach((event) => {
+      const source = sources[event];
+      let problem = null;
+      if (source === undefined) {
+        if (contracts.has(event)) {
+          problem = "event '" + event + "' is an aggregate contract, which carries no "
+            + on.ordered + ": order the flow on consumed sources only.";
+        }
+      } else {
+        const type = isObject(source.delivery) ? source.delivery.type : undefined;
+        if (on.ordered === "partition" && type !== "kafka") {
+          problem = "event source '" + event + "' is not a kafka source, which alone has "
+            + "partitions: order it by key.";
+        } else if (on.ordered === "key" && type !== "kafka" && typeof source.key !== "string") {
+          problem = "event source '" + event + "' declares no key: declare the source's key, "
+            + "such as the ship or the order each event is about.";
+        }
+      }
+      if (problem !== null) {
+        results.push({
+          message: "The trigger of flow '" + flowName + "' is ordered by " + on.ordered + ", but "
+            + problem,
+          path: path.concat("on", "ordered"),
+        });
+      }
+    });
   });
 }

@@ -64,6 +64,7 @@ capability:
             cursor: "$.next"
             intervalMs: 60000
           eventId: "item.imo + ':' + item.version"
+          key: "$.item.imo"
           outputParameters:
             imo: { type: string, mapping: "$.item.imo" }
   aggregates:
@@ -103,6 +104,19 @@ capability:
               with:
                 imo: "{{imo}}"
                 name: "$.get-ship.vessel_name"
+        track-registration:
+          description: Records the registrations of a ship one at a time
+          on:
+            event: registry.ship-registered
+            ordered: key
+            with: { imo: "$.data.imo" }
+          inputParameters:
+            imo: { type: string, description: The ship's IMO number, required: true }
+          steps:
+            - name: get-ship
+              type: call
+              what: registry.get-ship
+              with: { imo_number: "{{imo}}" }
         clear-departure:
           description: Clears a departure once a berth is assigned
           on:

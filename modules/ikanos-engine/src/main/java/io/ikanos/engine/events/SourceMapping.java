@@ -126,25 +126,68 @@ final class SourceMapping {
         } catch (IllegalArgumentException e) {
             throw new Invalid(422, e.getMessage());
         }
-        return new EventEnvelope(eventId, name, timestamp, data, trace);
+        return new EventEnvelope(eventId, name, timestamp, data, trace, null,
+                key(delivery, roots));
     }
 
     private String eventId(ObjectNode delivery, Map<String, Object> roots) {
         String expression = source.getEventId() != null ? source.getEventId() : defaultEventId;
-        if (expression == null) {
+        return expression == null ? null : read("eventId", expression, delivery, roots);
+    }
+
+    /**
+     * The ordering key of the delivery ({@code key}), or {@code null} when the source declares
+     * none. When it gives no value here, the key is empty: the event then shares the empty key
+     * with the other events that have none, so an ordered trigger still runs them one at a time.
+     */
+    private String key(ObjectNode delivery, Map<String, Object> roots) {
+        if (source.getKey() == null) {
             return null;
         }
+        try {
+            String key = read("key", source.getKey(), delivery, roots);
+            return key == null ? "" : key;
+        } catch (RuntimeException e) {
+            // A CEL key that fails on this delivery orders the event with the others that have
+            // no key, rather than refusing it
+            return "";
+        }
+    }
+
+    /** The value of a JSONPath or CEL field over the delivery, as text, or {@code null}. */
+    private String read(String field, String expression, ObjectNode delivery,
+            Map<String, Object> roots) {
         if (EventSourceSpec.isJsonPath(expression)) {
             JsonNode found = Converter.jsonPathFind(delivery, expression.strip());
             return found == null || !found.isValueNode() || found.isNull() ? null
                     : found.asString();
         }
-        Object value = StepGuard.value("The eventId of event source '" + name + "'",
+        Object value = StepGuard.value("The " + field + " of event source '" + name + "'",
                 expression, roots, evaluationLimit, types);
+        return text(value);
+    }
+
+    /**
+     * A value CEL gave, as text: a whole number gives its digits, not {@code 42.0}, and a JSON
+     * value read whole from the delivery ({@code data.imo}) its text, without quotes; {@code null}
+     * for none.
+     */
+    static String text(Object value) {
+        if (value instanceof JsonNode node) {
+            if (node.isNull() || node.isMissingNode()) {
+                return null;
+            }
+            if (node.isString()) {
+                return node.asString();
+            }
+            if (node.isIntegralNumber()) {
+                return node.bigIntegerValue().toString();
+            }
+            return node.toString();
+        }
         if (value == null) {
             return null;
         }
-        // A whole number gives its digits, not 42.0
         return value instanceof Double number && number == Math.rint(number)
                 ? BigDecimal.valueOf(number).toBigInteger().toString() : String.valueOf(value);
     }

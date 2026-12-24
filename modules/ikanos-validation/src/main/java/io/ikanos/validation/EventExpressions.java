@@ -78,6 +78,9 @@ public final class EventExpressions {
     public static final String BODY = "body";
     /** The root of a polled item, in a poll source's {@code eventId}. */
     public static final String ITEM = "item";
+    /** The SSE event ID and type of a stream message, beside its {@link #DATA}. */
+    public static final String ID = "id";
+    public static final String STREAM_EVENT = "event";
     /** The answer of {@code register.exists.call}, and the endpoint, in its {@code match}. */
     public static final String RESULT = "result";
     public static final String PUBLIC_URL = "publicUrl";

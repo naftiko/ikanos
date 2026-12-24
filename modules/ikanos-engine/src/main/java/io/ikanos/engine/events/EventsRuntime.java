@@ -28,12 +28,14 @@ import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.concurrent.locks.Condition;
 import java.util.concurrent.locks.ReentrantLock;
+import java.util.function.Supplier;
 import java.util.logging.Level;
 import java.util.logging.Logger;
 
 import org.restlet.ext.mcp.McpEventMode;
 import org.restlet.ext.mcp.McpEventType;
 import org.restlet.ext.mcp.McpEvents;
+import org.restlet.ext.websocket.WebSocketClient;
 import org.restlet.util.ReconnectPolicy;
 
 import io.ikanos.Capability;
@@ -48,6 +50,7 @@ import io.ikanos.durable.store.Stores;
 import io.ikanos.durable.store.SubscriptionStore;
 import io.ikanos.engine.aggregates.AggregateFlow;
 import io.ikanos.engine.consumes.ClientAdapter;
+import io.ikanos.engine.consumes.http.HttpClientAdapter;
 import io.ikanos.engine.consumes.mcp.McpClientAdapter;
 import io.ikanos.engine.exposes.ServerAdapter;
 import io.ikanos.engine.exposes.mcp.McpServerAdapter;
@@ -86,7 +89,7 @@ import tools.jackson.databind.node.ObjectNode;
  * finish their step and stop while their upstreams and store are still open.</p>
  *
  * <p>An event reaches a flow in one of three ways. A webhook delivery starts the flows on its
- * source before it is answered ({@link #deliver}). A polled or upstream MCP source
+ * source before it is answered ({@link #deliver}). A polled, upstream MCP or stream source
  * ({@link CheckSource}) starts them before it checkpoints its cursor. An event of an aggregate
  * contract, which an {@code emit} step appended to the log, is read back by a follower of the log
  * in each process, which starts the flows on it; every replica follows the whole log, and the
@@ -155,6 +158,8 @@ public final class EventsRuntime {
     private final List<WebhookServerAdapter> webhooks = new ArrayList<>();
     private final List<WebhookRegistrar> registrars = new ArrayList<>();
     private final Map<String, CheckSource> checkSources = new LinkedHashMap<>();
+    private final List<WebSocketClient> webSocketClients =
+            java.util.Collections.synchronizedList(new ArrayList<>());
     private final DeadLetters deadLetters;
     private final ReentrantLock appendLock = new ReentrantLock();
     private final Condition appended = appendLock.newCondition();
@@ -255,7 +260,8 @@ public final class EventsRuntime {
                 }
                 EventDeliverySpec delivery = source.getValue().getDelivery();
                 String type = delivery == null ? null : delivery.getType();
-                if (EventDeliverySpec.POLL.equals(type) || EventDeliverySpec.MCP.equals(type)) {
+                if (EventDeliverySpec.POLL.equals(type) || EventDeliverySpec.MCP.equals(type)
+                        || EventDeliverySpec.STREAM.equals(type)) {
                     checked.put(name, client);
                 }
             }
@@ -491,9 +497,9 @@ public final class EventsRuntime {
     }
 
     /**
-     * The polled and upstream MCP sources, each read by one replica at a time from the cursor
-     * checkpointed in the store's subscriptions (in memory under {@code none}, or when the store
-     * keeps none). A source that starts no flow and feeds no direct route is not read.
+     * The polled, upstream MCP and stream sources, each read by one replica at a time from the
+     * cursor checkpointed in the store's subscriptions (in memory under {@code none}, or when the
+     * store keeps none). A source that starts no flow and feeds no direct route is not read.
      */
     private void buildCheckSources(Capability capability, Durability durability,
             Map<String, ClientSpec> checked, long limit) {
@@ -511,17 +517,7 @@ public final class EventsRuntime {
                 UUID.randomUUID().toString());
         OperationStepExecutor executor = new OperationStepExecutor(capability);
         Map<String, Object> bindings = capability.getBindings();
-        CheckSource.Sink sink = new CheckSource.Sink() {
-            @Override
-            public void deliver(EventEnvelope event) {
-                EventsRuntime.this.deliver(List.of(event), true);
-            }
-
-            @Override
-            public void deadLetter(String source, ObjectNode delivery, String message) {
-                deadLetters.payload(source, delivery, message);
-            }
-        };
+        CheckSource.Sink sink = sink(true);
         for (Map.Entry<String, ClientSpec> entry : checked.entrySet()) {
             String name = entry.getKey();
             ClientSpec client = entry.getValue();
@@ -534,7 +530,15 @@ public final class EventsRuntime {
             }
             EventDeliverySpec delivery = source.getDelivery();
             CheckSource checkSource;
-            if (EventDeliverySpec.POLL.equals(delivery.getType())) {
+            if (EventDeliverySpec.STREAM.equals(delivery.getType())) {
+                String namespace = client.getNamespace();
+                // An emit source: its events' keys are kept as a webhook's are
+                checkSource = new StreamSource(new SourceMapping(name, source, clock, limit,
+                        StreamSource.TYPES, EventExpressions.DATA, null, null), checkpoints,
+                        sink(false), StreamConnections.of(name, delivery,
+                                () -> httpAdapterOf(capability, namespace),
+                                webSocketClient()), limit);
+            } else if (EventDeliverySpec.POLL.equals(delivery.getType())) {
                 checkSource = new PollSource(new SourceMapping(name, source, clock, limit,
                         PollSource.TYPES, PollSource.ITEM, null, null), checkpoints, sink,
                         (step, call, parameters) -> {
@@ -562,6 +566,50 @@ public final class EventsRuntime {
             }
             checkSources.put(name, checkSource);
         }
+    }
+
+    /**
+     * What a check source hands its deliveries to.
+     *
+     * @param checked whether a cursor re-reads the source's events (a polled or upstream MCP
+     *        source), rather than the upstream pushing them once (a stream)
+     */
+    private CheckSource.Sink sink(boolean checked) {
+        return new CheckSource.Sink() {
+            @Override
+            public void deliver(EventEnvelope event) {
+                EventsRuntime.this.deliver(List.of(event), checked);
+            }
+
+            @Override
+            public void deadLetter(String source, ObjectNode delivery, String message) {
+                deadLetters.payload(source, delivery, message);
+            }
+        };
+    }
+
+    /** The WebSocket client of one stream source, made on first use, stopped with the runtime. */
+    private Supplier<WebSocketClient> webSocketClient() {
+        AtomicReference<WebSocketClient> made = new AtomicReference<>();
+        return () -> made.updateAndGet(existing -> {
+            if (existing != null) {
+                return existing;
+            }
+            WebSocketClient client = StreamConnections.newWebSocketClient();
+            webSocketClients.add(client);
+            return client;
+        });
+    }
+
+    private static HttpClientAdapter httpAdapterOf(Capability capability, String namespace) {
+        List<ClientAdapter> adapters = capability.getClientAdapters();
+        for (ClientAdapter adapter : adapters == null ? List.<ClientAdapter>of() : adapters) {
+            if (adapter instanceof HttpClientAdapter http
+                    && namespace.equals(http.getNamespace())) {
+                return http;
+            }
+        }
+        throw new IllegalStateException("No http adapter consumes namespace '" + namespace + "'");
     }
 
     private static McpClientAdapter mcpAdapterOf(Capability capability, String namespace) {
@@ -804,6 +852,10 @@ public final class EventsRuntime {
             } catch (InterruptedException e) {
                 Thread.currentThread().interrupt();
             }
+        }
+        synchronized (webSocketClients) {
+            webSocketClients.forEach(WebSocketClient::stop);
+            webSocketClients.clear();
         }
         int cutShort = executions.drain(DRAIN_TIMEOUT);
         if (cutShort > 0) {
