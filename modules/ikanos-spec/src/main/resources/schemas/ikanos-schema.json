@@ -2276,7 +2276,7 @@
     },
     "McpCodeMode": {
       "type": "object",
-      "description": "Declarative code mode (experimental, meant for development engines). In `code` mode, tools/list returns three meta-tools only: `search-tools` finds tools, `get-schema` returns their schemas, and `run-flow` runs a flow the agent writes over them, a subset of the step grammar (call, lookup, choice, sequence, end, forEach and parallel steps, no script). In `hybrid` mode, tools/list returns the tools as well. A submitted flow is untrusted input: it may call the exposed tools of this endpoint only, each call goes through the same checks as a direct `tools/call` and runs as the caller, and every limit below bounds a run whatever the flow says. The mode is not selectable from the endpoint URL. `code` and `hybrid` fail the load unless the control port declares `management.codeMode` with the flag on and has `authentication`, the `ikanos-tool-search` module is installed, and `run-flow` cannot be called without a credential.",
+      "description": "Declarative code mode (experimental, meant for development engines). In `code` mode, tools/list returns three meta-tools only: `search-tools` finds tools, `get-schema` returns their schemas, and `run-flow` runs a flow the agent writes over them, a subset of the step grammar (call, lookup, choice, sequence, end, forEach and parallel steps, no script). In `hybrid` mode, tools/list returns the tools as well. A submitted flow is untrusted input: it may call the exposed tools of this endpoint only, each call goes through the same checks as a direct `tools/call` and runs as the caller, and every limit below bounds a run whatever the flow says. The mode is not selectable from the endpoint URL. `code` and `hybrid` fail the load unless the control port declares `management.codeMode` and has `authentication`, the `ikanos-tool-search` module is installed, and `run-flow` cannot be called without a credential.",
       "properties": {
         "mode": {
           "type": "string",
@@ -2290,7 +2290,7 @@
         },
         "authorization": {
           "$ref": "#/$defs/Authorization",
-          "description": "Who may use code mode (`search-tools`, `get-schema` and `run-flow`), in addition to each tool's own `authorization`, which every call of a flow must meet. Absent means any authenticated caller. `access: anonymous` is refused."
+          "description": "Who may use code mode (`search-tools`, `get-schema` and `run-flow`), in addition to each tool's own `authorization`, which every call of a flow must meet. Absent means the adapter's `authorization`, else any authenticated caller. `access: anonymous` is refused."
         },
         "searchToolName": {
           "$ref": "#/$defs/McpToolName",
@@ -6561,7 +6561,7 @@
         "enabled": {
           "type": "boolean",
           "default": false,
-          "description": "The starting state of the flag; changed at runtime with `PUT /code-mode` on the control port, which does not survive a restart. When omitted, the `IKANOS_CODE_MODE` environment variable (`true` or `false`) decides, and the flag starts off without it. An MCP adapter in `code` or `hybrid` mode fails the load when the flag starts off."
+          "description": "The starting state of the flag; changed at runtime with `PUT /code-mode` on the control port, which does not survive a restart. When omitted, the `IKANOS_CODE_MODE` environment variable (`true` or `false`) decides, and the flag starts off without it. An MCP adapter in `code` or `hybrid` mode still loads when the flag starts off: it logs so and refuses every run until the flag is turned on."
         }
       },
       "additionalProperties": false

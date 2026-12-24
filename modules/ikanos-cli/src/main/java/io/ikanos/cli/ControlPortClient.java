@@ -16,6 +16,8 @@ package io.ikanos.cli;
 import org.restlet.Client;
 import org.restlet.Request;
 import org.restlet.Response;
+import org.restlet.data.ChallengeResponse;
+import org.restlet.data.ChallengeScheme;
 import org.restlet.data.MediaType;
 import org.restlet.data.Method;
 import org.restlet.data.Preference;
@@ -30,12 +32,29 @@ import org.restlet.representation.StringRepresentation;
  */
 class ControlPortClient {
 
+    /**
+     * The environment variable holding the bearer token a control port that requires
+     * authentication accepts. Only the environment carries it, never an option, so that it stays
+     * out of the shell history and the process list.
+     */
+    static final String TOKEN_VARIABLE = "IKANOS_CONTROL_TOKEN";
+
     private final String baseUrl;
     private final Client httpClient;
+    private final String token;
 
     ControlPortClient(String baseUrl) {
+        this(baseUrl, System.getenv(TOKEN_VARIABLE));
+    }
+
+    /**
+     * @param baseUrl the control port's base URL
+     * @param token the bearer token sent on every request; none when {@code null} or blank
+     */
+    ControlPortClient(String baseUrl, String token) {
         this.baseUrl = baseUrl;
         this.httpClient = new Client(Protocol.HTTP);
+        this.token = token != null && !token.isBlank() ? token.trim() : null;
     }
 
     /**
@@ -74,6 +93,11 @@ class ControlPortClient {
     }
 
     private ControlPortResponse execute(Request request) throws ControlPortUnreachableException {
+        if (token != null) {
+            ChallengeResponse bearer = new ChallengeResponse(ChallengeScheme.HTTP_OAUTH_BEARER);
+            bearer.setRawValue(token);
+            request.setChallengeResponse(bearer);
+        }
         try {
             Response response = httpClient.handle(request);
             Status status = response.getStatus();

@@ -811,7 +811,9 @@ public final class CodeMode {
                         List.copyOf(flow.approvals()), List.copyOf(flow.tools().keySet()),
                         flow.worstCaseToolCalls()));
             } catch (RuntimeException e) {
-                LOGGER.warn("The approval callback failed for flow {}: not run", flow.hash(), e);
+                // Named as the run line names it: no hash over a literal reaches the log
+                LOGGER.warn("The approval callback failed for flow {}: not run",
+                        SubmittedFlowValidator.hash(flow.parameterized()), e);
                 approved = false;
             }
             if (!approved) {
@@ -924,10 +926,20 @@ public final class CodeMode {
         String outcome = "error";
         flag.runStarted();
         try (Scope scope = span.makeCurrent()) {
-            span.setAttribute("ikanos.code_mode.flow_hash", flow.hash());
+            JsonNode parameterizedTree = flow.parameterized();
+            String parameterized = JSON.writeValueAsString(parameterizedTree);
+            // Logs, traces and the registry name a flow by its parameterized form: flows apart
+            // only in a literal are one, and no hash of a literal sits next to the text hiding it
+            String parameterizedHash = SubmittedFlowValidator.hash(parameterizedTree);
+            ObjectNode plan = plan(flow);
+            plan.remove("hash");
+            span.setAttribute("ikanos.code_mode.flow_hash", parameterizedHash);
             span.setAttribute("ikanos.code_mode.subject", principal);
-            span.setAttribute("ikanos.code_mode.plan", JSON.writeValueAsString(plan(flow)));
-            String parameterized = JSON.writeValueAsString(flow.parameterized());
+            span.setAttribute("ikanos.code_mode.plan", JSON.writeValueAsString(plan));
+            if (flag.recordsFlows()) {
+                flag.flows().record(namespace, parameterizedHash, parameterized,
+                        List.copyOf(flow.tools().keySet()), principal);
+            }
             span.setAttribute("ikanos.code_mode.flow", parameterized.length() > MAX_SPAN_FLOW
                     ? parameterized.substring(0, MAX_SPAN_FLOW) : parameterized);
             ObjectNode result;
@@ -942,7 +954,7 @@ public final class CodeMode {
             }
             span.setAttribute("ikanos.code_mode.outcome", outcome);
             LOGGER.info("Code mode run on '{}': flow {} by {}, {} ({} ms); flow: {}", namespace,
-                    flow.hash(), principal, outcome, (System.nanoTime() - start) / 1_000_000,
+                    parameterizedHash, principal, outcome, (System.nanoTime() - start) / 1_000_000,
                     parameterized);
             return result;
         } catch (RuntimeException e) {

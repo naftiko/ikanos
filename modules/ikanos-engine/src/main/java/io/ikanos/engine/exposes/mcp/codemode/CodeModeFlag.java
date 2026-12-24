@@ -39,6 +39,8 @@ public final class CodeModeFlag {
     private static final Logger LOGGER = LoggerFactory.getLogger(CodeModeFlag.class);
 
     private final boolean declared;
+    /** Whether runs go to {@link #flows()}: only when a control port can read them. */
+    private final boolean recordsFlows;
     private final boolean controlAuthenticated;
     private final AtomicBoolean enabled;
     /** Moves on each switch off, so a run started before it stops at its next step. */
@@ -46,9 +48,12 @@ public final class CodeModeFlag {
     private final AtomicInteger running = new AtomicInteger();
     private final AtomicLong runs = new AtomicLong();
     private final AtomicLong refusals = new AtomicLong();
+    private final CodeModeFlows flows = new CodeModeFlows(java.time.Clock.systemUTC());
 
-    CodeModeFlag(boolean declared, boolean controlAuthenticated, boolean startsEnabled) {
+    CodeModeFlag(boolean declared, boolean controlAuthenticated, boolean startsEnabled,
+            boolean recordsFlows) {
         this.declared = declared;
+        this.recordsFlows = recordsFlows;
         this.controlAuthenticated = controlAuthenticated;
         this.enabled = new AtomicBoolean(startsEnabled);
         if (startsEnabled) {
@@ -73,19 +78,23 @@ public final class CodeModeFlag {
                 boolean authenticated = control.getAuthentication() != null
                         && control.getAuthentication().getType() != null;
                 if (spec == null) {
-                    return new CodeModeFlag(false, authenticated, false);
+                    return new CodeModeFlag(false, authenticated, false, false);
                 }
                 String fromEnvironment = environment != null
                         ? environment.apply(CodeModeManagementSpec.ENVIRONMENT_VARIABLE) : null;
-                return new CodeModeFlag(true, authenticated, spec.startsEnabled(fromEnvironment));
+                return new CodeModeFlag(true, authenticated, spec.startsEnabled(fromEnvironment),
+                        true);
             }
         }
-        return new CodeModeFlag(false, false, false);
+        return new CodeModeFlag(false, false, false, false);
     }
 
-    /** @return a flag declared on an authenticated control port, for tests and embedding */
+    /**
+     * @return a flag declared on an authenticated control port, for tests and embedding; with no
+     *         control port to read them, its runs are not recorded in {@link #flows()}
+     */
     public static CodeModeFlag on() {
-        return new CodeModeFlag(true, true, true);
+        return new CodeModeFlag(true, true, true, false);
     }
 
     /** @return whether a control port declares {@code management.codeMode} */
@@ -155,6 +164,19 @@ public final class CodeModeFlag {
     /** @return the runs started since the capability started */
     public long runs() {
         return runs.get();
+    }
+
+    /**
+     * @return the distinct flows run on every endpoint of the capability; always empty for a flag
+     *         that no control port declares, such as {@link #on()}'s
+     */
+    public CodeModeFlows flows() {
+        return flows;
+    }
+
+    /** @return whether runs are recorded in {@link #flows()}: when a control port declares it */
+    boolean recordsFlows() {
+        return recordsFlows;
     }
 
     /** @return the flows refused since the capability started, at any stage */

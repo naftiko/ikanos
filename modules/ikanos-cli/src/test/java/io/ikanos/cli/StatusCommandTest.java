@@ -86,6 +86,31 @@ public class StatusCommandTest {
     }
 
     @Test
+    void statusShouldShowTheCodeModeFlagWhenTheControlPortDeclaresIt() {
+        String json = """
+                {"capability":{"title":"Fleet"},
+                 "engine":{"version":"1.0.0","java":"25"},
+                 "uptime":"PT5S",
+                 "otel":{"status":"inactive"},
+                 "codeMode":{"enabled":false,"running":0,"runs":4,"refusals":1},
+                 "adapters":[]}""";
+        server.createContext("/status", exchange -> {
+            byte[] body = json.getBytes();
+            exchange.sendResponseHeaders(200, body.length);
+            exchange.getResponseBody().write(body);
+            exchange.getResponseBody().close();
+        });
+        server.start();
+
+        int exitCode = new CommandLine(new Cli()).execute("status", "--port",
+                String.valueOf(port));
+
+        assertEquals(0, exitCode);
+        assertTrue(outCapture.toString().contains("Code mode: off (0 running, 4 runs, 1 refused)"),
+                outCapture.toString());
+    }
+
+    @Test
     void statusShouldShowDegradedWhenAdapterStopped() {
         String json = """
                 {"capability":{"title":"Test"},
