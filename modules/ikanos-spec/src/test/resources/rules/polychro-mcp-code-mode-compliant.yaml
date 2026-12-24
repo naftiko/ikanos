@@ -3,9 +3,10 @@
 #   authenticated control port that carries the flag, and tools whose hints decide (their own,
 #   a flow's safe semantics, or the adapter's), or that decide with codeMode.approval or are
 #   not callable. Tools without hints that code mode never offers are skipped (#1526): app-only,
-#   task mode, taking a file (its own input or its flow's), and asking for input in its steps,
-#   through a flow it calls, through a singleton call to such a flow, or through a consumed MCP
-#   tool with mayElicit: true. Adapter legacy keeps code mode off, so its tool without hints is not checked.
+#   task mode, taking a file (its own input or its flow's, directly or through an input
+#   parameter set), and asking for input in its steps, through a flow it calls, through a
+#   singleton call to such a flow, or through a consumed MCP tool with mayElicit: true. Adapter
+#   legacy keeps code mode off, so its tool without hints is not checked.
 ikanos: "1.0.0-beta12"
 info:
   title: "Code mode compliant"
@@ -53,6 +54,12 @@ capability:
           call: "ops-api.read"
     - title: "Maintenance"
       namespace: "maintenance"
+      definitions:
+        inputParameterSets:
+          archive-inputs:
+            archive:
+              type: "file"
+              description: "The archive to restore."
       flows:
         confirm:
           description: "Ask the caller to confirm."
@@ -85,6 +92,11 @@ capability:
               type: "file"
               description: "The runbook to import."
           call: "ops-api.run"
+        restore-archive:
+          description: "Restore an archive."
+          inputParameterSets:
+            - "archive-inputs"
+          call: "ops-api.run"
   exposes:
     - type: "mcp"
       namespace: "ops"
@@ -96,6 +108,12 @@ capability:
       hints:
         openWorld: false
       files: {}
+      definitions:
+        inputParameterSets:
+          patch-inputs:
+            patch:
+              type: "file"
+              description: "The patch to apply."
       codeMode:
         mode: "hybrid"
         authorization:
@@ -161,6 +179,14 @@ capability:
               type: "file"
               description: "The configuration file."
           call: "ops-api.run"
+        apply-patch:
+          description: "Apply a patch: takes a file through an input parameter set."
+          inputParameterSets:
+            - "patch-inputs"
+          call: "ops-api.run"
+        restore-archive:
+          description: "Restore an archive: its flow takes a file through a set."
+          ref: "maintenance.restore-archive"
         status-card:
           description: "Show the status card: an app-only tool."
           ui:

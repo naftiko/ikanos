@@ -16,13 +16,12 @@
  *                      `always` or `never`, is skipped: the author decided. So is a tool code
  *                      mode never offers: app-only (`ui.visibility` without `model`), task mode
  *                      (its flow's `semantics.interaction.mode: task`), one that takes files
- *                      (a `type: file` input, its own or its flow's), or one that may ask its
- *                      caller for input (an `elicit`, `sample` or `roots` step, or a consumed MCP
- *                      tool with `mayElicit: true`, reached through its steps, its flow, a
- *                      singleton `call` or `call` steps into flows, at any depth). A tool whose
- *                      `ref`
- *                      names a flow of another document is skipped when its own hints and the
- *                      adapter's do not decide;
+ *                      (a `type: file` input, its own or its flow's, `inputParameterSets`
+ *                      included), or one that may ask its caller for input (an `elicit`,
+ *                      `sample` or `roots` step, or a consumed MCP tool with `mayElicit: true`,
+ *                      reached through its steps, its flow, a singleton `call` or `call` steps
+ *                      into flows, at any depth). A tool whose `ref` names a flow of another
+ *                      document is skipped when its own hints and the adapter's do not decide;
  *   - "control-authentication": no control port, a control port without `authentication`, or
  *                      one without `management.codeMode`. The engine reads the flag from the
  *                      first control port and refuses to load code mode unless that port
@@ -82,6 +81,7 @@ function buildModel(doc) {
   }
 
   const flows = new Map(); // "ns.flow" -> flow
+  const flowSets = new Map(); // flow -> the inputParameterSets of its aggregate's definitions
   for (const { list } of sections("aggregates")) {
     for (const [, aggregate] of entries(list)) {
       if (!isObject(aggregate) || typeof aggregate.namespace !== "string") {
@@ -90,6 +90,7 @@ function buildModel(doc) {
       for (const [flowKey, flow] of entries(aggregate.flows)) {
         if (isObject(flow)) {
           flows.set(aggregate.namespace + "." + flowKey, flow);
+          flowSets.set(flow, inputParameterSets(aggregate));
         }
       }
     }
@@ -108,7 +109,7 @@ function buildModel(doc) {
       }
     }
   }
-  return { adapters, controls, flows, elicitingTools };
+  return { adapters, controls, flows, flowSets, elicitingTools };
 }
 
 // ── production ───────────────────────────────────────────────────────
@@ -164,7 +165,7 @@ function checkHints(model) {
         continue;
       }
       const flow = typeof tool.ref === "string" ? model.flows.get(tool.ref) : undefined;
-      if (neverOffered(tool, flow, model)) {
+      if (neverOffered(tool, flow, adapter, model)) {
         continue;
       }
       const readOnly = resolvedHint(tool, flow, adapter, "readOnly");
@@ -194,7 +195,7 @@ function checkHints(model) {
  * document shows: app-only, task mode, takes files (McpServerAdapter.fileTools), or may ask its
  * caller for input (Elicitation.modes).
  */
-function neverOffered(tool, flow, model) {
+function neverOffered(tool, flow, adapter, model) {
   const ui = isObject(tool.ui) ? tool.ui : {};
   if (Array.isArray(ui.visibility) && ui.visibility.length > 0
     && !ui.visibility.includes("model")) {
@@ -204,8 +205,8 @@ function neverOffered(tool, flow, model) {
   if (isObject(interaction) && interaction.mode === "task") {
     return true;
   }
-  if (takesFiles(tool.inputParameters)
-    || (flow !== undefined && takesFiles(flow.inputParameters))) {
+  if (takesFiles(tool, inputParameterSets(adapter))
+    || (flow !== undefined && takesFiles(flow, model.flowSets.get(flow)))) {
     return true;
   }
   const seen = new Set();
@@ -215,8 +216,36 @@ function neverOffered(tool, flow, model) {
   return callAsks(tool.call, model, seen) || stepsAsk(tool.steps, model, seen);
 }
 
-function takesFiles(inputs) {
-  return entries(inputs).some(([, input]) => isObject(input) && input.type === "file");
+/**
+ * Whether a tool or flow takes a file: a `type: file` input among its inputs as the engine
+ * expands them (DefinitionsExpander): the entries of its `inputParameterSets`, from `sets`,
+ * then its own `inputParameters`, an own entry replacing a set's entry of the same name.
+ */
+function takesFiles(unit, sets) {
+  const inputs = new Map();
+  const names = Array.isArray(unit.inputParameterSets) ? unit.inputParameterSets
+    : typeof unit.inputParameterSets === "string" ? [unit.inputParameterSets] : [];
+  for (const setName of names) {
+    const set = typeof setName === "string" && Object.prototype.hasOwnProperty.call(sets, setName)
+      ? sets[setName] : undefined;
+    for (const [key, input] of entries(set)) {
+      inputs.set(inputName(key, input), input);
+    }
+  }
+  for (const [key, input] of entries(unit.inputParameters)) {
+    inputs.set(inputName(key, input), input);
+  }
+  return [...inputs.values()].some((input) => isObject(input) && input.type === "file");
+}
+
+function inputName(key, input) {
+  return isObject(input) && typeof input.name === "string" ? input.name : String(key);
+}
+
+/** The `definitions.inputParameterSets` of an adapter or aggregate, or an empty object. */
+function inputParameterSets(owner) {
+  return isObject(owner.definitions) && isObject(owner.definitions.inputParameterSets)
+    ? owner.definitions.inputParameterSets : {};
 }
 
 const ASKING_STEPS = ["elicit", "sample", "roots"];

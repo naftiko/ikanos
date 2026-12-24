@@ -7,8 +7,9 @@
 #     (readOnly: false without destructive), rotate-keys (a ref to a flow whose semantics
 #     say safe: false, without destructive) and clean-up-keys (a ref to a flow that calls
 #     another flow, neither of which asks for input, #1526); not on read-status (readOnly:
-#     true), drop-table (destructive: true), the tools of reports (adapter hints readOnly: true), page-oncall
-#     (approval: always), probe (approval: never), nor hidden (callable: false);
+#     true), drop-table (destructive: true), the tools of reports (adapter hints readOnly:
+#     true), page-oncall (approval: always), probe (approval: never), nor hidden (callable:
+#     false);
 #   - ikanos-code-mode-control-authentication once, on the control port, which declares no
 #     authentication.
 ikanos: "1.0.0-beta12"
