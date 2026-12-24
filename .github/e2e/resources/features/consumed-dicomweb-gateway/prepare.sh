@@ -14,7 +14,8 @@
 #
 # Starts the DICOMweb gateway (ikanos-e2e-orthanc: Orthanc with its DICOMweb plugin, basic auth
 # with a password generated here), then stores two synthetic instances through Orthanc's own REST
-# API (/tools/create-dicom), one per patient, with fixed UIDs that run.sh checks. Every tag is made
+# API (/tools/create-dicom), one per patient, with fixed UIDs that run.sh checks (Force: true, or
+# Orthanc refuses to take UIDs from the request and generates its own). Every tag is made
 # up and the pixel data is an 8x8 gradient: no real patient data. Writes the credentials where the
 # capability's binds read them (a file the workflow mounts at /app/shared). run.sh stops Orthanc.
 #
@@ -29,7 +30,7 @@ PORT=8042
 BASE="http://localhost:${PORT}"
 USER_NAME=ikanos-e2e
 # A failing step says which one, and never leaves the gateway container behind
-trap 'echo "prepare.sh failed at line $LINENO: $BASH_COMMAND" >&2; docker rm -f "$GATEWAY" > /dev/null 2>&1 || true' ERR
+trap 'echo "prepare.sh failed at line $LINENO: $BASH_COMMAND" >&2; docker logs "$GATEWAY" 2>&1 | tail -n 40 >&2 || true; docker rm -f "$GATEWAY" > /dev/null 2>&1 || true' ERR
 
 PASSWORD="$(openssl rand -hex 16)"
 
@@ -78,13 +79,16 @@ create_instance() {
   local body
   body="$(jq -cn --arg pid "$1" --arg name "$2" --arg acc "$3" --arg desc "$4" \
     --arg study "$5" --arg series "$6" --arg instance "$7" --arg pixels "$PIXELS" \
-    '{Tags: {PatientID: $pid, PatientName: $name, PatientBirthDate: "19700101",
+    '{Force: true, Tags: {PatientID: $pid, PatientName: $name, PatientBirthDate: "19700101",
        PatientSex: "O", StudyInstanceUID: $study, SeriesInstanceUID: $series,
        SOPInstanceUID: $instance, StudyDate: "20261224", StudyTime: "120000",
        AccessionNumber: $acc, StudyDescription: $desc, Modality: "OT"},
       Content: $pixels}')"
-  curl -sf -u "${USER_NAME}:${PASSWORD}" -X POST "${BASE}/tools/create-dicom" \
-    -H "Content-Type: application/json" -d "$body" > /dev/null
+  # Orthanc's answer is printed only on a failure, where it says why
+  local answer
+  answer="$(curl -sS --fail-with-body -u "${USER_NAME}:${PASSWORD}" -X POST \
+    "${BASE}/tools/create-dicom" -H "Content-Type: application/json" -d "$body")" \
+    || { echo "  /tools/create-dicom refused $1: ${answer}" >&2; return 1; }
 }
 
 create_instance "IKANOS-E2E-001" "SYNTHETIC^ALPHA" "E2E0001" "Ikanos e2e synthetic study A" \
@@ -96,7 +100,7 @@ create_instance "IKANOS-E2E-002" "SYNTHETIC^BETA" "E2E0002" "Ikanos e2e syntheti
   "2.25.89370200805645938231512063322551672587" \
   "2.25.62137493221737322947609533323892275453"
 
-COUNT="$(curl -sf -u "${USER_NAME}:${PASSWORD}" "${BASE}/dicom-web/studies" | jq 'length')"
+COUNT="$(curl -sS --fail-with-body -u "${USER_NAME}:${PASSWORD}" "${BASE}/dicom-web/studies" | jq 'length')"
 if [ "$COUNT" != "2" ]; then
   echo "  Orthanc lists ${COUNT} studies after seeding, expected 2"
   docker logs "$GATEWAY" || true
