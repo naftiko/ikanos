@@ -77,6 +77,8 @@ class ScheduleTriggerIntegrationTest {
     /** What a reconciliation waits for before it answers, when a test holds the run. */
     private final AtomicReference<CountDownLatch> held = new AtomicReference<>();
     private Capability capability;
+    /** Whether the capability declares nothing of MCP Events but the schedule. */
+    private boolean scheduleOnly;
     private int upstreamPort;
     private int controlPort;
 
@@ -177,6 +179,23 @@ class ScheduleTriggerIntegrationTest {
                 %s
                 """.formatted(VersionHelper.getSchemaVersion(), upstreamPort, controlPort,
                 durability);
+        if (scheduleOnly) {
+            String contract = """
+                          events:
+                            reconciliation-done:
+                              description: A day was reconciled
+                              outputParameters:
+                                day: { type: string, required: true }
+                    """;
+            String report = """
+                                - name: report
+                                  type: emit
+                                  event: finance.reconciliation-done
+                                  with: { day: "{{day}}" }
+                    """;
+            assertTrue(yaml.contains(contract) && yaml.contains(report), yaml);
+            yaml = yaml.replace(contract, "").replace(report, "");
+        }
         return new Capability(IkanosMappers.yaml().readValue(yaml, IkanosSpec.class));
     }
 
@@ -338,6 +357,18 @@ class ScheduleTriggerIntegrationTest {
         held.set(null);
         holding.countDown();
         await(() -> done().size() == 1, "the held run ending");
+    }
+
+    @Test
+    void scheduleShouldBeOperatedInACapabilityThatDeclaresNoOtherEvent() throws Exception {
+        scheduleOnly = true;
+        start("");
+        awaitCursor();
+
+        act("run", 202);
+
+        await(() -> reconciled.size() == 1, "the run reaching the ledger");
+        assertEquals(1, schedule().path("fired").asInt());
     }
 
     @Test

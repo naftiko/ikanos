@@ -572,6 +572,52 @@ class ScheduleSourceTest {
     }
 
     @Test
+    void timeStartedWhoseCheckpointFailedShouldNotCountAsAnOverlapOfItsOwnRun() {
+        if (stores == null) {
+            stores = StoreProvider.find("memory").orElseThrow().open(Map.of());
+        }
+        boolean[] down = new boolean[1];
+        io.ikanos.durable.store.SubscriptionStore store = stores.subscriptions();
+        // The store, whose writes fail while it is down
+        io.ikanos.durable.store.SubscriptionStore failing =
+                (io.ikanos.durable.store.SubscriptionStore) java.lang.reflect.Proxy
+                        .newProxyInstance(getClass().getClassLoader(),
+                                new Class<?>[] {io.ikanos.durable.store.SubscriptionStore.class},
+                                (proxy, method, arguments) -> {
+                                    if (down[0] && method.getName().equals("put")) {
+                                        throw new IllegalStateException("The store is down");
+                                    }
+                                    try {
+                                        return method.invoke(store, arguments);
+                                    } catch (java.lang.reflect.InvocationTargetException e) {
+                                        throw e.getCause();
+                                    }
+                                });
+        SourceCheckpoints kept = new SourceCheckpoints(failing, clock, "a");
+        assertTrue(kept.claim(NAME, Duration.ofMinutes(2)));
+        ScheduleSource source = source(EVERY_TEN, kept);
+        source.read(kept.read(NAME));
+        clock.set("2026-12-23T10:07:00Z");
+        source.read(kept.read(NAME));
+        runs.staysRunning = true;
+        clock.set("2026-12-23T10:10:00Z");
+        down[0] = true;
+        assertThrows(IllegalStateException.class, () -> source.read(kept.read(NAME)));
+        assertEquals(List.of("2026-12-23T10:10:00Z"), runs.scheduled());
+
+        // Read again: the flow answers that the time started it already
+        down[0] = false;
+        runs.outcome = ScheduleSource.Fired.REPEATED;
+        clock.plus(Duration.ofSeconds(1));
+        source.read(kept.read(NAME));
+
+        assertEquals(0, source.skippedCount(ScheduleSource.OVERLAP));
+        assertEquals(1, source.firedCount());
+        assertEquals(Instant.parse("2026-12-23T10:10:00Z"),
+                source.scheduledAt(kept.read(NAME).flatMap(c -> c).orElse(null)));
+    }
+
+    @Test
     void scheduleShouldFireNothingAfterEndAt() {
         ScheduleSource source = source(EVERY_TEN + "endAt: \"2026-12-23T10:10:00Z\"\n");
         read(source);

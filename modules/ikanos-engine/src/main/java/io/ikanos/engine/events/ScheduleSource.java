@@ -157,6 +157,8 @@ final class ScheduleSource extends CheckSource {
     private Instant watchedFrom;
     private boolean pausedSeen;
     private String gapReason = MISSED;
+    /** The last time this source started the flow on, whose checkpoint may have failed. */
+    private Instant lastStarted;
 
     /**
      * @param ref the flow, as {@code namespace.flow}
@@ -320,7 +322,10 @@ final class ScheduleSource extends CheckSource {
             if (due.isAfter(now)) {
                 return capped(Duration.between(clock.instant(), due));
             }
-            if (!allow && flow.isRunning()) {
+            // A time started already, whose checkpoint failed, is read again: its own run is
+            // no overlap, and the start drops it as a repeat
+            boolean startedBefore = candidate.time().equals(lastStarted);
+            if (!allow && !startedBefore && flow.isRunning()) {
                 // A live time that came due before the one just started waited behind it:
                 // one waits at most, so it is skipped. A missed time waits its turn.
                 if (queue && (candidate.missed() || !startedHere)) {
@@ -332,8 +337,11 @@ final class ScheduleSource extends CheckSource {
                 skip(OVERLAP, 1);
                 last.set(new Last(candidate.time(), clock.instant(), SKIPPED + OVERLAP));
             } else {
-                startedHere |= STARTED.equals(fire(candidate.time(), cursor,
-                        candidate.missedBefore(), false));
+                if (STARTED.equals(fire(candidate.time(), cursor, candidate.missedBefore(),
+                        false))) {
+                    startedHere = true;
+                    lastStarted = candidate.time();
+                }
             }
             if (candidate.missedBefore() > 0) {
                 skip(gapReason, candidate.missedBefore());
