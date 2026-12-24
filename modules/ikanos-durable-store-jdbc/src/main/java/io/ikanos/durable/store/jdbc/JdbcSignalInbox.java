@@ -92,4 +92,16 @@ final class JdbcSignalInbox implements SignalInbox {
             return null;
         });
     }
+
+    @Override
+    public void deleteAll(ExecutionId executionId) {
+        database.call(c -> {
+            try (PreparedStatement s = c.prepareStatement(
+                    "DELETE FROM inbox WHERE execution_id = ?")) {
+                s.setString(1, executionId.value());
+                s.executeUpdate();
+            }
+            return null;
+        });
+    }
 }

@@ -53,6 +53,9 @@ public class EngineMetrics {
     private final LongCounter oauth2RetriesOn401;
     private final LongCounter oauth2RefreshTokenRotations;
     private final LongCounter mtlsCalls;
+    private final LongCounter durabilitySweeps;
+    private final LongCounter durabilitySweptExecutions;
+    private final LongCounter durabilitySweptClientEntries;
 
     EngineMetrics(Meter meter, boolean enabled) {
         this.enabled = enabled;
@@ -125,7 +128,25 @@ public class EngineMetrics {
         this.oauth2RefreshTokenRotations = meter
                 .counterBuilder("ikanos.oauth2.refresh_token.rotations")
                 .setDescription("Refresh tokens the authorization server rotated for a consumed "
-                        + "oauth2 adapter, kept in memory only until the bind is updated")
+                        + "oauth2 adapter, kept in memory only (in the durability store under a "
+                        + "durability mode) until the bind is updated")
+                .build();
+
+        this.durabilitySweeps = meter.counterBuilder("ikanos.durability.sweeps")
+                .setDescription("Retention sweeps of the durability store, by outcome: ok, "
+                        + "skipped (another replica holds the sweep's lease) or error")
+                .build();
+
+        this.durabilitySweptExecutions = meter
+                .counterBuilder("ikanos.durability.swept.executions")
+                .setDescription("Executions deleted from the durability store because they ended "
+                        + "more than durability.retention ago, nested executions not counted")
+                .build();
+
+        this.durabilitySweptClientEntries = meter
+                .counterBuilder("ikanos.durability.swept.client_entries")
+                .setDescription("Expired client state entries (consumed adapters' tokens, "
+                        + "upstream definitions) deleted from the durability store")
                 .build();
 
         this.mtlsCalls = meter.counterBuilder("ikanos.mtls.calls")
@@ -154,6 +175,26 @@ public class EngineMetrics {
                                         .build()));
                     }
                 });
+    }
+
+    /**
+     * Record one retention sweep of the durability store (#1189).
+     *
+     * @param outcome {@code ok}, {@code skipped} or {@code error}
+     * @param executions the ended executions it deleted
+     * @param clientEntries the expired client state entries it deleted
+     */
+    public void recordDurabilitySweep(String outcome, int executions, int clientEntries) {
+        if (!enabled) return;
+        durabilitySweeps.add(1, nonNull(Attributes.builder()
+                .put(stringKey("ikanos.durability.sweep.outcome"), nonNull(outcome))
+                .build()));
+        if (executions > 0) {
+            durabilitySweptExecutions.add(executions);
+        }
+        if (clientEntries > 0) {
+            durabilitySweptClientEntries.add(clientEntries);
+        }
     }
 
     /**

@@ -255,4 +255,18 @@ final class JdbcWorkQueue implements WorkQueue {
             return null;
         });
     }
+
+    @Override
+    public void forget(ExecutionId executionId) {
+        database.call(c -> {
+            for (String table : List.of("work_queue", "leases")) {
+                try (PreparedStatement s = c.prepareStatement(
+                        "DELETE FROM " + table + " WHERE execution_id = ?")) {
+                    s.setString(1, executionId.value());
+                    s.executeUpdate();
+                }
+            }
+            return null;
+        });
+    }
 }

@@ -26,6 +26,7 @@ import tools.jackson.databind.DeserializationFeature;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
 import tools.jackson.databind.ObjectReader;
+import io.ikanos.engine.execution.ClientState;
 import io.ikanos.Capability;
 import io.ikanos.engine.consumes.ClientAdapter;
 import io.ikanos.engine.consumes.oauth2.OAuth2TokenManager;
@@ -142,6 +143,7 @@ public class HttpClientAdapter extends ClientAdapter {
         this.tokens = spec.getAuthentication() instanceof ConsumedOAuth2AuthenticationSpec oauth2
                 ? new OAuth2TokenManager(spec.getNamespace(), oauth2,
                         capability != null ? capability.getBindings() : null, null, httpClient)
+                        .keepIn(ClientState.of(capability, spec.getNamespace()))
                 : null;
     }
 

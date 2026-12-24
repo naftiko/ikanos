@@ -103,6 +103,7 @@ public final class PostgresStoreProvider implements StoreProvider {
         JdbcDatabase database = JdbcDatabase.openPostgres(url, user, password, poolSize);
         return new Stores(new JdbcJournalStore(database), new JdbcExecutionIndex(database, clock),
                 new JdbcWorkQueue(database, clock), new JdbcSignalInbox(database),
-                new JdbcBlobStore(database), database::close);
+                new JdbcBlobStore(database), new JdbcClientStateStore(database, clock),
+                database::close);
     }
 }

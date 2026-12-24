@@ -1,0 +1,391 @@
+/**
+ * Copyright 2025-2026 Naftiko
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License"); you may not use this file except
+ * in compliance with the License. You may obtain a copy of the License at
+ *
+ * http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software distributed under the License
+ * is distributed on an "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express
+ * or implied. See the License for the specific language governing permissions and limitations under
+ * the License.
+ */
+package io.ikanos.engine.execution;
+
+import java.nio.charset.StandardCharsets;
+import java.security.GeneralSecurityException;
+import java.time.Clock;
+import java.time.Duration;
+import java.util.Map;
+import java.util.Objects;
+import java.util.Optional;
+import java.util.OptionalLong;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.logging.Level;
+import java.util.logging.Logger;
+import javax.crypto.SecretKey;
+import io.ikanos.Capability;
+import io.ikanos.durable.store.ClientLease;
+import io.ikanos.durable.store.ClientStateStore;
+import io.ikanos.engine.util.AesGcm;
+import io.ikanos.spec.util.IkanosMappers;
+import tools.jackson.core.JacksonException;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+
+/**
+ * What one consumed adapter keeps in the durability store ({@link ClientStateStore}), such as its
+ * access token: JSON values under the adapter's namespace, sealed with AES-GCM under the
+ * capability's sealing key and bound to the namespace and the key, so the store never holds them
+ * in clear and an entry cannot be opened under another namespace or key.
+ *
+ * <p>There is none under durability {@code none} ({@link #of} returns {@code null}): the adapter
+ * then keeps its state in its own fields, as it always did.</p>
+ *
+ * <p>A read goes through a short in-process cache ({@link #CACHE_TTL}), so a busy adapter does not
+ * read the store on every call; {@link #readFresh} skips it, for a decision that must see what
+ * another replica wrote, such as whether a refresh is still needed. An entry that cannot be opened
+ * (sealed under another key) reads as absent. The store failing never fails the caller: a read
+ * finds nothing, a write is lost and a lease is granted locally, so the adapter carries on as under
+ * {@code none}, and a warning says so.</p>
+ */
+public final class ClientState {
+
+    /** How long a read is answered from the in-process cache. */
+    static final Duration CACHE_TTL = Duration.ofSeconds(2);
+
+    /** How long the store is left alone after a failure. */
+    static final Duration PAUSE = Duration.ofSeconds(10);
+
+    /** The most reads kept in the cache at once. */
+    static final int MAX_CACHED = 256;
+
+    private static final Logger LOGGER = Logger.getLogger(ClientState.class.getName());
+    private static final ObjectMapper JSON = IkanosMappers.json();
+
+    /** An entry read: its value and the version a compare-and-set presents. */
+    public record Entry(JsonNode value, long version) {
+    }
+
+    /** A read kept: the entry, or {@code null} for absent, and when it was read. */
+    private record Cached(Entry entry, long readAt) {
+    }
+
+    private final ClientStateStore store;
+    private final String namespace;
+    private final SecretKey key;
+    private final String owner;
+    private final Clock clock;
+    private final Map<String, Cached> cache = new ConcurrentHashMap<>();
+    /** Whether the last store operation failed, so a failing store warns once. */
+    private final AtomicBoolean failing = new AtomicBoolean();
+    /**
+     * When the store may be tried again ({@link System#nanoTime()}), after a failure, or 0: until
+     * then every operation answers as the failing store would, at once, so a database that cannot
+     * be reached does not cost each call its connection timeout.
+     */
+    private volatile long pausedUntil;
+    /** How long a failing store is left alone. */
+    private final Duration pause;
+
+    ClientState(ClientStateStore store, String namespace, SecretKey key, String owner,
+            Clock clock) {
+        this(store, namespace, key, owner, clock, PAUSE);
+    }
+
+    ClientState(ClientStateStore store, String namespace, SecretKey key, String owner,
+            Clock clock, Duration pause) {
+        this.pause = Objects.requireNonNull(pause, "pause");
+        this.store = Objects.requireNonNull(store, "store");
+        this.namespace = Objects.requireNonNull(namespace, "namespace");
+        this.key = Objects.requireNonNull(key, "key");
+        this.owner = Objects.requireNonNull(owner, "owner");
+        this.clock = clock;
+    }
+
+    /**
+     * The state of the consumed adapter {@code namespace}, or {@code null} when the capability's
+     * durability is {@code none}, or there is no capability.
+     */
+    public static ClientState of(Capability capability, String namespace) {
+        if (capability == null || namespace == null) {
+            return null;
+        }
+        Durability durability = capability.getDurability();
+        if (durability == null || durability.clients() == null) {
+            return null;
+        }
+        return new ClientState(durability.clients(), namespace, capability.getSealingKey(),
+                durability.owner(), Clock.systemUTC(), PAUSE);
+    }
+
+    /**
+     * The state of the consumed adapter {@code namespace} in {@code store}, sealed under
+     * {@code key}, its leases held as {@code owner}: what {@link #of} builds from a capability,
+     * for the tests of the adapters that keep state.
+     */
+    public static ClientState over(ClientStateStore store, String namespace, SecretKey key,
+            String owner) {
+        return over(store, namespace, key, owner, PAUSE);
+    }
+
+    /**
+     * {@link #over(ClientStateStore, String, SecretKey, String)}, leaving a failing store alone
+     * for {@code pause} rather than {@link #PAUSE}: for tests that need the store again at once.
+     */
+    public static ClientState over(ClientStateStore store, String namespace, SecretKey key,
+            String owner, Duration pause) {
+        return new ClientState(store, namespace, key, owner, Clock.systemUTC(), pause);
+    }
+
+    /** The consumed adapter's namespace. */
+    public String namespace() {
+        return namespace;
+    }
+
+    /** The entry under {@code key}, from the cache when it was read less than a moment ago. */
+    public Optional<Entry> read(String key) {
+        Cached cached = cache.get(key);
+        if (cached != null && clock.millis() - cached.readAt() < CACHE_TTL.toMillis()) {
+            return Optional.ofNullable(cached.entry());
+        }
+        return readFresh(key);
+    }
+
+    /** The entry under {@code key}, read from the store. */
+    public Optional<Entry> readFresh(String key) {
+        if (paused()) {
+            return Optional.empty();
+        }
+        Entry entry;
+        try {
+            entry = store.get(namespace, key).map(found -> open(key, found.value(),
+                    found.version())).orElse(null);
+            succeeded();
+        } catch (RuntimeException e) {
+            failed("read", e);
+            return Optional.empty();
+        }
+        remember(key, entry);
+        return Optional.ofNullable(entry);
+    }
+
+    /**
+     * Writes {@code value} under {@code key}, whatever is there.
+     *
+     * @param ttl how long it lives, or {@code null} for ever
+     * @return whether the store kept it
+     */
+    public boolean write(String key, JsonNode value, Duration ttl) {
+        if (paused()) {
+            cache.remove(key);
+            return false;
+        }
+        try {
+            long version = store.put(namespace, key, seal(key, value), ttl);
+            succeeded();
+            remember(key, new Entry(value, version));
+            return true;
+        } catch (RuntimeException e) {
+            failed("write", e);
+            cache.remove(key);
+            return false;
+        }
+    }
+
+    /**
+     * Writes {@code value} under {@code key} only if the entry there still has
+     * {@code expectedVersion}, or, for {@link ClientStateStore#ABSENT}, if there is none.
+     *
+     * @return whether it wrote
+     */
+    public boolean compareAndSet(String key, long expectedVersion, JsonNode value,
+            Duration ttl) {
+        if (paused()) {
+            cache.remove(key);
+            return false;
+        }
+        try {
+            OptionalLong version = store.compareAndSet(namespace, key, expectedVersion,
+                    seal(key, value), ttl);
+            succeeded();
+            if (version.isPresent()) {
+                remember(key, new Entry(value, version.getAsLong()));
+                return true;
+            }
+            cache.remove(key);
+            return false;
+        } catch (RuntimeException e) {
+            failed("write", e);
+            cache.remove(key);
+            return false;
+        }
+    }
+
+    /** Deletes the entry under {@code key}, whatever its version. */
+    public void delete(String key) {
+        cache.remove(key);
+        if (paused()) {
+            return;
+        }
+        try {
+            store.get(namespace, key)
+                    .ifPresent(found -> store.delete(namespace, key, found.version()));
+            succeeded();
+        } catch (RuntimeException e) {
+            failed("delete", e);
+        }
+    }
+
+    /**
+     * Takes the lease {@code name} of this adapter for this process, unless another replica holds
+     * it. Renewed every third of {@code leaseFor} while held, so work that outlasts it keeps it,
+     * and released by {@link Lease#close()}.
+     *
+     * @return the lease, or {@code null} when another replica holds it; a lease granted locally
+     *         when the store fails, so the work goes on as under {@code none}
+     */
+    public Lease tryLease(String name, Duration leaseFor) {
+        if (paused()) {
+            return new Lease(null, leaseFor);
+        }
+        try {
+            Optional<ClientLease> lease = store.lease(namespace, name, owner, leaseFor);
+            succeeded();
+            return lease.map(held -> new Lease(held, leaseFor)).orElse(null);
+        } catch (RuntimeException e) {
+            failed("lease", e);
+            return new Lease(null, leaseFor);
+        }
+    }
+
+    /** A lease of this adapter, released when closed. */
+    public final class Lease implements AutoCloseable {
+
+        /** The lease as last renewed, written by the renewer only. */
+        private volatile ClientLease lease;
+        // Counted down on close: never an interrupt, which could land inside the store's I/O
+        private final CountDownLatch closed = new CountDownLatch(1);
+        private final Thread renewer;
+
+        private Lease(ClientLease lease, Duration leaseFor) {
+            this.lease = lease;
+            this.renewer = lease == null ? null
+                    : Thread.ofVirtual().name("ikanos-client-lease").start(() -> renew(leaseFor));
+        }
+
+        /**
+         * Extends the lease every third of {@code leaseFor} until lost or closed, and releases it
+         * once closed: one thread both renews and releases, so a renewal still in flight when the
+         * lease is closed is never left holding it.
+         */
+        private void renew(Duration leaseFor) {
+            long every = Math.max(1, leaseFor.toMillis() / 3);
+            while (true) {
+                try {
+                    if (closed.await(every, TimeUnit.MILLISECONDS)) {
+                        release();
+                        return;
+                    }
+                } catch (InterruptedException e) {
+                    release();
+                    return;
+                }
+                try {
+                    Optional<ClientLease> renewed = store.renew(lease, leaseFor);
+                    if (renewed.isEmpty()) {
+                        return;
+                    }
+                    lease = renewed.get();
+                } catch (RuntimeException e) {
+                    // Retried at the next period; the lease expires on its own if the store stays down.
+                    failed("lease renewal", e, false);
+                }
+            }
+        }
+
+        private void release() {
+            try {
+                store.release(lease);
+            } catch (RuntimeException e) {
+                // Expires on its own.
+                failed("lease release", e, false);
+            }
+        }
+
+        /** Releases the lease, waiting a moment for the store to confirm it. */
+        @Override
+        public void close() {
+            closed.countDown();
+            if (renewer == null) {
+                return;
+            }
+            try {
+                renewer.join(1_000);
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+            }
+        }
+    }
+
+    private void remember(String key, Entry entry) {
+        if (cache.size() >= MAX_CACHED && !cache.containsKey(key)) {
+            cache.clear();
+        }
+        cache.put(key, new Cached(entry, clock.millis()));
+    }
+
+    private byte[] seal(String key, JsonNode value) {
+        return AesGcm.seal(this.key, aad(key), JSON.writeValueAsBytes(value));
+    }
+
+    /** The entry opened, or {@code null} when it cannot be: sealed under another key. */
+    private Entry open(String key, byte[] sealed, long version) {
+        try {
+            return new Entry(JSON.readTree(AesGcm.open(this.key, aad(key), sealed, 0)), version);
+        } catch (GeneralSecurityException | JacksonException e) {
+            // Names the entry only: never a value.
+            LOGGER.fine("consumes '" + namespace + "': the stored entry '" + key + "' cannot be "
+                    + "opened with this sealing key, and reads as absent");
+            return null;
+        }
+    }
+
+    private byte[] aad(String key) {
+        return ("ikanos client state\n" + namespace + "\n" + key)
+                .getBytes(StandardCharsets.UTF_8);
+    }
+
+    private void succeeded() {
+        failing.set(false);
+    }
+
+    private boolean paused() {
+        long until = pausedUntil;
+        return until != 0 && System.nanoTime() - until < 0;
+    }
+
+    private void failed(String operation, RuntimeException e) {
+        failed(operation, e, true);
+    }
+
+    /**
+     * @param pause whether to leave the store alone for {@link #PAUSE}: not for the background
+     *        renewal and release of a lease, which no caller waits on
+     */
+    private void failed(String operation, RuntimeException e, boolean pause) {
+        // The class only: a driver message may quote a value or the store's URL.
+        if (pause && !this.pause.isZero()) {
+            long until = System.nanoTime() + this.pause.toNanos();
+            pausedUntil = until == 0 ? 1 : until;
+        }
+        Level level = failing.getAndSet(true) ? Level.FINE : Level.WARNING;
+        LOGGER.log(level, "consumes '" + namespace + "': the durability store failed a client "
+                + "state " + operation + " (" + e.getClass().getSimpleName() + "); this replica "
+                + "carries on with what it keeps in memory");
+    }
+}

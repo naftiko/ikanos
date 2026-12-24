@@ -52,4 +52,10 @@ final class MemorySignalInbox implements SignalInbox {
             updates.remove(path);
         }
     }
+
+    @Override
+    public synchronized void deleteAll(ExecutionId executionId) {
+        pending.remove(executionId);
+        delivered.remove(executionId);
+    }
 }

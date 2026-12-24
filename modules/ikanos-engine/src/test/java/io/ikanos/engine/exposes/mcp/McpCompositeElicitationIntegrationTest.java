@@ -261,12 +261,15 @@ public class McpCompositeElicitationIntegrationTest {
     }
 
     private static final String NONE = "";
+    private static final String SEALING_KEY =
+            java.util.Base64.getEncoder().encodeToString(new byte[16]);
     private static final String MEMORY = "      durability:\n        mode: memory\n";
 
     private String local() {
         String path = directory.resolve("consumer").toString().replace('\\', '/');
+        // A consumed MCP adapter keeps client state under local: the mode needs a declared key
         return "      durability:\n        mode: local\n        store:\n          path: \"" + path
-                + "\"\n";
+                + "\"\n        sealingKey: \"" + SEALING_KEY + "\"\n";
     }
 
     private McpServerAdapter start(String durability, boolean declared) throws Exception {

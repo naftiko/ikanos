@@ -421,6 +421,12 @@ public final class JournaledRunner implements Runner {
                     ? ExecutionStatus.COMPLETED : ExecutionStatus.FAILED);
             return recorded.get();
         }
+        if (status.isTerminal()) {
+            // Ended, and its journal already deleted by a retention sweep that has not reached
+            // the index record yet: running it again would repeat every upstream call
+            return new ExecutionResult.Failed(new Failure("expired",
+                    "The execution ended and its retention has deleted it"));
+        }
         Run run = new Run(request, owned);
         run.receiveUpdates();
         // Conditional, as cancel is: a cancel that landed since the read is not undone; the

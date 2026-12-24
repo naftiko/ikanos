@@ -24,6 +24,10 @@
  *   - "distributed-sealing-key": the `distributed` mode declares no
  *                       `sealingKey`, so each replica would draw its own key and
  *                       could not open the state another replica sealed;
+ *   - "local-sealing-key": the `local` mode declares no `sealingKey` while a
+ *                       consumed MCP adapter or `oauth2` authentication keeps
+ *                       client state in the store, which a random key would
+ *                       leave unreadable after a restart;
  *   - "mode-store-type": `durability.store.type` is declared and is not the
  *                       store of the mode (`memory` for `memory`, `h2` for
  *                       `local`, `postgres` for `distributed`);
@@ -73,6 +77,9 @@ export default function durability(targetVal, options) {
   }
   if (check === "distributed-sealing-key") {
     return checkDistributedSealingKey(control);
+  }
+  if (check === "local-sealing-key") {
+    return checkLocalSealingKey(capability, control);
   }
   if (check === "mode-store-type") {
     return checkModeStoreType(control);
@@ -131,6 +138,38 @@ function checkDistributedSealingKey(control) {
   return [{
     message: "The distributed durability mode needs durability.sealingKey: replicas must share "
       + "one key to open the state each other sealed.",
+    path: control.path.concat("durability"),
+  }];
+}
+
+function checkLocalSealingKey(capability, control) {
+  if (control.mode !== "local") {
+    return [];
+  }
+  const declared = control.adapter.durability.sealingKey;
+  if (typeof declared === "string" && declared.trim() !== "") {
+    return [];
+  }
+  const keeping = [];
+  for (const c of entries(capability.consumes)) {
+    const adapter = c.value;
+    if (!adapter || typeof adapter !== "object" || typeof adapter.namespace !== "string") {
+      continue;
+    }
+    const authentication = adapter.authentication;
+    if (adapter.type === "mcp"
+        || (authentication && typeof authentication === "object"
+          && authentication.type === "oauth2")) {
+      keeping.push("'" + adapter.namespace + "'");
+    }
+  }
+  if (keeping.length === 0) {
+    return [];
+  }
+  return [{
+    message: "The local durability mode needs durability.sealingKey: consumes "
+      + keeping.join(", ") + " keep their state in the store, sealed, and a random key "
+      + "would leave it unreadable after a restart.",
     path: control.path.concat("durability"),
   }];
 }

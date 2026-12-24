@@ -31,4 +31,8 @@ public interface SignalInbox {
 
     /** Marks the update for {@code path} as journaled by the execution. */
     void acknowledge(ExecutionId executionId, NodePath path);
+
+    /** Deletes every update of an execution, acknowledged or not, once it is swept. */
+    default void deleteAll(ExecutionId executionId) {
+    }
 }

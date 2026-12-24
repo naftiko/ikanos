@@ -17,12 +17,15 @@ import java.io.IOException;
 import java.io.Reader;
 import java.net.URLEncoder;
 import java.nio.charset.StandardCharsets;
+import java.security.MessageDigest;
+import java.security.NoSuchAlgorithmException;
 import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
 import java.security.PrivateKey;
 import java.security.interfaces.ECPrivateKey;
 import java.util.Date;
+import java.util.HexFormat;
 import java.util.UUID;
 import java.util.List;
 import java.util.Map;
@@ -44,6 +47,7 @@ import org.restlet.representation.Representation;
 import io.ikanos.engine.consumes.http.ConsumedAuthentication;
 import io.ikanos.engine.consumes.http.ConsumedOAuth2Checks;
 import io.ikanos.engine.consumes.http.IkanosHttpClientHelper;
+import io.ikanos.engine.execution.ClientState;
 import io.ikanos.engine.observability.TelemetryBootstrap;
 import io.ikanos.engine.util.BoundedReader;
 import io.ikanos.spec.consumes.http.ConsumedOAuth2AuthenticationSpec;
@@ -60,6 +64,7 @@ import io.opentelemetry.api.trace.Span;
 import io.opentelemetry.api.trace.StatusCode;
 import tools.jackson.core.JacksonException;
 import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.node.ObjectNode;
 
 /**
  * Gets, caches and renews the access token of one consumed {@code oauth2} adapter (#260).
@@ -88,6 +93,14 @@ import tools.jackson.databind.JsonNode;
  * update the bind. The client authenticates with {@code clientSecretBasic},
  * {@code clientSecretPost}, {@code privateKeyJwt} (a JWT client assertion, RFC 7523, signed with
  * nimbus-jose-jwt for every token request) or {@code none} (a public client).</p>
+ *
+ * <p>Under a durability mode ({@link #keepIn}), the access token and a rotated refresh token are
+ * kept in the durability store too, sealed (#1506): a restarted process starts from them, and the
+ * replicas sharing a {@code distributed} store share them. One replica at a time requests a token,
+ * under a lease of the store; the others keep serving the valid token they have, or wait a moment
+ * for the new one ({@link #SHARED_WAIT}). The entries are keyed by a digest of what the token is
+ * for (grant, client, endpoint, scopes, resource), so a changed configuration never picks up a
+ * token issued for the old one. Under {@code none}, everything stays in memory, as above.</p>
  */
 public final class OAuth2TokenManager {
 
@@ -110,6 +123,15 @@ public final class OAuth2TokenManager {
 
     /** Lifetime of a client assertion, the SMART Backend Services maximum. */
     static final Duration ASSERTION_LIFETIME = Duration.ofMinutes(5);
+
+    /** How long a replica holds the lease to request a token for every replica. */
+    static final Duration REFRESH_LEASE = Duration.ofSeconds(30);
+
+    /** How long a replica waits for the token another replica is requesting. */
+    static final Duration SHARED_WAIT = Duration.ofSeconds(5);
+
+    /** How often a waiting replica looks for that token. */
+    static final Duration SHARED_POLL = Duration.ofMillis(100);
 
     private final String namespace;
     private final ConsumedOAuth2AuthenticationSpec spec;
@@ -134,11 +156,28 @@ public final class OAuth2TokenManager {
      * memory only (#1219); {@code null} while the bound one is still current.
      */
     private String rotatedRefreshToken;
+    /**
+     * Guarded by {@link #lock}: whether {@link #rotatedRefreshToken} failed to reach the store, so
+     * the store's entry is older and must not replace it.
+     */
+    private boolean refreshTokenUnshared;
+    /**
+     * The last token the API refused, never served from the store again: the store keeps it until
+     * a new token replaces it, which a failing token endpoint delays.
+     */
+    private volatile String refusedToken;
     /** Guarded by {@link #lock}: what discovery found, once (#1220); credentials stay bound to it. */
     private volatile TokenEndpointDiscovery.Discovered discovered;
     /** Guarded by {@link #lock}: the client authentication method chosen with discovery. */
     private String discoveredMethod;
     private final TokenEndpointDiscovery discovery;
+    /**
+     * Where the tokens are kept for every replica, under a durability mode; {@code null} under
+     * {@code none}. Set once, before the first token request.
+     */
+    private volatile ClientState state;
+    /** The digest the stored entries are keyed by, once computed; the same on every call. */
+    private volatile String storeScope;
 
     /**
      * @param namespace the consumed adapter's namespace
@@ -188,6 +227,19 @@ public final class OAuth2TokenManager {
         return namespace;
     }
 
+    /**
+     * Keeps the tokens in {@code state} too: the access token, and the refresh token the server
+     * rotates to. Called once by the adapter, before the first token request, under a durability
+     * mode; never under {@code none}.
+     *
+     * @param state the adapter's client state, or {@code null} to keep everything in memory
+     * @return this manager
+     */
+    public OAuth2TokenManager keepIn(ClientState state) {
+        this.state = state;
+        return this;
+    }
+
     /** @return the scopes this adapter requests: declared, or found by discovery; never null */
     public List<String> requestedScopes() {
         if (spec.getScopes() != null && !spec.getScopes().isEmpty()) {
@@ -211,6 +263,14 @@ public final class OAuth2TokenManager {
         if (snapshot != null && now.isBefore(snapshot.renewAt())) {
             return snapshot.value();
         }
+        // Another replica, or this process before a restart, may have a fresh one
+        String refused = refusedToken;
+        Token shared = state == null ? null : stored(false);
+        if (shared != null && now.isBefore(shared.renewAt())
+                && !shared.value().equals(refused)) {
+            // Not kept in current outside the lock: a renewal under it may have just replaced it
+            return shared.value();
+        }
         if (snapshot != null && now.isBefore(snapshot.expiresAt())) {
             // In the refresh margin: one call renews, the others keep the valid token rather
             // than wait for a token endpoint that may be slow or hanging
@@ -226,7 +286,7 @@ public final class OAuth2TokenManager {
             if (renewed != null && now.isBefore(renewed.renewAt())) {
                 return renewed.value();
             }
-            return fetch(now);
+            return obtain(now, refusedToken);
         } finally {
             lock.unlock();
         }
@@ -256,12 +316,20 @@ public final class OAuth2TokenManager {
                 return current.value();
             }
             Instant now = clock.instant();
+            // Another replica may have renewed it already
+            Token shared = state == null ? null : stored(true);
+            if (shared != null && !shared.value().equals(failedToken)
+                    && now.isBefore(shared.expiresAt())) {
+                current = shared;
+                return shared.value();
+            }
             if (now.isBefore(lastRenewal.plus(MIN_RENEWAL_INTERVAL))) {
                 return null;
             }
             lastRenewal = now;
             current = null;
-            return fetch(now);
+            refusedToken = failedToken;
+            return obtain(now, failedToken);
         } finally {
             lock.unlock();
         }
@@ -271,6 +339,214 @@ public final class OAuth2TokenManager {
         if (key == null || !key.isService()) {
             throw new IllegalArgumentException(
                     "Only propagation: service is supported: one token per adapter");
+        }
+    }
+
+    /**
+     * A new token, requested here, or, under a durability mode, by whichever replica holds the
+     * refresh lease. Called with {@link #lock} held.
+     *
+     * @param refused the token the API refused, never taken from the store again, or {@code null}
+     */
+    private String obtain(Instant now, String refused) {
+        if (state == null) {
+            return fetch(now);
+        }
+        Token shared = stored(true);
+        if (usable(shared, refused, now)) {
+            current = shared;
+            return shared.value();
+        }
+        ClientState.Lease lease = state.tryLease(storeKey("oauth2/refresh/"), REFRESH_LEASE);
+        if (lease == null) {
+            return awaitShared(now, refused);
+        }
+        return fetchUnder(lease, now, refused);
+    }
+
+    /** Requests a token under the refresh lease, unless the replica before just stored one. */
+    private String fetchUnder(ClientState.Lease lease, Instant now, String refused) {
+        try (lease) {
+            Token shared = stored(true);
+            if (usable(shared, refused, now)) {
+                current = shared;
+                return shared.value();
+            }
+            adoptStoredRefreshToken();
+            return fetch(now);
+        }
+    }
+
+    /**
+     * While another replica requests the token: the valid token this one has, else the one that
+     * replica stores within {@link #SHARED_WAIT}, else the lease once it is free. Called with
+     * {@link #lock} held.
+     */
+    private String awaitShared(Instant now, String refused) {
+        if (stillValid(now) && !current.value().equals(refused)) {
+            return current.value();
+        }
+        long polls = SHARED_WAIT.toMillis() / SHARED_POLL.toMillis();
+        for (long poll = 0; poll < polls; poll++) {
+            try {
+                Thread.sleep(SHARED_POLL.toMillis());
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+                break;
+            }
+            Instant at = clock.instant();
+            Token shared = stored(true);
+            if (shared != null && !shared.value().equals(refused)
+                    && at.isBefore(shared.expiresAt())) {
+                current = shared;
+                return shared.value();
+            }
+            ClientState.Lease lease = state.tryLease(storeKey("oauth2/refresh/"), REFRESH_LEASE);
+            if (lease != null) {
+                return fetchUnder(lease, at, refused);
+            }
+        }
+        TelemetryBootstrap.get().getMetrics().recordOAuth2TokenRequest(namespace,
+                spec.getGrant(), "backoff");
+        throw new TokenUnavailableException(namespace, 1);
+    }
+
+    private static boolean usable(Token token, String refused, Instant now) {
+        return token != null && !token.value().equals(refused) && now.isBefore(token.renewAt());
+    }
+
+    /**
+     * The access token kept in the store, or {@code null}.
+     *
+     * @param fresh whether to read the store rather than the client state's short cache
+     */
+    private Token stored(boolean fresh) {
+        String key = storeKey("oauth2/token/");
+        java.util.Optional<ClientState.Entry> entry = fresh ? state.readFresh(key)
+                : state.read(key);
+        if (entry.isEmpty()) {
+            return null;
+        }
+        JsonNode node = entry.get().value();
+        String value = node.path("accessToken").asString(null);
+        if (value == null || value.isBlank()) {
+            return null;
+        }
+        return new Token(value, instant(node.get("renewAt")), instant(node.get("expiresAt")));
+    }
+
+    private static Instant instant(JsonNode millis) {
+        return millis == null || !millis.isIntegralNumber() ? Instant.MAX
+                : Instant.ofEpochMilli(millis.asLong());
+    }
+
+    /** Keeps a new access token for every replica, until it expires. */
+    private void share(Token token, Instant now) {
+        if (state == null) {
+            return;
+        }
+        ObjectNode node = IkanosMappers.json().createObjectNode();
+        node.put("accessToken", token.value());
+        Duration ttl = null;
+        if (!Instant.MAX.equals(token.expiresAt())) {
+            node.put("renewAt", token.renewAt().toEpochMilli());
+            node.put("expiresAt", token.expiresAt().toEpochMilli());
+            ttl = Duration.between(now, token.expiresAt());
+        }
+        state.write(storeKey("oauth2/token/"), node, ttl);
+    }
+
+    /**
+     * Takes the refresh token kept in the store, when it was rotated from the one bound now: a
+     * changed bind means the operator gave a newer one, which wins. Called under the lease.
+     */
+    private void adoptStoredRefreshToken() {
+        if (!isRefreshGrant()) {
+            return;
+        }
+        if (refreshTokenUnshared) {
+            // The store holds an older one: this replica's rotated token is the newest known
+            shareRefreshToken(rotatedRefreshToken);
+            return;
+        }
+        java.util.Optional<ClientState.Entry> entry =
+                state.readFresh(storeKey("oauth2/refresh-token/"));
+        if (entry.isEmpty()) {
+            return;
+        }
+        JsonNode node = entry.get().value();
+        String stored = node.path("refreshToken").asString(null);
+        String bound = boundRefreshTokenDigest();
+        if (stored != null && !stored.isBlank() && bound != null
+                && bound.equals(node.path("bound").asString(null))) {
+            rotatedRefreshToken = stored;
+        }
+    }
+
+    /** Keeps a rotated refresh token for every replica and the next start, never expiring. */
+    private void shareRefreshToken(String rotated) {
+        String bound = boundRefreshTokenDigest();
+        if (state == null || bound == null) {
+            return;
+        }
+        ObjectNode node = IkanosMappers.json().createObjectNode();
+        node.put("refreshToken", rotated);
+        node.put("bound", bound);
+        refreshTokenUnshared = !state.write(storeKey("oauth2/refresh-token/"), node, null);
+    }
+
+    /** The digest of the bound refresh token, or {@code null} when it does not render. */
+    private String boundRefreshTokenDigest() {
+        try {
+            return sha256(render(spec.getRefreshToken(), "refresh token"));
+        } catch (RuntimeException e) {
+            return null;
+        }
+    }
+
+    /**
+     * {@code prefix} followed by the digest of what the token is for: the grant, the client, the
+     * endpoint, the scopes, the resource, the extra token request parameters and the bound refresh
+     * token, rendered. Two configurations never share a token.
+     */
+    String storeKey(String prefix) {
+        if (storeScope == null) {
+            StringBuilder scope = new StringBuilder().append(spec.getGrant()).append('\n');
+            scope.append(renderedOrDeclared(spec.getClientId(), "client ID")).append('\n');
+            scope.append(spec.getTokenEndpoint() == null ? "discovered:" + spec.getIssuer()
+                    : renderedOrDeclared(spec.getTokenEndpoint(), "token endpoint")).append('\n');
+            scope.append(spec.getScopes() == null ? "" : String.join(" ", spec.getScopes()))
+                    .append('\n');
+            scope.append(resource == null ? "" : resource).append('\n');
+            if (spec.getTokenRequestParameters() != null) {
+                new java.util.TreeMap<>(spec.getTokenRequestParameters()).forEach((name, value) ->
+                        scope.append(name).append('=')
+                                .append(renderedOrDeclared(value, "token request parameter"))
+                                .append('\n'));
+            }
+            if (spec.getRefreshToken() != null) {
+                // The bind, not a rotated token: a new bind starts from a new entry
+                scope.append(String.valueOf(boundRefreshTokenDigest()));
+            }
+            storeScope = sha256(scope.toString()).substring(0, 32);
+        }
+        return prefix + storeScope;
+    }
+
+    private String renderedOrDeclared(String template, String what) {
+        try {
+            return render(template, what);
+        } catch (RuntimeException e) {
+            return String.valueOf(template);
+        }
+    }
+
+    private static String sha256(String value) {
+        try {
+            return HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256")
+                    .digest(value.getBytes(StandardCharsets.UTF_8)));
+        } catch (NoSuchAlgorithmException e) {
+            throw new IllegalStateException("SHA-256 is not available", e);
         }
     }
 
@@ -293,6 +569,7 @@ public final class OAuth2TokenManager {
         try {
             Token token = request(now);
             current = token;
+            share(token, now);
             failures = 0;
             retryAt = Instant.MIN;
             return token.value();
@@ -674,6 +951,14 @@ public final class OAuth2TokenManager {
         }
         rotatedRefreshToken = issued;
         TelemetryBootstrap.get().getMetrics().recordOAuth2RefreshTokenRotation(namespace);
+        if (state != null) {
+            shareRefreshToken(issued);
+            logger().log(Level.WARNING, "consumes '" + namespace + "': the authorization server "
+                    + "rotated the refresh token. The new one is kept in the durability store, "
+                    + "sealed: still update " + refreshTokenBind() + ", which a new store starts "
+                    + "from");
+            return;
+        }
         logger().log(Level.WARNING, "consumes '" + namespace + "': the authorization server "
                 + "rotated the refresh token. The new one is kept in memory only: update "
                 + refreshTokenBind() + " before the capability restarts");
