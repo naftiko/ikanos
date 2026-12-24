@@ -646,11 +646,13 @@ public final class EventsRuntime {
     private void buildCheckSources(Capability capability, Durability durability,
             Map<String, ClientSpec> checked, List<FlowTrigger> scheduled, long limit) {
         SubscriptionStore store = durability.subscriptions();
+        // The capability its schedules' checkpoints and pauses belong to (#1566)
+        String scope = SourceCheckpoints.scopeOf(titleOf(capability.getSpec()));
         if (checked.isEmpty() && scheduled.isEmpty()) {
             // Nothing to read, but the purge still removes what a schedule that is gone left
             if (store != null && !store.features().isEmpty()) {
                 sourceCheckpoints.set(new SourceCheckpoints(store, clock,
-                        UUID.randomUUID().toString()));
+                        UUID.randomUUID().toString(), scope));
             }
             return;
         }
@@ -662,7 +664,7 @@ public final class EventsRuntime {
             store = null;
         }
         SourceCheckpoints checkpoints = new SourceCheckpoints(store, clock,
-                UUID.randomUUID().toString());
+                UUID.randomUUID().toString(), scope);
         sourceCheckpoints.set(checkpoints);
         for (FlowTrigger trigger : scheduled) {
             ScheduleSource schedule = new ScheduleSource(trigger.ref(),
@@ -932,9 +934,10 @@ public final class EventsRuntime {
         SourceCheckpoints checkpoints = sourceCheckpoints.get();
         if (checkpoints != null) {
             try {
-                // The cursor and the pause of a schedule whose flow, or schedule, is gone
-                pruned = checkpoints.prune(source -> isScheduleName(source)
-                        && !checkSources.containsKey(source));
+                // The cursor and the pause of a schedule of this capability whose flow, or
+                // schedule, is gone
+                pruned = checkpoints.prune(source -> !checkSources.containsKey(source))
+                        .removed();
             } catch (RuntimeException e) {
                 LOGGER.log(Level.WARNING, "Pruning the checkpoints of removed schedules failed;"
                         + " the next purge tries again", e);
@@ -946,6 +949,11 @@ public final class EventsRuntime {
         purged.put("schedules", pruned);
         purged.put("at", now.toString());
         return purged;
+    }
+
+    /** The title of a capability ({@code info.title}), or {@code null} when it has none. */
+    static String titleOf(IkanosSpec spec) {
+        return spec == null || spec.getInfo() == null ? null : spec.getInfo().getTitle();
     }
 
     /**

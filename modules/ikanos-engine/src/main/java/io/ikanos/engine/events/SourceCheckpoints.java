@@ -41,10 +41,19 @@ import tools.jackson.databind.node.ObjectNode;
  * its {@code startFrom} again (review item B5).</p>
  *
  * <p>A schedule ({@code on.schedule}) is a check source too, named
- * {@code <namespace>.<flow>.schedule}. That an operator paused it is kept beside its checkpoint,
- * as an entry named {@value #PAUSED_NAME} with the identifier
- * {@code schedule-paused:<namespace>.<flow>.schedule}, so every replica sees it and a restart
- * keeps it; in memory when no store keeps subscriptions.</p>
+ * {@code <namespace>.<flow>.schedule}. Its checkpoint carries the capability it belongs to, the
+ * <em>scope</em> ({@link #scopeOf}): its identifier is
+ * {@code source:<scope>:<namespace>.<flow>.schedule}. That an operator paused it is kept beside
+ * its checkpoint, as an entry named {@value #PAUSED_NAME} with the identifier
+ * {@code schedule-paused:<scope>:<namespace>.<flow>.schedule}, so every replica sees it and a
+ * restart keeps it; in memory when no store keeps subscriptions.</p>
+ *
+ * <p>The scope is what lets a capability remove the state of the schedules it no longer declares
+ * ({@link #prune}) without touching another capability's (#1566): it lists its own scope only.
+ * An entry of another scope, or one without a scope (as written before #1566), is never read,
+ * leased or removed here. The checkpoints of the other check sources carry no scope: their
+ * cursors are positions in an upstream, which a capability whose title changes must keep, and
+ * nothing removes them.</p>
  */
 final class SourceCheckpoints {
 
@@ -56,6 +65,8 @@ final class SourceCheckpoints {
 
     private static final String ID_PREFIX = "source:";
     private static final String PAUSED_PREFIX = "schedule-paused:";
+    /** How many hexadecimal digits of the digest of a capability's title make its scope. */
+    private static final int SCOPE_LENGTH = 16;
 
     private static final ObjectMapper MAPPER = IkanosMappers.json();
     private static final String CURSOR = "cursor";
@@ -64,17 +75,52 @@ final class SourceCheckpoints {
     private final SubscriptionStore store;
     private final Clock clock;
     private final String owner;
+    /** The scope of the capability, then a colon: what its schedules' identifiers start with. */
+    private final String scoped;
     private final Map<String, Optional<String>> memory = new ConcurrentHashMap<>();
     private final Set<String> pausedInMemory = ConcurrentHashMap.newKeySet();
 
     /**
+     * The checkpoints of a capability without a title.
+     *
      * @param store the store's subscriptions, or {@code null} to keep the checkpoints in memory
      * @param owner this process, as the holder of the leases it takes
      */
     SourceCheckpoints(SubscriptionStore store, Clock clock, String owner) {
+        this(store, clock, owner, scopeOf(null));
+    }
+
+    /**
+     * @param store the store's subscriptions, or {@code null} to keep the checkpoints in memory
+     * @param owner this process, as the holder of the leases it takes
+     * @param scope the capability the schedules belong to, as {@link #scopeOf} gives it
+     */
+    SourceCheckpoints(SubscriptionStore store, Clock clock, String owner, String scope) {
         this.store = store;
         this.clock = clock;
         this.owner = owner;
+        this.scoped = scope + ":";
+    }
+
+    /**
+     * The scope of a capability in the identifiers of its schedules' entries: the first
+     * {@value #SCOPE_LENGTH} hexadecimal digits of the SHA-256 digest of its title
+     * ({@code info.title}, the name the engine's metrics and telemetry already give it). The
+     * replicas of a capability, and its successive versions, have the same; two capabilities
+     * that share a store differ as long as their titles do. A digest, so that neither the
+     * length of a title nor its characters reach the identifier.
+     *
+     * @param title the capability's title, or {@code null} when it has none
+     */
+    static String scopeOf(String title) {
+        try {
+            byte[] digest = java.security.MessageDigest.getInstance("SHA-256").digest(
+                    (title == null ? "" : title).getBytes(
+                            java.nio.charset.StandardCharsets.UTF_8));
+            return java.util.HexFormat.of().formatHex(digest).substring(0, SCOPE_LENGTH);
+        } catch (java.security.NoSuchAlgorithmException e) {
+            throw new IllegalStateException("SHA-256 is not available", e);
+        }
     }
 
     /** Whether the checkpoints outlive the process. */
@@ -82,14 +128,23 @@ final class SourceCheckpoints {
         return store != null;
     }
 
-    static String id(String source) {
-        return ID_PREFIX + source;
+    /**
+     * The identifier of the checkpoint of {@code source}: with the capability's scope for a
+     * schedule, without for a consumed source.
+     */
+    String id(String source) {
+        return ID_PREFIX + (EventsRuntime.isScheduleName(source) ? scoped : "") + source;
+    }
+
+    /** The identifier of the pause of the schedule {@code source}. */
+    String pausedId(String source) {
+        return PAUSED_PREFIX + scoped + source;
     }
 
     /** Whether an operator paused the schedule {@code source}. */
     boolean isPaused(String source) {
         return store == null ? pausedInMemory.contains(source)
-                : store.get(PAUSED_PREFIX + source).isPresent();
+                : store.get(pausedId(source)).isPresent();
     }
 
     /**
@@ -101,7 +156,7 @@ final class SourceCheckpoints {
         if (store == null) {
             return paused ? pausedInMemory.add(source) : pausedInMemory.remove(source);
         }
-        String id = PAUSED_PREFIX + source;
+        String id = pausedId(source);
         if (!paused) {
             return store.delete(id);
         }
@@ -113,33 +168,64 @@ final class SourceCheckpoints {
     }
 
     /**
-     * Removes what the store keeps of the sources for which {@code removed} holds and that no
-     * replica reads: the checkpoint and the pause of a schedule whose flow is gone.
+     * What a {@link #prune} did.
      *
-     * @return how many entries were removed
+     * @param removed how many entries it removed
+     * @param leased how many it left because a replica holds the lease of their checkpoint
      */
-    int prune(Predicate<String> removed) {
+    record Pruned(int removed, int leased) {
+    }
+
+    /**
+     * Removes what the store keeps of the schedules of this capability for which {@code removed}
+     * holds and that no replica reads: the checkpoint and the pause of a schedule whose flow is
+     * gone. Only the entries of this capability's scope are looked at: those of another
+     * capability on the same store, and those without a scope, stay.
+     *
+     * @param removed whether the schedule of this name is one the capability no longer declares
+     */
+    Pruned prune(Predicate<String> removed) {
         if (store == null) {
-            return 0;
+            return new Pruned(0, 0);
         }
         int pruned = 0;
+        int leased = 0;
         // The pauses first, while the checkpoints that say whether a replica reads them exist
         for (StoredSubscription entry : store.list(PAUSED_NAME)) {
-            if (entry.id().startsWith(PAUSED_PREFIX)
-                    && removed.test(entry.id().substring(PAUSED_PREFIX.length()))
-                    && unread(id(entry.id().substring(PAUSED_PREFIX.length())))
-                    && store.delete(entry.id())) {
+            String source = scheduleOf(entry.id(), PAUSED_PREFIX);
+            if (source == null || !removed.test(source)) {
+                continue;
+            }
+            if (!unread(id(source))) {
+                leased++;
+            } else if (store.delete(entry.id())) {
                 pruned++;
             }
         }
         for (StoredSubscription entry : store.list(NAME)) {
-            if (entry.id().startsWith(ID_PREFIX)
-                    && removed.test(entry.id().substring(ID_PREFIX.length()))
-                    && unread(entry.id()) && store.delete(entry.id())) {
+            String source = scheduleOf(entry.id(), ID_PREFIX);
+            if (source == null || !removed.test(source)) {
+                continue;
+            }
+            if (!unread(entry.id())) {
+                leased++;
+            } else if (store.delete(entry.id())) {
                 pruned++;
             }
         }
-        return pruned;
+        return new Pruned(pruned, leased);
+    }
+
+    /**
+     * The schedule an entry of this capability's scope is about, or {@code null} for any other
+     * entry: another capability's, a consumed source's, or one without a scope.
+     */
+    private String scheduleOf(String id, String prefix) {
+        if (!id.startsWith(prefix) || !id.startsWith(scoped, prefix.length())) {
+            return null;
+        }
+        String source = id.substring(prefix.length() + scoped.length());
+        return EventsRuntime.isScheduleName(source) ? source : null;
     }
 
     /**
