@@ -19,6 +19,7 @@ import static org.junit.jupiter.api.Assertions.assertInstanceOf;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
@@ -68,6 +69,30 @@ class CallerClaimsTest {
     @Test
     void ofClaimsShouldReturnNullWhenThereAreNoClaims() {
         assertNull(CallerClaims.of((Map<String, Object>) null));
+    }
+
+    @Test
+    void ofClaimsShouldTreatAClaimWithANullValueAsAbsent() {
+        Map<String, Object> claims = new HashMap<>();
+        claims.put("sub", "alice");
+        claims.put("tenant", null);
+
+        Map<String, Object> root = CallerClaims.of(claims);
+
+        assertEquals("alice", CallerClaims.claim(root, "sub"));
+        assertNull(CallerClaims.claim(root, "tenant"));
+        assertEquals(claims, ((CallerRoot) root).validatedClaims());
+    }
+
+    @Test
+    void ofShouldTreatAJsonNullClaimOfAValidatedTokenAsAbsent() throws Exception {
+        Map<String, Object> root = rootOf(
+                JWTClaimsSet.parse("{\"sub\":\"alice\",\"tenant\":null}"));
+
+        assertEquals("alice", CallerClaims.claim(root, "sub"));
+        assertNull(CallerClaims.claim(root, "tenant"));
+        assertTrue(((CallerRoot) root).validatedClaims().containsKey("tenant"));
+        assertNull(((CallerRoot) root).validatedClaims().get("tenant"));
     }
 
     @Test

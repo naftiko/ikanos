@@ -14,6 +14,9 @@
 package io.ikanos.validation;
 
 import java.util.AbstractMap;
+import java.util.Collections;
+import java.util.HashMap;
+import java.util.LinkedHashMap;
 import java.util.Map;
 import java.util.Set;
 
@@ -37,13 +40,34 @@ public final class CallerRoot extends AbstractMap<String, Object> {
     }
 
     /**
-     * @param content the root's entries, such as {@code claims}; copied, never changed
+     * @param content the root's entries, such as {@code claims}; copied, never changed. An
+     *        entry whose key or value is {@code null} is left out (#1556)
      * @param validatedClaims the claims as the token carries them, which {@link #validatedClaims}
-     *        returns, or {@code null}
+     *        returns, or {@code null}; copied, never changed. A claim whose value is {@code null},
+     *        such as a JSON {@code null} in the token, is kept, as the token's claims set keeps
+     *        it: access control reads a claim of that exact name as present, holding no value,
+     *        rather than fall back to a nested path. A claim without a name is left out (#1556)
      */
     public CallerRoot(Map<String, Object> content, Map<String, Object> validatedClaims) {
-        this.content = Map.copyOf(content);
-        this.validatedClaims = validatedClaims == null ? null : Map.copyOf(validatedClaims);
+        Map<String, Object> kept = new HashMap<>();
+        content.forEach((key, value) -> {
+            if (key != null && value != null) {
+                kept.put(key, value);
+            }
+        });
+        this.content = Map.copyOf(kept);
+        this.validatedClaims = validatedClaims == null ? null : named(validatedClaims);
+    }
+
+    /** An unmodifiable copy of {@code claims} without a claim of {@code null} name. */
+    private static Map<String, Object> named(Map<String, Object> claims) {
+        Map<String, Object> kept = new LinkedHashMap<>();
+        claims.forEach((key, value) -> {
+            if (key != null) {
+                kept.put(key, value);
+            }
+        });
+        return Collections.unmodifiableMap(kept);
     }
 
     /**
