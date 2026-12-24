@@ -31,6 +31,10 @@ import com.fasterxml.jackson.annotation.JsonInclude;
  * adapter ({@code call}, {@code with}) over Server-Sent Events or WebSocket ({@code protocol}),
  * each message one delivery, picked by {@code match}, its resume point at {@code cursor} (the
  * SSE event ID by default); a WebSocket session first sends {@code subscribe}.</li>
+ * <li>{@code kafka}: the records of a {@code topic} of a consumed {@code kafka} adapter, read in
+ * a consumer group ({@code group}, {@code groupId}), from the group's committed offsets, or with
+ * none from {@code startFrom}; the value read as {@code valueFormat}, a deleted key
+ * (tombstone) skipped or delivered ({@code tombstones}), picked by {@code match}.</li>
  * </ul>
  */
 @JsonInclude(JsonInclude.Include.NON_NULL)
@@ -41,6 +45,25 @@ public class EventDeliverySpec {
     public static final String POLL = "poll";
     public static final String MCP = "mcp";
     public static final String STREAM = "stream";
+    public static final String KAFKA = "kafka";
+
+    /** The Kafka group kinds: a consumer group, ordered and replayable (the default). */
+    public static final String CONSUMER = "consumer";
+
+    /** The Kafka group kinds: a share group, a queue with per-record acknowledgement. */
+    public static final String SHARE = "share";
+
+    /** The Kafka value formats: JSON (the default). */
+    public static final String JSON = "json";
+
+    /** The Kafka value formats: UTF-8 text. */
+    public static final String STRING = "string";
+
+    /** What a Kafka source does with a tombstone: skips it (the default). */
+    public static final String SKIP = "skip";
+
+    /** What a Kafka source does with a tombstone: delivers it, {@code deleted} and no data. */
+    public static final String EMIT = "emit";
 
     /** The stream protocols: Server-Sent Events. */
     public static final String SSE = "sse";
@@ -65,6 +88,11 @@ public class EventDeliverySpec {
     private volatile String startFrom;
     private volatile String protocol;
     private volatile String subscribe;
+    private volatile String topic;
+    private volatile String group;
+    private volatile String groupId;
+    private volatile String valueFormat;
+    private volatile String tombstones;
 
     public EventDeliverySpec() {}
 
@@ -116,6 +144,26 @@ public class EventDeliverySpec {
      */
     public String getSubscribe() { return subscribe; }
     public void setSubscribe(String subscribe) { this.subscribe = subscribe; }
+
+    /** @return the Kafka topic a {@code kafka} delivery reads */
+    public String getTopic() { return topic; }
+    public void setTopic(String topic) { this.topic = topic; }
+
+    /** @return {@value #CONSUMER} or {@value #SHARE}, or {@code null} for {@value #CONSUMER} */
+    public String getGroup() { return group; }
+    public void setGroup(String group) { this.group = group; }
+
+    /** @return the Kafka group ID, or {@code null} for {@code ikanos.<namespace>.<source>} */
+    public String getGroupId() { return groupId; }
+    public void setGroupId(String groupId) { this.groupId = groupId; }
+
+    /** @return {@value #JSON} or {@value #STRING}, or {@code null} for {@value #JSON} */
+    public String getValueFormat() { return valueFormat; }
+    public void setValueFormat(String valueFormat) { this.valueFormat = valueFormat; }
+
+    /** @return {@value #SKIP} or {@value #EMIT}, or {@code null} for {@value #SKIP} */
+    public String getTombstones() { return tombstones; }
+    public void setTombstones(String tombstones) { this.tombstones = tombstones; }
 
     /** @return the upstream MCP event type */
     public String getEvent() { return event; }

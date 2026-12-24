@@ -32,6 +32,8 @@ import io.ikanos.spec.consumes.ClientSpec;
 import io.ikanos.spec.consumes.http.ConsumedMtlsAuthenticationSpec;
 import io.ikanos.spec.consumes.http.HttpClientSpec;
 import io.ikanos.spec.consumes.http.ImportedConsumesHttpSpec;
+import io.ikanos.spec.consumes.kafka.KafkaAuthenticationSpec;
+import io.ikanos.spec.consumes.kafka.KafkaClientSpec;
 import io.ikanos.spec.consumes.mcp.McpClientSpec;
 import io.ikanos.spec.events.EventContractSpec;
 import io.ikanos.spec.events.EventDeliverySpec;
@@ -300,9 +302,9 @@ public final class EventsValidator {
 
     /**
      * The places of a capability that declare what the engine does not run yet: {@code await}
-     * steps (phase 3). The engine runs the rest: aggregate contracts and {@code emit} steps,
-     * webhook, poll, upstream MCP and stream sources, flow triggers, ordered ones included, and
-     * exposed MCP {@code events}.
+     * steps (phase 3) and Kafka share groups. The engine runs the rest: aggregate contracts and
+     * {@code emit} steps, webhook, poll, upstream MCP, stream and Kafka sources, flow triggers,
+     * ordered ones included, and exposed MCP {@code events}.
      *
      * @return each place, such as {@code "step 'wait' (await) of flow 'voyages.clear'"}; empty
      *         when none
@@ -311,6 +313,17 @@ public final class EventsValidator {
         List<String> places = new ArrayList<>();
         if (spec == null || spec.getCapability() == null) {
             return places;
+        }
+        if (spec.getCapability().getConsumes() != null) {
+            for (ClientSpec client : spec.getCapability().getConsumes()) {
+                for (Map.Entry<String, EventSourceSpec> source : client.getEvents().entrySet()) {
+                    EventDeliverySpec delivery = source.getValue().getDelivery();
+                    if (delivery != null && EventDeliverySpec.SHARE.equals(delivery.getGroup())) {
+                        places.add("event source '" + client.getNamespace() + "."
+                                + source.getKey() + "' (a Kafka share group)");
+                    }
+                }
+            }
         }
         if (spec.getCapability().getAggregates() != null) {
             for (AggregateSpec aggregate : spec.getCapability().getAggregates().values()) {
@@ -452,8 +465,39 @@ public final class EventsValidator {
     // Consumed adapters
     // ---------------------------------------------------------------------------------------
 
+    /**
+     * The Kafka consumer properties the engine sets itself: the brokers, the security, the
+     * group and its offsets, the isolation and the deserializers.
+     */
+    static final Set<String> KAFKA_RESERVED = Set.of("bootstrap.servers", "security.protocol",
+            "sasl.mechanism", "sasl.jaas.config", "group.id", "group.protocol",
+            "enable.auto.commit", "auto.offset.reset", "isolation.level", "key.deserializer",
+            "value.deserializer");
+
+    /** A Kafka adapter sets no property the engine sets, and sends no password in clear. */
+    private static void checkKafka(KafkaClientSpec kafka, Findings findings) {
+        String where = "Consumed kafka adapter '" + kafka.getNamespace() + "'";
+        for (String property : kafka.getProperties().keySet()) {
+            if (KAFKA_RESERVED.contains(property)) {
+                findings.errors().add(where + " sets property '" + property + "', which the"
+                        + " engine sets itself: declare it with the adapter's own fields, or"
+                        + " leave it out.");
+            }
+        }
+        KafkaAuthenticationSpec authentication = kafka.getAuthentication();
+        if (authentication != null
+                && KafkaAuthenticationSpec.PLAIN.equals(authentication.getMechanism())
+                && !kafka.usesTls()) {
+            findings.errors().add(where + " authenticates with SASL PLAIN without tls, which"
+                    + " would send the password in clear: set tls: true, or use SCRAM.");
+        }
+    }
+
     private static void checkClient(ClientSpec client, Findings findings) {
         String namespace = client.getNamespace();
+        if (client instanceof KafkaClientSpec kafka) {
+            checkKafka(kafka, findings);
+        }
         for (Map.Entry<String, EventSourceSpec> entry : client.getEvents().entrySet()) {
             EventSourceSpec source = entry.getValue();
             String where = "event source '" + namespace + "." + entry.getKey() + "'";
@@ -481,6 +525,15 @@ public final class EventsValidator {
                 case EventDeliverySpec.POLL -> operation(findings, "The poll call of " + where,
                         delivery.getCall(), client);
                 case EventDeliverySpec.STREAM -> checkStream(client, delivery, where, findings);
+                case EventDeliverySpec.KAFKA -> {
+                    if (!(client instanceof KafkaClientSpec)) {
+                        findings.errors().add("The " + where + " is delivered by kafka, but"
+                                + " consumed adapter '" + namespace + "' is not a kafka"
+                                + " adapter.");
+                    }
+                    expression(findings, "The match of " + where, delivery.getMatch(),
+                            Result.BOOLEAN, kafkaRoots(new Scope()));
+                }
                 default -> {
                     // The schema refuses any other type
                 }
@@ -539,12 +592,25 @@ public final class EventsValidator {
                     .root(EventExpressions.BODY, SimpleType.DYN);
             case EventDeliverySpec.POLL -> scope.root(EventExpressions.ITEM, SimpleType.DYN);
             case EventDeliverySpec.STREAM -> streamRoots(scope);
+            case EventDeliverySpec.KAFKA -> kafkaRoots(scope);
             default -> scope.root(EventExpressions.EVENT_ID, SimpleType.STRING)
                     .root(EventExpressions.NAME, SimpleType.STRING)
                     .root(EventExpressions.TIMESTAMP, SimpleType.STRING)
                     .root(EventExpressions.DATA, SimpleType.DYN);
         }
         return scope;
+    }
+
+    /** The fields of a Kafka record: where it is, its key, headers and time, and its value. */
+    private static Scope kafkaRoots(Scope scope) {
+        return scope.root(EventExpressions.TOPIC, SimpleType.STRING)
+                .root(EventExpressions.PARTITION, SimpleType.INT)
+                .root(EventExpressions.OFFSET, SimpleType.INT)
+                .root(EventExpressions.KEY, SimpleType.STRING)
+                .root(EventExpressions.HEADERS, EventExpressions.STRING_MAP)
+                .root(EventExpressions.TIMESTAMP, SimpleType.STRING)
+                .root(EventExpressions.DELETED, SimpleType.BOOL)
+                .root(EventExpressions.DATA, SimpleType.DYN);
     }
 
     /** The fields of a stream message: the SSE event ID and type, and the message. */
@@ -697,8 +763,8 @@ public final class EventsValidator {
 
     /**
      * {@code on.ordered} needs events that carry what it orders on: an ordering key ({@code key}:
-     * a source that declares {@code key}), or a partition ({@code partition}: a Kafka source,
-     * which this engine does not read yet). An aggregate contract carries neither.
+     * a source that declares {@code key}, or a Kafka source, whose record key is its default), or
+     * a partition ({@code partition}: a Kafka source). An aggregate contract carries neither.
      */
     static void ordered(Findings findings, String where, FlowTriggerSpec on, Index index) {
         String ordered = on.getOrdered();
@@ -716,10 +782,15 @@ public final class EventsValidator {
                 }
                 continue;
             }
+            boolean kafka = source.spec().getDelivery() != null
+                    && EventDeliverySpec.KAFKA.equals(source.spec().getDelivery().getType());
             if (FlowTriggerSpec.ORDERED_PARTITION.equals(ordered)) {
-                findings.errors().add("The trigger (on) of " + where + " is ordered by partition,"
-                        + " but event source '" + event + "' has no partitions: order it by key.");
-            } else if (source.spec().getKey() == null) {
+                if (!kafka) {
+                    findings.errors().add("The trigger (on) of " + where + " is ordered by"
+                            + " partition, but event source '" + event + "' has no partitions:"
+                            + " order it by key.");
+                }
+            } else if (source.spec().getKey() == null && !kafka) {
                 findings.errors().add("The trigger (on) of " + where + " is ordered by key, but"
                         + " event source '" + event + "' declares no key: declare the source's"
                         + " key, such as the ship or the order each event is about.");

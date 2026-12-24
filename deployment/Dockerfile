@@ -4,12 +4,13 @@ FROM maven:3.9.15-eclipse-temurin-25 AS build
 WORKDIR /app
 COPY pom.xml .
 # The ikanos-client-* adapters are not part of the image and an operator
-# adds their -all jar to /app/lib; the ikanos-embedded* modules serve
+# adds their -all jar to /app/lib, except ikanos-client-kafka, built for the
+# kafka target below; the ikanos-embedded* modules serve
 # framework bridges, not the CLI. Drop them from the reactor
 # rather than copying them, so a new client module does not break this build.
 RUN sed -i -e 's|<module>modules/ikanos-coverage</module>||g' \
     -e 's|<module>modules/ikanos-rules-tests</module>||g' \
-    -e 's|<module>modules/ikanos-client-[a-z0-9-]*</module>||g' \
+    -e '/<module>modules\/ikanos-client-kafka<\/module>/!s|<module>modules/ikanos-client-[a-z0-9-]*</module>||g' \
     -e 's|<module>modules/ikanos-embedded[a-z0-9-]*</module>||g' pom.xml
 COPY modules/ikanos-durable-api ./modules/ikanos-durable-api
 COPY modules/ikanos-durable-core ./modules/ikanos-durable-core
@@ -28,6 +29,8 @@ COPY modules/ikanos-script-groovy ./modules/ikanos-script-groovy
 COPY modules/ikanos-script-graalvm ./modules/ikanos-script-graalvm
 COPY modules/ikanos-script-js ./modules/ikanos-script-js
 COPY modules/ikanos-script-python ./modules/ikanos-script-python
+# The Kafka connector (#1481): not in ikanos.jar, built here for the kafka target below
+COPY modules/ikanos-client-kafka ./modules/ikanos-client-kafka
 
 # Build the jar
 RUN mvn clean package -DskipTests
@@ -66,6 +69,11 @@ FROM runtime AS scripting
 COPY --from=build /app/modules/ikanos-script-groovy/target/lib/ /app/lib/
 COPY --from=build /app/modules/ikanos-script-js/target/lib/ /app/lib/
 COPY --from=build /app/modules/ikanos-script-python/target/lib/ /app/lib/
+
+# Optional target: the runtime image with the Kafka connector in /app/lib, for capabilities that
+# consume Kafka topics (#1481): docker build --target kafka -f deployment/Dockerfile .
+FROM runtime AS kafka
+COPY --from=build /app/modules/ikanos-client-kafka/target/lib/ /app/lib/
 
 # The default target, built when no --target is given: the runtime image, without script runtimes.
 # It must stay the last stage.

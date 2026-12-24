@@ -27,6 +27,7 @@ import com.networknt.schema.SchemaRegistry;
 import com.networknt.schema.SpecificationVersion;
 import io.ikanos.spec.IkanosSpec;
 import io.ikanos.spec.exposes.ServerSpecDeserializer;
+import io.ikanos.spec.asyncapi.AsyncClientExpander;
 import io.ikanos.spec.openapi.OasClientExpander;
 import io.ikanos.spec.util.IkanosMappers;
 import io.ikanos.spec.util.IkanosMetaSchemaFactory;
@@ -198,6 +199,11 @@ public final class CapabilityValidation {
         OasClientExpander.Result oas = spec != null
                 ? OasClientExpander.expandAll(spec, directory)
                 : new OasClientExpander.Result(List.of(), List.of());
+        // A consumed AsyncAPI adapter becomes the adapter of its server's protocol, with its
+        // event sources (#1481), so the event checks read them
+        AsyncClientExpander.Result async = spec != null
+                ? AsyncClientExpander.expandAll(spec, directory)
+                : new AsyncClientExpander.Result(List.of(), List.of());
         List<String> templateErrors = spec != null
                 ? ConsumedTemplateValidator.findErrors(spec) : List.of();
         List<String> queryParameterErrors = spec != null
@@ -249,6 +255,7 @@ public final class CapabilityValidation {
         List<String> warnings = new ArrayList<>(definitions.warnings());
         warnings.addAll(events.warnings());
         warnings.addAll(oas.warnings());
+        warnings.addAll(async.warnings());
         // A body $onlyIf that matches more than one input of its caller (#1132)
         List<String> bodyConditionErrors = new ArrayList<>();
         if (spec != null) {
@@ -295,6 +302,7 @@ public final class CapabilityValidation {
         }
         add(problems, "", elicitErrors);
         add(problems, "", oas.errors());
+        add(problems, "", async.errors());
         add(problems, "Invalid consumed template: ", templateErrors);
         add(problems, "Invalid consumed query parameter: ", queryParameterErrors);
         add(problems, "Invalid header: ", headerErrors);

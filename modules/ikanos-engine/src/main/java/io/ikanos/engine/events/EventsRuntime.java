@@ -261,7 +261,8 @@ public final class EventsRuntime {
                 EventDeliverySpec delivery = source.getValue().getDelivery();
                 String type = delivery == null ? null : delivery.getType();
                 if (EventDeliverySpec.POLL.equals(type) || EventDeliverySpec.MCP.equals(type)
-                        || EventDeliverySpec.STREAM.equals(type)) {
+                        || EventDeliverySpec.STREAM.equals(type)
+                        || EventDeliverySpec.KAFKA.equals(type)) {
                     checked.put(name, client);
                 }
             }
@@ -530,7 +531,15 @@ public final class EventsRuntime {
             }
             EventDeliverySpec delivery = source.getDelivery();
             CheckSource checkSource;
-            if (EventDeliverySpec.STREAM.equals(delivery.getType())) {
+            if (EventDeliverySpec.KAFKA.equals(delivery.getType())) {
+                String namespace = client.getNamespace();
+                // The group keeps the offsets, and the client adapter is built after this
+                checkSource = new BrokerSource(new SourceMapping(name, source, clock, limit,
+                        BrokerSource.TYPES, EventExpressions.DATA, BrokerSource.defaultEventId(name),
+                        BrokerSource.DEFAULT_TIMESTAMP, BrokerSource.DEFAULT_KEY), checkpoints,
+                        sink, () -> brokerClientOf(capability, namespace).open(name, source),
+                        limit);
+            } else if (EventDeliverySpec.STREAM.equals(delivery.getType())) {
                 String namespace = client.getNamespace();
                 // An emit source: its events' keys are kept as a webhook's are
                 checkSource = new StreamSource(new SourceMapping(name, source, clock, limit,
@@ -612,6 +621,18 @@ public final class EventsRuntime {
         throw new IllegalStateException("No http adapter consumes namespace '" + namespace + "'");
     }
 
+    private static BrokerClient brokerClientOf(Capability capability, String namespace) {
+        List<ClientAdapter> adapters = capability.getClientAdapters();
+        for (ClientAdapter adapter : adapters == null ? List.<ClientAdapter>of() : adapters) {
+            if (adapter instanceof BrokerClient broker
+                    && namespace.equals(adapter.getNamespace())) {
+                return broker;
+            }
+        }
+        throw new IllegalStateException("No broker adapter consumes namespace '" + namespace
+                + "'");
+    }
+
     private static McpClientAdapter mcpAdapterOf(Capability capability, String namespace) {
         List<ClientAdapter> adapters = capability.getClientAdapters();
         for (ClientAdapter adapter : adapters == null ? List.<ClientAdapter>of() : adapters) {
@@ -663,13 +684,11 @@ public final class EventsRuntime {
             throw new IllegalArgumentException("Event source '" + entry.where()
                     + "' is not read any more");
         }
-        Map<String, Object> roots = new HashMap<>();
-        entry.delivery().properties().forEach(field -> roots.put(field.getKey(),
-                field.getValue().isValueNode() ? IkanosMappers.json().convertValue(
-                        field.getValue(), Object.class) : field.getValue()));
+        ObjectNode delivery = (ObjectNode) entry.delivery();
         EventEnvelope event;
         try {
-            event = source.mapping().envelope((ObjectNode) entry.delivery(), roots, Map.of());
+            // Mapped as the source maps it live: its roots, trace context and partition
+            event = source.envelope(delivery, source.replayRoots(delivery));
         } catch (SourceMapping.Invalid e) {
             throw new IllegalArgumentException(e.getMessage(), e);
         }

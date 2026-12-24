@@ -81,6 +81,12 @@ public final class EventExpressions {
     /** The SSE event ID and type of a stream message, beside its {@link #DATA}. */
     public static final String ID = "id";
     public static final String STREAM_EVENT = "event";
+    /** The fields of a Kafka record's delivery, beside {@code headers}, {@code timestamp}, data. */
+    public static final String TOPIC = "topic";
+    public static final String PARTITION = "partition";
+    public static final String OFFSET = "offset";
+    public static final String KEY = "key";
+    public static final String DELETED = "deleted";
     /** The answer of {@code register.exists.call}, and the endpoint, in its {@code match}. */
     public static final String RESULT = "result";
     public static final String PUBLIC_URL = "publicUrl";

@@ -118,13 +118,15 @@ final class FlowTrigger {
     /**
      * The lane an execution for the event runs in, one at a time and in the order the events
      * arrived, or {@code null} when the trigger is not ordered: the flow and the event's ordering
-     * key, the empty key for an event that has none.
+     * key ({@code key}) or partition ({@code partition}), empty for an event that has none.
      */
     String lane(EventEnvelope event) {
         if (!isOrdered()) {
             return null;
         }
-        return ref + "\n" + spec.getOrdered() + "\n" + (event.key() == null ? "" : event.key());
+        String by = FlowTriggerSpec.ORDERED_PARTITION.equals(spec.getOrdered())
+                ? event.partition() : event.key();
+        return ref + "\n" + spec.getOrdered() + "\n" + (by == null ? "" : by);
     }
 
     /** The flow's inputs, each read by its {@code with} JSONPath from the envelope. */
