@@ -1644,6 +1644,30 @@ rules:
       functionOptions:
         check: positions
 
+  # Consumed S3 object stores (consumes type s3, #1550)
+
+  ikanos-s3-no-inline-credentials:
+    message: "A consumed S3 `accessKeyId`, `secretAccessKey` or `sessionToken` must come from `binds`."
+    description: >
+      Object store keys written in the capability end up in version control
+      and in every copy of the file. Take them from a `binds` entry
+      (`{{S3_ACCESS_KEY_ID}}`, `{{secrets.S3_SECRET_ACCESS_KEY}}`), resolved
+      once when the capability loads, or use `type: awsCredentialChain` to
+      read them where the engine runs.
+    severity: error
+    recommended: true
+    given:
+      - "$.consumes[?(@.type == 's3')].authentication.accessKeyId"
+      - "$.consumes[?(@.type == 's3')].authentication.secretAccessKey"
+      - "$.consumes[?(@.type == 's3')].authentication.sessionToken"
+      - "$.capability.consumes[?(@.type == 's3')].authentication.accessKeyId"
+      - "$.capability.consumes[?(@.type == 's3')].authentication.secretAccessKey"
+      - "$.capability.consumes[?(@.type == 's3')].authentication.sessionToken"
+    then:
+      function: pattern
+      functionOptions:
+        match: "^\\{\\{[A-Za-z0-9_.-]+\\}\\}$"
+
   # Structured JSON body markers (#1132): the engine refuses these when the
   # capability loads and in `ikanos validate`
 
