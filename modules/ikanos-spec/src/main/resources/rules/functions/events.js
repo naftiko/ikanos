@@ -990,8 +990,12 @@ function isTimeZone(zone) {
     // Without the zone data, only the shape is checked
     return /^[A-Za-z][A-Za-z0-9_+-]*(\/[A-Za-z0-9_+-]+)*$/.test(zone);
   }
+  // The engine reads zone names with their case, and every part of one starts with a capital
+  // (or the sign of an offset): `europe/paris` and `us/pacific` are refused there
+  if (!zone.split("/").every((part) => /^[A-Z0-9+-]/.test(part))) {
+    return false;
+  }
   try {
-    // The engine reads zone names with their case: `europe/paris` is refused there
     const resolved = new Intl.DateTimeFormat("en-US", { timeZone: zone }).resolvedOptions().timeZone;
     return typeof resolved !== "string" || resolved === zone
       || resolved.toLowerCase() !== zone.toLowerCase();

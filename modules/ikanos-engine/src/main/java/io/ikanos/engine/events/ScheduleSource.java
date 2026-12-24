@@ -62,6 +62,9 @@ import tools.jackson.databind.node.ObjectNode;
  * due while it waited are skipped, while missed times each wait their turn; {@code allow} starts
  * it.</p>
  *
+ * <p>While the cursor stays where it is, the times found after it are kept from one read to the
+ * next, so a time that waits does not make each read compute them all again.</p>
+ *
  * <p>{@code jitterMs} delays a firing by an amount derived from its scheduled time, so the same
  * on every replica and every read. A read never waits longer than {@link #MAX_WAIT}, which
  * renews the lease and sees a pause.</p>
@@ -159,6 +162,16 @@ final class ScheduleSource extends CheckSource {
     private String gapReason = MISSED;
     /** The last time this source started the flow on, whose checkpoint may have failed. */
     private Instant lastStarted;
+    // The scheduled times found after the cursor, kept from one read to the next while the
+    // cursor stays where it is (a time that waits under queue), so that each read looks only
+    // at the times that came since
+    private Instant scanCursor;
+    private Instant scanWatchedFrom;
+    private Instant scanThrough;
+    private final Deque<Instant> missed = new ArrayDeque<>();
+    private long missedCount;
+    private Instant lastDropped;
+    private final List<Instant> live = new ArrayList<>();
 
     /**
      * @param ref the flow, as {@code namespace.flow}
@@ -253,17 +266,22 @@ final class ScheduleSource extends CheckSource {
 
         boolean all = ScheduleSpec.CATCH_UP_ALL.equals(spec.catchUpPolicy());
         int keep = all ? spec.catchUpLimit() : 1;
-        Deque<Instant> missed = new ArrayDeque<>();
-        long missedCount = 0;
-        Instant lastDropped = null;
-        List<Instant> live = new ArrayList<>();
-        Instant time = cursor;
-        for (int enumerated = 1;; enumerated++) {
+        if (!cursor.equals(scanCursor) || !watchedFrom.equals(scanWatchedFrom)) {
+            scanCursor = cursor;
+            scanWatchedFrom = watchedFrom;
+            scanThrough = cursor;
+            missed.clear();
+            missedCount = 0;
+            lastDropped = null;
+            live.clear();
+        }
+        Instant time = scanThrough;
+        while (true) {
             Optional<Instant> next = times.next(time);
             if (next.isEmpty() || next.get().isAfter(now)) {
                 break;
             }
-            if (enumerated > MAX_ENUMERATED) {
+            if (missedCount + live.size() >= MAX_ENUMERATED) {
                 LOGGER.log(Level.WARNING, () -> "The schedule of flow '" + ref + "' is more than "
                         + MAX_ENUMERATED + " scheduled times behind: it restarts from now");
                 skip(gapReason, MAX_ENUMERATED);
@@ -280,6 +298,7 @@ final class ScheduleSource extends CheckSource {
                 }
             }
         }
+        scanThrough = time;
 
         List<Candidate> candidates = new ArrayList<>();
         if (missedCount > 0) {
@@ -300,10 +319,11 @@ final class ScheduleSource extends CheckSource {
                 candidates.add(new Candidate(missed.getLast(), missedCount - 1, true));
             } else {
                 long count = missedCount;
+                Instant latest = missed.getLast();
                 LOGGER.log(Level.INFO, () -> "The schedule of flow '" + ref + "' missed " + count
                         + " scheduled time(s), which catchUp: none does not fire");
-                skip(gapReason, missedCount);
-                cursor = advance(missed.getLast());
+                skip(gapReason, count);
+                cursor = advance(latest);
             }
         }
         for (Instant each : live) {
