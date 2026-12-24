@@ -40,6 +40,12 @@ public class ServeCommand implements Callable<Integer> {
             + "Default: the IKANOS_EXPOSE_ADDRESS environment variable, else the file's.")
     private String address;
 
+    @Option(names = "--allow-invalid",
+        description = "Serve the file even when it fails validation (as ikanos validate "
+            + "checks it), logging its errors as warnings. By default an invalid file is "
+            + "refused.")
+    private boolean allowInvalid;
+
     public ServeCommand() {
         this(new CapabilityRuntime());
     }
@@ -50,6 +56,6 @@ public class ServeCommand implements Callable<Integer> {
 
     @Override
     public Integer call() {
-        return runtime.serve(filePath, address);
+        return runtime.serve(filePath, address, allowInvalid);
     }
 }

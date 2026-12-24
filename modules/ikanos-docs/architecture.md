@@ -129,7 +129,7 @@ All engine code lives under `io.ikanos`, in `modules/ikanos-engine/src/main/java
 | Package | Role |
 |---|---|
 | `io.ikanos` | `Capability`: the root runtime object. Builds and holds every adapter, the aggregates and the resolved bindings. |
-| `io.ikanos.bootstrap` | `CapabilityRuntime`: what `ikanos serve` runs. Reads the file, starts telemetry, starts the capability, waits for shutdown. `serve --address` reaches the capability as its `IKANOS_EXPOSE_ADDRESS`. |
+| `io.ikanos.bootstrap` | `CapabilityRuntime`: what `ikanos serve` runs. Reads the file, validates it as `ikanos validate` does (`CapabilityValidation`), starts telemetry, starts the capability, waits for shutdown. An invalid file is refused with its first 20 errors and exit code 1, unless `serve --allow-invalid` is given, which logs the errors as warnings and serves it. `serve --address` reaches the capability as its `IKANOS_EXPOSE_ADDRESS`. |
 | `io.ikanos.engine` | `Adapter`: the start/stop contract shared by all adapters. |
 | `io.ikanos.engine.consumes` | `ClientAdapter` base class, the protocol-neutral call carriers (`ConsumedInvocation`, `ConsumedResult`, `Outcome`) and the `ClientAdapterRegistry` that creates adapters by `type`. |
 | `io.ikanos.engine.consumes.http` | `HttpClientAdapter`: calls an upstream HTTP API. Also `ConsumedAuthentication`, which applies the outgoing credentials for every client adapter, and `ConsumedOAuth2Checks`, the load-time checks of a consumed `oauth2`. |
