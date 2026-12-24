@@ -1,0 +1,69 @@
+ikanos: "1.0.0-beta12"
+info:
+  title: "Fleet tools with declarative code mode"
+  description: >
+    Shows declarative code mode (experimental) on an MCP adapter. In hybrid mode, tools/list
+    returns the tools and three meta-tools: search-tools, get-schema and run-flow. An agent
+    writes a short flow over the tools and submits it to run-flow, which validates it, runs it
+    as the caller and returns only the mapped result. Code mode stays off until the control
+    port's flag is on, and it needs the optional ikanos-tool-search module.
+capability:
+  binds:
+    - namespace: "secrets"
+      description: "Tokens of the MCP endpoint and of the control port."
+      location: "file:///./shared/secrets.yaml"
+      keys:
+        MCP_TOKEN: "fleet-mcp-token"
+        CONTROL_TOKEN: "fleet-control-token"
+  consumes:
+    - type: http
+      namespace: fleet-api
+      description: "Fleet registry API."
+      baseUri: https://api.fleet.example.com
+      resources:
+        ships:
+          path: /v1/ships
+          operations:
+            list-ships:
+              method: GET
+        notifications:
+          path: /v1/notifications
+          operations:
+            send-notification:
+              method: POST
+  exposes:
+    - type: mcp
+      namespace: fleet
+      port: 3001
+      description: "Fleet registry tools."
+      authentication:
+        type: "bearer"
+        token: "{{secrets.MCP_TOKEN}}"
+      codeMode:
+        mode: hybrid
+        maxToolCalls: 20
+        maxLoopItems: 50
+      tools:
+        list-ships:
+          description: "List the ships of the fleet with their status."
+          hints:
+            readOnly: true
+          codeMode:
+            dataFlow: source
+          call: fleet-api.list-ships
+        send-notification:
+          description: "Send a notification to the fleet's operations channel."
+          hints:
+            readOnly: false
+            destructive: false
+          codeMode:
+            dataFlow: sink
+          call: fleet-api.send-notification
+    - type: control
+      port: 9090
+      authentication:
+        type: "bearer"
+        token: "{{secrets.CONTROL_TOKEN}}"
+      management:
+        codeMode:
+          enabled: true
