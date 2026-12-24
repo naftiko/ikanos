@@ -1284,6 +1284,27 @@ function reachesCaller(flowName, all, adapters, visited) {
   return null;
 }
 
+/** The first step that asks a caller which a flow reaches, itself or through a flow it calls. */
+function reachesAsking(flowName, all, visited) {
+  const found = all.get(flowName);
+  if (!found || visited.has(flowName)) {
+    return null;
+  }
+  visited.add(flowName);
+  const asking = allSteps(found.flow.steps, found.path.concat("steps"), [])
+    .find(({ step }) => ["elicit", "sample", "roots"].includes(step.type));
+  if (asking) {
+    return asking.step.type + " step '" + asking.step.name + "' of flow '" + flowName + "'";
+  }
+  for (const { what } of calledBy(found.flow, found.path)) {
+    const deeper = all.has(what) ? reachesAsking(what, all, visited) : null;
+    if (deeper !== null) {
+      return deeper;
+    }
+  }
+  return null;
+}
+
 /** Each exposed MCP adapter, with its path. */
 function mcpAdapters(document, visit) {
   const scan = (exposes, basePath) => entries(exposes).forEach(({ key, value }) => {
@@ -1363,6 +1384,42 @@ function checkSchedulable(document, check, results) {
           path: path.concat("schedulable"),
         });
       }
+      const asking = reachesAsking(name, all, new Set());
+      if (asking !== null) {
+        results.push({
+          message: "Flow '" + name + "' is schedulable, and a scheduled run has no caller, but it "
+            + "reaches " + asking + ", which asks the caller: ask in a flow an exposed tool calls.",
+          path: path.concat("schedulable"),
+        });
+      }
+    });
+  } else if (check === "schedulable-inputs") {
+    schedulable.forEach(([name, { flow, path }]) => {
+      const declared = inputs(flow);
+      const bound = isObject(flow.schedulable.with) ? Object.keys(flow.schedulable.with) : [];
+      bound.filter((key) => !declared.some((input) => input.name === key)).forEach((key) => {
+        results.push({
+          message: "The schedulable.with of flow '" + name + "' binds '" + key + "', which is not "
+            + "an input of the flow. Declare it in inputParameters or remove it.",
+          path: path.concat("schedulable", "with", key),
+        });
+      });
+      declared.forEach((input) => {
+        if (input.name === "schedule" && !bound.includes("schedule")) {
+          results.push({
+            message: "Flow '" + name + "' is schedulable and has an input named 'schedule', the "
+              + "name of the argument that says when it runs. Rename the input.",
+            path: path.concat("inputParameters", input.name),
+          });
+        }
+        if (input.value.type === "file") {
+          results.push({
+            message: "Flow '" + name + "' is schedulable and takes a file ('" + input.name
+              + "'): a schedule cannot keep a file.",
+            path: path.concat("inputParameters", input.name),
+          });
+        }
+      });
     });
   } else if (check === "schedulable-tool-target" || check === "schedulable-list-cancel"
       || check === "schedulable-confirm-unsafe") {
@@ -1413,6 +1470,14 @@ function checkSchedulable(document, check, results) {
               });
             }
           });
+          if (typeof schedules.adminScope === "string" && !(isObject(adapter.authentication)
+              && adapter.authentication.type === "oauth2")) {
+            results.push({
+              message: "schedules.adminScope needs 'authentication: oauth2' on the adapter: a "
+                + "scope is read from the caller's validated token.",
+              path: adapterPath.concat("schedules", "adminScope"),
+            });
+          }
           if (creating.length === 0) {
             results.push({
               message: "The adapter declares 'schedules', but none of its tools creates one: give "

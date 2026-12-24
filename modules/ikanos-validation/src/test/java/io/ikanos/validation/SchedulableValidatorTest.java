@@ -88,6 +88,10 @@ class SchedulableValidatorTest {
                   namespace: sales-agent
                   address: localhost
                   port: 3001
+                  authentication:
+                    type: oauth2
+                    authorizationServerUri: "https://idp.shipyard.example"
+                    resource: "https://sales.shipyard.example/mcp"
                   hints: { readOnly: true }
                   tools:
                     schedule-quote-check:
@@ -103,6 +107,14 @@ class SchedulableValidatorTest {
                     mode: local
                     sealingKey: "{{SEALING_KEY}}"
             """.formatted(VersionHelper.getSchemaVersion());
+
+    /** The authentication of the MCP adapter in {@link #DOCUMENT}. */
+    private static final String AUTHENTICATION = """
+                  authentication:
+                    type: oauth2
+                    authorizationServerUri: "https://idp.shipyard.example"
+                    resource: "https://sales.shipyard.example/mcp"
+            """;
 
     private static IkanosSpec spec(String... replacements) {
         String yaml = DOCUMENT;
@@ -367,7 +379,32 @@ class SchedulableValidatorTest {
     void checkShouldRefuseAnAdminScopeWithoutOAuth2() {
         assertOneError("schedules.adminScope of the mcp adapter 'sales-agent' needs"
                 + " 'authentication: oauth2'", "cancel: cancel-schedule",
-                "cancel: cancel-schedule\n        adminScope: \"schedules:admin\"");
+                "cancel: cancel-schedule\n        adminScope: \"schedules:admin\"",
+                AUTHENTICATION, "");
+    }
+
+    @Test
+    void checkShouldWarnOfAnAdapterWhoseCallersShareTheirSchedules() {
+        EventsValidator.Findings findings = EventsValidator.check(spec(AUTHENTICATION, ""));
+
+        assertEquals(List.of(), findings.errors());
+        assertEquals(1, findings.warnings().size(), findings.warnings().toString());
+        assertTrue(findings.warnings().get(0).contains("its authentication names no caller"));
+    }
+
+    @Test
+    void checkShouldNotWarnOfAnAdapterBehindAGatewayThatNamesTheCaller() {
+        EventsValidator.Findings findings = EventsValidator.check(spec(AUTHENTICATION,
+                "      trust:\n        mode: forwarded\n"));
+
+        assertEquals(List.of(), findings.warnings());
+    }
+
+    @Test
+    void checkShouldRefuseALifetimeOverTenYears() {
+        assertOneError("schedulable.maxLifetimeMs of flow 'sales.check-quote-reply' is"
+                + " 9223372036854775807", "maxLifetimeMs: 7776000000",
+                "maxLifetimeMs: 9223372036854775807");
     }
 
     // ── The generated tools ──

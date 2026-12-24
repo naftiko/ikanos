@@ -988,9 +988,23 @@ public abstract class StoreConformanceTest {
                 null, new byte[] {1}), 5);
         stores.schedules().create(schedule("new", "a.one", "owner-a", NOW), 5);
 
-        assertEquals(1, stores.schedules().purgeExpired(NOW));
+        assertEquals(0, stores.schedules().purgeExpired(NOW, List.of("a.one", "a.two")),
+                "The schedules of the flows left out stay");
+        assertEquals(1, stores.schedules().purgeExpired(NOW, List.of("a.two")));
         assertEquals(List.of("new"), stores.schedules().list(List.of("a.one"), 10).stream()
                 .map(StoredSchedule::id).toList());
+        assertEquals(0, stores.schedules().purgeExpired(NOW, List.of()));
+    }
+
+    @Test
+    void schedulesShouldKeepTheLongestSubjectAndClientTheEngineAccepts() {
+        String longest = "s".repeat(256);
+        StoredSchedule schedule = new StoredSchedule("s1", "a.one", "owner-a", longest, longest,
+                "at", NOW.toString(), null, NOW, NOW, NOW, null, null, new byte[] {1});
+
+        assertTrue(stores.schedules().create(schedule, 5));
+
+        assertEquals(schedule, stores.schedules().get("s1").orElseThrow());
     }
 
     // Durability

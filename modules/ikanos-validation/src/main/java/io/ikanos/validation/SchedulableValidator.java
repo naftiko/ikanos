@@ -232,12 +232,12 @@ public final class SchedulableValidator {
             }
         }
         bound(findings, where, "minIntervalMs", schedulable.getMinIntervalMs(),
-                ScheduleSpec.MIN_PERIOD_MS, Long.MAX_VALUE);
+                ScheduleSpec.MIN_PERIOD_MS, SchedulableSpec.MAX_LIFETIME_MS);
         bound(findings, where, "maxPerPrincipal", schedulable.getMaxPerPrincipal() == null ? null
                 : schedulable.getMaxPerPrincipal().longValue(), 1,
                 SchedulableSpec.MAX_PER_PRINCIPAL);
         bound(findings, where, "maxLifetimeMs", schedulable.getMaxLifetimeMs(),
-                ScheduleSpec.MIN_PERIOD_MS, Long.MAX_VALUE);
+                ScheduleSpec.MIN_PERIOD_MS, SchedulableSpec.MAX_LIFETIME_MS);
         if (schedulable.getMinIntervalMs() != null && schedulable.getMaxLifetimeMs() != null
                 && schedulable.getMaxLifetimeMs() < schedulable.getMinIntervalMs()
                 && schedulable.getForms().stream().anyMatch(f -> !SchedulableSpec.FORM_AT
@@ -297,8 +297,7 @@ public final class SchedulableValidator {
                     + " bounds (minIntervalMs, maxPerPrincipal, maxLifetimeMs) are required.");
         } else if (value < least || value > most) {
             findings.errors().add("The schedulable." + field + " of " + lower(where) + " is "
-                    + value + ": it is at least " + least
-                    + (most == Long.MAX_VALUE ? "." : " and at most " + most + "."));
+                    + value + ": it is at least " + least + " and at most " + most + ".");
         }
     }
 
@@ -479,6 +478,16 @@ public final class SchedulableValidator {
             findings.errors().add(adapter + " declares 'schedules', but none of its tools"
                     + " creates one: give a tool 'schedule: <namespace>.<flow>', or remove"
                     + " 'schedules'.");
+        }
+        if (!creating.isEmpty() && !(mcp.getAuthentication() instanceof OAuth2AuthenticationSpec)
+                && !(mcp.getTrust() != null
+                        && "forwarded".equals(mcp.getTrust().getMode()))) {
+            findings.warnings().add(adapter + " lets callers create schedules, but its"
+                    + " authentication names no caller (only 'oauth2', or a gateway under"
+                    + " trust 'forwarded', does): every caller is the same owner, so each"
+                    + " lists and cancels the others' schedules, with their inputs, and they"
+                    + " share one maxPerPrincipal. Declare 'authentication: oauth2' unless"
+                    + " one agent uses this adapter.");
         }
         if (schedules.getAdminScope() != null
                 && !(mcp.getAuthentication() instanceof OAuth2AuthenticationSpec)) {

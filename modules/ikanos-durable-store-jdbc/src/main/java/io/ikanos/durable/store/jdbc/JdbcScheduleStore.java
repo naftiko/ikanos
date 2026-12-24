@@ -262,11 +262,14 @@ final class JdbcScheduleStore implements ScheduleStore {
     }
 
     @Override
-    public long purgeExpired(Instant before) {
+    public long purgeExpired(Instant before, Collection<String> exceptFlows) {
+        List<String> kept = List.copyOf(exceptFlows);
         return database.call(c -> {
             try (PreparedStatement s = c.prepareStatement(
-                    "DELETE FROM schedules WHERE expires_at < ?")) {
+                    "DELETE FROM schedules WHERE expires_at < ?" + (kept.isEmpty() ? ""
+                            : " AND flow NOT IN (" + marks(kept.size()) + ")"))) {
                 JdbcDatabase.setInstant(s, 1, before);
+                bind(s, 2, kept);
                 return (long) s.executeUpdate();
             }
         });

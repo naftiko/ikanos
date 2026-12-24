@@ -80,11 +80,12 @@ public interface ScheduleStore {
     Map<String, Long> counts(Collection<String> flows);
 
     /**
-     * Removes the schedules that expired before {@code before}.
+     * Removes the schedules that expired before {@code before}, but those of the flows
+     * {@code exceptFlows}.
      *
      * @return how many were removed
      */
-    long purgeExpired(Instant before);
+    long purgeExpired(Instant before, Collection<String> exceptFlows);
 
     /** A store for store sets that keep no schedules: every call fails, saying why. */
     static ScheduleStore unsupported(String reason) {
@@ -141,7 +142,7 @@ public interface ScheduleStore {
             }
 
             @Override
-            public long purgeExpired(Instant before) {
+            public long purgeExpired(Instant before, Collection<String> exceptFlows) {
                 throw new UnsupportedOperationException(reason);
             }
         };

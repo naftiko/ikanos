@@ -839,6 +839,60 @@ class AgentSchedulesTest {
     }
 
     @Test
+    void purgeShouldLeaveTheMissedTimeOfAFlowStillServedToTheReader() {
+        String id = create(ALICE, "Q-1", "{\"at\": \"2026-12-24T12:00:00Z\"}");
+        clock.plus(Duration.ofHours(60));
+
+        assertEquals(0, replica.schedules.purge());
+        replica.schedules.fireDue();
+
+        assertEquals(1, replica.started.size(), "The time missed for days still fires once");
+        assertTrue(stores.schedules().get(id).isEmpty());
+    }
+
+    @Test
+    void fireDueShouldSetAsideAScheduleItCannotReadAndFireTheOthers() {
+        Instant due = clock.instant().plus(Duration.ofHours(1));
+        stores.schedules().create(new StoredSchedule("sch_unreadable", FLOW, ALICE.owner(),
+                "alice", "desk", "cron", "0 * * * *", "Mars/Olympus", due,
+                clock.instant().plus(Duration.ofDays(30)), clock.instant(), null, null,
+                new byte[] {1}), 5);
+        create(BOB, "Q-2", "{\"at\": \"2026-12-24T11:00:00Z\"}");
+        clock.plus(Duration.ofHours(2));
+
+        replica.schedules.fireDue();
+
+        assertEquals(1, replica.started.size(), "The schedule after it is not held up");
+        StoredSchedule aside = stored("sch_unreadable");
+        assertEquals("skipped: refused", aside.lastStatus());
+        assertEquals(clock.instant().plus(AgentSchedules.UNREADABLE_RETRY), aside.nextAt());
+    }
+
+    @Test
+    void planShouldRefuseACronWhoseTimesMeetAtADaylightSavingChangeFarAhead() {
+        SchedulableSpec bounds = bounds(List.of("cron"), HOUR, 5, 3 * 365 * DAY);
+
+        // 02:01 does not exist on 2027-03-28 in Paris: it fires at 03:00, a minute before 03:01,
+        // more than 500 times after the schedule is created
+        RefusedException refused = assertThrows(RefusedException.class,
+                () -> AgentSchedules.plan(bounds, schedule(
+                        "{\"cron\": \"1 2,3 * * *\", \"timezone\": \"Europe/Paris\"}"),
+                        Instant.parse("2026-04-01T00:00:00Z")));
+
+        assertTrue(refused.getMessage().contains("2027-03-28T01:"), refused.getMessage());
+    }
+
+    @Test
+    void planShouldAcceptTheSameCronInAZoneWithoutDaylightSaving() {
+        SchedulableSpec bounds = bounds(List.of("cron"), HOUR, 5, 3 * 365 * DAY);
+
+        AgentSchedules.Plan plan = AgentSchedules.plan(bounds, schedule(
+                "{\"cron\": \"1 2,3 * * *\"}"), Instant.parse("2026-04-01T00:00:00Z"));
+
+        assertEquals(Instant.parse("2026-04-01T02:01:00Z"), plan.first());
+    }
+
+    @Test
     void purgeShouldKeepAScheduleThatExpiredLessThanADayAgo() {
         String id = create(ALICE, "Q-1", "{\"at\": \"2026-12-24T12:00:00Z\"}");
         clock.plus(Duration.ofHours(20));
@@ -1019,8 +1073,8 @@ class AgentSchedulesTest {
         }
 
         @Override
-        public long purgeExpired(Instant before) {
-            return store.purgeExpired(before);
+        public long purgeExpired(Instant before, Collection<String> exceptFlows) {
+            return store.purgeExpired(before, exceptFlows);
         }
     }
 }
