@@ -2971,9 +2971,11 @@ rules:
       nothing therefore asks for approval in every flow that calls it. Declare its
       hints, or decide with `codeMode.approval: always` or `never`. Tools with
       `codeMode.callable: false` are skipped, as are tools code mode never offers:
-      app-only tools, task-mode tools and tools whose steps ask for input (`elicit`,
-      `sample`, `roots`), in their own steps or their flow's. Tools that take files,
-      or that ask only through what they call, are not detected and may be reported.
+      app-only tools, task-mode tools, tools that take files (a `type: file` input,
+      their own or their flow's) and tools that may ask their caller for input (an
+      `elicit`, `sample` or `roots` step, or a consumed MCP tool with `mayElicit: true`,
+      reached through their steps, their flow, a singleton `call` or `call` steps into
+      other flows, at any depth).
     severity: warn
     recommended: true
     given: "$"
