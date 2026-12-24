@@ -75,6 +75,19 @@ public class HttpInvocation extends ConsumedInvocation {
         return adapter.getHttpClientSpec().getNamespace();
     }
 
+    /**
+     * The operation's {@code idempotent}, else its method per RFC 9110; an invocation without an
+     * operation by its request's method.
+     */
+    @Override
+    public boolean idempotent() {
+        if (operationSpec != null) {
+            return operationSpec.effectiveIdempotent();
+        }
+        return request.getMethod() != null
+                && HttpClientOperationSpec.isIdempotentMethod(request.getMethod().getName());
+    }
+
     @Override
     public ConsumedOperationView operation() {
         return operation;

@@ -71,6 +71,12 @@ public class HttpClientOperationSpec extends OperationSpec {
      */
     private final AtomicReference<String> maxBinarySize = new AtomicReference<>();
 
+    /**
+     * Whether the operation may be sent again after a restart cut it off, or {@code null} to
+     * decide by its method (RFC 9110: GET, HEAD, OPTIONS, PUT and DELETE are idempotent).
+     */
+    private final AtomicReference<Boolean> idempotent = new AtomicReference<>();
+
     /** The {@code inputParameters} as declared, before the query parameter names are added. */
     private final AtomicReference<Map<String, InputParameterSpec>> declaredInputParameters =
             new AtomicReference<>(Map.of());
@@ -127,6 +133,36 @@ public class HttpClientOperationSpec extends OperationSpec {
 
     public void setMaxBinarySize(String maxBinarySize) {
         this.maxBinarySize.set(maxBinarySize);
+    }
+
+    @JsonInclude(JsonInclude.Include.NON_NULL)
+    public Boolean getIdempotent() {
+        return idempotent.get();
+    }
+
+    public void setIdempotent(Boolean idempotent) {
+        this.idempotent.set(idempotent);
+    }
+
+    /**
+     * Whether a call to this operation may be sent twice: its {@code idempotent} when declared,
+     * else by its method, per RFC 9110 (GET, HEAD, OPTIONS, PUT, DELETE; GET when none is set).
+     */
+    public boolean effectiveIdempotent() {
+        Boolean declared = idempotent.get();
+        if (declared != null) {
+            return declared;
+        }
+        String method = getMethod();
+        return method == null || method.isBlank() || isIdempotentMethod(method);
+    }
+
+    /** Whether RFC 9110 makes {@code method} idempotent: GET, HEAD, OPTIONS, PUT, DELETE. */
+    public static boolean isIdempotentMethod(String method) {
+        return method != null && switch (method.trim().toUpperCase(java.util.Locale.ROOT)) {
+            case "GET", "HEAD", "OPTIONS", "PUT", "DELETE" -> true;
+            default -> false;
+        };
     }
 
     /**

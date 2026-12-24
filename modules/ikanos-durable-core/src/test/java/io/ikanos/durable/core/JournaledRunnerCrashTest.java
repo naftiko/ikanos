@@ -22,12 +22,15 @@ import java.util.List;
 import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
 
+import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
 
 import io.ikanos.durable.ActionExecutor;
+import io.ikanos.durable.ActionFailedException;
 import io.ikanos.durable.ActionOutcome;
 import io.ikanos.durable.Command;
+import io.ikanos.durable.Failure;
 import io.ikanos.durable.ExecutionId;
 import io.ikanos.durable.ExecutionRequest;
 import io.ikanos.durable.ExecutionResult;
@@ -115,5 +118,64 @@ public class JournaledRunnerCrashTest {
                 .map(e -> new String(e.payload(), StandardCharsets.UTF_8)).distinct().toList();
         assertEquals(List.of(JournaledRunner.idempotencyKey(ID, BOOK)), keys,
                 "Every attempt at the booking carries the same idempotency key");
+    }
+
+    @ParameterizedTest(name = "{0} #{1}")
+    @CsvSource({
+        "AFTER_SCHEDULED, 1, true, false",
+        "BEFORE_OUTCOME, 1, true, false",
+        "BEFORE_OUTCOME, 2, false, true",
+        "AFTER_OUTCOME, 1, false, false"})
+    void aRestartShouldMarkResumedOnlyTheActionACrashCutShort(Boundary boundary, int occurrence,
+            boolean screenResumed, boolean bookResumed) {
+        Stores stores = MemoryStoreProvider.openStores(Clock.systemUTC());
+        Map<NodePath, Boolean> resumed = new ConcurrentHashMap<>();
+        ActionExecutor upstream = request -> {
+            resumed.put(request.path(), request.resumed());
+            return "result of " + request.action();
+        };
+        JournaledRunner beforeCrash = new JournaledRunner(
+                FaultInjectingStores.wrap(stores, boundary, occurrence), STRINGS,
+                Clock.systemUTC(), "sha256:tree");
+        assertThrows(FaultInjectingStores.Crash.class,
+                () -> beforeCrash.run(ExecutionRequest.of(ID, null), SCREEN_THEN_BOOK, upstream));
+        resumed.clear();
+
+        new JournaledRunner(stores, STRINGS, Clock.systemUTC(), "sha256:tree")
+                .run(ExecutionRequest.of(ID, null), SCREEN_THEN_BOOK, upstream);
+
+        assertEquals(screenResumed, resumed.getOrDefault(SCREEN, false), "screen resumed");
+        assertEquals(bookResumed, resumed.get(BOOK), "book-slot resumed");
+    }
+
+    @Test
+    void aRefusedResumedActionShouldFailTheExecutionWithItsFailure() {
+        Stores stores = MemoryStoreProvider.openStores(Clock.systemUTC());
+        JournaledRunner beforeCrash = new JournaledRunner(
+                FaultInjectingStores.wrap(stores, Boundary.BEFORE_OUTCOME, 2), STRINGS,
+                Clock.systemUTC(), "sha256:tree");
+        ActionExecutor upstream = request -> "result of " + request.action();
+        assertThrows(FaultInjectingStores.Crash.class,
+                () -> beforeCrash.run(ExecutionRequest.of(ID, null), SCREEN_THEN_BOOK, upstream));
+
+        ActionExecutor refusing = request -> {
+            if (request.resumed()) {
+                throw new ActionFailedException(
+                        new Failure("interrupted-call", "not sent again"));
+            }
+            return "result of " + request.action();
+        };
+        ExecutionResult result = new JournaledRunner(stores, STRINGS, Clock.systemUTC(),
+                "sha256:tree").run(ExecutionRequest.of(ID, null), view -> {
+                    var outcome = view.outcome(BOOK);
+                    if (outcome.isPresent()
+                            && outcome.get() instanceof ActionOutcome.Failed failed) {
+                        return List.of(new Command.Fail(failed.failure()));
+                    }
+                    return SCREEN_THEN_BOOK.next(view);
+                }, refusing);
+
+        assertEquals(new ExecutionResult.Failed(
+                new Failure("interrupted-call", "not sent again")), result);
     }
 }

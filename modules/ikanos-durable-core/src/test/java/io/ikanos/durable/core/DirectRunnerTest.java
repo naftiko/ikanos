@@ -318,7 +318,7 @@ public class DirectRunnerTest {
         ActionOutcome outcome = DirectRunner.attempt(ExecutionRequest.of(ID, null),
                 new Command.ScheduleAction(new NodePath("steps/a"), "a", null), request -> {
                     throw new InterruptedException();
-                });
+                }, false);
 
         assertEquals(Failure.INTERRUPTED,
                 assertInstanceOf(ActionOutcome.Failed.class, outcome).failure().errorClass());

@@ -26,6 +26,7 @@ import java.util.concurrent.ConcurrentHashMap;
 import org.restlet.Context;
 import org.restlet.data.Status;
 import io.modelcontextprotocol.spec.McpSchema;
+import io.ikanos.engine.consumes.InterruptedCallException;
 import io.ikanos.engine.consumes.mcp.InsufficientScopeException;
 import io.ikanos.engine.exposes.CallerClaims;
 import io.ikanos.engine.exposes.ErrorReference;
@@ -824,6 +825,14 @@ public class ToolHandler {
             String reference = ErrorReference.record(Level.WARNING, logContext, insufficient);
             return textResult(ErrorReference.withReference(insufficient.getMessage(),
                     reference), true);
+        }
+        // A call cut off by a restart or a failover, not sent again for not being idempotent
+        // (#1520): name the operation, so the agent checks it before calling again
+        InterruptedCallException interrupted = InterruptedCallException.find(cause);
+        if (interrupted != null) {
+            String reference = ErrorReference.record(Level.WARNING, logContext, interrupted);
+            return textResult(ErrorReference.withReference(interrupted.getMessage(), reference),
+                    true);
         }
         String ref = ErrorReference.record(Level.WARNING, logContext, cause);
         return textResult(ErrorReference.withReference(publicMessage, ref), true);
