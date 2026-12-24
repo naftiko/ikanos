@@ -1,0 +1,35 @@
+ikanos: "1.0.0-beta12"
+info:
+  title: "Schedulable: no sealing key"
+  description: "A schedulable flow under local durability without a sealing key"
+capability:
+  aggregates:
+    - title: Sales
+      namespace: sales
+      flows:
+        check:
+          description: Checks a quote
+          schedulable:
+            forms: [at]
+            minIntervalMs: 3600000
+            maxPerPrincipal: 20
+            maxLifetimeMs: 7776000000
+          outputParameters:
+            done: { type: string, value: "yes" }
+  exposes:
+    - type: mcp
+      namespace: sales-agent
+      address: localhost
+      port: 3001
+      tools:
+        schedule-check:
+          description: Check a quote later.
+          schedule: sales.check
+      schedules:
+        list: list-schedules
+        cancel: cancel-schedule
+    - type: control
+      address: localhost
+      port: 9090
+      durability:
+        mode: local

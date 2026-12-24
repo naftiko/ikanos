@@ -79,10 +79,11 @@ public final class InferredToolCallResolver {
 
     /**
      * Whether a tool needs an inferred call: no {@code call}, {@code steps}, {@code ref} or mock
-     * {@code outputParameters}.
+     * {@code outputParameters}, and not a tool that creates, lists or cancels schedules.
      */
     static boolean needsInferredCall(McpServerToolSpec tool) {
         return tool.getCall() == null && tool.getRef() == null
+                && tool.getSchedule() == null && tool.getScheduleAction() == null
                 && (tool.getSteps() == null || tool.getSteps().isEmpty())
                 && !tool.hasMockOutputParameters();
     }

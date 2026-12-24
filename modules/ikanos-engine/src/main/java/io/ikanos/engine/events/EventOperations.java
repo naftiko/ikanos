@@ -61,6 +61,7 @@ final class EventOperations implements EventGauges.Source {
     private volatile Map<String, Long> waits = Map.of();
     private volatile Map<String, Long> buffered = Map.of();
     private volatile Map<String, Long> subscriptions = Map.of();
+    private volatile java.util.function.Supplier<Map<String, Long>> schedules = Map::of;
 
     void received(String name, String outcome, Instant at) {
         count(received, name, outcome);
@@ -94,6 +95,16 @@ final class EventOperations implements EventGauges.Source {
         this.waits = Map.copyOf(waits);
         this.buffered = Map.copyOf(buffered);
         this.subscriptions = Map.copyOf(subscriptions);
+    }
+
+    /** Sets where the schedules callers created are counted, by flow. */
+    void schedules(java.util.function.Supplier<Map<String, Long>> counts) {
+        this.schedules = counts;
+    }
+
+    @Override
+    public Map<String, Long> activeSchedules() {
+        return schedules.get();
     }
 
     @Override
