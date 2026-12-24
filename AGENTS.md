@@ -2,7 +2,7 @@
 
 ## Project Context
 
-**Ikanos** is the engine for [Spec-Driven Integration](https://shipyard.naftiko.io/docs/1.0.0-alpha3/concepts/spec-driven-integration/). Capabilities are declared entirely in YAML — no Java required. The framework parses them and exposes them via MCP, SKILL, or REST servers.
+**Ikanos** is the declarative MCP framework. Capabilities are declared entirely in YAML — no Java required. Its Capability Engine takes a Capability Spec as input, following [Spec-Driven Integration](https://shipyard.naftiko.io/ikanos/latest/concepts/spec-driven-integration/), and exposes it via MCP, SKILL, or REST servers.
 
 - **Language**: Java 25, Maven build system (multi-module: `ikanos-spec`, `ikanos-engine`, `ikanos-cli`, `ikanos-docs`)
 - **Specification**: `modules/ikanos-spec/src/main/resources/schemas/ikanos-schema.json` — keep this as first-class citizen in your context
