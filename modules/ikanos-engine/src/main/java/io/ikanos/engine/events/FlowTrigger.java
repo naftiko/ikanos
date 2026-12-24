@@ -14,6 +14,7 @@
 package io.ikanos.engine.events;
 
 import java.time.Duration;
+import java.time.Instant;
 import java.util.LinkedHashMap;
 import java.util.Map;
 import java.util.Objects;
@@ -47,12 +48,22 @@ final class FlowTrigger {
     private final AggregateFlow flow;
     private final FlowTriggerSpec spec;
     private final long evaluationLimit;
+    /** How long a schedule keeps the key of a scheduled time, or {@code null} for events. */
+    private final Duration scheduleKeyTtl;
 
     FlowTrigger(AggregateFlow flow, FlowTriggerSpec spec, long evaluationLimit) {
         this.flow = Objects.requireNonNull(flow, "flow");
         this.spec = Objects.requireNonNull(spec, "spec");
         this.ref = flow.getRef();
         this.evaluationLimit = evaluationLimit;
+        this.scheduleKeyTtl = spec.getSchedule() == null ? null
+                : ScheduleSource.keyRetention(new ScheduleTimes(spec.getSchedule()),
+                        Instant.now());
+    }
+
+    /** The name of the events of a flow's schedule: {@code <namespace>.<flow>.schedule}. */
+    static String scheduleName(String ref) {
+        return ref + ".schedule";
     }
 
     /** The flow, as {@code namespace.flow}. */
@@ -70,12 +81,16 @@ final class FlowTrigger {
 
     /**
      * How long the start key of an event is kept: {@code keyTtlMs}, or the default for the kind
-     * of its source.
+     * of its source. A schedule's is derived from its period, so that it outlasts every time
+     * {@code catchUp} can fire again ({@link ScheduleSource#keyRetention}).
      *
      * @param fromLog whether the event is read from the event log (an aggregate contract), whose
      *        reader holds a cursor, rather than pushed by a webhook
      */
     Duration keyTtl(boolean fromLog) {
+        if (scheduleKeyTtl != null) {
+            return scheduleKeyTtl;
+        }
         if (spec.getKeyTtlMs() != null) {
             return Duration.ofMillis(spec.getKeyTtlMs());
         }

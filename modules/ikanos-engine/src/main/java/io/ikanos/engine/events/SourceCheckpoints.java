@@ -17,7 +17,9 @@ import java.time.Clock;
 import java.time.Duration;
 import java.util.Map;
 import java.util.Optional;
+import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.function.Predicate;
 
 import io.ikanos.durable.store.StoredSubscription;
 import io.ikanos.durable.store.SubscriptionStore;
@@ -37,11 +39,23 @@ import tools.jackson.databind.node.ObjectNode;
  * {@code source:<namespace>.<source>}, no expiry and the subscription's delivery lease. Under
  * {@code none} it is kept in memory and every claim is granted: a restart starts the source from
  * its {@code startFrom} again (review item B5).</p>
+ *
+ * <p>A schedule ({@code on.schedule}) is a check source too, named
+ * {@code <namespace>.<flow>.schedule}. That an operator paused it is kept beside its checkpoint,
+ * as an entry named {@value #PAUSED_NAME} with the identifier
+ * {@code schedule-paused:<namespace>.<flow>.schedule}, so every replica sees it and a restart
+ * keeps it; in memory when no store keeps subscriptions.</p>
  */
 final class SourceCheckpoints {
 
     /** The name the checkpoints are kept under in the subscription store. */
     static final String NAME = "ikanos:source-checkpoint";
+
+    /** The name the paused schedules are kept under in the subscription store. */
+    static final String PAUSED_NAME = "ikanos:schedule-paused";
+
+    private static final String ID_PREFIX = "source:";
+    private static final String PAUSED_PREFIX = "schedule-paused:";
 
     private static final ObjectMapper MAPPER = IkanosMappers.json();
     private static final String CURSOR = "cursor";
@@ -51,6 +65,7 @@ final class SourceCheckpoints {
     private final Clock clock;
     private final String owner;
     private final Map<String, Optional<String>> memory = new ConcurrentHashMap<>();
+    private final Set<String> pausedInMemory = ConcurrentHashMap.newKeySet();
 
     /**
      * @param store the store's subscriptions, or {@code null} to keep the checkpoints in memory
@@ -68,7 +83,64 @@ final class SourceCheckpoints {
     }
 
     static String id(String source) {
-        return "source:" + source;
+        return ID_PREFIX + source;
+    }
+
+    /** Whether an operator paused the schedule {@code source}. */
+    boolean isPaused(String source) {
+        return store == null ? pausedInMemory.contains(source)
+                : store.get(PAUSED_PREFIX + source).isPresent();
+    }
+
+    /**
+     * Pauses the schedule {@code source}, or resumes it.
+     *
+     * @return whether that changed anything
+     */
+    boolean pause(String source, boolean paused) {
+        if (store == null) {
+            return paused ? pausedInMemory.add(source) : pausedInMemory.remove(source);
+        }
+        String id = PAUSED_PREFIX + source;
+        if (!paused) {
+            return store.delete(id);
+        }
+        if (store.get(id).isPresent()) {
+            return false;
+        }
+        store.put(new StoredSubscription(id, PAUSED_NAME, new byte[0], null, clock.instant()));
+        return true;
+    }
+
+    /**
+     * Removes what the store keeps of the sources for which {@code removed} holds and that no
+     * replica reads: the checkpoint and the pause of a schedule whose flow is gone.
+     *
+     * @return how many entries were removed
+     */
+    int prune(Predicate<String> removed) {
+        if (store == null) {
+            return 0;
+        }
+        int pruned = 0;
+        for (StoredSubscription entry : store.list(NAME)) {
+            if (entry.id().startsWith(ID_PREFIX)
+                    && removed.test(entry.id().substring(ID_PREFIX.length()))
+                    // Taken only when no replica holds it: one still running the flow, during a
+                    // rolling update, keeps its cursor
+                    && store.claim(entry.id(), owner, Duration.ofSeconds(1))
+                    && store.delete(entry.id())) {
+                pruned++;
+            }
+        }
+        for (StoredSubscription entry : store.list(PAUSED_NAME)) {
+            if (entry.id().startsWith(PAUSED_PREFIX)
+                    && removed.test(entry.id().substring(PAUSED_PREFIX.length()))
+                    && store.delete(entry.id())) {
+                pruned++;
+            }
+        }
+        return pruned;
     }
 
     /**
