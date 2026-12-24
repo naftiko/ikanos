@@ -219,7 +219,10 @@ class McpHostedUploadsIntegrationTest {
                 authorizationServerPort, mcpUrl, quota, ttl), IkanosSpec.class);
         capability = new Capability(spec);
         capability.start();
-        http = HttpClient.newHttpClient();
+        // TODO(restlet-framework-java#1782): back to the default version with Restlet 3.0.0-m5.
+        // Its h2c upgrade offer makes m4 stop reading a connection when it answers before the
+        // request's body has arrived.
+        http = HttpClient.newBuilder().version(HttpClient.Version.HTTP_1_1).build();
         alice = token("alice");
         mallory = token("mallory");
     }

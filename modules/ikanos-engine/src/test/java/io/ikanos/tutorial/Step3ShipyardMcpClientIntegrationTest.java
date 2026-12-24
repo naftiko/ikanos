@@ -219,7 +219,11 @@ public class Step3ShipyardMcpClientIntegrationTest
         startServerFromSpecWithAuth(spec);
 
         HttpResponse<String> noToken;
-        try (HttpClient http = HttpClient.newHttpClient()) {
+        // TODO(restlet-framework-java#1782): back to the default version with Restlet 3.0.0-m5.
+        // Its h2c upgrade offer makes m4 stop reading a connection when it answers before the
+        // request's body has arrived.
+        try (HttpClient http = HttpClient.newBuilder()
+                .version(HttpClient.Version.HTTP_1_1).build()) {
             String discoverBody = """
                     {"jsonrpc":"2.0","id":1,"method":"server/discover",
                      "params":{"_meta":{"io.modelcontextprotocol/protocolVersion":"%s",
