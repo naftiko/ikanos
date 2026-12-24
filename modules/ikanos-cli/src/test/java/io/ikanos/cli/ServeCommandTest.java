@@ -93,7 +93,7 @@ public class ServeCommandTest {
     }
 
     @Test
-    public void callShouldRefuseAnInvalidFileUnlessAllowInvalidIsGiven() {
+    public void callShouldPassAllowInvalidToTheRuntimeOnlyWhenGiven() {
         AtomicReference<Boolean> captured = new AtomicReference<>();
         CapabilityRuntime runtime = new CapabilityRuntime() {
             @Override

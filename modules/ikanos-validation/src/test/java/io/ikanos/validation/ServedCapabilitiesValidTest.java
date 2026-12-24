@@ -27,8 +27,10 @@ import org.junit.jupiter.api.io.TempDir;
 
 /**
  * {@code ikanos serve} refuses a capability that fails validation (#1549), so every capability
- * the e2e suite serves and every tutorial step must validate. A file that does not fails here
- * rather than in the e2e run or in a reader's terminal.
+ * a CI workflow serves (the e2e suite, the scripting image check, the MCP conformance runs, the
+ * CLI package regression), every tutorial step and the benchmark demo must validate. A file that
+ * does not fails here rather than in a workflow that only runs on some paths, or in a reader's
+ * terminal.
  */
 class ServedCapabilitiesValidTest {
 
@@ -44,10 +46,13 @@ class ServedCapabilitiesValidTest {
     Path staging;
 
     @Test
-    void e2eCapabilitiesAndTutorialStepsShouldValidate() throws IOException {
+    void servedCapabilitiesShouldValidate() throws IOException {
         List<String> invalid = new ArrayList<>();
-        for (Path root : List.of(Path.of("../../.github/e2e/resources/features"),
-                Path.of("../ikanos-docs/tutorial"))) {
+        for (Path root : List.of(Path.of("../../.github/e2e/resources"),
+                Path.of("../ikanos-engine/src/test/resources/conformance"),
+                Path.of("../ikanos-cli/src/test/resources/package-regression"),
+                Path.of("../ikanos-docs/tutorial"),
+                Path.of("../ikanos-docs/demo"))) {
             assertTrue(Files.isDirectory(root), "Missing directory " + root.toAbsolutePath());
             try (Stream<Path> files = Files.walk(root)) {
                 for (Path file : files.filter(Files::isRegularFile)
