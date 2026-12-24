@@ -53,6 +53,7 @@ def main():
     # example folder is covered automatically.
     search_paths = [
         "modules/ikanos-docs/tutorial",
+        "modules/ikanos-docs/demo",
         ".github/e2e/resources",
         "README.md",
     ]
