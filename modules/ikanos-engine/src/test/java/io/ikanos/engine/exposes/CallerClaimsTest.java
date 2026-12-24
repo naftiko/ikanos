@@ -16,6 +16,7 @@ package io.ikanos.engine.exposes;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertInstanceOf;
+import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
@@ -30,6 +31,7 @@ import com.nimbusds.jwt.JWTClaimsSet;
 import io.ikanos.validation.CallerClaimMissingException;
 import io.ikanos.validation.CallerRoot;
 import io.ikanos.engine.util.Resolver;
+import io.ikanos.spec.exposes.AuthorizationSpec;
 
 /** Unit tests for {@link CallerClaims}, the {@code {{auth.claims...}}} template root (#998). */
 class CallerClaimsTest {
@@ -99,6 +101,74 @@ class CallerClaimsTest {
         assertEquals(rootOf(new JWTClaimsSet.Builder().subject("alice").claim("tenant.id", "acme")
                 .claim("realm_access", Map.of("roles", List.of("editor", "viewer"))).build()),
                 CallerClaims.of(claims));
+    }
+
+    @Test
+    void ofClaimsShouldLeaveOutAClaimWithANullValue() {
+        Map<String, Object> claims = new HashMap<>();
+        claims.put("sub", "alice");
+        claims.put("tenant", null);
+
+        Map<String, Object> root = CallerClaims.of(claims);
+
+        assertEquals("alice", CallerClaims.claim(root, "sub"));
+        assertFalse(((Map<?, ?>) root.get(CallerClaims.CLAIMS)).containsKey("tenant"),
+                "#1556: a null claim is not in the caller root");
+    }
+
+    @Test
+    void ofClaimsShouldFailATemplateThatReadsANullClaim() {
+        Map<String, Object> claims = new HashMap<>();
+        claims.put("sub", "alice");
+        claims.put("tenant", null);
+        Map<String, Object> parameters = new HashMap<>();
+        CallerClaims.putInto(parameters, CallerClaims.of(claims));
+
+        assertThrows(CallerClaimMissingException.class,
+                () -> Resolver.resolveMustacheTemplate("{{auth.claims.tenant}}", parameters),
+                "#1556: a null claim reads as a missing one");
+    }
+
+    @Test
+    void ofClaimsShouldDenyAnAccessCheckOnANullClaim() {
+        Map<String, Object> claims = new HashMap<>();
+        claims.put("sub", "alice");
+        claims.put("tenant", null);
+        Map<String, Object> root = CallerClaims.of(claims);
+
+        assertNotNull(AccessControl.check(
+                new AuthorizationSpec(null, Map.of("tenant", List.of("acme"))),
+                ((CallerRoot) root).validatedClaims()));
+    }
+
+    @Test
+    void ofClaimsShouldLetANullDottedClaimHideItsPathAsAValidatedTokenDoes() {
+        // A claim of the exact name wins even when null, for templates and access checks alike,
+        // as it does for a validated token (AccessControl.claimValue)
+        Map<String, Object> claims = new HashMap<>();
+        claims.put("tenant.id", null);
+        claims.put("tenant", Map.of("id", "acme"));
+        Map<String, Object> root = CallerClaims.of(claims);
+        Map<String, Object> parameters = new HashMap<>();
+        CallerClaims.putInto(parameters, root);
+        AuthorizationSpec requirement =
+                new AuthorizationSpec(null, Map.of("tenant.id", List.of("acme")));
+
+        assertThrows(CallerClaimMissingException.class,
+                () -> Resolver.resolveMustacheTemplate("{{auth.claims.tenant.id}}", parameters));
+        assertNotNull(AccessControl.check(requirement, ((CallerRoot) root).validatedClaims()));
+    }
+
+    @Test
+    void ofClaimsShouldLeaveOutAClaimWithoutAName() {
+        Map<String, Object> claims = new HashMap<>();
+        claims.put("sub", "alice");
+        claims.put(null, "orphan");
+
+        Map<String, Object> root = CallerClaims.of(claims);
+
+        assertFalse(((Map<?, ?>) root.get(CallerClaims.CLAIMS)).containsKey(null));
+        assertFalse(((CallerRoot) root).validatedClaims().containsKey(null));
     }
 
     @Test
