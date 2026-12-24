@@ -1,0 +1,62 @@
+ikanos: 1.0.0-beta12
+info:
+  title: File client flow semantics
+  description: Fixture for the semantics of file operations (#74), read safe and append neither
+  tags:
+  - test
+capability:
+  consumes:
+  - type: file
+    namespace: catalog-files
+    description: Catalog exports
+    location: file:///./data/catalog
+    resources:
+      products:
+        path: products.csv
+        operations:
+          read-products:
+            description: Read the products
+      exports:
+        path: exports
+        operations:
+          list-exports:
+            action: list
+            description: List the exports
+      orders:
+        path: orders.csv
+        operations:
+          append-order:
+            action: append
+            description: Record one order
+            body:
+              type: json
+              data:
+                sku: "{{sku}}"
+  aggregates:
+  - title: catalog flows
+    namespace: catalog
+    flows:
+      list-products:
+        description: Safe flow over a file read
+        semantics:
+          safe: true
+          idempotent: true
+        call: catalog-files.read-products
+      list-exports:
+        description: Safe flow over a file list
+        semantics:
+          safe: true
+          idempotent: true
+        call: catalog-files.list-exports
+      record-order:
+        description: Declared idempotent, but an append is not
+        semantics:
+          idempotent: true
+        inputParameters:
+          sku:
+            type: string
+            required: true
+            description: Product SKU
+        call: catalog-files.append-order
+        with:
+          sku: "{{sku}}"

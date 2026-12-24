@@ -28,7 +28,9 @@ import tools.jackson.dataformat.protobuf.schema.ProtobufSchema;
 import tools.jackson.dataformat.protobuf.schema.ProtobufSchemaLoader;
 import tools.jackson.dataformat.avro.AvroMapper;
 import tools.jackson.dataformat.csv.CsvMapper;
+import tools.jackson.dataformat.csv.CsvReadFeature;
 import tools.jackson.dataformat.csv.CsvSchema;
+import tools.jackson.databind.ObjectReader;
 import tools.jackson.databind.MappingIterator;
 import org.apache.avro.Schema;
 import org.apache.avro.io.DatumReader;
@@ -43,6 +45,7 @@ import com.jayway.jsonpath.PathNotFoundException;
 import com.jayway.jsonpath.spi.json.Jackson3JsonNodeJsonProvider;
 import com.jayway.jsonpath.spi.mapper.Jackson3MappingProvider;
 import io.ikanos.spec.OutputParameterSpec;
+import io.ikanos.spec.consumes.DelimitedSpec;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.PushbackReader;
@@ -136,7 +139,7 @@ public class Converter {
             // Only the text formats go through the reader: reading it consumes the representation's
             // stream (Restlet returns null from getStream() afterwards), which the two binary formats
             // above still need.
-            default -> Converter.convertTextToJson(fmt, schema, entity.getReader());
+            default -> Converter.convertTextToJson(fmt, schema, entity.getReader(), null);
         };
     }
 
@@ -155,6 +158,23 @@ public class Converter {
      */
     public static JsonNode convertToJson(String format, String schema, String text)
             throws IOException {
+        return convertToJson(format, schema, text, null);
+    }
+
+    /**
+     * Convert a text-based response to a JSON tree, given the declared output format and the
+     * dialect of a delimited body (#74).
+     *
+     * @param format    the declared {@code outputRawFormat} (may be {@code null} for JSON)
+     * @param schema    the declared {@code outputSchema} (used by HTML/Markdown selectors)
+     * @param text      the raw response body as a string
+     * @param delimited the declared {@code delimited} block, or {@code null}; read for
+     *                  {@code csv}, {@code tsv} and {@code psv} only
+     * @return the parsed JSON tree
+     * @throws IOException if parsing or conversion fails
+     */
+    public static JsonNode convertToJson(String format, String schema, String text,
+            DelimitedSpec delimited) throws IOException {
         ConversionFormat fmt = ConversionFormat.fromDisplay(format);
 
         if (fmt == null && format != null) {
@@ -170,7 +190,8 @@ public class Converter {
             case PROTOBUF, AVRO -> throw new IOException(fmt.display
                     + " format cannot be converted from a text string; "
                     + "use the Representation-based overload instead");
-            default -> Converter.convertTextToJson(fmt, schema, new StringReader(text));
+            default -> Converter.convertTextToJson(fmt, schema, new StringReader(text),
+                    delimited);
         };
     }
 
@@ -185,8 +206,8 @@ public class Converter {
      * <p>Called for the text formats only: the binary ones (Protobuf, Avro) must be handed the raw
      * representation stream, which reading a reader would consume.</p>
      */
-    private static JsonNode convertTextToJson(ConversionFormat fmt, String schema, Reader reader)
-            throws IOException {
+    private static JsonNode convertTextToJson(ConversionFormat fmt, String schema, Reader reader,
+            DelimitedSpec delimited) throws IOException {
         Reader body = fmt == ConversionFormat.XML || fmt == ConversionFormat.YAML
                 ? reader
                 : Converter.skipByteOrderMark(reader);
@@ -194,9 +215,9 @@ public class Converter {
         return switch (fmt) {
             case XML -> Converter.convertXmlToJson(body);
             case YAML -> Converter.convertYamlToJson(body);
-            case CSV -> Converter.convertDelimitedToJson(body, ',');
-            case TSV -> Converter.convertDelimitedToJson(body, '\t');
-            case PSV -> Converter.convertDelimitedToJson(body, '|');
+            case CSV -> Converter.convertDelimitedToJson(body, ',', delimited);
+            case TSV -> Converter.convertDelimitedToJson(body, '\t', delimited);
+            case PSV -> Converter.convertDelimitedToJson(body, '|', delimited);
             case HTML -> Converter.convertHtmlToJson(body, schema);
             case MARKDOWN -> Converter.convertMarkdownToJson(body, schema);
             case JSON -> MAPPER.readTree(body);
@@ -261,21 +282,327 @@ public class Converter {
      */
     public static JsonNode convertDelimitedToJson(Reader reader, char separator)
             throws IOException {
-        CsvMapper csvMapper = CsvMapper.builder().configureForJackson2().build();
-        CsvSchema schema = CsvSchema.emptySchema().withHeader().withColumnSeparator(separator);
+        return convertDelimitedToJson(reader, separator, null);
+    }
 
-        MappingIterator<JsonNode> it =
-                csvMapper.readerFor(JsonNode.class).with(schema).readValues(reader);
+    /**
+     * Convert delimited text to a JSON array, in the dialect a {@code delimited} block declares
+     * (#74), shared by the {@code http} and {@code file} adapters.
+     *
+     * <p>Each row is an object keyed by column name: the names come from the header row, or from
+     * {@code columns}. Without either ({@code header: false}), each row is an array of values.
+     * Lines are skipped first ({@code skipLines}), then comment lines, a line that starts with the
+     * {@code comment} character outside a quoted value. A value equal to {@code nullValue} becomes
+     * JSON {@code null}.</p>
+     *
+     * @param reader           the delimited text
+     * @param defaultSeparator the separator of the declared format
+     * @param options          the dialect, or {@code null} for the format's own
+     * @return the rows
+     * @throws IOException if parsing fails, or an option is not one character
+     */
+    public static JsonNode convertDelimitedToJson(Reader reader, char defaultSeparator,
+            DelimitedSpec options) throws IOException {
+        return readDelimited(reader, defaultSeparator, options, Integer.MAX_VALUE);
+    }
 
-        ObjectMapper mapper = MAPPER;
-        ArrayNode arr = mapper.createArrayNode();
+    /** The first {@code maxRows} rows of delimited text, as {@link #convertDelimitedToJson}. */
+    private static ArrayNode readDelimited(Reader reader, char defaultSeparator,
+            DelimitedSpec options, int maxRows) throws IOException {
+        DelimitedSpec dialect = options != null ? options : new DelimitedSpec();
+        char separator = oneCharacter("separator", dialect.getSeparator(), defaultSeparator);
+        String quoteOption = dialect.getQuote();
+        Character quote = DelimitedSpec.QUOTE_NONE.equalsIgnoreCase(String.valueOf(quoteOption))
+                ? null : oneCharacter("quote", quoteOption, '"');
+        Character escape = dialect.getEscape() != null
+                ? oneCharacter("escape", dialect.getEscape(), '\\') : null;
+        Character comment = dialect.getComment() != null
+                ? oneCharacter("comment", dialect.getComment(), '#') : null;
+        List<String> columns = dialect.getColumns();
+        boolean header = dialect.getHeader() != null ? dialect.getHeader() : columns.isEmpty();
+        int skipLines = dialect.getSkipLines() != null ? Math.max(0, dialect.getSkipLines()) : 0;
 
-        while (it.hasNext()) {
-            JsonNode row = it.next();
-            arr.add(row);
+        String text = DelimitedLines.prepare(readFully(reader), skipLines, comment, quote,
+                escape);
+
+        CsvSchema schema;
+        if (!columns.isEmpty()) {
+            CsvSchema.Builder builder = CsvSchema.builder();
+            columns.forEach(builder::addColumn);
+            schema = builder.build().withoutHeader().withSkipFirstDataRow(header);
+        } else if (header) {
+            schema = CsvSchema.emptySchema().withHeader();
+        } else {
+            schema = CsvSchema.emptySchema().withoutHeader();
+        }
+        schema = schema.withColumnSeparator(separator);
+        schema = quote != null ? schema.withQuoteChar(quote) : schema.withoutQuoteChar();
+        if (escape != null) {
+            schema = schema.withEscapeChar(escape);
         }
 
+        ObjectReader csv = CSV.readerFor(JsonNode.class).with(schema);
+        if (!header && columns.isEmpty()) {
+            csv = csv.with(CsvReadFeature.WRAP_AS_ARRAY);
+        }
+        if (!Boolean.FALSE.equals(dialect.getSkipEmptyLines())) {
+            csv = csv.with(CsvReadFeature.SKIP_EMPTY_LINES);
+        }
+        if (Boolean.TRUE.equals(dialect.getTrim())) {
+            csv = csv.with(CsvReadFeature.TRIM_SPACES);
+        }
+
+        ArrayNode arr = MAPPER.createArrayNode();
+        String nullValue = dialect.getNullValue();
+        try (MappingIterator<JsonNode> it = csv.readValues(new StringReader(text))) {
+            while (arr.size() < maxRows && it.hasNext()) {
+                arr.add(nullValue != null ? withNulls(it.next(), nullValue) : it.next());
+            }
+        } catch (JacksonException e) {
+            throw new IOException("Failed to parse delimited data: " + e.getOriginalMessage(), e);
+        }
         return arr;
+    }
+
+    /**
+     * Write a JSON document in a text format (#74): the inverse of {@link #convertToJson} for the
+     * formats a document can be written back to. JSON is written indented, YAML as a block
+     * document, XML under a {@code root} element; the delimited formats go through
+     * {@link #convertJsonToDelimited}.
+     *
+     * @param format    {@code json}, {@code yaml}, {@code xml}, {@code csv}, {@code tsv} or
+     *                  {@code psv}
+     * @param document  the document
+     * @param delimited the dialect of a delimited format, or {@code null}
+     * @return the text
+     * @throws IOException when the format cannot hold a JSON document, or writing fails
+     */
+    public static String convertJsonToText(String format, JsonNode document,
+            DelimitedSpec delimited) throws IOException {
+        ConversionFormat fmt = format == null ? ConversionFormat.JSON
+                : ConversionFormat.fromDisplay(format);
+        if (fmt == null) {
+            throw new IOException("Unsupported \"" + format + "\" format specified");
+        }
+        try {
+            return switch (fmt) {
+                case JSON -> MAPPER.writerWithDefaultPrettyPrinter().writeValueAsString(document)
+                        + "\n";
+                case YAML -> IkanosMappers.yaml().writeValueAsString(document);
+                case XML -> XmlMapper.builder().configureForJackson2().build().writer()
+                        .withRootName(XML_ROOT).writeValueAsString(document) + "\n";
+                case CSV -> convertJsonToDelimited(document, ',', delimited, null, true);
+                case TSV -> convertJsonToDelimited(document, '\t', delimited, null, true);
+                case PSV -> convertJsonToDelimited(document, '|', delimited, null, true);
+                default -> throw new IOException("A JSON document cannot be written as "
+                        + fmt.display);
+            };
+        } catch (JacksonException e) {
+            throw new IOException("Failed to write " + fmt.display + ": "
+                    + e.getOriginalMessage(), e);
+        }
+    }
+
+    /** The root element of a JSON document written as XML. */
+    public static final String XML_ROOT = "root";
+
+    /**
+     * Write JSON rows as delimited text in the dialect a {@code delimited} block declares (#74).
+     *
+     * <p>A row is an object, keyed by column name, or an array of values; a single object is one
+     * row. The columns are {@code columns} when given, else the declared {@code columns}, else
+     * the keys of the object rows in the order they first appear. The header row is written when
+     * {@code withHeader} is set and the dialect does not say {@code header: false}. A JSON
+     * {@code null} or a missing key is written as {@code nullValue}, or empty; a nested object or
+     * array is written as JSON text.</p>
+     *
+     * @param rows             an array of rows, or one object
+     * @param defaultSeparator the separator of the format
+     * @param options          the dialect, or {@code null}
+     * @param columns          the column order, such as the header of the file appended to, or
+     *                         {@code null}
+     * @param withHeader       whether a header row may be written
+     * @return the text, each row ended by a line break
+     * @throws IOException when the rows are not objects or arrays, or an option is not one
+     *         character
+     */
+    public static String convertJsonToDelimited(JsonNode rows, char defaultSeparator,
+            DelimitedSpec options, List<String> columns, boolean withHeader) throws IOException {
+        DelimitedSpec dialect = options != null ? options : new DelimitedSpec();
+        char separator = oneCharacter("separator", dialect.getSeparator(), defaultSeparator);
+        String quoteOption = dialect.getQuote();
+        Character quote = DelimitedSpec.QUOTE_NONE.equalsIgnoreCase(String.valueOf(quoteOption))
+                ? null : oneCharacter("quote", quoteOption, '"');
+        Character escape = dialect.getEscape() != null
+                ? oneCharacter("escape", dialect.getEscape(), '\\') : null;
+        Character comment = dialect.getComment() != null
+                ? oneCharacter("comment", dialect.getComment(), '#') : null;
+        String nullValue = dialect.getNullValue() != null ? dialect.getNullValue() : "";
+
+        List<JsonNode> list = new ArrayList<>();
+        if (rows == null || rows.isNull() || rows.isMissingNode()) {
+            return "";
+        } else if (rows.isArray()) {
+            rows.forEach(list::add);
+        } else {
+            list.add(rows);
+        }
+        List<String> names = new ArrayList<>();
+        if (columns != null && !columns.isEmpty()) {
+            names.addAll(columns);
+        } else if (!dialect.getColumns().isEmpty()) {
+            names.addAll(dialect.getColumns());
+        } else {
+            for (JsonNode row : list) {
+                if (row.isObject()) {
+                    for (Map.Entry<String, JsonNode> field : row.properties()) {
+                        if (!names.contains(field.getKey())) {
+                            names.add(field.getKey());
+                        }
+                    }
+                }
+            }
+        }
+        boolean header = withHeader && !Boolean.FALSE.equals(dialect.getHeader())
+                && !names.isEmpty();
+
+        StringBuilder out = new StringBuilder();
+        if (header) {
+            appendRow(out, names, separator, quote, escape, comment);
+        }
+        for (JsonNode row : list) {
+            List<String> values = new ArrayList<>();
+            if (row.isObject()) {
+                for (String name : names) {
+                    values.add(cell(row.get(name), nullValue));
+                }
+            } else if (row.isArray()) {
+                row.forEach(value -> values.add(cell(value, nullValue)));
+            } else {
+                throw new IOException("A delimited row must be an object or an array");
+            }
+            appendRow(out, values, separator, quote, escape, comment);
+        }
+        return out.toString();
+    }
+
+    /** The text of one cell. */
+    private static String cell(JsonNode value, String nullValue) {
+        if (value == null || value.isNull() || value.isMissingNode()) {
+            return nullValue;
+        }
+        return value.isValueNode() ? value.asString() : MAPPER.writeValueAsString(value);
+    }
+
+    /**
+     * Append one row. A value that holds the separator, the quote, a line break or leading or
+     * trailing spaces is quoted, its quotes doubled (or escaped when an escape is declared), and
+     * so is a first value that starts with the comment character, which a read would otherwise
+     * take for a comment line. Without a quote character such a value cannot be written and
+     * fails.
+     */
+    private static void appendRow(StringBuilder out, List<String> values, char separator,
+            Character quote, Character escape, Character comment) throws IOException {
+        for (int i = 0; i < values.size(); i++) {
+            if (i > 0) {
+                out.append(separator);
+            }
+            String value = values.get(i);
+            boolean special = value.indexOf(separator) >= 0 || value.indexOf('\n') >= 0
+                    || value.indexOf('\r') >= 0 || (quote != null && value.indexOf(quote) >= 0)
+                    || (escape != null && value.indexOf(escape) >= 0)
+                    || (!value.isEmpty() && (value.charAt(0) == ' '
+                            || value.charAt(value.length() - 1) == ' '))
+                    || (i == 0 && comment != null && !value.isEmpty()
+                            && value.charAt(0) == comment);
+            if (!special) {
+                out.append(value);
+            } else if (quote == null) {
+                throw new IOException("A value holds the separator, a line break or a leading"
+                        + " comment character, and delimited.quote is none");
+            } else {
+                out.append(quote.charValue());
+                for (int c = 0; c < value.length(); c++) {
+                    char ch = value.charAt(c);
+                    if (ch == quote || (escape != null && ch == escape)) {
+                        out.append(escape != null ? escape.charValue() : quote.charValue());
+                    }
+                    out.append(ch);
+                }
+                out.append(quote.charValue());
+            }
+        }
+        out.append('\n');
+    }
+
+    /**
+     * The column names of the header row of delimited text, in the dialect a {@code delimited}
+     * block declares, after the skipped and comment lines: an empty list for empty text or a
+     * dialect without a header row (#74).
+     *
+     * @param text             the delimited text
+     * @param defaultSeparator the separator of the format
+     * @param options          the dialect, or {@code null}
+     * @return the column names
+     * @throws IOException if parsing fails
+     */
+    public static List<String> readDelimitedHeader(String text, char defaultSeparator,
+            DelimitedSpec options) throws IOException {
+        DelimitedSpec dialect = options != null ? options : new DelimitedSpec();
+        if (!dialect.getColumns().isEmpty()) {
+            return dialect.getColumns();
+        }
+        if (Boolean.FALSE.equals(dialect.getHeader())) {
+            return List.of();
+        }
+        DelimitedSpec headerOnly = new DelimitedSpec();
+        headerOnly.setSeparator(dialect.getSeparator());
+        headerOnly.setQuote(dialect.getQuote());
+        headerOnly.setEscape(dialect.getEscape());
+        headerOnly.setComment(dialect.getComment());
+        headerOnly.setSkipLines(dialect.getSkipLines());
+        headerOnly.setTrim(dialect.getTrim());
+        headerOnly.setHeader(false);
+        // The first record only: the text may end in the middle of a later one
+        JsonNode rows = readDelimited(new StringReader(text), defaultSeparator, headerOnly, 1);
+        List<String> names = new ArrayList<>();
+        if (rows.size() > 0) {
+            rows.get(0).forEach(name -> names.add(name.asString()));
+        }
+        return names;
+    }
+
+    /** Shared by every delimited read: a CSV mapper is costly to build and immutable once built. */
+    private static final CsvMapper CSV = CsvMapper.builder().configureForJackson2().build();
+
+    /** The single character of a dialect option, or {@code fallback} when it is absent. */
+    private static char oneCharacter(String option, String value, char fallback)
+            throws IOException {
+        if (value == null) {
+            return fallback;
+        }
+        if (value.length() != 1) {
+            throw new IOException("delimited." + option + " must be one character");
+        }
+        return value.charAt(0);
+    }
+
+    /** A row where each string value equal to {@code nullValue} is replaced by JSON null. */
+    private static JsonNode withNulls(JsonNode row, String nullValue) {
+        if (row instanceof ObjectNode object) {
+            for (Map.Entry<String, JsonNode> field : new ArrayList<>(object.properties())) {
+                if (field.getValue().isString() && nullValue.equals(field.getValue().asString())) {
+                    object.set(field.getKey(), NullNode.getInstance());
+                }
+            }
+        } else if (row instanceof ArrayNode array) {
+            for (int i = 0; i < array.size(); i++) {
+                if (array.get(i).isString() && nullValue.equals(array.get(i).asString())) {
+                    array.set(i, NullNode.getInstance());
+                }
+            }
+        }
+        return row;
     }
 
     /**

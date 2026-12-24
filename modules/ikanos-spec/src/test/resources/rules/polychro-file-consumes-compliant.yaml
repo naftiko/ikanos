@@ -1,0 +1,21 @@
+# Spectral fixture — consumed files (consumes type file, #74).
+# MUST NOT FIRE:
+#   - ikanos-file-location-literal on a literal file:/// location
+#   - ikanos-file-binary-format-schema on a protobuf read with outputSchema
+ikanos: "1.0.0-beta12"
+info:
+  title: "Consumed file rules — compliant"
+  description: "Fixture with a literal location and a protobuf read with its schema."
+capability:
+  consumes:
+    - type: file
+      namespace: catalog
+      description: "Catalog files, mounted under /data/catalog."
+      location: "file:///data/catalog"
+      resources:
+        events:
+          path: "events.pb"
+          operations:
+            read-events:
+              outputRawFormat: protobuf
+              outputSchema: "schemas/events.proto"

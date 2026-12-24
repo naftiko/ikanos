@@ -2042,6 +2042,34 @@ public class IkanosPolychroRulesetTest {
     }
 
     // ────────────────────────────────────────────────────────────────
+    // Consumed file rules (#74)
+    // ────────────────────────────────────────────────────────────────
+
+    @Test
+    public void fileLocationLiteralRuleShouldFireForAPlaceholderInTheLocation() {
+        LintResult result = lintFixture("rules/polychro-file-consumes-violations.yaml");
+        assertEquals(1, findings(result, "ikanos-file-location-literal"),
+            "Expected ikanos-file-location-literal on file:///data/{{tenant}}.\n"
+                + result.output());
+    }
+
+    @Test
+    public void fileBinaryFormatSchemaRuleShouldFireForAProtobufReadWithoutSchema() {
+        LintResult result = lintFixture("rules/polychro-file-consumes-violations.yaml");
+        assertEquals(1, findings(result, "ikanos-file-binary-format-schema"),
+            "Expected ikanos-file-binary-format-schema on the protobuf read only.\n"
+                + result.output());
+    }
+
+    @Test
+    public void fileRulesShouldNotFireForACompliantFileAdapter() {
+        LintResult result = lintFixture("rules/polychro-file-consumes-compliant.yaml");
+        assertEquals(0, findings(result, "ikanos-file-location-literal")
+                + findings(result, "ikanos-file-binary-format-schema"),
+            "Expected no consumed file finding.\n" + result.output());
+    }
+
+    // ────────────────────────────────────────────────────────────────
     // Flow composition rules (#794)
     // ────────────────────────────────────────────────────────────────
 
@@ -2785,6 +2813,18 @@ public class IkanosPolychroRulesetTest {
     }
 
     @Test
+    public void elicitSafetyRuleShouldCountAFileReadAsSafeAndAnAppendAsUnsafe() {
+        // The append flow fires; the flow that reads a file before asking does not.
+        LintResult result = lintFixture("rules/polychro-durability-file-elicit.yaml");
+        assertEquals(1, findings(result, "ikanos-elicit-after-unsafe-requires-durability"),
+            "Expected one replay finding, on the question after the file append."
+                + System.lineSeparator() + result.output());
+        assertTrue(result.output().lines().anyMatch(line -> line.contains("append-then-confirm")
+                && line.contains("ikanos-elicit-after-unsafe-requires-durability")),
+            result.output());
+    }
+
+    @Test
     public void elicitSafetyRuleShouldNotFireUnderADurableMode() {
         // Under memory and local, a question after a write resumes a journal instead of
         // replaying the write.
@@ -3024,6 +3064,15 @@ public class IkanosPolychroRulesetTest {
         // #1417: a type oas adapter keeps its operations at the top level, keyed by call name
         LintResult result = lintFixture("rules/polychro-oas-client-compliant.yaml");
         assertEquals(0, findings(result, "ikanos-mcp-tool-inferred-call"), result.output());
+    }
+
+    @Test
+    public void flowCallSemanticsRuleShouldReadFileActionsAsTheirHttpEquivalents() {
+        // #74: read and list are safe, append is not even idempotent
+        LintResult result = lintFixture("rules/polychro-file-client-semantics.yaml");
+        assertEquals(1, findings(result, "ikanos-flow-call-semantics-conservative"),
+            result.output());
+        assertTrue(result.output().contains("record-order"), result.output());
     }
 
     @Test

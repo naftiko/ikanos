@@ -122,7 +122,7 @@ class ClientAdapterRegistryTest {
     void registryShouldRegisterBuiltInsFirst() {
         ClientAdapterRegistry registry = new ClientAdapterRegistry(List.of(factory("other")));
 
-        assertEquals(List.of("http", "mcp", "sql", "other"),
+        assertEquals(List.of("http", "mcp", "sql", "file", "other"),
                 List.copyOf(registry.registeredTypes()));
     }
 }
