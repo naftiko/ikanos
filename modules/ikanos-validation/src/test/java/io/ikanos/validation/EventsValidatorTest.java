@@ -482,8 +482,7 @@ class EventsValidatorTest {
         List<String> places = EventsValidator.notRunYet(spec(document()));
         assertEquals(List.of(
                 "event source 'registry.ship-registered' (poll delivery)",
-                "step 'wait-berth' (await) of flow 'voyages.clear-departure'",
-                "the events of MCP adapter 'shipyard-events'"), places);
+                "step 'wait-berth' (await) of flow 'voyages.clear-departure'"), places);
     }
 
     @Test

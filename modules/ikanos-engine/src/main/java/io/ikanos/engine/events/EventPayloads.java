@@ -32,12 +32,14 @@ import tools.jackson.databind.node.ObjectNode;
  *
  * <p>A stored event is the UTF-8 JSON object {@code {"data": ..., "trace": {...}}}: the payload,
  * and the W3C trace context of the work that published it, so a reader can continue the trace.
- * {@link #decode} reads it back.</p>
+ * An event a direct route published after enrichment also holds {@code "enrichment"}, the
+ * outputs of its steps by step name. {@link #decode} reads it back.</p>
  */
 public final class EventPayloads {
 
     static final String DATA = "data";
     static final String TRACE = "trace";
+    static final String ENRICHMENT = "enrichment";
 
     private static final ObjectMapper MAPPER = IkanosMappers.json();
     private static final JsonNodeFactory NODES = JsonNodeFactory.instance;
@@ -54,22 +56,34 @@ public final class EventPayloads {
      * @param data the payload
      * @param trace the W3C trace context ({@code traceparent}, {@code tracestate}), empty when
      *        none was recorded
+     * @param enrichment the outputs of a direct route's enrichment steps, by step name; empty
+     *        for any other event
      */
-    public record Stored(JsonNode data, Map<String, String> trace) {
+    public record Stored(JsonNode data, Map<String, String> trace, ObjectNode enrichment) {
 
         public Stored {
             data = data == null ? NODES.objectNode() : data;
             trace = trace == null ? Map.of() : Map.copyOf(trace);
+            enrichment = enrichment == null ? NODES.objectNode() : enrichment;
         }
     }
 
     /** Encodes a payload and its trace context for the log. */
     public static byte[] encode(JsonNode data, Map<String, String> trace) {
+        return encode(data, trace, null);
+    }
+
+    /** Encodes a payload, its trace context and its enrichment outputs for the log. */
+    public static byte[] encode(JsonNode data, Map<String, String> trace,
+            ObjectNode enrichment) {
         ObjectNode stored = NODES.objectNode();
         stored.set(DATA, data == null ? NODES.objectNode() : data);
         if (trace != null && !trace.isEmpty()) {
             ObjectNode context = stored.putObject(TRACE);
             trace.forEach(context::put);
+        }
+        if (enrichment != null && !enrichment.isEmpty()) {
+            stored.set(ENRICHMENT, enrichment);
         }
         return MAPPER.writeValueAsBytes(stored);
     }
@@ -95,7 +109,9 @@ public final class EventPayloads {
                 trace.put(entry.getKey(), entry.getValue().asString());
             }
         });
-        return new Stored(stored.get(DATA), trace);
+        JsonNode enrichment = stored.get(ENRICHMENT);
+        return new Stored(stored.get(DATA), trace,
+                enrichment instanceof ObjectNode steps ? steps : null);
     }
 
     /**

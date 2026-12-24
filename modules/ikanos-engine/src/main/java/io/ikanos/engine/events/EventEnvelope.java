@@ -37,9 +37,12 @@ import tools.jackson.databind.node.ObjectNode;
  * @param timestamp when the event happened, as its producer reports it
  * @param data the typed payload
  * @param trace the trace context ({@code traceparent}, {@code tracestate}), empty when none
+ * @param enrichment the outputs of the enrichment steps of a direct route, by step name, which
+ *        the {@code mappings} of its subscribers read beside the envelope ({@code $.get-ship});
+ *        empty for any other event
  */
 public record EventEnvelope(String eventId, String name, Instant timestamp, JsonNode data,
-        Map<String, String> trace) {
+        Map<String, String> trace, ObjectNode enrichment) {
 
     static final String TRACE = "trace";
 
@@ -49,6 +52,13 @@ public record EventEnvelope(String eventId, String name, Instant timestamp, Json
         Objects.requireNonNull(timestamp, "timestamp");
         data = data == null ? JsonNodeFactory.instance.objectNode() : data;
         trace = trace == null ? Map.of() : Map.copyOf(trace);
+        enrichment = enrichment == null ? JsonNodeFactory.instance.objectNode() : enrichment;
+    }
+
+    /** An event without enrichment. */
+    public EventEnvelope(String eventId, String name, Instant timestamp, JsonNode data,
+            Map<String, String> trace) {
+        this(eventId, name, timestamp, data, trace, null);
     }
 
     /** The envelope of an event read from the log. */
@@ -56,12 +66,13 @@ public record EventEnvelope(String eventId, String name, Instant timestamp, Json
         EventRecord event = logged.event();
         EventPayloads.Stored stored = EventPayloads.decode(event.data());
         return new EventEnvelope(event.eventId(), event.name(), event.timestamp(), stored.data(),
-                stored.trace());
+                stored.trace(), stored.enrichment());
     }
 
     /** This event as the log records it. */
     public EventRecord toRecord() {
-        return new EventRecord(eventId, name, timestamp, EventPayloads.encode(data, trace));
+        return new EventRecord(eventId, name, timestamp,
+                EventPayloads.encode(data, trace, enrichment));
     }
 
     /**
@@ -89,6 +100,21 @@ public record EventEnvelope(String eventId, String name, Instant timestamp, Json
             ObjectNode context = node.putObject(TRACE);
             trace.forEach(context::put);
         }
+        return node;
+    }
+
+    /**
+     * What the {@code mappings} of a subscriber read as {@code $}: the envelope, and beside it
+     * the output of each enrichment step under the step's name, unless the name is one of the
+     * envelope's.
+     */
+    public ObjectNode mappingRoot() {
+        ObjectNode node = toJson();
+        enrichment.properties().forEach(step -> {
+            if (!node.has(step.getKey())) {
+                node.set(step.getKey(), step.getValue());
+            }
+        });
         return node;
     }
 

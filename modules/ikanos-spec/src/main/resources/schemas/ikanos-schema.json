@@ -1935,7 +1935,7 @@
             "$ref": "#/$defs/McpExposedEvent"
           },
           "minProperties": 1,
-          "description": "Event types this server serves through the MCP Events extension (SEP-3415, `io.modelcontextprotocol/events`), keyed by event name. Each one projects an aggregate contract (`ref`) or serves a consumed event source directly (`source`). Declared and validated only: this engine does not run MCP Events yet, and refuses to load a capability that uses them (`ikanos validate` accepts it)."
+          "description": "Event types this server serves through the MCP Events extension (SEP-3415, `io.modelcontextprotocol/events`), keyed by event name. Each one projects an aggregate contract (`ref`) or serves a consumed event source directly (`source`). Served through `events/list`, `events/poll` and `events/stream` in every durability mode, and through webhook subscriptions (`events/subscribe`) in `local` and `distributed`, whose store keeps them."
         }
       },
       "required": [
@@ -5675,7 +5675,7 @@
       "unevaluatedProperties": false
     },
     "McpExposedEvent": {
-      "description": "An event type served through the MCP Events extension. With `ref`, it projects an aggregate contract, whose `outputParameters` give the payload schema. With `source`, it serves a consumed event source directly, statelessly: it declares its own `outputParameters`, and may guard each event with `when` and enrich it with `call` and `script` steps, run once per event before the fan-out to subscribers. Declared and validated only: this engine does not run MCP Events yet, and refuses to load a capability that uses them (`ikanos validate` accepts it).\n\n**Example**:\n```yaml\nevents:\n  ship-departed:\n    ref: voyages.ship-departed\n    inputParameters:\n      flag: { type: string, description: Flag state }\n    filter: \"!has(args.flag) || data.flag == args.flag\"\n```",
+      "description": "An event type served through the MCP Events extension. With `ref`, it projects an aggregate contract, whose `outputParameters` give the payload schema. With `source`, it serves a consumed event source directly, statelessly: it declares its own `outputParameters`, and may guard each event with `when` and enrich it with `call` and `script` steps, run once per event before the fan-out to subscribers. A `scopes` list restricts it to callers whose token holds them all.\n\n**Example**:\n```yaml\nevents:\n  ship-departed:\n    ref: voyages.ship-departed\n    inputParameters:\n      flag: { type: string, description: Flag state }\n    filter: \"!has(args.flag) || data.flag == args.flag\"\n```",
       "oneOf": [
         {
           "type": "object",

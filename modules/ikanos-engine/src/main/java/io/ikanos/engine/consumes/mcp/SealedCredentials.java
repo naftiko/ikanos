@@ -13,16 +13,12 @@
  */
 package io.ikanos.engine.consumes.mcp;
 
-import java.nio.ByteBuffer;
 import java.nio.charset.StandardCharsets;
-import java.security.GeneralSecurityException;
-import java.security.SecureRandom;
 import java.util.Base64;
 import java.util.LinkedHashMap;
 import java.util.Map;
-import javax.crypto.Cipher;
 import javax.crypto.SecretKey;
-import javax.crypto.spec.GCMParameterSpec;
+import io.ikanos.engine.util.Sealing;
 import io.ikanos.spec.util.IkanosMappers;
 import tools.jackson.databind.ObjectMapper;
 
@@ -38,9 +34,6 @@ import tools.jackson.databind.ObjectMapper;
  */
 final class SealedCredentials {
 
-    private static final int IV_BYTES = 12;
-    private static final int TAG_BITS = 128;
-    private static final SecureRandom RANDOM = new SecureRandom();
     private static final ObjectMapper JSON = IkanosMappers.json();
 
     private SealedCredentials() {
@@ -48,18 +41,8 @@ final class SealedCredentials {
 
     /** Seals {@code parameters} for {@code namespace}. */
     static String seal(SecretKey key, String namespace, Map<String, Object> parameters) {
-        try {
-            byte[] iv = new byte[IV_BYTES];
-            RANDOM.nextBytes(iv);
-            Cipher cipher = Cipher.getInstance("AES/GCM/NoPadding");
-            cipher.init(Cipher.ENCRYPT_MODE, key, new GCMParameterSpec(TAG_BITS, iv));
-            cipher.updateAAD(aad(namespace));
-            byte[] sealed = cipher.doFinal(JSON.writeValueAsBytes(parameters));
-            return Base64.getUrlEncoder().withoutPadding().encodeToString(
-                    ByteBuffer.allocate(iv.length + sealed.length).put(iv).put(sealed).array());
-        } catch (GeneralSecurityException e) {
-            throw new IllegalStateException("Cannot seal upstream credentials", e);
-        }
+        return Base64.getUrlEncoder().withoutPadding().encodeToString(
+                Sealing.seal(key, aad(namespace), JSON.writeValueAsBytes(parameters)));
     }
 
     /**
@@ -71,17 +54,11 @@ final class SealedCredentials {
     @SuppressWarnings("unchecked")
     static Map<String, Object> open(SecretKey key, String namespace, String sealed) {
         try {
-            byte[] bytes = Base64.getUrlDecoder().decode(sealed);
-            if (bytes.length <= IV_BYTES) {
-                return Map.of();
-            }
-            Cipher cipher = Cipher.getInstance("AES/GCM/NoPadding");
-            cipher.init(Cipher.DECRYPT_MODE, key,
-                    new GCMParameterSpec(TAG_BITS, bytes, 0, IV_BYTES));
-            cipher.updateAAD(aad(namespace));
-            return JSON.readValue(cipher.doFinal(bytes, IV_BYTES, bytes.length - IV_BYTES),
-                    LinkedHashMap.class);
-        } catch (GeneralSecurityException | RuntimeException e) {
+            return Sealing.open(key, aad(namespace), Base64.getUrlDecoder().decode(sealed))
+                    .map(bytes -> (Map<String, Object>) JSON.readValue(bytes,
+                            LinkedHashMap.class))
+                    .orElse(Map.of());
+        } catch (RuntimeException e) {
             return Map.of();
         }
     }

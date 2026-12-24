@@ -105,6 +105,6 @@ public final class PostgresStoreProvider implements StoreProvider {
         return new Stores(new JdbcJournalStore(database, events),
                 new JdbcExecutionIndex(database, clock), new JdbcWorkQueue(database, clock),
                 new JdbcSignalInbox(database), new JdbcBlobStore(database), events,
-                database::close);
+                new JdbcSubscriptionStore(database, clock), database::close);
     }
 }

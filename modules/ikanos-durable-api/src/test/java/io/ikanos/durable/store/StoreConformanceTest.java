@@ -42,7 +42,7 @@ import io.ikanos.durable.ExecutionId;
 import io.ikanos.durable.NodePath;
 
 /**
- * The conformance suite every store module runs: the contract of the six storage interfaces, and
+ * The conformance suite every store module runs: the contract of the storage interfaces, and
  * each {@link StoreFeature} a store declares. A store module extends this class and opens its
  * stores in {@link #open(Clock)}; a store declaring {@link StoreFeature#DURABLE} also implements
  * {@link #reopen(Stores, Clock)}.
@@ -665,6 +665,77 @@ public abstract class StoreConformanceTest {
         }
     }
 
+    // Subscriptions
+
+    protected static StoredSubscription subscription(String id, String name, Instant expiresAt) {
+        return new StoredSubscription(id, name, new byte[] {(byte) id.length(), 7}, expiresAt,
+                NOW);
+    }
+
+    @Test
+    void subscriptionsShouldPutGetAndReplace() {
+        StoredSubscription first = subscription("s1", "voyages.ship-departed",
+                NOW.plusSeconds(3600));
+        stores.subscriptions().put(first);
+        assertEquals(first, stores.subscriptions().get("s1").orElseThrow());
+
+        StoredSubscription refreshed = new StoredSubscription("s1", "voyages.ship-departed",
+                new byte[] {9}, null, NOW);
+        stores.subscriptions().put(refreshed);
+        assertEquals(refreshed, stores.subscriptions().get("s1").orElseThrow());
+        assertTrue(stores.subscriptions().get("s2").isEmpty());
+    }
+
+    @Test
+    void subscriptionsShouldListByEventNameOldestFirst() {
+        stores.subscriptions().put(new StoredSubscription("b", "a.one", new byte[] {1}, null,
+                NOW.plusSeconds(1)));
+        stores.subscriptions().put(new StoredSubscription("a", "a.one", new byte[] {1}, null,
+                NOW.plusSeconds(2)));
+        stores.subscriptions().put(new StoredSubscription("c", "a.two", new byte[] {1}, null,
+                NOW));
+        assertEquals(List.of("b", "a"), stores.subscriptions().list("a.one").stream()
+                .map(StoredSubscription::id).toList());
+        assertTrue(stores.subscriptions().list("a.three").isEmpty());
+    }
+
+    @Test
+    void subscriptionsShouldDeleteOnce() {
+        stores.subscriptions().put(subscription("s1", "a.one", null));
+        assertTrue(stores.subscriptions().delete("s1"));
+        assertFalse(stores.subscriptions().delete("s1"));
+        assertTrue(stores.subscriptions().get("s1").isEmpty());
+    }
+
+    @Test
+    void subscriptionsShouldLeaseToOneOwnerUntilTheLeaseExpires() {
+        stores.subscriptions().put(subscription("s1", "a.one", null));
+        assertTrue(stores.subscriptions().claim("s1", "pod-a", Duration.ofSeconds(30)));
+        assertTrue(stores.subscriptions().claim("s1", "pod-a", Duration.ofSeconds(30)),
+                "The owner renews its lease");
+        assertFalse(stores.subscriptions().claim("s1", "pod-b", Duration.ofSeconds(30)));
+
+        // A put, such as a cursor moving, keeps the lease
+        stores.subscriptions().put(subscription("s1", "a.one", null));
+        assertFalse(stores.subscriptions().claim("s1", "pod-b", Duration.ofSeconds(30)));
+
+        clock.advance(Duration.ofSeconds(31));
+        assertTrue(stores.subscriptions().claim("s1", "pod-b", Duration.ofSeconds(30)));
+        assertFalse(stores.subscriptions().claim("s1", "pod-a", Duration.ofSeconds(30)));
+        assertFalse(stores.subscriptions().claim("unknown", "pod-a", Duration.ofSeconds(30)));
+    }
+
+    @Test
+    void subscriptionsShouldPurgeOnlyThoseExpiredBeforeTheCutoff() {
+        stores.subscriptions().put(subscription("old", "a.one", NOW.minusSeconds(10)));
+        stores.subscriptions().put(subscription("new", "a.one", NOW.plusSeconds(10)));
+        stores.subscriptions().put(subscription("forever", "a.one", null));
+        assertEquals(1, stores.subscriptions().purgeExpired(NOW));
+        assertEquals(List.of("new", "forever").stream().sorted().toList(),
+                stores.subscriptions().list("a.one").stream().map(StoredSubscription::id)
+                        .sorted().toList());
+    }
+
     // Durability
 
     @Test
@@ -677,6 +748,8 @@ public abstract class StoreConformanceTest {
         BlobRef ref = stores.blobs().put(ID, new byte[] {5, 6});
         stores.queue().enqueue(ID, NOW);
         stores.events().append(List.of(event("e1", "a")));
+        StoredSubscription subscription = subscription("s1", "a.one", null);
+        stores.subscriptions().put(subscription);
 
         stores = reopen(stores, clock);
 
@@ -691,6 +764,7 @@ public abstract class StoreConformanceTest {
         assertEquals(List.of("e1"), ids(stores.events().read(Set.of(), 0, 10)));
         assertEquals(2, stores.events().append(List.of(event("e2", "a"))).get(0),
                 "The sequence goes on after a reopen");
+        assertEquals(subscription, stores.subscriptions().get("s1").orElseThrow());
     }
 
     /** A clock the tests move forward by hand. */

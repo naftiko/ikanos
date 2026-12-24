@@ -23,6 +23,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.logging.Level;
@@ -131,6 +132,7 @@ public class Capability {
     private final AtomicLong guardEvaluationLimit =
             new AtomicLong(GuardManagementSpec.DEFAULT_EVALUATION_LIMIT);
     private final AtomicReference<SecretKey> sealingKey = new AtomicReference<>();
+    private final AtomicBoolean sealingKeyDeclared = new AtomicBoolean();
     private final AtomicReference<String> specDigest = new AtomicReference<>();
     private final AtomicReference<Durability> durability =
             new AtomicReference<>(Durability.none());
@@ -315,6 +317,8 @@ public class Capability {
         // Each key by name, {{KEY}}, and under its namespace, {{namespace.KEY}} (#942)
         this.bindings.set(bindingResolver.resolveBindings(spec.getCapability().getBinds(), context));
         this.sealingKey.set(sealingKey(durabilitySpec, this.bindings.get()));
+        this.sealingKeyDeclared.set(durabilitySpec != null && durabilitySpec.getSealingKey() != null
+                && !durabilitySpec.getSealingKey().isBlank());
         // MCP Events (#1465): checked as `ikanos validate` checks them, their endpoint and secrets
         // against the bindings, and those this engine does not run yet refused (#1474). Before
         // any store, tunnel or socket opens.
@@ -513,6 +517,14 @@ public class Capability {
      */
     public SecretKey getSealingKey() {
         return sealingKey.get();
+    }
+
+    /**
+     * Whether the sealing key is declared ({@code durability.sealingKey}), so state it seals is
+     * opened by the next process too; else it is random, and lost with this one.
+     */
+    public boolean hasDeclaredSealingKey() {
+        return sealingKeyDeclared.get();
     }
 
     /**
