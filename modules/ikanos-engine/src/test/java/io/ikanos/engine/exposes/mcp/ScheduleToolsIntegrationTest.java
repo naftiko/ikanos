@@ -436,6 +436,35 @@ class ScheduleToolsIntegrationTest {
     }
 
     @Test
+    void callersTheAuthenticationDoesNotNameShouldShareOneSetOfSchedules() throws Exception {
+        start();
+        String shared = AgentIdentityResolver.anonymousOwner("sales-agent");
+        java.util.function.BiFunction<String, Map<String, Object>, McpSchema.CallToolResult>
+                unnamed = (tool, arguments) -> McpCallContext.as(shared,
+                        () -> CallerClaims.runAs(null, false, () -> {
+                            try {
+                                return adapter().getToolHandler().handleToolCall(tool,
+                                        arguments);
+                            } catch (Exception e) {
+                                throw new IllegalStateException(e);
+                            }
+                        }));
+
+        String id = content(unnamed.apply(CREATE, arguments("Q-1", IN_A_WEEK)))
+                .path("scheduleId").asString();
+
+        // Under bearer, apikey or no authentication every caller is this one owner, which the
+        // load warns of: a second such caller sees the schedule, and a named caller does not
+        assertEquals(id, content(unnamed.apply(LIST, Map.of())).path("schedules").get(0)
+                .path("scheduleId").asString());
+        assertEquals(0, listed("alice").size());
+        StoredSchedule stored = capability.getDurability().stores().schedules().get(id)
+                .orElseThrow();
+        assertEquals(shared, stored.owner());
+        assertEquals(null, stored.subject());
+    }
+
+    @Test
     void aCallerWhoseTokenNamesNobodyShouldCreateNoSchedule() throws Exception {
         start();
 

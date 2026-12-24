@@ -3372,7 +3372,8 @@ rules:
       adapters' own credentials, and the caller's token is never stored. A
       `schedulable` flow that reads the caller's validated token
       (`auth.claims`), in its steps, in a flow it calls or in a consumed
-      operation it reaches, could not run. Bind who created the schedule
+      operation it reaches, could not run, nor could one that asks the
+      caller (`elicit`, `sample`, `roots`). Bind who created the schedule
       with `schedulable.with` (`$.data.principal.subject`) instead.
     severity: error
     recommended: true
@@ -3381,6 +3382,21 @@ rules:
       function: events
       functionOptions:
         check: schedulable-needs-service-identity
+
+  ikanos-schedulable-inputs:
+    message: "{{error}}"
+    description: >
+      A schedule keeps the inputs its flow runs with. `schedulable.with`
+      binds declared inputs only; an input named `schedule` would hide the
+      argument that says when the flow runs; and a `file` input cannot be
+      kept with a schedule. The capability does not start otherwise.
+    severity: error
+    recommended: true
+    given: "$"
+    then:
+      function: events
+      functionOptions:
+        check: schedulable-inputs
 
   ikanos-schedulable-tool-target:
     message: "{{error}}"
@@ -3402,7 +3418,8 @@ rules:
       A caller that can create a schedule must be able to see and cancel it.
       An MCP adapter with a `schedule` tool declares `schedules.list` and
       `schedules.cancel`, the names of two generated tools, distinct from
-      each other and from the tools it declares.
+      each other and from the tools it declares. `schedules.adminScope`
+      needs `authentication: oauth2`.
     severity: error
     recommended: true
     given: "$"

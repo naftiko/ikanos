@@ -41,6 +41,9 @@ public class SchedulableSpec {
     /** The forms a schedule may take, as the schema lists them. */
     public static final List<String> FORMS = List.of(FORM_AT, FORM_CRON, FORM_EVERY_MS);
 
+    /** The longest a schedule may be allowed to live, and its runs to be apart: ten years. */
+    public static final long MAX_LIFETIME_MS = 315_360_000_000L;
+
     /** The most schedules one caller may be allowed, whatever {@code maxPerPrincipal} says. */
     public static final int MAX_PER_PRINCIPAL = 10_000;
 

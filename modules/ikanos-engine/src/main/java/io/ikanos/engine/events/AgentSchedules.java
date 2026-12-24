@@ -90,6 +90,13 @@ public final class AgentSchedules {
     /** The scheduled times of a cron looked at to find its two closest. */
     static final int INTERVAL_SAMPLE = 500;
 
+    /** The daylight-saving changes of a cron's zone looked at, and how far around each. */
+    static final int MAX_ZONE_CHANGES = 200;
+    static final Duration ZONE_CHANGE_WINDOW = Duration.ofHours(3);
+
+    /** How long a schedule that cannot be read waits before it is tried again. */
+    static final Duration UNREADABLE_RETRY = Duration.ofHours(1);
+
     /** The scheduled times walked to find the latest one missed; past it, the last found. */
     static final int MAX_MISSED = 100_000;
 
@@ -384,21 +391,48 @@ public final class AgentSchedules {
                     + expiresAt);
         }
         if (CRON.equals(form)) {
-            Instant previous = first;
-            for (int i = 0; i < INTERVAL_SAMPLE; i++) {
-                Instant following = times.next(previous).orElse(null);
-                if (following == null || following.isAfter(expiresAt)) {
-                    break;
+            requireInterval(times, first, expiresAt, minInterval);
+            // And around each daylight-saving change of the zone within the schedule's life,
+            // where a local time that is skipped fires at the change, next to the one after it
+            java.time.zone.ZoneRules rules = ZoneId.of(spec.zone()).getRules();
+            java.time.zone.ZoneOffsetTransition change = rules.nextTransition(now);
+            for (int i = 0; change != null && !change.getInstant().isAfter(expiresAt)
+                    && i < MAX_ZONE_CHANGES; i++) {
+                Instant from = change.getInstant().minus(ZONE_CHANGE_WINDOW);
+                Instant near = times.next(from.isBefore(now) ? now : from).orElse(null);
+                if (near != null && !near.isAfter(change.getInstant().plus(ZONE_CHANGE_WINDOW))) {
+                    requireInterval(times, near, min(expiresAt,
+                            change.getInstant().plus(ZONE_CHANGE_WINDOW)), minInterval);
                 }
-                if (Duration.between(previous, following).toMillis() < minInterval) {
-                    throw new RefusedException("Two times of 'cron' are nearer than this flow"
-                            + " allows (" + minInterval + " ms): " + previous + " and "
-                            + following);
-                }
-                previous = following;
+                change = rules.nextTransition(change.getInstant());
             }
         }
         return new Plan(form, expression, timezone, first, expiresAt);
+    }
+
+    private static Instant min(Instant a, Instant b) {
+        return a.isBefore(b) ? a : b;
+    }
+
+    /**
+     * Refuses a cron two of whose times, among the {@value #INTERVAL_SAMPLE} from {@code first}
+     * up to {@code until}, are nearer than {@code minInterval}.
+     */
+    private static void requireInterval(ScheduleTimes times, Instant first, Instant until,
+            long minInterval) {
+        Instant previous = first;
+        for (int i = 0; i < INTERVAL_SAMPLE; i++) {
+            Instant following = times.next(previous).orElse(null);
+            if (following == null || following.isAfter(until)) {
+                return;
+            }
+            if (Duration.between(previous, following).toMillis() < minInterval) {
+                throw new RefusedException("Two times of 'cron' are nearer than this flow"
+                        + " allows (" + minInterval + " ms): " + previous + " and "
+                        + following);
+            }
+            previous = following;
+        }
     }
 
     private static Instant instant(JsonNode value, String field) {
@@ -543,7 +577,8 @@ public final class AgentSchedules {
             return false;
         }
         audit("cancelled", schedule, own ? "by=owner"
-                : "by=administrator administrator=" + principal.subject());
+                : "by=administrator administrator=" + principal.subject()
+                        + " administratorClientId=" + principal.clientId());
         return true;
     }
 
@@ -627,11 +662,12 @@ public final class AgentSchedules {
     }
 
     /**
-     * Removes the schedules that expired more than {@link #PURGE_AFTER} ago: those of a flow
-     * that takes schedules no more, which no reader removes.
+     * Removes the schedules, expired more than {@link #PURGE_AFTER} ago, of the flows that take
+     * schedules no more, which no reader removes. Those of the flows this capability serves are
+     * left to the reader, which still fires a time missed until after its expiry.
      */
     long purge() {
-        return store.purgeExpired(clock.instant().minus(PURGE_AFTER));
+        return store.purgeExpired(clock.instant().minus(PURGE_AFTER), targets.keySet());
     }
 
     // Firing
@@ -649,7 +685,15 @@ public final class AgentSchedules {
             if (Thread.currentThread().isInterrupted()) {
                 return Duration.ZERO;
             }
-            fire(schedule, now);
+            try {
+                fire(schedule, now);
+            } catch (IllegalStateException e) {
+                // The store, or a start that cannot be recorded now: the read is made again
+                throw e;
+            } catch (RuntimeException e) {
+                // This schedule alone does not read here: the others are not held up by it
+                unreadable(schedule, now, e);
+            }
         }
         refreshActive();
         if (due.size() >= BATCH) {
@@ -661,6 +705,28 @@ public final class AgentSchedules {
         }
         Duration wait = Duration.between(clock.instant(), earliest.get());
         return wait.isNegative() ? Duration.ZERO : wait.compareTo(RECHECK) > 0 ? RECHECK : wait;
+    }
+
+    /**
+     * Sets aside a schedule this replica cannot read, such as a zone its time zone data does
+     * not know: tried again in {@link #UNREADABLE_RETRY}, or removed when it expires before.
+     */
+    private void unreadable(StoredSchedule schedule, Instant now, RuntimeException cause) {
+        LOGGER.log(Level.WARNING, cause, () -> "Schedule '" + schedule.id() + "' of flow '"
+                + schedule.flow() + "' cannot be read; it is tried again in "
+                + UNREADABLE_RETRY.toMinutes() + " min");
+        skip(schedule.flow(), REFUSED);
+        audit("fired", schedule, "scheduledAt=" + schedule.nextAt() + " status=" + SKIPPED
+                + REFUSED);
+        Instant retry = now.plus(UNREADABLE_RETRY);
+        if (retry.isAfter(schedule.expiresAt())) {
+            if (store.delete(schedule.id())) {
+                audit("expired", schedule, "expiresAt=" + schedule.expiresAt());
+            }
+        } else {
+            store.advance(schedule.id(), schedule.nextAt(), retry, schedule.lastAt(),
+                    SKIPPED + REFUSED);
+        }
     }
 
     private void fire(StoredSchedule schedule, Instant now) {

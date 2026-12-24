@@ -83,6 +83,37 @@ capability:
             quoteId: { type: string, description: The quote, required: true }
           call: quotes.get-quote-as-caller
           with: { quoteId: "{{quoteId}}" }
+        asks-caller:
+          description: Asks a caller that a scheduled run does not have
+          schedulable:
+            forms: [at]
+            minIntervalMs: 3600000
+            maxPerPrincipal: 20
+            maxLifetimeMs: 7776000000
+          inputParameters:
+            quoteId: { type: string, description: The quote, required: true }
+          steps:
+            - name: confirm
+              type: elicit
+              message: Check the quote?
+              fields:
+                ok: { type: boolean, description: Whether to check it }
+        bad-inputs:
+          description: Inputs a schedule cannot keep
+          schedulable:
+            forms: [at]
+            minIntervalMs: 3600000
+            maxPerPrincipal: 20
+            maxLifetimeMs: 7776000000
+            with: { tenant: "$.data.principal.clientId" }
+          inputParameters:
+            schedule: { type: string, description: Taken by the tool's argument }
+            scan: { type: file, description: A scan of the quote }
+          steps:
+            - name: quote
+              type: call
+              what: quotes.get-quote
+              with: { quoteId: "{{scan}}" }
         remind-quote:
           description: Reminds the customer of a quote
           schedulable:
@@ -139,6 +170,7 @@ capability:
       schedules:
         list: list-schedules
         cancel: cancel-schedule
+        adminScope: "schedules:admin"
     - type: control
       address: localhost
       port: 9090

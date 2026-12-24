@@ -5834,18 +5834,20 @@
         "minIntervalMs": {
           "type": "integer",
           "minimum": 60000,
+          "maximum": 315360000000,
           "description": "The shortest time allowed between two runs of one schedule, in milliseconds. An `everyMs` under it, or a `cron` whose two closest times are nearer than it, is refused when the schedule is created."
         },
         "maxPerPrincipal": {
           "type": "integer",
           "minimum": 1,
           "maximum": 10000,
-          "description": "The most schedules of this flow one caller may hold at a time. One more is refused until one is cancelled, has run (`at`) or has expired."
+          "description": "The most schedules of this flow one caller may hold at a time, counted per MCP adapter: a caller who reaches the flow through two adapters holds as many through each. One more is refused until one is cancelled, has run (`at`) or has expired."
         },
         "maxLifetimeMs": {
           "type": "integer",
           "minimum": 60000,
-          "description": "How long a schedule lives at most, in milliseconds from its creation. The caller may shorten it with `endAt`; an `at` beyond it is refused. An expired schedule is removed."
+          "maximum": 315360000000,
+          "description": "How long a schedule lives at most, ten years at the longest, in milliseconds from its creation. The caller may shorten it with `endAt`; an `at` beyond it is refused. An expired schedule is removed."
         },
         "with": {
           "type": "object",

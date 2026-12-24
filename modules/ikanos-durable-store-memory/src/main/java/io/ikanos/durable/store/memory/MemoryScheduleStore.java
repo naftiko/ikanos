@@ -109,9 +109,10 @@ final class MemoryScheduleStore implements ScheduleStore {
     }
 
     @Override
-    public synchronized long purgeExpired(Instant before) {
+    public synchronized long purgeExpired(Instant before, Collection<String> exceptFlows) {
         int size = schedules.size();
-        schedules.values().removeIf(s -> s.expiresAt().isBefore(before));
+        schedules.values().removeIf(s -> s.expiresAt().isBefore(before)
+                && !exceptFlows.contains(s.flow()));
         return (long) size - schedules.size();
     }
 }
