@@ -223,11 +223,16 @@ class McpClientReadsTest {
     }
 
     @Test
-    void protocolShouldProbeWhenTheCardListsOnlyAnEarlierLegacyRevision() throws Exception {
+    void protocolShouldTakeTheLegacyEraWhenTheCardListsOnlyAnEarlierLegacyRevision()
+            throws Exception {
         McpServerCards.Card earlier =
                 new McpServerCards.Card("https://h/mcp", List.of("2025-06-18"), false);
+        McpServerCards.Card unknown =
+                new McpServerCards.Card("https://h/mcp", List.of("2099-01-01"), false);
 
-        assertEquals(McpProtocol.AUTO, McpClientAdapter.protocol(spec("auto"), earlier));
+        // A legacy start accepts any legacy revision the server answers with (Restlet #1898)
+        assertEquals(McpProtocol.VERSION, McpClientAdapter.protocol(spec("auto"), earlier));
+        assertEquals(McpProtocol.AUTO, McpClientAdapter.protocol(spec("auto"), unknown));
     }
 
     @Test

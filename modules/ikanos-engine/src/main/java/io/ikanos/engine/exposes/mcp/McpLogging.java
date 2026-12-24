@@ -13,6 +13,10 @@
  */
 package io.ikanos.engine.exposes.mcp;
 
+import java.util.Map;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Consumer;
 import io.ikanos.engine.execution.ExecutionLog;
 import tools.jackson.databind.JsonNode;
@@ -28,6 +32,11 @@ import tools.jackson.databind.node.ObjectNode;
  * as the specification requires. The messages go before the request's response, on its own
  * stream ({@link McpNotifications}): what they say is decided by {@link ExecutionLog}, which keeps
  * secrets out of them.</p>
+ *
+ * <p>The log messages of the upstream MCP servers the call reaches are relayed too, as they sent
+ * them ({@code level} and {@code data}), with the consumed namespace as their {@code logger}: at
+ * most {@link #RELAY_LIMIT} per namespace and call, then one message at the end of the call that
+ * says how many more were left out.</p>
  */
 public final class McpLogging {
 
@@ -74,22 +83,85 @@ public final class McpLogging {
         }
     }
 
+    /** The most log messages of one upstream namespace relayed to the caller of one call. */
+    static final int RELAY_LIMIT = 100;
+
     /**
      * A listener that sends each message of at least {@code threshold} to {@code sink}, as a
-     * {@code notifications/message}.
+     * {@code notifications/message}, the upstreams' within {@link #RELAY_LIMIT}.
      */
-    static ExecutionLog.Listener listener(ObjectMapper mapper, ExecutionLog.Level threshold,
+    static CallLog listener(ObjectMapper mapper, ExecutionLog.Level threshold,
             Consumer<ObjectNode> sink) {
-        return (level, logger, message) -> {
+        return new CallLog(mapper, threshold, sink);
+    }
+
+    /**
+     * The log of one call: the engine's messages and the upstreams', the latter counted per
+     * namespace. Called on any thread that runs part of the call.
+     */
+    static final class CallLog implements ExecutionLog.Listener {
+
+        private final ObjectMapper mapper;
+        private final ExecutionLog.Level threshold;
+        private final Consumer<ObjectNode> sink;
+        /** The upstream messages of each namespace that reached the threshold. */
+        private final Map<String, AtomicInteger> relayed = new ConcurrentHashMap<>();
+        /** The highest level left out of each namespace, over the limit. */
+        private final Map<String, AtomicReference<ExecutionLog.Level>> highestLeftOut =
+                new ConcurrentHashMap<>();
+
+        CallLog(ObjectMapper mapper, ExecutionLog.Level threshold, Consumer<ObjectNode> sink) {
+            this.mapper = mapper;
+            this.threshold = threshold;
+            this.sink = sink;
+        }
+
+        @Override
+        public void log(ExecutionLog.Level level, String logger, String message) {
             if (level.reaches(threshold)) {
                 sink.accept(notification(mapper, level, logger, message));
             }
-        };
+        }
+
+        @Override
+        public void relayed(ExecutionLog.Level level, String logger, JsonNode data) {
+            if (!level.reaches(threshold)) {
+                return;
+            }
+            int count = relayed.computeIfAbsent(logger, key -> new AtomicInteger())
+                    .incrementAndGet();
+            if (count <= RELAY_LIMIT) {
+                sink.accept(notification(mapper, level, logger, data));
+            } else {
+                highestLeftOut.computeIfAbsent(logger, key -> new AtomicReference<>(level))
+                        .accumulateAndGet(level, (a, b) -> a.compareTo(b) >= 0 ? a : b);
+            }
+        }
+
+        /**
+         * Says, for each namespace over the limit, how many of its messages were left out, at the
+         * highest level left out, so the caller who asked for that level sees it. Called once, as
+         * the call ends, before its response.
+         */
+        void finish() {
+            highestLeftOut.forEach((logger, level) -> {
+                int leftOut = relayed.get(logger).get() - RELAY_LIMIT;
+                sink.accept(notification(mapper, level.get(), logger, leftOut
+                        + " more log messages of '" + logger + "' were not relayed: at most "
+                        + RELAY_LIMIT + " are relayed per call"));
+            });
+        }
     }
 
-    /** The notification of one log message. */
+    /** The notification of one log message of the engine. */
     static ObjectNode notification(ObjectMapper mapper, ExecutionLog.Level level, String logger,
             String message) {
+        return notification(mapper, level, logger, mapper.getNodeFactory().stringNode(message));
+    }
+
+    /** The notification of one log message, whose {@code data} is any JSON value. */
+    static ObjectNode notification(ObjectMapper mapper, ExecutionLog.Level level, String logger,
+            JsonNode data) {
         ObjectNode notification = mapper.createObjectNode();
         notification.put("jsonrpc", ProtocolDispatcher.JSONRPC_VERSION);
         notification.put("method", METHOD);
@@ -98,7 +170,7 @@ public final class McpLogging {
         if (logger != null) {
             params.put("logger", logger);
         }
-        params.put("data", message);
+        params.set("data", data == null ? mapper.getNodeFactory().nullNode() : data);
         return notification;
     }
 }

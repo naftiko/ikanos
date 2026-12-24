@@ -18,6 +18,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.function.Predicate;
 
 import tools.jackson.databind.JsonNode;
 
@@ -231,8 +232,9 @@ public final class McpAppsMetadata {
      * Validate the MCP Apps wiring of one MCP server at load time.
      *
      * <ol>
-     * <li>A resource whose {@code uri} starts with {@code ui://} must be static ({@code location}).
-     * Upstream-fetched views are out of scope for v1.</li>
+     * <li>A resource whose {@code uri} starts with {@code ui://} must be static ({@code location}),
+     * or pass a consumed MCP server's view through ({@code passesThrough}: a single {@code call}
+     * to a consumed MCP resource, with no {@code outputParameters}, on a fixed URI).</li>
      * <li>Every tool {@code ui.resourceUri} must match a URI listed by {@code resources/list} (for
      * static directories, the expanded file URI).</li>
      * <li>That URI must start with {@code ui://}.</li>
@@ -243,12 +245,30 @@ public final class McpAppsMetadata {
      */
     public static void validate(Collection<McpServerToolSpec> tools,
             Collection<McpServerResourceSpec> resources, ResourceHandler resourceHandler) {
+        validate(tools, resources, resourceHandler, resource -> false);
+    }
+
+    /**
+     * Validate the MCP Apps wiring of one MCP server at load time, as
+     * {@link #validate(Collection, Collection, ResourceHandler)} does, accepting a {@code ui://}
+     * resource that {@code passesThrough} a consumed MCP server's view.
+     *
+     * @param passesThrough whether a resource reads a consumed MCP resource with a single
+     *        {@code call} and passes its contents on as they are
+     */
+    public static void validate(Collection<McpServerToolSpec> tools,
+            Collection<McpServerResourceSpec> resources, ResourceHandler resourceHandler,
+            Predicate<McpServerResourceSpec> passesThrough) {
         if (resources != null) {
             for (McpServerResourceSpec resource : resources) {
-                if (resource != null && isUiUri(resource.getUri()) && !resource.isStatic()) {
+                if (resource != null && isUiUri(resource.getUri()) && !resource.isStatic()
+                        && (resource.isTemplate() || !passesThrough.test(resource))) {
                     throw new IllegalStateException("MCP resource '" + resource.getName()
                             + "' uses a ui:// URI but is not static. MCP Apps views must be "
-                            + "served from 'location'; call/steps-backed views are not supported.");
+                            + "served from 'location', or passed through from a consumed MCP "
+                            + "server with a single 'call' to its resource, on a fixed URI and "
+                            + "without 'outputParameters'; steps-backed views are not "
+                            + "supported.");
                 }
             }
         }

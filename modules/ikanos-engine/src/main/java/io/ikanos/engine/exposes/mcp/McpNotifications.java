@@ -71,8 +71,15 @@ final class McpNotifications {
         ExecutionLog.Level level = McpLogging.requestedLevel(request);
         if (level != null) {
             Supplier<T> inner = notified;
-            notified = () -> ExecutionLog.loggingTo(McpLogging.listener(mapper, level, sink),
-                    inner);
+            notified = () -> {
+                McpLogging.CallLog log = McpLogging.listener(mapper, level, sink);
+                try {
+                    return ExecutionLog.loggingTo(log, inner);
+                } finally {
+                    // What the upstreams' limit left out, before the response
+                    log.finish();
+                }
+            };
         }
         return notified.get();
     }

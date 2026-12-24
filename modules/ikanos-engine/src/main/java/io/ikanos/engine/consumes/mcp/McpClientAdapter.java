@@ -114,10 +114,14 @@ import tools.jackson.core.JacksonException;
  *       on a missing one, or a prompt argument the upstream requires and the prompt does not
  *       declare. It fetches each declared skill, and fails on a missing one, one whose frontmatter
  *       names another skill, or one of another version than its {@code pin}. A legacy upstream
- *       is checked for its tools and skills only: Restlet's client lists neither resources nor
- *       prompts in those revisions, and fails on a resource that subscribes, as it opens no listen
- *       stream. With {@code discovery: search}, each declared tool is found with the upstream's
+ *       is checked the same way, and fails on a resource that subscribes, as it opens no listen
+ *       stream; one that declares no {@code resources} capability fails the listing of its
+ *       resources. With {@code discovery: search}, each declared tool is found with the upstream's
  *       search meta-tool instead of a full listing ({@link #searchTools}).</li>
+ *   <li><b>Logs</b> — with {@code logging}, each {@code 2026-07-28} request asks the upstream
+ *       for its log messages of at least {@code logging.level}; they reach the caller of an
+ *       exposed {@code tools/call} who asked for its log, under the namespace as logger, else the
+ *       engine log ({@link UpstreamRelay.Logs}). A legacy upstream gets no level and sends none.</li>
  *   <li><b>Server card</b> — {@code discovery.card} is read when the adapter is built
  *       ({@link McpServerCards}): its first {@code streamable-http} remote gives the endpoint
  *       when none is declared, and its revisions the one {@code protocolVersion: auto} speaks.</li>
@@ -227,6 +231,9 @@ public class McpClientAdapter extends ClientAdapter {
         this.transport = transport(capability, spec, card, bindings);
         // Files extension (experimental): declared on every request only when files is set
         this.transport.declareFiles(spec.getFiles() != null);
+        // Log messages: asked for at logging.level and passed on, only when logging is set
+        this.transport.declareLogging(spec.getLogging() == null ? null
+                : spec.getLogging().getLevel());
     }
 
     /**
@@ -394,9 +401,9 @@ public class McpClientAdapter extends ClientAdapter {
             if (card.versions().contains(McpProtocol.MODERN_VERSION)) {
                 return McpProtocol.MODERN_VERSION;
             }
-            // Restlet offers only VERSION when asked for it: an earlier legacy revision is
-            // reached by AUTO, whose legacy handshake offers them all
-            if (card.versions().contains(McpProtocol.VERSION)) {
+            // A legacy start accepts any legacy revision the server answers with (Restlet
+            // #1898), so a card that lists a legacy one and not the modern one spares the probe
+            if (card.versions().stream().anyMatch(McpProtocol.LEGACY_VERSIONS::contains)) {
                 return McpProtocol.VERSION;
             }
         }
@@ -1048,7 +1055,8 @@ public class McpClientAdapter extends ClientAdapter {
     /**
      * Warns that a legacy upstream reads none of what Ikanos declares in each request's
      * {@code _meta}: the files extension and the {@code sampling} and {@code roots} opt-ins. It
-     * negotiates its capabilities once, at {@code initialize}.
+     * negotiates its capabilities once, at {@code initialize}. Nor does it get a log level, so
+     * {@code logging} relays nothing from it.
      */
     private void warnOfPerRequestDeclarations(McpClientSpec spec) {
         List<String> declared = new ArrayList<>();
@@ -1067,6 +1075,11 @@ public class McpClientAdapter extends ClientAdapter {
             Context.getCurrentLogger().warning("consumes '" + getNamespace() + "': the upstream"
                     + " speaks a legacy revision, which reads no capability declared per"
                     + " request, so " + String.join(", ", declared) + " has no effect there");
+        }
+        if (spec.getLogging() != null) {
+            Context.getCurrentLogger().warning("consumes '" + getNamespace() + "': the upstream"
+                    + " speaks a legacy revision, whose log messages Restlet's MCP client does"
+                    + " not ask for, so logging has no effect there");
         }
     }
 
@@ -1113,19 +1126,14 @@ public class McpClientAdapter extends ClientAdapter {
         List<String> problems = new ArrayList<>();
         verifySkills(problems);
         if (transport.isLegacy()) {
-            if (!spec.getResources().isEmpty() || !spec.getPrompts().isEmpty()) {
-                Context.getCurrentLogger().info("consumes '" + getNamespace() + "': the upstream"
-                        + " speaks a legacy revision, whose resources and prompts Restlet's MCP"
-                        + " client cannot list: they are checked by their first read or get");
-            }
             spec.getResources().values().stream().filter(McpClientResourceSpec::isSubscribe)
                     .forEach(resource -> problems.add("resource '" + resource.getName()
                             + "' subscribes: " + transport.legacyRefusal(
                                     "opens no listen stream")));
-        } else {
-            verifyResources(problems);
-            verifyPrompts(problems);
         }
+        // Either era: Restlet's client lists resources, templates and prompts in both
+        verifyResources(problems);
+        verifyPrompts(problems);
         if (!problems.isEmpty()) {
             throw new IllegalStateException("consumes type mcp '" + getNamespace() + "' ("
                     + getEndpoint() + ") failed discovery: " + String.join("; ", problems));
@@ -1408,7 +1416,8 @@ public class McpClientAdapter extends ClientAdapter {
     /**
      * Checks the declared resources against the upstream's listings: a fixed URI must be listed
      * by {@code resources/list}, or match a template of {@code resources/templates/list}; a URI
-     * template must be listed by {@code resources/templates/list}.
+     * template must be listed by {@code resources/templates/list}, which is asked for only when a
+     * template is declared or a fixed URI is not listed by {@code resources/list}.
      */
     void verifyResources(List<String> problems) {
         Map<String, McpClientResourceSpec> declared = getMcpClientSpec().getResources();
@@ -1419,8 +1428,12 @@ public class McpClientAdapter extends ClientAdapter {
         listAll(UpstreamMethods.RESOURCES_LIST, "resources")
                 .forEach(resource -> uris.add(resource.path("uri").asString()));
         Set<String> templates = new HashSet<>();
-        listAll(UpstreamMethods.RESOURCE_TEMPLATES_LIST, "resourceTemplates")
-                .forEach(template -> templates.add(template.path("uriTemplate").asString()));
+        // Templates are listed only when needed: an upstream may answer no such listing
+        if (declared.values().stream().anyMatch(
+                resource -> resource.isTemplate() || !uris.contains(resource.getUri()))) {
+            listAll(UpstreamMethods.RESOURCE_TEMPLATES_LIST, "resourceTemplates")
+                    .forEach(template -> templates.add(template.path("uriTemplate").asString()));
+        }
         for (McpClientResourceSpec resource : declared.values()) {
             boolean found = resource.isTemplate() ? templates.contains(resource.getUri())
                     : uris.contains(resource.getUri()) || templates.stream()

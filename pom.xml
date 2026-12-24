@@ -141,7 +141,10 @@
         <maven.compiler.source>25</maven.compiler.source>
         <maven.compiler.target>25</maven.compiler.target>
         <project.build.sourceEncoding>UTF-8</project.build.sourceEncoding>
-        <restlet.version>3.0.0-m4</restlet.version>
+        <!-- 3.0.0-SNAPSHOT until Restlet 3.0 M5 ships the MCP client's log handler of ext.mcp
+             (restlet-framework-java #1896), which relays the log messages of consumed MCP servers,
+             and its legacy fixes (#1898 earlier revisions, #1899 legacy lists, #1900 probe) -->
+        <restlet.version>3.0.0-SNAPSHOT</restlet.version>
         <!-- smithy-java of Restlet 3.0.0-m4's org.restlet.ext.smithy: the ikanos-client-smithy runtime -->
         <smithy-java.version>1.9.1</smithy-java.version>
         <!-- Same Netty as Restlet 3.0.0-m4, whose connectors and extensions are built on it -->

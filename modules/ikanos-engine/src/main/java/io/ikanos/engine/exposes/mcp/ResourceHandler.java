@@ -642,9 +642,34 @@ public class ResourceHandler {
             ResourceContent item = content.has("blob")
                     ? ResourceContent.binary(uri, mimeType, content.path("blob").asString())
                     : ResourceContent.text(uri, mimeType, content.path("text").asString(""));
+            Map<String, Object> view = upstreamViewMeta(spec, content);
+            if (view != null) {
+                item = item.withMeta(view);
+            }
             contents.add(item.withFreshness(freshness));
         }
         return contents;
+    }
+
+    /**
+     * The MCP Apps metadata of an upstream view a {@code ui://} resource passes through: the
+     * {@code _meta.ui} of the upstream's content item (its CSP, permissions, domain, border), so
+     * the host renders the view as its server asked, or {@code null}. Only {@code ui} is carried,
+     * never another {@code _meta} key, and not when the resource declares its own {@code ui},
+     * which then replaces it ({@link #withResourceMeta}).
+     */
+    static Map<String, Object> upstreamViewMeta(McpServerResourceSpec spec,
+            tools.jackson.databind.JsonNode content) {
+        if (spec.getUi() != null || !McpAppsMetadata.isUiUri(spec.getUri())) {
+            return null;
+        }
+        tools.jackson.databind.JsonNode ui = content.path("_meta").path("ui");
+        if (!ui.isObject()) {
+            return null;
+        }
+        Map<String, Object> meta = new java.util.LinkedHashMap<>();
+        meta.put("ui", IkanosMappers.json().convertValue(ui, Map.class));
+        return meta;
     }
 
     /**

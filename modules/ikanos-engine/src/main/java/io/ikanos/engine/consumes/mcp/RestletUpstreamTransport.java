@@ -26,6 +26,7 @@ import io.modelcontextprotocol.modern.McpSchema;
 import io.ikanos.engine.consumes.http.ConsumedAuthentication;
 import io.ikanos.engine.consumes.oauth2.OAuth2TokenManager;
 import io.ikanos.engine.consumes.oauth2.TokenUnavailableException;
+import io.ikanos.engine.execution.ExecutionLog;
 import io.ikanos.engine.execution.StepOutcomes;
 import io.ikanos.engine.exposes.mcp.files.McpFiles;
 import io.ikanos.engine.observability.OtelRestletBridge;
@@ -78,8 +79,12 @@ import tools.jackson.databind.node.ObjectNode;
  *       answers.</li>
  *   <li>The Restlet client is strict about a task: it needs its {@code status},
  *       {@code createdAt} and {@code lastUpdatedAt}, as the extension has them.</li>
+ *   <li>With {@code logging}, every {@code 2026-07-28} request asks for the upstream's log
+ *       messages of at least its {@code level}, and Restlet's log handler passes them on
+ *       ({@link UpstreamRelay.Logs}): to the caller who asked for the call's log, otherwise to
+ *       the engine log. A legacy upstream is asked for none.</li>
  *   <li>A legacy upstream serves tools, resources and prompts through Restlet's era-neutral
- *       methods: no task, no question, no progress, and no listing of resources or prompts.</li>
+ *       methods: no task, no question and no progress.</li>
  *   <li>Restlet words its own failures, and does not follow redirects.</li>
  * </ul>
  */
@@ -148,6 +153,10 @@ public final class RestletUpstreamTransport {
      * {@code download} setting: the consumed adapter declares {@code files}.
      */
     private volatile boolean files;
+    /** The lowest level of the upstream's log messages asked for, or {@code null} for none. */
+    private volatile ExecutionLog.Level logFloor;
+    /** Where the upstream's log messages outside any call go, or {@code null}. */
+    private volatile UpstreamRelay.BackgroundLogs backgroundLogs;
     /** The revision asked of Restlet: {@code MODERN_VERSION}, {@code VERSION} or {@code AUTO}. */
     private final String protocol;
     /** The token manager of an {@code oauth2} adapter, or {@code null}. */
@@ -229,6 +238,25 @@ public final class RestletUpstreamTransport {
      */
     void declareFiles(boolean files) {
         this.files = files;
+    }
+
+    /**
+     * Asks the upstream for its log messages of at least {@code level} on every
+     * {@code 2026-07-28} request from now on, and passes them on ({@link UpstreamRelay.Logs}), as
+     * a consumed adapter that declares {@code logging} asks. Before the client starts.
+     *
+     * @param level an MCP log level, such as {@code warning}, or {@code null} for none
+     */
+    void declareLogging(String level) {
+        ExecutionLog.Level parsed = ExecutionLog.Level.parse(level);
+        this.logFloor = parsed;
+        this.backgroundLogs = parsed == null ? null
+                : new UpstreamRelay.BackgroundLogs(namespace, parsed);
+    }
+
+    /** The lowest level of the upstream's log messages passed on, or {@code null} for none. */
+    ExecutionLog.Level logFloor() {
+        return logFloor;
     }
 
     /** The upstream's endpoint, as resolved when the adapter was built. */
@@ -388,6 +416,10 @@ public final class RestletUpstreamTransport {
             // Only a client that may speak the legacy revision has legacy requests to customize
             adapter.setRequestCustomizer(this::customizeLegacy);
         }
+        if (logFloor != null) {
+            adapter.setLogLevel(McpSchema.LoggingLevel.valueOf(logFloor.name()));
+            adapter.setLogHandler(this::onLog);
+        }
         adapter.setCallCustomizer((request, context) -> {
             CallState state = context.<CallState>getOrDefault(CALL_STATE, null);
             if (state == null) {
@@ -414,6 +446,26 @@ public final class RestletUpstreamTransport {
                     + ": " + cause.getMessage(), cause);
         }
         return adapter;
+    }
+
+    /**
+     * Restlet's log handler: a log message of the upstream, on the stream of a
+     * {@code 2026-07-28} request, with that request's Reactor context. A request of a call
+     * carries the call's {@link UpstreamRelay.Logs}; another, such as the listen stream, has none.
+     */
+    private Mono<Void> onLog(McpSchema.LoggingMessageParams params) {
+        return Mono.deferContextual(context -> {
+            UpstreamRelay.Logs logs = context.getOrDefault(UpstreamRelay.LOGS, null);
+            if (logs != null) {
+                logs.accept(params);
+            } else {
+                UpstreamRelay.BackgroundLogs background = backgroundLogs;
+                if (background != null) {
+                    background.accept(params, System.currentTimeMillis());
+                }
+            }
+            return Mono.empty();
+        });
     }
 
     /** What a request of a call gets: its credential, its {@code _meta} and its trace context. */
