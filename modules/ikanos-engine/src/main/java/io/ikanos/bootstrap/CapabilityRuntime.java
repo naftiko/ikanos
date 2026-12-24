@@ -15,9 +15,12 @@ package io.ikanos.bootstrap;
 
 import java.io.File;
 import java.nio.file.Files;
+import java.nio.file.Path;
+import java.util.List;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.function.Function;
+import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
 import io.ikanos.Capability;
 import io.ikanos.engine.exposes.ExposeAddressOverride;
@@ -31,25 +34,37 @@ import org.slf4j.LoggerFactory;
 import org.slf4j.bridge.SLF4JBridgeHandler;
 import io.ikanos.spec.util.IkanosMappers;
 import io.ikanos.spec.util.YamlAliases;
+import io.ikanos.validation.CapabilityValidation;
 
 public class CapabilityRuntime {
 
     private static final Logger logger = LoggerFactory.getLogger(CapabilityRuntime.class);
 
+    /** How many validation errors a refusal to serve prints; {@code ikanos validate} lists all. */
+    static final int ERRORS_SHOWN = 20;
+
     public int serve(String filePath) {
         return serve(filePath, null);
     }
 
+    /** Runs the capability in {@code filePath}, refusing it when it is not valid. */
+    public int serve(String filePath, String address) {
+        return serve(filePath, address, false);
+    }
+
     /**
-     * Runs the capability in {@code filePath} until the process stops.
+     * Runs the capability in {@code filePath} until the process stops. The file is validated
+     * first, as {@code ikanos validate} does it: an invalid file is not served unless
+     * {@code allowInvalid} is set, and then its errors are logged as warnings.
      *
      * @param address the address every exposed adapter listens on, in place of
      *        {@code IKANOS_EXPOSE_ADDRESS} and of the file's, or {@code null} to keep them
+     * @param allowInvalid serve a file that fails validation
      * @return the exit code
      */
-    public int serve(String filePath, String address) {
+    public int serve(String filePath, String address, boolean allowInvalid) {
         try {
-            Capability capability = load(filePath, address);
+            Capability capability = load(filePath, address, allowInvalid);
             runUntilShutdown(capability);
             return 0;
         } catch (IllegalArgumentException e) {
@@ -68,6 +83,10 @@ public class CapabilityRuntime {
     }
 
     Capability load(String filePath, String address) throws Exception {
+        return load(filePath, address, false);
+    }
+
+    Capability load(String filePath, String address, boolean allowInvalid) throws Exception {
         configureLogging();
 
         File file = new File(filePath);
@@ -77,9 +96,12 @@ public class CapabilityRuntime {
 
         logger.info("Reading configuration from: {}", file.getAbsolutePath());
 
+        byte[] content = YamlAliases.reject(Files.readAllBytes(file.toPath()));
+        validate(filePath, IkanosMappers.yaml().readTree(content),
+                file.getAbsoluteFile().toPath().getParent(), allowInvalid);
+
         ObjectMapper mapper = IkanosMappers.lenientYaml();
-        IkanosSpec spec = mapper.readValue(YamlAliases.reject(Files.readAllBytes(file.toPath())),
-                IkanosSpec.class);
+        IkanosSpec spec = mapper.readValue(content, IkanosSpec.class);
 
         String serviceName = "ikanos";
         if (spec.getInfo() != null && spec.getInfo().getTitle() != null) {
@@ -88,6 +110,52 @@ public class CapabilityRuntime {
         TelemetryBootstrap.init(serviceName, resolveObservabilitySpec(spec));
 
         return new Capability(spec, file.getParent(), environment(address));
+    }
+
+    /**
+     * Validate a capability as {@code ikanos validate} does. Warnings are logged. Errors refuse
+     * the file, unless {@code allowInvalid} is set: then they are logged as warnings.
+     *
+     * @throws IllegalArgumentException listing the first {@value #ERRORS_SHOWN} errors
+     */
+    static void validate(String filePath, JsonNode document, Path directory,
+            boolean allowInvalid) {
+        long started = System.nanoTime();
+        CapabilityValidation.Report report = CapabilityValidation.validate(document, directory);
+        logger.info("Validated {} in {} ms", filePath, (System.nanoTime() - started) / 1_000_000);
+        for (String warning : report.warnings()) {
+            logger.warn("{}: {}", filePath, warning);
+        }
+        List<CapabilityValidation.Problem> errors = report.errors();
+        if (errors.isEmpty()) {
+            return;
+        }
+        if (allowInvalid) {
+            logger.warn("Serving {} although it fails validation with {} error(s) "
+                    + "(--allow-invalid)", filePath, errors.size());
+            for (CapabilityValidation.Problem error : errors) {
+                logger.warn("{}: {}", filePath, describe(error));
+            }
+            return;
+        }
+        StringBuilder message = new StringBuilder(filePath)
+                .append(" is not a valid capability (").append(errors.size())
+                .append(errors.size() == 1 ? " error" : " errors").append("):");
+        for (int i = 0; i < Math.min(errors.size(), ERRORS_SHOWN); i++) {
+            message.append("\n  [").append(i + 1).append("] ").append(describe(errors.get(i)));
+        }
+        if (errors.size() > ERRORS_SHOWN) {
+            message.append("\n  ... and ").append(errors.size() - ERRORS_SHOWN)
+                    .append(" more: run ikanos validate ").append(filePath).append(" for all");
+        }
+        message.append("\nFix the file, or serve it anyway with --allow-invalid.");
+        throw new IllegalArgumentException(message.toString());
+    }
+
+    private static String describe(CapabilityValidation.Problem problem) {
+        return problem.path() != null
+                ? problem.message() + " (at " + problem.path() + ")"
+                : problem.message();
     }
 
     /** The process environment, with {@code address}, when given, as the expose address. */

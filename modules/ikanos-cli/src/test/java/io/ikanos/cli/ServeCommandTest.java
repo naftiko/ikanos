@@ -46,7 +46,7 @@ public class ServeCommandTest {
         AtomicReference<String> capturedFilePath = new AtomicReference<>();
         CapabilityRuntime runtime = new CapabilityRuntime() {
             @Override
-            public int serve(String filePath, String address) {
+            public int serve(String filePath, String address, boolean allowInvalid) {
                 capturedFilePath.set(filePath);
                 return 0;
             }
@@ -63,7 +63,7 @@ public class ServeCommandTest {
         AtomicReference<String> capturedAddress = new AtomicReference<>("unset");
         CapabilityRuntime runtime = new CapabilityRuntime() {
             @Override
-            public int serve(String filePath, String address) {
+            public int serve(String filePath, String address, boolean allowInvalid) {
                 capturedAddress.set(address);
                 return 0;
             }
@@ -81,7 +81,7 @@ public class ServeCommandTest {
         AtomicReference<String> capturedAddress = new AtomicReference<>("unset");
         CapabilityRuntime runtime = new CapabilityRuntime() {
             @Override
-            public int serve(String filePath, String address) {
+            public int serve(String filePath, String address, boolean allowInvalid) {
                 capturedAddress.set(address);
                 return 0;
             }
@@ -90,6 +90,24 @@ public class ServeCommandTest {
         new CommandLine(new ServeCommand(runtime)).execute("capability.yaml");
 
         assertEquals(null, capturedAddress.get());
+    }
+
+    @Test
+    public void callShouldRefuseAnInvalidFileUnlessAllowInvalidIsGiven() {
+        AtomicReference<Boolean> captured = new AtomicReference<>();
+        CapabilityRuntime runtime = new CapabilityRuntime() {
+            @Override
+            public int serve(String filePath, String address, boolean allowInvalid) {
+                captured.set(allowInvalid);
+                return 0;
+            }
+        };
+
+        new CommandLine(new ServeCommand(runtime)).execute("capability.yaml");
+        assertEquals(Boolean.FALSE, captured.get());
+
+        new CommandLine(new ServeCommand(runtime)).execute("--allow-invalid", "capability.yaml");
+        assertEquals(Boolean.TRUE, captured.get());
     }
 
     @Test
@@ -130,7 +148,9 @@ public class ServeCommandTest {
 
     private void waitUntilReady(HttpClient httpClient, int port) throws Exception {
         Throwable lastFailure = null;
-        for (int attempt = 0; attempt < 50; attempt++) {
+        // serve validates the file before it starts (#1549), which compiles the schema on a cold
+        // JVM, and the first start of the Netty connector can take seconds on a loaded machine.
+        for (int attempt = 0; attempt < 300; attempt++) {
             try {
                 HttpResponse<String> response = httpClient.send(readyRequest(port),
                         HttpResponse.BodyHandlers.ofString());

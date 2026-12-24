@@ -80,8 +80,9 @@ public class CapabilityRuntimeIntegrationTest {
 
     private void waitUntilReady(HttpClient httpClient, int port) throws Exception {
         Throwable lastFailure = null;
-        // The first start of the Netty connector can take several seconds on a loaded machine.
-        for (int attempt = 0; attempt < 150; attempt++) {
+        // The first start of the Netty connector can take several seconds on a loaded machine,
+        // and serve validates the file first (#1549), which compiles the schema on a cold JVM.
+        for (int attempt = 0; attempt < 300; attempt++) {
             try {
                 HttpResponse<String> response = httpClient.send(readyRequest(port),
                         HttpResponse.BodyHandlers.ofString());
