@@ -14,6 +14,8 @@
 package io.ikanos.validation;
 
 import java.util.AbstractMap;
+import java.util.Collections;
+import java.util.LinkedHashMap;
 import java.util.Map;
 import java.util.Set;
 
@@ -39,11 +41,28 @@ public final class CallerRoot extends AbstractMap<String, Object> {
     /**
      * @param content the root's entries, such as {@code claims}; copied, never changed
      * @param validatedClaims the claims as the token carries them, which {@link #validatedClaims}
-     *        returns, or {@code null}
+     *        returns, or {@code null}; copied, never changed. A claim with a {@code null} value,
+     *        such as {@code "tenant": null} in a token, is kept as it is: it holds no value, so
+     *        access control finds it missing, and a dotted claim of that name still hides the
+     *        nested path, as for the validated token itself. A claim without a name is left out.
      */
     public CallerRoot(Map<String, Object> content, Map<String, Object> validatedClaims) {
         this.content = Map.copyOf(content);
-        this.validatedClaims = validatedClaims == null ? null : Map.copyOf(validatedClaims);
+        this.validatedClaims = validatedClaims == null ? null : copyOf(validatedClaims);
+    }
+
+    /**
+     * @return an unmodifiable copy of {@code claims} without the entries of a {@code null} name;
+     *         not {@link Map#copyOf}, which refuses a {@code null} value (#1556)
+     */
+    private static Map<String, Object> copyOf(Map<String, Object> claims) {
+        Map<String, Object> copy = new LinkedHashMap<>();
+        claims.forEach((name, value) -> {
+            if (name != null) {
+                copy.put(name, value);
+            }
+        });
+        return Collections.unmodifiableMap(copy);
     }
 
     /**
