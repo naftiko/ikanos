@@ -1,0 +1,92 @@
+ikanos: "1.0.0-beta12"
+info:
+  title: "Step outputs"
+  description: "Call steps whose own outputs break the rules (#1463)."
+  tags:
+    - Test
+capability:
+  consumes:
+    - type: http
+      namespace: github
+      description: "GitHub API"
+      baseUri: "https://api.github.com"
+      resources:
+        pulls:
+          path: "/pulls"
+          description: "Pull requests"
+          operations:
+            get-pull-request-files:
+              method: GET
+            get-pull-request-commits:
+              method: GET
+  exposes:
+    - type: mcp
+      port: 3000
+      namespace: pulls
+      description: "Pull request tools"
+      definitions:
+        schemas:
+          commit:
+            type: object
+            properties:
+              sha: { type: string }
+              message: { type: string }
+        mappingSets:
+          commit:
+            sha: "$.sha"
+            message: "$.commit.message"
+      tools:
+        pull-request-read:
+          description: "Reads the files or the commits of a pull request."
+          inputParameters:
+            method: { type: string, description: "What to read: get_files or get_commits." }
+            status: { type: string, description: "Keep the files with this status." }
+          steps:
+            - name: files
+              type: call
+              what: github.get-pull-request-files
+              onlyIf: "method == 'get_files'"
+              outputParameters:
+                - type: array
+                  mapping: "$[?(@.status == {{statuz}})]"
+                  items:
+                    type: object
+                    properties:
+                      filename: { type: string, mapping: "$.filename" }
+            - name: pick
+              type: choice
+              if: "method == 'get_commits'"
+              then:
+                name: commits
+                type: call
+                what: github.get-pull-request-commits
+                outputParameters:
+                  - type: array
+                    mapping: "$."
+                    items:
+                      schema: commits
+                      mappingSets: [commit]
+      prompts:
+        review-file:
+          title: "Review a file"
+          description: "Reviews the file of a pull request that has a status."
+          arguments:
+            status:
+              description: "The status of the file."
+          steps:
+            - name: file
+              type: call
+              what: github.get-pull-request-files
+              outputParameters:
+                - type: object
+                  mapping: "$[?(@.status == {{statuz}})]"
+                  select: first
+            - name: last-commit
+              type: call
+              what: github.get-pull-request-commits
+              outputParameters:
+                - schema: commit
+                  mappingSets: [commit]
+          template:
+            - role: user
+              content: "Review {{file.filename}} after {{last-commit.sha}}."

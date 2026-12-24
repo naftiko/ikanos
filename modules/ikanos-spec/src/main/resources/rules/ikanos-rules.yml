@@ -543,12 +543,14 @@ rules:
       an object with properties, `select: first`, `last` or `single` beside an
       array schema whose `mapping` ends with a filter or a wildcard, a property
       name containing `.`, `[` or `]`, `mappings` or `mappingSets` without
-      `schema:`, `schema:`, `mappings` or `mappingSets` in a mock output or an
-      MCP resource output, and a mapping set value that is not a JSONPath are
-      errors too. A steps-mode `mappings` entry that lists `mappingSets` roots
-      their paths with its `target` and `value`: a set path through array items
-      (`[]`), or a path the output it targets does not have, is an error. The
-      engine rejects the capability at startup otherwise.
+      `schema:`, `schema:`, `mappings` or `mappingSets` in a mock output, an
+      MCP resource output or the output of a call step of an MCP resource or
+      prompt, and a mapping set value that is not a JSONPath are errors too. A
+      call step's own `outputParameters` are mapped outputs of its unit. A
+      steps-mode `mappings` entry that lists `mappingSets` roots their paths
+      with its `target` and `value`: a set path through array items (`[]`), or
+      a path the output it targets does not have, is an error. The engine
+      rejects the capability at startup otherwise.
     severity: error
     recommended: true
     given: "$"
@@ -589,11 +591,12 @@ rules:
     description: >
       A placeholder in an output `mapping` should name an input the MCP tool,
       MCP resource (a URI variable), REST operation or aggregate flow declares,
-      or a `with` key: otherwise it reads `null` unless one is passed. A `ref`
-      unit without inputs of its own takes its flow's, which are not checked
-      here. A `{{name}}` inside a quoted string or a regular expression is
-      literal text, never replaced: write the placeholder without quotes, the
-      engine inserts it as a quoted literal.
+      or a `with` key, or, in a call step's own `outputParameters`, a step of
+      the unit (an MCP prompt's argument there): otherwise it reads `null`
+      unless one is passed. A `ref` unit without inputs of its own takes its
+      flow's, which are not checked here. A `{{name}}` inside a quoted string
+      or a regular expression is literal text, never replaced: write the
+      placeholder without quotes, the engine inserts it as a quoted literal.
     severity: warn
     recommended: true
     given: "$"

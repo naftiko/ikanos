@@ -31,12 +31,16 @@ import io.ikanos.spec.consumes.http.HttpClientOperationSpec;
 import io.ikanos.spec.consumes.http.HttpClientResourceSpec;
 import io.ikanos.spec.consumes.http.HttpClientSpec;
 import io.ikanos.spec.exposes.ServerSpec;
+import io.ikanos.spec.exposes.mcp.McpServerPromptSpec;
 import io.ikanos.spec.exposes.mcp.McpServerResourceSpec;
 import io.ikanos.spec.exposes.mcp.McpServerSpec;
 import io.ikanos.spec.exposes.mcp.McpServerToolSpec;
 import io.ikanos.spec.exposes.rest.RestServerOperationSpec;
 import io.ikanos.spec.exposes.rest.RestServerResourceSpec;
 import io.ikanos.spec.exposes.rest.RestServerSpec;
+import io.ikanos.spec.util.NestedSteps;
+import io.ikanos.spec.util.OperationStepCallSpec;
+import io.ikanos.spec.util.OperationStepSpec;
 
 import io.ikanos.validation.JsonPathInputs;
 /**
@@ -140,9 +144,10 @@ public final class OutputMappingValidator {
                     for (AggregateFlowSpec flow : aggregate.getFlows().values()) {
                         Set<String> inputs = new LinkedHashSet<>(flow.getInputParameters().keySet());
                         addKeys(inputs, flow.getWith());
-                        outputs(flow.getOutputParameters(), "Aggregate '"
-                                + aggregate.getNamespace() + "', flow '" + flow.getName() + "'",
-                                inputs, true);
+                        String location = "Aggregate '" + aggregate.getNamespace()
+                                + "', flow '" + flow.getName() + "'";
+                        outputs(flow.getOutputParameters(), location, inputs, true);
+                        stepOutputs(flow.getSteps(), location, inputs, true);
                     }
                 }
             }
@@ -196,8 +201,9 @@ public final class OutputMappingValidator {
                 // whatever its 'with' sets (RefInputs.ownOrFlow)
                 boolean checkNames = tool.getRef() == null || !inputs.isEmpty();
                 addKeys(inputs, tool.getWith());
-                outputs(tool.getOutputParameters(), adapter + ", tool '" + tool.getName() + "'",
-                        inputs, checkNames);
+                String location = adapter + ", tool '" + tool.getName() + "'";
+                outputs(tool.getOutputParameters(), location, inputs, checkNames);
+                stepOutputs(tool.getSteps(), location, inputs, checkNames);
             }
             for (McpServerResourceSpec resource : mcp.getResources().values()) {
                 Set<String> inputs = new LinkedHashSet<>();
@@ -208,8 +214,17 @@ public final class OutputMappingValidator {
                     }
                 }
                 addKeys(inputs, resource.getWith());
-                outputs(resource.getOutputParameters(),
-                        adapter + ", resource '" + resource.getName() + "'", inputs, true);
+                String location = adapter + ", resource '" + resource.getName() + "'";
+                outputs(resource.getOutputParameters(), location, inputs, true);
+                stepOutputs(resource.getSteps(), location, inputs, true);
+            }
+            for (Map.Entry<String, McpServerPromptSpec> prompt : mcp.getPrompts().entrySet()) {
+                // A prompt's step outputs read its arguments (#1463)
+                Set<String> inputs = new LinkedHashSet<>(prompt.getValue().getArguments().keySet());
+                String name = prompt.getValue().getName() != null ? prompt.getValue().getName()
+                        : prompt.getKey();
+                stepOutputs(prompt.getValue().getSteps(), adapter + ", prompt '" + name + "'",
+                        inputs, true);
             }
         }
 
@@ -227,8 +242,9 @@ public final class OutputMappingValidator {
                     // Same rule as RefInputs.forRestOperation: 'with' does not stop inheriting
                     boolean checkNames = operation.getRef() == null || !inputs.isEmpty();
                     addKeys(inputs, operation.getWith());
-                    outputs(operation.getOutputParameters(), adapter + ", operation '"
-                            + operation.getName() + "'", inputs, checkNames);
+                    String location = adapter + ", operation '" + operation.getName() + "'";
+                    outputs(operation.getOutputParameters(), location, inputs, checkNames);
+                    stepOutputs(operation.getSteps(), location, inputs, checkNames);
                 }
             }
         }
@@ -240,6 +256,27 @@ public final class OutputMappingValidator {
             }
             for (OutputParameterSpec output : outputs) {
                 output(output, location, inputs, checkNames, true);
+            }
+        }
+
+        /**
+         * Check the outputs of the call steps of a unit, at any depth (#1463). Their filters may
+         * read the unit's inputs and the outputs of its steps, by step name.
+         */
+        private void stepOutputs(Map<String, OperationStepSpec> steps, String location,
+                Set<String> inputs, boolean checkNames) {
+            List<OperationStepSpec> all = NestedSteps.all(steps);
+            Set<String> names = new LinkedHashSet<>(inputs);
+            for (OperationStepSpec step : all) {
+                if (step.getName() != null) {
+                    names.add(step.getName());
+                }
+            }
+            for (OperationStepSpec step : all) {
+                if (step instanceof OperationStepCallSpec call) {
+                    outputs(call.getOutputParameters(), location + ", step '" + call.getName()
+                            + "'", names, checkNames);
+                }
             }
         }
 

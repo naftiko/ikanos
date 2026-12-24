@@ -24,6 +24,7 @@ import io.ikanos.engine.exposes.mcp.PromptSteps;
 import io.ikanos.engine.execution.InputDeclinedException;
 import io.ikanos.validation.CallerClaimMissingException;
 import io.ikanos.engine.util.OperationStepExecutor;
+import io.ikanos.engine.util.OutputSelectionException;
 import io.ikanos.engine.exposes.mcp.ResourceHandler;
 import io.ikanos.engine.exposes.mcp.model.HandlerFailureResult;
 import io.ikanos.engine.exposes.mcp.model.HandlerSuccessResult;
@@ -127,6 +128,13 @@ public class PromptsGetHandler extends McpCallHandler {
             Throwable cause = e instanceof RenderFailure ? e.getCause() : e;
             if (cause instanceof PromptHandler.EmbeddedResourceException embedded) {
                 return embeddedResourceFailure(idNode, embedded);
+            }
+            if (cause instanceof OutputSelectionException selection
+                    && selection.getMatches() == 0) {
+                // A select: single output of a step matched nothing (#1463), as resources/read
+                // answers one of its own
+                return new HandlerFailureResult(INVALID_PARAMS, buildJsonRpcError(idNode,
+                        INVALID_PARAMS.getCode(), "Invalid params: " + selection.getMessage()));
             }
             HandlerResult noToken = ResourcesReadHandler.tokenFailure(idNode,
                     "Prompt '" + name + "'", cause);

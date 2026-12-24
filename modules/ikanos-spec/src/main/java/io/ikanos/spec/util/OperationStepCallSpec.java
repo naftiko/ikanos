@@ -15,10 +15,13 @@ package io.ikanos.spec.util;
 
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.atomic.AtomicReference;
 
 import com.fasterxml.jackson.annotation.JsonInclude;
 import com.fasterxml.jackson.annotation.JsonProperty;
+
+import io.ikanos.spec.OutputParameterSpec;
 
 /**
  * Operation Step Call Specification Element.
@@ -28,13 +31,16 @@ import com.fasterxml.jackson.annotation.JsonProperty;
  *
  * <h2>Thread safety</h2>
  * Each field is held in an {@link AtomicReference}; the {@code with} parameter map is stored
- * as an immutable snapshot. This satisfies SonarQube rule {@code java:S3077}.
+ * as an immutable snapshot; {@code outputParameters} is a {@link CopyOnWriteArrayList}. This
+ * satisfies SonarQube rule {@code java:S3077}.
  */
 public class OperationStepCallSpec extends OperationStepSpec {
 
     private final AtomicReference<String> call = new AtomicReference<>();
     private final AtomicReference<Map<String, Object>> with = new AtomicReference<>();
     private final AtomicReference<List<String>> successCriteria = new AtomicReference<>();
+    private final CopyOnWriteArrayList<OutputParameterSpec> outputParameters =
+            new CopyOnWriteArrayList<>();
 
     public OperationStepCallSpec() {
         this(null, null, null, null);
@@ -82,6 +88,26 @@ public class OperationStepCallSpec extends OperationStepSpec {
     @JsonProperty("successCriteria")
     public void setSuccessCriteria(List<String> successCriteria) {
         this.successCriteria.set(successCriteria != null ? List.copyOf(successCriteria) : null);
+    }
+
+    /**
+     * @return the step's own projection of its result ({@code outputParameters:}), in the mapped
+     *         form of a call-mode tool's outputs (#1463): the first that maps a value becomes the
+     *         step's output and the run's last result. Empty when the step keeps the result as
+     *         the consumed operation shapes it.
+     */
+    @JsonProperty("outputParameters")
+    @JsonInclude(JsonInclude.Include.NON_EMPTY)
+    public List<OutputParameterSpec> getOutputParameters() {
+        return outputParameters;
+    }
+
+    @JsonProperty("outputParameters")
+    public void setOutputParameters(List<OutputParameterSpec> outputParameters) {
+        this.outputParameters.clear();
+        if (outputParameters != null) {
+            this.outputParameters.addAll(outputParameters);
+        }
     }
 
     /**

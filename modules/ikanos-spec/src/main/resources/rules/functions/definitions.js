@@ -34,6 +34,11 @@
  *                   array items, or a path that the output the entry targets
  *                   does not have.
  *
+ * The `outputParameters` of a call step (#1463), at any depth, are mapped
+ * outputs of the unit that holds the step, checked as a call-mode unit's. In
+ * an MCP resource or an MCP prompt, which definitions do not reach, they take
+ * no `schema:`, `mappings` or `mappingSets`.
+ *
  * Covers MCP adapters, REST adapters and aggregates in a capability and at the
  * root of a standalone file. The engine and `ikanos validate` run the same checks when
  * they expand the definitions; the JSON Schema already rejects qualified and
@@ -93,6 +98,45 @@ function unitsAt(collection, path) {
     value: e.value,
     path: path.concat(...e.locator),
   }));
+}
+
+/**
+ * The call steps of a step list, at any depth (sequence steps, choice paths,
+ * forEach bodies and parallel tracks), each with its path in the document.
+ */
+function callSteps(steps, path) {
+  const found = [];
+  const visit = (step, at) => {
+    if (!isObject(step)) {
+      return;
+    }
+    if (step.type === "call") {
+      found.push({ step, path: at });
+    } else if (step.type === "sequence" && Array.isArray(step.steps)) {
+      step.steps.forEach((inner, index) => visit(inner, at.concat("steps", index)));
+    } else if (step.type === "choice") {
+      ["then", "else"].forEach((key) => visit(step[key], at.concat(key)));
+    } else if (step.type === "forEach") {
+      visit(step.do, at.concat("do"));
+    } else if (step.type === "parallel" && Array.isArray(step.tracks)) {
+      step.tracks.forEach((track, index) => visit(track, at.concat("tracks", index)));
+    }
+  };
+  if (Array.isArray(steps)) {
+    steps.forEach((step, index) => visit(step, path.concat(index)));
+  }
+  return found;
+}
+
+/** The outputs of the call steps of a unit, each with its path in the document. */
+function stepOutputs(unit, path) {
+  const outputs = [];
+  for (const c of callSteps(isObject(unit) ? unit.steps : null, path.concat("steps"))) {
+    for (const p of entries(c.step.outputParameters)) {
+      outputs.push({ value: p.value, path: c.path.concat("outputParameters", ...p.locator) });
+    }
+  }
+  return outputs;
 }
 
 /** The resources of a REST adapter and their operations, as units. */
@@ -329,6 +373,20 @@ function buildModel(owner) {
       ? Array.isArray(unit.outputParameters) || runs(unit.ref)
       : runs(unit.call) || runs(unit.ref));
     units.push({ name: u.key, unit, path: unitPath, refs, orchestrated, mapped });
+    // A call step's own outputs are mapped outputs of the unit (#1463)
+    for (const c of callSteps(steps, unitPath.concat("steps"))) {
+      if (entries(c.step.outputParameters).length === 0) {
+        continue;
+      }
+      const stepRefs = [];
+      for (const p of entries(c.step.outputParameters)) {
+        walkOutput(p.value, c.path.concat("outputParameters", ...p.locator), stepRefs);
+      }
+      units.push({
+        name: u.key, unit: { outputParameters: c.step.outputParameters }, path: c.path,
+        refs: stepRefs, orchestrated: false, mapped: true,
+      });
+    }
   }
 
   return { owner, sets, schemas, mappingSets, deepSets, defsPath, setRefs, schemaRefs, units };
@@ -483,6 +541,17 @@ function checkUnused(model, results) {
       const refs = [];
       for (const p of entries(isObject(r.value) ? r.value.outputParameters : null)) {
         walkOutput(p.value, r.path.concat("outputParameters", ...p.locator), refs);
+      }
+      for (const o of stepOutputs(r.value, r.path)) {
+        walkOutput(o.value, o.path, refs);
+      }
+      refs.filter((ref) => ref.kind === "mappingSet").forEach(use);
+    }
+    // So are those listed in the step outputs of an MCP prompt (#1463)
+    for (const p of unitsAt(model.owner.node.prompts, model.owner.path.concat("prompts"))) {
+      const refs = [];
+      for (const o of stepOutputs(p.value, p.path)) {
+        walkOutput(o.value, o.path, refs);
       }
       refs.filter((ref) => ref.kind === "mappingSet").forEach(use);
     }
@@ -1489,6 +1558,16 @@ function checkMappings(model, results) {
           path: r.path.concat("outputParameters"),
         });
       }
+      for (const o of stepOutputs(r.value, r.path)) {
+        if (bindsDefinitions(o.value)) {
+          results.push({
+            message: model.owner.label + ", resource '" + r.key + "': 'schema:', 'mappings'"
+              + " and 'mappingSets' are not supported in an MCP resource output. Declare the"
+              + " output inline.",
+            path: o.path,
+          });
+        }
+      }
       // Nor do they reach a resource's step mappings, which the engine never expands
       (Array.isArray(r.value.mappings) ? r.value.mappings : []).forEach((mapping, index) => {
         if (isObject(mapping) && declaresMappingSets(mapping)) {
@@ -1500,6 +1579,19 @@ function checkMappings(model, results) {
           });
         }
       });
+    }
+    // Nor do they reach the call steps of an MCP prompt (#1463)
+    for (const p of unitsAt(model.owner.node.prompts, model.owner.path.concat("prompts"))) {
+      for (const o of stepOutputs(p.value, p.path)) {
+        if (bindsDefinitions(o.value)) {
+          results.push({
+            message: model.owner.label + ", prompt '" + p.key + "': 'schema:', 'mappings'"
+              + " and 'mappingSets' are not supported in the output of an MCP prompt step."
+              + " Declare the output inline.",
+            path: o.path,
+          });
+        }
+      }
     }
   }
 }
