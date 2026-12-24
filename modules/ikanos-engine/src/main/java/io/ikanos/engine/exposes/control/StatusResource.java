@@ -91,6 +91,10 @@ public class StatusResource extends ServerResource {
             adaptersNode.add(adapterNode);
         }
         root.set("adapters", adaptersNode);
+        ObjectNode codeMode = CodeModeResource.summaryOrNull(capability);
+        if (codeMode != null) {
+            root.set("codeMode", codeMode);
+        }
 
         return new StringRepresentation(root.toString(), MediaType.APPLICATION_JSON);
     }

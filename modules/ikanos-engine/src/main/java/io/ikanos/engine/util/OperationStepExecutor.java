@@ -335,12 +335,22 @@ public class OperationStepExecutor {
     }
 
     /**
-     * The runner of the steps of a unit, and of the tracks of its parallel steps: each guard is
-     * bounded by the capability's {@code management.guards.evaluationLimit}.
+     * How many evaluations a guard or a success criterion may take: the capability's
+     * {@code management.guards.evaluationLimit}. A subclass may lower it, as the runner of
+     * submitted flows does.
      */
-    NodeRunner nodeRunner(String namespace, StepHandlerRegistry registry) {
-        long guardLimit = capability != null ? capability.getGuardEvaluationLimit()
+    protected long guardEvaluationLimit() {
+        return capability != null ? capability.getGuardEvaluationLimit()
                 : GuardManagementSpec.DEFAULT_EVALUATION_LIMIT;
+    }
+
+    /**
+     * The runner of the steps of a unit, and of the tracks of its parallel steps: each guard is
+     * bounded by the capability's {@code management.guards.evaluationLimit}. A subclass may wrap
+     * it, as the runner of submitted flows does to check its budget before each step.
+     */
+    protected NodeRunner nodeRunner(String namespace, StepHandlerRegistry registry) {
+        long guardLimit = guardEvaluationLimit();
         return new NodeRunner() {
             @Override
             public Object run(StepNode node, StepRun current) {
@@ -460,9 +470,7 @@ public class OperationStepExecutor {
                         if (reported != null && criteria != null && !criteria.isEmpty()) {
                             StepOutcomes.put(runtimeParameters, callStep.getName(), reported);
                             if (StepGuard.anyHolds(callStep.getName(), criteria,
-                                    Elicitation.parameters(run), capability != null
-                                            ? capability.getGuardEvaluationLimit()
-                                            : GuardManagementSpec.DEFAULT_EVALUATION_LIMIT)) {
+                                    Elicitation.parameters(run), guardEvaluationLimit())) {
                                 // Accepted, as a non-2xx answer is: no output, no content
                                 run.setLastResult(StepOutcomes.accepted());
                                 return null;
@@ -486,9 +494,7 @@ public class OperationStepExecutor {
                     JsonNode stepOutput = lastResult.isSuccessful()
                             ? storeCallOutput(callStep, lastResult, run) : null;
                     if (!StepGuard.anyHolds(callStep.getName(), criteria,
-                            Elicitation.parameters(run), capability != null
-                                    ? capability.getGuardEvaluationLimit()
-                                    : GuardManagementSpec.DEFAULT_EVALUATION_LIMIT)) {
+                            Elicitation.parameters(run), guardEvaluationLimit())) {
                         failIfUnsuccessful(callStep.getName(), lastResult);
                         throw new StepFailedException(callStep.getName(), lastResult.status(),
                                 "Step '" + callStep.getName() + "' succeeded, but its result"
@@ -877,9 +883,13 @@ public class OperationStepExecutor {
     }
 
     /**
-     * Execute a single call step.
+     * Prepare the invocation of a single call step: its {@code with} values resolved, then the
+     * consumed operation or aggregate flow it names. A subclass may prepare another kind of
+     * invocation, as the runner of submitted flows does for an exposed tool.
+     *
+     * @return the invocation, or {@code null} when the step names nothing this executor can call
      */
-    private ConsumedInvocation executeCallStep(OperationStepCallSpec callStep,
+    protected ConsumedInvocation executeCallStep(OperationStepCallSpec callStep,
             Map<String, Object> baseParameters, String namespace) {
         // Merge step-level 'with' parameters with base parameters
         Map<String, Object> stepParams = new HashMap<>(baseParameters);

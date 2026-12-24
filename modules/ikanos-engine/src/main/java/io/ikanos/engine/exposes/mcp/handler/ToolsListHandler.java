@@ -88,7 +88,16 @@ public class ToolsListHandler extends McpCallHandler {
                 RequestClientCapabilities.from(requestBody.get("params")));
 
         List<McpSchema.Tool> listed = adapter.getTools();
-        if (context.mode() == ToolSearchMode.DEFERRED) {
+        io.ikanos.engine.exposes.mcp.codemode.CodeMode codeMode = adapter.getCodeMode();
+        if (codeMode != null) {
+            // Code mode: its meta-tools first; in code mode only, they are the whole list
+            for (McpSchema.Tool metaTool : codeMode.metaTools()) {
+                toolsArray.add(McpToolJson.write(metaTool, labels, MAPPER));
+            }
+            if (codeMode.isCodeOnly()) {
+                listed = List.of();
+            }
+        } else if (context.mode() == ToolSearchMode.DEFERRED) {
             for (McpSchema.Tool metaTool : catalog.metaTools()) {
                 toolsArray.add(McpToolJson.write(metaTool, labels, MAPPER));
             }

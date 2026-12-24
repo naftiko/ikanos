@@ -146,6 +146,9 @@ public class McpServerAdapter extends ServerAdapter {
 
     private static final Logger LOGGER = Logger.getLogger(McpServerAdapter.class.getName());
 
+    /** Code mode on this endpoint, or {@code null} when it does not declare it on. */
+    private final io.ikanos.engine.exposes.mcp.codemode.CodeMode codeMode;
+
     /** The tools that take a file: listed only to clients of the files extension. */
     private final Set<String> fileTools;
 
@@ -201,8 +204,10 @@ public class McpServerAdapter extends ServerAdapter {
 
         // Tool search: validated here, so a bad toolSearch block fails the load. The index itself
         // is only built on the first search, by the provider found on the classpath, if any.
+        // On an endpoint in code mode, its own search-tools replaces deferred mode
+        boolean inCodeMode = serverSpec.getCodeMode() != null && serverSpec.getCodeMode().isOn();
         this.toolSearchCatalog = new ToolSearchCatalog(serverSpec, tools, toolLabels, toolTags,
-                ToolSearchProviders.find());
+                ToolSearchProviders.find(), !inCodeMode);
 
         // Create the resource handler (transport-agnostic)
         this.resourceHandler = new ResourceHandler(capability, serverSpec.getResources(),
@@ -264,11 +269,34 @@ public class McpServerAdapter extends ServerAdapter {
             }
         }
 
+        // Code mode: checked last, once every exclusion it reads is known (elicitation, tasks,
+        // files, app-only tools)
+        this.codeMode = io.ikanos.engine.exposes.mcp.codemode.CodeMode.of(
+                new io.ikanos.engine.exposes.mcp.codemode.CodeMode.Endpoint(
+                        serverSpec.getNamespace(), serverSpec, List.copyOf(tools),
+                        toolHandler::toolSpec, serverSpec::resolveToolHints,
+                        name -> mayElicit(name) || isTaskTool(name) || takesFiles(name)
+                                || McpAppsMetadata.isAppOnly(toolHandler.toolSpec(name) != null
+                                        ? toolHandler.toolSpec(name).getUi() : null),
+                        this::requirementFor,
+                        (name, arguments) -> io.ikanos.engine.exposes.mcp.handler.ToolsCallHandler
+                                .callTool(this, name, arguments),
+                        capability.getBindings() != null ? capability.getBindings() : Map.of(),
+                        ToolSearchProviders.find()),
+                capability.getCodeModeFlag() != null ? capability.getCodeModeFlag()
+                        : io.ikanos.engine.exposes.mcp.codemode.CodeModeFlag.of(List.of(),
+                                null));
+
         if (serverSpec.isStdio()) {
             initStdioTransport();
         } else {
             initHttpTransport(serverSpec);
         }
+    }
+
+    /** @return code mode on this endpoint, or {@code null} when it does not declare it on */
+    public io.ikanos.engine.exposes.mcp.codemode.CodeMode getCodeMode() {
+        return codeMode;
     }
 
     /**
@@ -752,6 +780,10 @@ public class McpServerAdapter extends ServerAdapter {
      * @return the requirement, or {@code null} when nothing is required
      */
     public AuthorizationSpec requirementFor(String toolName) {
+        if (codeMode != null && codeMode.isMetaTool(toolName)) {
+            // A meta-tool of code mode answers to codeMode.authorization, else the adapter's
+            return codeMode.requirement();
+        }
         return AccessControl.effective(getMcpServerSpec(), toolHandler.toolSpec(toolName));
     }
 
