@@ -22,6 +22,7 @@ import java.util.Base64;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.regex.MatchResult;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 import io.ikanos.engine.util.FileLocations;
@@ -46,10 +47,15 @@ public class PromptHandler {
     /**
      * Matches {{name}} placeholders: an argument name (letters, digits, underscores and hyphens,
      * so {@code {{ship-id}}} is filled in like {@code {{ship_id}}}, #1347), or the dotted path of
-     * a value a step produced ({{step-name.field}}, see {@link PromptSteps}).
+     * a value a step produced ({{step-name.field}}, see {@link PromptSteps}). The unescaped
+     * Mustache forms {{{name}}} and {{&name}} are filled in like {{name}}, as wherever JMustache
+     * renders (#1536): Ikanos never HTML-escapes a value, so the three forms give the same text.
      */
-    private static final Pattern PLACEHOLDER =
-            Pattern.compile("\\{\\{([a-zA-Z0-9_-]+(?:\\.[a-zA-Z0-9_-]+)*)\\}\\}");
+    private static final String NAME = "[a-zA-Z0-9_-]+(?:\\.[a-zA-Z0-9_-]+)*";
+
+    private static final Pattern PLACEHOLDER = Pattern.compile(
+            "\\{\\{(?:\\{(?<triple>" + NAME + ")\\}|&\\s*(?<amp>" + NAME + ")|(?<plain>" + NAME
+                    + "))\\}\\}");
 
     private final Map<String, McpServerPromptSpec> promptSpecs;
 
@@ -189,7 +195,7 @@ public class PromptHandler {
             // A placeholder that no argument fills is a step's output: known once the steps
             // have run. Decided from the template, so a value cannot hide its URI
             if (msg.hasResource() && PLACEHOLDER.matcher(msg.getResource()).results()
-                    .allMatch(placeholder -> args.containsKey(placeholder.group(1)))) {
+                    .allMatch(placeholder -> args.containsKey(placeholderName(placeholder)))) {
                 uris.add(substitute(msg.getResource(), args));
             }
         }
@@ -318,10 +324,11 @@ public class PromptHandler {
     // ── Argument substitution ────────────────────────────────────────────────────────────────────
 
     /**
-     * Replace all {@code {{argName}}} occurrences in {@code template} with the corresponding value
-     * from {@code args}. Unrecognised placeholders are left as-is. Argument values are escaped so
-     * that any {@code {{...}}} sequences they contain are NOT treated as additional placeholders
-     * (prevents prompt injection).
+     * Replace all {@code {{argName}}} occurrences in {@code template}, and their unescaped forms
+     * {@code {{{argName}}}} and {@code {{&argName}}}, with the corresponding value from
+     * {@code args}. Unrecognised placeholders are left as-is. The template is read in one pass and
+     * each value is inserted as literal text, so any {@code {{...}}} sequences a value contains
+     * are NOT treated as additional placeholders (prevents prompt injection).
      */
     public static String substitute(String template, Map<String, String> args) {
         if (template == null) {
@@ -330,13 +337,22 @@ public class PromptHandler {
         Matcher m = PLACEHOLDER.matcher(template);
         StringBuilder sb = new StringBuilder();
         while (m.find()) {
-            String argName = m.group(1);
+            String argName = placeholderName(m);
             String value = args.getOrDefault(argName, m.group(0)); // leave placeholder if missing
             // Escape literal backslashes and dollar signs for Matcher.appendReplacement
             m.appendReplacement(sb, Matcher.quoteReplacement(value));
         }
         m.appendTail(sb);
         return sb.toString();
+    }
+
+    /** @return the argument name or step path of a {@link #PLACEHOLDER} match, in any form */
+    private static String placeholderName(MatchResult placeholder) {
+        if (placeholder.group("triple") != null) {
+            return placeholder.group("triple");
+        }
+        return placeholder.group("amp") != null ? placeholder.group("amp")
+                : placeholder.group("plain");
     }
 
     private static Map<String, String> toStringMap(Map<String, Object> arguments) {
