@@ -286,6 +286,45 @@ public class ValidateCommandTest {
     }
 
     @Test
+    public void callShouldListMockedConsumedOperations() {
+        // #1543: an operation whose outputs are all static values sends no request
+        Path yaml = tempDir.resolve("mocked-operation.yaml");
+        assertDoesNotThrow(() -> Files.writeString(yaml, """
+                ikanos: "%s"
+                capability:
+                  consumes:
+                    - type: "http"
+                      namespace: "registry"
+                      baseUri: "https://registry.example.test"
+                      resources:
+                        ships:
+                          path: "/ships"
+                          operations:
+                            get-ship:
+                              method: "GET"
+                              outputParameters:
+                                name: { type: "string", value: "Northern Star" }
+                                tonnage: { type: "number", value: 51200 }
+                  exposes:
+                    - type: "mcp"
+                      port: 3001
+                      namespace: "tools"
+                      tools:
+                        get-ship:
+                          description: "Get a ship."
+                          call: "registry.get-ship"
+                """.formatted(IKANOS)));
+
+        int exitCode = new CommandLine(new ValidateCommand()).execute(yaml.toString());
+
+        String out = outCapture.toString();
+        assertEquals(0, exitCode, errCapture.toString() + out);
+        assertTrue(out.contains("Mocked consumed operations (static outputs, no request sent):"),
+                out);
+        assertTrue(out.contains("  - registry.get-ship"), out);
+    }
+
+    @Test
     public void callShouldWarnWhenAnMcpResourceIsNotItsEndpointOrAParent() {
         // #1153: clients that follow MCP authorization would bind their tokens to the endpoint
         Path yaml = tempDir.resolve("mcp-resource.yaml");

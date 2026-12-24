@@ -328,6 +328,19 @@ class ContractClientAdapterTest {
         assertDoesNotThrow(() -> ContractClientAdapter.rethrowTokenUnavailable(null));
     }
 
+    // ── operationSpec ──
+
+    @Test
+    void operationSpecShouldAnswerTheDeclaredProcedureSoAMockedOneSendsNothing() {
+        // OperationStepExecutor reads it before prepare: a procedure whose outputs are all
+        // static is answered by a StaticInvocation, whatever the contract protocol (#1543)
+        TestAdapter adapter = adapter(null);
+        ContractClientSpec spec = adapter.getContractSpec();
+
+        assertSame(spec.operations().get("get-order"), adapter.operationSpec("get-order"));
+        assertNull(adapter.operationSpec("missing-order"));
+    }
+
     // ── credentialHeaders ──
 
     @Test

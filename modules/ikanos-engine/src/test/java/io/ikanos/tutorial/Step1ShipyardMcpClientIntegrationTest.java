@@ -38,8 +38,9 @@ import tools.jackson.databind.JsonNode;
  *   <li>{@code server/discover} — negotiates the protocol version and discovers capabilities
  *       (this revision is stateless: there is no {@code initialize} handshake or session)</li>
  *   <li>{@code tools/list} — discovers the available tools</li>
- *   <li>{@code tools/call} — invokes {@code get-ship}, which returns a single mock ship
- *       object with mapped output fields</li>
+ *   <li>{@code tools/call} — invokes {@code get-ship}, which calls a mocked registry operation
+ *       (its outputs are static values, so no request is sent, #1543) and returns its answer
+ *       through the tool's mapped output fields</li>
  * </ol>
  *
  * <p>The server is bound to an ephemeral port so the test never conflicts with other
@@ -104,7 +105,7 @@ public class Step1ShipyardMcpClientIntegrationTest
                 "Tool description must match the YAML");
     }
 
-    // ── Tool call — hits real mocks.ikanos.net ──────────────────────────────
+    // ── Tool call — the registry operation is mocked: nothing is sent ─────────
 
     @Test
     public void getShipToolCallShouldReturnMappedShipObject() throws Exception {

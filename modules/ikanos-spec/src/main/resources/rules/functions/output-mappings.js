@@ -24,7 +24,8 @@
  *   - a `{{name}}` inside a quoted string or a regular expression, which stays literal text.
  *
  * In an exposed output, `value` is a static value, never a mapping: only `mapping` is read. In a
- * consumed output, `value` is the JSONPath.
+ * consumed output, `value` is the JSONPath when it starts with `$.` or `$[`, or is `$`; any other
+ * value is static (#1543), and its Mustache tags read the call's inputs.
  */
 export default function outputMappings(targetVal, options) {
   if (!targetVal || typeof targetVal !== "object") {
@@ -149,6 +150,11 @@ function walkConsumed(output, location, path, report) {
   }
   for (const key of ["value", "mapping"]) {
     const mapping = output[key];
+    // A consumed `value` is a JSONPath only with its prefix; any other value is static (#1543),
+    // where a Mustache tag reads the call's inputs
+    if (key === "value" && !isJsonPath(mapping)) {
+      continue;
+    }
     if (hasPlaceholders(mapping)) {
       report("placement", location + ": mapping '" + mapping + "' reads an input, which only"
         + " the outputs of an MCP tool, MCP resource, REST operation or aggregate flow can do.",
@@ -158,6 +164,15 @@ function walkConsumed(output, location, path, report) {
   for (const child of children(output, path)) {
     walkConsumed(child.value, location, child.path, report);
   }
+}
+
+/** A consumed `value` that starts with `$.` or `$[`, or is `$`, is a JSONPath (#1543). */
+function isJsonPath(value) {
+  if (typeof value !== "string") {
+    return false;
+  }
+  const trimmed = value.trim();
+  return trimmed === "$" || trimmed.startsWith("$.") || trimmed.startsWith("$[");
 }
 
 function outputs(list, location, path, inputs, checkNames, sets, report) {

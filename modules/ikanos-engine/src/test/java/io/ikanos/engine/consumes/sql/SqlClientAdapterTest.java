@@ -16,6 +16,7 @@ package io.ikanos.engine.consumes.sql;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertInstanceOf;
+import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -112,6 +113,31 @@ class SqlClientAdapterTest {
               outputParameters:
                 name: { type: string, value: "$.rows[0].name" }
             """;
+
+    @Test
+    void startShouldOpenNoPoolWhenEveryProcedureIsMocked() throws Exception {
+        // #1543: every call is answered by its static outputs, so nothing reaches the database
+        started("""
+                get-customer:
+                  description: One customer by id.
+                  statement: select name from customers where id = {{customer-id}}
+                  inputParameters:
+                    customer-id: { type: string }
+                  outputParameters:
+                    name: { type: string, value: "Acme" }
+                """);
+
+        assertTrue(adapter.allProceduresMocked());
+        assertNull(adapter.dataSource(), "no pool, so no connection is ever opened");
+    }
+
+    @Test
+    void startShouldOpenThePoolWhenAProcedureIsCalled() throws Exception {
+        started(GET_CUSTOMER);
+
+        assertFalse(adapter.allProceduresMocked());
+        assertNotNull(adapter.dataSource());
+    }
 
     private ConsumedResult call(String procedure, Map<String, Object> parameters)
             throws Exception {

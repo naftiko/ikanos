@@ -44,6 +44,7 @@ import io.ikanos.engine.observability.OtelRestletBridge;
 import io.ikanos.engine.observability.TelemetryBootstrap;
 import io.ikanos.engine.util.Secrets;
 import io.ikanos.spec.InputParameterSpec;
+import io.ikanos.spec.OperationSpec;
 import io.ikanos.spec.consumes.ContractClientSpec;
 import io.ikanos.spec.consumes.ContractFiles;
 import io.ikanos.spec.consumes.ContractOperationSpec;
@@ -362,6 +363,11 @@ public abstract class ContractClientAdapter extends ClientAdapter {
     @Override
     public boolean declaresOperation(String operationName) {
         return getContractSpec().operations().containsKey(operationName);
+    }
+
+    @Override
+    public OperationSpec operationSpec(String operationName) {
+        return getContractSpec().operations().get(operationName);
     }
 
     /**

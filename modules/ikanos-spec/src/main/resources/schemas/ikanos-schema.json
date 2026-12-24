@@ -407,7 +407,7 @@
     },
     "ConsumedOutputParameter": {
       "type": "object",
-      "description": "Extracts a named value from the raw API response for use in orchestration steps, and as the result of a direct `call:` when neither the exposing MCP tool, MCP resource or REST operation nor the flow it references declares `outputParameters`.\n\n**When to use** \u2014 Declare one entry per piece of data you need from the response. The `value` JsonPath expression is evaluated against the parsed response body.\n**Usage** \u2014 Extracted values are referenced by their key in step `with` mappings and `MappedOutputParameter` definitions.\n**Tip** \u2014 For array responses, use JsonPath wildcards (e.g. `$.results[*].id`) to extract a list.",
+      "description": "Extracts a named value from the raw API response (or answers a static one, see `value`) for use in orchestration steps, and as the result of a direct `call:` when neither the exposing MCP tool, MCP resource or REST operation nor the flow it references declares `outputParameters`.\n\n**When to use** \u2014 Declare one entry per piece of data you need from the response. The `value` JsonPath expression is evaluated against the parsed response body.\n**Usage** \u2014 Extracted values are referenced by their key in step `with` mappings and `MappedOutputParameter` definitions.\n**Tip** \u2014 For array responses, use JsonPath wildcards (e.g. `$.results[*].id`) to extract a list.",
       "properties": {
         "type": {
           "type": "string",
@@ -421,8 +421,10 @@
           ]
         },
         "value": {
-          "type": "string",
-          "description": "JsonPath expression evaluated against the parsed response body to extract this parameter. Examples: `$.id`, `$.results[*].name`, `$.meta.total`."
+          "not": {
+            "type": "null"
+          },
+          "description": "A JsonPath expression evaluated against the parsed response body to extract this parameter (`$.id`, `$.results[*].name`, `$.meta.total`), or a static answer. A string that starts with `$.` or `$[`, or is `$`, is a JsonPath; anything else (another string, a number, a boolean, an object or an array) is static, typed and with Mustache resolved against the call's arguments (the caller's `with` or inputs; the consumed inputs' defaults and values are not applied) as for a mock output (`MockOutputParameter`). An operation whose outputs are all static is mocked: a call to it sends no request, opens no connection and resolves no credential, and answers those values (a `sql` consumes whose procedures are all mocked opens no connection pool at all, while an `mcp` consumes with `discovery: verify` still connects when it starts) as a JSON object keyed by output name (`ikanos serve` logs a warning for it and `ikanos validate` lists it). An exposure's own output mappings read that object, where on a live call they read the upstream answer, so name each static output after the upstream field it stands for to keep the same paths in both. An operation with JsonPath and static outputs is called, and its static outputs are constants: typed, but a Mustache tag in them is not resolved (`ikanos validate` warns about one). An operation with no outputs is always called."
         }
       },
       "required": [
@@ -480,8 +482,10 @@
           ]
         },
         "value": {
-          "type": "string",
-          "description": "Static value injected at runtime. When provided, takes precedence over mapping."
+          "not": {
+            "type": "null"
+          },
+          "description": "Static value returned at runtime, any JSON, typed as for a mock output (`MockOutputParameter`). When provided, takes precedence over mapping."
         }
       },
       "required": [
@@ -613,6 +617,11 @@
               "required": [
                 "mapping"
               ]
+            },
+            {
+              "required": [
+                "value"
+              ]
             }
           ]
         }
@@ -637,8 +646,17 @@
               "$ref": "#/$defs/MappedOutputParameter"
             }
           },
-          "required": [
-            "items"
+          "anyOf": [
+            {
+              "required": [
+                "items"
+              ]
+            },
+            {
+              "required": [
+                "value"
+              ]
+            }
           ]
         }
       ],
@@ -877,19 +895,23 @@
     },
     "MockOutputParameter": {
       "type": "object",
-      "description": "Named output parameter with a static or template value for mock mode (no call or steps). The value field supports Mustache templates resolved against input parameters at runtime.",
+      "description": "Named output parameter with a static value for mock mode (no call or steps). The value is any JSON and keeps its type; Mustache in its strings is resolved against the input parameters at runtime.",
       "properties": {
         "type": {
           "type": "string",
           "enum": [
             "string",
             "number",
-            "boolean"
+            "boolean",
+            "object",
+            "array"
           ]
         },
         "value": {
-          "type": "string",
-          "description": "Static value or Mustache template resolved against input parameters at runtime."
+          "not": {
+            "type": "null"
+          },
+          "description": "The static answer, any JSON: a string, a number, a boolean, an object or an array (with every item). An object or array output takes its whole answer here. A string that is exactly one Mustache tag (`\"{{imo}}\"`) takes the input's value and type; a tag inside a longer string is text, and Mustache applies to every string inside an object or array. A string on a `number` or `boolean` output is returned as a number or a boolean (`\"42\"` returns `42`); one that does not convert returns `null`."
         }
       },
       "required": [
@@ -2983,7 +3005,7 @@
     },
     "McpResource": {
       "type": "object",
-      "description": "An MCP resource definition. Exposes data that agents can read. Either dynamic (backed by consumed operations via call/steps, or by an aggregate flow via ref) or static (served from local files via location).",
+      "description": "An MCP resource definition. Exposes data that agents can read. Either dynamic (backed by consumed operations via call/steps, or by an aggregate flow via ref), static (served from local files via location), or a mock (static `value`s in `outputParameters`, with none of these).",
       "properties": {
         "title": {
           "type": "string",
@@ -3167,6 +3189,47 @@
               { "required": ["call"] },
               { "required": ["steps"] },
               { "required": ["location"] }
+            ]
+          }
+        },
+        {
+          "description": "Mock (#1542): no `call`, `steps`, `ref` or `location`. A read answers the JSON the static `value`s build, typed, with Mustache resolved against the URI template variables, without any upstream call.",
+          "required": [
+            "description",
+            "outputParameters"
+          ],
+          "type": "object",
+          "properties": {
+            "outputParameters": {
+              "type": "object",
+              "additionalProperties": {
+                "$ref": "#/$defs/MockOutputParameter"
+              },
+              "minProperties": 1
+            }
+          },
+          "not": {
+            "anyOf": [
+              {
+                "required": [
+                  "call"
+                ]
+              },
+              {
+                "required": [
+                  "steps"
+                ]
+              },
+              {
+                "required": [
+                  "ref"
+                ]
+              },
+              {
+                "required": [
+                  "location"
+                ]
+              }
             ]
           }
         },
