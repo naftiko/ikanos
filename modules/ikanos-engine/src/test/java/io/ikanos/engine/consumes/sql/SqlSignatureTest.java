@@ -170,11 +170,47 @@ class SqlSignatureTest {
                 onPostgres(STRING_AND_INTEGER, courseStatus(Types.OTHER, "json")));
     }
 
+    private static final String DATE_INPUT = STRING_AND_INTEGER.replace("type: integer",
+            "type: string, sqlType: DATE");
+
     @Test
-    void compareShouldNotCompareADateInputOnPostgres() throws Exception {
-        // pgjdbc sends dates untyped, for the server to read
+    void compareShouldFailADateInputAgainstATextParameterOnPostgres() throws Exception {
+        // pgjdbc binds a LocalDate as date, which PostgreSQL does not cast to text implicitly
+        Result result = onPostgres(DATE_INPUT, courseStatus(Types.VARCHAR, "text"));
+
+        assertTrue(result.failure().contains("bound as DATE where it takes text"),
+                result.failure());
+    }
+
+    @Test
+    void compareShouldPassADateInputAgainstATimestamptzParameter() throws Exception {
+        assertEquals(Result.MATCH,
+                onPostgres(DATE_INPUT, courseStatus(Types.TIMESTAMP, "timestamptz")));
+    }
+
+    @Test
+    void compareShouldFailATimestampInputAgainstADateParameterOnPostgres() throws Exception {
+        Result result = onPostgres(DATE_INPUT.replace("DATE", "TIMESTAMP"),
+                courseStatus(Types.DATE, "date"));
+
+        assertTrue(result.failure().contains("sqlType: DATE"), result.failure());
+    }
+
+    @Test
+    void compareShouldSuggestTheTimeZoneTypeForATimestamptzParameter() throws Exception {
+        // pgjdbc reports timestamptz as TIMESTAMP: its type name tells them apart
+        Result result = onPostgres(STRING_AND_INTEGER.replace("type: integer", "type: string"),
+                courseStatus(Types.TIMESTAMP, "timestamptz"));
+
+        assertTrue(result.failure().contains("sqlType: TIMESTAMP_WITH_TIMEZONE"),
+                result.failure());
+    }
+
+    @Test
+    void compareShouldNotCompareAUserTypeReportedAsAStringOnPostgres() throws Exception {
+        // pgjdbc reports an enum as VARCHAR; it may also be citext, which a string reaches
         assertEquals(Result.MATCH, onPostgres(STRING_AND_INTEGER.replace("type: integer",
-                "type: string, sqlType: DATE"), courseStatus(Types.VARCHAR, "text")));
+                "type: string"), courseStatus(Types.VARCHAR, "mood")));
     }
 
     @Test
@@ -227,6 +263,17 @@ class SqlSignatureTest {
         Signature variadic = new Signature("public.course_status", List.of(
                 new Parameter(1, Types.VARCHAR, "varchar"),
                 new Parameter(2, Types.ARRAY, "_int4")));
+
+        assertEquals(Result.MATCH, onPostgres(
+                STRING_AND_INTEGER + "  extra: { type: integer, position: 3 }\n", variadic));
+    }
+
+    @Test
+    void compareShouldAcceptMorePositionsWhenTheLastParameterIsOther() throws Exception {
+        // pgjdbc reports VARIADIC "any" as OTHER
+        Signature variadic = new Signature("public.course_status", List.of(
+                new Parameter(1, Types.VARCHAR, "varchar"),
+                new Parameter(2, Types.OTHER, "any")));
 
         assertEquals(Result.MATCH, onPostgres(
                 STRING_AND_INTEGER + "  extra: { type: integer, position: 3 }\n", variadic));

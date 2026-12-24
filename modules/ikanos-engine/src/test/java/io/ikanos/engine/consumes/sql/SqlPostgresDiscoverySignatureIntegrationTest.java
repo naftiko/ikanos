@@ -58,6 +58,10 @@ class SqlPostgresDiscoverySignatureIntegrationTest {
                     + " as $$ select n $$");
             ddl.execute("create function tagged(payload json) returns text language sql"
                     + " as $$ select payload::text $$");
+            ddl.execute("create function on_day(day date) returns text language sql"
+                    + " as $$ select day::text $$");
+            ddl.execute("create function since(moment timestamptz) returns text language sql"
+                    + " as $$ select moment::text $$");
             ddl.execute("create function course_name(course varchar, out label text)"
                     + " language sql as $$ select course $$");
         }
@@ -180,6 +184,35 @@ class SqlPostgresDiscoverySignatureIntegrationTest {
 
         assertMentions(e.getMessage(), "procedure 'call-it'", "course_status", "takes 2",
                 "declares 3");
+    }
+
+    @Test
+    void startShouldPassWhenADateInputMeetsADateParameter() {
+        assertDoesNotThrow(() -> start("on_day", "", """
+                inputParameters:
+                  day: { type: string, position: 1, sqlType: DATE }
+                """));
+    }
+
+    @Test
+    void startShouldFailWhenATimestampInputMeetsADateParameter() {
+        IllegalStateException e = failedStart("on_day", """
+                inputParameters:
+                  day: { type: string, position: 1, sqlType: TIMESTAMP }
+                """);
+
+        assertMentions(e.getMessage(), "'day'", "TIMESTAMP", "date", "sqlType: DATE");
+    }
+
+    @Test
+    void startShouldSuggestTheTimeZoneTypeForATimestamptzParameter() {
+        IllegalStateException e = failedStart("since", """
+                inputParameters:
+                  moment: { type: string, position: 1 }
+                """);
+
+        assertMentions(e.getMessage(), "'moment'", "timestamptz",
+                "sqlType: TIMESTAMP_WITH_TIMEZONE");
     }
 
     @Test

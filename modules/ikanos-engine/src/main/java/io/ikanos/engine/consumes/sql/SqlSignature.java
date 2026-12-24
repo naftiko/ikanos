@@ -44,17 +44,21 @@ import io.ikanos.spec.InputParameterSpec;
  *   <li><b>PostgreSQL</b> picks a function by the types of its arguments and casts them implicitly
  *       only up the number ladder ({@code smallint} to {@code integer} to {@code bigint} to
  *       {@code numeric}, then {@code real} to {@code double precision}) and between string types,
- *       so any other difference fails the call: it fails the start-up. Dates, times and binary
- *       values are not compared there, since pgjdbc sends them untyped for the server to read, nor
- *       are strings when the connection sends them untyped ({@code stringtype=unspecified}).</li>
+ *       and up the date and time ladder ({@code date} to {@code timestamp} to
+ *       {@code timestamptz}, {@code time} to {@code timetz}), so any other difference fails the
+ *       call: it fails the start-up. {@code timestamptz} and {@code timetz}, which pgjdbc reports
+ *       as TIMESTAMP and TIME, are told apart by their type name, and so is a user type that
+ *       pgjdbc reports as VARCHAR (an enum, {@code citext}), which is not compared. Binary inputs
+ *       are not compared, nor are strings when the connection sends them untyped
+ *       ({@code stringtype=unspecified}).</li>
  *   <li><b>Other databases</b> convert a bound value to the type of the parameter it fills, so a
  *       difference only fails some calls: one between numbers or booleans, dates and times, and
  *       binary values is logged as a warning and does not stop the start-up.</li>
  * </ul>
  *
  * <p>Everywhere, a procedure that declares more positions than the database lists parameters
- * fails: the call would pass too many arguments, unless the last one is an array, which may be
- * {@code VARIADIC}. Fewer is accepted, as trailing parameters may have defaults. Overloads are
+ * fails: the call would pass too many arguments, unless the last one is an array or a type the
+ * driver cannot describe, which may be {@code VARIADIC}. Fewer is accepted, as trailing parameters may have defaults. Overloads are
  * signatures with the same name: one that matches is enough, and when none does the failure
  * describes each. A database that lists the procedure but none of its
  * parameters gets a warning, not a failure.</p>
@@ -299,19 +303,20 @@ final class SqlSignature {
         if (reported == null || bound == null) {
             return;
         }
+        int reportedType = byArgumentTypes ? postgresType(reported) : reported.jdbcType();
         Family declaredFamily = family(bound.getVendorTypeNumber());
-        Family reportedFamily = family(reported.jdbcType());
+        Family reportedFamily = family(reportedType);
         if (declaredFamily == Family.UNKNOWN || reportedFamily == Family.UNKNOWN) {
             return;
         }
         String difference = "input '" + input.getName() + "' at position " + position
                 + " is bound as " + bound.getName() + " where it takes " + reported.display()
-                + "; declare sqlType: " + jdbcName(reported.jdbcType()) + " on '"
+                + "; declare sqlType: " + jdbcName(reportedType) + " on '"
                 + input.getName() + "'"
                 + (procedure.inoutType(position) != null ? " and its out parameter" : "");
         if (byArgumentTypes) {
-            if (!reachesByImplicitCast(bound, declaredFamily, reported.jdbcType(),
-                    reportedFamily, untypedStrings)) {
+            if (!reachesByImplicitCast(bound, declaredFamily, reportedType, reportedFamily,
+                    untypedStrings)) {
                 mismatches.add(difference);
             }
         } else if (!declaredFamily.group().equals(reportedFamily.group())
@@ -321,13 +326,46 @@ final class SqlSignature {
     }
 
     /**
-     * Whether the last parameter is an array, which may be a PostgreSQL {@code VARIADIC} one that
-     * takes any number of arguments.
+     * Whether the last parameter is an array, or a type the driver cannot describe (pgjdbc
+     * reports {@code VARIADIC "any"} and {@code anyarray} as OTHER): it may be a PostgreSQL
+     * {@code VARIADIC} one that takes any number of arguments.
      */
     private static boolean endsWithArray(Signature signature) {
         List<Parameter> parameters = signature.parameters();
-        return !parameters.isEmpty()
-                && parameters.get(parameters.size() - 1).jdbcType() == Types.ARRAY;
+        if (parameters.isEmpty()) {
+            return false;
+        }
+        int last = parameters.get(parameters.size() - 1).jdbcType();
+        return last == Types.ARRAY || family(last) == Family.UNKNOWN;
+    }
+
+    /** The PostgreSQL string types, which take a VARCHAR argument by implicit cast. */
+    private static final Set<String> POSTGRES_STRINGS = Set.of("varchar", "text", "bpchar",
+            "char", "\"char\"", "name", "character varying", "character");
+
+    /**
+     * The type pgjdbc reports, made precise from its type name: {@code timestamptz} and
+     * {@code timetz} (reported as TIMESTAMP and TIME) get their time zone types, and a type
+     * reported as a string that is not a built-in string type (an enum, {@code citext}) is OTHER,
+     * since PostgreSQL has no implicit cast to it from VARCHAR.
+     */
+    static int postgresType(Parameter reported) {
+        String name = reported.typeName() == null ? null
+                : reported.typeName().trim().toLowerCase(java.util.Locale.ROOT);
+        int type = reported.jdbcType();
+        if (name == null || name.isEmpty()) {
+            return type;
+        }
+        if (type == Types.TIMESTAMP && name.equals("timestamptz")) {
+            return Types.TIMESTAMP_WITH_TIMEZONE;
+        }
+        if (type == Types.TIME && name.equals("timetz")) {
+            return Types.TIME_WITH_TIMEZONE;
+        }
+        if (family(type) == Family.CHARACTER && !POSTGRES_STRINGS.contains(name)) {
+            return Types.OTHER;
+        }
+        return type;
     }
 
     /**
@@ -355,9 +393,10 @@ final class SqlSignature {
     static boolean reachesByImplicitCast(JDBCType bound, Family declared, int reportedType,
             Family reported, boolean untypedStrings) {
         return switch (declared) {
-            // pgjdbc sends dates, times and timestamps untyped, for the server to read; bytea is
-            // the only binary type
-            case DATE, TIME, TIMESTAMP, BINARY, UNKNOWN -> true;
+            // a JSON value carries no bytes: binary inputs are not compared
+            case BINARY, UNKNOWN -> true;
+            case DATE, TIME, TIMESTAMP -> reachesTemporal(bound.getVendorTypeNumber(),
+                    reportedType);
             case CHARACTER -> untypedStrings || reported == Family.CHARACTER;
             case INTEGER -> reported == Family.INTEGER
                     ? integerRank(bound.getVendorTypeNumber()) <= integerRank(reportedType)
@@ -367,6 +406,21 @@ final class SqlSignature {
                     && approximateRank(bound.getVendorTypeNumber())
                             <= approximateRank(reportedType);
             case BOOLEAN -> reported == Family.BOOLEAN;
+        };
+    }
+
+    /**
+     * PostgreSQL's implicit date and time casts: {@code date} to {@code timestamp} and
+     * {@code timestamptz}, {@code timestamp} to {@code timestamptz}, {@code time} to
+     * {@code timetz}. pgjdbc binds the values {@link SqlBind} makes with these types.
+     */
+    private static boolean reachesTemporal(int bound, int reported) {
+        return bound == reported || switch (bound) {
+            case Types.DATE -> reported == Types.TIMESTAMP
+                    || reported == Types.TIMESTAMP_WITH_TIMEZONE;
+            case Types.TIMESTAMP -> reported == Types.TIMESTAMP_WITH_TIMEZONE;
+            case Types.TIME -> reported == Types.TIME_WITH_TIMEZONE;
+            default -> false;
         };
     }
 
