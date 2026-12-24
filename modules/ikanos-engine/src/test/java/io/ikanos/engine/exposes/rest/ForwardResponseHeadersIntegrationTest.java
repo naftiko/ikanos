@@ -160,8 +160,12 @@ public class ForwardResponseHeadersIntegrationTest {
         respond("/v1/shared", 200, Map.of("Cache-Control", List.of("public, max-age=60")));
         upstream.start();
 
-        exposedPort = freePort();
-        securedExposedPort = freePort();
+        // Both held at once: two calls to freePort() can return the same port
+        try (ServerSocket exposed = new ServerSocket(0);
+                ServerSocket secured = new ServerSocket(0)) {
+            exposedPort = exposed.getLocalPort();
+            securedExposedPort = secured.getLocalPort();
+        }
         String yaml = """
                 ikanos: "%s"
                 capability:
