@@ -82,7 +82,18 @@ record SqlBind(Object value, Integer jdbcType, int position) {
             return new SqlBind(value, null, position);
         }
         try {
-            return new SqlBind(convert(value, target), target.getVendorTypeNumber(), position);
+            Object converted = convert(value, target);
+            if (target == JDBCType.INTEGER && converted instanceof Long n) {
+                if (n == n.intValue()) {
+                    converted = Integer.valueOf(n.intValue());
+                } else if (bindType == null && isPlainInteger(input)) {
+                    // a plain integer input: a value past the int range goes as BIGINT
+                    return new SqlBind(n, Types.BIGINT, position);
+                } else {
+                    throw new ArithmeticException("out of the INTEGER range");
+                }
+            }
+            return new SqlBind(converted, target.getVendorTypeNumber(), position);
         } catch (NumberFormatException | DateTimeParseException | ArithmeticException e) {
             throw new IllegalArgumentException("Input '" + input.getName()
                     + "' of SQL procedure " + where + " is not a valid " + target.getName());
@@ -104,6 +115,13 @@ record SqlBind(Object value, Integer jdbcType, int position) {
         }
     }
 
+    /**
+     * The JDBC type an input is bound as: its {@code sqlType}, or one from its JSON type. An
+     * {@code integer} is INTEGER: databases that pick a function overload by argument types
+     * (PostgreSQL) find {@code fn(int)} only for an INTEGER, and widen an INTEGER to reach
+     * {@code fn(bigint)}. {@link #of} binds an {@code integer} value past the {@code int} range
+     * as BIGINT.
+     */
     static JDBCType targetType(InputParameterSpec input, String where) {
         String sqlType = input.getSqlType();
         if (sqlType != null && !sqlType.isBlank()) {
@@ -114,11 +132,20 @@ record SqlBind(Object value, Integer jdbcType, int position) {
             return null;
         }
         return switch (type) {
-            case "integer" -> JDBCType.BIGINT;
+            case "integer" -> JDBCType.INTEGER;
             case "number" -> JDBCType.NUMERIC;
             case "boolean" -> JDBCType.BOOLEAN;
             default -> null;
         };
+    }
+
+    /**
+     * Whether an INTEGER input may go as BIGINT for a value past the {@code int} range: an
+     * {@code integer} with no {@code sqlType}. One that declares {@code sqlType: INTEGER} may not.
+     */
+    private static boolean isPlainInteger(InputParameterSpec input) {
+        String sqlType = input.getSqlType();
+        return (sqlType == null || sqlType.isBlank()) && "integer".equals(input.getType());
     }
 
     /**

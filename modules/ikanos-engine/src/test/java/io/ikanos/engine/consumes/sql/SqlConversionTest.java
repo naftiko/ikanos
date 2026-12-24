@@ -24,9 +24,11 @@ import java.sql.JDBCType;
 import java.time.LocalDateTime;
 import java.time.OffsetDateTime;
 import java.time.ZoneOffset;
+import java.sql.Types;
 import org.junit.jupiter.api.Test;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.node.JsonNodeFactory;
+import io.ikanos.spec.InputParameterSpec;
 
 /** The value conversions of {@link SqlBind} and {@link SqlRowDocument}, without a database. */
 class SqlConversionTest {
@@ -81,5 +83,74 @@ class SqlConversionTest {
         assertEquals(1, parsed.get("a").asInt());
         assertTrue(e.getMessage().contains("column 'payload' is not valid JSON"), e.getMessage());
         assertFalse(e.getMessage().contains("secret"), e.getMessage());
+    }
+
+    private static InputParameterSpec integer(String sqlType) {
+        InputParameterSpec input = new InputParameterSpec();
+        input.setName("n");
+        input.setType("integer");
+        input.setSqlType(sqlType);
+        return input;
+    }
+
+    @Test
+    void targetTypeShouldBindAnIntegerAsIntegerUnlessItDeclaresASqlType() {
+        assertEquals(JDBCType.INTEGER, SqlBind.targetType(integer(null), "db.p"));
+        assertEquals(JDBCType.BIGINT, SqlBind.targetType(integer("BIGINT"), "db.p"));
+        assertEquals(JDBCType.SMALLINT, SqlBind.targetType(integer("smallint"), "db.p"));
+    }
+
+    @Test
+    void ofShouldBindAnIntegerInTheIntRangeAsAnInteger() {
+        SqlBind bind = SqlBind.of(integer(null), "12", "db.p", 1);
+
+        assertEquals(Integer.valueOf(12), bind.value());
+        assertEquals(Types.INTEGER, bind.jdbcType());
+    }
+
+    @Test
+    void ofShouldBindAPlainIntegerPastTheIntRangeAsBigint() {
+        SqlBind bind = SqlBind.of(integer(null), 5_000_000_000L, "db.p", 1);
+
+        assertEquals(5_000_000_000L, bind.value());
+        assertEquals(Types.BIGINT, bind.jdbcType());
+    }
+
+    @Test
+    void ofShouldRefuseAValuePastTheIntRangeForAnIntegerSqlType() {
+        IllegalArgumentException e = assertThrows(IllegalArgumentException.class,
+                () -> SqlBind.of(integer("INTEGER"), "5000000000", "db.p", 1));
+
+        assertEquals("Input 'n' of SQL procedure db.p is not a valid INTEGER", e.getMessage());
+    }
+
+    @Test
+    void ofShouldBindABigintSqlTypeAsALong() {
+        SqlBind bind = SqlBind.of(integer("BIGINT"), "12", "db.p", 1);
+
+        assertEquals(12L, bind.value());
+        assertEquals(Types.BIGINT, bind.jdbcType());
+    }
+
+    @Test
+    void ofShouldTypeANullIntegerAsInteger() {
+        assertEquals(Types.INTEGER, SqlBind.of(integer(null), null, "db.p", 1).jdbcType());
+        assertEquals(Types.BIGINT, SqlBind.of(integer("BIGINT"), null, "db.p", 1).jdbcType());
+    }
+
+    @Test
+    void ofShouldBindAnInRangeValueAsAnIntegerForAnIntegerOutType() {
+        SqlBind bind = SqlBind.of(integer(null), "12", "db.p", 1, JDBCType.INTEGER);
+
+        assertEquals(Integer.valueOf(12), bind.value());
+        assertEquals(Types.INTEGER, bind.jdbcType());
+    }
+
+    @Test
+    void ofShouldRefuseAValuePastTheIntRangeForAnIntegerOutType() {
+        IllegalArgumentException e = assertThrows(IllegalArgumentException.class,
+                () -> SqlBind.of(integer(null), 5_000_000_000L, "db.p", 1, JDBCType.INTEGER));
+
+        assertEquals("Input 'n' of SQL procedure db.p is not a valid INTEGER", e.getMessage());
     }
 }
