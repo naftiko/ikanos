@@ -24,8 +24,28 @@ public interface WorkQueue {
     /** Makes an execution runnable at {@code dueAt}, in store time. */
     void enqueue(ExecutionId executionId, Instant dueAt);
 
-    /** Claims the next due execution for {@code owner}, if any. */
+    /**
+     * Claims the next due execution for {@code owner}, if any: it is leased to {@code owner} and
+     * stays queued, due again when the lease expires ({@link Lease#expiresAt()}), so it is
+     * claimed again if its owner stops before it {@link #dequeue dequeues} it or queues it for
+     * later.
+     */
     Optional<Lease> claim(String owner, Duration leaseFor);
+
+    /**
+     * Removes {@code executionId} from the queue if it is still due at {@code dueAt}, as
+     * {@link #enqueue} or {@link #claim} set it last: a later {@code enqueue} that moved it is
+     * kept. Lets the owner of a claim take the execution out once done, with the expiry of its
+     * lease. Meant for entries that journal nothing, such as timers: what the store kept for
+     * their claims (a journal head with no entry, which fenced them) goes with them.
+     *
+     * <p>The default refuses: a store that queues work overrides it.</p>
+     *
+     * @return whether it was removed
+     */
+    default boolean dequeue(ExecutionId executionId, Instant dueAt) {
+        throw new UnsupportedOperationException("This work queue cannot dequeue");
+    }
 
     /**
      * Leases {@code executionId} to {@code owner}, whether it is queued or not: the way a replica

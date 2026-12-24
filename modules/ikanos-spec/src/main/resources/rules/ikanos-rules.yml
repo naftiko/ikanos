@@ -3106,10 +3106,10 @@ rules:
     message: "{{error}}"
     description: >
       A contract's `kind` tells subscribers how it is made. A `derived` event
-      follows from several, so a flow that awaits another event (an `await`
-      step) emits it; otherwise declare `domain` or `translated`. A
-      `projection` will be checked against window triggers when flows can
-      declare them.
+      follows from several, so a correlating flow (`on.correlate`) or a flow
+      that awaits another event (an `await` step) emits it. A `projection`
+      summarizes many events, so a flow with a window trigger (`on.window`)
+      emits it. Otherwise declare `domain` or `translated`.
     severity: warn
     recommended: true
     given: "$"
@@ -3117,3 +3117,48 @@ rules:
       function: events
       functionOptions:
         check: event-kind-trigger
+
+  ikanos-event-stateful-durability:
+    message: "{{error}}"
+    description: >
+      A stateful trigger (`correlate`, `window`, `debounce` or `throttle`)
+      keeps the events of each key in the durability store until its flow
+      starts. Under durability mode `none` there is no store: the engine
+      refuses the capability. Declare `local` (or `memory`).
+    severity: error
+    recommended: true
+    given: "$"
+    then:
+      function: events
+      functionOptions:
+        check: event-stateful-durability
+
+  ikanos-event-stateful-memory:
+    message: "{{error}}"
+    description: >
+      Under durability mode `memory`, the events a stateful trigger holds
+      (an open correlation, a window, a debounce) live in process memory, and
+      a restart loses them. Declare `local` or `distributed` to keep them.
+    severity: warn
+    recommended: true
+    given: "$"
+    then:
+      function: events
+      functionOptions:
+        check: event-stateful-durability
+        mode: memory
+
+  ikanos-event-ordered-redundant:
+    message: "{{error}}"
+    description: >
+      A trigger with `correlate` or `window` starts one execution per
+      correlation or window, from events it already grouped by key, so
+      `on.ordered` adds little: it orders those starts by the last event's
+      key or partition.
+    severity: warn
+    recommended: true
+    given: "$"
+    then:
+      function: events
+      functionOptions:
+        check: event-ordered-redundant

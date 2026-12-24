@@ -5706,9 +5706,58 @@
       ],
       "additionalProperties": false
     },
+    "EventWindow": {
+      "type": "object",
+      "description": "A window of a trigger, in processing time (when the engine received each event): `tumbling`, back-to-back windows of `sizeMs` aligned on the epoch; `hopping`, windows of `sizeMs` starting every `advanceMs`; `sliding`, each event starting the flow at once with the events of the `sizeMs` before it; `session`, a window closing `sizeMs` after its last event, or once it holds `maxEvents`. The flow gets `$.window`: `key`, `start`, `end` (ISO 8601), `count` and `events`, the envelopes in arrival order.\n\n**Example**:\n```yaml\nwindow: { kind: tumbling, sizeMs: 60000 }\ngroupBy: \"$.data.berth\"\nmaxEvents: 500\n```",
+      "properties": {
+        "kind": {
+          "type": "string",
+          "enum": [
+            "tumbling",
+            "hopping",
+            "sliding",
+            "session"
+          ]
+        },
+        "sizeMs": {
+          "type": "integer",
+          "minimum": 1,
+          "description": "The window's length, or the quiet period that closes a session, in milliseconds."
+        },
+        "advanceMs": {
+          "type": "integer",
+          "minimum": 1,
+          "description": "How far apart hopping windows start, in milliseconds; less than `sizeMs`. Only for `hopping`."
+        }
+      },
+      "required": [
+        "kind",
+        "sizeMs"
+      ],
+      "if": {
+        "properties": {
+          "kind": {
+            "const": "hopping"
+          }
+        }
+      },
+      "then": {
+        "required": [
+          "advanceMs"
+        ]
+      },
+      "else": {
+        "not": {
+          "required": [
+            "advanceMs"
+          ]
+        }
+      },
+      "additionalProperties": false
+    },
     "FlowTrigger": {
       "type": "object",
-      "description": "Starts one execution of the flow per triggering event: a consumed source (`namespace.source`) or an aggregate contract (`namespace.contract`). `with` binds the envelope `{eventId, name, timestamp, data}` to the flow's inputs, so the flow stays callable by `ref` from a tool. A duplicate event, by `key` (the `eventId` by default), is dropped within `keyTtlMs`. With `ordered`, the executions of one key run one at a time.\n\n**Example**:\n```yaml\non:\n  event: registry.ship-status-changed\n  when: \"data.newStatus == 'departed'\"\n  with: { imo: \"$.data.imo\" }\n```",
+      "description": "Starts one execution of the flow per triggering event: a consumed source (`namespace.source`) or an aggregate contract (`namespace.contract`). `with` binds the envelope `{eventId, name, timestamp, data}` to the flow's inputs, so the flow stays callable by `ref` from a tool. A duplicate event, by `key` (the `eventId` by default), is dropped within `keyTtlMs`. With `ordered`, the executions of one key run one at a time. A stateful trigger keeps events across one execution, with one of `correlate`, `window`, `debounce` and `throttle`; its state is kept in the durability store, so it needs `memory`, `local` or `distributed` (`local` to keep it across a restart), and a correlation and a window are bounded by `maxEvents`.\n\n**Example**:\n```yaml\non:\n  event: registry.ship-status-changed\n  when: \"data.newStatus == 'departed'\"\n  with: { imo: \"$.data.imo\" }\n```",
       "properties": {
         "event": {
           "type": "string",
@@ -5741,12 +5790,12 @@
         "key": {
           "type": "string",
           "minLength": 1,
-          "description": "CEL expression over the envelope that gives the idempotency key, instead of `eventId` (preceded by the event's `name` when `events` lists several, whose upstreams may give the same IDs)."
+          "description": "CEL expression over the envelope that gives the idempotency key, instead of `eventId` (preceded by the event's `name` when `events` lists several, whose upstreams may give the same IDs). Not with `correlate`, `window`, `debounce` or `throttle`, which drop a repeat of the event ID for as long as the store keeps it."
         },
         "keyTtlMs": {
           "type": "integer",
           "minimum": 1,
-          "description": "How long a key is kept to drop duplicates, in milliseconds: 72 hours by default for webhook and stream sources, 24 hours for aggregate contracts, and 24 hours after the checkpoint passes the event for polled sources. A contract event is also replayed from the event log only within it: one older than its key when the capability starts again starts no flow, since its key would no longer be recognized."
+          "description": "How long a key is kept to drop duplicates, in milliseconds: 72 hours by default for webhook and stream sources, 24 hours for aggregate contracts, and 24 hours after the checkpoint passes the event for polled sources. A contract event is also replayed from the event log only within it: one older than its key when the capability starts again starts no flow, since its key would no longer be recognized. Not with `correlate`, `window`, `debounce` or `throttle`, which keep their own state."
         },
         "ordered": {
           "type": "string",
@@ -5755,7 +5804,100 @@
             "partition"
           ],
           "description": "Runs one execution at a time, in the order the events arrived: per ordering key of the source (`key`: the source's `key`, the record key of a Kafka source), or per partition of a Kafka source (`partition`). An execution that fails and is tried again holds the next ones of its key until it ends. Unordered by default."
+        },
+        "correlate": {
+          "type": "string",
+          "pattern": "^[$]",
+          "description": "Correlates the events by the key this JSONPath reads from each envelope, such as `$.data.imo`: the flow starts once per key, when the events collected for it are `complete`, with `$.correlation` (`key`, `count`, `events`, the arriving envelopes in order, and the latest envelope of each source under its name after the namespace, such as `berth-assigned`) and `$.timedOut`. An event whose key is missing is dropped. Requires `complete`, `withinMs` and `maxEvents`."
+        },
+        "complete": {
+          "anyOf": [
+            {
+              "type": "string",
+              "minLength": 1
+            },
+            {
+              "type": "object",
+              "properties": {
+                "count": {
+                  "type": "integer",
+                  "minimum": 1
+                }
+              },
+              "required": [
+                "count"
+              ],
+              "additionalProperties": false
+            }
+          ],
+          "description": "When a correlation is complete: `all` (an event of each source the trigger names), `{count: n}` (n events), or a condition read like `onlyIf` over `correlation` (`correlation.count`, `correlation.events`, ...)."
+        },
+        "withinMs": {
+          "type": "integer",
+          "minimum": 1,
+          "description": "How long a correlation waits for its events, in milliseconds from its first one. Required with `correlate`: it bounds the correlation's state."
+        },
+        "onTimeout": {
+          "type": "string",
+          "enum": [
+            "discard",
+            "start"
+          ],
+          "default": "discard",
+          "description": "What an incomplete correlation does at its deadline: nothing (`discard`), or start the flow with what it collected and `$.timedOut` true (`start`)."
+        },
+        "window": {
+          "$ref": "#/$defs/EventWindow"
+        },
+        "groupBy": {
+          "type": "string",
+          "pattern": "^[$]",
+          "description": "Keys the windows, `debounce` and `throttle` by the value this JSONPath reads from each envelope, such as `$.data.berth`: each key has windows and periods of its own. One key for every event without it; an event whose key is missing is dropped."
+        },
+        "debounce": {
+          "type": "integer",
+          "minimum": 1,
+          "description": "Starts the flow with the last event of a burst, once no event of its key arrived for this many milliseconds (processing time)."
+        },
+        "throttle": {
+          "type": "integer",
+          "minimum": 1,
+          "description": "Starts the flow with the first event of each period of this many milliseconds, per key, and drops the others. Periods are aligned on the epoch."
+        },
+        "maxEvents": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 10000,
+          "description": "The most events one correlation or window keeps. Required with `correlate` and `window`: it bounds their state. A session window closes when it holds this many."
+        },
+        "onOverflow": {
+          "type": "string",
+          "enum": [
+            "drop-newest",
+            "drop-oldest"
+          ],
+          "default": "drop-newest",
+          "description": "What a correlation or a tumbling, hopping or sliding window that holds `maxEvents` does with the next event: drop it (`drop-newest`), or drop the oldest one kept (`drop-oldest`). Either is logged."
         }
+      },
+      "dependentRequired": {
+        "correlate": [
+          "complete",
+          "withinMs",
+          "maxEvents"
+        ],
+        "complete": [
+          "correlate"
+        ],
+        "withinMs": [
+          "correlate"
+        ],
+        "onTimeout": [
+          "correlate"
+        ],
+        "window": [
+          "maxEvents"
+        ]
       },
       "oneOf": [
         {
