@@ -23,6 +23,11 @@
  * {@link io.ikanos.embedded.ToolOutcome}: a result, an error the capability wrote for the model, or
  * a failure whose details stay in the log.</p>
  *
+ * <p>{@link io.ikanos.embedded.EmbeddedCodeMode} offers declarative code mode over a catalog
+ * (experimental): three meta-tools through which a model submits an Ikanos flow, which runs in the
+ * process within {@link io.ikanos.embedded.CodeModeLimits}, after the application approves it
+ * when it needs approval.</p>
+ *
  * <p>Framework bridges (Spring AI Ikanos, LangChain4j Ikanos) build on these types and add only
  * their framework's adapters. The {@code ikanos-embedded-tck} module holds the conformance cases
  * every bridge runs.</p>
